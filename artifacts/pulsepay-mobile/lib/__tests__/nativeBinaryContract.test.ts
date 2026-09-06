@@ -30,9 +30,8 @@
  * ## Why the modules were removed rather than left guarded
  *
  * Because a guard still puts the module in the bundle, and the bundle was what was failing. The
- * crash was never diagnosed — see the note in `.kiro/steering/HANDOVER.md` — so the honest
- * response is to remove the suspected class of reference entirely, which makes the OTA path
- * provably free of it instead of hopefully tolerant of it.
+ * crash was never diagnosed, so the honest response is to remove the suspected class of reference
+ * entirely, which makes the OTA path provably free of it instead of hopefully tolerant of it.
  *
  * Removing cost nothing that worked: on the v20 binary those modules are absent, so the code
  * paths already took their fallbacks on every device.

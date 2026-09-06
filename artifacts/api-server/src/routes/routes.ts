@@ -211,7 +211,7 @@ import { computeReadiness, computeSecurityConfig } from "../readiness";
 import { toKobo, koboToNumber, addKobo, subKobo, sumKobo, percentOfKobo, runningBalance, decimalPlacesOf } from "../money";
 import { issueAdminToken, verifyAdminToken, verifyAdminChallengeToken } from "../admin-token";
 import { rateLimitCounterSnapshot } from "../rateLimitStore.js";
-import { adminWebauthnCredentials, adminWebauthnChallenges, adminPendingActions, bankControls, appBanners, adminAuditTrails, cardSettings, cardTransactions, cardChargebacks, adminInvites, savedBeneficiaries, temporaryInvites, adminAuditLogs, guestSupportMessages, complianceAuditLogs, complianceDocuments, pushDevices, pushOutbox, passwordResetTokens, fraudAlerts, fraudAlertReviews, businessVerifications, subscriptionBillingAttempts, profileChangeRequests, QR_TYPE_FIXED, QR_TYPE_DYNAMIC, billerBrands } from "@workspace/db";
+import { adminWebauthnCredentials, adminWebauthnChallenges, adminPendingActions, bankControls, appBanners, adminAuditTrails, cardSettings, cardTransactions, cardChargebacks, adminInvites, savedBeneficiaries, temporaryInvites, adminAuditLogs, guestSupportMessages, complianceAuditLogs, complianceDocuments, pushDevices, pushOutbox, passwordResetTokens, fraudAlerts, fraudAlertReviews, businessVerifications, subscriptionBillingAttempts, profileChangeRequests, limitUpgradeRequests, QR_TYPE_FIXED, QR_TYPE_DYNAMIC, billerBrands } from "@workspace/db";
 import * as cardAdapter from "../card_provider_adapter";
 import * as cardIssuer from "../cards/issuer";
 import * as cardKycSync from "../cards/kycSync";
@@ -226,6 +226,8 @@ import { sendEmail, brandedNoticeEmailHtml, EMAIL_BRAND, otpEmailHtml, billPaidE
   vaultWithdrawalScheduledEmailHtml,
   vaultWithdrawalSettledEmailHtml,
   vaultWithdrawalCancelledEmailHtml,
+  limitUpgradeApprovedEmailHtml,
+  limitUpgradeRejectedEmailHtml,
   emailDeliverable,
   emailAttachmentsSupported,
   inboundEmailEnabled,
@@ -352,6 +354,20 @@ import {
 // repository layer; this is object storage for identity documents. The names are
 // unfortunately close, so the import path is the only thing keeping them apart.
 import { StorageService, storageConfig } from "../documentStorage";
+import {
+  INCOME_SOURCES,
+  LIMIT_UPGRADE_STATUS,
+  MIN_TIER_FOR_UPGRADE,
+  PREMIUM_VIP_GRANT,
+  VOLUME_BANDS,
+  documentBelongsToRequest,
+  isIncomeSource,
+  isVolumeBand,
+  latestRequestFor,
+  pendingUpgradeRequests,
+  reviewLimitUpgradeRequest,
+  submitLimitUpgradeRequest,
+} from "../limitUpgrade";
 import {
   getTierLimits,
   balanceCapFor,
@@ -7690,6 +7706,414 @@ export async function registerRoutes(
       internalError(res, e, "Review failed");
     }
   });
+
+  /*
+   * ══ PREMIUM VIP LIMIT UPGRADES ════════════════════════════════════════════════
+   *
+   * A Tier 3 customer asks for a higher ceiling; an administrator reads their proof of
+   * address and approves. Approval raises that ONE customer's limits — see
+   * `limitUpgrade.ts` for why writing `max_daily_transfer_ngn` instead would have both
+   * changed every customer's ceiling and had no effect on any of them.
+   */
+
+  /**
+   * GET /api/limit-upgrade/eligibility — may this customer apply, and have they already?
+   *
+   * One call so the screen can render the gate, the form or the pending state without
+   * guessing. The eligibility decision is made HERE rather than in the app from a cached
+   * user object: the tier can change between sign-in and opening the screen, and a client
+   * that decides its own eligibility from stale state would show the form to somebody the
+   * server will refuse.
+   */
+  app.get("/api/limit-upgrade/eligibility", isAuthenticated, checkSuspension, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      const [user] = await db
+        .select({
+          kycTier: users.kycTier,
+          premiumVipGrantedAt: users.premiumVipGrantedAt,
+          premiumVipDailyNgn: users.premiumVipDailyNgn,
+        })
+        .from(users)
+        .where(eq(users.id, userId));
+      if (!user) { res.status(404).json({ message: "User not found" }); return; }
+
+      const tier = user.kycTier ?? 0;
+      const latest = await latestRequestFor(userId);
+
+      res.json({
+        eligible: tier >= MIN_TIER_FOR_UPGRADE,
+        kycTier: tier,
+        minTier: MIN_TIER_FOR_UPGRADE,
+        /*
+         * The exact sentence the brief specifies, served from the server so the app and the
+         * API cannot drift on the one message a blocked customer reads.
+         */
+        ineligibleReason:
+          tier >= MIN_TIER_FOR_UPGRADE
+            ? null
+            : "You must complete Tier 3 verification before requesting a high-volume limit upgrade.",
+        granted: !!user.premiumVipGrantedAt,
+        grantedAt: user.premiumVipGrantedAt,
+        grantedDailyNgn: user.premiumVipDailyNgn ? Number(user.premiumVipDailyNgn) : null,
+        request: latest
+          ? {
+              id: latest.id,
+              status: latest.status,
+              submittedAt: latest.submittedAt,
+              reviewedAt: latest.reviewedAt,
+              rejectionReason: latest.rejectionReason,
+            }
+          : null,
+        incomeSources: INCOME_SOURCES,
+        volumeBands: VOLUME_BANDS,
+      });
+    } catch (e: any) {
+      internalError(res, e, "Could not check your upgrade eligibility");
+    }
+  });
+
+  /**
+   * POST /api/kyc/tier3-vip-request — submit the request, with the proof of address.
+   *
+   * Multipart, because the document and the metadata are one submission. Splitting them
+   * would create a half-made request: a row with no document, or a stored file belonging to
+   * nothing, and a customer who believes they have applied either way.
+   *
+   * `kycUpload` is the same multer instance the Tier 3 address upload uses — memory storage,
+   * 5 MB, image/PDF only — so the accepted file types match what the reviewer can actually
+   * open, and nothing touches the ephemeral container disk.
+   */
+  app.post(
+    "/api/kyc/tier3-vip-request",
+    isAuthenticated,
+    checkSuspension,
+    /*
+     * The tier gate runs BEFORE multer, so an ineligible customer is refused without their
+     * file being read into memory at all. `requireKycVerified` is not used here because it is
+     * a plain Tier-1 middleware, not a factory taking a tier — and because the refusal has to
+     * carry the specific sentence the product promises, not a generic KYC error.
+     *
+     * `submitLimitUpgradeRequest` re-checks the tier under its own read regardless: this gate
+     * saves the upload, that one is the decision.
+     */
+    async (req: any, res: any, next: any) => {
+      try {
+        const userId = getUserId(req);
+        const [u] = await db.select({ kycTier: users.kycTier }).from(users).where(eq(users.id, userId));
+        if ((u?.kycTier ?? 0) < MIN_TIER_FOR_UPGRADE) {
+          res.status(403).json({
+            code: "TIER_TOO_LOW",
+            message:
+              "You must complete Tier 3 verification before requesting a high-volume limit upgrade.",
+          });
+          return;
+        }
+        next();
+      } catch (e: any) {
+        internalError(res, e, "Could not check your eligibility");
+      }
+    },
+    (req: any, res: any, next: any) => {
+      /*
+       * Multer wrapped so its own errors become clean 400s. Unwrapped, a file over the limit
+       * rejects with `LIMIT_FILE_SIZE` and Express's default handler answers with an HTML
+       * error page, which the mobile client parses as a transport failure and reports as
+       * "check your connection" — for a file the customer simply needs to make smaller.
+       */
+      kycUpload.single("document")(req, res, (err: any) => {
+        if (err) {
+          const tooBig = err?.code === "LIMIT_FILE_SIZE";
+          res.status(400).json({
+            code: tooBig ? "FILE_TOO_LARGE" : "UPLOAD_REJECTED",
+            message: tooBig
+              ? "That file is larger than 5MB. Please upload a smaller photo or PDF."
+              : err?.message || "That file could not be accepted.",
+          });
+          return;
+        }
+        next();
+      });
+    },
+    async (req: any, res) => {
+      try {
+        const userId = getUserId(req);
+        const incomeSource = String(req.body?.incomeSource ?? "").trim();
+        const expectedMonthlyVolume = String(req.body?.expectedMonthlyVolume ?? "").trim();
+        const address = String(req.body?.address ?? "").trim();
+
+        if (!isIncomeSource(incomeSource)) {
+          res.status(400).json({ code: "INCOME_SOURCE_INVALID", message: "Choose your primary source of income." });
+          return;
+        }
+        if (!isVolumeBand(expectedMonthlyVolume)) {
+          res.status(400).json({ code: "VOLUME_INVALID", message: "Choose your expected monthly transaction volume." });
+          return;
+        }
+        /*
+         * Long enough to be an address a courier could find. Not validated further than a
+         * length, deliberately: Nigerian addresses do not follow a format that can be
+         * checked mechanically, and a regex that rejected real addresses would be worse than
+         * one that accepts a careless one — a human compares it against the document anyway.
+         */
+        if (address.length < 10) {
+          res.status(400).json({ code: "ADDRESS_INVALID", message: "Enter your full residential or business address." });
+          return;
+        }
+        if (!req.file?.buffer?.length) {
+          res.status(400).json({ code: "DOCUMENT_REQUIRED", message: "Attach a recent utility bill as proof of address." });
+          return;
+        }
+
+        /*
+         * Stored BEFORE the row is written. If storage fails there is nothing to clean up and
+         * the customer can simply retry; the other order would leave a request pointing at a
+         * document that does not exist, which a reviewer can neither approve nor explain.
+         */
+        let documentKey: string;
+        try {
+          documentKey = await StorageService.putKycDocument(
+            userId,
+            req.file.buffer,
+            req.file.originalname || "proof-of-address",
+            req.file.mimetype,
+          );
+        } catch (err: any) {
+          console.error(`[LimitUpgrade] document storage failed for ${userId}: ${err?.message}`);
+          res.status(503).json({
+            code: "STORAGE_UNAVAILABLE",
+            message: "We could not store your document just now. Please try again shortly.",
+          });
+          return;
+        }
+
+        const result = await submitLimitUpgradeRequest({
+          userId,
+          documentKey,
+          incomeSource,
+          expectedMonthlyVolume,
+          address,
+        });
+
+        if (!result.ok) {
+          const status = result.code === "TIER_TOO_LOW" ? 403 : 409;
+          res.status(status).json({ code: result.code, message: result.message });
+          return;
+        }
+
+        await auditLog(req, "LIMIT_UPGRADE_REQUEST", "user", userId, {
+          requestId: result.requestId,
+          incomeSource,
+          expectedMonthlyVolume,
+        });
+
+        res.status(201).json({
+          requestId: result.requestId,
+          status: LIMIT_UPGRADE_STATUS.PENDING_VIP_REVIEW,
+          message:
+            "Your request is with our compliance team. We will email you as soon as it has been reviewed.",
+        });
+      } catch (e: any) {
+        internalError(res, e, "Could not submit your limit upgrade request");
+      }
+    },
+  );
+
+  /**
+   * GET /api/admin/limit-upgrade-requests — the review queue, oldest first.
+   *
+   * Compliance-gated rather than plain admin, matching the Tier 3 queue: deciding whether
+   * somebody may move ₦5,000,000 a day on the strength of a utility bill is identity and
+   * compliance work, not operations.
+   */
+  app.get(
+    "/api/admin/limit-upgrade-requests",
+    isAuthenticated,
+    isAdminMiddleware,
+    isComplianceAdminMiddleware,
+    async (_req: any, res) => {
+      try {
+        res.json(await pendingUpgradeRequests());
+      } catch (e: any) {
+        internalError(res, e, "Could not load limit upgrade requests");
+      }
+    },
+  );
+
+  /**
+   * GET /api/admin/limit-upgrade-requests/:id/document — mint a short-lived view token.
+   *
+   * Same 60-second HMAC scheme as the KYC documents. The token is minted per view rather than
+   * the document being served directly, so the URL an admin's browser holds cannot be shared,
+   * bookmarked or logged into anything durable.
+   */
+  app.get(
+    "/api/admin/limit-upgrade-requests/:id/document",
+    isAuthenticated,
+    isAdminMiddleware,
+    isComplianceAdminMiddleware,
+    async (req: any, res) => {
+      try {
+        const id = Number.parseInt(String(req.params.id), 10);
+        if (!Number.isFinite(id)) { res.status(400).json({ message: "Invalid request id" }); return; }
+        const [row] = await db
+          .select({ userId: limitUpgradeRequests.userId, documentKey: limitUpgradeRequests.documentKey })
+          .from(limitUpgradeRequests)
+          .where(eq(limitUpgradeRequests.id, id));
+        if (!row) { res.status(404).json({ message: "Request not found" }); return; }
+        const token = generateDocToken(row.userId, row.documentKey);
+        res.json({ token, url: `/api/limit-upgrade/docs/${token}`, expiresInSeconds: 60 });
+      } catch (e: any) {
+        internalError(res, e, "Could not prepare the document");
+      }
+    },
+  );
+
+  /**
+   * GET /api/limit-upgrade/docs/:token — stream a proof of address.
+   *
+   * No session: the token IS the authorisation, which is what lets an `<img>` tag load it.
+   *
+   * The claim is re-bound against `limit_upgrade_requests.document_key` before anything is
+   * streamed. That check is the whole security of this route — a valid signature proves only
+   * that WE minted a token for that pair, not that the pair belongs to this document store.
+   * Without it a token minted for a Tier 3 address proof would stream from here too, and vice
+   * versa, which is exactly why `profile_change_requests` keeps its own key rather than
+   * sharing `users.kyc_doc_path`.
+   */
+  app.get("/api/limit-upgrade/docs/:token", async (req: any, res) => {
+    try {
+      const claim = verifyDocToken(String(req.params.token));
+      if (!claim) { res.status(403).json({ message: "This link has expired. Please reopen the request." }); return; }
+      if (!(await documentBelongsToRequest(claim.userId, claim.docPath))) {
+        res.status(403).json({ message: "This link is not valid for a limit upgrade document." });
+        return;
+      }
+      const file = await StorageService.getDocument(claim.docPath);
+      if (!file) { res.status(404).json({ message: "Document not found" }); return; }
+      res.setHeader("Content-Type", file.contentType || "application/octet-stream");
+      // Never cached by an intermediary: the token is short-lived on purpose and a cached
+      // copy would outlive it.
+      res.setHeader("Cache-Control", "no-store, private");
+      res.send(file.body);
+    } catch (e: any) {
+      internalError(res, e, "Could not load the document");
+    }
+  });
+
+  /**
+   * POST /api/admin/limit-upgrade-requests/:id/review — approve or refuse.
+   *
+   * ## Why `requireExplicitConfirmation` and not dual control
+   *
+   * Approval grants ₦5,000,000 a day and removes the balance ceiling for one customer, which
+   * is the largest single-admin financial action in the product. The consistent precedent is
+   * `POST /api/admin/kyc/review`, which grants Tier 3 itself — compliance-gated and
+   * permissioned, but not dual-controlled — so requiring two approvers here and not there
+   * would be an inconsistency dressed as rigour.
+   *
+   * What it does carry is the `HIGH_RISK_ACTIONS` confirmation gate: the caller must send
+   * `confirm: true` or receive 428. That defends against the failure this queue actually
+   * invites — a misclick in a list of rows that all look alike — rather than against a rogue
+   * administrator, who is what dual control is for and who is already covered by the audit
+   * entry below.
+   */
+  app.post(
+    "/api/admin/limit-upgrade-requests/:id/review",
+    isAuthenticated,
+    isAdminMiddleware,
+    isComplianceAdminMiddleware,
+    requirePermission("kyc.review"),
+    async (req: any, res) => {
+      try {
+        const id = Number.parseInt(String(req.params.id), 10);
+        if (!Number.isFinite(id)) { res.status(400).json({ message: "Invalid request id" }); return; }
+
+        const action = String(req.body?.action ?? "").toUpperCase();
+        if (action !== "APPROVE" && action !== "REJECT") {
+          res.status(400).json({ message: "action must be APPROVE or REJECT" });
+          return;
+        }
+
+        // Only the approval needs confirming. Refusing changes no limits and is itself
+        // reversible by the customer reapplying, so gating it would be friction with no
+        // corresponding risk.
+        if (action === "APPROVE" && req.body?.confirm !== true) {
+          res.status(428).json({
+            code: "CONFIRMATION_REQUIRED",
+            message:
+              `Granting Premium VIP raises this customer's daily limit to ` +
+              `₦${PREMIUM_VIP_GRANT.dailyNgn.toLocaleString("en-NG")} and removes their maximum ` +
+              `balance. Re-send with confirm: true to proceed.`,
+          });
+          return;
+        }
+
+        const result = await reviewLimitUpgradeRequest({
+          requestId: id,
+          action,
+          adminId: getUserId(req),
+          reason: req.body?.reason,
+        });
+
+        if (!result.ok) {
+          const status = result.code === "NOT_FOUND" ? 404 : result.code === "REASON_REQUIRED" ? 400 : 409;
+          res.status(status).json({ code: result.code, message: result.message });
+          return;
+        }
+
+        await auditLog(
+          req,
+          result.action === "APPROVE" ? "LIMIT_UPGRADE_APPROVE" : "LIMIT_UPGRADE_REJECT",
+          "user",
+          result.userId,
+          {
+            requestId: id,
+            ...(result.action === "APPROVE"
+              ? { dailyNgn: PREMIUM_VIP_GRANT.dailyNgn, balanceUncapped: true }
+              : { reason: String(req.body?.reason ?? "").trim() }),
+          },
+        );
+
+        /*
+         * Told, always. A decision the customer is not informed of is indistinguishable from
+         * no decision, and this queue can take days. Fire-and-forget: the grant is already
+         * committed and a mail failure must not undo it or fail the admin's request.
+         */
+        const [u] = await db
+          .select({ email: users.email, firstName: users.firstName })
+          .from(users)
+          .where(eq(users.id, result.userId));
+        if (u?.email) {
+          void enqueueEmail({
+            dedupeKey: `limit-upgrade-${result.action.toLowerCase()}:${id}`,
+            to: u.email,
+            userId: result.userId,
+            category: `limit_upgrade_${result.action.toLowerCase()}`,
+            subject:
+              result.action === "APPROVE"
+                ? "Your PulsePay account is now Premium VIP"
+                : "About your limit upgrade request",
+            html:
+              result.action === "APPROVE"
+                ? limitUpgradeApprovedEmailHtml({
+                    firstName: u.firstName || "there",
+                    dailyNgn: PREMIUM_VIP_GRANT.dailyNgn,
+                    perTxnNgn: PREMIUM_VIP_GRANT.perTxnNgn,
+                  })
+                : limitUpgradeRejectedEmailHtml({
+                    firstName: u.firstName || "there",
+                    reason: String(req.body?.reason ?? "").trim(),
+                  }),
+          });
+        }
+
+        res.json({ ok: true, action: result.action });
+      } catch (e: any) {
+        internalError(res, e, "Could not record the review");
+      }
+    },
+  );
 
   /*
    * ── Personal-detail change requests: the review queue ──────────────────────────

@@ -95,15 +95,41 @@ describe("which migrations are allowed to stop the boot", () => {
     { fn: "runCardPciMigration", why: "card credentials at rest" },
     { fn: "runSubscriptionDunningMigration", why: "the recurring biller's uniqueness index" },
     { fn: "runAccountSecurityMigration", why: "lockout and restriction columns" },
+    {
+      fn: "runLimitUpgradeMigration",
+      /*
+       * Fatal for a stronger reason than the others. `assertSpendWithinLimits` selects
+       * `premium_vip_daily_ngn` INSIDE the debit transaction, so if the column is absent that
+       * SELECT raises, the transaction rolls back, and EVERY transfer fails — not just a VIP's.
+       * Discovering that at the first payment rather than at boot would take the product down.
+       */
+      why: "the per-user limit columns the debit transaction reads",
+    },
   ];
 
   for (const { fn, why } of FATAL) {
     it(`${fn} rethrows, because of ${why}`, () => {
       const call = APP.indexOf(`await ${fn}(`);
       expect(call, `${fn} is not called during boot`).toBeGreaterThan(-1);
-      // The `throw e` belongs to the catch block immediately following the call.
-      const following = APP.slice(call, call + 900);
-      expect(following, `${fn} must rethrow to stop the boot`).toContain("throw e;");
+
+      /*
+       * Located STRUCTURALLY rather than by a fixed byte count.
+       *
+       * This used to slice 900 characters after the call and search for `throw e;`. That is the
+       * same brittleness as any offset assertion: adding a migration — or even a comment —
+       * between the call and its catch pushed the rethrow past the window, and the test failed
+       * for a file that was entirely correct.
+       *
+       * The rethrow belongs to this call's own try block, so the check is that the first
+       * `throw e;` after the call is not separated from it by the start of another `try {`.
+       */
+      const rethrow = APP.indexOf("throw e;", call);
+      expect(rethrow, `${fn} must rethrow to stop the boot`).toBeGreaterThan(-1);
+      const between = APP.slice(call, rethrow);
+      expect(
+        between.includes("\n  try {"),
+        `${fn}'s rethrow belongs to a later try block, so its own failure is swallowed`,
+      ).toBe(false);
     });
   }
 
