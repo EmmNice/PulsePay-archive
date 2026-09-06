@@ -55,6 +55,7 @@ import { getFxConfig } from "./fx";
 import * as lifecycle from "./lifecycle";
 import { logSecurityEvent } from "../securityTelemetry";
 import { notifyUser } from "../notifications/notifyUser";
+import { emailCardDeclineFee, emailCardFrozen } from "./emails";
 
 export interface RecordFailureInput {
   cardId: string;
@@ -192,6 +193,37 @@ export async function recordCardFailure(
     });
     feeChargedUsd = charged.chargedUsd;
     outstandingNgn = charged.outstandingNgn;
+
+    /*
+     * Tell the customer about the fee, which nothing did.
+     *
+     * A decline fee is a debit on their statement with no transaction of their own beside
+     * it, and it is the one they dispute. Worse, when the wallet could not cover it the fee
+     * becomes arrears that `feeRecovery.ts` collects out of a top-up made days later — so
+     * without this email a customer funds their wallet and finds money missing, with no
+     * notice of either the fee or the debt.
+     *
+     * Sent for both outcomes and says which. `charged` distinguishes "taken from your
+     * wallet" from "recorded as owed, collected on your next top-up", and the second is the
+     * one that prevents the ambush.
+     *
+     * Separate from the freeze email even though both may arrive together: they answer
+     * different questions, and merging them buries the fee.
+     */
+    if (charged.feeNgn > 0) {
+      await emailCardDeclineFee({
+        userId: card.userId,
+        cardId: card.cardId,
+        providerEventKey: input.providerEventKey,
+        merchant: input.merchantName ?? null,
+        attemptedAmount:
+          input.amount === null || input.amount === undefined ? null : Number(input.amount),
+        attemptedCurrency: input.currency ?? card.currency ?? null,
+        feeUsd: policy.failedTxnFeeUsd,
+        feeNgn: charged.feeNgn,
+        charged: charged.chargedUsd !== null,
+      }).catch(() => {});
+    }
   }
 
   // ── Fraud goes straight to security review, not the counter ──────────────
@@ -205,6 +237,7 @@ export async function recordCardFailure(
     frozen = await applyProtectionThreshold({
       cardId: card.cardId,
       userId: card.userId,
+      failureId,
       policy,
     });
   }
@@ -306,12 +339,37 @@ export async function confirmFailureBillable(args: {
   const category = row.category as FailureCategory;
 
   if (policy.failedTxnFeeUsd > 0) {
-    await chargeFailedTransactionFee({
+    const charged = await chargeFailedTransactionFee({
       failureId: row.id,
       userId: row.userId,
       cardId: row.cardId,
       feeUsd: policy.failedTxnFeeUsd,
     });
+
+    /*
+     * The same notice as in `recordCardFailure`, because this is the same charge arriving
+     * by a different route: the decline was recorded with no fee information, and the
+     * provider has now confirmed one. Omitting it here would mean the fee a customer is
+     * told about depends on whether their provider reported the charge in the decline
+     * webhook or in a later one, which is invisible to them and not a distinction they
+     * should be able to feel.
+     *
+     * The dedupe key is the decline's `providerEventKey` in both paths, so a decline that
+     * somehow travels both routes still produces one email.
+     */
+    if (charged.feeNgn > 0) {
+      await emailCardDeclineFee({
+        userId: row.userId,
+        cardId: row.cardId,
+        providerEventKey: row.providerEventKey,
+        merchant: row.merchantName,
+        attemptedAmount: row.amount === null ? null : Number(row.amount),
+        attemptedCurrency: row.currency,
+        feeUsd: policy.failedTxnFeeUsd,
+        feeNgn: charged.feeNgn,
+        charged: charged.chargedUsd !== null,
+      }).catch(() => {});
+    }
   }
 
   let frozen = false;
@@ -323,6 +381,7 @@ export async function confirmFailureBillable(args: {
     frozen = await applyProtectionThreshold({
       cardId: row.cardId,
       userId: row.userId,
+      failureId: row.id,
       policy,
     });
   }
@@ -351,10 +410,19 @@ async function chargeFailedTransactionFee(args: {
   userId: string;
   cardId: string;
   feeUsd: number;
-}): Promise<{ chargedUsd: number | null; outstandingNgn: number | null }> {
+}): Promise<{ chargedUsd: number | null; outstandingNgn: number | null; feeNgn: number }> {
   const fx = await getFxConfig(db);
+  /*
+   * Returned regardless of the outcome, so the caller can state the amount in the email
+   * without converting a second time.
+   *
+   * The alternative — recompute `feeUsd * baseRate` at the call site — reads the FX config
+   * again and can therefore land on a different rate than the one actually charged, which
+   * would put a number in the customer's email that does not match the number on their
+   * statement. There is exactly one conversion, and this is it.
+   */
   const feeNgn = parseFloat((args.feeUsd * fx.baseRate).toFixed(2));
-  if (!(feeNgn > 0)) return { chargedUsd: null, outstandingNgn: null };
+  if (!(feeNgn > 0)) return { chargedUsd: null, outstandingNgn: null, feeNgn: 0 };
 
   try {
     const result = await db.transaction(async (tx) => {
@@ -400,7 +468,7 @@ async function chargeFailedTransactionFee(args: {
           feeTransactionId: result.transactionId,
         })
         .where(eq(cardFailures.id, args.failureId));
-      return { chargedUsd: args.feeUsd, outstandingNgn: null };
+      return { chargedUsd: args.feeUsd, outstandingNgn: null, feeNgn };
     }
   } catch (err) {
     console.error(
@@ -415,7 +483,7 @@ async function chargeFailedTransactionFee(args: {
     .set({ customerFeeUsd: args.feeUsd.toFixed(2), outstandingFeeNgn: feeNgn.toFixed(2) })
     .where(eq(cardFailures.id, args.failureId));
 
-  return { chargedUsd: null, outstandingNgn: feeNgn };
+  return { chargedUsd: null, outstandingNgn: feeNgn, feeNgn };
 }
 
 /**
@@ -428,6 +496,13 @@ async function chargeFailedTransactionFee(args: {
 async function applyProtectionThreshold(args: {
   cardId: string;
   userId: string;
+  /**
+   * The `card_failures` row that produced this call.
+   *
+   * Used as the notification's episode identifier, and it has to come from here because
+   * nothing else in scope is unique per freeze. See the dedupe-key comment below.
+   */
+  failureId: number;
   policy: Awaited<ReturnType<typeof cardFailurePolicy>>;
 }): Promise<boolean> {
   const { cardId, policy } = args;
@@ -588,6 +663,28 @@ async function applyProtectionThreshold(args: {
      * than silence. `notifyUser` swallows its own delivery failures, and a push that cannot
      * be delivered must not make the freeze look like it failed — hence `.catch`.
      */
+    /*
+     * Email as well as push, gated on the same `causedThisFreeze`.
+     *
+     * Both channels, not one, because they fail for different people. Push reaches nobody
+     * who has not installed the mobile app, nobody whose token Expo has disabled, and
+     * nobody who declined the permission prompt — and a card that has silently stopped
+     * working is exactly the event those customers most need to hear about. Email reaches
+     * everyone, because an address is mandatory at signup.
+     *
+     * Queued rather than sent, so a slow mail host cannot hold up the freeze path, and a
+     * provider outage cannot lose the notice. Shares the streak-based episode key with the
+     * push above so the two channels dedupe identically — a customer who gets one email and
+     * four pushes has been told five times about one fault.
+     */
+    if (causedThisFreeze) {
+      await emailCardFrozen({
+        userId: args.userId,
+        cardId,
+        episodeKey: `failure-${args.failureId}`,
+      }).catch(() => {});
+    }
+
     if (causedThisFreeze) await notifyUser({
       userId: args.userId,
       title: "Card paused",
@@ -598,15 +695,22 @@ async function applyProtectionThreshold(args: {
       channelId: "security",
       data: { url: "/cards" },
       /*
-       * Keyed on the STREAK, not the day.
+       * Keyed on the FAILURE ROW, not the streak and not the day.
        *
-       * The streak resets when the customer tops up, so a card that is frozen, funded, and
-       * frozen again is a genuinely new event and must notify again — a date-based key would
-       * have swallowed the second one. Repeated declines within one streak still collapse,
-       * because the streak only advances while the card is already frozen and there is
-       * nothing new to tell them.
+       * The streak was wrong, and a test written for the email version of this notice is
+       * what proved it. A top-up resets the streak to zero, so the decline that freezes the
+       * card the second time also has `streak === 1` — producing the identical dedupe key,
+       * which `push_outbox`'s unique index then rejects. The comment that used to sit here
+       * claimed the reset was what made the second episode notify; the reset is precisely
+       * what made it silent. A customer whose card was frozen, funded and frozen again was
+       * told once.
+       *
+       * `failureId` is the primary key of the `card_failures` row being processed, so it is
+       * unique per decline and monotonic. One notification per episode is enforced by
+       * `causedThisFreeze` above — the gate that already exists — and this key does what a
+       * dedupe key should: stop a literal redelivery of the same event, and nothing else.
        */
-      dedupeKey: `card-protection-freeze:${cardId}:streak-${streak}`,
+      dedupeKey: `card-protection-freeze:${cardId}:failure-${args.failureId}`,
     }).catch((err) => {
       console.error(
         `[CardFailure] froze ${cardId} but could not notify ${args.userId}: ` +

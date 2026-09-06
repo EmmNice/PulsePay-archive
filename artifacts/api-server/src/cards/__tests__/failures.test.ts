@@ -90,6 +90,7 @@ const FEE_NGN = 1650;
 
 async function resetDb() {
   await client.exec(`
+    DROP TABLE IF EXISTS email_outbox;
     DROP TABLE IF EXISTS card_failures;
     DROP TABLE IF EXISTS transactions;
     DROP TABLE IF EXISTS card_settings;
@@ -97,7 +98,10 @@ async function resetDb() {
     DROP TABLE IF EXISTS wallets;
     DROP TABLE IF EXISTS users;
 
-    CREATE TABLE users (id varchar PRIMARY KEY);
+    -- email and first_name are here because the freeze and decline-fee emails look the
+    -- customer up. Without them the lookup throws, cards/emails.ts swallows it as designed,
+    -- and every email assertion below would pass by never being reached.
+    CREATE TABLE users (id varchar PRIMARY KEY, email varchar, first_name varchar);
     CREATE TABLE wallets (
       id serial PRIMARY KEY,
       user_id varchar NOT NULL,
@@ -167,7 +171,30 @@ async function resetDb() {
     CREATE UNIQUE INDEX card_failures_provider_event_idx
       ON card_failures (provider, provider_event_key);
 
-    INSERT INTO users (id) VALUES ('${USER}');
+    -- The email queue. Present so the notices are asserted against real rows rather than
+    -- against a mock of the thing under test.
+    CREATE TABLE email_outbox (
+      id serial PRIMARY KEY,
+      dedupe_key text NOT NULL UNIQUE,
+      user_id varchar,
+      to_address text NOT NULL,
+      subject text NOT NULL,
+      html text NOT NULL,
+      text_body text,
+      from_address text,
+      reply_to text,
+      category varchar(48) NOT NULL,
+      status varchar(16) NOT NULL DEFAULT 'pending',
+      attempts integer NOT NULL DEFAULT 0,
+      next_attempt_at timestamp NOT NULL DEFAULT now(),
+      last_error text,
+      provider_message_id text,
+      sent_at timestamp,
+      claimed_at timestamp,
+      created_at timestamp NOT NULL DEFAULT now()
+    );
+
+    INSERT INTO users (id, email, first_name) VALUES ('${USER}', 'ada@example.com', 'Ada');
     INSERT INTO wallets (user_id, balance) VALUES ('${USER}', '50000.00');
     INSERT INTO virtual_cards (user_id, card_id, masked_number, currency, balance, status, provider)
       VALUES ('${USER}', '${CARD}', '•••• 4242', 'USD', '10.00', 'active', 'swerv');
@@ -180,6 +207,14 @@ async function rows(sql: string): Promise<Record<string, unknown>[]> {
 async function walletBalance(): Promise<number> {
   const [w] = await rows(`SELECT balance FROM wallets WHERE user_id = '${USER}'`);
   return parseFloat(String(w.balance));
+}
+/** Queued email, oldest first. Asserted against the real table, not a spy. */
+async function queuedEmails(category?: string): Promise<Record<string, unknown>[]> {
+  return rows(
+    `SELECT category, dedupe_key, subject, to_address, html FROM email_outbox ${
+      category ? `WHERE category = '${category}'` : ""
+    } ORDER BY id`,
+  );
 }
 
 /** A billable insufficient-funds decline — the one that counts. */
@@ -201,7 +236,30 @@ beforeEach(async () => {
   await resetDb();
   transitions.length = 0;
   securityEvents.length = 0;
+  /*
+   * Cleared globally, not just in the two describes that used to do it locally.
+   *
+   * `resetDb` drops and recreates `card_failures`, so its serial restarts at 1 and failure
+   * ids REPEAT across test cases — while `notifiedKeys` persisted for the whole file. A
+   * dedupe key containing a failure id would therefore be seen as a duplicate of one from an
+   * earlier test and silently dropped, which looks exactly like the notification not being
+   * sent. Production ids are monotonic for the life of the table; this restores that
+   * property per case instead of leaving a suite-wide artefact that can only mislead.
+   */
+  notifications.length = 0;
+  notifiedKeys.clear();
   transitionShouldFail = false;
+  /*
+   * Reset globally, because it was a trap.
+   *
+   * One test sets `notifyShouldFail = true` to prove a freeze survives a broken push, and it
+   * was only cleared by a `beforeEach` scoped to that test's own describe. Every case added
+   * BELOW that block therefore ran with a push mock that throws — silently, because the
+   * production call site swallows push failures by design. The symptom is a notification
+   * assertion that fails for a reason nowhere near the code under test, which is exactly what
+   * happened to the cases at the end of this file.
+   */
+  notifyShouldFail = false;
   vi.spyOn(console, "log").mockImplementation(() => {});
   vi.spyOn(console, "warn").mockImplementation(() => {});
   vi.spyOn(console, "error").mockImplementation(() => {});
@@ -943,5 +1001,181 @@ describe("the protective freeze notifies the customer", () => {
     notifyShouldFail = true;
     const last = await reachThreshold("n_pushdown");
     expect(last!.frozen).toBe(true);
+  });
+});
+
+
+// ── Email notices ────────────────────────────────────────────────────────────
+//
+// Asserted against real `email_outbox` rows rather than a mocked `queueEmail`, because the
+// property that matters is the dedupe key — and a mock would happily accept two rows with
+// the same key, which is exactly the bug the unique index exists to prevent.
+//
+// These emails were absent entirely before this suite grew these cases. A protective freeze
+// notified by push only, which reaches nobody without the mobile app installed; and a
+// decline fee — a debit with no transaction of the customer's own beside it, collected out
+// of a later top-up when the wallet was short — was never announced at all.
+
+describe("customer email notices", () => {
+  it("emails the decline fee, naming the merchant and the amount charged", async () => {
+    await failures.recordCardFailure(billableNsf("ref_email_1"));
+
+    const [mail] = await queuedEmails("card_decline_fee");
+    expect(mail, "a billable decline must tell the customer about the fee").toBeTruthy();
+    expect(mail.to_address).toBe("ada@example.com");
+    expect(String(mail.subject)).toContain("declined");
+    expect(String(mail.html)).toContain("Google Inc");
+    // The last four from `masked_number`, never the provider's card id — which is not a
+    // card number and matches nothing on the customer's statement.
+    expect(String(mail.html)).toContain("4242");
+    expect(String(mail.html)).toContain("Ada");
+  });
+
+  it("keys the fee email on the provider's event key, so a redelivery cannot mail twice", async () => {
+    await failures.recordCardFailure(billableNsf("ref_email_dupe"));
+    await failures.recordCardFailure(billableNsf("ref_email_dupe"));
+
+    expect(await queuedEmails("card_decline_fee")).toHaveLength(1);
+    expect((await queuedEmails("card_decline_fee"))[0].dedupe_key).toBe(
+      "card-decline-fee:ref_email_dupe",
+    );
+  });
+
+  it("tells the customer the fee is owed, not taken, when the wallet cannot cover it", async () => {
+    /*
+     * The ambush this prevents. The fee becomes arrears that feeRecovery.ts collects from a
+     * top-up days later, so without this wording a customer funds their wallet, finds money
+     * missing, and has been told about neither the fee nor the debt.
+     */
+    await client.exec(`UPDATE wallets SET balance = '0.00' WHERE user_id = '${USER}'`);
+    await failures.recordCardFailure(billableNsf("ref_email_nsf"));
+
+    const [mail] = await queuedEmails("card_decline_fee");
+    expect(mail).toBeTruthy();
+    expect(String(mail.html)).toContain("outstanding");
+    expect(String(mail.html)).toContain("next time you top up");
+    // And must NOT claim it was taken, because it was not.
+    expect(String(mail.subject)).not.toContain("charged to wallet");
+  });
+
+  it("emails the freeze alongside the push, keyed on the failure that caused it", async () => {
+    await failures.recordCardFailure(billableNsf("ref_freeze_email"));
+
+    const [mail] = await queuedEmails("card_frozen");
+    expect(mail, "a protective freeze must reach customers without the app").toBeTruthy();
+    expect(String(mail.subject)).toContain("paused");
+    expect(String(mail.html)).toContain("4242");
+    // Names the remedy, not the mechanism. A customer can act on "top up"; they can do
+    // nothing with a rolling-window threshold.
+    expect(String(mail.html)).toContain("top up");
+
+    /*
+     * Keyed on the card_failures row, and NOT on the decline streak.
+     *
+     * The streak was the original key and it was wrong, on both channels. A top-up resets
+     * it to zero, so the decline that freezes the card a second time also has `streak === 1`
+     * — the identical key, which the outbox's unique index then rejects, so the second
+     * freeze is silent. The next case proves that; this one pins the shape.
+     */
+    expect(String(mail.dedupe_key)).toMatch(/^card-frozen:.+:failure-\d+$/);
+    expect(String(mail.dedupe_key)).not.toContain("streak");
+
+    // Both channels fire for one freeze, and both key on the same episode.
+    const push = notifications.filter((n) => n.dedupeKey.startsWith("card-protection-freeze:"));
+    expect(push).toHaveLength(1);
+    expect(push[0].dedupeKey).toContain("failure-");
+  });
+
+  it("says the money is safe, because a frozen card reads as a frozen account", async () => {
+    await failures.recordCardFailure(billableNsf("ref_freeze_safe"));
+    const [mail] = await queuedEmails("card_frozen");
+    expect(String(mail.html)).toContain("Your money is safe");
+  });
+
+  it("does not email the freeze again while the card stays frozen", async () => {
+    /*
+     * A merchant retrying against an empty card re-enters this path with the card already
+     * frozen. Four emails about one fault reads as four faults — the mistake the push
+     * implementation made before the episode key was introduced.
+     */
+    await failures.recordCardFailure(billableNsf("ref_retry_1"));
+    await failures.recordCardFailure(billableNsf("ref_retry_2"));
+    await failures.recordCardFailure(billableNsf("ref_retry_3"));
+
+    expect(await queuedEmails("card_frozen")).toHaveLength(1);
+    // The fee, however, is charged and announced every time — each retry costs real money.
+    expect((await queuedEmails("card_decline_fee")).length).toBe(3);
+  });
+
+  it("notifies a genuinely new freeze after the customer tops up", async () => {
+    /*
+     * The regression this suite found in shipped code.
+     *
+     * A top-up resets the streak, so the decline that freezes the card the second time
+     * carries `streak === 1` exactly as the first one did. Keyed on the streak, both
+     * episodes produce `…:streak-1`, the unique index rejects the second, and a customer
+     * whose card was frozen, funded, and frozen again is told once — about the first one.
+     *
+     * Both channels are asserted, because both had the bug.
+     */
+    await failures.recordCardFailure(billableNsf("ref_episode_a"));
+    await failures.resetConsecutiveDeclines(CARD);
+    await client.exec(
+      `UPDATE virtual_cards SET status = 'active', freeze_reason = NULL WHERE card_id = '${CARD}'`,
+    );
+    await failures.recordCardFailure(billableNsf("ref_episode_b"));
+
+    expect(await queuedEmails("card_frozen")).toHaveLength(2);
+    expect(
+      notifications.filter((n) => n.dedupeKey.startsWith("card-protection-freeze:")),
+    ).toHaveLength(2);
+  });
+
+  it("sends no email for a failure that costs the customer nothing", async () => {
+    /*
+     * A timeout is our problem, not theirs. Emailing about it would charge a customer's
+     * attention for an outage they did not cause and cannot act on.
+     */
+    await failures.recordCardFailure({
+      cardId: CARD,
+      provider: "swerv",
+      providerEventKey: "ref_timeout",
+      providerReason: "Request timed out",
+      amount: 5,
+      currency: "USD",
+      merchantName: "Netflix",
+      providerCharges: 0,
+    });
+
+    expect(await queuedEmails("card_decline_fee")).toHaveLength(0);
+    expect(await queuedEmails("card_frozen")).toHaveLength(0);
+  });
+
+  it("never puts a full card number in an email", async () => {
+    /*
+     * An email is a plaintext copy on a mail server we do not control. Full details are
+     * revealed in-app behind a PIN step-up, and no template here may carry them.
+     */
+    await failures.recordCardFailure(billableNsf("ref_pan"));
+    for (const mail of await queuedEmails()) {
+      const html = String(mail.html);
+      expect(html).not.toMatch(/\b\d{13,19}\b/);
+      // Nor the provider's card identifier, which is not a card number and helps nobody.
+      expect(html).not.toContain(CARD);
+    }
+  });
+
+  it("does not let a broken mailer stop the fee or the freeze", async () => {
+    /*
+     * The contract every call site here depends on. These emails sit inside the freeze path,
+     * and a mailer that can abort a freeze is a far worse defect than a missing email.
+     */
+    await client.exec(`DROP TABLE email_outbox`);
+
+    const result = await failures.recordCardFailure(billableNsf("ref_no_outbox"));
+    expect(result!.feeChargedUsd).toBe(1);
+    expect(await walletBalance()).toBe(50000 - FEE_NGN);
+    const [card] = await rows(`SELECT status FROM virtual_cards WHERE card_id = '${CARD}'`);
+    expect(card.status).toBe("frozen");
   });
 });
