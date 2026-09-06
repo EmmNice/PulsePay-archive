@@ -24,7 +24,12 @@ import { AutoRenewToggle } from '@/components/AutoRenewToggle';
 import { buildAutoRenewPayload, type AutoRenewFrequency } from '@/lib/autoRenew';
 import { PhoneBillerBar } from '@/components/PhoneBillerBar';
 import { DataBundleSheet, describePlan, planPricing } from '@/components/DataBundleSheet';
-import { detectNetwork, networkLabel, normaliseNetworkName } from '@workspace/nigeria';
+import {
+  detectNetwork,
+  isCompleteNigerianMsisdn,
+  networkLabel,
+  normaliseNetworkName,
+} from '@workspace/nigeria';
 import { ProviderMark } from '@/components/ProviderMark';
 import { NETWORK_BRANDS } from '@/lib/providerBrands';
 import { isTransportFailure } from '@/lib/errors';
@@ -188,7 +193,30 @@ export default function DataPlansScreen() {
   // `phoneReady` gate. Querying on every keystroke would hammer the provider
   // and show a catalogue for the wrong number halfway through typing.
   const digits = phoneNumber.replace(/\D/g, '');
-  const phoneReady = digits.length >= 11;
+  /*
+   * VALID, not merely eleven digits long.
+   *
+   * This was `digits.length >= 11`, and counting digits is not the same as knowing a number is
+   * real. `90415728272` is eleven digits and is not a Nigerian mobile number — it has no leading
+   * `0` and no `234`, so its national part is eleven digits where every Nigerian MSISDN has ten.
+   *
+   * What the customer saw was worse than a rejection. `localPrefix` has nothing to strip from
+   * that string, so it takes the first three digits, prepends a zero, and confidently reports
+   * `0904` → **Airtel**; the screen then queried the provider, which of course could not resolve
+   * the number, and rendered *"We could not load data bundles just now. Please try again
+   * shortly."* So a typo was presented as a provider outage, with an invitation to retry
+   * something that can never succeed.
+   *
+   * `isCompleteNigerianMsisdn` already encoded the correct rule and was exported and unused —
+   * every gate in the app counted digits instead. Using it is the whole fix.
+   */
+  const phoneValid = isCompleteNigerianMsisdn(phoneNumber);
+  const phoneReady = phoneValid;
+  /*
+   * Long enough to have finished typing, but not a real number. Distinguished from "still
+   * typing" so the message names the actual problem instead of staying silent.
+   */
+  const phoneLooksWrong = digits.length >= 11 && !phoneValid;
 
   /*
    * Numbers this customer has bought data or airtime for before.
@@ -250,7 +278,14 @@ export default function DataPlansScreen() {
 
   /** Validate, then hand over to the PIN step. Nothing is sent from here. */
   const handleBuy = () => {
-    if (!phoneNumber || digits.length < 11) { setError('Enter a valid phone number'); return; }
+    /*
+     * The same validity check as the catalogue gate, not a length check. `digits.length < 11`
+     * passed `90415728272` — eleven digits, no leading zero, not a Nigerian number.
+     */
+    if (!isCompleteNigerianMsisdn(phoneNumber)) {
+      setError('That is not a Nigerian mobile number. It should be 11 digits starting with 0.');
+      return;
+    }
     if (!network) { setError('Choose the network for this number'); return; }
     if (!planId) { setError('Select a data plan'); return; }
     setError('');
@@ -455,6 +490,25 @@ export default function DataPlansScreen() {
             hardcoded list. Showing prices we cannot honour is how a customer
             gets debited for a bundle that never arrives.
           */}
+          {/*
+            The number itself is wrong — say so, and do not blame the provider.
+
+            This branch is why the gate above had to become a validity check rather than a length
+            check. Without it, an eleven-digit non-number fell through to the "Data plans
+            unavailable / try again shortly" panel below, which is a sentence about OUR provider
+            being unreachable. The customer retries, gets the same thing, and concludes the app is
+            broken — when the only problem is a missing leading zero that nothing pointed at.
+          */}
+          {phoneLooksWrong && (
+            <View style={[styles.notice, { borderColor: colors.destructive, backgroundColor: `${colors.destructive}12` }]}>
+              <Text style={[styles.noticeTitle, { color: colors.foreground }]}>Check this number</Text>
+              <Text style={[styles.noticeText, { color: colors.mutedForeground }]}>
+                That is not a Nigerian mobile number. It should be 11 digits starting with 0 — for
+                example 0803, 0806 or 0904.
+              </Text>
+            </View>
+          )}
+
           {phoneReady && !catalogueQ.isLoading && !catalogueQ.data?.available && (
             <View style={[styles.notice, { borderColor: colors.warning, backgroundColor: `${colors.warning}12` }]}>
               <Text style={[styles.noticeTitle, { color: colors.foreground }]}>Data plans unavailable</Text>
@@ -577,9 +631,17 @@ export default function DataPlansScreen() {
             title={
               chosenPlan
                 ? `Pay ₦${(chosenPlan.payable ?? chosenPlan.price).toLocaleString()} · ${chosenPlan.size}`
-                : !phoneReady
-                  ? 'Enter phone number'
-                  : 'Select data bundle'
+                : /*
+                   * "Check the phone number" rather than "Enter phone number" once something has
+                   * been typed. Telling a customer who has just typed eleven digits to enter a
+                   * phone number reads as the app not having noticed, so the one state that used
+                   * to be silently wrong now names itself.
+                   */
+                  phoneLooksWrong
+                  ? 'Check the phone number'
+                  : !phoneReady
+                    ? 'Enter phone number'
+                    : 'Select data bundle'
             }
             onPress={chosenPlan ? handleBuy : () => setSheetOpen(true)}
             loading={loading}
