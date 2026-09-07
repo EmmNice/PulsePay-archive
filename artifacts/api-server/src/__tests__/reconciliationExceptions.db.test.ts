@@ -75,7 +75,9 @@ beforeAll(async () => {
       status text NOT NULL DEFAULT 'completed',
       note text,
       created_at timestamp DEFAULT now(),
-      bill_provider text
+      bill_provider text,
+      meter_token                   text,
+      meter_token_at                timestamp
     );
     CREATE TABLE platform_revenue (
       id serial PRIMARY KEY,

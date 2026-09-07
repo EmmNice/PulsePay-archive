@@ -458,6 +458,8 @@ describe("the CSV export survives a dispute", () => {
       description: "airtime via vtpass",
     },
     providerCostNote: "The provider's own figure for this vend, not an estimate.",
+    meterToken: "0123 4567 8901 2345 6789",
+    meterTokenAt: "2026-09-07T08:40:00.000Z",
     refundLeg: {
       transactionId: 2,
       amount: "1000.00",
@@ -507,6 +509,17 @@ describe("the CSV export survives a dispute", () => {
       }),
     );
     expect(csv).toContain('"bill","providerCostNote","9PSB VAS does not report what a vend cost."');
+  });
+
+  it("carries the electricity token, which is the answer to an electricity dispute", () => {
+    /*
+     * "Did the customer receive what they paid for" is not answered by the ledger status. A row can be
+     * `completed` with no token, which is a customer debited for nothing they can use — so the token
+     * travels with the export that gets attached to their complaint.
+     */
+    const csv = traceToCsv(trace({ billReconciliation: billLeg }));
+    expect(csv).toContain('"bill","meterToken","0123 4567 8901 2345 6789"');
+    expect(csv).toContain('"bill","meterTokenAt","2026-09-07T08:40:00.000Z"');
   });
 
   it("adds no bill sections to a transaction that is not a bill", () => {

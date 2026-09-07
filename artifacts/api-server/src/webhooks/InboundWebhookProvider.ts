@@ -74,7 +74,23 @@ export interface NormalizedInboundEvent {
    * This exists because 9PSB's QR settlement payload is undocumented — we know
    * a shape we have never seen can arrive carrying real money.
    */
-  kind: "bank_credit" | "card_credit" | "account_upgrade" | "reversal" | "ignored" | "unrecognised";
+  /**
+   * `meter_token` moves NO money and must never reach the crediting path.
+   *
+   * It is 9PSB's asynchronous delivery of a prepaid electricity token — a notification about a vend we
+   * initiated and have already debited, not an inbound payment. It is in this union rather than being
+   * handled by its own route so that it inherits the authentication, the receipt row, the
+   * unique-index idempotency mutex and the provider's exact ack envelope; the handler dispatches it
+   * before anything money-related and returns.
+   */
+  kind:
+    | "bank_credit"
+    | "card_credit"
+    | "account_upgrade"
+    | "reversal"
+    | "meter_token"
+    | "ignored"
+    | "unrecognised";
 
   /**
    * The provider's own unique identifier for this notification. This is the
@@ -115,6 +131,20 @@ export interface NormalizedInboundEvent {
    * used to locate the transfer being reversed.
    */
   reversalOriginalRef?: string;
+
+  /**
+   * meter_token only — the prepaid electricity token, and who it is for.
+   *
+   * `meterToken` is the value the customer types into their meter, so it is the one field in any
+   * webhook payload that is directly worth money to whoever reads it. It is never logged in full.
+   */
+  meterToken?: string;
+  /** The meter/account number 9PSB vended against, for the audit trail. */
+  meterCustomerId?: string;
+  /** The name on the meter, as the provider has it. Used only to corroborate, never to match. */
+  meterCustomerName?: string;
+  /** The biller (disco) 9PSB attributes the vend to. */
+  meterBillerId?: string;
 
   /** Raw payload, persisted for audit. */
   raw: unknown;

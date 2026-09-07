@@ -103,6 +103,69 @@ export function billReference(kind: BillKind, txId: number): string {
   return ref;
 }
 
+/**
+ * The inverse of `billReference`: which transaction does this 9PSB reference name?
+ *
+ * ── WHY THIS HAS TO BE STRICT ────────────────────────────────────────────────
+ * The only caller is the `meterToken` webhook, which uses the answer to decide whose ledger row
+ * receives an electricity token. A wrong answer writes one customer's token onto another customer's
+ * transaction — handing over something worth money and losing it for the person who paid. So every
+ * check below is a refusal rather than a coercion, and anything unrecognised returns `null`.
+ *
+ * The forward direction is a pure function of `(kind, txId)` and the reverse is only possible because
+ * of that. It is deliberately NOT a database lookup on `gateway_transaction_reference`: the webhook
+ * may arrive before our own write has landed for a vend that is still in flight, which is exactly the
+ * case this exists to serve.
+ *
+ * ── THE `PPY-` PREFIX ────────────────────────────────────────────────────────
+ * 9PSB stores our reference with a `PPY-` prefix of their own. It is visible in their error messages —
+ * a status requery for `9PA9065627000001` answers
+ *
+ *     Transaction with reference 'PPY-9PA9065627000001' not found
+ *
+ * — so a notification they generate from their own records can carry the prefixed form, while
+ * everything we send and requery uses the bare one. Stripping it is therefore not defensive
+ * programming; it is the difference between recognising their notification and dropping it. Matched
+ * case-insensitively because their casing is not something we control or have been promised.
+ */
+export function transactionIdFromBillReference(raw: string | null | undefined): number | null {
+  let ref = String(raw ?? "").trim();
+  if (!ref) return null;
+
+  // Their prefix, if present. Only ONE, and only at the start.
+  ref = ref.replace(/^PPY-/i, "");
+
+  if (ref.length !== PSB_REFERENCE_LENGTH) return null;
+  if (!ref.startsWith("9P")) return null;
+
+  /*
+   * The kind letter must be one we actually mint. An unknown letter means this reference was not built
+   * by `billReference`, and guessing past that point is how a token lands on an unrelated row.
+   */
+  const letter = ref[2]!;
+  const known = Object.values(KIND_PREFIX) as string[];
+  if (!known.includes(letter)) return null;
+
+  const digits = ref.slice(3);
+  // Digits only. `Number("1e5")` is 100000 and `Number(" 12 ")` is 12; neither is a transaction id.
+  if (!/^\d+$/.test(digits)) return null;
+
+  const id = Number.parseInt(digits, 10);
+  if (!Number.isSafeInteger(id) || id <= 0) return null;
+  return id;
+}
+
+/** Which product a 9PSB reference names, for logging and for refusing a token on a non-electricity row. */
+export function billKindFromReference(raw: string | null | undefined): BillKind | null {
+  let ref = String(raw ?? "").trim().replace(/^PPY-/i, "");
+  if (ref.length !== PSB_REFERENCE_LENGTH || !ref.startsWith("9P")) return null;
+  const letter = ref[2]!;
+  for (const [kind, prefix] of Object.entries(KIND_PREFIX)) {
+    if (prefix === letter) return kind as BillKind;
+  }
+  return null;
+}
+
 // ── Product-code mapping (admin-configurable, stored in bank_controls) ─────────
 //
 // 9PSB's discovery flow is categories → billers → fields (unlike Flutterwave's

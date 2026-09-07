@@ -14,6 +14,7 @@ import { runPndMigration } from "./migrate_pnd";
 import { runHighValueMigration } from "./migrate_high_value";
 import { runBillProviderMigration } from "./migrate_bill_provider";
 import { runReconciliationMigration } from "./migrate_reconciliation";
+import { runMeterTokenMigration } from "./migrate_meter_token";
 import { runBroadcastMigration } from "./migrate_broadcasts";
 import { drainOutbox, pollReceipts, pruneSentOutbox } from "./notifications/worker";
 import { drainEmailOutbox, pruneSentEmailOutbox } from "./email/worker";
@@ -1168,6 +1169,11 @@ app.use("/api/", generalApiLimiter);
      * it the reconciler loses its bookkeeping, which is a visibility loss rather than a money loss.
      */
     await runReconciliationMigration();
+    /*
+     * The electricity token column. Non-fatal for the same reason: without it the meterToken webhook
+     * declines to ack and 9PSB retries, so a missing column delays a token rather than losing one.
+     */
+    await runMeterTokenMigration();
   } catch (e) {
     logger.error({ err: e }, "bill_provider migration failed — the VTpass bill fallback will not vend, continuing to serve");
   }

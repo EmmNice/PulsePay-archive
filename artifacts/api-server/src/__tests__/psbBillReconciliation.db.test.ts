@@ -93,7 +93,9 @@ beforeAll(async () => {
       created_at                    timestamp NOT NULL DEFAULT now(),
       assigned_admin_id             text,
       transfer_note                 text,
-      bill_provider                 text
+      bill_provider                 text,
+      meter_token                   text,
+      meter_token_at                timestamp
     );
     /* The refund guarantee IS this index, so it is real here rather than mocked. */
     CREATE UNIQUE INDEX uniq_bill_refund_ref

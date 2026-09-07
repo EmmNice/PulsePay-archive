@@ -102,7 +102,17 @@ const DISCLOSURE_FILES = ["Terms.tsx", "Privacy.tsx", "Services.tsx"];
  * inherits by being called `Admin*`. The test below checks each entry really is
  * unreachable from the customer app, so this cannot quietly become a hole.
  */
-const ADMIN_ONLY_FILES = ["pages/Admin.tsx"];
+const ADMIN_ONLY_FILES = [
+  "pages/Admin.tsx",
+  /*
+   * The forensic transaction trace. It names the provider in rendered copy for one specific reason:
+   * when an electricity vend has no meter token, the operator's next action depends on WHICH provider
+   * served it — 9PSB's status endpoint returns no token at all, so a token can only ever arrive on
+   * their meterToken webhook and a requery will not recover it. "Ask our banking partner to resend it"
+   * is not an instruction anybody can act on.
+   */
+  "components/admin/TransactionTrace.tsx",
+];
 
 function isAdminOnly(file: string): boolean {
   // Separators normalised so the comparison holds on Windows as well as POSIX.
@@ -214,6 +224,52 @@ describe("the admin-only exemption cannot leak to customers", () => {
         `${rel} is exempted from the vendor-name rule but the customer app imports it`,
       ).not.toMatch(new RegExp(`import\\(["'][^"']*${moduleName}["']\\)`));
       expect(customerApp).not.toMatch(new RegExp(`from\\s+["'][^"']*pages/${moduleName}["']`));
+    }
+  });
+
+  it("every importer of an exempted file is itself admin-only", () => {
+    /*
+     * The check above only inspects CustomerApp.tsx directly, which was sufficient while every
+     * exemption was a top-level page lazy-loaded from one of the two entry points. It is NOT sufficient
+     * for a component: a component is imported by other modules, and one of those could be reachable
+     * from the customer bundle without CustomerApp.tsx ever naming it.
+     *
+     * So this walks the whole web source and asserts that everything importing an exempted file is
+     * itself admin-only. That is what actually holds the property "these vendor names never reach a
+     * customer", and it is the property the exemption depends on — an exemption whose guard does not
+     * cover the thing being exempted is decoration.
+     */
+    const files = sourceFiles(WEB_SRC);
+    expect(files.length).toBeGreaterThan(10);
+
+    const isAdminReachableOnly = (file: string): boolean => {
+      const p = file.split(sep).join("/");
+      return (
+        isAdminOnly(file) ||
+        p.includes("/components/admin/") ||
+        /\/(Admin[A-Za-z]*|admin)\.(tsx?|ts)$/.test(p) ||
+        p.endsWith("/AdminApp.tsx")
+      );
+    };
+
+    for (const rel of ADMIN_ONLY_FILES) {
+      const base = rel.split("/").pop()!.replace(/\.tsx?$/, "");
+      const offenders: string[] = [];
+      for (const file of files) {
+        if (file.split(sep).join("/").endsWith(`/${rel}`)) continue; // itself
+        const src = readFileSync(file, "utf8")
+          .replace(/\/\*[\s\S]*?\*\//g, " ")
+          .replace(/(^|[^:])\/\/.*$/gm, "$1");
+        // Any static or dynamic import whose specifier ends in this module's name.
+        const imports =
+          new RegExp(`from\\s+["'][^"']*/${base}["']`).test(src) ||
+          new RegExp(`import\\(["'][^"']*/${base}["']\\)`).test(src);
+        if (imports && !isAdminReachableOnly(file)) offenders.push(file);
+      }
+      expect(
+        offenders,
+        `${rel} names a vendor in rendered copy but is imported by non-admin file(s): ${offenders.join(", ")}`,
+      ).toEqual([]);
     }
   });
 

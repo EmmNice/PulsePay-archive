@@ -22,7 +22,7 @@
  */
 
 import type { Request, Response } from "express";
-import { and, eq, lt, sql } from "drizzle-orm";
+import { and, eq, isNull, lt, sql } from "drizzle-orm";
 import { db } from "../db";
 import { creditNoteTag, isDuplicateCreditMarker, isUniqueViolation } from "../idempotency";
 import { users, wallets, transactions, virtualAccounts, webhookLogs, webhookQueue, bankTransfers } from "@workspace/db";
@@ -35,6 +35,7 @@ import { computeInboundFee } from "../fees";
 import { logSecurityEvent, getClientIp } from "../securityTelemetry";
 import { balanceCapFor } from "../limits";
 import { parsePsbUpgradedTier } from "../psb-format";
+import { billKindFromReference, transactionIdFromBillReference } from "../psb-bills";
 
 /**
  * The tier a successful 9PSB §6a `wallet_upgrade` grants when the provider does not
@@ -350,6 +351,29 @@ export async function handleInboundWebhook(
     // ── 5+ Async: confirm, then credit ─────────────────────────────────────
     setImmediate(async () => {
       try {
+        /*
+         * ── VAS METER TOKEN — NO MONEY MOVES HERE ────────────────────────────
+         *
+         * FIRST in this block, and it returns, so a token notification can never reach `confirm()` or
+         * any credit path below. That ordering is the safety property: this is a notification about a
+         * vend WE initiated and have ALREADY debited, not an inbound payment, and the crediting
+         * pipeline below exists to turn provider notifications into money.
+         *
+         * It also does not touch `status`. The reconciler owns whether that vend succeeded, and it
+         * decides on an authenticated server-to-server requery — not on an inbound callback. A token
+         * arriving is strong evidence the vend landed, but "strong evidence" is precisely what this
+         * codebase has learned not to settle money on: 9PSB's callbacks carry no signature, only a
+         * shared Basic Auth credential, so a leaked credential must not be able to mark vends complete.
+         *
+         * What it does is the one thing only it can do: record the token. `billspayment/status` returns
+         * no token at all, so for an electricity vend that did not answer synchronously this webhook is
+         * the ONLY route by which the customer's token can reach us.
+         */
+        if (evt.kind === "meter_token") {
+          await applyMeterToken(evt, tag, markLog, markQueue);
+          return;
+        }
+
         // Account-upgrade notifications move no money.
         if (evt.kind === "account_upgrade") {
           const confirmation = await provider.confirm(evt).catch(() => null);
@@ -1351,4 +1375,179 @@ async function notifyCredit(
       smsCreditAlert(fmtAmt, source, `₦${parseFloat(balance).toLocaleString("en-NG")}`),
     ).catch(() => {});
   }
+}
+
+
+/**
+ * Record a prepaid electricity token that 9PSB delivered asynchronously.
+ * ─────────────────────────────────────────────────────────────────────────────
+ * ## Why this exists at all
+ *
+ * A 9PSB electricity vend was measured returning `202 Transaction in progress` at 20.4 seconds, so
+ * settling later is the NORMAL path for this product, not an edge case. And `billspayment/status`
+ * returns `{ transactionStatus, description }` with no token in it — meaning that for a vend which did
+ * not answer synchronously, THIS WEBHOOK IS THE ONLY WAY THE TOKEN CAN EVER REACH US. There is no
+ * second chance, no requery that would recover it, and no way for a customer to obtain it from the
+ * disco with only a PulsePay reference.
+ *
+ * That is what makes this handler's failure modes worth stating individually.
+ *
+ * ## What it deliberately does NOT do
+ *
+ * It does not move money, does not change `status`, and does not call the provider. A token arriving is
+ * strong evidence the vend landed — and this codebase has already paid for the lesson that acting on
+ * strong evidence is not the same as acting on a verdict. 9PSB's callbacks carry no signature, only a
+ * shared Basic Auth credential, so if that credential leaked, an attacker who could mark vends
+ * `completed` would be able to release held money. They can, at worst, write a wrong token onto a row
+ * an operator will then investigate.
+ *
+ * ## The three refusals
+ *
+ * Each one is `failed` rather than `processed`, which releases the idempotency mutex so 9PSB's retry
+ * gets another attempt. That asymmetry is the whole point: for anything else in this file a released
+ * mutex risks a double credit, but a token is idempotent by nature — writing the same token twice is
+ * writing it once — so retrying costs nothing and NOT retrying costs the customer their electricity.
+ *
+ *   unparseable reference → we cannot tell whose token this is. Guessing would write it onto another
+ *                           customer's transaction, which both loses it for the payer and hands it to
+ *                           somebody else.
+ *   no token in the body  → nothing to record. Acking would tell 9PSB the token was delivered.
+ *   row is not electricity → the reference decoded to an airtime or data transaction. Something is
+ *                           wrong with the correlation and a token does not belong there.
+ */
+async function applyMeterToken(
+  evt: NormalizedInboundEvent,
+  tag: string,
+  markLog: (status: "processed" | "failed" | "skipped", reason?: string) => Promise<void>,
+  markQueue: (status: "done" | "failed", error?: string) => Promise<void>,
+): Promise<void> {
+  const token = String(evt.meterToken ?? "").trim();
+  const reference = evt.merchantRef ?? null;
+
+  /*
+   * Never the token itself in a log line. It is the one field in this payload that is directly worth
+   * money to whoever reads it, and application logs are the least access-controlled place we have.
+   */
+  const shape = token ? `${token.length} chars` : "empty";
+
+  if (!token) {
+    console.error(
+      `${tag} meterToken notification for reference=${reference ?? "none"} carried NO token ` +
+        `(tokenDetails ${shape}). NOT acknowledged as processed so 9PSB retries — this is the only ` +
+        `route by which an asynchronous electricity token can reach us.`,
+    );
+    await markLog("failed", "no_token");
+    await markQueue("failed", "meterToken payload carried no tokenDetails");
+    return;
+  }
+
+  const txId = transactionIdFromBillReference(reference);
+  if (txId === null) {
+    /*
+     * Loud, and it keeps the token in the log — the only exception to the rule above, and a deliberate
+     * one. If we cannot identify the transaction, this line is the sole surviving copy of something a
+     * customer has paid for, and an operator can still match it by meter number and time. Losing it to
+     * a redaction rule would be the more expensive kind of tidiness.
+     */
+    console.error(
+      `${tag} CRITICAL: meterToken notification could not be correlated. reference=` +
+        `${reference ?? "none"} did not decode to a transaction id. Meter=${evt.meterCustomerId ?? "?"} ` +
+        `biller=${evt.meterBillerId ?? "?"} token=${token}. Match this to a transaction by hand.`,
+    );
+    await markLog("failed", "unparseable_reference");
+    await markQueue("failed", `meterToken reference could not be decoded: ${reference ?? "none"}`);
+    return;
+  }
+
+  const kind = billKindFromReference(reference);
+  if (kind !== "electricity") {
+    console.error(
+      `${tag} CRITICAL: meterToken notification decoded to a ${kind ?? "unknown"} transaction ` +
+        `(${reference}, tx ${txId}), not electricity. Refusing to write a token onto it. token=${token}`,
+    );
+    await markLog("failed", "wrong_product");
+    await markQueue("failed", `meterToken reference ${reference} is not an electricity vend`);
+    return;
+  }
+
+  /*
+   * Conditional write: the row must exist, be an electricity vend, and NOT already hold a token.
+   *
+   * `isNull(meterToken)` is what makes this idempotent AND what makes it safe against a provider
+   * resending a stale notification. The first token recorded for a transaction is the one the customer
+   * has already been shown; overwriting it later would change the number under them, and if the second
+   * value were wrong they would be left with a token that opens nothing and no record of the one that
+   * did. First write wins, subsequent ones are reported.
+   */
+  const claimed = await db
+    .update(transactions)
+    .set({ meterToken: token, meterTokenAt: new Date() })
+    .where(
+      and(
+        eq(transactions.id, txId),
+        eq(transactions.type, "electricity"),
+        isNull(transactions.meterToken),
+      ),
+    )
+    .returning({ id: transactions.id });
+
+  if (claimed.length) {
+    console.log(
+      `${tag} meterToken recorded for electricity tx ${txId} (${reference}, ${shape}) — ` +
+        `no money moved, status untouched.`,
+    );
+    await markLog("processed");
+    await markQueue("done");
+    return;
+  }
+
+  /*
+   * Nothing claimed. Either the row already has a token (a retry, which is success), or the row is not
+   * an electricity transaction we hold. Distinguished by reading it, because the two need opposite
+   * responses and answering "processed" to the second would discard a real token.
+   */
+  const [row] = await db
+    .select({ id: transactions.id, type: transactions.type, existing: transactions.meterToken })
+    .from(transactions)
+    .where(eq(transactions.id, txId))
+    .limit(1);
+
+  if (!row) {
+    console.error(
+      `${tag} CRITICAL: meterToken names transaction ${txId} (${reference}) which does not exist. ` +
+        `token=${token}. Match this by hand.`,
+    );
+    await markLog("failed", "no_such_transaction");
+    await markQueue("failed", `meterToken names a transaction that does not exist: ${txId}`);
+    return;
+  }
+
+  if (row.existing) {
+    // A retry, or a duplicate notification. The token is already recorded, so this IS success.
+    const same = row.existing === token;
+    if (!same) {
+      /*
+       * Two DIFFERENT tokens for one transaction. Reported rather than resolved: only a person with
+       * the disco's records can say which one the customer's meter will accept, and picking wrong
+       * leaves them unable to use either.
+       */
+      console.error(
+        `${tag} CONFLICT: electricity tx ${txId} already holds a different token. Keeping the first ` +
+          `(${row.existing.length} chars) and NOT overwriting it with the new one (${shape}). ` +
+          `Confirm with 9PSB which token the meter accepts. new=${token}`,
+      );
+    } else {
+      console.log(`${tag} meterToken for tx ${txId} already recorded — duplicate notification, no change.`);
+    }
+    await markLog("processed");
+    await markQueue("done");
+    return;
+  }
+
+  console.error(
+    `${tag} CRITICAL: meterToken decoded to tx ${txId} but its type is "${row.type}", not electricity. ` +
+      `token=${token}. Match this by hand.`,
+  );
+  await markLog("failed", "wrong_product");
+  await markQueue("failed", `meterToken tx ${txId} is type ${row.type}`);
 }

@@ -86,6 +86,8 @@ export interface BillReconciliationData {
   providerReference: string | null;
   providerStatus: string | null;
   pulsepayStatus: string;
+  meterToken: string | null;
+  meterTokenAt: string | null;
   reconciliationStatus: string | null;
   reconciliationNote: string | null;
   lastRequeryAt: string | null;
@@ -483,6 +485,58 @@ export default function TransactionTrace({
               </p>
             </div>
           )}
+
+          {/*
+            ── The electricity token ────────────────────────────────────────────
+            "Did the customer receive what they paid for" is the first question in an electricity
+            dispute, and the ledger status does not answer it: a row can be `completed` with no token,
+            which is a customer debited for nothing they can use. So the absence is stated rather than
+            being an empty space somebody has to interpret.
+          */}
+          {trace.billReconciliation.pulsepayStatus !== "refunded" &&
+            (trace.billReconciliation.meterToken ? (
+              <div
+                className="rounded-lg border border-emerald-500/40 bg-emerald-500/5 p-3"
+                data-testid="trace-bill-token"
+              >
+                <p className="text-[11px] uppercase tracking-wide text-muted-foreground mb-1">
+                  Meter token delivered
+                </p>
+                <p className="text-sm font-mono font-semibold break-all">
+                  {trace.billReconciliation.meterToken}
+                </p>
+                <p className="text-[11px] text-muted-foreground mt-1">
+                  Received{" "}
+                  {trace.billReconciliation.meterTokenAt
+                    ? new Date(trace.billReconciliation.meterTokenAt).toLocaleString("en-NG", {
+                        timeZone: "Africa/Lagos",
+                      })
+                    : "—"}
+                </p>
+              </div>
+            ) : (
+              trace.billReconciliation.provider === "psb" && (
+                <div
+                  className="rounded-lg border border-border/60 bg-muted/40 p-3"
+                  data-testid="trace-bill-no-token"
+                >
+                  <p className="text-[11px] uppercase tracking-wide text-muted-foreground mb-1">
+                    No meter token recorded
+                  </p>
+                  {/*
+                    The distinction that decides what to do next. 9PSB's status endpoint returns no
+                    token at all, so a token for a vend that settled asynchronously can only ever
+                    arrive by their meterToken webhook — there is no requery that would recover it.
+                  */}
+                  <p className="text-xs text-muted-foreground">
+                    For a prepaid meter this means the customer has nothing to enter. 9PSB's status
+                    endpoint never returns a token, so it can only arrive on their meterToken webhook —
+                    a requery will not recover it. If this vend succeeded, ask 9PSB to resend the token
+                    notification for this reference.
+                  </p>
+                </div>
+              )
+            ))}
 
           {/* The two numbers a bill dispute turns on, side by side. */}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-3 border-t border-border/60">

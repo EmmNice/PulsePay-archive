@@ -74,9 +74,36 @@ export class PsbInboundWebhook implements InboundWebhookProvider {
    * So the payload shape is the source of truth, and the query param is only a
    * hint used when the body is ambiguous.
    */
-  private detectEvent(ctx: InboundWebhookContext): "transfer" | "account-upgrade" | "reversal" | "unknown" {
+  private detectEvent(
+    ctx: InboundWebhookContext,
+  ): "transfer" | "account-upgrade" | "reversal" | "meter-token" | "unknown" {
     const b = ctx.body ?? {};
     const hint = String(ctx.query?.event ?? "").toLowerCase().trim();
+
+    /*
+     * ── VAS METER TOKEN ──────────────────────────────────────────────────────
+     * Checked FIRST, because it is the only 9PSB event that carries an explicit `eventType`, and
+     * because getting it wrong is silent. The payload is
+     *
+     *   { billerId, customerId, customerName, reference, tokenDetails, debitAccount }
+     *
+     * which has no `amount`, no `accountnumber`, and no `accountNumber` + `status` pair. So before this
+     * branch existed it fell through every test above to `unknown`, then failed the `mentionsMoney`
+     * test, and was classified `ignored` — acked 200 with our success envelope and dropped. 9PSB would
+     * have counted the notification delivered and never retried it, and the customer's electricity
+     * token would have been destroyed by a handler that reported success.
+     *
+     * That is not a theoretical ordering concern. This is the ONLY route by which a token can reach us
+     * for a vend that does not answer synchronously, and `billspayment/status` returns no token at all,
+     * so for a slow electricity vend there is no second chance anywhere.
+     *
+     * Two independent discriminators, because either alone is fragile: their documented `eventType`,
+     * and the shape. A payload carrying both a token and a reference is a token notification whatever
+     * it calls itself.
+     */
+    const eventType = String((b as any).eventType ?? "").trim().toLowerCase();
+    const hasTokenShape = str(b.tokenDetails) !== undefined && str(b.reference) !== undefined;
+    if (hint === "meter-token" || eventType === "metertoken" || hasTokenShape) return "meter-token";
 
     // ── Account upgrade ──────────────────────────────────────────────────────
     // Distinctive shape: camelCase `accountNumber` with a status, and no money
@@ -115,6 +142,38 @@ export class PsbInboundWebhook implements InboundWebhookProvider {
   parse(ctx: InboundWebhookContext): NormalizedInboundEvent {
     const b = ctx.body ?? {};
     const event = this.detectEvent(ctx);
+
+    // ── VAS METER TOKEN ──────────────────────────────────────────────────────
+    if (event === "meter-token") {
+      const reference = str(b.reference);
+      return {
+        kind: "meter_token",
+        /*
+         * Their `reference` IS our reference echoed back, so it is already unique per transaction and
+         * stable across retries — which is exactly what the idempotency mutex needs. Namespaced with a
+         * prefix so it cannot collide with an inflow's `nipsessionid` in the same
+         * `(provider, event_ref)` unique index.
+         *
+         * The fallback exists only so a payload missing its reference still gets a stable key and is
+         * recorded rather than silently reprocessed on every retry. It cannot be correlated to a
+         * transaction, and the handler says so loudly instead of guessing.
+         */
+        providerRef: reference
+          ? `metertoken:${reference}`
+          : `metertoken:unknown:${createHash("sha256").update(JSON.stringify(b ?? {})).digest("hex").slice(0, 32)}`,
+        // Kept separate from providerRef: this is the value we decode a transaction id out of.
+        merchantRef: reference,
+        meterToken: str(b.tokenDetails),
+        meterCustomerId: str(b.customerId),
+        meterCustomerName: str(b.customerName),
+        meterBillerId: str(b.billerId),
+        /*
+         * Deliberately NO `amount`. The payload does not carry one, and inventing a zero would put a
+         * money field on an event that moves none — the sort of thing a later reader treats as real.
+         */
+        raw: b,
+      };
+    }
 
     // ── §9b ACCOUNT UPGRADE ────────────────────────────────────────────────
     if (event === "account-upgrade") {

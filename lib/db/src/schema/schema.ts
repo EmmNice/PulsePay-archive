@@ -99,6 +99,20 @@ export const transactions = pgTable("transactions", {
   providerStatus: text("provider_status"),
   /** Why a human is being asked to look, in words rather than a code. */
   reconciliationNote: text("reconciliation_note"),
+  /**
+   * The prepaid electricity token, verbatim.
+   *
+   * TEXT because a meter token's leading zeros are significant — it is read out and typed in, not
+   * calculated with. See api-server/src/migrate_meter_token.ts for why it stopped living inside the
+   * customer-facing `note`, the short version being that `getBillsPaymentStatus` returns no token at
+   * all, so a vend that settles asynchronously had nowhere to record one.
+   *
+   * Written by whichever arrives first — the synchronous purchase reply, or 9PSB's `meterToken`
+   * webhook — and never overwritten once set.
+   */
+  meterToken: text("meter_token"),
+  /** When the token arrived, which for a webhook-settled vend is well after `createdAt`. */
+  meterTokenAt: timestamp("meter_token_at"),
 }, (t) => ({
   /**
    * The customer's ledger, in the order it is always read.
