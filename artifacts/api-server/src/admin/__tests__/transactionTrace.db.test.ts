@@ -53,7 +53,8 @@ beforeAll(async () => {
       id varchar PRIMARY KEY,
       email text,
       first_name text,
-      last_name text
+      last_name text,
+      postal_code                   varchar
     );
     CREATE TABLE wallets (
       id       serial PRIMARY KEY,

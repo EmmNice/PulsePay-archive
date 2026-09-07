@@ -71,7 +71,8 @@ beforeAll(async () => {
       is_suspended boolean DEFAULT false NOT NULL,
       free_transfer_tokens integer DEFAULT 0 NOT NULL,
       created_at timestamp DEFAULT now(),
-      updated_at timestamp DEFAULT now()
+      updated_at timestamp DEFAULT now(),
+      postal_code                   varchar
     );
     CREATE TABLE wallets (
       id serial PRIMARY KEY,

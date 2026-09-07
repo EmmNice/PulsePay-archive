@@ -49,6 +49,14 @@ export default function OnboardingProfileScreen() {
   const [gender, setGender] = useState('');
   const [street, setStreet] = useState('');
   const [city, setCity] = useState('');
+  /*
+   * Postcode. Optional here, required by the USD card issuer.
+   *
+   * Collected on THIS screen because it is the one place the address is written — asking anywhere else
+   * would make a customer enter their address twice. Optional because no naira service needs it: 9PSB
+   * asks for a postcode nowhere.
+   */
+  const [postalCode, setPostalCode] = useState('');
   const [state, setState] = useState('');
   const [lga, setLga] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -71,6 +79,7 @@ export default function OnboardingProfileScreen() {
     setGender(status.personal.gender ?? '');
     setStreet(status.address.street ?? '');
     setCity(status.address.city ?? '');
+    setPostalCode(status.address.postalCode ?? '');
     setState(status.address.state ?? '');
     setLga(status.address.lga ?? '');
     setPrefilled(true);
@@ -101,6 +110,7 @@ export default function OnboardingProfileScreen() {
         gender,
         street: street.trim(),
         ...(city.trim() ? { city: city.trim() } : {}),
+        ...(postalCode.trim() ? { postalCode: postalCode.trim() } : {}),
         state,
         lga,
       }),
@@ -230,6 +240,14 @@ export default function OnboardingProfileScreen() {
           value={city}
           onChangeText={setCity}
           autoCapitalize="words"
+        />
+
+        <FormInput
+          label="Postcode (optional)"
+          placeholder="Only needed for a USD card"
+          value={postalCode}
+          onChangeText={setPostalCode}
+          keyboardType="number-pad"
         />
 
         <SelectField

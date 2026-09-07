@@ -62,6 +62,15 @@ export default function Onboarding() {
   const [city, setCity] = useState("");
   const [state, setState] = useState("");
   const [lga, setLga] = useState("");
+  /*
+   * Postcode. Optional here and required by the USD card issuer.
+   *
+   * Asked on this screen rather than on the card screen because this is the ONE place the address is
+   * written — collecting it anywhere else would mean a customer entering their address twice. Optional
+   * because no naira service needs it: 9PSB asks for a postcode nowhere, so making it mandatory would
+   * tax every customer for a feature most will never use.
+   */
+  const [postalCode, setPostalCode] = useState("");
 
   /*
    * Prefill from whatever the server already has, so a customer who comes back
@@ -121,6 +130,7 @@ export default function Onboarding() {
         city,
         state,
         lga,
+        postalCode,
       }).then((r) => r.json()),
     onSuccess: (data) => {
       if (data.dateOfBirthFromBvn) {
@@ -397,6 +407,29 @@ export default function Onboarding() {
                 className="h-12"
                 data-testid="input-city"
               />
+            </div>
+
+            <div className="space-y-1.5">
+              <Label htmlFor="postalCode">
+                Postcode <span className="font-normal text-muted-foreground">(optional)</span>
+              </Label>
+              <Input
+                id="postalCode"
+                value={postalCode}
+                onChange={(e) => setPostalCode(e.target.value)}
+                autoComplete="postal-code"
+                inputMode="numeric"
+                className="h-12"
+                data-testid="input-postal-code"
+              />
+              {/*
+                The reason is stated, because an unexplained optional field on the slowest screen in
+                onboarding just gets skipped — and then the customer meets a blocked card later with no
+                idea the two are connected.
+              */}
+              <p className="text-xs text-muted-foreground">
+                Only needed if you want a USD card. Our card partner requires it.
+              </p>
             </div>
 
             {/* Nigeria is assumed — there is deliberately no country selector. */}

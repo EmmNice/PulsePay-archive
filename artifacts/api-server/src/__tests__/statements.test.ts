@@ -57,7 +57,8 @@ beforeAll(async () => {
       -- The statement prints the account class in its metadata block, so
       -- assembleStatement selects it and Drizzle names it in the SQL.
       account_type text DEFAULT 'INDIVIDUAL',
-      created_at timestamp DEFAULT now(), updated_at timestamp DEFAULT now()
+      created_at timestamp DEFAULT now(), updated_at timestamp DEFAULT now(),
+      postal_code                   varchar
     );
     CREATE TABLE wallets (
       id serial PRIMARY KEY, user_id text NOT NULL,

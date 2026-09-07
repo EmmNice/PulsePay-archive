@@ -69,7 +69,8 @@ const BOB = "user-bob";
 beforeAll(async () => {
   await client.exec(`
     CREATE TABLE users (
-      id varchar PRIMARY KEY
+      id varchar PRIMARY KEY,
+      postal_code                   varchar
     );
     CREATE TABLE refresh_tokens (
       id                serial PRIMARY KEY,

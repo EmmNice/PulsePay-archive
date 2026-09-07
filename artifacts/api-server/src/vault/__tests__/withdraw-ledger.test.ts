@@ -63,7 +63,9 @@ const AFTER_HOLD = () => new Date(Date.now() + (VAULT_PAYOUT_HOLD_MINUTES + 1) *
 
 beforeAll(async () => {
   await client.exec(`
-    CREATE TABLE users (id text PRIMARY KEY, kyc_tier integer NOT NULL DEFAULT 1);
+    CREATE TABLE users (id text PRIMARY KEY, kyc_tier integer NOT NULL DEFAULT 1,
+postal_code                   varchar
+);
     CREATE TABLE wallets (
       id serial PRIMARY KEY,
       user_id varchar NOT NULL,

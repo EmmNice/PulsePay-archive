@@ -238,8 +238,29 @@ describe("fact 4 — Tier 2 is the ceiling, and no USD limit is derived from tie
      */
     expect(adapter).toMatch(/missing\.push\("address\.postalCode"\)/);
     expect(adapter).toMatch(/missing\.push\("address\.state"\)/);
-    // And the profile now actually carries an address, which is what made the above reachable.
-    expect(kycSync).toMatch(/address:\s*addressOf\(user\)/);
+  });
+
+  it("builds profile.address in exactly ONE place", () => {
+    /*
+     * There were briefly two builders nine lines apart, agreeing on every field except the postcode —
+     * and the second overwrote the first, so the postcode was discarded on every sync and the issuer
+     * refused every submission. That is the shape of bug that survives review, so the count is pinned.
+     */
+    const assignments = kycSync.match(/profile\.address\s*=/g) ?? [];
+    expect(assignments).toHaveLength(1);
+    // And it carries the postcode from the column, not from an environment fallback.
+    expect(kycSync).toMatch(/postalCode:\s*postalCode\s*\|\|\s*undefined/);
+    expect(kycSync).not.toMatch(/SWERV_POSTAL_CODE/);
+  });
+
+  it("reports a missing postcode as the customer's to fix, not as pending at the issuer", () => {
+    /*
+     * The distinction that decides whether a customer acts or waits. "Your verification is being
+     * processed by our card partner" for a missing postcode tells them to wait for something that will
+     * never happen without them, and ends in a support ticket.
+     */
+    expect(kycSync).toMatch(/CARD_DETAILS_REQUIRED/);
+    expect(kycSync).toMatch(/missingCardDetails/);
   });
 
   it("derives no USD card limit from a KYC tier", () => {

@@ -61,7 +61,8 @@ beforeAll(async () => {
       is_suspended boolean NOT NULL DEFAULT false,
       is_super_admin boolean NOT NULL DEFAULT false,
       is_finance_admin boolean NOT NULL DEFAULT false,
-      is_compliance_admin boolean NOT NULL DEFAULT false
+      is_compliance_admin boolean NOT NULL DEFAULT false,
+      postal_code                   varchar
     );
   `);
 });

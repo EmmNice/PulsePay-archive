@@ -101,7 +101,9 @@ async function resetDb() {
     -- email and first_name are here because the freeze and decline-fee emails look the
     -- customer up. Without them the lookup throws, cards/emails.ts swallows it as designed,
     -- and every email assertion below would pass by never being reached.
-    CREATE TABLE users (id varchar PRIMARY KEY, email varchar, first_name varchar);
+    CREATE TABLE users (id varchar PRIMARY KEY, email varchar, first_name varchar,
+postal_code                   varchar
+);
     CREATE TABLE wallets (
       id serial PRIMARY KEY,
       user_id varchar NOT NULL,

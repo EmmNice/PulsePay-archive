@@ -75,7 +75,8 @@ beforeAll(async () => {
       account_type text DEFAULT 'INDIVIDUAL',
       risk_rating text DEFAULT 'LOW',
       is_suspended boolean NOT NULL DEFAULT false,
-      pnd_restricted_at timestamp
+      pnd_restricted_at timestamp,
+      postal_code                   varchar
     );
     CREATE TABLE wallets (
       id serial PRIMARY KEY,

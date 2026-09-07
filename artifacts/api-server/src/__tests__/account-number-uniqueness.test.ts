@@ -78,7 +78,8 @@ const BASE_DDL = `
     kyc_tier integer DEFAULT 0,
     onboarding_step text DEFAULT 'COMPLETE',
     wallet_account_reference text,
-    wallet_provisioning_error text
+    wallet_provisioning_error text,
+    postal_code                   varchar
   );
   CREATE TABLE virtual_accounts (
     id serial PRIMARY KEY,

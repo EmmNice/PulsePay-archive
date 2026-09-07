@@ -130,6 +130,19 @@ export const users = pgTable("users", {
   city: varchar("city"),
   state: varchar("state"),
   lga: varchar("lga"),
+  /**
+   * Postcode. Collected because the USD card issuer requires one, and for no other reason.
+   *
+   * 9PSB asks for no postcode anywhere — neither `open_wallet` nor `wallet_upgrade` has the field,
+   * so naira banking never needed it and onboarding never asked. Swerv's customer KYC rejects a
+   * submission without it, which made every USD card impossible.
+   *
+   * Deliberately NOT validated against a code table. Nigeria has NIPOST codes but they are rarely
+   * used in practice, and `@workspace/nigeria` holds no postcode data — a strict validator would
+   * refuse correct-but-unusual entries from customers who know their own address better than we do.
+   * The issuer does not check the value either. So this is stored as given.
+   */
+  postalCode: varchar("postal_code"),
   // Encrypted PII (AES-256-GCM — see server/kyc.ts encryptPii/decryptPii)
   bvnEncrypted: text("bvn_encrypted"),   // encrypted BVN — NEVER log plain text
   ninEncrypted: text("nin_encrypted"),   // encrypted NIN — NEVER log plain text

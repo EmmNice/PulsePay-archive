@@ -102,7 +102,9 @@ async function resetDb() {
     DROP TABLE IF EXISTS virtual_cards;
     DROP TABLE IF EXISTS users;
 
-    CREATE TABLE users (id varchar PRIMARY KEY);
+    CREATE TABLE users (id varchar PRIMARY KEY,
+postal_code                   varchar
+);
 
     CREATE TABLE virtual_cards (
       id serial PRIMARY KEY,

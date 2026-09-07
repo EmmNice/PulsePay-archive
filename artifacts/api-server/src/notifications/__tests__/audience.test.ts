@@ -46,7 +46,8 @@ beforeAll(async () => {
     CREATE TABLE users (
       id varchar PRIMARY KEY,
       kyc_tier integer NOT NULL DEFAULT 0,
-      deletion_state varchar NOT NULL DEFAULT 'ACTIVE'
+      deletion_state varchar NOT NULL DEFAULT 'ACTIVE',
+      postal_code                   varchar
     );
     CREATE TABLE wallets (
       id serial PRIMARY KEY,

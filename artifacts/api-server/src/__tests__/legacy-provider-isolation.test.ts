@@ -87,7 +87,8 @@ beforeAll(async () => {
       -- The retired provider's reference column, renamed by migrate_provider_rename.ts
       -- from monnify_account_reference. Every customer of that era has it populated.
       wallet_account_reference text,
-      wallet_provisioning_error text
+      wallet_provisioning_error text,
+      postal_code                   varchar
     );
     CREATE TABLE virtual_accounts (
       id serial PRIMARY KEY,
