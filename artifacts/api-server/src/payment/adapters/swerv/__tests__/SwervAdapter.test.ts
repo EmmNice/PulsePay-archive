@@ -850,6 +850,89 @@ describe("verifyCustomerAddress", () => {
   });
 });
 
+describe("submitCustomerKyc sends the identity document", () => {
+  /** A profile with everything Swerv's validator requires. */
+  const full = {
+    tier: 2,
+    firstName: "Ada",
+    lastName: "Obi",
+    email: "ada@example.com",
+    phone: "08031234567",
+    dateOfBirth: "1995-04-12",
+    bvn: "22222222222",
+    documentType: "NIN",
+    documentNumber: "12345678901",
+    country: "NG",
+    address: { street: "12 Awolowo Road", city: "Ikoyi", state: "Lagos", postalCode: "101233" },
+  } as never;
+
+  it("nests the document as { type, number } inside information", async () => {
+    /*
+     * The shape, established by walking the alternatives against the live sandbox: a bare string, a
+     * flat `document_type`/`document_number`, a top-level `document`, a `tier2` block and
+     * `identity_type`/`identity_number` were all tried. This is the one that returned
+     * "Customer kyc submitted successfully" and moved the customer to APPROVED / tier TWO.
+     */
+    request
+      .mockResolvedValueOnce({ message: "Customer kyc submitted successfully" })
+      .mockResolvedValueOnce({ id: "cus_1", status: "APPROVED", tier: "TWO" });
+
+    await adapter.submitCustomerKyc({ customerId: "cus_1", profile: full });
+
+    expect(request.mock.calls[0][1]).toBe("/customers/cus_1/kyc");
+    expect(request.mock.calls[0][2]).toMatchObject({
+      tier: "FULL",
+      information: {
+        bvn: "22222222222",
+        postal_code: "101233",
+        document: { type: "NIN", number: "12345678901" },
+      },
+    });
+  });
+
+  it("does not use any of the flatter spellings that were rejected", async () => {
+    request
+      .mockResolvedValueOnce({ message: "ok" })
+      .mockResolvedValueOnce({ id: "cus_1", status: "APPROVED" });
+
+    await adapter.submitCustomerKyc({ customerId: "cus_1", profile: full });
+    const body = request.mock.calls[0][2] as Record<string, unknown>;
+    const info = body.information as Record<string, unknown>;
+
+    expect(info.document_type).toBeUndefined();
+    expect(info.document_number).toBeUndefined();
+    expect(info.identity_type).toBeUndefined();
+    expect(body.tier2).toBeUndefined();
+    // `document` beside `information` is the shape `verifyCustomerAddress` uses; not this call.
+    expect(typeof info.document).toBe("object");
+  });
+
+  it.each([["documentType"], ["documentNumber"]])(
+    "refuses rather than sending a blank when %s is missing",
+    async (field) => {
+      /*
+       * The requirement is invisible from the outside: submitting `tier: "FULL"` with no document to
+       * a customer created by a bare `POST /customers` is ACCEPTED, while the identical body to a
+       * customer who already holds tier-1 KYC is rejected with
+       * `CustomerKycInput.Tier2.Document ... 'required'`. Every customer PulsePay registers is in the
+       * second state, because `createCustomer` submits tier 1 inline — so a probe can pass while
+       * production fails, which is exactly what happened.
+       *
+       * Refused rather than blanked: a blank accepted by the provider records an identity check
+       * against data nobody verified.
+       */
+      request.mockClear();
+      await expect(
+        adapter.submitCustomerKyc({
+          customerId: "cus_1",
+          profile: { ...(full as object), [field]: undefined } as never,
+        }),
+      ).rejects.toThrow(new RegExp(field));
+      expect(request).not.toHaveBeenCalled();
+    },
+  );
+});
+
 describe("customer status mapping", () => {
   it.each([
     ["ACTIVE", "ACTIVE"],
