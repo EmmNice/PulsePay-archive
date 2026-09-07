@@ -208,8 +208,38 @@ describe("fact 4 — Tier 2 is the ceiling, and no USD limit is derived from tie
     expect(kycSync).not.toMatch(/kycTier\s*<\s*3/);
   });
 
-  it("submits PulsePay tier 3 as Swerv tier 2 rather than inventing a tier", () => {
-    expect(adapter).toMatch(/tier:\s*profile\.tier\s*>=\s*2\s*\?\s*"2"\s*:\s*"1"/);
+  it("sends the one tier value Swerv's enum accepts, and derives nothing from PulsePay's tier", () => {
+    /*
+     * This asserted `tier: profile.tier >= 2 ? "2" : "1"`, which was a reasonable mapping and was
+     * rejected by every call:
+     *
+     *     POST /customers/{id}/kyc {"tier":"2"} → 400 {"message":"Invalid kyc tier: 2."}
+     *
+     * `enum.KycTier` accepts neither "1" nor "2", nor the numbers, nor TIER_1/TIER_2/LEVEL_n/BASIC/
+     * STANDARD/PREMIUM/LITE/PARTIAL — all probed against the live sandbox. It accepts the literal
+     * "FULL" and nothing else, so there is no mapping to make and PulsePay's tier decides only
+     * WHETHER to submit.
+     *
+     * Pinned as source text for the same reason the rest of this file is: it is a fact about the
+     * provider, and the cost of it silently reverting is that no customer can get a card.
+     */
+    expect(adapter).toMatch(/SWERV_KYC_TIER\s*=\s*"FULL"/);
+    expect(adapter).toMatch(/tier:\s*SWERV_KYC_TIER/);
+    expect(adapter, "the rejected numeric mapping must not come back").not.toMatch(
+      /tier:\s*profile\.tier\s*>=\s*2/,
+    );
+  });
+
+  it("requires every address field Swerv requires, rather than sending them conditionally", () => {
+    /*
+     * Swerv rejects the submission naming one missing field at a time — address, city, state and
+     * postal_code are each `required`. They used to be sent only `if (profile.address)`, and nothing
+     * ever populated `profile.address`, so every submission sent none of them.
+     */
+    expect(adapter).toMatch(/missing\.push\("address\.postalCode"\)/);
+    expect(adapter).toMatch(/missing\.push\("address\.state"\)/);
+    // And the profile now actually carries an address, which is what made the above reachable.
+    expect(kycSync).toMatch(/address:\s*addressOf\(user\)/);
   });
 
   it("derives no USD card limit from a KYC tier", () => {

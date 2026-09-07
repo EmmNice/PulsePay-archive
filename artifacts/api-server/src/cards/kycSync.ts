@@ -318,6 +318,40 @@ export async function buildVerifiedProfile(
    * actually intact. Same reasoning, and same `console.error` convention, as
    * `safeDecrypt` below.
    */
+  const addressOf = (u: typeof user): VerifiedKycProfile["address"] => {
+    const street = (u.streetAddress ?? "").trim();
+    const city = (u.city ?? "").trim();
+    const state = (u.state ?? "").trim();
+    // All three or nothing. See the note at the call site.
+    if (!street || !city || !state) return undefined;
+    return {
+      street,
+      city,
+      state,
+      country: "NG",
+      lga: (u.lga ?? "").trim() || undefined,
+      /*
+       * ── The postcode PulsePay does not hold ────────────────────────────────
+       *
+       * There is no postal-code column anywhere in the schema, and onboarding never asks for one —
+       * Nigeria's NIPOST codes are rarely used in practice and nothing in the product needed one.
+       *
+       * Swerv's KYC validator requires the field. It does NOT check the value: `XXXXXX`, `1` and
+       * `not-a-postcode` all pass, which was probed directly. So this is a structural requirement,
+       * not part of the identity check they perform — the identity check is the BVN.
+       *
+       * It is still not something to invent. A value we made up would be stored on a regulated
+       * counterparty's customer record as though PulsePay had collected it, and "they don't validate
+       * it" is a reason it would go unnoticed rather than a reason it is fine.
+       *
+       * So it comes from `SWERV_POSTAL_CODE` and is otherwise absent — which makes it a decision an
+       * operator takes deliberately, with the provider's answer in hand, rather than one buried in a
+       * mapping table by me. Until it is set, `submitCustomerKyc` refuses and says exactly this.
+       */
+      postalCode: (process.env.SWERV_POSTAL_CODE ?? "").trim() || undefined,
+    };
+  };
+
   const dobResolution = resolveDateOfBirth(user);
   if (dobResolution.status !== "resolved" && dobResolution.status !== "absent") {
     console.error(
@@ -336,6 +370,22 @@ export async function buildVerifiedProfile(
     gender: user.gender ?? undefined,
     placeOfBirth: user.placeOfBirth ?? undefined,
     country: "NG",
+    /*
+     * ── The address, which this profile never carried ─────────────────────────
+     *
+     * `VerifiedKycProfile` has declared an optional `address` since it was written and nothing ever
+     * populated it, so `profile.address` was `undefined` for every customer. That was invisible while
+     * the only consumer sent address fields conditionally — it just quietly sent none.
+     *
+     * It stopped being invisible once Swerv's KYC contract was measured: they require `address`,
+     * `city` and `state`, and reject the submission naming one missing field at a time. So an unfilled
+     * optional field was a silent cause of every card KYC failing.
+     *
+     * Only assembled when all three parts are present. A partial address is not a smaller address —
+     * it is one that would be rejected on the missing part, or worse recorded incomplete against the
+     * customer's identity check at the provider.
+     */
+    address: addressOf(user),
   };
 
   // BVN — verified at Tier 1. Decrypted here and nowhere earlier.

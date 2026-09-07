@@ -142,14 +142,50 @@ describe("createVirtualCard", () => {
     });
   });
 
-  it("does not send an amount unless funding was explicitly requested", async () => {
+  it("sends the MINIMUM amount, because Swerv requires the field to be greater than zero", async () => {
+    /*
+     * This asserted `not.toHaveProperty("amount")`, on the reading that the field is optional and
+     * that omitting it declined a risky 100× unit ambiguity. The field is not optional:
+     *
+     *     POST /cards { … no amount … } → 500 "Key: 'CreateCardInput.Amount' Error:Field validation
+     *                                          for 'Amount' failed on the 'gt' tag"
+     *     POST /cards { …, "amount": 0 } → the same
+     *     POST /cards { …, "amount": 1 } → past validation
+     *
+     * — measured against the live sandbox. So omitting it did not decline anything; it made card
+     * issuance impossible, which is the state an operator was staring at while the credentials were
+     * correct all along.
+     *
+     * The minimum is what dissolves the ambiguity rather than gambling on it: `1` is either $1.00 or
+     * $0.01, and that is the whole exposure. The 100× risk only existed because the value being sent
+     * was the customer's real funding amount. Funding proper still goes through `fundVirtualCard`.
+     */
     request
       .mockResolvedValueOnce({ card_id: "card_new_1" })
       .mockResolvedValueOnce(swervCard({ id: "card_new_1" }));
 
     await adapter.createVirtualCard({ userId: "u", currency: "USD", nameOnCard: "N" });
 
-    expect(request.mock.calls[0][2]).not.toHaveProperty("amount");
+    const body = request.mock.calls[0][2] as Record<string, unknown>;
+    expect(body).toHaveProperty("amount", 1);
+  });
+
+  it("never sends a customer-supplied figure in that field", async () => {
+    /*
+     * The property the old test was really protecting, stated directly. Whatever the caller asks for,
+     * this field carries the minimum — so no reading of the unit can move a meaningful sum at
+     * issuance. An explicit `fundingAmountUsd` is still refused outright, below.
+     */
+    request
+      .mockResolvedValueOnce({ card_id: "card_new_2" })
+      .mockResolvedValueOnce(swervCard({ id: "card_new_2" }));
+
+    await adapter.createVirtualCard({ userId: "u", currency: "USD", nameOnCard: "N" });
+
+    const body = request.mock.calls[0][2] as Record<string, unknown>;
+    expect(body.amount).toBe(1);
+    expect(body.amount).not.toBe(1000);
+    expect(body.amount).not.toBe(10);
   });
 
   /*
@@ -217,7 +253,7 @@ describe("createVirtualCard", () => {
   });
 
   it("still issues normally when no pre-funding is requested", async () => {
-    // The guard must be scoped to the ambiguous field only — ordinary issuance is untouched.
+    // The guard must be scoped to a caller-supplied figure only — ordinary issuance is untouched.
     request
       .mockResolvedValueOnce({ card_id: "card_new_1" })
       .mockResolvedValueOnce(swervCard({ id: "card_new_1" }));
@@ -225,7 +261,13 @@ describe("createVirtualCard", () => {
     const card = await adapter.createVirtualCard({ userId: "u", currency: "USD", nameOnCard: "N" });
 
     expect(card.cardId).toBe("card_new_1");
-    expect(request.mock.calls[0][2]).not.toHaveProperty("amount");
+    /*
+     * `amount` IS present, and must be: Swerv validates it with `gt`, so a card cannot be issued
+     * without it. It carries the minimum rather than anything the caller asked for — see the two
+     * tests above. This assertion used to be `not.toHaveProperty("amount")`, which described a field
+     * we believed optional and which in fact made every issuance fail.
+     */
+    expect(request.mock.calls[0][2]).toHaveProperty("amount", 1);
   });
 
   it("refuses to pre-fund when money movement is switched off", async () => {

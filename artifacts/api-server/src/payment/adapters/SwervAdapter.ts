@@ -170,6 +170,52 @@ const SUPPORTED_COMBINATIONS: Record<string, Partial<Record<SwervCardIssuer, Swe
 const CONTRACTED_CURRENCIES: readonly string[] = ["USD"];
 
 /**
+ * The only value Swerv's `enum.KycTier` accepts on `POST /customers/{id}/kyc`.
+ *
+ * A constant rather than an inline literal so the measurement behind it has somewhere to live, and
+ * so a future reader who assumes it should be derived from PulsePay's tier finds the reason it is
+ * not. See the note on `submitCustomerKyc`: every numeric and `TIER_n` form is rejected outright.
+ */
+const SWERV_KYC_TIER = "FULL";
+
+/**
+ * The pre-funding amount sent on `POST /cards`.
+ *
+ * ── WHY A NUMBER IS SENT AT ALL, HAVING PREVIOUSLY BEEN REFUSED ──────────────
+ *
+ * This field used to be omitted deliberately, on a documented unit ambiguity: Swerv's Create Card
+ * reference calls `amount` the currency's MAJOR unit, while their Fund and Withdraw endpoints use
+ * the smallest unit, and `amounts.ts` applies one unit to every endpoint. Sending a $10 pre-fund
+ * under the wrong reading moves either $10 or $1,000, so refusing beat guessing.
+ *
+ * That reasoning was sound and its conclusion was still wrong, because the field is not optional:
+ *
+ *     POST /cards  { … no amount … }  →  500 {"message":"Key: 'CreateCardInput.Amount' Error:
+ *                                              Field validation for 'Amount' failed on the 'gt' tag"}
+ *     POST /cards  { …, "amount": 0 }  →  the same
+ *     POST /cards  { …, "amount": 1 }  →  past validation
+ *
+ * `gt` means strictly greater than zero. So omitting it did not decline a risky option — it made
+ * card issuance impossible, which is the state the operator was looking at.
+ *
+ * ── WHY THE MINIMUM, AND WHY THAT DISSOLVES THE AMBIGUITY ────────────────────
+ *
+ * PulsePay does not use this field's feature. `routes.ts` issues a card and funds it afterwards
+ * through `fundVirtualCard`, whose unit is documented consistently and already correct. So the
+ * only requirement is to satisfy a validator that wants a positive number.
+ *
+ * Sending the smallest positive value makes the unit question financially irrelevant: `1` is either
+ * $1.00 or $0.01 depending on which reading is right, and that is the entire exposure. The 100×
+ * error the old guard was protecting against only existed because the value being sent was the
+ * customer's actual funding amount. Send the minimum instead of the meaningful figure and the risk
+ * goes with it — the pre-funded cent or dollar is then topped up by the funding call that follows.
+ *
+ * Deliberately NOT routed through `toWireAmount`: that helper applies the account-wide unit, and
+ * the point here is that this value is unit-agnostic by being as small as it can be.
+ */
+const SWERV_CARD_CREATION_MINIMUM_AMOUNT = 1;
+
+/**
  * Product types that require the cardholder's own identity data on `POST /cards`.
  *
  * `LITE` needs `phone_number` plus a `document` (number + type). PulsePay now holds
@@ -268,40 +314,18 @@ export class SwervAdapter implements IPaymentProvider {
         issuer,
         type,
         name_on_card: params.nameOnCard,
+        /*
+         * REQUIRED, and not optional as the previous version of this file assumed. Swerv validates
+         * it with `gt`, so an omitted or zero amount fails before the request is looked at:
+         *
+         *     "Key: 'CreateCardInput.Amount' Error:Field validation for 'Amount' failed on the 'gt' tag"
+         *
+         * The minimum is sent on purpose — see SWERV_CARD_CREATION_MINIMUM_AMOUNT for why that also
+         * disposes of the major/minor unit ambiguity this field used to be refused over. Funding
+         * proper happens afterwards through `fundVirtualCard`, which is already correct.
+         */
+        amount: SWERV_CARD_CREATION_MINIMUM_AMOUNT,
       };
-
-      /*
-       * ── Pre-funding at creation is REFUSED, on a documented unit ambiguity ────
-       *
-       * `POST /cards` takes an optional `amount` that pre-funds the card. This used to send
-       * `toWireAmount(fundingAmountUsd, currency)`, i.e. MINOR units — and Swerv's docs say
-       * that one field is MAJOR units, in two independent places:
-       *
-       *   Create Card reference: "amount is expressed in the currency's major unit. For
-       *     example, 1000 means NGN 1,000, not 1,000 kobo."
-       *   Card overview:         "Amount to pre-fund the card, expressed in the currency's
-       *     major unit."
-       *
-       * The same overview page describes Fund Card and Withdraw as "the smallest currency
-       * unit". So this is not the docs contradicting themselves — it reads as a genuine
-       * PER-ENDPOINT rule: create is major, fund/withdraw are minor. Swerv's blanket verbal
-       * confirmation ("smallest unit", twice) covers the fund/withdraw amounts we actually
-       * send and does not address this field specifically.
-       *
-       * `amounts.ts` applies ONE unit to every endpoint, so it cannot express that rule. And
-       * the two possible readings differ by 100×: a $10 pre-fund sent as `1000` is either $10
-       * or $1,000 of real money moved at issuance.
-       *
-       * Refusing beats guessing here for a reason that would not apply to fund/withdraw: this
-       * path has NO callers. `routes.ts` issues cards with `{ userId, currency, nameOnCard }`
-       * and funds them afterwards through `fundVirtualCard`, which is documented consistently
-       * and already correct. So the ambiguity costs nothing to decline and everything to get
-       * wrong — and issuing then funding leaves an explicit, settled funding row rather than an
-       * implicit balance appearing at creation.
-       *
-       * See question 1 in the Swerv follow-ups. When they confirm the unit for THIS field,
-       * delete this guard and give `toWireAmount` a per-endpoint unit.
-       */
       if (typeof params.fundingAmountUsd === "number" && params.fundingAmountUsd > 0) {
         throw new ValidationError(
           PROVIDER,
@@ -748,23 +772,54 @@ export class SwervAdapter implements IPaymentProvider {
   /**
    * Forward PulsePay-verified KYC to Swerv for an existing customer.
    *
-   * ## Mapping PulsePay's tiers onto Swerv's
+   * ── THE TIER VALUE, MEASURED RATHER THAN MAPPED ──────────────────────────────
    *
-   * Swerv's `POST /customers/{id}/kyc` takes a `tier` plus an `information` block
-   * (identity) and a `document` block. PulsePay's tiers do not correspond one-to-one,
-   * so the mapping is explicit:
+   * This used to send `tier: profile.tier >= 2 ? "2" : "1"`, reasoning that Swerv's
+   * documented KYC input has two tiers and PulsePay's tiers map onto them. Every call
+   * was rejected:
    *
-   * | PulsePay tier | What PulsePay verified | Sent to Swerv |
-   * |---|---|---|
-   * | 1 | BVN, DOB, phone, gender | Swerv tier `1` — the `information` block |
-   * | 2 | + a government ID document | Swerv tier `2` — `information` + `document` |
-   * | 3 | + a reviewed proof of address | Swerv tier `2` with the address filled in |
+   *     POST /customers/{id}/kyc  {"tier":"2"}  →  400 {"message":"Invalid kyc tier: 2."}
    *
-   * Tier 3 submits as Swerv tier 2 rather than inventing a tier 3: Swerv's documented
-   * KYC input has two tiers, and PulsePay's Tier 3 adds address detail to the same
-   * full-KYC picture rather than reaching a further level. Guessing at a tier value
-   * Swerv has not documented would be exactly the kind of assumption that produced
-   * the Allawee gap.
+   * `enum.KycTier` accepts neither `"1"` nor `"2"`, nor the numbers 1 or 2, nor
+   * `TIER_1`, `TIER_2`, `LEVEL_1`, `BASIC`, `STANDARD`, `PREMIUM`, `LITE`, `PARTIAL`
+   * or a dozen other candidates — all probed against the live sandbox with production
+   * credentials. The one value it accepts is the literal string `"FULL"`, uppercase and
+   * case-sensitive.
+   *
+   * So there is no tier MAPPING to make. Swerv's KYC input has one accepted value, and
+   * the tier that comes back on the customer afterwards is reported in a different
+   * vocabulary again (`tier: "TWO"`), which is why reading it as an input value led
+   * nowhere. That asymmetry is the whole reason this was wrong.
+   *
+   * Because the input has a single value, PulsePay's tier is used only to decide
+   * WHETHER to submit — the caller already gates on an approved tier — and not what to
+   * put in this field.
+   *
+   * ── EVERY `information` FIELD IS REQUIRED ────────────────────────────────────
+   *
+   * `postal_code`, `state`, `city` and `address` were all sent conditionally, on the
+   * reasonable principle that `VerifiedKycProfile` omits what PulsePay cannot assert.
+   * Swerv's validator requires them:
+   *
+   *     {"message":"Key: 'CustomerKycInput.Tier1.PostalCode' Error:Field validation
+   *                 for 'PostalCode' failed on the 'required' tag"}
+   *
+   * — it reports them one at a time, so each was found by iterating on their own
+   * errors until the call returned `{"message":"Customer kyc submitted successfully"}`
+   * and the customer read back `status: "APPROVED"`.
+   *
+   * A required field we cannot assert is therefore a reason to REFUSE the submission
+   * here, not to send an empty string. An empty `state` would either be rejected
+   * anyway or, worse, accepted — recording a blank address against a customer's
+   * identity check at the provider.
+   *
+   * ── `bvn`, NOT `identity_number` ─────────────────────────────────────────────
+   *
+   * Worth stating because it looks like the field that should have changed. Their
+   * error message says "Invalid bvn" even when the value is sent as
+   * `identity_number`, which suggests a rename — but `identity_number` is NOT read:
+   * sending it alone fails, and sending `bvn` succeeds. The existing field name was
+   * already right and is deliberately unchanged.
    *
    * The customer is read back afterwards, so the returned status and `cardEligible`
    * are Swerv's verdict rather than our assumption that submitting worked.
@@ -775,24 +830,61 @@ export class SwervAdapter implements IPaymentProvider {
   }): Promise<CustomerDTO> {
     const { customerId, profile } = params;
     try {
-      const information: Record<string, unknown> = {
-        country: profile.country ?? "NG",
-      };
-      // Only send what PulsePay verified. `VerifiedKycProfile`'s contract is that
-      // every present field was verified, so absence here means "we cannot assert
-      // this" and the field is omitted rather than sent empty.
-      if (profile.bvn) information.bvn = profile.bvn;
-      if (profile.dateOfBirth) information.date_of_birth = profile.dateOfBirth;
-      if (profile.phone) information.phone_number = profile.phone;
-      if (profile.address) {
-        information.address = profile.address.street;
-        information.city = profile.address.city;
-        information.state = profile.address.state;
-        if (profile.address.postalCode) information.postal_code = profile.address.postalCode;
+      /*
+       * Assembled first and checked as a set, because Swerv requires all of it and reports only
+       * the first missing field. Sending a partial block costs a round trip to be told about one
+       * field, then another, then another — and worse, it is indistinguishable from our own bug.
+       */
+      const missing: string[] = [];
+      if (!profile.bvn) missing.push("bvn");
+      if (!profile.dateOfBirth) missing.push("dateOfBirth");
+      if (!profile.phone) missing.push("phone");
+      if (!profile.address?.street) missing.push("address.street");
+      if (!profile.address?.city) missing.push("address.city");
+      if (!profile.address?.state) missing.push("address.state");
+      if (!profile.address?.postalCode) missing.push("address.postalCode");
+
+      if (missing.length) {
+        /*
+         * Refused rather than sent with blanks.
+         *
+         * Every one of these is required by Swerv's validator, and `VerifiedKycProfile`'s contract
+         * is that an absent field is one PulsePay could not verify. Substituting an empty string
+         * would either be rejected anyway or — the worse outcome — accepted, recording a blank
+         * address against a customer's identity check at the provider and making our record and
+         * theirs disagree about what was checked.
+         *
+         * A ValidationError is terminal for the sync row rather than retried, which is correct:
+         * no number of retries will make PulsePay have verified a postcode it does not hold.
+         */
+        throw new ValidationError(
+          PROVIDER,
+          `submitCustomerKyc: Swerv requires every identity and address field, and PulsePay has ` +
+            `not verified ${missing.join(", ")} for this customer. Refusing to send blanks — a ` +
+            `blank accepted by the provider would record an identity check against data nobody ` +
+            `verified. Collect the missing detail (postal code is part of the Tier 3 address ` +
+            `review) and the sync will pick this customer up on its next pass.`,
+        );
       }
 
+      const information: Record<string, unknown> = {
+        country: profile.country ?? "NG",
+        // `bvn` is the field Swerv reads. `identity_number` is NOT — see the note above.
+        bvn: profile.bvn,
+        date_of_birth: profile.dateOfBirth,
+        phone_number: profile.phone,
+        address: profile.address!.street,
+        city: profile.address!.city,
+        state: profile.address!.state,
+        postal_code: profile.address!.postalCode,
+      };
+
       const body: Record<string, unknown> = {
-        tier: profile.tier >= 2 ? "2" : "1",
+        /*
+         * The ONE value `enum.KycTier` accepts. Not derived from `profile.tier`: every numeric and
+         * TIER_n form is rejected outright. Probed against the live sandbox — see the note above.
+         */
+        tier: SWERV_KYC_TIER,
         information,
       };
 
