@@ -251,7 +251,33 @@ export function columnAmount(n: number | null | undefined): string {
 }
 
 /**
- * "13 Aug 26, 14:32" — the row timestamp, three characters shorter than the long form.
+ * The row timestamp, as the two pieces the table draws on two separate lines.
+ *
+ * ## Why this is a pair and not a string
+ *
+ * It was `"15 Aug 26, 17:57"`, handed to pdfkit with a 50pt wrap width on the stated
+ * intention that the time would fall to a second line beneath the date. It did not.
+ * pdfkit measures a candidate word together with the space preceding it when it picks a
+ * break point, so the widest line it would commit to was `"15 Aug"`:
+ *
+ *     "15 Aug 26, 17:57"   76.09pt   the whole string
+ *     "15 Aug 26,"         49.41pt   fits the box — but not with the following space
+ *     "15 Aug 26, "        51.95pt   which is what was actually measured
+ *     "01 Sept 26,"        52.49pt   over the box outright, every September row
+ *
+ * The result was the year orphaned onto the second line with the time, on every row of
+ * every statement:
+ *
+ *     15 Aug          01 Sept
+ *     26, 17:57       26, 13:22
+ *
+ * Returning the parts means the renderer places both lines itself and the layout no
+ * longer depends on where a wrapper decides to break. The century is still the only
+ * thing dropped: the period is in the header and the generation stamp is in the footer,
+ * so no reader is in doubt about which century a row is in.
+ *
+ * The time stays. A date alone cannot identify a transaction when somebody made three
+ * transfers in an afternoon, which is exactly when a statement gets read line by line.
  *
  * The century is the only thing dropped. A statement carries its period in the header and in the
  * footer's generation stamp, so no reader is in doubt about which century a row is in, and the
@@ -260,22 +286,37 @@ export function columnAmount(n: number | null | undefined): string {
  * The time stays. A date alone cannot identify a transaction when somebody made three transfers in
  * an afternoon, which is exactly the situation in which a statement gets read line by line.
  */
-export function rowDateTime(d: Date | null | undefined): string {
-  if (!d) return "—";
+export function rowDateParts(d: Date | null | undefined): { date: string; time: string } {
+  if (!d) return { date: "—", time: "" };
   const dt = new Date(d);
-  const date = dt.toLocaleDateString("en-NG", {
-    timeZone: LAGOS,
-    day: "2-digit",
-    month: "short",
-    year: "2-digit",
-  });
-  const time = dt.toLocaleTimeString("en-GB", {
-    timeZone: LAGOS,
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: false,
-  });
-  return `${date}, ${time}`;
+  return {
+    date: dt.toLocaleDateString("en-NG", {
+      timeZone: LAGOS,
+      day: "2-digit",
+      month: "short",
+      year: "2-digit",
+    }),
+    time: dt.toLocaleTimeString("en-GB", {
+      timeZone: LAGOS,
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: false,
+    }),
+  };
+}
+
+/**
+ * The same timestamp as one string, for anywhere that has a full line to put it on.
+ *
+ * Composed from `rowDateParts` rather than formatted again, so the table cell and any
+ * single-line rendering cannot drift apart.
+ *
+ * NOTE for the table: do not hand this to pdfkit with a wrap width and expect it to
+ * break at the comma. It does not — see `rowDateParts` above.
+ */
+export function rowDateTime(d: Date | null | undefined): string {
+  const { date, time } = rowDateParts(d);
+  return time ? `${date}, ${time}` : date;
 }
 
 // ── Dates ────────────────────────────────────────────────────────────────────

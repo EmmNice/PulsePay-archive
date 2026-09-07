@@ -63,7 +63,7 @@ import {
   columnAmount,
   dateTime,
   legalDisclaimer,
-  rowDateTime,
+  rowDateParts,
   longDateTime,
   money,
   registerStatementFonts,
@@ -754,7 +754,21 @@ export const CONTENT_WIDTH = 595.28 - PAGE_MARGIN.left - PAGE_MARGIN.right;
  * 74+99+58+46+66+66+44+68 = 521 of 523.
  */
 export const COLS = [
-  { key: "date", label: "Date", w: 60, align: "left" as const },
+  /*
+   * 66, up from 60, and the six points came out of Description.
+   *
+   * The cell holds two lines — date above time — and the date line has to fit the widest
+   * month without wrapping. Measured in Inter Regular at 10pt through pdfkit's own
+   * `widthOfString`, the widest of the twelve is "30 May 26" at 50.53pt, with "30 Sept 26"
+   * at 52.05pt because `en-NG` abbreviates September to four letters. The old 60pt column
+   * gave the text a 50pt box, so BOTH of those overflowed and the year fell to the second
+   * line beside the time. 66 gives a 56pt box, which clears the widest month by 4pt.
+   *
+   * Description is the only column with slack to give. The four money columns are sized
+   * for `9,999,999.99` in the bold face — the widest amount a wallet can hold — and a
+   * clipped figure on a statement is not a cosmetic problem.
+   */
+  { key: "date", label: "Date", w: 66, align: "left" as const },
   /*
    * The description now carries the channel and the reference on a second line.
    *
@@ -766,7 +780,7 @@ export const COLS = [
    * This is also the layout the spec asks for: Date and Description left, Debit, Credit, Fees and
    * Balance right. Six columns, not eight.
    */
-  { key: "desc", label: "Description", w: 190, align: "left" as const },
+  { key: "desc", label: "Description", w: 184, align: "left" as const },
   // Widened from 38 → 46 (borrowed from Description): at 38pt the content box was
   // ~28pt, narrower than an 8-character reference like "9C50970A" at 6.5pt (~29pt),
   // so the last character clipped / the token wrapped — which reads as broken on an
@@ -980,7 +994,24 @@ export function renderStatementPdf(data: StatementData, sink: NodeJS.WritableStr
   ];
   const accountLines: Array<[string, string]> = [
     ["Account number", data.account.accountNumber ?? "Not provisioned"],
-    ["Bank", data.account.bankName ?? "PulsePay"],
+    /*
+     * ── The account provider is PulsePay ─────────────────────────────────────────────
+     *
+     * This row was `["Bank", data.account.bankName]`, and `bankName` is the provisioning
+     * provider's own name — "9PSB" on 14 of the 16 virtual accounts in production. So the
+     * customer's own statement of account named a third party, on the one document they
+     * hand to a landlord, an employer or a visa officer.
+     *
+     * The label is "Account provider" and NOT "Bank" on purpose. Printing "PulsePay" under
+     * a row headed "Bank" would trade a third-party name for a false claim about a banking
+     * licence, on a document whose footer asserts it is valid for official purposes. The
+     * account number above identifies the account; the issuing entity is named with its RC
+     * number in both the masthead and the footer.
+     *
+     * `bankName` is still assembled and still stored — support needs to see what the
+     * provider actually told us — it simply does not reach the page.
+     */
+    ["Account provider", ISSUER.fullName],
     ["Account type", data.account.accountType],
     ["Currency", `${data.account.currency} (${naira ? "\u20A6" : "NGN"})`],
     ["Statement period", `${shortDate(data.period.from)} — ${shortDate(data.period.to)}`],
@@ -1167,15 +1198,33 @@ export function renderStatementPdf(data: StatementData, sink: NodeJS.WritableStr
     };
 
     /*
-     * The date wraps onto two lines inside its own column, by design.
+     * ── The date cell places its own two lines ────────────────────────────────────────
      *
-     * `rowDateTime` is "13 Aug 26, 14:32" and the column is 58pt, so the time falls to a second
-     * line under the date. That is what a bank statement does, it costs nothing because every row
-     * is already two lines tall for the description, and it is what let the column drop from 74pt
-     * to 58pt — width the description needed more.
+     * Date above time, drawn as two explicit strings with `lineBreak: false` on both.
+     *
+     * This used to be one string — "15 Aug 26, 17:57" — handed to pdfkit with a wrap width,
+     * on the assumption it would break at the comma. It broke a word earlier, because
+     * pdfkit measures a candidate word together with the space in front of it, and
+     * "15 Aug 26, " is 51.95pt against a box of 50. So every row on every statement printed
+     * the year orphaned onto the second line next to the time:
+     *
+     *     15 Aug          01 Sept
+     *     26, 17:57       26, 13:22
+     *
+     * Found by looking at a rendered document, not by reading the code — the intention was
+     * written down in this very comment and the code did something else. Placing both lines
+     * here means the cell no longer depends on a wrap point at all, and the column was
+     * widened to 66 so the date line fits the widest month outright.
      */
+    const dateCell = rowDateParts(r.date);
     doc.font(fonts.body).fontSize(BODY_PT).fillColor(INK);
-    put(rowDateTime(r.date), COLS[0]!, { lineBreak: true, lineGap: 0.5 });
+    doc.text(dateCell.date, x + 5, cy, { width: COLS[0]!.w - 10, lineBreak: false });
+    if (dateCell.time) {
+      // 12pt below: one 10pt line plus its leading, matching the description's rhythm so
+      // the two columns' second lines sit on the same baseline.
+      doc.text(dateCell.time, x + 5, cy + 12, { width: COLS[0]!.w - 10, lineBreak: false });
+    }
+    x += COLS[0]!.w;
 
     /*
      * The description WRAPS, and is bounded by height.
