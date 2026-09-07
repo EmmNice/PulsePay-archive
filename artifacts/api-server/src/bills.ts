@@ -257,8 +257,16 @@ async function dispatchBill(opts: DeliverBillOpts): Promise<DeliverBillResult> {
       /*
        * Every outcome is recorded, not just the failures. A breaker that only hears about failures
        * cannot close, and would shun a provider permanently after one bad afternoon.
+       *
+       * `indeterminate` is what separates a `pending` the provider ACCEPTED from one that is merely
+       * silence after a timeout. Without it the breaker counted every timeout as a success, so a
+       * provider that never answered looked healthy for ever and kept receiving every bill first —
+       * which is what left the app showing "Not confirmed yet" after waiting out its own request
+       * timeout.
        */
-      recordBillOutcome(provider, result.status, result.message);
+      recordBillOutcome(provider, result.status, result.message, {
+        indeterminate: result.indeterminate === true,
+      });
       return result;
     },
     // THE safety rule. See the block comment above before touching this.

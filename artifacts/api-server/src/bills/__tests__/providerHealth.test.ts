@@ -212,3 +212,88 @@ describe("the snapshot", () => {
     expect(snap.lastFailure).toContain("insufficient float");
   });
 });
+
+
+describe('a provider that goes SILENT is shunned on the first timeout', () => {
+  /*
+   * ── THE BUG THAT MADE THE BREAKER DECORATIVE ───────────────────────────────
+   *
+   * `pending` covers two opposite situations:
+   *
+   *   accepted   the provider took the vend. It is healthy.
+   *   silent     it never answered within its timeout, and the requery timed out too.
+   *
+   * The breaker was told `pending` means success. So a provider that timed out on EVERY vend looked
+   * perfectly healthy for ever, the breaker never opened, and every bill kept being offered to it
+   * first. The customer's app waited out its own 45-second request timeout and showed
+   * "Not confirmed yet" — for airtime, for DStv, for everything — while a working provider sat next
+   * in the chain and was never asked.
+   *
+   * The money is handled correctly either way: a silent vend may really have landed, so it stays
+   * committed and the reconciler owns it. This is purely about not sending the NEXT customer to the
+   * same dead provider.
+   */
+  it('opens on ONE timeout, without waiting for a streak', () => {
+    /*
+     * Threshold of one, unlike a decline. A decline can be about a single customer's meter number, so
+     * it needs a second occurrence to look like a pattern. A timeout is never customer-specific — and
+     * the only thing a second one teaches us is what it feels like to make another customer wait 45
+     * seconds for a screen that cannot say where their money went.
+     */
+    recordBillOutcome('psb', 'pending', '9PSB VAS timeout: purchaseAirtime', { indeterminate: true });
+    expect(isBillProviderShunned('psb')).toBe(true);
+    expect(isBillProviderUsable('psb', CHAIN, bothConfigured)).toBe(false);
+    expect(isBillProviderUsable('vtpass', CHAIN, bothConfigured)).toBe(true);
+  });
+
+  it('still treats an ACCEPTED pending as healthy', () => {
+    /*
+     * The other half, and it must not regress. A vend the provider accepted and is working on is the
+     * normal happy path for a slow biller — shunning on that would take a working provider offline
+     * for being asynchronous.
+     */
+    recordBillOutcome('psb', 'pending', undefined, { indeterminate: false });
+    expect(isBillProviderShunned('psb')).toBe(false);
+    recordBillOutcome('psb', 'pending');
+    expect(isBillProviderShunned('psb')).toBe(false);
+  });
+
+  it('records the timeout as the reason, so the diagnosis is not a guess', () => {
+    recordBillOutcome('psb', 'pending', '9PSB VAS timeout: purchaseAirtime did not respond within 12000ms', {
+      indeterminate: true,
+    });
+    const snap = billProviderHealthSnapshot().psb;
+    expect(snap.healthy).toBe(false);
+    expect(snap.lastFailure).toContain('timeout');
+  });
+
+  it('closes as soon as the provider answers properly again', () => {
+    recordBillOutcome('psb', 'pending', 'timeout', { indeterminate: true });
+    expect(isBillProviderShunned('psb')).toBe(true);
+    recordBillOutcome('psb', 'delivered');
+    expect(isBillProviderShunned('psb')).toBe(false);
+    expect(billProviderHealthSnapshot().psb.consecutiveFailures).toBe(0);
+  });
+
+  it('does not shun the last usable provider, even on a timeout', () => {
+    /*
+     * Same rule as everywhere else in this file: a breaker that opens on everything converts a
+     * degraded service into a 500, because `runProviderChain` throws when nothing was attempted.
+     */
+    const onlyPsb = (name: string) => name === 'psb';
+    recordBillOutcome('psb', 'pending', 'timeout', { indeterminate: true });
+    expect(isBillProviderUsable('psb', CHAIN, onlyPsb)).toBe(true);
+  });
+
+  it('keeps the cooldown running when a probe times out again', () => {
+    vi.useFakeTimers();
+    recordBillOutcome('psb', 'pending', 'timeout', { indeterminate: true });
+    vi.advanceTimersByTime(11 * 60 * 1000);
+    expect(isBillProviderShunned('psb')).toBe(false); // one probe
+
+    recordBillOutcome('psb', 'pending', 'timeout', { indeterminate: true });
+    expect(isBillProviderShunned('psb')).toBe(true);
+    // And it does not immediately hand out another probe.
+    expect(isBillProviderShunned('psb')).toBe(true);
+  });
+});
