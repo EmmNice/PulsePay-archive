@@ -186,16 +186,26 @@ const VAS_TIMEOUT_SANDBOX_MS = parseInt(process.env.PSB_VAS_SANDBOX_TIMEOUT_MS ?
 /**
  * The deadline for a VEND — the calls that actually move money and take ~20s on the sandbox.
  *
- * 35 seconds by default: comfortably above the 21.2s worst case measured above, and comfortably
- * below the mobile client's own 45-second request budget, so the customer receives a real verdict
- * rather than the app giving up first. Both ends of that inequality matter; a deadline above the
- * client's budget would put us back to reporting an unknown outcome, just more slowly.
+ * 60 seconds by default, and the number is set by the SLOWEST product, not the average.
+ *
+ * The first version of this was 35s, chosen from the airtime measurements (18.9-21.2s). Then cable
+ * was measured properly and a DStv vend that answered `200 "Payment Successful"` took **44.72s** —
+ * on the same host, minutes after a 20.48s one. So the spread on `billspayment/pay` is roughly 20s to
+ * 45s, and a 35s deadline would have gone on aborting successful DStv purchases exactly as 12s
+ * aborted successful airtime.
+ *
+ * The lesson worth writing down: a deadline calibrated on the fastest product silently truncates the
+ * slowest one, and the failure looks identical to a provider outage.
+ *
+ * 60s leaves ~15s of headroom over the worst case observed. The mobile client's own budget was raised
+ * past this in the same change — see BILL_REQUEST_TIMEOUT_MS in the app — because a server deadline
+ * above the client's is not a fix, it is the same abort moved to the other end of the wire.
  *
  * Production keeps `PAYMENT_REQUEST_TIMEOUT_MS`. 9PSB's live host is not this host and there is no
  * measurement for it, so nothing here presumes it is slow.
  */
 const VAS_VEND_TIMEOUT_SANDBOX_MS = parseInt(
-  process.env.PSB_VAS_SANDBOX_VEND_TIMEOUT_MS ?? "35000",
+  process.env.PSB_VAS_SANDBOX_VEND_TIMEOUT_MS ?? "60000",
   10,
 );
 

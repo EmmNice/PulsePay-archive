@@ -13,7 +13,7 @@ import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
 import { KeyboardAwareScrollViewCompat } from '@/components/KeyboardAwareScrollViewCompat';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { api, newIdempotencyKey } from '@/lib/api';
+import { api, newIdempotencyKey, BILL_REQUEST_TIMEOUT_MS } from '@/lib/api';
 import { describePinOutcome } from '@/lib/pinOutcome';
 import { CurrencyInput } from '@/components/CurrencyInput';
 import { FormInput } from '@/components/FormInput';
@@ -186,7 +186,8 @@ export default function ElectricityScreen() {
         amount: String(amt),
         ...(pin ? { pin } : {}),
         ...(biometricAuthorization ? { biometricAuthorization } : {}),
-      });
+      // A 9PSB bills vend runs 20-45s. The default read budget would abort it.
+      }, { timeoutMs: BILL_REQUEST_TIMEOUT_MS });
       /*
        * The provider's verdict decides the claim, not the 2xx. A meter token only
        * exists on a confirmed vend, so a pending payment shows no token — which is

@@ -1007,6 +1007,16 @@ export async function registerRoutes(
   });
 
   app.get("/api/diag/readiness", async (_req, res) => {
+    /*
+     * WHICH PROVIDER SERVED THE LAST FEW BILLS.
+     *
+     * Read from `transactions.bill_provider`, so it survives a restart — unlike the breaker's
+     * in-memory health map, which a deploy wipes, and a deploy is exactly what happens between
+     * shipping a fix and testing it. Attached here rather than inside `computeReadiness` because that
+     * function is synchronous and must stay importable without a database. See `recentBillVends` for
+     * what is deliberately excluded from it.
+     */
+    const recentVends = await bills.recentBillVends(10).catch(() => []);
     res.json(computeReadiness(process.env, {
       psbWaasEnabled: psbWaas.psbWaasEnabled,
       psbVasEnabled: psbVas.psbVasEnabled,
@@ -1064,6 +1074,12 @@ export async function registerRoutes(
        */
       documentStorageDurable: StorageService.isDurable,
       documentStorageProvider: StorageService.providerName,
+      /*
+       * Which provider served each of the last few bills, from the durable column rather than from
+       * the in-memory breaker. Passed in as data so `computeReadiness` stays synchronous and
+       * database-free — the same reason `setBillsRoutingProvider` exists.
+       */
+      recentBillVends: recentVends,
     }));
   });
 

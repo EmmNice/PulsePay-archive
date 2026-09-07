@@ -94,26 +94,41 @@ describe("which calls are vends", () => {
 });
 
 describe("the sandbox deadlines", () => {
-  it("gives a vend more than the measured 21.2s worst case", async () => {
+  it("gives a vend more than the SLOWEST measured latency, not the average", async () => {
     /*
-     * THE assertion. Anything at or below the observed latency puts us back to aborting successful
-     * payments, so this is expressed against the measurement rather than against the literal 35000.
+     * THE assertion, and it has already had to move once. The first version of this file used 21.2s —
+     * the airtime worst case — and 35s satisfied it comfortably. Then cable was measured and a DStv
+     * vend that answered `200 "Payment Successful"` took **44.72s**, minutes after another took
+     * 20.48s. A 35s deadline would have gone on aborting successful DStv purchases exactly as 12s
+     * aborted successful airtime.
+     *
+     * So the figure here is the slowest thing observed across ALL bill kinds. A deadline calibrated on
+     * the fastest product silently truncates the slowest one, and the failure is indistinguishable
+     * from a provider outage.
      */
     const { vasTimeoutMs } = await load({ PSB_BASE_URL: SANDBOX });
-    const MEASURED_WORST_CASE_MS = 21_230;
+    const MEASURED_WORST_CASE_MS = 44_720; // DStv billspayment/pay
     expect(vasTimeoutMs("/vas/api/v1/topup/airtime")).toBeGreaterThan(MEASURED_WORST_CASE_MS);
+    expect(vasTimeoutMs("/vas/api/v1/billspayment/pay")).toBeGreaterThan(MEASURED_WORST_CASE_MS);
   });
 
-  it("keeps a vend BELOW the mobile client's 45s request budget", async () => {
+  it("keeps a vend BELOW the mobile client's BILL request budget", async () => {
     /*
-     * The other end of the inequality, and just as load-bearing. A deadline above the client's own
-     * timeout would mean the app gives up first and still shows "Not confirmed yet" — the same
-     * symptom, reached more slowly. `DEFAULT_REQUEST_TIMEOUT_MS` in the mobile client is 45_000, and
-     * the server needs room either side of the vend for the debit and the response.
+     * The other end of the inequality, and just as load-bearing: a server deadline above the client's
+     * own timeout is not a fix, it is the same abort moved to the other end of the wire — the app
+     * gives up first and shows a payment as unresolved that the server went on to complete.
+     *
+     * This used to compare against `DEFAULT_REQUEST_TIMEOUT_MS` (45s), and raising the server deadline
+     * to 60s for cable made it fail — correctly. The answer was not to loosen this assertion but to
+     * raise the client too: the bill screens now pass `BILL_REQUEST_TIMEOUT_MS` (90s), which is the
+     * budget this must sit under.
+     *
+     * The full chain of inequalities, each one deliberate:
+     *     44.7s worst observed vend  <  60s server deadline  <  90s client bill budget
      */
     const { vasTimeoutMs } = await load({ PSB_BASE_URL: SANDBOX });
-    const CLIENT_BUDGET_MS = 45_000;
-    expect(vasTimeoutMs("/vas/api/v1/topup/airtime")).toBeLessThan(CLIENT_BUDGET_MS - 5_000);
+    const CLIENT_BILL_BUDGET_MS = 90_000; // BILL_REQUEST_TIMEOUT_MS in the mobile client
+    expect(vasTimeoutMs("/vas/api/v1/billspayment/pay")).toBeLessThan(CLIENT_BILL_BUDGET_MS - 10_000);
   });
 
   it("keeps reads on the short deadline", async () => {
@@ -134,10 +149,10 @@ describe("the sandbox deadlines", () => {
   it("is overridable, so an operator can retune without a deploy", async () => {
     const { vasTimeoutMs } = await load({
       PSB_BASE_URL: SANDBOX,
-      PSB_VAS_SANDBOX_VEND_TIMEOUT_MS: "40000",
+      PSB_VAS_SANDBOX_VEND_TIMEOUT_MS: "70000",
       PSB_VAS_SANDBOX_TIMEOUT_MS: "9000",
     });
-    expect(vasTimeoutMs("/vas/api/v1/topup/airtime")).toBe(40_000);
+    expect(vasTimeoutMs("/vas/api/v1/topup/airtime")).toBe(70_000);
     expect(vasTimeoutMs("/vas/api/v1/topup/network")).toBe(9_000);
   });
 });
