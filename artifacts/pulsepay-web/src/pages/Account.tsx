@@ -17,10 +17,10 @@ import { initials } from "@/lib/format";
  */
 
 const TIER_STATUS: Record<number, { status: string; label: string; next: string }> = {
-  0: { status: "unverified", label: "Tier 0 · Unverified", next: "Verify your BVN to unlock transfers" },
-  1: { status: "submitted", label: "Tier 1 · BVN verified", next: "Verify your NIN to raise your limits" },
-  2: { status: "verified", label: "Tier 2 · Fully verified", next: "Add your address to reach Premium" },
-  3: { status: "verified", label: "Tier 3 · Premium", next: "Maximum limits unlocked" },
+  0: { status: "unverified", label: "Tier 0 · Basic", next: "Verify your BVN to unlock transfers" },
+  1: { status: "submitted", label: "Tier 1 · Standard", next: "Verify your NIN to raise your limits" },
+  2: { status: "verified", label: "Tier 2 · Premium", next: "Add your address to reach Pro Tier" },
+  3: { status: "verified", label: "Tier 3 · Pro Tier", next: "Maximum limits unlocked" },
 };
 
 export default function Account() {

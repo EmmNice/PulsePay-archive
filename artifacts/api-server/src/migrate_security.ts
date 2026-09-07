@@ -230,6 +230,30 @@ export async function runMigrations() {
        * customer. Two columns is what makes "never show a technical reason to a customer"
        * enforceable rather than a habit somebody has to remember.
        */
+      /*
+       * ── The customer's consent, because the bank asks for it by e-mail ──────
+       *
+       * 9PSB do not expose a rename API. A name correction on the account they hold is done by
+       * their operations team, from an e-mail carrying the customer's evidence AND the customer's
+       * own authority to make the change. PulsePay collected the evidence and never collected the
+       * authority — so every forwarded request was PulsePay asserting on a customer's behalf, which
+       * is exactly what a bank cannot accept for a change of name.
+       *
+       * Three columns, deliberately not one boolean:
+       *   `consent_email`     — the address the customer confirmed at the moment of consent. Copied
+       *                         onto the row rather than read from `users` at forwarding time,
+       *                         because an e-mail changed afterwards must not silently rewrite what
+       *                         was consented to.
+       *   `consent_given_at`  — when. A consent with no timestamp is not evidence of anything.
+       *   `consent_statement` — the exact wording agreed to, stored verbatim. The text will be
+       *                         revised; a row must always be able to show what THIS customer saw.
+       *
+       * Nullable, because rows submitted before this existed are still reviewable — but the handler
+       * requires all three for anything new.
+       */
+      "ALTER TABLE profile_change_requests ADD COLUMN IF NOT EXISTS consent_email text",
+      "ALTER TABLE profile_change_requests ADD COLUMN IF NOT EXISTS consent_given_at timestamp",
+      "ALTER TABLE profile_change_requests ADD COLUMN IF NOT EXISTS consent_statement text",
       "ALTER TABLE profile_change_requests ADD COLUMN IF NOT EXISTS internal_failure_reason text",
       /*
        * At most one request IN FLIGHT per customer.

@@ -1,0 +1,157 @@
+/**
+ * One name per tier, across five files that had five different ideas.
+ * ─────────────────────────────────────────────────────────────────────────────
+ * The names asked for:
+ *
+ *     Tier 1 — Standard      Tier 2 — Premium      Tier 3 — Pro Tier      upgrade — Ultimate
+ *
+ * They were previously spelled three different ways depending on which screen the customer opened:
+ *
+ *     api-server limits.ts   Basic Profile / Verified Wallet / Premium Wallet / Ultimate Wallet
+ *     mobile lib/kyc.ts      the same four, plus a drifted tier-2 daily limit (₦100k vs ₦200k)
+ *     web Profile.tsx        Unverified / BVN Verified / Full KYC / Premium
+ *     web Account.tsx        Tier 0 · Unverified … Tier 3 · Premium
+ *     ai/prompts/general.ts  Unverified / Tier 1 (BVN verified) / Tier 2 (Full KYC) / Tier 3 (Premium)
+ *
+ * Note what that means in practice: "Premium" was Tier 2 on mobile and Tier 3 on web, and the
+ * assistant used a fourth vocabulary again. A customer comparing the app with the website, or asking
+ * Fin, got different answers about which tier they were on.
+ *
+ * These are source assertions because the copies are in three separate packages with no shared
+ * module between them. A parity test is the convention this codebase already uses for exactly that
+ * (see cardParity, dashboardPrefetchParity, dashboardSkeletonGeometry) — the duplication stays, and
+ * this makes it safe by failing the moment one copy moves.
+ */
+import { describe, it, expect } from "vitest";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+
+/*
+ * Dynamic import behind a stub DATABASE_URL: `limits.ts` reaches `transferHold` → `db`, which
+ * refuses to load without a connection string. The convention used by every other source-reading
+ * test in this suite.
+ */
+process.env.DATABASE_URL ??= "postgres://unused:unused@127.0.0.1:5432/unused";
+const { TIER_LIMITS, ACCOUNT_UPGRADE_LABEL, PREMIUM_VIP_LABEL } = await import("../limits.js");
+
+/** The agreed names. Everything below is checked against this and nothing else. */
+const TIER_NAMES: Record<number, string> = {
+  0: "Basic",
+  1: "Standard",
+  2: "Premium",
+  3: "Pro Tier",
+};
+
+function read(...parts: string[]): string {
+  return readFileSync(join(__dirname, "..", ...parts), "utf8");
+}
+function readRepo(...parts: string[]): string {
+  return readFileSync(join(__dirname, "..", "..", "..", ...parts), "utf8");
+}
+
+describe("the server is the name of record", () => {
+  it.each([0, 1, 2, 3])("tier %i is named as agreed", (tier) => {
+    expect(TIER_LIMITS[tier as 0 | 1 | 2 | 3].label).toBe(TIER_NAMES[tier]);
+  });
+
+  it("the account upgrade is Ultimate, and is not a tier", () => {
+    /*
+     * It sits ON TOP of Tier 3 rather than above it — there is no tier 4 — so its name has to be
+     * distinguishable from every tier name, or a limit error and a receipt start reading as though
+     * the customer had been moved to a tier that does not exist.
+     */
+    expect(ACCOUNT_UPGRADE_LABEL).toBe("Ultimate");
+    for (const name of Object.values(TIER_NAMES)) {
+      expect(ACCOUNT_UPGRADE_LABEL).not.toBe(name);
+    }
+  });
+
+  it("the old constant name still resolves, so no import prints the old word", () => {
+    // `PREMIUM_VIP_LABEL` is kept as a deprecated alias rather than deleted: a missed import should
+    // fail at review, not ship "Premium VIP" to a customer.
+    expect(PREMIUM_VIP_LABEL).toBe(ACCOUNT_UPGRADE_LABEL);
+  });
+});
+
+describe("every client agrees with it", () => {
+  it("the mobile display map uses the same names", () => {
+    const kyc = readRepo("pulsepay-mobile", "lib", "kyc.ts");
+    for (const name of Object.values(TIER_NAMES)) {
+      expect(kyc, `mobile is missing "${name}"`).toContain(`'${name}'`);
+    }
+  });
+
+  it("the mobile tier-2 daily limit no longer disagrees with the server", () => {
+    /*
+     * Found while renaming, and worth its own assertion: mobile showed ₦100,000 where the server
+     * allows ₦200,000. A customer was being told their own limit was half what it is — the exact
+     * failure the server-side docblock describes, reintroduced on the screen that displays it.
+     */
+    const kyc = readRepo("pulsepay-mobile", "lib", "kyc.ts");
+    expect(kyc).toContain("2: { label: 'Premium', perTransaction: 100_000, daily: 200_000");
+    expect(TIER_LIMITS[2].daily).toBe(200_000);
+  });
+
+  it("neither web page keeps its own vocabulary", () => {
+    const profile = readRepo("pulsepay-web", "src", "pages", "Profile.tsx");
+    const account = readRepo("pulsepay-web", "src", "pages", "Account.tsx");
+
+    for (const stale of ["BVN Verified", "Full KYC", "Unverified"]) {
+      expect(profile, `Profile.tsx still says "${stale}"`).not.toContain(`label: "${stale}"`);
+    }
+    expect(account).toContain("Tier 1 · Standard");
+    expect(account).toContain("Tier 2 · Premium");
+    expect(account).toContain("Tier 3 · Pro Tier");
+  });
+
+  it("the assistant uses them too, so Fin and the screen cannot disagree", () => {
+    const prompt = read("ai", "prompts", "general.ts");
+    expect(prompt).toContain("Tier 1 — Standard");
+    expect(prompt).toContain("Tier 2 — Premium");
+    expect(prompt).toContain("Tier 3 — Pro Tier");
+  });
+});
+
+describe("no retired name survives in customer-facing copy", () => {
+  /*
+   * Scoped to strings, not comments: the docblocks explaining the rename necessarily quote the old
+   * words, and an assertion that fails against its own explanation is a trap I have already walked
+   * into once in this repo.
+   */
+  function strings(source: string): string {
+    return source
+      .replace(/\/\*[\s\S]*?\*\//g, "")
+      .replace(/(^|[^:])\/\/.*$/gm, "$1");
+  }
+
+  it.each([
+    ["api-server limits", () => strings(read("limits.ts"))],
+    ["api-server routes", () => strings(read("routes", "routes.ts"))],
+    ["api-server email", () => strings(read("email.ts"))],
+    ["limit upgrade", () => strings(read("limitUpgrade.ts"))],
+    ["mobile kyc", () => strings(readRepo("pulsepay-mobile", "lib", "kyc.ts"))],
+    ["mobile limit upgrade", () => strings(readRepo("pulsepay-mobile", "app", "limit-upgrade.tsx"))],
+  ])("%s has dropped the old wallet names and Premium VIP", (_name, load) => {
+    const src = load();
+    for (const retired of [
+      "Verified Wallet",
+      "Premium Wallet",
+      "Ultimate Wallet",
+      "Basic Profile",
+      "Premium VIP",
+    ]) {
+      expect(src, `still says "${retired}"`).not.toContain(retired);
+    }
+  });
+
+  it("does not confuse the KYC tier with the FEE tier of the same word", () => {
+    /*
+     * `pricing.ts` has a `tierLabel` meaning an AMOUNT BAND — "Standard (flat fallback)" — which is
+     * unrelated to KYC and must not be renamed along with these. Recorded so the next person
+     * grepping for "Standard" does not merge the two concepts.
+     */
+    const pricing = read("pricing.ts");
+    expect(pricing).toContain("tierLabel");
+    expect(TIER_LIMITS[1].label).toBe("Standard");
+  });
+});

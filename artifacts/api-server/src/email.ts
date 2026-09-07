@@ -502,7 +502,7 @@ export function limitUpgradeApprovedEmailHtml(opts: {
   return emailWrapper(`
   <tr><td style="padding:40px 48px 32px;">
     <p style="margin:0 0 4px;font-size:15px;color:#6b7280;">Hi ${firstName},</p>
-    <h1 style="margin:0 0 24px;font-size:22px;font-weight:700;color:#111827;">⭐ You are now Premium VIP</h1>
+    <h1 style="margin:0 0 24px;font-size:22px;font-weight:700;color:#111827;">⭐ You are now Ultimate</h1>
     ${amountBadge("New daily limit", formatNaira(dailyNgn), BRAND.coral)}
     <table width="100%" cellpadding="0" cellspacing="0">
       ${detailRow("Daily transfer limit", formatNaira(dailyNgn))}
@@ -759,12 +759,12 @@ export function kycApprovedEmailHtml(firstName: string): string {
         <span style="font-size:32px;">🌟</span>
       </div>
     </div>
-    <h1 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#111827;text-align:center;">Account Upgraded to Premium (Tier 3)</h1>
+    <h1 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#111827;text-align:center;">Account Upgraded to Pro Tier (Tier 3)</h1>
     <p style="margin:0 0 24px;font-size:15px;color:#6b7280;line-height:1.6;text-align:center;">
       Hi ${firstName}, your identity documents have been reviewed and approved. Your account is now a <strong>Premium Tier 3</strong> account!
     </p>
     <div style="background:#f0fdf4;border:1px solid #bbf7d0;border-radius:12px;padding:20px 24px;margin-bottom:24px;">
-      <p style="margin:0 0 10px;font-size:14px;font-weight:700;color:#166534;">🎉 Premium benefits:</p>
+      <p style="margin:0 0 10px;font-size:14px;font-weight:700;color:#166534;">🎉 Pro Tier benefits:</p>
       <ul style="margin:0;padding-left:20px;font-size:14px;color:#166534;line-height:1.8;">
         <li>Daily transfer limit up to ₦2,000,000</li>
         <li>Unlimited wallet balance</li>
@@ -774,7 +774,7 @@ export function kycApprovedEmailHtml(firstName: string): string {
     </div>
     <div style="text-align:center;">
       <a href="https://pulsepay.com.ng/dashboard" style="display:inline-block;padding:14px 36px;background:#16a34a;color:#ffffff;border-radius:10px;text-decoration:none;font-size:15px;font-weight:600;">
-        Explore Premium Features →
+        Explore Pro Tier Features →
       </a>
     </div>
   </td></tr>`);

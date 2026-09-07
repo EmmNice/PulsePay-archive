@@ -123,6 +123,9 @@ import {
   IN_FLIGHT_STATUSES,
   // documentBytes is imported separately below — it is not change-request specific.
   SUPPORTING_DOCUMENT_REQUIRED_CODE,
+  CONSENT_REQUIRED_CODE,
+  CONSENT_STATEMENT,
+  isUsableConsentEmail,
   VERIFICATION_FAILED_CUSTOMER_MESSAGE,
   VERIFICATION_SUCCEEDED_CUSTOMER_MESSAGE,
   type FieldChange,
@@ -5611,6 +5614,15 @@ export async function registerRoutes(
          * server rather than from a second copy in each client that could drift from what
          * multer actually accepts.
          */
+        /*
+         * The consent block, described by the server for the same reason the document rules are:
+         * the wording is evidence, and a client carrying its own copy would eventually show a
+         * customer one statement while the row recorded another.
+         */
+        consent: {
+          required: true,
+          statement: CONSENT_STATEMENT,
+        },
         supportingDocument: {
           required: true,
           maxBytes: 5 * 1024 * 1024,
@@ -5716,6 +5728,33 @@ export async function registerRoutes(
         return;
       }
 
+      /*
+       * ── The customer's own authority, which the bank asks for by e-mail ──────
+       *
+       * Checked here, alongside the document, because both are required before anything is stored:
+       * 9PSB have no rename API, so this request is progressed by their operations team from an
+       * e-mail carrying the evidence AND the customer's consent. Without the consent, PulsePay would
+       * be asserting a name change on somebody's behalf, which is the one thing a bank cannot take
+       * on trust for a change of name — and it is why these requests could not move.
+       *
+       * The address is taken from the request rather than read from `users` at forwarding time, so
+       * an e-mail changed afterwards cannot silently rewrite what was consented to.
+       */
+      const consentGiven =
+        req.body?.consent === true || String(req.body?.consent ?? "").toLowerCase() === "true";
+      const consentEmail = String(req.body?.consentEmail ?? "").trim();
+      if (!consentGiven || !isUsableConsentEmail(consentEmail)) {
+        res.status(400).json({
+          code: CONSENT_REQUIRED_CODE,
+          message: !consentGiven
+            ? "Please confirm you authorise us to send this request and your document to the bank " +
+              "that holds your account."
+            : "Please give the email address the bank should use to confirm this request with you.",
+          consentStatement: CONSENT_STATEMENT,
+        });
+        return;
+      }
+
       const documentType = isDocumentType(req.body?.documentType) ? req.body.documentType : "OTHER";
 
       /*
@@ -5777,6 +5816,11 @@ export async function registerRoutes(
             status: "PENDING",
             documentKey,
             documentType,
+            consentEmail,
+            consentGivenAt: new Date(),
+            // Verbatim, not a version number: a row must always be able to show what THIS customer
+            // saw, because that is the only form of the question worth answering later.
+            consentStatement: CONSENT_STATEMENT,
           })
           .returning();
 
@@ -7530,7 +7574,7 @@ export async function registerRoutes(
       const [user] = await db.select().from(users).where(eq(users.id, userId));
       if (!user) { res.status(404).json({ message: "User not found" }); return; }
       if (user.kycTier < 2) { res.status(400).json({ message: "Complete Tier 2 (NIN verification) first" }); return; }
-      if (user.kycTier >= 3) { res.status(400).json({ message: "Already at Tier 3 (Ultimate Wallet)" }); return; }
+      if (user.kycTier >= 3) { res.status(400).json({ message: "Already at Tier 3 (Pro Tier)" }); return; }
 
       const { address, city, state, documentType, documentUrl } = req.body;
       if (!address || !city || !state) { res.status(400).json({ message: "Address, city and state are required" }); return; }
@@ -7895,7 +7939,7 @@ export async function registerRoutes(
       const [user] = await db.select().from(users).where(eq(users.id, userId));
       if (!user) { res.status(404).json({ message: "User not found" }); return; }
       if (user.kycTier < 2) { res.status(400).json({ message: "Complete Tier 2 (NIN verification) first" }); return; }
-      if (user.kycTier >= 3) { res.status(400).json({ message: "Already at Tier 3 (Ultimate Wallet)" }); return; }
+      if (user.kycTier >= 3) { res.status(400).json({ message: "Already at Tier 3 (Pro Tier)" }); return; }
       if (user.kycStatus === "PENDING_REVIEW") {
         { res.status(400).json({ message: "Address document already submitted — awaiting admin review" }); return; }
       }
@@ -8666,7 +8710,7 @@ export async function registerRoutes(
           res.status(428).json({
             code: "CONFIRMATION_REQUIRED",
             message:
-              `Granting Premium VIP raises this customer's daily limit to ` +
+              `Granting Ultimate raises this customer's daily limit to ` +
               `₦${PREMIUM_VIP_GRANT.dailyNgn.toLocaleString("en-NG")} and removes their maximum ` +
               `balance. Re-send with confirm: true to proceed.`,
           });
@@ -8716,7 +8760,7 @@ export async function registerRoutes(
             category: `limit_upgrade_${result.action.toLowerCase()}`,
             subject:
               result.action === "APPROVE"
-                ? "Your PulsePay account is now Premium VIP"
+                ? "Your PulsePay account is now Ultimate"
                 : "About your limit upgrade request",
             html:
               result.action === "APPROVE"
@@ -8854,6 +8898,134 @@ export async function registerRoutes(
           count: rows.length,
         });
       } catch (e: any) { internalError(res, e, "Failed to load change requests"); }
+    },
+  );
+
+  /**
+   * GET /api/admin/profile-change-requests/:id/packet — everything needed to forward it to the bank.
+   *
+   * ## Why this exists
+   *
+   * 9PSB expose no rename API. A name correction on the account they hold is progressed by their
+   * operations team from an e-mail carrying the customer's evidence and the customer's consent — so
+   * an operator has to be able to RETRIEVE both and send them on.
+   *
+   * They could not. The only way to reach a document was a 60-second token minted inside the pending
+   * queue listing, which meant:
+   *   · after the decision, the request left that listing and the document became unreachable;
+   *   · a token that expired while the operator was writing the e-mail could not be renewed;
+   *   · and there was nowhere to read the consent from, because it was never captured.
+   *
+   * So this returns the packet: the change, the reason, the consent (address, timestamp and the exact
+   * words agreed to) and a freshly minted document link. Available for a request in ANY state,
+   * because forwarding usually happens after approval.
+   *
+   * The document is still a 60-second token and never the storage key — the reason that rule exists
+   * does not weaken because the request is older. Renewing is a new call to this endpoint, which is
+   * audited each time.
+   */
+  app.get(
+    "/api/admin/profile-change-requests/:id/packet",
+    isAuthenticated,
+    isAdminMiddleware,
+    isComplianceAdminMiddleware,
+    async (req: any, res) => {
+      try {
+        const id = parseInt(String(req.params.id), 10);
+        if (!Number.isSafeInteger(id) || id <= 0) {
+          res.status(400).json({ message: "Invalid request id" });
+          return;
+        }
+
+        const [row] = await db
+          .select()
+          .from(profileChangeRequests)
+          .where(eq(profileChangeRequests.id, id));
+        if (!row) { res.status(404).json({ message: "Request not found" }); return; }
+
+        const [customer] = await db
+          .select({
+            firstName: users.firstName,
+            middleName: users.middleName,
+            lastName: users.lastName,
+            email: users.email,
+            phone: users.phone,
+          })
+          .from(users)
+          .where(eq(users.id, row.userId));
+
+        const [account] = await db
+          .select({
+            accountNumber: virtualAccounts.accountNumber,
+            bankName: virtualAccounts.bankName,
+            accountName: virtualAccounts.accountName,
+          })
+          .from(virtualAccounts)
+          .where(eq(virtualAccounts.userId, row.userId))
+          .limit(1);
+
+        /*
+         * Audited on every mint, not on the first one. This is a route that hands an operator a
+         * customer's identity document, and "who fetched it and when" is the only record that can
+         * answer a later question about it.
+         */
+        await auditLog(req, "PROFILE_CHANGE_PACKET_VIEW", "user", row.userId, {
+          requestId: id,
+          status: row.status,
+        });
+
+        res.json({
+          id: row.id,
+          status: row.status,
+          submittedAt: row.createdAt,
+          changes: safeParseChanges(row.changes),
+          reason: row.reason,
+          // The label, never the key — matching the queue listing, so the two agree.
+          documentType: row.documentType
+            ? (DOCUMENT_TYPE_LABELS[row.documentType as keyof typeof DOCUMENT_TYPE_LABELS] ??
+               row.documentType)
+            : null,
+          documentUrl: row.documentKey
+            ? `/api/profile-change-requests/docs/${generateDocToken(row.userId, row.documentKey)}`
+            : null,
+          /*
+           * The consent, as recorded. Null for a request submitted before it was captured — and an
+           * operator must be able to see that plainly, because such a request cannot be forwarded and
+           * the customer has to be asked to resubmit rather than chased at the bank.
+           */
+          consent: row.consentGivenAt
+            ? {
+                email: row.consentEmail,
+                givenAt: row.consentGivenAt,
+                statement: row.consentStatement,
+              }
+            : null,
+          /** The account the correction applies to, which the bank identifies the customer by. */
+          account: account
+            ? {
+                accountNumber: account.accountNumber,
+                bankName: account.bankName,
+                /*
+                 * The name currently ON the account, which is what the bank will be asked to change.
+                 * Worth sending explicitly: it is the value their own record holds, and quoting it
+                 * saves a round trip asking which account is meant.
+                 */
+                accountName: account.accountName,
+              }
+            : null,
+          customer: customer
+            ? {
+                currentName: [customer.firstName, customer.middleName, customer.lastName]
+                  .filter(Boolean)
+                  .join(" "),
+                email: customer.email,
+                phone: customer.phone,
+              }
+            : null,
+        });
+      } catch (e: any) {
+        internalError(res, e, "Failed to load the request packet");
+      }
     },
   );
 
@@ -11331,7 +11503,7 @@ export async function registerRoutes(
       /** ACTIVE | FROZEN_BY_CUSTOMER | MAINTENANCE_DUE | FROZEN_BY_PULSEPAY | TERMINATED */
       state,
       /** A short label for a badge. One wording, both clients. */
-      stateLabel: cardStateLabel(state),
+      stateLabel: cardStateLabel(state, card.status),
       /**
        * Whether the customer may lift this themselves.
        *

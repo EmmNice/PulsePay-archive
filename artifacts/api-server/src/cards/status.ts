@@ -432,8 +432,29 @@ export function stateIsCustomerLiftable(card: {
   return cardStateOf(card) === "FROZEN_BY_CUSTOMER";
 }
 
-/** A short label for each state, for a card list or a badge. */
-export function cardStateLabel(state: CardState): string {
+/**
+ * A short label for each state, for a card list or a badge.
+ *
+ * ## Why the raw status is taken as well
+ *
+ * The STATE is deliberately coarse: `freeze_pending` and `unfreeze_pending` both report as frozen so
+ * that nothing treats a card mid-transition as spendable. That is the right call for gating and the
+ * wrong one for a label, and the difference is not cosmetic.
+ *
+ * Swerv answers a freeze with "Card frozen is processing" and, measured against the live provider,
+ * the card was still `freeze: false` a minute later. A card in `freeze_pending` is therefore a card
+ * PulsePay has BLOCKED ITSELF while the issuer has not applied anything — and labelling that
+ * "Frozen by you" tells a customer their compromised card is stopped at the network when it is not.
+ * That is the one claim on this screen that could cost them money.
+ *
+ * So the label names the transition while the state keeps the card unusable: "Freezing…" and
+ * "Unfreezing…" are true, and neither promises an issuer-side outcome nobody has confirmed.
+ */
+export function cardStateLabel(state: CardState, status?: string | null): string {
+  if (status === "freeze_pending") return "Freezing…";
+  if (status === "unfreeze_pending") return "Unfreezing…";
+  if (status === "termination_pending") return "Terminating…";
+
   switch (state) {
     case "ACTIVE": return "Active";
     case "FROZEN_BY_CUSTOMER": return "Frozen by you";

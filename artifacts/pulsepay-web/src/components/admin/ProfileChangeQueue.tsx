@@ -17,7 +17,7 @@ import { queryClient, apiRequest, API_BASE } from "@/lib/queryClient";
 import { formatDate } from "@/lib/formatDate";
 import { describeNameChangeTime } from "@/features/profile/changeRequestLogic";
 import { useToast } from "@/hooks/use-toast";
-import { UserCog, CheckCircle2, XCircle, Loader2, Inbox, ShieldCheck, FileText } from "lucide-react";
+import { UserCog, CheckCircle2, XCircle, Loader2, Inbox, ShieldCheck, FileText, Mail } from "lucide-react";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Button } from "@/components/ui/button";
 
@@ -65,6 +65,37 @@ export function ProfileChangeQueue({ active }: { active: boolean }) {
   const { toast } = useToast();
   const [notes, setNotes] = useState<Record<number, string>>({});
   const [busyId, setBusyId] = useState<number | null>(null);
+  /*
+   * ── The packet the bank is sent ──────────────────────────────────────────────
+   *
+   * 9PSB have no rename API: the correction is made by their operations team from an e-mail carrying
+   * the customer's evidence AND the customer's consent. Fetched on demand rather than with the
+   * listing, because loading it mints a document token and writes an audit entry — doing that for
+   * every row every time the queue opens would fill the trail with views nobody performed and hand
+   * out links nobody asked for.
+   */
+  const [packetFor, setPacketFor] = useState<number | null>(null);
+  const [packet, setPacket] = useState<{
+    id: number;
+    status: string;
+    documentUrl: string | null;
+    documentType: string | null;
+    consent: { email: string | null; givenAt: string; statement: string | null } | null;
+    account: { accountNumber: string; bankName: string; accountName: string } | null;
+  } | null>(null);
+
+  const loadPacket = async (id: number) => {
+    setPacketFor(id);
+    setPacket(null);
+    try {
+      const res = await apiRequest("GET", `/api/admin/profile-change-requests/${id}/packet`);
+      setPacket(await res.json());
+    } catch {
+      toast({ title: "Could not load the packet", description: "Please try again.", variant: "destructive" });
+    } finally {
+      setPacketFor(null);
+    }
+  };
 
   const { data, isLoading } = useQuery<{ requests: AdminChangeRequest[]; count: number }>({
     queryKey: ["/api/admin/profile-change-requests"],
@@ -288,6 +319,71 @@ export function ProfileChangeQueue({ active }: { active: boolean }) {
                   <span className="text-xs text-muted-foreground" data-testid={`no-document-${request.id}`}>
                     None attached — this request predates the requirement.
                   </span>
+                )}
+                {/*
+                  ── The packet the bank is sent ──────────────────────────────────
+                  The listing's own document token lasts sixty seconds and cannot be renewed, so one
+                  that expired while the operator was writing the e-mail meant starting the review
+                  again. This mints a fresh one, adds the consent and the account the change applies
+                  to, and works after the decision — which is when forwarding usually happens.
+                */}
+                <button
+                  type="button"
+                  onClick={() => void loadPacket(request.id)}
+                  className="text-xs font-semibold text-primary inline-flex items-center gap-1 hover:underline"
+                  data-testid={`button-bank-packet-${request.id}`}
+                >
+                  <Mail className="w-3.5 h-3.5" />
+                  {packetFor === request.id ? "Loading…" : "Bank packet"}
+                </button>
+                {packet?.id === request.id && (
+                  <div
+                    className="mt-2 w-full rounded-lg border border-border/60 bg-muted/40 p-3 space-y-2 text-xs"
+                    data-testid={`packet-${request.id}`}
+                  >
+                    <p className="font-semibold">To forward to the bank</p>
+                    {packet.account ? (
+                      <p>
+                        Account {packet.account.accountNumber} ({packet.account.bankName}) — currently
+                        in the name {packet.account.accountName}
+                      </p>
+                    ) : (
+                      <p className="text-muted-foreground">No account number on this customer yet.</p>
+                    )}
+                    {/*
+                      The consent, or its absence, said plainly. A request submitted before consent was
+                      captured cannot be forwarded at all — the customer has to submit it again — and an
+                      operator must see that here rather than discover it from the bank.
+                    */}
+                    {packet.consent ? (
+                      <>
+                        <p>
+                          Consent given {formatDate(packet.consent.givenAt, "MMM d HH:mm")} · reply to{" "}
+                          <span className="font-semibold">{packet.consent.email}</span>
+                        </p>
+                        <p className="text-muted-foreground italic leading-relaxed">
+                          &ldquo;{packet.consent.statement}&rdquo;
+                        </p>
+                      </>
+                    ) : (
+                      <p className="text-destructive font-semibold">
+                        No consent recorded — this request cannot be forwarded. Ask the customer to
+                        submit it again so they can authorise it.
+                      </p>
+                    )}
+                    {packet.documentUrl && (
+                      <a
+                        href={`${API_BASE}${packet.documentUrl}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="font-semibold text-primary inline-flex items-center gap-1 hover:underline"
+                        data-testid={`packet-document-${request.id}`}
+                      >
+                        <FileText className="w-3.5 h-3.5" />
+                        Download {packet.documentType ?? "document"} (link valid 60 seconds)
+                      </a>
+                    )}
+                  </div>
                 )}
                 <span className="text-micro text-muted-foreground/70">Link expires in 60s</span>
               </div>

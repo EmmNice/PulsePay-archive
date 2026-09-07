@@ -308,3 +308,31 @@ export function describesAlreadyInTargetState(
       return /already\s+(?:been\s+)?(?:terminated|deleted|closed|cancelled|canceled)/.test(text);
   }
 }
+
+
+/**
+ * Did the provider say it has DONE this, or only that it will?
+ *
+ * Swerv answers a freeze with `{ "message": "Card frozen is processing" }`. That is an
+ * acknowledgement. Measured against the live sandbox, the card object still read
+ * `{ "freeze": false, "status": "ACTIVE" }` more than a minute later — the instruction was accepted
+ * and never applied.
+ *
+ * PulsePay was reading that acknowledgement as confirmation and recording `frozen` /
+ * `syncStatus: CONFIRMED`, so a customer who froze a card they believed compromised saw a frozen
+ * card while the issuer would still authorise a payment on it. The state machine already models
+ * "asked, not yet confirmed" properly — a `*_pending` status that is unusable, settled later by the
+ * reconciler or the `card.freezed` webhook. It simply had no way to be told.
+ *
+ * Matched on the provider's wording because Swerv sends no status and no code with these calls. Kept
+ * deliberately broad on the progressive/queued vocabulary and narrow on everything else: reading a
+ * genuine confirmation as "pending" costs one reconciliation pass, while reading an acknowledgement
+ * as a confirmation is the bug above.
+ */
+export function describesAcceptedNotConfirmed(message: string | null | undefined): boolean {
+  const text = String(message ?? "").toLowerCase();
+  if (!text) return false;
+  return /\b(is |being |currently )?(processing|queued|in progress|in-progress|pending|scheduled|submitted)\b/.test(
+    text,
+  );
+}

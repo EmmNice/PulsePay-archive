@@ -238,7 +238,7 @@ export default function LimitUpgradeScreen() {
       <View style={[styles.flex, { backgroundColor: colors.background }]}>
         {header}
         <View style={styles.body}>
-          <Notice tone="success" title="Your account is Premium VIP">
+          <Notice tone="success" title="Your account is Ultimate">
             {data.grantedDailyNgn
               ? `Your daily transfer limit is ${formatNaira(data.grantedDailyNgn)} and there is no maximum balance on your wallet.`
               : 'Your high-volume limits are active.'}

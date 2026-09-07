@@ -147,6 +147,42 @@ export function explanationFor(verdict: Verdict, pinningEnabled: boolean): strin
   }
 }
 
+/**
+ * What a CUSTOMER reads under the headline, as opposed to what an engineer reads.
+ *
+ * ## Why this is separate from `explanationFor`
+ *
+ * `explanationFor` is a diagnosis, and a good one: it names certificate pinning, DNS for the
+ * domain, the API host, and it ends "Send this screen to support." That belongs on
+ * /diagnostics — a screen somebody opens when they want a cause.
+ *
+ * It was also being shown on the front door. A customer who opened their wallet on a weak signal
+ * was met with "Another site responded but PulsePay did not, and certificate pinning is ENABLED in
+ * this build" — the output of a network tool, on the first screen of a bank. The headline had
+ * already been made human; the paragraph under it had not, which is what was still being reported
+ * as "not standard".
+ *
+ * So the customer gets one short sentence about what to do, the full diagnosis stays one tap away
+ * behind "Why can't it connect?", and nothing is lost — the technical text is not softened, it is
+ * moved to where it is useful.
+ */
+export function customerExplanationFor(verdict: Verdict): string {
+  switch (verdict) {
+    case 'offline':
+      return 'Your phone has no internet connection at the moment. Turn mobile data or Wi-Fi on and try again.';
+    case 'ours_blocked':
+      // Deliberately does not speculate. From the customer's side "your network cannot reach us"
+      // covers pinning, DNS and a blocking network alike, and none of the three is theirs to fix.
+      return 'Your internet is working, but it cannot reach PulsePay from this network. Trying again usually clears it, or switch between Wi-Fi and mobile data.';
+    case 'ours_erroring':
+      return "This one is on us, not your connection. We're on it — please try again in a moment.";
+    case 'healthy':
+      return 'Your connection is fine. Try again, and if this keeps happening let us know.';
+    case 'unknown':
+      return 'We could not finish checking. Please try again.';
+  }
+}
+
 /** One line per probe, for display and for pasting into a report. */
 export function describeProbe(r: ProbeResult): string {
   if (r.outcome.ok) return `${r.label}: HTTP ${r.outcome.status} in ${r.outcome.ms}ms`;

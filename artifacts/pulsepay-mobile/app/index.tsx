@@ -4,8 +4,8 @@ import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { Feather } from '@expo/vector-icons';
 import { useAuth } from '@/context/AuthContext';
 import { useColors } from '@/hooks/useColors';
-import { lastPinningResult, runProbes } from '@/lib/diagnostics';
-import { classify, explanationFor, headlineFor, type Verdict } from '@/lib/diagnosticsLogic';
+import { runProbes } from '@/lib/diagnostics';
+import { classify, customerExplanationFor, headlineFor, type Verdict } from '@/lib/diagnosticsLogic';
 
 /**
  * The launch decision: which destination a cold start lands on.
@@ -93,14 +93,12 @@ function ConnectionRetry({ onRetry }: { onRetry: () => Promise<void> }) {
    * possibly contradicting itself a second later.
    */
   const [verdict, setVerdict] = useState<Verdict | null>(null);
-  const [pinningOn, setPinningOn] = useState(false);
 
   /** Run the probes, and re-run them on every retry so the diagnosis cannot go stale. */
   const diagnose = useCallback(async () => {
     try {
       const results = await runProbes();
       setVerdict(classify(results));
-      setPinningOn(!!lastPinningResult()?.enabled);
     } catch {
       // The probes are the diagnosis; if they cannot run we simply do not claim one, and the
       // fallback headline stands.
@@ -158,11 +156,18 @@ function ConnectionRetry({ onRetry }: { onRetry: () => Promise<void> }) {
       <Text style={[styles.body, { color: colors.mutedForeground }]}>
         {verdict
           ? /*
-             * The diagnosis, plus the one reassurance that is true in every case: nothing has
-             * signed them out. That mattered enough to keep from the old copy — the fear this
-             * screen creates is "have I lost my account", and the answer is no.
+             * The CUSTOMER explanation, plus the one reassurance that is true in every case:
+             * nothing has signed them out. The fear this screen creates is "have I lost my
+             * account", and the answer is no.
+             *
+             * This rendered `explanationFor(...)`, which is written for /diagnostics — it names
+             * certificate pinning, DNS and the API host, and ends "Send this screen to support."
+             * Accurate, and the output of a network tool on the first screen a customer sees. The
+             * headline had already been made human; this paragraph had not, which is what kept
+             * being reported as not standard. The full diagnosis is one tap away, under "Why
+             * can't it connect?", where somebody looking for a cause will actually read it.
              */
-              `${explanationFor(verdict, !!pinningOn)} You are still signed in.`
+              `${customerExplanationFor(verdict)} You are still signed in.`
           : 'Checking your connection…'}
       </Text>
       <TouchableOpacity

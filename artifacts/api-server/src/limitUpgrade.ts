@@ -138,7 +138,7 @@ export async function submitLimitUpgradeRequest(input: SubmitInput): Promise<Sub
     return {
       ok: false,
       code: "ALREADY_GRANTED",
-      message: "Your account already has Premium VIP limits.",
+      message: "Your account already has Ultimate limits.",
     };
   }
 
