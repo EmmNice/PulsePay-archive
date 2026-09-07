@@ -31,17 +31,21 @@ describe('the header names the centre', () => {
     expect(SCREEN_CODE).toContain('subtitle="Here for you, 24/7"');
   });
 
-  it('carries no avatar, so the header offers nothing but support', () => {
+  it('carries the account avatar top-right', () => {
     /*
-     * This previously asserted the opposite — an account avatar top-right linking to /account.
+     * Removed, then restored at the product owner's request — so this assertion has flipped twice
+     * and the history is worth keeping rather than quietly rewriting.
      *
-     * It was removed on purpose: a customer who has opened Support has a problem, and the one
-     * offer that should not be on this screen is "go and look at your profile instead".
-     * ScreenHeader falls back to a 38x38 spacer, so the title sits exactly where it does
-     * elsewhere and there is no layout compensation to maintain.
+     * The case for removing it was that a customer who has opened Support has a problem and should
+     * not be offered a route out into their profile. The case for restoring it, which won, is that
+     * every other header carries one and a lone empty corner reads as unfinished.
+     *
+     * `Avatar` is asserted specifically: it renders the uploaded photo or a generated human
+     * illustration, matching Home. An initials circle is not what was asked for.
      */
-    expect(SCREEN_CODE).not.toContain('testID="support-avatar"');
-    expect(SCREEN_CODE).not.toContain("router.push('/account')");
+    expect(SCREEN_CODE).toContain('testID="support-avatar"');
+    expect(SCREEN_CODE).toContain("router.push('/account')");
+    expect(SCREEN_CODE).toContain('<Avatar');
   });
 });
 

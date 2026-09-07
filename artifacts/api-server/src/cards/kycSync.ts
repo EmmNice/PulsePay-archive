@@ -847,22 +847,45 @@ export async function cardEligibilityFor(
       eligible: false,
       code: "KYC_TIER_REQUIRED",
       message:
-        "Complete your identity verification to create a USD card. " +
+        `Complete your identity verification to create a ${currency} card. ` +
         "We need a verified government ID before your card can be issued.",
     };
   }
 
-  // NGN cards carry no issuer-side KYC requirement of their own.
-  if (currency !== "USD") {
-    return { ...base, eligible: true, code: "ELIGIBLE", message: "Eligible." };
-  }
-
+  /*
+   * ── Why there is no longer an NGN short-circuit ───────────────────────────────
+   *
+   * This used to be:
+   *
+   *     // NGN cards carry no issuer-side KYC requirement of their own.
+   *     if (currency !== "USD") return { eligible: true, code: "ELIGIBLE" };
+   *
+   * True when it was written, because naira cards had NO ISSUER — the capability pointed at a
+   * retired provider and no naira card could be created at all, so there was nothing to be
+   * ineligible for.
+   *
+   * Swerv's Verve product became the contracted naira card on 2026-09-07, and it is the SAME
+   * Swerv customer record, with the same KYC, that the dollar card uses. So a naira card needs the
+   * address and postcode exactly as a dollar card does — and this line was still answering
+   * "eligible" for it.
+   *
+   * The result was the worst shape of failure available: the screen invited the customer to pay
+   * ₦2,500, and `ensureCardCustomer` then failed on the missing details and returned the generic
+   * "We could not complete that card action. Please try again in a moment." Nothing told them what
+   * was wrong, and trying again could never fix it.
+   *
+   * Everything below this point already resolves the issuer from the currency, so removing the
+   * short-circuit makes both currencies ask their own issuer rather than assuming.
+   *
+   * If a future naira issuer needs no address, that is the moment to ask the ADAPTER what it
+   * requires — the same shape as `cardPinCurrencies` — rather than to reinstate a currency test.
+   */
   if (!cardIssuingConfigured(currency)) {
     return {
       ...base,
       eligible: false,
       code: "ISSUER_NOT_CONFIGURED",
-      message: "USD cards are temporarily unavailable. Please try again later.",
+      message: `${currency} cards are temporarily unavailable. Please try again later.`,
     };
   }
 
@@ -874,10 +897,13 @@ export async function cardEligibilityFor(
    * you", and the two must not be confused — a customer told their verification is "being processed"
    * when the real answer is a missing postcode will wait indefinitely and then contact support.
    *
-   * The postcode is required by the USD issuer and by nothing else in PulsePay. 9PSB asks for no
+   * The postcode is required by the card issuer and by nothing else in PulsePay. 9PSB asks for no
    * postcode in any payload, so it was never collected, so every customer who onboarded before the
    * field existed has none. They are sent back to the profile step — the single screen that already
    * writes their address — to add one field. Not a re-registration.
+   *
+   * This applies to naira cards too, since 2026-09-07: the same Swerv customer record backs both
+   * currencies, so the same details are needed for either. The wording no longer says "USD".
    */
   const details = await missingCardDetails(userId);
   if (details.length) {
@@ -888,9 +914,9 @@ export async function cardEligibilityFor(
       missingDetails: details,
       message:
         details.length === 1 && details[0] === "postalCode"
-          ? "We need your postcode before we can issue a USD card. Our card partner requires it — " +
-            "add it on your profile and you can create your card straight away."
-          : "We need a few more details on your profile before we can issue a USD card. " +
+          ? `We need your postcode before we can issue your ${currency} card. Our card issuer ` +
+            "requires it — add it on your profile and you can create your card straight away."
+          : `We need a few more details on your profile before we can issue your ${currency} card. ` +
             "Add them and you can create your card straight away.",
     };
   }

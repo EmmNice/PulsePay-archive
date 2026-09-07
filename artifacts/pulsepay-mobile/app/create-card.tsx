@@ -130,15 +130,27 @@ export default function CreateCardScreen() {
    * goes to the profile step — the one screen that already writes their address — to add a single
    * field, which is why this is not a re-registration.
    *
-   * USD only: naira cards have no issuer-side requirement of their own.
+   * Both currencies. Naira used to have no issuer-side requirement because it had no issuer; it is
+   * now the same Swerv customer record as the dollar card, so it needs the same details.
    */
   const detailsQ = useQuery<{ code: string; message: string; missingDetails?: string[] }>({
-    queryKey: ['cards-eligibility', 'USD'],
-    queryFn: () => api.get('/api/cards/eligibility?currency=USD'),
-    enabled: currency === 'USD' && tierKnown && tier >= MIN_CARD_TIER,
+    queryKey: ['cards-eligibility', currency],
+    queryFn: () => api.get(`/api/cards/eligibility?currency=${currency}`),
+    enabled: tierKnown && tier >= MIN_CARD_TIER,
     staleTime: 30_000,
   });
-  const needsDetails = currency === 'USD' && detailsQ.data?.code === 'CARD_DETAILS_REQUIRED';
+  /*
+   * Asked for BOTH currencies, not just USD.
+   *
+   * This was `currency === 'USD' && …`, matching a server that short-circuited naira to "eligible".
+   * When Swerv's Verve product became the naira card, naira started needing the same address and
+   * postcode — and neither side was asking. So the screen offered a ₦2,500 card, took the tap, and
+   * the server failed on the missing details with a generic "could not complete that card action".
+   *
+   * Asking per currency means the customer is told what is missing BEFORE they pay, which is the
+   * whole point of having an eligibility endpoint.
+   */
+  const needsDetails = detailsQ.data?.code === 'CARD_DETAILS_REQUIRED';
 
   const liveCards = (cardsQ.data ?? []).filter((c) => c.status !== 'terminated');
   const heldCurrencies = new Set(liveCards.map((c) => (c.currency ?? '').toUpperCase()));

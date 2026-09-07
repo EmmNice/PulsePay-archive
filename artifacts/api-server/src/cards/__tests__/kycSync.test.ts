@@ -661,12 +661,52 @@ describe("USD card eligibility", () => {
     expect(e.code).toBe("ISSUER_NOT_CONFIGURED");
   });
 
-  it("does not impose the issuer's KYC requirement on NGN cards", async () => {
-    // Full KYC is Swerv's requirement for the USD programme. Applying it to NGN would
-    // be inventing a rule no provider asked for.
+  it("applies the issuer's requirements to NGN cards too, now that NGN has an issuer", async () => {
+    /*
+     * This asserted the opposite, and the premise it rested on has gone.
+     *
+     * It read: "Full KYC is Swerv's requirement for the USD programme. Applying it to NGN would be
+     * inventing a rule no provider asked for." Correct while naira cards had NO ISSUER — the
+     * capability pointed at a retired provider and no naira card could be created at all.
+     *
+     * Swerv's Verve product became the contracted naira card on 2026-09-07, backed by the SAME
+     * Swerv customer record and the same KYC as the dollar card. So the requirement is no longer
+     * invented; it is the issuer's, for both currencies.
+     *
+     * Leaving this as it was is what produced the defect it now guards against: the screen invited
+     * the customer to pay ₦2,500, `ensureCardCustomer` then failed on the missing details, and they
+     * got "We could not complete that card action. Please try again in a moment" — with nothing
+     * naming the cause and no amount of trying again able to fix it.
+     */
+    await seedUser({ postal_code: null });
+    const e = await kycSync.cardEligibilityFor(USER, "NGN");
+    expect(e.eligible).toBe(false);
+    expect(e.code).toBe("CARD_DETAILS_REQUIRED");
+  });
+
+  it("still reports NGN as eligible once the details are there", async () => {
+    // The gate is the missing detail, not the currency.
     await seedUser();
+    await client.exec(`
+      INSERT INTO provider_customers (user_id, provider, provider_customer_id, synced_kyc_tier, card_eligible, status)
+      VALUES ('${USER}', 'swerv', 'cus_ngn', 2, true, 'APPROVED');
+    `);
     const e = await kycSync.cardEligibilityFor(USER, "NGN");
     expect(e.eligible).toBe(true);
+  });
+
+  it("names the currency the customer actually chose", async () => {
+    /*
+     * Every message on this path hardcoded "USD card", so a naira customer was told to complete
+     * verification for a dollar card they had not asked for.
+     */
+    await seedUser({ postal_code: null });
+    const ngn = await kycSync.cardEligibilityFor(USER, "NGN");
+    expect(ngn.message).toContain("NGN");
+    expect(ngn.message).not.toContain("USD");
+
+    const usd = await kycSync.cardEligibilityFor(USER, "USD");
+    expect(usd.message).toContain("USD");
   });
 
   it("never leaks the issuer's own wording to the customer", async () => {
@@ -751,13 +791,21 @@ describe("details only the customer can supply", () => {
     expect(await kycSync.missingCardDetails(USER)).toEqual([]);
   });
 
-  it("does not gate NGN on a postcode, which no naira provider asks for", async () => {
+  it("gates NGN on the postcode too, because the naira card is issued by Swerv", async () => {
     /*
-     * 9PSB requires a postcode in none of its payloads. Blocking a naira card on one would invent a
-     * requirement to satisfy a different provider's form.
+     * Reversed on 2026-09-07, and the reversal is the fix rather than a concession.
+     *
+     * This said: "9PSB requires a postcode in none of its payloads. Blocking a naira card on one
+     * would invent a requirement to satisfy a different provider's form." That was true when naira
+     * cards were going to be issued by 9PSB — or by nobody, which is what actually happened.
+     *
+     * Naira cards are now Swerv Verve cards on the same customer record as the dollar card, so the
+     * postcode is that card's own issuer's requirement, not a foreign one. 9PSB still asks for no
+     * postcode anywhere, and nothing on the 9PSB side gates on one.
      */
     await seedUser({ postal_code: null });
     const e = await kycSync.cardEligibilityFor(USER, "NGN");
-    expect(e.code).not.toBe("CARD_DETAILS_REQUIRED");
+    expect(e.code).toBe("CARD_DETAILS_REQUIRED");
+    expect(e.missingDetails).toContain("postalCode");
   });
 });

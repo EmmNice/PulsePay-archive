@@ -369,9 +369,22 @@ export const BalanceCard = React.memo(function BalanceCard({
           <Feather name="plus-circle" size={16} color="#FFFFFF" />
           <Text style={styles.actionText}>Add Money</Text>
         </TouchableOpacity>
+        {/*
+          Send Money opens the CHOICE, not the bank form.
+
+          This pushed straight to `/send-external`, so the most prominent button in the app led to
+          exactly one of the two ways to send money — and the free one was the one it skipped.
+          `(tabs)/transfer` already offers "Send to PulsePay" and "Bank Transfer" together, in that
+          order, and its own docblock argues at length that collapsing the two was wrong. But it is
+          `href: null` — registered, not a tab — so the only route to it was a "Transfer" tile behind
+          "View more" on Home. In practice the choice existed and nobody could reach it.
+
+          Bank Transfer is still one tap from here, and it still auto-detects a PulsePay account
+          number pasted into it, so nothing gets slower for someone who wants a bank.
+        */}
         <TouchableOpacity
           style={[styles.actionBtn, styles.actionPrimary]}
-          onPress={() => router.push('/send-external')}
+          onPress={() => router.push('/(tabs)/transfer')}
           activeOpacity={0.8}
           accessibilityRole="button"
           accessibilityLabel="Send money"
