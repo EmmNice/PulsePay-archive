@@ -883,18 +883,30 @@ export class SwervAdapter implements IPaymentProvider {
       if (!profile.address?.state) missing.push("address.state");
       if (!profile.address?.postalCode) missing.push("address.postalCode");
       /*
-       * The identity DOCUMENT, required when upgrading a customer who already holds tier-1 KYC —
-       * which is every customer PulsePay registers, because `createCustomer` submits tier 1 inline.
+       * The identity DOCUMENT — required only from tier 2 up.
        *
        * Measured, because the requirement is invisible from the outside: submitting `tier: "FULL"`
        * with no document to a customer created by a bare `POST /customers` is ACCEPTED, and the
        * identical body to a customer who already has tier-1 KYC is rejected with
        * `Key: 'CustomerKycInput.Tier2.Document' Error:Field validation for 'Document' failed on the
-       * 'required' tag`. The two differ only in the customer's prior state, so the same payload
-       * passing in a probe and failing in production is exactly what happened here.
+       * 'required' tag`. The two differ only in the customer's prior state, which is why the same
+       * payload passed in a probe and failed for every real customer.
+       *
+       * ## Why this is gated on the tier rather than always demanded
+       *
+       * Requiring it unconditionally was wrong, and it broke the tier-1 sync within minutes of
+       * shipping: `buildVerifiedProfile` attaches the document only at tier 2 and above — by design,
+       * because tier 1 is BVN-only and PulsePay has not verified an ID document at that point. So an
+       * unconditional check refused a tier-1 submission for lacking something that legitimately does
+       * not exist yet, replacing a provider error with one of our own.
+       *
+       * Tier 1 carries no document and Swerv does not ask for one there. From tier 2 the document is
+       * both held and required, so that is where it is demanded.
        */
-      if (!profile.documentType) missing.push("documentType");
-      if (!profile.documentNumber) missing.push("documentNumber");
+      if (profile.tier >= 2) {
+        if (!profile.documentType) missing.push("documentType");
+        if (!profile.documentNumber) missing.push("documentNumber");
+      }
 
       if (missing.length) {
         /*
@@ -943,10 +955,11 @@ export class SwervAdapter implements IPaymentProvider {
          * `type` is PulsePay's provider-neutral name for the ID — NIN, DRIVERS_LICENSE, VOTERS_CARD,
          * PASSPORT — mapped from 9PSB's numeric code in `kycSync.mapIdType`.
          */
-        document: {
-          type: profile.documentType,
-          number: profile.documentNumber,
-        },
+        // Omitted entirely at tier 1, where there is no verified document to describe. An empty
+        // `document` object is not the same claim as no document, and Swerv accepts tier 1 without.
+        ...(profile.documentType && profile.documentNumber
+          ? { document: { type: profile.documentType, number: profile.documentNumber } }
+          : {}),
       };
 
       const body: Record<string, unknown> = {
