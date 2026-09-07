@@ -44,6 +44,36 @@ export const TAB_CONTENT_BREATHING_ROOM = 16;
 /** Gap between a modal header's title row and the status bar above it. */
 export const MODAL_HEADER_BREATHING_ROOM = 8;
 
+/**
+ * Gap between a coloured hero's first line of type and the status bar above it.
+ *
+ * ## Why this is larger than it looks like it needs to be
+ *
+ * The Cards tab reported "Your Cards" colliding with the status bar. The inset
+ * itself was not the problem and adding `SafeAreaView` would not have helped:
+ * `topPad` is already `insets.top`, and on Android 11 and above
+ * react-native-safe-area-context asks for
+ * `statusBars() | displayCutout() | navigationBars() | captionBar()`, so a camera
+ * cutout is genuinely inside the number. The screen was clearing the notch. It just
+ * had 18pt of air after it.
+ *
+ * Two things make 18pt read as a collision on this screen specifically and not on
+ * the other five tab screens, which use 20pt and look fine:
+ *
+ *   1. Those screens are white beneath a white status bar, so where the system
+ *      furniture ends and the page begins is invisible and there is nothing to
+ *      crowd. The Cards hero is a dark gradient starting at y=0, so the eye reads
+ *      the status bar and the hero as one block and the clock sits directly above a
+ *      21pt bold title.
+ *   2. Below API 30 the inset comes from `systemWindowInsetTop`, which is the status
+ *      bar height and can UNDER-report a display cutout. There is no inset to fix
+ *      there, so the fixed term has to be generous enough to absorb the difference.
+ *
+ * Hence a named constant rather than a number at the call site: the value is a
+ * judgement about a real device behaviour, and it needs somewhere to be argued.
+ */
+export const HERO_HEADER_BREATHING_ROOM = 26;
+
 export type LayoutPlatform = 'ios' | 'android' | 'web';
 
 export interface EdgeInsets {
@@ -54,6 +84,11 @@ export interface EdgeInsets {
 export interface ScreenLayout {
   /** Top padding for a tab screen, which draws under the status bar. */
   topPad: number;
+  /**
+   * Top padding for a tab screen whose first element is a coloured hero drawing
+   * from y=0. Always greater than `topPad`.
+   */
+  heroTopPad: number;
   /** Top padding for a pushed or modal screen's header row. */
   headerTopPad: number;
   /** Bottom padding for a screen with no tab bar. */
@@ -77,6 +112,7 @@ export function computeScreenLayout(
   if (platform === 'web') {
     return {
       topPad: WEB_HEADER_HEIGHT,
+      heroTopPad: WEB_HEADER_HEIGHT + HERO_HEADER_BREATHING_ROOM,
       headerTopPad: WEB_MODAL_HEADER_PAD,
       bottomPad: WEB_BOTTOM_PAD,
       tabBarHeight: WEB_TAB_BAR_HEIGHT,
@@ -91,6 +127,7 @@ export function computeScreenLayout(
 
   return {
     topPad: insets.top,
+    heroTopPad: insets.top + HERO_HEADER_BREATHING_ROOM,
     headerTopPad: insets.top + MODAL_HEADER_BREATHING_ROOM,
     bottomPad: insets.bottom,
     tabBarHeight,

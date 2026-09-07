@@ -562,7 +562,30 @@ export function CardItem({ card, onPress, reveal, showMasked = true }: CardItemP
         */}
         <View style={styles.holderField}>
           <Text style={[styles.fieldLabel, { color: theme.labelColor }]}>CARD HOLDER</Text>
-          <Text style={styles.fieldValue} numberOfLines={1} ellipsizeMode="tail">
+          {/*
+            The name SHRINKS rather than truncating.
+
+            Giving the field `flex: 1` recovered the empty space to its right and
+            fixed the common case, but it could only ever move the cliff: past some
+            length the name still hit the edge and still lost its tail. A truncated
+            name on a card face is a specific kind of wrong — it is the one field a
+            merchant's 3-D Secure check asks the customer to confirm, and
+            "GODSON CHUKWUEME…" is not something you can confirm.
+
+            `adjustsFontSizeToFit` makes the type give way instead of the text.
+            `minimumFontScale` bounds it at 0.7 — 8pt of the 11.5pt base — because
+            below that the embossed weight stops resolving and it reads as a smudge
+            rather than as a name; a name long enough to need less than that keeps
+            `ellipsizeMode` as the last resort. Both props require `numberOfLines`,
+            so that stays.
+          */}
+          <Text
+            style={styles.fieldValue}
+            numberOfLines={1}
+            adjustsFontSizeToFit
+            minimumFontScale={0.7}
+            ellipsizeMode="tail"
+          >
             {card.nameOnCard?.trim() || '—'}
           </Text>
         </View>
