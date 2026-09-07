@@ -143,6 +143,7 @@ function RootLayoutNav() {
         register a second, competing route of the same name.
       */}
       <Stack.Screen name="profile" options={{ headerShown: false, presentation: 'modal' }} />
+      <Stack.Screen name="name-change" options={{ headerShown: false, presentation: 'modal' }} />
       <Stack.Screen name="account" options={{ headerShown: false, presentation: 'modal' }} />
       <Stack.Screen name="security" options={{ headerShown: false, presentation: 'modal' }} />
       {/*

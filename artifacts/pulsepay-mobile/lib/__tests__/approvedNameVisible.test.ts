@@ -151,11 +151,15 @@ describe("does not refresh when there is nothing to pull through", () => {
 });
 
 describe("both screens actually act on it", () => {
-  it("the mobile profile screen refreshes the user, once per approval", async () => {
+  it("the mobile name-change screen refreshes the user, once per approval", async () => {
+    /*
+     * Reads name-change.tsx, which is where this flow now lives. The assertion is unchanged: the
+     * pull-through belongs with the screen that shows the approval, and it moved with it.
+     */
     const fs = await import("node:fs");
     const path = await import("node:path");
     const src = fs.readFileSync(
-      path.join(__dirname, "..", "..", "app", "profile.tsx"),
+      path.join(__dirname, "..", "..", "app", "name-change.tsx"),
       "utf8",
     );
     expect(src).toContain("approvedChangeNotYetVisible");

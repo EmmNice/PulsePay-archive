@@ -9,6 +9,7 @@ import {
   Home,
   LayoutGrid,
   type LucideIcon,
+  Pencil,
   PiggyBank,
   Receipt,
   Repeat,
@@ -153,6 +154,32 @@ export const SERVICE_GROUPS: NavGroup[] = [
     ],
   },
   {
+    /*
+     * Things a customer ASKS PulsePay to do, and then waits for an answer on.
+     *
+     * A correction to the name or date of birth on the account used to be a collapsed card two thirds
+     * of the way down Personal details, behind a heading - "Something wrong here?" - that only makes
+     * sense once you have already scrolled past the thing that is wrong. Personal details is a page
+     * customers open to check their own phone number, so a request that a person reviews over three
+     * days was parked behind one nobody scrolls.
+     *
+     * It is a REQUEST, not a setting: it has a review, an outcome and a waiting period. That is the
+     * same shape as everything else on Services and nothing like the toggles on /account, which is why
+     * this belongs here despite the note at the top of Services.tsx about identity and preferences
+     * living elsewhere. Personal details still SHOWS the name and links here to change it.
+     */
+    id: "requests",
+    title: "Requests",
+    items: [
+      {
+        href: "/name-change",
+        label: "Name and date of birth",
+        description: "Request a correction to your name or date of birth",
+        icon: Pencil,
+      },
+    ],
+  },
+  {
     id: "rewards",
     title: "Rewards",
     items: [
@@ -288,6 +315,7 @@ const PAGE_TITLES: Record<string, string> = {
   "/faq": "FAQs",
   "/contact": "Contact us",
   "/profile": "Personal details",
+  "/name-change": "Name and date of birth",
   "/settings": "App preferences",
   "/security-center": "Security centre",
   "/notifications": "Notifications",

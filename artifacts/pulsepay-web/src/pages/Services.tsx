@@ -13,6 +13,12 @@ import { useAuth } from "@/hooks/use-auth";
  * preferences: those belong to My account, reached from the header avatar. The
  * page this replaced ("More") held both, which is why account settings could be
  * reached two different ways.
+ *
+ * The "Requests" group is not an exception to that. A correction to the name or
+ * date of birth on the account is not a setting a customer changes — it is a
+ * request with a review, a waiting period and an outcome, which is the same
+ * shape as a limit upgrade or a support case and nothing like a toggle. Personal
+ * details still SHOWS those values and links here to change them.
  */
 export default function Services() {
   const { logout } = useAuth();

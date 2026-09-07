@@ -198,8 +198,16 @@ describe('the mirror has not drifted', () => {
   });
 });
 
-describe('the mobile screen', () => {
-  const screen = codeOnly(read('artifacts/pulsepay-mobile/app/profile.tsx'));
+/**
+ * The correction flow, which is now its own screen.
+ *
+ * It used to be a collapsed card at the bottom of Personal details. These assertions did not change
+ * when it moved — only the file they read — because the guarantees are about the FORM, not about
+ * which screen happens to host it. The Personal-details assertions that were mixed in here are in
+ * their own block below, against their own file, for exactly that reason.
+ */
+describe('the name-change screen', () => {
+  const screen = codeOnly(read('artifacts/pulsepay-mobile/app/name-change.tsx'));
 
   it('offers the request flow to everybody, not only when allowNameEdit is set', () => {
     const cardAt = screen.indexOf('button-open-change-request');
@@ -219,6 +227,11 @@ describe('the mobile screen', () => {
     expect(screen).toContain('button-withdraw-change-request');
   });
 
+});
+
+describe('the personal details screen', () => {
+  const screen = codeOnly(read('artifacts/pulsepay-mobile/app/profile.tsx'));
+
   it('shows the details the customer gave us', () => {
     expect(screen).toContain('label="Gender"');
     expect(screen).toContain('label="Address"');
@@ -236,6 +249,30 @@ describe('the mobile screen', () => {
     // page was still getting wrong. It stays.
     expect(screen).toContain('useAccountNumber');
     expect(screen).toContain('accountNumber ?? ');
+  });
+
+  it('still offers a way to report a wrong name, now that the form lives elsewhere', () => {
+    /*
+     * The one thing that could go wrong in moving the form out. Somebody who opens Personal details
+     * BECAUSE their name is wrong is looking at the wrong name right now; leaving them a screen that
+     * displays the problem and offers no way to report it would be worse than the buried card was.
+     *
+     * So the row stays and points at the form. Asserted here because a later tidy-up of this screen
+     * would remove a row that looks decorative and is not.
+     */
+    expect(screen).toContain('link-request-correction');
+    expect(screen).toContain("router.push('/name-change')");
+  });
+
+  it('no longer carries the form itself, so there is one place a correction is requested', () => {
+    /*
+     * Two copies of a flow that uploads an identity document and writes a review request is the
+     * failure this move exists to prevent — they drift, and the one nobody is looking at is the one
+     * that keeps a stale validation rule.
+     */
+    expect(screen).not.toContain('button-open-change-request');
+    expect(screen).not.toContain('requestFormData');
+    expect(screen).not.toContain('/api/profile/change-requests');
   });
 });
 
@@ -549,7 +586,7 @@ describe('the notice on a request in flight', () => {
 });
 
 describe('the correction form on the mobile screen', () => {
-  const raw = read('artifacts/pulsepay-mobile/app/profile.tsx');
+  const raw = read('artifacts/pulsepay-mobile/app/name-change.tsx');
   const screen = codeOnly(raw);
 
   it('titles the upload exactly as the compliance copy requires', () => {

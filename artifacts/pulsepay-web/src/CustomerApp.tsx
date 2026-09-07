@@ -53,6 +53,7 @@ const ReportTransactionIssue = lazyRoute("ReportTransactionIssue", () => import(
  * delete it; a test reads it as source.
  */
 const Profile = lazyRoute("Profile", () => import("@/pages/Profile"));
+const NameChange = lazyRoute("NameChange", () => import("@/pages/NameChange"));
 const ForgotPassword = lazyRoute("ForgotPassword", () => import("@/pages/ForgotPassword"));
 const ResetPassword = lazyRoute("ResetPassword", () => import("@/pages/ResetPassword"));
 const Privacy = lazyRoute("Privacy", () => import("@/pages/Privacy"));
@@ -939,6 +940,7 @@ function Router() {
       <Route path="/vault"><ProtectedRoute component={Vault} /></Route>
       <Route path="/kyc"><ProtectedRoute component={KYC} /></Route>
       <Route path="/profile"><ProtectedRoute component={Profile} /></Route>
+      <Route path="/name-change"><ProtectedRoute component={NameChange} /></Route>
       <Route path="/settings"><ProtectedRoute component={Settings} /></Route>
       {/* Phase 3 information architecture: five primary destinations. */}
       <Route path="/money"><ProtectedRoute component={MoneyPage} /></Route>

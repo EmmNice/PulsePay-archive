@@ -249,10 +249,34 @@ describe("the screen", () => {
     expect(profile).toContain("verified={!!(user as any)?.phoneVerified}");
   });
 
+  it("still offers a way to report a wrong name, now that the form lives elsewhere", () => {
+    /*
+     * The one thing that could go wrong in moving the form onto its own page. Somebody who opens
+     * Personal details BECAUSE their name is wrong is looking at the wrong name right now; a page that
+     * displays the problem and offers no way to report it would be worse than the buried card was.
+     */
+    expect(profile).toContain("link-request-correction");
+    expect(profile).toContain('href="/name-change"');
+  });
+
+  it("no longer carries the form itself, so there is one place a correction is requested", () => {
+    /*
+     * Two hosts for a flow that uploads an identity document and writes a review request is the drift
+     * this move exists to prevent — and the copy nobody is looking at is the one that keeps a stale
+     * validation rule.
+     */
+    expect(profile).not.toContain("<ChangeRequestCard");
+    expect(profile).not.toContain("{allowNameEdit && (");
+  });
+});
+
+describe("the name change page", () => {
+  const page = codeOnly(read("pages/NameChange.tsx"));
+
   it("offers the request flow to everybody, not only when allowNameEdit is set", () => {
     // The card must not be inside the allowNameEdit branch, which is the old inverted flow.
-    const cardAt = profile.indexOf("<ChangeRequestCard");
-    const gateAt = profile.indexOf("{allowNameEdit && (");
+    const cardAt = page.indexOf("<ChangeRequestCard");
+    const gateAt = page.indexOf("{allowNameEdit && (");
     expect(cardAt).toBeGreaterThan(-1);
     expect(gateAt).toBeGreaterThan(-1);
     expect(cardAt).toBeLessThan(gateAt);
@@ -260,7 +284,25 @@ describe("the screen", () => {
 
   it("keeps the admin-granted one-time edit as the exception", () => {
     // Still honoured — it is the support escape hatch for what this flow cannot express.
-    expect(profile).toContain("allowNameEdit");
+    expect(page).toContain("allowNameEdit");
+  });
+
+  it("is reachable from Services, not only by typing the URL", () => {
+    /*
+     * The whole point of the move. A page with no entry point is worse than a buried card, and this
+     * repository has shipped that exact fault before — the broadband vending path went out with no way
+     * in at all.
+     */
+    const nav = codeOnly(read("lib/navigation.ts"));
+    const services = nav.slice(nav.indexOf("SERVICE_GROUPS"), nav.indexOf("ACCOUNT_GROUPS"));
+    expect(services).toContain('href: "/name-change"');
+    expect(nav).toContain('"/name-change": "Name and date of birth"');
+  });
+
+  it("is registered as a route", () => {
+    const app = codeOnly(read("CustomerApp.tsx"));
+    expect(app).toContain('path="/name-change"');
+    expect(app).toContain("NameChange");
   });
 });
 

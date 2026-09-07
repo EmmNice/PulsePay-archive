@@ -179,6 +179,20 @@ export const SERVICE_ROWS: ServiceRow[] = [
    * — and what they must do to qualify — never discover it. The screen tells them.
    */
   { icon: 'trending-up', label: 'Request limit upgrade', route: '/limit-upgrade' },
+  /*
+   * Correcting the name or date of birth on the account.
+   *
+   * It used to be a collapsed card two thirds of the way down Personal details, under the identity
+   * rows, behind a heading - "Something wrong here?" - that only makes sense once you have already
+   * scrolled past the thing that is wrong. Personal details is a screen customers open to check their
+   * own phone number, so a request that takes a person three days to review was sitting behind it.
+   *
+   * It belongs on this list by the same reasoning as the row above. Everything here is something a
+   * customer ASKS PulsePay to do and then waits for an answer on: a limit upgrade, a broadband
+   * subscription, a support case. A correction to the name on a bank account is exactly that shape.
+   * Personal details still SHOWS the name; this is where you ask for it to be changed.
+   */
+  { icon: 'edit-3', label: 'Name and date of birth', route: '/name-change' },
   { icon: 'gift', label: 'Referrals', route: '/referrals' },
   /*
    * Subscriptions — deliberately in BOTH places, and the only row that is.
