@@ -462,3 +462,56 @@ describe("credentials never leak into errors", () => {
     }
   });
 });
+
+describe("a 500 that is really a credential failure", () => {
+  /*
+   * Verified against both live hosts: an unauthenticated `POST /api/v1/auth` answers
+   *
+   *     HTTP/2 500
+   *     {"message":"failed to authenticate"}
+   *
+   * Every other authentication failure in this codebase is a 401. Because this one arrives as a 5xx,
+   * the default branch classified it as `ProviderUnavailableError` — which is RETRYABLE. So the most
+   * likely setup mistake there is, a wrong `SWERV_BUSINESS_ID` or `SWERV_SECRET_KEY`, made the client
+   * back off and retry, and told the operator that Swerv was down.
+   *
+   * They would then wait out an outage that was not happening while the fix was two environment
+   * variables. This integration has already lost an afternoon to that exact shape of misdiagnosis
+   * with another provider, which is why it is pinned rather than left as a comment.
+   */
+  it("is an AuthenticationError, not an outage", () => {
+    const err = new SwervApiError({ message: "failed to authenticate", status: 500, operation: "POST /auth" });
+    const mapped = toPaymentError(err, "auth");
+    expect(mapped).toBeInstanceOf(AuthenticationError);
+    expect(mapped).not.toBeInstanceOf(ProviderUnavailableError);
+  });
+
+  it("names the two variables to check, so the message is actionable", () => {
+    /*
+     * The point of reclassifying it. "Swerv is unavailable" sends somebody to a status page; naming
+     * the variables sends them to the thing that is actually wrong.
+     */
+    const mapped = toPaymentError(new SwervApiError({ message: "failed to authenticate", status: 500, operation: "POST /auth" }), "auth");
+    expect(mapped.message).toContain("SWERV_BUSINESS_ID");
+    expect(mapped.message).toContain("SWERV_SECRET_KEY");
+    // And that a sandbox key against the live host looks identical, which is the other easy mistake.
+    expect(mapped.message).toContain("SWERV_BASE_URL");
+  });
+
+  it("leaves a genuine 500 retryable", () => {
+    /*
+     * The guard is deliberately narrow. Reclassifying every 5xx would mean a real Swerv outage
+     * reported as bad credentials, and the retry that would have ridden it out never happening.
+     */
+    for (const body of ["internal server error", "upstream timeout", "something broke"]) {
+      const mapped = toPaymentError(new SwervApiError({ message: body, status: 500, operation: "POST /cards" }), "createCard");
+      expect(mapped, body).toBeInstanceOf(ProviderUnavailableError);
+    }
+  });
+
+  it("still treats a 503 as an outage", () => {
+    expect(toPaymentError(new SwervApiError({ message: "service unavailable", status: 503, operation: "POST /cards" }), "createCard")).toBeInstanceOf(
+      ProviderUnavailableError,
+    );
+  });
+});

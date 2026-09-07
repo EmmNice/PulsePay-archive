@@ -310,3 +310,35 @@ describe("the event union matches Swerv's published list", () => {
     expect([...SWERV_CARD_EVENTS]).toContain("card.unfreezed");
   });
 });
+
+
+describe("Swerv's own docs point at a domain that does not exist", () => {
+  /*
+   * The dashboard Quickstart's curl tab reads:
+   *
+   *     curl -X POST 'https://api.swervpay.io/api/v1/customers'
+   *
+   * `.io`, where every other surface — the docs host, the dashboard, the SDK config, the API itself —
+   * is `.co`. Probed directly: `api.swervpay.io`, `sandbox.swervpay.io`, `www.swervpay.io` and the
+   * apex `swervpay.io` have NO DNS records at all, while `api.swervpay.co` resolves and answers.
+   *
+   * So the snippet is a typo, and anyone who pastes it gets a DNS failure. Worth knowing because the
+   * failure mode is confusing — it looks like a network problem rather than a wrong hostname.
+   *
+   * Pinned as a test because the tempting "fix" on reading that snippet is to change our base URL to
+   * match the documentation, which would point this integration at a domain nobody controls.
+   */
+  it("keeps the .co host our config uses", async () => {
+    const { paymentConfig } = await import("../../../config/PaymentConfig.js");
+    expect(paymentConfig.swerv.baseUrl).toMatch(/swervpay\.co/);
+    expect(paymentConfig.swerv.baseUrl).not.toMatch(/swervpay\.io/);
+  });
+
+  it("defaults to sandbox, so an unconfigured deployment cannot issue a real card", async () => {
+    const { paymentConfig } = await import("../../../config/PaymentConfig.js");
+    if (!process.env.SWERV_BASE_URL) {
+      expect(paymentConfig.swerv.baseUrl).toContain("sandbox.swervpay.co");
+      expect(paymentConfig.swerv.isLive).toBe(false);
+    }
+  });
+});
