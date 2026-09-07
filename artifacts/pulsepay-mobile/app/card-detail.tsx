@@ -894,10 +894,39 @@ export default function CardDetailScreen() {
                       label="Expiry"
                       value={`${reveal.expiryMonth}/${String(reveal.expiryYear).slice(-2)}`}
                     />
+                    {/*
+                      The card's billing address, which is the issuer's US address and not
+                      the customer's. Shown here because a foreign checkout AVS-checks it:
+                      entering a home address instead is a decline. The postal code gets its
+                      own row because many sites (Apple, Google, Netflix) ask for the ZIP
+                      alone.
+                    */}
+                    {reveal.billingAddress && (
+                      <>
+                        <RevealRow
+                          label="Billing Address"
+                          value={reveal.billingAddressLine}
+                          copyValue={reveal.billingAddressLine}
+                          copyable
+                        />
+                        <RevealRow
+                          label="Postal Code (ZIP)"
+                          value={reveal.billingAddress.postalCode}
+                          copyable
+                        />
+                      </>
+                    )}
                     {reveal.cvvAvailable === false && (
                       <Text style={[styles.revealNote, { color: colors.mutedForeground }]}>
                         Your card issuer did not return a CVV for this card. Contact support if you
                         need it for a payment.
+                      </Text>
+                    )}
+                    {reveal.billingAddress && (
+                      <Text style={[styles.revealNote, { color: colors.mutedForeground }]}>
+                        When a website asks for a billing address, use the address above — not your
+                        home address. It is the address registered to this card, and payments are
+                        declined when it does not match.
                       </Text>
                     )}
                   </View>

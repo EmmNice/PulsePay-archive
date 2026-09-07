@@ -13,7 +13,11 @@ import { PaymentProviderFactory } from "./payment/PaymentProviderFactory";
 import { paymentConfig } from "./payment/config/PaymentConfig";
 import type { ProviderName } from "./payment/types/IPaymentProvider";
 import { cardProviderNameFor } from "./cards/provider-routing";
-import type { CardFundingReceipt, MerchantTokenDTO } from "./payment/types/dtos";
+import type {
+  CardBillingAddress,
+  CardFundingReceipt,
+  MerchantTokenDTO,
+} from "./payment/types/dtos";
 
 /*
  * Whether card requests reach the issuer is decided by paymentConfig, not here.
@@ -198,6 +202,7 @@ export async function getCard(
       expiryYear: card.expiryYear,
       balance: card.balance,
       cardType: card.cardType,
+      billingAddress: card.billingAddress,
     };
   } catch {
     return null;
@@ -221,6 +226,13 @@ export interface IssuerCardRead {
   expiryYear?: string;
   balance?: number;
   cardType?: string;
+  /**
+   * The issuer's billing address for this card — NOT the cardholder's address.
+   * Merchants AVS-check the checkout form against this, so the customer needs it
+   * to complete a foreign payment. Not a credential, but issuer-owned and read
+   * live for the same reason the CVV is: it is not stored anywhere.
+   */
+  billingAddress?: CardBillingAddress;
 }
 
 export async function terminateCard(

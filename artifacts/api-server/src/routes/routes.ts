@@ -86,6 +86,8 @@ import {
   fundingDefinitelyFailed,
   SwervFundNotSettledError,
 } from "../payment/adapters/swerv/fundSettlement";
+import { formatBillingAddress } from "../payment/adapters/swerv/billingAddress";
+import type { CardBillingAddress } from "../payment/types/dtos";
 import {
   validateChangeRequest,
   validateName,
@@ -11415,6 +11417,14 @@ export async function registerRoutes(
       }
 
       let cvvVal: string | null = null;
+      // The issuer's billing address for the card, which a foreign merchant AVS-checks
+      // against whatever the customer types at checkout. For a Swerv USD card this is
+      // a US address Swerv assigns — NOT the cardholder's Nigerian address — so a
+      // customer who is not shown it will enter their own and be declined.
+      //
+      // It comes from the same live read as the CVV, so it costs no extra call and
+      // needs no column. Absent is a normal answer and stays absent.
+      let billingAddress: CardBillingAddress | null = null;
       try {
         // Live cards only: ask the issuer. Mock cards have no issuer to ask.
         // Read from the issuer that holds THIS card (virtual_cards.provider), not
@@ -11425,8 +11435,10 @@ export async function registerRoutes(
           (card as any).provider ?? null,
         );
         cvvVal = (live as any)?.cvv ?? null;
+        billingAddress = live?.billingAddress ?? null;
       } catch {
         cvvVal = null;
+        billingAddress = null;
       }
 
       // NO FABRICATED CARD DETAILS. This previously invented a PAN and CVV for any
@@ -11462,6 +11474,13 @@ export async function registerRoutes(
         cvvAvailable: !!cvvVal,
         expiryMonth: card.expiryMonth ?? "12",
         expiryYear: card.expiryYear ?? "2028",
+        // Omitted rather than partially filled — see swerv/billingAddress.ts.
+        ...(billingAddress
+          ? {
+              billingAddress,
+              billingAddressLine: formatBillingAddress(billingAddress),
+            }
+          : {}),
       });
     } catch (e: any) {
       internalError(res, e, "Failed to reveal card details");
