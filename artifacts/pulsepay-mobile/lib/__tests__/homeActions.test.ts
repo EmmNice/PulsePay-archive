@@ -156,6 +156,17 @@ describe('the Services tab is not a second copy of Home', () => {
        * customer asks PulsePay to do and then waits for an answer on.
        */
       'Name and date of birth',
+      /*
+       * Address and postcode — the one row here that is a SETTING rather than a request, and the
+       * exception is deliberate.
+       *
+       * The address form is an onboarding screen, and it refused to open once onboarding was
+       * complete. So a customer who had finished signing up had no route to their own address at
+       * all — which blocked the postcode a USD card requires, on the very screen that told them a
+       * postcode was needed. Fixing that refusal made the form usable; this row makes it findable
+       * without having to begin creating a card first.
+       */
+      'Address and postcode',
       'Referrals',
       'Subscriptions',
       'Help & support',

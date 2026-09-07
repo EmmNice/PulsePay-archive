@@ -98,10 +98,26 @@ export default function Onboarding() {
     setLga((l) => l || status.address?.lga || "");
   }, [status]);
 
-  // Once the server says COMPLETE, the dashboard is the destination.
+  /*
+   * Whether this is a customer EDITING a finished profile rather than completing onboarding.
+   *
+   * This page used to redirect anyone complete straight to the dashboard. The intent was right —
+   * a finished customer must not be dropped back into the funnel — but it made this page, the ONLY
+   * one that writes the customer's address and the only one with a postcode field, impossible to
+   * open once onboarding was done.
+   *
+   * That became a real block when the postcode turned out to be required for a USD card: the card
+   * screen sent customers here and this redirect bounced them away before the form rendered, so
+   * the one field they needed could not be reached by anyone who had already signed up.
+   *
+   * Editing is not the funnel. A completed customer gets the same form, prefilled, and is returned
+   * to Services on save.
+   */
+  const editing = status?.complete === true;
+
   useEffect(() => {
-    if (status?.complete) navigate("/dashboard");
-  }, [status?.complete, navigate]);
+    if (status?.complete && !editing) navigate("/dashboard");
+  }, [status?.complete, editing, navigate]);
 
   /**
    * LGAs for the chosen state.
@@ -141,6 +157,16 @@ export default function Onboarding() {
       }
       queryClient.invalidateQueries({ queryKey: ["/api/onboarding/status"] });
       queryClient.invalidateQueries({ queryKey: ["/api/auth/user"] });
+      /*
+       * Card eligibility is derived from these fields, so it has to be refetched or the customer
+       * saves a postcode and still sees "we need your postcode" on the card screen.
+       */
+      queryClient.invalidateQueries({ queryKey: ["/api/cards/eligibility"] });
+      if (editing) {
+        toast({ title: "Saved", description: "Your address has been updated." });
+        navigate("/services");
+        return;
+      }
       navigate("/dashboard");
     },
     onError: (e: any) =>
