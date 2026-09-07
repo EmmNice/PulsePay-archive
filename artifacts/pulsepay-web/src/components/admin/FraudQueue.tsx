@@ -30,7 +30,7 @@
 
 import { useState } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
-import { queryClient, apiRequest, API_BASE } from "@/lib/queryClient";
+import { queryClient, apiRequest } from "@/lib/queryClient";
 import { formatDate } from "@/lib/formatDate";
 import { useToast } from "@/hooks/use-toast";
 import {
@@ -159,7 +159,7 @@ export function FraudQueue({ active }: { active: boolean }) {
 
   const { data: summary } = useQuery<FraudSummary>({
     queryKey: ["/api/admin/fraud/summary"],
-    queryFn: async () => (await apiRequest("GET", `${API_BASE}/api/admin/fraud/summary`)).json(),
+    queryFn: async () => (await apiRequest("GET", `/api/admin/fraud/summary`)).json(),
     enabled: active,
     staleTime: 60 * 1000,
   });
@@ -167,7 +167,7 @@ export function FraudQueue({ active }: { active: boolean }) {
   const { data, isLoading } = useQuery<{ alerts: FraudAlert[]; total: number }>({
     queryKey: ["/api/admin/fraud/alerts", status],
     queryFn: async () =>
-      (await apiRequest("GET", `${API_BASE}/api/admin/fraud/alerts?status=${status}&limit=100`)).json(),
+      (await apiRequest("GET", `/api/admin/fraud/alerts?status=${status}&limit=100`)).json(),
     enabled: active,
     // A blocked customer is waiting, so this does not sit stale for five minutes.
     refetchInterval: active ? 60_000 : false,
@@ -175,7 +175,7 @@ export function FraudQueue({ active }: { active: boolean }) {
 
   const review = useMutation({
     mutationFn: async (input: { id: number; outcome: FraudOutcome; actionTaken: FraudAction; note: string }) => {
-      const res = await apiRequest("POST", `${API_BASE}/api/admin/fraud/alerts/${input.id}/review`, {
+      const res = await apiRequest("POST", `/api/admin/fraud/alerts/${input.id}/review`, {
         outcome: input.outcome,
         actionTaken: input.actionTaken,
         note: input.note || undefined,

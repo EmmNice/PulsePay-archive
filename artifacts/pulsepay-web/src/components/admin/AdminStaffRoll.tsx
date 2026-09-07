@@ -28,7 +28,7 @@ import { useMemo, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { AlertTriangle, Check, Loader2, ShieldOff, ShieldCheck, X } from "lucide-react";
 
-import { API_BASE, apiRequest, queryClient } from "@/lib/queryClient";
+import { apiRequest, queryClient } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
 import { Skeleton } from "@/components/ui/skeleton";
 import { formatDate } from "@/lib/formatDate";
@@ -73,7 +73,7 @@ export function AdminStaffRoll({ active }: { active: boolean }) {
   const { data, isLoading, isError, error } = useQuery<StaffResponse>({
     queryKey: QUERY_KEY,
     queryFn: async () =>
-      (await apiRequest("GET", `${API_BASE}/api/admin/staff`)).json(),
+      (await apiRequest("GET", `/api/admin/staff`)).json(),
     // Only when the tab is open: this is a super-admin screen, not something to poll in the background.
     enabled: active,
   });
@@ -81,7 +81,7 @@ export function AdminStaffRoll({ active }: { active: boolean }) {
   const save = useMutation({
     mutationFn: async (input: { userId: string; fullName: string; department: string }) =>
       (
-        await apiRequest("PATCH", `${API_BASE}/api/admin/staff/${input.userId}`, {
+        await apiRequest("PATCH", `/api/admin/staff/${input.userId}`, {
           fullName: input.fullName,
           department: input.department,
         })
@@ -98,7 +98,7 @@ export function AdminStaffRoll({ active }: { active: boolean }) {
   const setStatus = useMutation({
     mutationFn: async (input: { userId: string; status: "ACTIVE" | "SUSPENDED" }) =>
       (
-        await apiRequest("PATCH", `${API_BASE}/api/admin/staff/${input.userId}/status`, {
+        await apiRequest("PATCH", `/api/admin/staff/${input.userId}/status`, {
           status: input.status,
         })
       ).json(),

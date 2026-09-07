@@ -131,7 +131,7 @@ export function LimitUpgradeQueue({ active }: { active: boolean }) {
   const { data, isLoading } = useQuery<LimitUpgradeRequest[]>({
     queryKey: ["/api/admin/limit-upgrade-requests"],
     queryFn: async () =>
-      (await apiRequest("GET", `${API_BASE}/api/admin/limit-upgrade-requests`)).json(),
+      (await apiRequest("GET", `/api/admin/limit-upgrade-requests`)).json(),
     enabled: active,
     staleTime: 30 * 1000,
     refetchInterval: active ? 60_000 : false,
@@ -149,7 +149,7 @@ export function LimitUpgradeQueue({ active }: { active: boolean }) {
   const openDoc = async (id: number) => {
     try {
       setDocFor(id);
-      const res = await apiRequest("GET", `${API_BASE}/api/admin/limit-upgrade-requests/${id}/document`);
+      const res = await apiRequest("GET", `/api/admin/limit-upgrade-requests/${id}/document`);
       const body = await res.json();
       setDocUrl(`${API_BASE}${body.url}`);
     } catch {
@@ -166,7 +166,7 @@ export function LimitUpgradeQueue({ active }: { active: boolean }) {
     mutationFn: async (vars: { id: number; action: "APPROVE" | "REJECT"; reason?: string }) => {
       const res = await apiRequest(
         "POST",
-        `${API_BASE}/api/admin/limit-upgrade-requests/${vars.id}/review`,
+        `/api/admin/limit-upgrade-requests/${vars.id}/review`,
         {
           action: vars.action,
           reason: vars.reason,

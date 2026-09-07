@@ -69,7 +69,7 @@ export function ProfileChangeQueue({ active }: { active: boolean }) {
   const { data, isLoading } = useQuery<{ requests: AdminChangeRequest[]; count: number }>({
     queryKey: ["/api/admin/profile-change-requests"],
     queryFn: async () =>
-      (await apiRequest("GET", `${API_BASE}/api/admin/profile-change-requests`)).json(),
+      (await apiRequest("GET", `/api/admin/profile-change-requests`)).json(),
     enabled: active,
     staleTime: 30 * 1000,
     refetchInterval: active ? 60_000 : false,
@@ -79,7 +79,7 @@ export function ProfileChangeQueue({ active }: { active: boolean }) {
     mutationFn: async (input: { id: number; action: "APPROVE" | "REJECT"; note: string }) => {
       const res = await apiRequest(
         "POST",
-        `${API_BASE}/api/admin/profile-change-requests/${input.id}/review`,
+        `/api/admin/profile-change-requests/${input.id}/review`,
         { action: input.action, note: input.note },
       );
       const body = await res.json();
