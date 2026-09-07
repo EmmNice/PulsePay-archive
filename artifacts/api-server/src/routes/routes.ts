@@ -20565,7 +20565,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
 
       /*
        * Optional filter by officer. This is the query a compliance review actually runs — "everything
-       * PP-2026-0012 did" — and `admin_audit_logs_staff_id_idx` exists for it.
+       * PP0234 did" — and `admin_audit_logs_staff_id_idx` exists for it.
        */
       const staffFilter = normaliseStaffId(req.query.staffId as string | undefined);
 

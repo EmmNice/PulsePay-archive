@@ -2655,10 +2655,24 @@ export type InsertAdminAuditLog = typeof adminAuditLogs.$inferInsert;
 export const adminProfiles = pgTable("admin_profiles", {
   id: serial("id").primaryKey(),
   /**
-   * `PP-2026-0012`. Unique for ever, and never reissued — an immutable audit row from three years
-   * ago still names this officer by it. See api-server/src/admin/staffId.ts for the format.
+   * `PP0234`. Unique for ever, and never reissued — an immutable audit row from three years ago
+   * still names this officer by it. See api-server/src/admin/staffId.ts for the format.
    */
   staffId: text("staff_id").notNull(),
+  /**
+   * Ids this officer used to hold, oldest first.
+   *
+   * Populated by the change from `PP-YYYY-NNNN` to `PP0234`. It exists for two reasons, and both
+   * matter more than the column's size suggests:
+   *
+   *   - `admin_audit_logs` is append-only and UPDATE-blocked by a trigger, so rows written under an
+   *     old id still carry it. Those rows are evidence — they name the officer who acted at the time
+   *     they acted — and rewriting them to match a later cosmetic decision would be editing an audit
+   *     trail. This is what lets such a row still resolve to a person.
+   *   - allocation reads it, so a retired id is never handed to somebody new. Without that, two
+   *     officers could end up behind one identity in a table that cannot be corrected.
+   */
+  previousStaffIds: jsonb("previous_staff_ids").$type<string[]>().notNull().default([]),
   /** The `users` row this record belongs to. One profile per admin. */
   userId: varchar("user_id").notNull().references(() => users.id),
   /** The staffing name an audit line resolves to. Not the customer-editable profile name. */

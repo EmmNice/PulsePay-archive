@@ -6,10 +6,14 @@
  *
  * ## Allocation is a race, and the unique index is what settles it
  *
- * Two invitations accepted in the same second both read "the highest id issued this year is 0011" and
- * both try to write `PP-2026-0012`. There is no lock that makes that impossible without serialising
- * every admin creation, so the design accepts the collision and relies on
- * `admin_profiles_staff_id_idx` to reject the loser, who then retries with `0013`.
+ * Two invitations accepted in the same second both read the same set of taken ids and can draw the
+ * same free number. There is no lock that makes that impossible without serialising every admin
+ * creation, so the design accepts the collision and relies on `admin_profiles_staff_id_idx` to
+ * reject the loser, who then draws again.
+ *
+ * Random ids make that race RARER than the old sequence did — two sequential allocations reading the
+ * same high-water mark collided every time, whereas two random draws from 10,000 almost never do —
+ * but rarer is not impossible, so the index is still what settles it.
  *
  * That is the correct trade because of what the alternative costs. Sharing an id would mean two
  * officers' actions are indistinguishable in an immutable trail — unfixable after the fact, and
@@ -29,10 +33,9 @@ import { db } from "../db";
 import { adminAuditLogs, adminProfiles, users, type AdminProfile } from "@workspace/db";
 import {
   ADMIN_STATUSES,
-  formatStaffId,
+  generateStaffId,
   isAdminDepartment,
   isAdminStatus,
-  nextStaffId,
   type AdminDepartment,
   type AdminStatus,
 } from "./staffId";
@@ -90,12 +93,12 @@ export async function staffIdsForUsers(userIds: readonly string[]): Promise<Map<
 const ALLOCATION_ATTEMPTS = 8;
 
 /**
- * Every staff ID already issued in a year — from the profiles AND from the audit trail.
+ * Every staff ID ever issued — from the profiles, the ids they have retired, AND the audit trail.
  *
  * ## Why the audit trail is part of the answer
  *
  * Taking the maximum over `admin_profiles` alone cannot prevent reuse, because a deleted row takes
- * its number with it: delete `PP-2026-0002` and the next allocation hands `0002` to somebody else.
+ * its id with it: delete a profile and that id becomes drawable again for somebody else.
  * The trail then contains actions by two different officers under one identity, in a table that
  * cannot be corrected.
  *
@@ -110,17 +113,26 @@ const ALLOCATION_ATTEMPTS = 8;
  *
  * ## Cost
  *
- * Two indexed reads, on admin onboarding, which happens a handful of times a year. The DISTINCT is
- * bounded by the number of admins in the year, not by the size of the trail, and
+ * Two reads, on admin onboarding, which happens a handful of times a year. The DISTINCT is bounded
+ * by the number of ids ever issued — tens — not by the size of the trail, and
  * `admin_audit_logs_staff_id_idx` covers the second query.
  */
-async function issuedThisYear(year: number): Promise<string[]> {
-  const prefix = `PP-${year}-%`;
-
+async function issuedStaffIds(): Promise<string[]> {
+  /*
+   * ── NO PREFIX FILTER ANY MORE ──────────────────────────────────────────────
+   *
+   * This read `LIKE 'PP-2026-%'`, because ids were a per-year sequence and only that year's ids
+   * could collide. Ids are now drawn at random from one flat space, so EVERY id ever issued is a
+   * possible collision — including the `PP-YYYY-NNNN` ids retired by the format change, which are
+   * still sitting in the audit trail naming real actions.
+   *
+   * Reissuing one of those would put two officers behind one identity in a table that cannot be
+   * corrected. So the query is unfiltered: the whole staff roll, the ids it has retired, and every
+   * distinct id in the trail. The roll is tens of rows; being thorough costs nothing.
+   */
   const fromProfiles = await db
-    .select({ staffId: adminProfiles.staffId })
-    .from(adminProfiles)
-    .where(like(adminProfiles.staffId, prefix));
+    .select({ staffId: adminProfiles.staffId, previous: adminProfiles.previousStaffIds })
+    .from(adminProfiles);
 
   /*
    * `.catch` so a missing column or a restricted table degrades to profile-only allocation rather
@@ -130,7 +142,6 @@ async function issuedThisYear(year: number): Promise<string[]> {
   const fromAudit = await db
     .selectDistinct({ staffId: adminAuditLogs.adminStaffId })
     .from(adminAuditLogs)
-    .where(like(adminAuditLogs.adminStaffId, prefix))
     .catch((err: any) => {
       console.error(`[AdminProfiles] could not read issued ids from the audit trail: ${err?.message}`);
       return [] as { staffId: string | null }[];
@@ -138,8 +149,15 @@ async function issuedThisYear(year: number): Promise<string[]> {
 
   return [
     ...fromProfiles.map((r) => r.staffId),
+    /*
+     * The ids each profile used to hold. This is what keeps a retired id out of circulation: the
+     * audit read above would usually cover it, but only for an officer who has actually DONE
+     * something, and a renumbered admin who never acted would otherwise have their old id handed to
+     * a new colleague — making the two indistinguishable if the first one's history is ever restored.
+     */
+    ...fromProfiles.flatMap((r) => (Array.isArray(r.previous) ? r.previous.map(String) : [])),
     ...fromAudit.map((r) => r.staffId).filter((s): s is string => !!s),
-  ];
+  ].filter((s): s is string => !!s);
 }
 
 /**
@@ -168,12 +186,18 @@ export interface IssueProfileInput {
   roleId: string;
   /** The staff ID of the admin doing the issuing, when there is one. */
   createdByStaffId?: string | null;
-  /** Overridable so tests are not tied to the wall clock. */
+  /**
+   * Kept for callers, and no longer read.
+   *
+   * The id used to embed the onboarding year, so allocation needed a clock. Random ids carry no
+   * date, so nothing here depends on the time any more. Left in the interface rather than removed
+   * because several call sites pass it and dropping it would be a churn-only change.
+   */
   now?: Date;
 }
 
 /**
- * Issue a staffing record, allocating the next staff ID for the current year.
+ * Issue a staffing record, drawing a staff ID that has never been issued before.
  *
  * Returns the existing profile unchanged if the admin already has one — creation is idempotent per
  * user, because the invite-accept and role-grant paths can both reach it for the same person and
@@ -187,11 +211,9 @@ export async function issueAdminProfile(input: IssueProfileInput): Promise<Admin
     throw new Error(`Not a known department: ${input.department}`);
   }
 
-  const year = (input.now ?? new Date()).getUTCFullYear();
-
   let lastError: unknown = null;
   for (let attempt = 0; attempt < ALLOCATION_ATTEMPTS; attempt += 1) {
-    const candidate = nextStaffId(year, await issuedThisYear(year));
+    const candidate = generateStaffId(await issuedStaffIds());
 
     try {
       const [created] = await db
@@ -356,4 +378,5 @@ export async function incompleteProfileCount(): Promise<number> {
   return Number(row?.n ?? 0);
 }
 
-export { ADMIN_STATUSES, formatStaffId };
+export { ADMIN_STATUSES };
+

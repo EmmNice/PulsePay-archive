@@ -27,7 +27,7 @@
  * The fixture is the shape VTpass really returns from `/api/service-variations`, including variation
  * `626` — the ₦500 1GB weekly Airtel bundle that the app was offering when the failure was reported.
  */
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 /** 9PSB's catalogue call, throwing the way it was in production. */
 const getDataPlans = vi.fn(async () => {
@@ -78,9 +78,20 @@ beforeEach(() => {
   resetDataPlanCache();
   invalidateVtpassCatalogue();
   getDataPlans.mockClear();
-  serviceVariations.mockClear();
   getPhoneNetwork.mockClear();
+  serviceVariations.mockClear();
+  /*
+   * The IMPLEMENTATIONS are restored, not just the call lists.
+   *
+   * `mockClear` forgets calls and keeps the implementation, so a test that replaced one with a
+   * throwing stub leaked it into every test that ran afterwards — which is exactly what happened
+   * here, and it read as a failure in the code rather than in the fixture. Restating both defaults
+   * every time makes each test independent of the order it runs in.
+   */
   getPhoneNetwork.mockImplementation(async () => "Airtel");
+  serviceVariations.mockImplementation(async (serviceID: string) =>
+    serviceID === "airtel-data" ? AIRTEL_VARIATIONS : [],
+  );
 });
 
 describe("when 9PSB's catalogue call throws", () => {
@@ -205,5 +216,88 @@ describe("the fallback does not fabricate a catalogue", () => {
     const c = await getDataPlanCatalogue(PHONE);
     expect(c.available).toBe(false);
     expect(c.plans).toEqual([]);
+  });
+});
+
+
+describe("the catalogue honours the configured bills chain", () => {
+  /*
+   * ── WHY THIS IS A SEPARATE PROPERTY FROM THE FALLBACK ABOVE ────────────────
+   *
+   * The fallback covers 9PSB FAILING. This covers 9PSB not being asked at all.
+   *
+   * `PROVIDER_BILLS` (and legacy `BILL_PROVIDER`) decides which provider vends a bill. This module
+   * asked 9PSB unconditionally and never consulted it — so an operator who pinned bills to VTpass
+   * still had every data plan LIST come from 9PSB, priced by 9PSB, with plan ids only 9PSB
+   * understands. The setting appeared to do nothing for data, because for the half that chooses the
+   * product it genuinely did nothing. That is what was set in production.
+   *
+   * The consequence is not cosmetic: the price charged comes from whichever catalogue answered, and
+   * the vend must go to the provider that published the plan id. Reading one and vending the other
+   * guarantees they disagree.
+   */
+  const ENV = process.env;
+
+  beforeEach(() => {
+    resetDataPlanCache();
+    invalidateVtpassCatalogue();
+    delete process.env.PROVIDER_BILLS;
+    delete process.env.BILL_PROVIDER;
+  });
+
+  afterEach(() => {
+    process.env = ENV;
+  });
+
+  it("does not ask 9PSB at all when it is not in the chain", async () => {
+    process.env.PROVIDER_BILLS = "vtpass";
+    getDataPlans.mockClear();
+    const c = await getDataPlanCatalogue(PHONE);
+    /*
+     * THE assertion. A single call to 9PSB here would mean the catalogue is still coming from a
+     * provider the operator removed from the chain.
+     */
+    expect(getDataPlans).not.toHaveBeenCalled();
+    expect(c.available).toBe(true);
+    expect(c.plans.length).toBe(3);
+  });
+
+  it("tags the plan ids on that path too, so the vend follows the chain", async () => {
+    process.env.PROVIDER_BILLS = "vtpass";
+    const c = await getDataPlanCatalogue(PHONE);
+    for (const p of c.plans) {
+      expect(p.planId.startsWith(VTPASS_PLAN_TAG), p.planId).toBe(true);
+    }
+  });
+
+  it("honours the legacy BILL_PROVIDER=vtpass spelling", async () => {
+    /*
+     * This value was silently DISCARDED: `legacyOverride` knew 9psb, psb, flutterwave, flw and
+     * auto, and anything else fell through to "no override" — so the default chain stayed in force
+     * with 9PSB primary while the variable sat in the dashboard looking effective.
+     */
+    process.env.BILL_PROVIDER = "vtpass";
+    getDataPlans.mockClear();
+    const c = await getDataPlanCatalogue(PHONE);
+    expect(getDataPlans).not.toHaveBeenCalled();
+    expect(c.available).toBe(true);
+  });
+
+  it("still asks 9PSB first when it IS in the chain", async () => {
+    /*
+     * The default. A change that took 9PSB out of the primary position for everybody would be a
+     * far bigger behavioural change than the bug it fixes, and would move every customer's price
+     * onto a different catalogue.
+     */
+    process.env.PROVIDER_BILLS = "psb,vtpass";
+    getDataPlans.mockClear();
+    await getDataPlanCatalogue(PHONE);
+    expect(getDataPlans).toHaveBeenCalled();
+  });
+
+  it("asks 9PSB first with no provider variables set at all", async () => {
+    getDataPlans.mockClear();
+    await getDataPlanCatalogue(PHONE);
+    expect(getDataPlans).toHaveBeenCalled();
   });
 });
