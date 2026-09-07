@@ -11,6 +11,7 @@ import { Button } from '@/components/Button';
 import { AppDialog } from '@/components/AppDialog';
 import { toUserMessage } from '@/lib/errors';
 import type { Card, CardPricing, IssuanceQuote } from '@/lib/types';
+import { MastercardMark, VisaMark } from '@/components/CardItem';
 
 /**
  * Create a virtual card — a close port of web's create screen.
@@ -65,6 +66,18 @@ export default function CreateCardScreen() {
   const queryClient = useQueryClient();
 
   const [currency, setCurrency] = useState<'USD' | 'NGN'>('NGN');
+  /*
+   * The card scheme, USD only.
+   *
+   * A customer-visible property of the product they are paying for: some merchants take one network
+   * and not the other, and the logo is printed on the card. It used to be decided by a deployment
+   * environment variable, which made it an operator setting — the wrong owner for a choice only the
+   * cardholder can make.
+   *
+   * Naira is not offered a choice because Verve is the only naira scheme the issuer supports, so a
+   * picker there would be a control with one option.
+   */
+  const [network, setNetwork] = useState<'MASTERCARD' | 'VISA'>('MASTERCARD');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   /** The pre-payment confirmation. Null when closed. */
@@ -205,6 +218,8 @@ export default function CreateCardScreen() {
     try {
       await api.post('/api/cards/create', {
         currency,
+        // USD only. The server ignores it for naira rather than refusing, so an older client works.
+        ...(currency === 'USD' ? { network } : {}),
         /*
          * What we showed the customer, in naira. The server recomputes and refuses with
          * 409 CARD_PRICE_CHANGED if it disagrees, so a rate change between preview and
@@ -340,6 +355,62 @@ export default function CreateCardScreen() {
             );
           })}
         </View>
+
+        {/*
+          ── The card scheme, USD only ────────────────────────────────────────────
+          Shown on a dark swatch rather than a plain tile, for two reasons that happen to agree: the
+          Visa and Mastercard marks are drawn for reversed use on a dark card face, and a customer
+          choosing between two networks is better served by seeing what the card will actually look
+          like than by reading two words.
+
+          Naira has no picker because Verve is the only naira scheme the issuer supports — a control
+          with one option is worse than no control.
+        */}
+        {currency === 'USD' && (
+          <View style={{ gap: 8 }}>
+            <Text style={[styles.feeHeadText, { color: colors.mutedForeground }]}>CARD NETWORK</Text>
+            <View style={styles.tiles}>
+              {(['MASTERCARD', 'VISA'] as const).map((n) => {
+                const selected = network === n;
+                return (
+                  <TouchableOpacity
+                    key={n}
+                    // Same rule as the currency tiles: changing the product clears a product-specific error.
+                    onPress={() => { setError(''); setNetwork(n); }}
+                    activeOpacity={0.8}
+                    accessibilityRole="radio"
+                    accessibilityState={{ checked: selected }}
+                    accessibilityLabel={n === 'MASTERCARD' ? 'Mastercard' : 'Visa'}
+                    testID={`button-network-${n}`}
+                    style={[
+                      styles.tile,
+                      {
+                        borderColor: selected ? colors.primary : colors.border,
+                        backgroundColor: selected ? `${colors.primary}0F` : colors.card,
+                        borderRadius: 16,
+                      },
+                    ]}
+                  >
+                    <View style={styles.networkSwatch}>
+                      {n === 'MASTERCARD' ? <MastercardMark size={22} /> : <VisaMark width={36} />}
+                    </View>
+                    <Text style={[styles.tileTitle, { color: colors.foreground }]}>
+                      {n === 'MASTERCARD' ? 'Mastercard' : 'Visa'}
+                    </Text>
+                    <Text style={[styles.tileHint, { color: colors.mutedForeground }]}>
+                      {n === 'MASTERCARD'
+                        ? 'Widely accepted for international payments'
+                        : 'Accepted by some merchants that decline Mastercard'}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+            <Text style={[styles.tileHint, { color: colors.mutedForeground }]}>
+              Same price either way. You cannot change the network after the card is created.
+            </Text>
+          </View>
+        )}
 
         {/*
           THE FEE TABLE. Creating a card is an immediate, real wallet debit, so the
@@ -581,6 +652,17 @@ const styles = StyleSheet.create({
   sub: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 14, marginTop: 3 },
 
   tiles: { flexDirection: 'row', gap: 12 },
+  /*
+   * A miniature card face. Dark on purpose: both network marks are reversed artwork, so this is the
+   * background they are designed for, and it doubles as a preview of the card being chosen.
+   */
+  networkSwatch: {
+    height: 40,
+    borderRadius: 8,
+    backgroundColor: '#1C1C1E',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   tile: { flex: 1, padding: 14, borderWidth: 1.5, gap: 4 },
   tileTop: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   flag: { fontSize: 20 },

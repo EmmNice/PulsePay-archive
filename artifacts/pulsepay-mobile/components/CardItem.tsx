@@ -67,7 +67,7 @@ function PulsePayMarkWhite({ size = 22, opacity = 1 }: { size?: number; opacity?
  * Store release those should be dropped in as assets to be exactly on-spec. The
  * geometry below is correct; only provenance differs.
  */
-function MastercardMark({ size = 26 }: { size?: number }) {
+export function MastercardMark({ size = 26 }: { size?: number }) {
   const r = size / 2;
   /*
    * Centres 0.55 diameters apart, giving a total width:height of 1.55:1 — the
@@ -151,7 +151,16 @@ function MastercardMark({ size = 26 }: { size?: number }) {
  * large improvement on typed text and is resolution-independent; swapping in the
  * official asset is still the right move before a store release.
  */
-function VisaMark({ width = 46 }: { width?: number }) {
+export function VisaMark({ width = 46, color = '#FFFFFF' }: { width?: number; color?: string }) {
+  /*
+   * `color` exists because this mark is now shown in two places with opposite backgrounds.
+   *
+   * On a card face it sits on graphite or oxblood, so white is right and stays the default. On the
+   * create-card picker it sits on a light tile, where a white wordmark is invisible — and an
+   * invisible logo on the control that chooses between two networks is the one place it cannot be.
+   * Visa's brand guidance allows a single-colour reversed OR positive treatment, so recolouring is
+   * on-spec rather than a workaround.
+   */
   /*
    * The viewBox is cropped to the ink rather than left at `0 0 132 44`.
    *
@@ -165,9 +174,9 @@ function VisaMark({ width = 46 }: { width?: number }) {
   return (
     <Svg width={width} height={height} viewBox="8 3 124 40" fill="none">
       {/* V — two strokes meeting at a low apex. */}
-      <Path d="M10 6 L23 6 L34 31 L45 6 L58 6 L39 38 L27 38 Z" fill="#FFFFFF" />
+      <Path d="M10 6 L23 6 L34 31 L45 6 L58 6 L39 38 L27 38 Z" fill={color} />
       {/* I — a single obliqued bar. */}
-      <Path d="M63 6 L75 6 L67 38 L55 38 Z" fill="#FFFFFF" />
+      <Path d="M63 6 L75 6 L67 38 L55 38 Z" fill={color} />
       {/*
         S — the one curved glyph. Cubic segments rather than arcs so the stroke
         weight stays even through both bowls, which is where a naive S goes thin.
@@ -177,7 +186,7 @@ function VisaMark({ width = 46 }: { width?: number }) {
            C88 30 89.5 31 89.5 32.6 C89.5 35 86.5 36.2 83 36.2 C78 36.2 73.5 34.5 70.5 32.6
            L68.5 39.5 C72 41.2 77 42 82 42 C93 42 100 37 100 29 C100 23.6 96 20.4 90.5 18
            C86.5 16.2 84.5 15.2 84.5 13.6 C84.5 11.8 87 10.6 90.5 10.6 C94.5 10.6 98 11.6 100.5 12.8 Z"
-        fill="#FFFFFF"
+        fill={color}
       />
       {/*
         A — no crossbar. That absence is the single most identifying feature of the
@@ -185,7 +194,7 @@ function VisaMark({ width = 46 }: { width?: number }) {
       */}
       <Path
         d="M124 6 L112 6 L96 38 L107 38 L110 31 L122 31 L122.5 38 L132 38 L129 6 Z M113 24 L118.5 12 L119.5 24 Z"
-        fill="#FFFFFF"
+        fill={color}
         /*
          * evenodd, so the second subpath punches the counter out. Under the default
          * nonzero rule a hole only appears if the inner contour winds OPPOSITE to the
