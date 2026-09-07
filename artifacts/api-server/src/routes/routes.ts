@@ -3253,8 +3253,20 @@ export async function registerRoutes(
       })(),
       /** Length only — see the note above on the AES key/IV derivation. */
       businessIdLength: (process.env.SWERV_BUSINESS_ID ?? "").trim().length,
+      /*
+       * 16, not 32.
+       *
+       * This asked for >= 32 and therefore reported a warning for EVERY valid Swerv account: their
+       * business ids are 24 characters (`bsn_` plus 20). The derivation takes a 16-character key and a
+       * 16-character IV from opposite ends of the id, and on a 24-character id those windows overlap
+       * by eight — which is their scheme working as intended, not a short key.
+       *
+       * A diagnostic that is red on a correctly configured deployment is worse than no diagnostic: it
+       * sent somebody hunting for a credential problem that did not exist while the real fault (the key
+       * and IV were the wrong way round) was somewhere else entirely.
+       */
       businessIdLongEnoughForAesDerivation:
-        (process.env.SWERV_BUSINESS_ID ?? "").trim().length >= 32,
+        (process.env.SWERV_BUSINESS_ID ?? "").trim().length >= 16,
 
       routedForUsd: {
         resolvesTo: usdIssuer,
