@@ -9,6 +9,7 @@ import { SupportCenter } from "@/components/admin/SupportCenter";
 import { SupportAiCentre } from "@/components/admin/SupportAiCentre";
 import { SecurityEventLog, type SecurityEventSummary } from "@/components/admin/SecurityEventLog";
 import { ProfileChangeQueue } from "@/components/admin/ProfileChangeQueue";
+import { BillReconciliationQueue } from "@/components/admin/BillReconciliationQueue";
 import { LimitUpgradeQueue } from "@/components/admin/LimitUpgradeQueue";
 import { AdminStaffRoll } from "@/components/admin/AdminStaffRoll";
 import { FraudQueue } from "@/components/admin/FraudQueue";
@@ -33,6 +34,7 @@ import {
   Bell, SendHorizonal, Users2, Info, AlertTriangle, FileDown, CheckSquare, XSquare,
   Link2, Copy, KeyRound, Fingerprint, ShieldAlert, AlertOctagon, Database, FileText, Gift,
   Bot, Image as ImageIcon,
+  UserCog, Scale as ScaleIcon,
 } from "lucide-react";
 import { ComplianceTab, TxMonitorTab, DocVaultTab, StrReportTab } from "@/components/admin/ComplianceTabs";
 import {
@@ -61,7 +63,7 @@ import {
 import { ConfirmDialog } from "@/components/ds/ConfirmDialog";
 
 import { copyText } from "@/lib/clipboard";
-type AdminTab = "overview" | "users" | "customer-controls" | "transactions" | "support" | "support-ai" | "admin-members" | "controls" | "cards" | "banners" | "notifications" | "audit" | "revenue" | "security" | "kyc" | "limit-upgrades" | "audit-log" | "pricing" | "referrals" | "compliance" | "fraud" | "risk" | "approvals" | "tx-monitor" | "doc-vault" | "str-report" | "psb-integration" | "brands" | "biller-pricing";
+type AdminTab = "overview" | "users" | "customer-controls" | "transactions" | "support" | "support-ai" | "admin-members" | "controls" | "cards" | "banners" | "notifications" | "audit" | "revenue" | "security" | "kyc" | "limit-upgrades" | "audit-log" | "pricing" | "referrals" | "compliance" | "fraud" | "risk" | "approvals" | "tx-monitor" | "doc-vault" | "str-report" | "psb-integration" | "brands" | "biller-pricing" | "profile-changes" | "bill-reconciliation";
 type SupportFilter = "all" | "open" | "resolved";
 
 class TabErrorBoundary extends Component<{ label: string; children: ReactNode }, { error: Error | null }> {
@@ -3263,6 +3265,49 @@ export default function Admin() {
     refetchInterval: tab === "limit-upgrades" ? 15000 : 60000,
   });
 
+  /*
+   * Badge count for Personal Detail Requests.
+   *
+   * The same reasoning as the limit-upgrade badge above, and it was learned the hard way: this queue
+   * had no count and no sidebar entry, because it rendered inside KYC Review. A customer asked for a
+   * name change and it was reported as "not showing in the admin panel" - the request was there, on a
+   * screen nobody had a reason to open.
+   *
+   * Gated on the role that can actually read it. The route is compliance-only, so polling it as a
+   * support admin would be a 401 on every tab in the console.
+   */
+  const { data: profileChangeSummary } = useQuery<{ requests: any[]; count: number }>({
+    queryKey: ["/api/admin/profile-change-requests"],
+    queryFn: async () => (await apiRequest("GET", "/api/admin/profile-change-requests")).json(),
+    enabled: isSuperAdmin || isComplianceAdmin,
+    refetchInterval: tab === "profile-changes" ? 15000 : 60000,
+  });
+  const profileChangeCount = profileChangeSummary?.count;
+
+  /*
+   * Badge count for Bill Reconciliation.
+   *
+   * Super-admin only, matching the route: every row is money that may be owed in one direction or the
+   * other, with the amount and direction spelled out.
+   *
+   * The badge counts BOTH lists. A row awaiting reconciliation is not yet a known loss, but it is a
+   * customer's payment being held - and the whole reason this screen exists is that those rows used
+   * to be resolved automatically with the customer's money. A badge that counted only confirmed
+   * discrepancies would show zero on the day the change shipped.
+   */
+  const { data: billReconSummary } = useQuery<{
+    awaitingReconciliation?: { count?: number };
+    exceptions?: { counts?: Record<string, number> };
+  }>({
+    queryKey: ["/api/admin/diag/bill-reconciliation"],
+    queryFn: async () => (await apiRequest("GET", "/api/admin/diag/bill-reconciliation")).json(),
+    enabled: isSuperAdmin,
+    refetchInterval: tab === "bill-reconciliation" ? 15000 : 60000,
+  });
+  const billReconCount =
+    (billReconSummary?.awaitingReconciliation?.count ?? 0) +
+    (billReconSummary?.exceptions?.counts?.TOTAL ?? 0);
+
   /* Badge count for the Support Center tab: open cases across every source. */
   const { data: supportQueueSummary } = useQuery<{ counts?: { open?: number } }>({
     queryKey: ["/api/admin/support/tickets", "counts"],
@@ -3304,7 +3349,33 @@ export default function Admin() {
     { key: "customer-controls", label: "Account Controls", icon: SlidersHorizontal },
     ...(isSuperAdmin ? [{ key: "admin-members" as const, label: "Admin Members", icon: Crown, count: adminUsers.length }] : []),
     { key: "transactions", label: "Transactions", icon: ArrowLeftRight, count: stats?.totalTransactions },
+    /*
+     * Bill Reconciliation. Super-admin only, matching its route.
+     *
+     * This tab is the precondition for the bill reconcilers no longer auto-refunding an unconfirmed
+     * vend. That auto-refund was wrong, but it did leave no unresolved rows; without a screen, removing
+     * it would trade a silent wrong answer for a silent absence of one.
+     */
+    ...(isSuperAdmin
+      ? [{ key: "bill-reconciliation" as const, label: "Bill Reconciliation", icon: ScaleIcon, count: billReconCount || undefined }]
+      : []),
     { key: "kyc", label: "KYC Review", icon: ShieldCheck, count: pendingKyc.length || undefined },
+    /*
+     * Its own tab, having previously been a section at the bottom of KYC Review.
+     *
+     * The old arrangement had a real argument behind it: approving a change to the name on a bank
+     * account is the same job as reading somebody's identity documents, done by the same reviewer
+     * under the same role, so one place for identity work seemed better than two queues to remember.
+     *
+     * That argument was falsified by use. A customer submitted a name change and reported it as
+     * missing from the admin panel. It was not missing - it was on a screen with no entry in the
+     * sidebar, no badge, and no reason for anyone to open it that day. A queue that is only reachable
+     * by knowing where it is buried is one nobody works, and the cost of being wrong here is a
+     * customer waiting indefinitely for a correction to their own name.
+     */
+    ...(isSuperAdmin || isComplianceAdmin
+      ? [{ key: "profile-changes" as const, label: "Personal Detail Requests", icon: UserCog, count: profileChangeCount || undefined }]
+      : []),
     /*
      * Its own tab rather than a section of KYC Review.
      *
@@ -3922,10 +3993,16 @@ export default function Admin() {
 
   const navGroups: { label: string; items: typeof tabs }[] = [
     { label: "Dashboard", items: tabs.filter(t => t.key === "overview") },
-    { label: "Users", items: tabs.filter(t => ["users", "customer-controls", "admin-members", "kyc", "limit-upgrades"].includes(t.key)) },
-    { label: "Financial", items: tabs.filter(t => ["transactions", "revenue", "biller-pricing", "pricing", "referrals", "cards"].includes(t.key)) },
+    { label: "Users", items: tabs.filter(t => ["users", "customer-controls", "admin-members", "kyc", "profile-changes", "limit-upgrades"].includes(t.key)) },
+    { label: "Financial", items: tabs.filter(t => ["transactions", "bill-reconciliation", "revenue", "biller-pricing", "pricing", "referrals", "cards"].includes(t.key)) },
     { label: "Operations", items: tabs.filter(t => ["support", "support-ai"].includes(t.key)) },
-    { label: "System", items: tabs.filter(t => ["controls", "banners", "brands", "notifications", "security", "audit", "audit-log", "approvals", "compliance", "fraud", "tx-monitor", "doc-vault", "str-report", "psb-integration"].includes(t.key)) },
+    /*
+     * `risk` was missing from this list, and had been. The tab was declared, its badge counted open
+     * unusual-activity cases, and `RiskPanel` rendered correctly — but no group named it, so nothing in
+     * the sidebar opened it and the screen was reachable only by restoring a URL. Found by
+     * admin-tabs-are-reachable.test.ts, which now fails if it happens again to any tab.
+     */
+    { label: "System", items: tabs.filter(t => ["controls", "banners", "brands", "notifications", "security", "audit", "audit-log", "approvals", "compliance", "fraud", "risk", "tx-monitor", "doc-vault", "str-report", "psb-integration"].includes(t.key)) },
   ].filter(g => g.items.length > 0);
 
   const filteredUsers = (allUsers ?? []).filter(u =>
@@ -7143,15 +7220,35 @@ export default function Admin() {
                 isSuperAdmin={isSuperAdmin}
               />
             </TabErrorBoundary>
-            {/*
-              Sharing the KYC tab rather than taking one of its own. Approving a change to the
-              name on a bank account is the same job as reading somebody's identity documents,
-              done by the same reviewer under the same role (isComplianceAdminMiddleware), and a
-              separate tab would mean a compliance admin has two queues to remember instead of
-              one place identity work lives.
-            */}
+          </div>
+        )}
+
+        {tab === "profile-changes" && (
+          <div className="space-y-4">
+            <div>
+              <h2 className="text-xl font-bold">Personal Detail Requests</h2>
+              <p className="text-sm text-muted-foreground">
+                Customers asking to correct their own name or details. The exact before-and-after is on
+                every row, and approving applies those values and only those.
+              </p>
+            </div>
             <TabErrorBoundary label="Personal Detail Requests">
-              <ProfileChangeQueue active={tab === "kyc"} />
+              <ProfileChangeQueue active={tab === "profile-changes"} />
+            </TabErrorBoundary>
+          </div>
+        )}
+
+        {tab === "bill-reconciliation" && (
+          <div className="space-y-4">
+            <div>
+              <h2 className="text-xl font-bold">Bill Reconciliation</h2>
+              <p className="text-sm text-muted-foreground">
+                Bills where the provider never gave a definitive result, and bills where our records and
+                the provider's disagree. Nothing on this screen moves money.
+              </p>
+            </div>
+            <TabErrorBoundary label="Bill Reconciliation">
+              <BillReconciliationQueue active={tab === "bill-reconciliation"} />
             </TabErrorBoundary>
           </div>
         )}

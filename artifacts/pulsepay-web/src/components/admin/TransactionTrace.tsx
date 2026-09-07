@@ -68,12 +68,57 @@ export interface TraceAction {
   note: string;
 }
 
+export interface BillExceptionRow {
+  kind: string;
+  transactionId: number;
+  ledgerStatus: string;
+  providerStatus: string | null;
+  provider: string | null;
+  providerReference: string | null;
+  amount: string;
+  createdAt: string | null;
+  detail: string;
+}
+
+/** The bill leg. Null for anything that is not airtime, data, electricity or cable. */
+export interface BillReconciliationData {
+  provider: string | null;
+  providerReference: string | null;
+  providerStatus: string | null;
+  pulsepayStatus: string;
+  reconciliationStatus: string | null;
+  reconciliationNote: string | null;
+  lastRequeryAt: string | null;
+  requeryAttempts: number;
+  customerDebit: {
+    amount: string;
+    availableBalanceBefore: string | null;
+    availableBalanceAfter: string | null;
+  };
+  providerCost: {
+    totalCharged: string | null;
+    netMargin: string | null;
+    recordedAt: string | null;
+    description: string | null;
+  } | null;
+  providerCostNote: string;
+  refundLeg: {
+    transactionId: number;
+    amount: string;
+    status: string;
+    reference: string | null;
+    createdAt: string | null;
+  } | null;
+  exceptions: BillExceptionRow[];
+}
+
 export interface TraceData {
   ledger: Record<string, any>;
   counterparties: { fromWallet: any; toWallet: any };
   idempotency: any[];
   transfer: Record<string, any> | null;
   cardLeg: { withdrawal: any; cardTransaction: any } | null;
+  billReconciliation: BillReconciliationData | null;
   webhooks: any[];
   queue: any[];
   cardWebhookEvents: any[];
@@ -385,6 +430,145 @@ export default function TransactionTrace({
           </p>
         </div>
       </Panel>
+
+      {/* ── Bill leg ───────────────────────────────────────────────────────── */}
+      {trace.billReconciliation && (
+        <Panel
+          title="Bill vend and reconciliation"
+          subtitle="What we charged the customer, what the provider charged us, and whether the two agree."
+          testId="trace-bill"
+        >
+          {/*
+            Our status and the provider's, adjacent and labelled as different things. They are
+            produced by different parties and disagreeing is the whole point of this panel, so
+            putting them in one row is the layout doing the explaining.
+          */}
+          <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
+            <Field label="PulsePay status" value={trace.billReconciliation.pulsepayStatus} />
+            <Field label="Provider status (verbatim)" value={trace.billReconciliation.providerStatus} />
+            <Field label="Provider" value={trace.billReconciliation.provider} />
+            <Field label="Provider reference" value={trace.billReconciliation.providerReference} />
+            <Field label="Reconciliation" value={trace.billReconciliation.reconciliationStatus} />
+            <Field label="Requeries" value={trace.billReconciliation.requeryAttempts} />
+            <Field
+              label="Last requeried"
+              value={
+                trace.billReconciliation.lastRequeryAt
+                  ? new Date(trace.billReconciliation.lastRequeryAt).toLocaleString("en-NG", {
+                      timeZone: "Africa/Lagos",
+                    })
+                  : null
+              }
+            />
+          </div>
+
+          {trace.billReconciliation.reconciliationNote && (
+            <div
+              className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-3"
+              data-testid="trace-bill-note"
+            >
+              <p className="text-[11px] uppercase tracking-wide text-amber-700 dark:text-amber-400 mb-1">
+                Awaiting reconciliation
+              </p>
+              <p className="text-sm break-words">{trace.billReconciliation.reconciliationNote}</p>
+              {/*
+                Said explicitly, because the instinct on seeing a held payment is to release it. The
+                row is not stuck by accident — it is held BECAUSE the outcome is unknown, and a vend
+                that may have been delivered must not be refunded on a guess.
+              */}
+              <p className="text-[11px] text-muted-foreground mt-1.5">
+                Confirm with the provider before refunding. This transaction was not settled
+                automatically because the provider never gave a definitive result, so the service may
+                still have been delivered.
+              </p>
+            </div>
+          )}
+
+          {/* The two numbers a bill dispute turns on, side by side. */}
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-3 border-t border-border/60">
+            <div>
+              <p className="text-[11px] uppercase tracking-wide text-muted-foreground mb-1.5">
+                Customer was debited
+              </p>
+              <div className="grid grid-cols-2 gap-3">
+                <Field label="Amount" value={trace.billReconciliation.customerDebit.amount} />
+                <Field
+                  label="Balance after"
+                  value={trace.billReconciliation.customerDebit.availableBalanceAfter}
+                />
+              </div>
+            </div>
+            <div>
+              <p className="text-[11px] uppercase tracking-wide text-muted-foreground mb-1.5">
+                Provider charged our float
+              </p>
+              {trace.billReconciliation.providerCost ? (
+                <div className="grid grid-cols-2 gap-3">
+                  <Field label="Charged" value={trace.billReconciliation.providerCost.totalCharged} />
+                  <Field label="Margin" value={trace.billReconciliation.providerCost.netMargin} />
+                </div>
+              ) : (
+                /*
+                  Never a bare dash. An empty cost is not evidence our float was untouched — 9PSB
+                  simply never reports what a vend cost — and an operator who reads the blank as zero
+                  concludes nothing was spent and closes a real loss.
+                */
+                <p className="text-sm text-muted-foreground break-words" data-testid="trace-bill-no-cost">
+                  Not recorded. {trace.billReconciliation.providerCostNote}
+                </p>
+              )}
+            </div>
+          </div>
+
+          <div className="pt-3 border-t border-border/60">
+            <p className="text-[11px] uppercase tracking-wide text-muted-foreground mb-1.5">Refund</p>
+            {trace.billReconciliation.refundLeg ? (
+              <p className="text-sm break-words">
+                ₦{trace.billReconciliation.refundLeg.amount} ·{" "}
+                {trace.billReconciliation.refundLeg.status} ·{" "}
+                <span className="font-mono">{trace.billReconciliation.refundLeg.reference}</span> ·{" "}
+                {trace.billReconciliation.refundLeg.createdAt
+                  ? new Date(trace.billReconciliation.refundLeg.createdAt).toLocaleString("en-NG", {
+                      timeZone: "Africa/Lagos",
+                    })
+                  : "—"}
+              </p>
+            ) : (
+              <p className="text-sm text-muted-foreground">
+                No refund has been issued for this transaction.
+              </p>
+            )}
+          </div>
+
+          {trace.billReconciliation.exceptions.length > 0 && (
+            <div className="pt-3 border-t border-border/60" data-testid="trace-bill-exceptions">
+              <p className="text-[11px] uppercase tracking-wide text-red-600 dark:text-red-400 mb-1.5">
+                Our records and the provider's disagree
+              </p>
+              <ul className="space-y-2">
+                {trace.billReconciliation.exceptions.map((e, i) => (
+                  <li
+                    key={`${e.kind}-${i}`}
+                    className="rounded-lg border border-red-500/40 bg-red-500/5 p-2.5"
+                  >
+                    <p className="text-xs font-semibold">{e.kind.replace(/_/g, " ").toLowerCase()}</p>
+                    <p className="text-xs text-muted-foreground break-words mt-0.5">{e.detail}</p>
+                  </li>
+                ))}
+              </ul>
+              {/*
+                Stated on the screen that shows the discrepancy, not buried in a runbook. Every
+                remediation goes through the dual-controlled balance adjustment below; nothing on
+                this page moves money.
+              */}
+              <p className="text-[11px] text-muted-foreground mt-2">
+                This page reports only. Correcting a discrepancy goes through the dual-controlled
+                balance adjustment, which needs a second approver.
+              </p>
+            </div>
+          )}
+        </Panel>
+      )}
 
       {/* ── Provider side ──────────────────────────────────────────────────── */}
       <Panel
