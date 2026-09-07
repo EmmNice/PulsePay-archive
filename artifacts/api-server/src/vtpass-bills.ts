@@ -84,6 +84,7 @@ import {
 } from "./billers/vtpassCatalogue.js";
 import { isVtpassOnlyNetwork } from "./billers/vtpassDataPlans.js";
 import { stripVtpassPlanTag } from "./billers/vtpassPlanTag.js";
+import { RECONCILIATION_REQUIRED } from "./migrate_reconciliation.js";
 
 /** The value written to `transactions.bill_provider`. Must match the `ProviderName`. */
 export const VTPASS_PROVIDER = "vtpass";
@@ -743,14 +744,19 @@ async function resolveExisting(
 // ── Reconciliation ───────────────────────────────────────────────────────────
 
 /**
- * How long a `processing` VTpass vend may go unconfirmed before it is terminally resolved.
+ * How long a `processing` VTpass vend may go unconfirmed before a human is asked about it.
  *
- * Identical policy to psb-bills.ts, and for the identical reason. On the SANDBOX nothing was
- * really vended and no real money moved, so a row the test server will not confirm is simply
- * stuck and releasing it is unambiguously correct. On PRODUCTION it is a real money-policy
- * decision — refund and the customer may keep both the airtime and the money; wait and their cash
- * is held for a purchase nobody can account for — so production escalates loudly at 24h and moves
- * nothing automatically.
+ * Identical policy to psb-bills.ts, and for the identical reason. Neither host settles an
+ * unconfirmed vend automatically any more: the deadline ESCALATES it to
+ * `reconciliation_status = REQUIRED` and leaves the row `processing`, which is what it truthfully is.
+ *
+ * The sandbox used to refund here, on the reasoning that nothing was really vended. That reasoning
+ * has been disproved by measurement on the 9PSB side and was never sound on this one — a vend whose
+ * result we never received is a vend we know nothing about, and `015 INVALID REQUEST ID` in
+ * particular can mean "never arrived" OR "VTpass's records are lagging". Refunding on an absence of
+ * evidence produced the one outcome that costs us twice: the customer keeps the service and the money.
+ *
+ * The two windows differ because the SLAs do, not because sandbox money is imaginary.
  */
 const SANDBOX_TERMINAL_MS = Number.parseInt(process.env.VTPASS_SANDBOX_STUCK_MS ?? "1800000", 10);
 const PRODUCTION_ESCALATE_MS = 24 * 60 * 60 * 1000;
@@ -778,9 +784,14 @@ export type SettleOutcome =
  * that follows is this function requerying VTpass over an authenticated server-to-server call and
  * applying exactly the same rules the sweep would have applied minutes later.
  *
- * `allowTerminalResolution` is the sweep's age-based policy and is off for a callback: a callback
- * arriving about a vend nobody can confirm must not trigger a terminal refund, because a forged
- * callback would then be a way to make PulsePay pay out.
+ * `allowTerminalResolution` is the sweep's age-based policy and is off for a callback. It originally
+ * mattered because that branch refunded, so a forged callback would have been a way to make PulsePay
+ * pay out. That branch no longer moves money — but the gate stays, because a forged callback would
+ * otherwise let an anonymous caller stamp `reconciliation_status = REQUIRED` and a note of its
+ * choosing onto any row it can name. Filling the reconciliation queue with fabricated entries is a
+ * cheaper attack than a refund and a more effective one: it discredits the queue an operator relies on
+ * to find real losses. The age-based deadline belongs to the sweep, which is the only caller that
+ * knows nothing forged it.
  */
 export async function settleVend(
   tx: {
@@ -822,6 +833,29 @@ export async function settleVend(
   }
 
   const reply = await requery(ref!);
+
+  /*
+   * Record that we asked, and what we were told, BEFORE interpreting it.
+   *
+   * Written unconditionally — including for a reply we cannot interpret — so that "are we still
+   * trying?" has an answer even on a row that never resolves. That was the first question anybody
+   * asked about a stuck payment and it had none.
+   *
+   * `sql` increment rather than read-modify-write, so the sweep and an inbound callback racing on the
+   * same row cannot lose a count. Never allowed to throw: this is bookkeeping about a settlement, and
+   * failing to write it must not prevent the settlement itself.
+   */
+  await db
+    .update(transactions)
+    .set({
+      lastRequeryAt: new Date(),
+      requeryAttempts: sql`${transactions.requeryAttempts} + 1`,
+      providerStatus: reply.reason,
+    })
+    .where(eq(transactions.id, tx.id))
+    .catch((err: any) =>
+      console.warn(`${tag} could not record requery for tx ${tx.id}: ${err?.message}`),
+    );
 
   if (reply.verdict === "DELIVERED") {
     await db
@@ -875,45 +909,56 @@ export async function settleVend(
     return "unresolved";
   }
 
-  const sandbox = vtpassSandboxMode();
-  const terminalAfterMs = sandbox ? SANDBOX_TERMINAL_MS : PRODUCTION_ESCALATE_MS;
+  const terminalAfterMs = vtpassSandboxMode() ? SANDBOX_TERMINAL_MS : PRODUCTION_ESCALATE_MS;
   const escalateBefore = new Date(Date.now() - terminalAfterMs);
   if (!tx.createdAt || new Date(tx.createdAt) >= escalateBefore) return "unresolved";
 
-  if (!sandbox) {
-    console.error(
-      `${tag} ESCALATION: tx ${tx.id} (${tx.type}) still unresolved after 24h — VTpass says ` +
-        `${reply.reason}. Needs manual reconciliation.`,
-    );
-    return "unresolved";
-  }
-
   /*
-   * TERMINAL RESOLUTION — sandbox only, same policy as psb-bills.ts. Nothing was really vended, so
-   * a row the test server will not confirm is simply stuck and releasing it is unambiguous. On
-   * production this is a money-policy decision and is escalated rather than made silently.
+   * From here on, sandbox and production do the SAME thing.
+   *
+   * They used to diverge: sandbox refunded, production logged an escalation and returned. Both halves
+   * of that were wrong in opposite directions. The sandbox half moved a customer's money on no
+   * evidence. The production half — where the money is real — recorded the escalation nowhere except
+   * a log line, so the rows that most needed a human were the ones hardest to find.
+   *
+   * The deadline now means one thing on both hosts: flag it, and leave the money alone. Only the
+   * window differs, because the SLAs differ.
+   */
+  /*
+   * ── UNRESOLVED PAST THE SLA → RECONCILIATION, NEVER A REFUND ──────────────
+   *
+   * `015 INVALID REQUEST ID` reaches here, and the note further up already explains why it cannot be
+   * read as failure: it can mean the request never arrived, or that VTpass's records are lagging, and
+   * "never arrived" is not provable. Refunding on it contradicted that same reasoning thirty minutes
+   * later. The row therefore keeps the status it truthfully has and a human is asked.
    */
   const claimed = await db
     .update(transactions)
-    .set({ status: "refunded" })
-    .where(and(eq(transactions.id, tx.id), eq(transactions.status, "processing")))
+    .set({
+      reconciliationStatus: RECONCILIATION_REQUIRED,
+      providerStatus: reply.reason,
+      reconciliationNote:
+        `VTpass gave no definitive verdict within ${Math.round(terminalAfterMs / 60000)}m ` +
+        `(${reply.reason}). The vend may have been delivered — confirm with VTpass before refunding.`,
+    })
+    /*
+     * Still `processing` AND not already flagged: a concurrent pass must not re-flag, so the note
+     * stays the first diagnosis rather than the latest overwrite.
+     */
+    .where(
+      and(
+        eq(transactions.id, tx.id),
+        eq(transactions.status, "processing"),
+        isNull(transactions.reconciliationStatus),
+      ),
+    )
     .returning({ id: transactions.id });
-  if (claimed.length && tx.fromWalletId) {
-    const did = await refundOnce(
-      tx.id,
-      tx.fromWalletId,
-      Number(tx.amount),
-      `Auto-refund: ${tx.type} #${tx.id} unconfirmed by VTpass sandbox`,
-    );
-    console.warn(
-      `${tag} SANDBOX: tx ${tx.id} (${tx.type}) unconfirmed after ` +
-        `${Math.round(terminalAfterMs / 60000)}m — released, refunded=${did}`,
-    );
-    return "refunded";
-  }
   if (claimed.length) {
-    console.warn(`${tag} SANDBOX: tx ${tx.id} marked refunded but has no source wallet to credit`);
-    return "refunded";
+    console.error(
+      `${tag} RECONCILIATION REQUIRED: tx ${tx.id} (${tx.type}) unresolved after ` +
+        `${Math.round(terminalAfterMs / 60000)}m — VTpass says ${reply.reason}. ` +
+        `NOT refunded: no definitive failure, so the vend may have landed.`,
+    );
   }
   return "unresolved";
 }
