@@ -23,6 +23,7 @@ import { bankControls, transactions } from "@workspace/db";
 import { eq, and, inArray, isNull, lt, or, sql } from "drizzle-orm";
 import { storage } from "./storage";
 import { isDuplicateRefund } from "./refundGuard";
+import { isVtpassTaggedPlanId } from "./billers/vtpassPlanTag.js";
 import {
   psbVasEnabled,
   toPsbNetworkName,
@@ -340,6 +341,30 @@ export async function deliverBill(opts: DeliverBillOpts): Promise<DeliverBillRes
       console.log(
         `[9PsbBills] ${opts.kind} ${reference} — 9PSB does not sell "${topupNetwork}", ` +
           `reporting unconfigured so the chain can try another provider`,
+      );
+      return { status: "unconfigured" };
+    }
+
+    /*
+     * ── A BUNDLE THAT CAME FROM VTPASS IS NOT OURS TO VEND ─────────────────
+     *
+     * When 9PSB's own catalogue call fails, `dataPlans.ts` serves VTpass's bundles instead so mobile
+     * data does not go dark. Those plan ids are tagged `vt:` precisely because of this line.
+     *
+     * Without the check, the id would be a VTpass `variation_code` and we sell the network, so the
+     * test above passes and a vend is ATTEMPTED here against a product 9PSB has never heard of. That
+     * rejection is definitive, a definitive rejection is `refunded`, and `refunded` is terminal —
+     * `canFallBack` in bills.ts is exactly `unconfigured` and nothing else. So the customer would be
+     * debited and refunded on every attempt and the provider that could actually vend the bundle
+     * would never be asked.
+     *
+     * Reported here, before the try block and before any request, so `unconfigured` stays truthful:
+     * nothing was sent, so there is nothing to double-spend.
+     */
+    if (opts.kind === "data" && isVtpassTaggedPlanId(opts.productKey.split(":").slice(1).join(":"))) {
+      console.log(
+        `[9PsbBills] data ${reference} — "${opts.productKey}" is a VTpass-sourced bundle, ` +
+          `reporting unconfigured without attempting a vend so the chain reaches VTpass`,
       );
       return { status: "unconfigured" };
     }

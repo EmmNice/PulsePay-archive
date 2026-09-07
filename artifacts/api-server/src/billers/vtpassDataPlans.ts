@@ -29,6 +29,7 @@
  */
 
 import { getVtpassVariations, serviceIdFor, type VtpassKind } from "./vtpassCatalogue.js";
+import { tagVtpassPlanId } from "./vtpassPlanTag.js";
 import {
   bucketForDays,
   classifyCadence,
@@ -50,6 +51,27 @@ const VTPASS_ONLY_NETWORKS = new Set(["smile", "spectranet"]);
 export function isVtpassOnlyNetwork(network: string | null | undefined): boolean {
   return VTPASS_ONLY_NETWORKS.has(String(network ?? "").trim().toLowerCase());
 }
+
+/*
+ * ── THE PROVENANCE TAG ───────────────────────────────────────────────────────
+ *
+ * The paragraph above is right that VTpass must not COMPETE with 9PSB for the four MNOs. It was
+ * wrong about the consequence: it left `getDataPlanCatalogue`'s error branch with no fallback at all,
+ * so one provider throwing took mobile data down on every network.
+ *
+ * The tag is what makes a fallback safe there. It lives in its own import-free module because
+ * `psb-bills.ts` has to recognise it and this file imports `dataPlans.ts`, which imports
+ * `psb-bills.ts` — see the note in vtpassPlanTag.ts for why a guard must not sit inside a require
+ * cycle on a path that moves money.
+ *
+ * Re-exported here so callers that already deal in plan ids have one place to look.
+ */
+export {
+  VTPASS_PLAN_TAG,
+  tagVtpassPlanId,
+  isVtpassTaggedPlanId,
+  stripVtpassPlanTag,
+} from "./vtpassPlanTag.js";
 
 /** Every network VTpass can supply bundles for, for diagnostics and copy. */
 export const VTPASS_BROADBAND_NETWORKS = [...VTPASS_ONLY_NETWORKS];
@@ -124,4 +146,37 @@ export async function vtpassDataPlans(network: string): Promise<NormalisedDataPl
     console.log(`[VtpassDataPlans] ${network} → ${plans.length} bundle(s) from ${serviceID}`);
   }
   return plans;
+}
+
+/**
+ * VTpass's bundles for one of the four MNOs, tagged so the vend cannot be misrouted.
+ *
+ * Separate from `vtpassDataPlans` rather than a flag on it, because the two have different safety
+ * properties and conflating them is how the tag would eventually be forgotten:
+ *
+ *   - `vtpassDataPlans` serves Smile and Spectranet, which 9PSB does not sell. Its plan ids are
+ *     deliberately UNTAGGED: `psbSellsNetwork("Smile")` is already false, so 9PSB reports
+ *     `unconfigured` on its own and the untagged code resolves through `isVtpassOnlyNetwork`.
+ *     Broadband depends on that exact shape (`smile:smile-2gb`).
+ *   - this one serves MTN / Airtel / Glo / 9mobile, which 9PSB DOES sell — so the tag is the only
+ *     thing stopping 9PSB from attempting the vend and refunding it terminally.
+ *
+ * Empty list when VTpass cannot supply the network either, which every caller reads as "we still
+ * cannot offer this" — the same honest, safe answer as before.
+ */
+export async function vtpassMnoDataPlans(network: string): Promise<NormalisedDataPlan[]> {
+  if (isVtpassOnlyNetwork(network)) {
+    /*
+     * Refused rather than silently tagging. Smile and Spectranet must keep producing UNTAGGED ids,
+     * and returning tagged ones here would break broadband the moment somebody routed it through
+     * this function by mistake.
+     */
+    console.warn(
+      `[VtpassDataPlans] ${network} is VTpass-only — use vtpassDataPlans (untagged) for it, ` +
+        `not the MNO fallback.`,
+    );
+    return [];
+  }
+  const plans = await vtpassDataPlans(network);
+  return plans.map((p) => ({ ...p, planId: tagVtpassPlanId(p.planId) }));
 }
