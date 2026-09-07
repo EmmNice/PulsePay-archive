@@ -399,7 +399,7 @@ export async function withdrawFromCard(params: {
         failure: {
           code: "ISSUER_INDETERMINATE",
           message:
-            "We could not confirm this withdrawal with the card issuer. It is under review and your balance will be corrected automatically — please do not retry.",
+            "We could not confirm this withdrawal yet. It is under review and your balance will be corrected automatically — please do not retry.",
         },
       };
     }
@@ -429,7 +429,7 @@ export async function withdrawFromCard(params: {
       ok: false,
       failure: {
         code: "ISSUER_REFUSED",
-        message: "The card issuer could not complete this withdrawal. Your card balance is unaffected.",
+        message: "This withdrawal could not be completed. Your card balance is unaffected.",
       },
     };
   }

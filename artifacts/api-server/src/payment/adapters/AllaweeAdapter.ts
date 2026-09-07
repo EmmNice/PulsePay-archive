@@ -192,7 +192,7 @@ export class AllaweeAdapter implements IPaymentProvider {
   private assertIssuedAtProvider(cardId: string, operation: string): void {
     if (cardId.startsWith("MOCK-") || cardId.startsWith("PENDING-")) {
       const err: any = new Error(
-        "This card was never issued by our card partner, so it cannot be used or managed. " +
+        "This card was never issued, so it cannot be used or managed. " +
         "Please contact support to have it removed and a real card issued.",
       );
       err.code = "CARD_NOT_ISSUED";

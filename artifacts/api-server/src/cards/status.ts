@@ -320,7 +320,7 @@ export function unfreezeBlockedMessage(reason: string | null | undefined): strin
        */
       return "This card is frozen after several declined payments left fees unpaid. Top up your wallet and the card will be reinstated automatically.";
     case "ISSUER":
-      return "The card issuer has placed a block on this card. Please contact support@pulsepay.com.ng so we can look into it with them.";
+      return "There is a block on this card. Please contact support@pulsepay.com.ng and we'll look into it.";
     default:
       return "This card cannot be unfrozen from the app. Please contact support@pulsepay.com.ng.";
   }
@@ -351,11 +351,11 @@ export function customerStatusMessage(status: string): string {
     case "frozen": return "Your card is frozen. No payments can be made with it.";
     case "terminated": return "This card has been permanently terminated.";
     case "freeze_pending":
-      return "We're freezing your card with the issuer. It cannot be used for payments in the meantime.";
+      return "We're freezing your card. It cannot be used for payments in the meantime.";
     case "unfreeze_pending":
-      return "We're unfreezing your card with the issuer. It stays protected until they confirm.";
+      return "We're unfreezing your card. It stays protected until that's complete.";
     case "termination_pending":
-      return "We're terminating this card with the issuer. It cannot be used for payments.";
+      return "We're terminating this card. It cannot be used for payments.";
     case "pending":
       return "Your card is being activated by the issuer. It usually takes a moment, and you'll be able to use it as soon as they confirm.";
     default: return "We're checking this card's status.";

@@ -5998,7 +5998,7 @@ export async function registerRoutes(
     if (providerCode === "02" || msg.includes("fee debit failed")) {
       return {
         status: 503,
-        message: "Our verification partner is briefly unavailable. Please try again in a moment.",
+        message: "Verification is briefly unavailable. Please try again in a moment.",
       };
     }
 
@@ -10606,7 +10606,7 @@ export async function registerRoutes(
   app.get("/api/transfers/banks", isAuthenticated, async (_req, res) => {
     try {
       if (!transfers.transferProviderEnabled) {
-        { res.status(503).json({ message: "Bank list unavailable — payment provider not configured." }); return; }
+        { res.status(503).json({ message: "The bank list is unavailable right now. Please try again shortly." }); return; }
       }
       // Live, dynamic list from 9PSB GET /api/v1/get_banks (cached 24h server-side)
       const banks = await transfers.getBanks();
@@ -11471,7 +11471,7 @@ export async function registerRoutes(
         res.status(409).json({
           message:
             "Full details are not available for this card. Please create a new card — " +
-            "we cannot display credentials we did not receive from the card issuer.",
+            "we cannot display card details we never received.",
           code: "CARD_DETAILS_UNAVAILABLE",
         });
         return;
@@ -12270,7 +12270,7 @@ export async function registerRoutes(
           syncStatus: result.syncStatus,
           message:
             "We've blocked this card in PulsePay and it can't be used for payments. " +
-            "We're still confirming with the card issuer and will keep retrying — " +
+            "We're still confirming this and will keep retrying — " +
             "our team has been alerted.",
         });
         return;
@@ -12338,7 +12338,7 @@ export async function registerRoutes(
           ...safe,
           syncStatus: result.syncStatus,
           message:
-            "We've asked the card issuer to unfreeze this card but they haven't confirmed yet. " +
+            "Your card is being unfrozen — this is not confirmed yet. " +
             "The card stays protected until they do — please check back shortly.",
         });
         return;
@@ -12463,7 +12463,7 @@ export async function registerRoutes(
           syncStatus: termination.syncStatus,
           message:
             "This card is now blocked and cannot be used. We're still completing termination with " +
-            "the card issuer and will keep retrying — our team has been alerted.",
+            "this and will keep retrying — our team has been alerted.",
         });
         return;
       }
@@ -12726,7 +12726,7 @@ export async function registerRoutes(
           res.status(202).json({
             code: "FUNDING_CONFIRMING",
             message:
-              "We are still confirming this funding with the card issuer. Your card will be updated " +
+              "We are still confirming this funding. Your card will be updated " +
               "shortly — please do not try again, and contact support if it has not appeared within a few hours.",
           });
           return;
@@ -23082,7 +23082,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
           return;
         }
         if (flwErr.httpStatus === 0) {
-          res.status(503).json({ message: "Could not reach the payment provider. Please try again.", code: "PROVIDER_NETWORK_ERROR" });
+          res.status(503).json({ message: "We could not complete that just now. Please try again.", code: "PROVIDER_NETWORK_ERROR" });
           return;
         }
         if (flwErr.httpStatus >= 400 && flwErr.httpStatus < 500) {
@@ -23122,7 +23122,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
         // provider being unconfigured, which is not by itself a statement about
         // where this is running.
         if (!testModeAllowed) {
-          { res.status(503).json({ message: "Card funding is not available. Payment provider not configured." }); return; }
+          { res.status(503).json({ message: "Card funding is not available right now." }); return; }
         }
         // Test mode — cap at ₦1,000,000 and validate amount
         if (!creditAmount || isNaN(creditAmount) || creditAmount < 100) { res.status(400).json({ message: "Invalid amount" }); return; }
@@ -23382,7 +23382,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
         // The provider's figure, never the client's — same rule as every other credit.
         const creditAmount = Number(charge.amount);
         if (!Number.isFinite(creditAmount) || creditAmount <= 0) {
-          { res.status(502).json({ message: "The payment provider returned an unusable amount." }); return; }
+          { res.status(502).json({ message: "We received an unusable amount for that payment." }); return; }
         }
 
         const noteTag = creditNoteTag({ kind: "card_credit", provider: "flutterwave", reference });

@@ -19,7 +19,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { createCipheriv } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { SwervAdapter } from "../../SwervAdapter.js";
+import { SwervAdapter, parseSwervTier } from "../../SwervAdapter.js";
 import { UnsupportedOperationError, ValidationError, NotFoundError } from "../../../types/errors.js";
 import type { SwervVirtualCard } from "../types.js";
 import { SwervFundNotSettledError, fundingDefinitelyFailed } from "../fundSettlement.js";
@@ -1369,5 +1369,93 @@ describe("the USD card product", () => {
       .mockResolvedValueOnce(swervCard({ id: "c4" }));
     await adapter.createVirtualCard({ userId: "u", currency: "USD", nameOnCard: "N" });
     expect(request.mock.calls[0][2]).toMatchObject({ issuer: "MASTERCARD", type: "LITE" });
+  });
+});
+
+
+/**
+ * Swerv reports the KYC tier as an ENGLISH WORD, and PulsePay was reading it with `/(\d+)/`.
+ *
+ * A fully verified customer reads back as `{ "status": "APPROVED", "tier": "TWO" }`. There is no
+ * digit in "TWO", so the match failed, `isCardEligible` returned `undefined`, `card_eligible` stayed
+ * null, and the card screen reported "we're still verifying your details" permanently.
+ *
+ * The customer was approved at the issuer, at the required tier, with every field verified — and
+ * PulsePay could not tell. Nothing retried into a fix because nothing was failing: every call
+ * succeeded and the answer was simply unreadable. It presented as a KYC problem for hours and was a
+ * string-parsing problem.
+ *
+ * Their enum takes only "FULL" on the way IN while the customer object reports ONE/TWO/THREE on the
+ * way OUT. The asymmetry is theirs; this is the only place that knows about it.
+ */
+describe("Swerv's tier is a word, not a number", () => {
+  it("reads the value their live sandbox actually returns", async () => {
+    expect(parseSwervTier("TWO")).toBe(2);
+  });
+
+  it.each([
+    ["ONE", 1],
+    ["TWO", 2],
+    ["THREE", 3],
+    ["two", 2],
+    ["  Two  ", 2],
+    ["TIER_TWO", 2],
+    ["tier-three", 3],
+    ["tier two", 2],
+    ["ZERO", 0],
+  ])("reads %o as %i", (raw, expected) => {
+    expect(parseSwervTier(raw)).toBe(expected);
+  });
+
+  it("still reads digits, so a future numeric change keeps working", () => {
+    // The old behaviour is kept rather than swapped: both forms now work.
+    expect(parseSwervTier("2")).toBe(2);
+    expect(parseSwervTier("tier-2")).toBe(2);
+    expect(parseSwervTier("TIER_2")).toBe(2);
+  });
+
+  it.each([[""], ["   "], [null], [undefined], ["PLATINUM"], ["N/A"]])(
+    "is undefined for %o rather than guessing",
+    (raw) => {
+      /*
+       * `undefined` not `false`, and the distinction is load-bearing: `false` asserts the customer is
+       * NOT eligible, which PulsePay shows them as a verification problem. Guessing that from a
+       * string nobody has seen before is a claim about somebody's KYC state.
+       */
+      expect(parseSwervTier(raw as never)).toBeUndefined();
+    },
+  );
+
+  it("does not match a word inside another word", () => {
+    // "ONE" inside "MONEY" must not read as tier 1.
+    expect(parseSwervTier("MONEY")).toBeUndefined();
+  });
+
+  it("makes an APPROVED / TWO customer card-eligible end to end", async () => {
+    /*
+     * The whole point, asserted through the adapter rather than the helper: this exact payload was
+     * returning `cardEligible: undefined` and stalling the card screen.
+     */
+    request.mockResolvedValueOnce({
+      id: "cus_1",
+      first_name: "Godson",
+      last_name: "Chukwuemeka",
+      status: "APPROVED",
+      tier: "TWO",
+      is_blacklisted: false,
+    });
+    const customer = await adapter.getCustomer("cus_1");
+    expect(customer.cardEligible).toBe(true);
+  });
+
+  it("keeps a tier-ONE customer ineligible rather than unknown", async () => {
+    // Below full KYC is a real answer: not eligible yet, and the pending copy is correct for it.
+    request.mockResolvedValueOnce({ id: "cus_1", status: "APPROVED", tier: "ONE" });
+    expect((await adapter.getCustomer("cus_1")).cardEligible).toBe(false);
+  });
+
+  it("still refuses a blacklisted customer whatever the tier says", async () => {
+    request.mockResolvedValueOnce({ id: "cus_1", status: "APPROVED", tier: "TWO", is_blacklisted: true });
+    expect((await adapter.getCustomer("cus_1")).cardEligible).toBe(false);
   });
 });

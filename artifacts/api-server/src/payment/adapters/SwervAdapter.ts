@@ -140,6 +140,53 @@ const SUPPORTED_COMBINATIONS: Record<string, Partial<Record<SwervCardIssuer, Swe
 };
 
 /**
+ * Swerv's KYC tier, which they report as an ENGLISH WORD.
+ *
+ * ## The bug this fixes, and why it was so hard to see
+ *
+ * `isCardEligible` used to read the tier with `/(\d+)/`, documented as accepting "2", "tier-2" and
+ * "TIER_2". Swerv sends none of those. A fully verified customer reads back as:
+ *
+ *     { "status": "APPROVED", "tier": "TWO" }
+ *
+ * There is no digit in `"TWO"`, so the match failed, eligibility returned `undefined`, and
+ * `provider_customers.card_eligible` stayed null. `cardEligibilityFor` then reported
+ * `ISSUER_KYC_PENDING` — "we're still verifying your details" — permanently.
+ *
+ * So the customer was APPROVED at the issuer, at the required tier, with every field verified, and
+ * PulsePay could not tell. Nothing retried into a fix because nothing was failing: every call
+ * succeeded and the answer was simply unreadable. It looked like a KYC problem for hours and was a
+ * string-parsing problem.
+ *
+ * Their `KycTier` enum accepts only `"FULL"` on the way IN — see `SWERV_KYC_TIER` — while the
+ * customer object reports `ONE` / `TWO` / `THREE` on the way OUT. The asymmetry is theirs, and this
+ * is the one place that has to know about it.
+ *
+ * ## Still `undefined` for anything genuinely unrecognised
+ *
+ * Unchanged, and the reason is unchanged: `false` asserts that a customer is not eligible, and
+ * guessing that from a string nobody has seen before is a claim about somebody's KYC state. Digits
+ * are still accepted, so if Swerv ever switches to `"2"` this keeps working.
+ */
+export function parseSwervTier(tier: string | null | undefined): number | undefined {
+  const raw = (tier ?? "").trim().toLowerCase();
+  if (!raw) return undefined;
+
+  // A digit anywhere wins — covers "2", "tier-2", "TIER_2" and a future numeric change.
+  const digits = /(\d+)/.exec(raw);
+  if (digits) return Number(digits[1]);
+
+  // The words Swerv actually sends. Matched on the word, so "TIER_TWO" and "tier two" also read.
+  const WORDS: Record<string, number> = {
+    zero: 0, one: 1, two: 2, three: 3, four: 4, five: 5,
+  };
+  for (const [word, value] of Object.entries(WORDS)) {
+    if (new RegExp(`\\b${word}\\b`).test(raw.replace(/[_-]+/g, " "))) return value;
+  }
+  return undefined;
+}
+
+/**
  * The currencies PulsePay has actually contracted with Swerv for. **USD and NGN.**
  *
  * ## Why this is separate from SUPPORTED_COMBINATIONS above
@@ -1502,11 +1549,8 @@ export class SwervAdapter implements IPaymentProvider {
     const failedStatuses = new Set(["failed", "rejected", "declined", "blocked", "suspended"]);
     if (failedStatuses.has(status)) return false;
 
-    // Swerv's tier field is a bare string in the spec. Accept a leading integer so
-    // "2", "tier-2" and "TIER_2" all read as 2; anything unparseable is unknown.
-    const tierMatch = /(\d+)/.exec(raw.tier ?? "");
-    if (!tierMatch) return undefined;
-    const providerTier = Number(tierMatch[1]);
+    const providerTier = parseSwervTier(raw.tier);
+    if (providerTier === undefined) return undefined;
 
     // Full KYC at Swerv is their tier 2 — the tier that carries an identity document.
     const fullKyc = providerTier >= 2;

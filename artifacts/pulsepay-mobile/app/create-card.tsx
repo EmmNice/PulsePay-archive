@@ -106,11 +106,21 @@ export default function CreateCardScreen() {
     staleTime: 5 * 60_000,
   });
 
-  // Existing cards, so a currency the customer already holds is shown as taken.
+  /*
+   * Existing cards, so a currency the customer already holds is shown as taken.
+   *
+   * Polled while any card is still being issued. Without that, "it will appear in Cards as soon as
+   * it's ready" is only true if the customer closes the screen and comes back — which is the
+   * behaviour the pending notice exists to stop them needing. The issuer confirms in seconds, so a
+   * five-second poll resolves it while they are still looking at it, and stops the moment nothing is
+   * pending rather than polling this screen forever.
+   */
   const cardsQ = useQuery<Card[]>({
     queryKey: ['cards'],
     queryFn: () => api.get('/api/cards'),
     staleTime: 30_000,
+    refetchInterval: (query) =>
+      (query.state.data ?? []).some((c) => c.status === 'pending') ? 5_000 : false,
   });
 
   const tier = profileQ.data?.kycTier ?? 0;
@@ -155,6 +165,25 @@ export default function CreateCardScreen() {
   const liveCards = (cardsQ.data ?? []).filter((c) => c.status !== 'terminated');
   const heldCurrencies = new Set(liveCards.map((c) => (c.currency ?? '').toUpperCase()));
   const selectedHeld = heldCurrencies.has(currency);
+
+  /*
+   * A card for this currency whose ISSUANCE has not finished yet.
+   *
+   * The issuer accepts a creation and confirms it moments later — a naira Verve card was measured
+   * going ACTIVE about six seconds after `POST /cards`, and a card can sit `pending` for longer when
+   * the issuer is slow. The row exists in `virtual_cards` throughout.
+   *
+   * Until now `pending` was folded into `selectedHeld` and the screen said "You already have a live
+   * USD card. PulsePay allows one card per currency — terminate the existing one from its Card
+   * Settings first". For a card that is still being created that is wrong twice over: it is not live,
+   * and telling somebody to terminate the card they just paid for is the opposite of the advice they
+   * need. The customer's reasonable reading is that it failed, so they leave and try again.
+   *
+   * Separated, so the two states can say different things. Both still block a second creation.
+   */
+  const pendingCard = liveCards.find(
+    (c) => (c.currency ?? '').toUpperCase() === currency && c.status === 'pending',
+  );
 
   /*
    * The live issuance quote for the selected currency.
@@ -269,6 +298,9 @@ export default function CreateCardScreen() {
     if (pricingQ.isLoading) return 'Checking price…';
     if (!pricing) return 'Pricing unavailable';
     if (needsTier) return 'Tier 2 verification needed';
+    // The pending case gets its own label: "you already have one" reads as a refusal, and the
+    // customer has in fact just bought this one.
+    if (pendingCard) return `Creating your ${currency} card…`;
     if (selectedHeld) return `You already have a ${currency} card`;
     if (!issuance || issuance.amountNgn === 0) return `Create ${currency} Card`;
     return currency === 'USD'
@@ -574,8 +606,29 @@ export default function CreateCardScreen() {
           </TouchableOpacity>
         )}
 
+        {/*
+          Still being created — said plainly, so leaving the screen and coming back shows progress
+          rather than what looks like a failure. Checked BEFORE the one-per-currency notice, because
+          a pending card is not a card you have yet and must not be described as one.
+        */}
+        {pendingCard && !needsTier && (
+          <TouchableOpacity
+            style={[styles.notice, { backgroundColor: `${colors.primary}14`, borderRadius: 14 }]}
+            onPress={() => router.push('/(tabs)/cards')}
+            accessibilityRole="button"
+            testID="notice-card-issuing"
+          >
+            <ActivityIndicator size="small" color={colors.primary} />
+            <Text style={[styles.noticeText, { color: colors.foreground }]}>
+              Your {currency} card is being created. You've already paid — nothing else is needed,
+              and it will appear in Cards as soon as it's ready. Tap to check.
+            </Text>
+            <Feather name="chevron-right" size={16} color={colors.primary} />
+          </TouchableOpacity>
+        )}
+
         {/* The per-currency limit, stated rather than left to the server to reject. */}
-        {selectedHeld && !needsTier && (
+        {selectedHeld && !pendingCard && !needsTier && (
           <View style={[styles.explain, { backgroundColor: colors.muted, borderColor: colors.border, borderRadius: 14 }]}>
             <Text style={[styles.explainText, { color: colors.mutedForeground }]}>
               You already have a live {currency} card. PulsePay allows one card per currency —
