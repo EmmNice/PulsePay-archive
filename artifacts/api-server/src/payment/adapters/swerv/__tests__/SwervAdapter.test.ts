@@ -55,8 +55,16 @@ vi.mock("../../../providerCustomers.js", () => ({
 }));
 
 function encryptAsSwerv(payload: unknown): string {
-  const key = Buffer.from(BUSINESS_ID.slice(0, 16), "utf8");
-  const iv = Buffer.from(BUSINESS_ID.slice(-16), "utf8");
+  /*
+   * Key from the LAST 16 characters of the business id, IV from the FIRST 16.
+   *
+   * This was the other way round, matching the module it tests — and because both were wrong together
+   * the test passed while card reveal could not have worked for anyone. See the real-envelope test in
+   * swerv/__tests__/cardDetails.test.ts, which is anchored to ciphertext this repository did not
+   * produce and is therefore the only test here that could have caught it.
+   */
+  const key = Buffer.from(BUSINESS_ID.slice(-16), "utf8");
+  const iv = Buffer.from(BUSINESS_ID.slice(0, 16), "utf8");
   const cipher = createCipheriv("aes-128-cbc", key, iv);
   return Buffer.concat([
     cipher.update(JSON.stringify(payload), "utf8"),

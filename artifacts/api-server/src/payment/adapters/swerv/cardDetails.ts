@@ -78,8 +78,31 @@ export class SwervCardDetailsError extends Error {
 /**
  * Derive the AES key and IV from the Business ID.
  *
- * Fails closed when the id is too short to supply 16 bytes. Padding a short id
- * would produce a key that decrypts nothing while looking like it worked.
+ * ── THE ORIENTATION, MEASURED AGAINST A REAL CARD ────────────────────────────
+ *
+ * key = the LAST 16 characters. iv = the FIRST 16.
+ *
+ * This was the other way round, and it never worked. Decrypting a genuine envelope from an ACTIVE
+ * sandbox card with key-first/iv-last fails outright:
+ *
+ *     error:1C800064:Provider routines::bad decrypt
+ *
+ * Swapped, the same ciphertext opens cleanly:
+ *
+ *     {"card_number":"55555525163…","cvv":"089","expiry":"03/27","masked_pan":"555555******4714"}
+ *
+ * The mistake was invisible for as long as it existed because no card had ever reached ACTIVE in the
+ * sandbox — every issuance failed for unrelated reasons, so there was no envelope to open and the
+ * orientation was never exercised. The cost of it shipping would have been a customer paying a
+ * non-refundable issuance fee and then being unable to see their own card number, with the failure
+ * looking like a provider problem.
+ *
+ * A Swerv business id is 24 characters (`bsn_` plus 20), so these two windows OVERLAP by eight
+ * characters. That looks wrong and is correct — it is their scheme, and it is why an id shorter than
+ * 32 characters is normal rather than a misconfiguration.
+ *
+ * Fails closed when the id is too short to supply 16 bytes. Padding a short id would produce a key
+ * that decrypts nothing while looking like it worked.
  */
 function deriveKeyAndIv(businessId: string): { key: Buffer; iv: Buffer } {
   if (!businessId) {
@@ -91,8 +114,9 @@ function deriveKeyAndIv(businessId: string): { key: Buffer; iv: Buffer } {
       `SWERV_BUSINESS_ID is ${businessId.length} characters; the scheme needs at least 16`,
     );
   }
-  const key = Buffer.from(businessId.slice(0, 16), "utf8");
-  const iv = Buffer.from(businessId.slice(-16), "utf8");
+  // LAST 16 is the key, FIRST 16 is the IV. Proven against a real envelope — see the note above.
+  const key = Buffer.from(businessId.slice(-16), "utf8");
+  const iv = Buffer.from(businessId.slice(0, 16), "utf8");
   // A multi-byte character inside either window would make these longer than 16
   // bytes and aes-128-cbc would reject them. Checking here gives a clear reason
   // rather than an opaque OpenSSL error.
