@@ -38,6 +38,7 @@ import { normalizeGenderLabel } from "./psb-format.js";
 import { phoneVerificationEnforced } from "./contactVerification.js";
 import { internalError } from "./http-errors";
 import { sendEmail, welcomeEmailHtml } from "./email";
+import * as cardKycSync from "./cards/kycSync.js";
 
 /** In order. A customer's position is an index into this. */
 /**
@@ -586,6 +587,20 @@ export function registerOnboardingRoutes(app: Express, isAuthenticated: any, get
           ? "Profile saved; onboarding complete; BVN date of birth preserved"
           : "Profile saved; onboarding complete",
       });
+
+      /*
+       * This screen is where a customer supplies the postcode a card issuer requires, so a save here
+       * is the most likely moment for a KYC submission that failed on a missing field to become
+       * sendable.
+       *
+       * Without this the customer adds the postcode and the card screen keeps refusing them for up
+       * to four hours, because the failed sync is sitting on its backoff. Their fix has landed and
+       * nothing looks at it — indistinguishable, from the outside, from the fix not working.
+       *
+       * Fire-and-forget: rescheduling a background job must not fail the save the customer just
+       * made, and `retryCardKycNow` never throws.
+       */
+      void cardKycSync.retryCardKycNow(userId, "profile saved").catch(() => {});
 
       /*
        * Welcome email fires HERE, and only here — the one point where onboarding

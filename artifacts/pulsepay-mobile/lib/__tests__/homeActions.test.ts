@@ -157,16 +157,14 @@ describe('the Services tab is not a second copy of Home', () => {
        */
       'Name and date of birth',
       /*
-       * Address and postcode — the one row here that is a SETTING rather than a request, and the
-       * exception is deliberate.
+       * "Address and postcode" is deliberately absent, having been added here and then removed.
        *
-       * The address form is an onboarding screen, and it refused to open once onboarding was
-       * complete. So a customer who had finished signing up had no route to their own address at
-       * all — which blocked the postcode a USD card requires, on the very screen that told them a
-       * postcode was needed. Fixing that refusal made the form usable; this row makes it findable
-       * without having to begin creating a card first.
+       * Everything on this list is something a customer does repeatedly or on demand. Supplying a
+       * postcode is a one-time correction, and a permanent row for it makes a completed step look
+       * like an outstanding chore for the rest of the customer's life. The card screen prompts for
+       * it, names what is missing, and stops prompting once it is there — which is what a one-time
+       * fix needs and what a menu row cannot do. See addressEditable.test.ts.
        */
-      'Address and postcode',
       'Referrals',
       'Subscriptions',
       'Help & support',

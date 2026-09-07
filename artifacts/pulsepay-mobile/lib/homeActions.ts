@@ -195,19 +195,22 @@ export const SERVICE_ROWS: ServiceRow[] = [
    */
   { icon: 'edit-3', label: 'Name and date of birth', route: '/name-change' },
   /*
-   * Address and postcode.
+   * ── Address and postcode is deliberately NOT on this list ────────────────────
    *
-   * Unlike the row above this is a SETTING, not a request — it saves immediately with no review.
-   * It is here anyway, and the reason is worth recording: the address form is an onboarding screen,
-   * and until now the only way back into it was to be mid-onboarding. A customer who had finished
-   * had no route to their own address at all.
+   * It was, briefly. The address form had refused to open once onboarding was complete, so the
+   * postcode a card needs was unreachable, and a Services row was the obvious way to make it
+   * findable.
    *
-   * That mattered once a postcode became required for a USD card: the notice on New Card sent
-   * customers to the form and the form bounced them Home, so the one field they needed was
-   * unreachable. Fixing the bounce made the screen usable; this makes it findable without having
-   * to start creating a card first.
+   * It came straight back off. Everything else here is something a customer does repeatedly or on
+   * demand — a transfer, a limit request, a subscription. Filling in a postcode is a ONE-TIME
+   * correction, and a permanent menu row for it makes a completed step look like an outstanding
+   * chore for the rest of the customer's life.
+   *
+   * The right place for a one-time fix is where it blocks something: the card screen already shows a
+   * tappable notice naming exactly what is missing, and only while it is missing. That is the entry
+   * point, and it disappears when the job is done. The form itself stays openable — the bounce fix
+   * is what actually mattered — it just is not advertised.
    */
-  { icon: 'map-pin', label: 'Address and postcode', route: '/onboarding/profile' },
   { icon: 'gift', label: 'Referrals', route: '/referrals' },
   /*
    * Subscriptions — deliberately in BOTH places, and the only row that is.

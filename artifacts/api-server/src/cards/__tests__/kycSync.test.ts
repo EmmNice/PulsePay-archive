@@ -22,6 +22,8 @@
  */
 
 import { describe, it, expect, beforeAll, beforeEach, vi } from "vitest";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { PGlite } from "@electric-sql/pglite";
 import { drizzle } from "drizzle-orm/pglite";
 
@@ -630,16 +632,67 @@ describe("USD card eligibility", () => {
     expect(e.code).toBe("ISSUER_KYC_PENDING");
   });
 
-  it("reports REJECTED only when the issuer actually said no", async () => {
+  it("reports REJECTED when the issuer reached a verdict and it was no", async () => {
     await seedUser();
     await client.exec(`
-      INSERT INTO provider_customers (user_id, provider, provider_customer_id, synced_kyc_tier, card_eligible)
-      VALUES ('${USER}', 'swerv', 'cus_1', 2, false);
+      INSERT INTO provider_customers (user_id, provider, provider_customer_id, synced_kyc_tier, card_eligible, status)
+      VALUES ('${USER}', 'swerv', 'cus_1', 2, false, 'REJECTED');
     `);
     const e = await kycSync.cardEligibilityFor(USER, "USD");
     expect(e.eligible).toBe(false);
     expect(e.code).toBe("ISSUER_KYC_REJECTED");
     expect(e.message).toMatch(/support/i);
+  });
+
+  it.each([
+    ["PENDING", "PENDING"],
+    ["an empty status", ""],
+    ["no status at all", null],
+  ])(
+    "does NOT report REJECTED for card_eligible=false with %s",
+    async (_label, status) => {
+      /*
+       * The case that sent a real customer to a dead end.
+       *
+       * `SwervAdapter.createCustomer` used to return `cardEligible: false` for a customer it had
+       * only just created, before any KYC had been submitted — reasoning about eligibility *now*
+       * rather than about what the column means. The schema is explicit that null means "not yet
+       * known"; `false` is supposed to mean the issuer looked and said no.
+       *
+       * So a brand-new customer opening the card screen was told "Your card verification could not
+       * be completed. Please contact support" — a terminal message, for somebody who had done
+       * nothing wrong and needed only to wait or add one field. There is no way out of it by doing
+       * anything correctly.
+       *
+       * The adapter is fixed, but rows it already wrote still hold `false`, and a stored value is
+       * not something a customer can be asked to fix. So a refusal now requires the issuer to have
+       * actually reached a verdict: `PENDING`, empty and null all mean it has not.
+       */
+      await seedUser();
+      const statusSql = status === null ? "NULL" : `'${status}'`;
+      await client.exec(`
+        INSERT INTO provider_customers (user_id, provider, provider_customer_id, synced_kyc_tier, card_eligible, status)
+        VALUES ('${USER}', 'swerv', 'cus_1', 2, false, ${statusSql});
+      `);
+      const e = await kycSync.cardEligibilityFor(USER, "USD");
+      expect(e.eligible).toBe(false);
+      expect(e.code).toBe("ISSUER_KYC_PENDING");
+      // And it must not tell them to email support about a state that resolves itself.
+      expect(e.message).not.toMatch(/contact support/i);
+    },
+  );
+
+  it("no longer lets the adapter report a fresh customer as refused", async () => {
+    /*
+     * The source of the stored `false`. Asserted at the adapter so the two halves of this fix stay
+     * together — the eligibility guard above protects existing rows, this stops new ones.
+     */
+    const adapter = readFileSync(
+      join(__dirname, "..", "..", "payment", "adapters", "SwervAdapter.ts"),
+      "utf8",
+    );
+    expect(adapter).toContain("cardEligible: undefined");
+    expect(adapter).not.toMatch(/cardEligible:\s*false/);
   });
 
   it("is eligible with Tier 2 delivered and the issuer's approval", async () => {

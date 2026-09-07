@@ -69,11 +69,25 @@ describe('saving an edit returns the customer, never pushes them onward', () => 
   });
 });
 
-describe('the form is findable without starting a card', () => {
-  it('is on the Services list', () => {
+describe('the form is reachable where it actually blocks something', () => {
+  it('is NOT advertised on the Services list', () => {
+    /*
+     * It was, briefly, and came straight back off. Everything on Services is something a customer
+     * does repeatedly or on demand; supplying a postcode is a ONE-TIME correction, and a permanent
+     * row for it makes a finished step look like an outstanding chore forever.
+     */
     const services = read('artifacts/pulsepay-mobile/lib/homeActions.ts');
-    expect(services).toContain("route: '/onboarding/profile'");
-    expect(services).toContain('Address and postcode');
+    expect(services).not.toContain("route: '/onboarding/profile'");
+  });
+
+  it('is reached from the card screen, which is where it blocks something', () => {
+    /*
+     * The right home for a one-time fix is the thing it is stopping. The notice names what is
+     * missing and disappears once it is supplied, which a menu row cannot do.
+     */
+    const createCard = codeOnly(read('artifacts/pulsepay-mobile/app/create-card.tsx'));
+    expect(createCard).toContain("router.push('/onboarding/profile')");
+    expect(createCard).toContain('needsDetails');
   });
 
   it('does not call itself step 3 of 4 when editing', () => {

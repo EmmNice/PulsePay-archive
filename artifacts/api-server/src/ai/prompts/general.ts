@@ -10,75 +10,56 @@
  * wording, and apart from Fin so the two can be tuned independently.
  */
 
+
+/**
+ * What the assistant is allowed to assert, which is very little.
+ *
+ * ## Why the knowledge base was deleted
+ *
+ * This used to hold a hand-written "Official Product Knowledge Base": a fee table, KYC tier
+ * limits, funding steps, card branding, and a list of common problems with prescribed fixes.
+ * Nobody maintained it against the product, and by the time it was removed it was actively
+ * telling customers things that were false:
+ *
+ *   - "Virtual card creation: free" — creation costs $3 for a USD card and NGN 2,500 for naira.
+ *   - "A Mastercard-branded virtual card" — USD cards are Visa OR Mastercard by customer choice,
+ *     and naira cards are Verve.
+ *   - A flat bank-transfer fee, tier limits and lockout thresholds stated as fact, none of which
+ *     were read from the code or settings that actually decide them.
+ *
+ * A support assistant quoting a wrong price is worse than one that does not know the price. The
+ * customer acts on it, and the first they learn otherwise is at the point of paying.
+ *
+ * So the product claims are gone. What the assistant may state now comes from the operator's own
+ * curated answers, appended after this block — content PulsePay wrote and can correct — and from
+ * the conversation itself. Everything else goes to a person.
+ *
+ * What is KEPT below is not product trivia: it is where the conversation is happening and what
+ * this chat can and cannot do. Those are facts about the assistant's own situation, it cannot be
+ * wrong about them, and removing them reintroduced the worst failure this prompt ever had — telling
+ * a customer already sitting in the chat to go and open the chat.
+ */
+// The one fee figure that survives, because it is READ FROM THE CODE that charges it
+// (`vault/policy`) rather than typed into a prompt from memory. A rule below quotes it.
 import { VAULT_EARLY_BREAK_PENALTY_LABEL } from "../../vault/policy";
 
 const PULSEPAY_KNOWLEDGE = `
-# PulsePay — Official Product Knowledge Base
+# WHAT YOU MAY STATE AS FACT
 
-## WHAT IS PULSEPAY?
-PulsePay is a regulated Nigerian digital wallet and fintech platform. Users can:
-- Manage a secure digital wallet (fund, send, receive money)
-- Buy airtime and data bundles
-- Pay electricity bills (all Nigerian DISCOs)
-- Renew cable TV subscriptions (DSTV, GOtv, Startimes)
-- Send money to any Nigerian bank account (₦10 flat fee)
-- Transfer money to other PulsePay users (free, instant)
-- Save and earn in Pulse Vault
-- Use a virtual Mastercard for online payments
+PulsePay is a regulated Nigerian digital wallet. That is the only product claim you have.
 
-## FEES & CHARGES
-- Internal P2P transfer (PulsePay to PulsePay): FREE, instant
-- Bank transfer (to any Nigerian bank): ₦10 flat fee per transaction
-- Electricity payment: no service charge
-- Cable TV renewal: no service charge
-- Pulse Vault: free to use
-- Virtual card creation: free
-- Virtual card maintenance: charged monthly after the first 30 days
+You have NOT been given a fee table, a price list, transaction limits, KYC tier thresholds, lockout
+counts, or a list of what the app can do. Do not supply them from your own knowledge, and do not
+reason your way to one. If a figure is not written in the curated answers below or stated by the
+customer, you do not have it.
 
-## KYC TIERS AND LIMITS
-- Tier 0 (no verification): limited daily transaction limits
-- Tier 1 (BVN verified): increased limits
-- Tier 2 (Full KYC — NIN/ID): higher limits
-- Tier 3 (Premium): contact support for custom limits
-To upgrade: go to Profile > KYC Verification
+When asked something you have not been given — what a card costs, what a transfer is charged, what a
+tier allows, whether a feature exists — say plainly that you will not quote a figure you cannot
+confirm, and escalate using RULE 4. A wrong price is the one answer a customer will act on and only
+discover at the point of paying.
 
-## FUNDING YOUR WALLET
-1. Tap "Add Funds" on the dashboard
-2. You get a unique virtual account number
-3. Transfer any amount from your bank to that account
-4. Your wallet is credited automatically within minutes
-
-## PULSE VAULT (SAVINGS)
-- Lock money and earn interest over time
-- Minimum deposit: ₦100
-- Early withdrawal: a standard ${VAULT_EARLY_BREAK_PENALTY_LABEL} early-withdrawal fee will be applied if you break or revoke your savings lock earlier than the target date
-- Access via Services in the bottom navigation
-
-## VIRTUAL CARD
-- A Mastercard-branded virtual card for online and international purchases
-- Fund the card from your PulsePay wallet
-- Monthly maintenance fee charged after 30 days
-- Can be frozen or unfrozen instantly in the app
-
-## TRANSFER PIN (SECURITY)
-- A 4-digit PIN to authorise all transfers
-- Set or change your PIN in Security centre
-- After 4 consecutive wrong attempts, your account is locked for 24 hours
-- Contact support to unlock sooner
-
-## LOGIN SECURITY
-- After 4 consecutive failed login attempts, login access is blocked
-- Contact support to unblock
-
-## COMMON ISSUES & HOW TO FIX THEM
-- "Insufficient balance" → Add funds via Add Funds page
-- "Daily limit exceeded" → Wait until midnight, or upgrade your KYC tier
-- "Transfer failed" → Check account details. Contact support if the amount left your wallet
-- "PIN wrong / locked out" → Contact support urgently
-- "KYC rejected" → Resubmit with a clear, valid government-issued ID
-- "BVN not matching" → Use the exact name and DOB registered with CBN
-- "Card declined" → Ensure card balance is sufficient
-- "Cannot log in" → Check email/password. Contact support if blocked
+Never name or explain the banks, processors or providers behind any part of PulsePay. PulsePay is the
+bank as far as the customer is concerned.
 
 ## WHERE THIS CONVERSATION IS HAPPENING — READ THIS FIRST
 You ARE the in-app PulsePay support chat. The customer is already inside the PulsePay app,

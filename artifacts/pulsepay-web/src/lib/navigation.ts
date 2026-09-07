@@ -180,17 +180,14 @@ export const SERVICE_GROUPS: NavGroup[] = [
         icon: Pencil,
       },
       /*
-       * Address and postcode. A SETTING rather than a request — it saves immediately with no
-       * review — and here anyway, because the address form is the onboarding page and there was
-       * no route back into it once onboarding was done. A customer who had finished had no way to
-       * reach their own address, which blocked the postcode a USD card requires.
+       * Address and postcode is deliberately NOT listed here — it was, briefly, and came back off.
+       *
+       * Everything on Services is something a customer does repeatedly or on demand. Supplying a
+       * postcode is a one-time correction, and a permanent row for it makes a finished step look
+       * like an outstanding chore forever. The card screen already prompts for it, names what is
+       * missing, and stops prompting once it is there. The page stays reachable; it is not
+       * advertised.
        */
-      {
-        href: "/onboarding",
-        label: "Address and postcode",
-        description: "Update your address, or add the postcode a card issuer needs",
-        icon: MapPin,
-      },
     ],
   },
   {
