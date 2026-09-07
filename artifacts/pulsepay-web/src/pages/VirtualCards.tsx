@@ -1259,7 +1259,7 @@ export default function VirtualCards() {
       invalidate();
       toast({
         title: "Card terminated",
-        description: "The card was permanently cancelled with the issuer and can no longer be used.",
+        description: "The card was permanently cancelled and can no longer be used.",
       });
       setDeleteConfirm(false);
       setTerminatePin("");

@@ -99,3 +99,49 @@ describe('the form is reachable where it actually blocks something', () => {
     expect(screen).toContain("editing ? 'Save changes' : 'Save and continue'");
   });
 });
+
+
+/**
+ * An empty dropdown is not an acceptable failure.
+ *
+ * State and LGA both come over the network, and both fields rendered `data?.x ?? []` with no error
+ * branch. A failed fetch produced a control that opened onto NOTHING — no options, no message, no
+ * retry. The customer cannot pick a state, therefore cannot pick an LGA, therefore cannot save, and
+ * nothing on screen says why.
+ *
+ * Same silent dead end the bank-transfer screen had when the bank list came back empty, and worth
+ * fixing the same way: say it failed, offer the retry.
+ *
+ * Separately, `SelectField` renders the label of the option matching `value`, so a stored value with
+ * no matching option shows as the PLACEHOLDER — the field looks blank while holding a real answer.
+ * That happens on every open while the lists are in flight. For someone returning to check their
+ * address, an apparently blank State is indistinguishable from having lost it, and re-picking clears
+ * the LGA.
+ */
+describe('the state and LGA fields cannot fail silently', () => {
+  it('surfaces a failed state list with a retry, rather than an empty control', () => {
+    expect(screen).toContain('statesQ.isError');
+    expect(screen).toContain('statesQ.refetch()');
+  });
+
+  it('surfaces a failed LGA list the same way, once a state is chosen', () => {
+    expect(screen).toContain('lgaQ.isError');
+    expect(screen).toContain('lgaQ.refetch()');
+  });
+
+  it('always includes the stored value in the options, so it is visible immediately', () => {
+    /*
+     * Not `data ?? []` any more. The helper folds whatever is on file into the list, so what the
+     * customer already gave us shows the moment the screen opens, whatever the network is doing.
+     */
+    expect(screen).toContain('withStored(statesQ.data?.states, state)');
+    expect(screen).toContain('withStored(lgaQ.data?.lgas, lga)');
+    expect(screen).not.toContain('(statesQ.data?.states ?? [])');
+    expect(screen).not.toContain('(lgaQ.data?.lgas ?? [])');
+  });
+
+  it('does not duplicate a stored value that the list already contains', () => {
+    // The common case: "FCT" is in the fetched list, so it must appear once, not twice.
+    expect(screen).toMatch(/if \(stored && !list\.includes\(stored\)\) list\.unshift\(stored\)/);
+  });
+});

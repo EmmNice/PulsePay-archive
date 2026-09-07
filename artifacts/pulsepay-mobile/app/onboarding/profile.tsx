@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { router } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -112,6 +112,25 @@ export default function OnboardingProfileScreen() {
     setLga(status.address.lga ?? '');
     setPrefilled(true);
   }, [statusQ.data, prefilled]);
+
+  /*
+   * Options that always CONTAIN whatever is already stored.
+   *
+   * `SelectField` renders the label of the option matching `value`, so a value with no matching
+   * option displays as the placeholder — the field looks empty while holding a real answer. That
+   * happens for a moment on every open while the lists are in flight, and indefinitely if a fetch
+   * fails or the saved value is no longer in the list.
+   *
+   * For a customer returning to check their address, an apparently blank State is indistinguishable
+   * from having lost it, and re-picking is the obvious response — which then clears the LGA. Folding
+   * the stored value into the options means what is on file is always visible, immediately, whatever
+   * the network is doing.
+   */
+  const withStored = (fetched: readonly string[] | undefined, stored: string) => {
+    const list = [...(fetched ?? [])];
+    if (stored && !list.includes(stored)) list.unshift(stored);
+    return list.map((v) => ({ value: v, label: v }));
+  };
 
   const statesQ = useQuery({
     queryKey: ['onboarding-states'],
@@ -307,8 +326,26 @@ export default function OnboardingProfileScreen() {
             setLga('');
             if (fieldError) setFieldError(null);
           }}
-          options={(statesQ.data?.states ?? []).map((s) => ({ value: s, label: s }))}
+          options={withStored(statesQ.data?.states, state)}
         />
+        {/*
+          An empty dropdown is not an acceptable failure.
+          ────────────────────────────────────────────────
+          These two lists come over the network, and both fields rendered `data?.x ?? []` with no
+          error branch. So a failed fetch produced a control that opened onto NOTHING: no options, no
+          message, no retry. The customer cannot select a state, therefore cannot select an LGA,
+          therefore cannot save — and nothing on screen says why or what to do.
+
+          That is the same silent dead end the bank-transfer screen had when the bank list came back
+          empty, and it is worth fixing the same way: say it failed, and offer the retry.
+        */}
+        {statesQ.isError && (
+          <Banner tone="error" message="We couldn't load the list of states.">
+            <TouchableOpacity onPress={() => statesQ.refetch()} accessibilityRole="button">
+              <Text style={[styles.retry, { color: colors.primary }]}>Try again</Text>
+            </TouchableOpacity>
+          </Banner>
+        )}
 
         <SelectField
           label="Local government area"
@@ -319,8 +356,15 @@ export default function OnboardingProfileScreen() {
             setLga(next);
             if (fieldError) setFieldError(null);
           }}
-          options={(lgaQ.data?.lgas ?? []).map((l) => ({ value: l, label: l }))}
+          options={withStored(lgaQ.data?.lgas, lga)}
         />
+        {state && lgaQ.isError && (
+          <Banner tone="error" message="We couldn't load the areas for that state.">
+            <TouchableOpacity onPress={() => lgaQ.refetch()} accessibilityRole="button">
+              <Text style={[styles.retry, { color: colors.primary }]}>Try again</Text>
+            </TouchableOpacity>
+          </Banner>
+        )}
 
         {fieldError ? <Banner tone="error" message={fieldError} /> : null}
         {error ? <Banner tone="error" message={error} /> : null}
@@ -344,6 +388,7 @@ export default function OnboardingProfileScreen() {
 }
 
 const styles = StyleSheet.create({
+  retry: { fontSize: 14, fontWeight: '700', marginTop: 6 },
   flex: { flex: 1 },
   content: { paddingHorizontal: 20, gap: 14 },
   footnote: {

@@ -63,7 +63,7 @@ export const RESOLUTION_OUTCOMES: readonly ResolutionOutcome[] = [
     label: "Chargeback raised",
     refundIssued: false,
     upheld: true,
-    description: "A card chargeback has been raised with the issuer; the outcome follows their timeline.",
+    description: "A card chargeback has been raised; the outcome follows the card scheme's timeline.",
   },
   {
     code: "FRAUD_CONFIRMED",

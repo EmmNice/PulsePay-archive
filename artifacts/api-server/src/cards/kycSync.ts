@@ -1075,8 +1075,8 @@ export async function cardEligibilityFor(
       eligible: false,
       code: "ISSUER_KYC_PENDING",
       message:
-        `Your verification is being processed by our card partner. ` +
-        `You'll be able to create your ${currency} card as soon as it's confirmed.`,
+        `We're still verifying your details. You'll be able to create your ${currency} card as ` +
+        `soon as that's done — there's nothing else for you to do.`,
     };
   }
 
