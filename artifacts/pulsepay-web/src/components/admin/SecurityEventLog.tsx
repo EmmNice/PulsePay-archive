@@ -25,7 +25,7 @@
 
 import React, { useMemo, useState } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
-import { queryClient, apiRequest, API_BASE } from "@/lib/queryClient";
+import { queryClient, apiRequest } from "@/lib/queryClient";
 import { formatDate } from "@/lib/formatDate";
 import { useToast } from "@/hooks/use-toast";
 import { Shield, CheckCircle2, Loader2, RefreshCw, Inbox, AlertTriangle } from "lucide-react";
@@ -139,7 +139,7 @@ export function SecurityEventLog({ active }: { active: boolean }) {
   const { data, isLoading, isFetching, isError, error, refetch } = useQuery<SecurityEventPage>({
     queryKey: ["/api/admin/security-events", search],
     queryFn: async () =>
-      (await apiRequest("GET", `${API_BASE}/api/admin/security-events?${search}`)).json(),
+      (await apiRequest("GET", `/api/admin/security-events?${search}`)).json(),
     enabled: active,
     staleTime: 30 * 1000,
     refetchInterval: active ? 30_000 : false,
@@ -152,7 +152,7 @@ export function SecurityEventLog({ active }: { active: boolean }) {
   const acknowledge = useMutation({
     mutationFn: async (payload: { ids: number[]; note?: string }) =>
       (
-        await apiRequest("POST", `${API_BASE}/api/admin/security-events/acknowledge`, payload)
+        await apiRequest("POST", `/api/admin/security-events/acknowledge`, payload)
       ).json(),
     onSuccess: (result: { acknowledged: number }) => {
       setSelected(new Set());

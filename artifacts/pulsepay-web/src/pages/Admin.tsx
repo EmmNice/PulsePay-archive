@@ -2237,7 +2237,7 @@ export default function Admin() {
   const { data: securitySummary } = useQuery<SecurityEventSummary>({
     queryKey: ["/api/admin/security-events/summary"],
     queryFn: async () =>
-      (await apiRequest("GET", `${API_BASE}/api/admin/security-events/summary`)).json(),
+      (await apiRequest("GET", `/api/admin/security-events/summary`)).json(),
     staleTime: 60 * 1000,
     refetchInterval: 60_000,
   });
