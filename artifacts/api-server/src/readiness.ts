@@ -32,6 +32,53 @@ import {
 } from "./env";
 import { recentProviderFailures } from "./providerDiag";
 
+/**
+ * The bills routing snapshot, INJECTED rather than imported.
+ *
+ * `import { billsRoutingSnapshot } from "./bills"` is the obvious thing to write and it broke two
+ * unrelated test suites immediately: `bills.ts` reaches `db` at module scope, so importing it here
+ * made every module that touches readiness require a live DATABASE_URL. `logBillChain`'s own docblock
+ * warns about exactly this — reading a bill provider's state pulls in the whole provider graph.
+ *
+ * So the boot registers a getter instead. Readiness stays importable with no database, and the one
+ * place that already owns the provider modules is the place that supplies the value.
+ */
+type BillsRouting = {
+  chain: string[];
+  configured: string[];
+  health: Record<
+    string,
+    { healthy: boolean; consecutiveFailures: number; shunnedForMs: number | null; lastFailure?: string }
+  >;
+  wouldRouteTo: string | null;
+};
+
+let billsRoutingProvider: (() => BillsRouting) | null = null;
+
+export function setBillsRoutingProvider(fn: () => BillsRouting): void {
+  billsRoutingProvider = fn;
+}
+
+function readBillsRouting(): BillsRouting {
+  /*
+   * Never throws. A readiness endpoint that 500s because one diagnostic field could not be assembled
+   * is worse than one reporting that field as unknown — this is the endpoint used to find out why
+   * things are broken.
+   */
+  try {
+    return (
+      billsRoutingProvider?.() ?? {
+        chain: [],
+        configured: [],
+        health: {},
+        wouldRouteTo: null,
+      }
+    );
+  } catch {
+    return { chain: [], configured: [], health: {}, wouldRouteTo: null };
+  }
+}
+
 export type ReadinessCheck =
   | "database"
   | "psbWaas"
@@ -436,6 +483,28 @@ export interface ReadinessReport {
   };
   /** Provider base URLs that look like sandbox hosts or use plaintext http. */
   providerUrlWarnings: string[];
+  /**
+   * Which provider each bill kind would be routed to right now, and the breaker's view of each.
+   *
+   * Reported publicly because the failure it diagnoses was invisible from outside the container and
+   * cost days: airtime, data, electricity and cable were ALL failing while VTpass vended every one of
+   * them, because 9PSB sat first in the chain, could not complete a vend, and a definitive failure is
+   * terminal. Nothing here is a credential or a customer detail — it is the routing order and a
+   * failure count, which is exactly what somebody debugging "nothing works" needs to see first.
+   */
+  bills: {
+    /** The configured order, primary first. */
+    chain: string[];
+    /** Which of those have credentials. */
+    configured: string[];
+    /** Per-provider breaker state. Absent until a provider has attempted a vend. */
+    health: Record<
+      string,
+      { healthy: boolean; consecutiveFailures: number; shunnedForMs: number | null; lastFailure?: string }
+    >;
+    /** The first provider a bill would actually be offered to, or null if none is usable. */
+    wouldRouteTo: string | null;
+  };
   /** Which email provider is active and what it can do. Diagnostic only. */
   email: {
     provider: string | null;
@@ -677,6 +746,15 @@ export function computeReadiness(env: NodeJS.ProcessEnv, flags: ProviderFlags): 
      * Non-empty here means do not go live.
      */
     providerUrlWarnings: providerUrlWarnings(env),
+
+    /*
+     * BILL ROUTING, VISIBLE FROM OUTSIDE.
+     *
+     * "Two providers and yet nothing works" was true, and undiagnosable from here: readiness said
+     * both providers were configured, which they were, and said nothing about the fact that every
+     * bill was being offered to the one that could not complete a vend and stopping there.
+     */
+    bills: readBillsRouting(),
 
     // WHICH BUILD IS ACTUALLY RUNNING.
     //

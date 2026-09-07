@@ -134,3 +134,94 @@ export function describeProbe(r: ProbeResult): string {
   if (r.outcome.ok) return `${r.label}: HTTP ${r.outcome.status} in ${r.outcome.ms}ms`;
   return `${r.label}: FAILED in ${r.outcome.ms}ms — ${r.outcome.errorName}: ${r.outcome.errorMessage}`;
 }
+
+
+/**
+ * How old is the JavaScript this phone is running, in words.
+ * ─────────────────────────────────────────────────────────────────────────────
+ * ## Why this sentence exists
+ *
+ * A failure was chased for days from the wrong end. Backend deploys were verified from outside the
+ * container; provider vends were verified directly against VTpass and all returned TRANSACTION
+ * SUCCESSFUL. The app still did not work, so the reasonable conclusion was that the server was
+ * lying about something.
+ *
+ * It was not. The phone was running JavaScript published the previous evening, and nothing in the
+ * app could say so. `version` and `buildNumber` cannot: both come from the update manifest, so an
+ * OTA replaces them — they describe the bundle's opinion of itself, not its age.
+ *
+ * Two independent ways to be frozen, neither of which reports an error anywhere:
+ *
+ *   - a build only receives updates published to ITS channel, and the `production` channel has
+ *     never had one published to it, so a store build is stuck for ever on what it shipped with;
+ *   - `runtimeVersion` is `nativeVersion`, so an update only reaches builds from the same version
+ *     and versionCode.
+ *
+ * So this turns those facts into one line somebody can read without knowing what a channel is. It
+ * is a verdict, not a data dump — the raw fields are on the screen underneath it.
+ */
+export function describeBundleAge(input: {
+  updatesEnabled: boolean;
+  runningEmbeddedBundle: boolean;
+  updateChannel: string;
+  bundleCreatedAt: string | null;
+  now?: number;
+}): { text: string; tone: 'ok' | 'warn' | 'bad' } {
+  if (!input.updatesEnabled) {
+    /*
+     * A development client or Expo Go. Not a problem — but it must not read as "up to date", because
+     * in this mode the JavaScript comes from whatever the developer is serving.
+     */
+    return {
+      text: 'Over-the-air updates are off for this build (development). The code comes from the dev server, not from Expo.',
+      tone: 'warn',
+    };
+  }
+
+  if (input.runningEmbeddedBundle || !input.bundleCreatedAt) {
+    return {
+      text:
+        `No over-the-air update has ever been applied — this is the code compiled into the app ` +
+        `itself. If nothing has been published to the "${input.updateChannel}" channel, it will ` +
+        `stay that way until a new app is installed.`,
+      tone: 'bad',
+    };
+  }
+
+  const created = Date.parse(input.bundleCreatedAt);
+  if (!Number.isFinite(created)) {
+    return { text: 'The running bundle does not report a publish date.', tone: 'warn' };
+  }
+
+  const ageMs = (input.now ?? Date.now()) - created;
+  const hours = Math.floor(ageMs / 3_600_000);
+  const days = Math.floor(hours / 24);
+
+  /*
+   * Thresholds chosen from how this product actually ships rather than from a round number. Fixes
+   * are published the same day they are merged, so anything over a day old means the phone is
+   * definitely behind the server it is talking to — which is precisely the state that made a
+   * backend look broken when it was not.
+   */
+  if (days >= 1) {
+    return {
+      text:
+        `This app is running JavaScript published ${days} day${days === 1 ? '' : 's'} ago, on the ` +
+        `"${input.updateChannel}" channel. Anything fixed since then is not in it. Close the app ` +
+        `completely and reopen it twice to pick up a newer version.`,
+      tone: 'bad',
+    };
+  }
+  if (hours >= 2) {
+    return {
+      text:
+        `Running JavaScript published ${hours} hours ago on the "${input.updateChannel}" channel. ` +
+        `Close and reopen the app twice if a fix was shipped more recently than that.`,
+      tone: 'warn',
+    };
+  }
+  return {
+    text: `Up to date — running JavaScript published less than 2 hours ago on "${input.updateChannel}".`,
+    tone: 'ok',
+  };
+}

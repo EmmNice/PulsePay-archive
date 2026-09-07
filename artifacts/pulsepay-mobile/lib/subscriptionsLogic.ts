@@ -175,27 +175,20 @@ export interface SubscriptionSetupRoute {
 }
 
 /**
- * The four billers PulsePay can pay on a schedule.
+ * The billers PulsePay can pay on a SCHEDULE.
  *
- * Exactly `SUBSCRIPTION_BILLER_KINDS` on the server (subscriptions/billerTarget.ts). A fifth entry
+ * Exactly `SUBSCRIPTION_BILLER_KINDS` on the server (subscriptions/billerTarget.ts). An extra entry
  * here would offer a recurring payment the create route refuses; a missing one hides a product that
- * works. Routes match the four bill screens.
+ * works.
+ *
+ * ── AIRTIME AND DATA ARE GONE, ON INSTRUCTION ───────────────────────────────
+ *
+ * Both remain fully payable on demand; only the standing-instruction form was withdrawn. A data plan
+ * id is a perishable reference that can be withdrawn from sale between renewals, and airtime has no
+ * expiry to protect against — so neither had a consequence for missing a payment, which is the whole
+ * point of a schedule. Electricity and cable do: the power goes off, the bouquet lapses.
  */
 export const SUBSCRIPTION_SETUP_ROUTES: readonly SubscriptionSetupRoute[] = [
-  {
-    kind: 'airtime',
-    label: 'Airtime',
-    detail: 'Top up a phone number every week or month',
-    icon: 'smartphone',
-    route: '/airtime',
-  },
-  {
-    kind: 'data',
-    label: 'Data',
-    detail: 'Renew a data bundle on the same number',
-    icon: 'wifi',
-    route: '/data-plans',
-  },
   {
     kind: 'cable',
     label: 'Cable TV',
@@ -256,7 +249,20 @@ export function attemptSucceeded(outcome: string): boolean {
  * screen ends up disagreeing with the biller about a customer's money. These only describe.
  */
 
-/** The bill kinds a subscription can deliver. Mirrors the server's list. */
+/**
+ * The bill kinds a subscription can HOLD.
+ *
+ * Deliberately wider than `SUBSCRIPTION_SETUP_ROUTES`, which no longer offers airtime or data.
+ *
+ * Subscriptions created before that withdrawal still exist, and this type is what lets a screen
+ * describe one: `subscriptionBrandMark` and `describeBillerTarget` below still handle both, so an
+ * existing airtime schedule renders with its network mark and a readable target rather than as an
+ * unknown row a customer cannot identify well enough to cancel.
+ *
+ * Same split as elsewhere in this codebase: what may be CREATED is narrower than what may be READ.
+ * Narrowing this too would make a customer's own standing instruction unreadable in the one screen
+ * that can stop it.
+ */
 export type SubscriptionBillerKind = 'airtime' | 'data' | 'cable' | 'electricity';
 
 /** As stored on the subscription. Every field optional — it comes back from a jsonb column. */

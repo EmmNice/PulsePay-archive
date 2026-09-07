@@ -87,19 +87,21 @@ describe('the label set is what we think it is', () => {
     expect(LABELS).toContain('Subscriptions');
   });
 
-  it('has seven actions in a four-column grid', () => {
+  it('has eight actions, which is two full rows of the four-column grid', () => {
     /*
-     * Seven, not eight: the `Vault` tile was removed because its route was `/vault-create` — a
-     * form for making a NEW vault, reached by tapping a tile named for the ones you already
-     * have. Saving is now a Services row pointing at the `/vault` hub.
+     * Eight now that `Vault` is back, on request. It had been removed because its route was
+     * `/vault-create` — a form for making a NEW vault, reached by tapping a tile named for the ones
+     * you already have. The destination was the defect, not the shortcut, so it returns pointing at
+     * the `/vault` hub.
      *
-     * This count is a guard against the label set changing silently, which would make every
-     * width assertion below vacuous. It is deliberately NOT a claim that the grid must fill
-     * whole rows — only `HOME_COLLAPSED_COUNT` carries that requirement, because a half-empty
-     * row shown BY DEFAULT reads as a rendering fault. A ragged final row in the expanded state
-     * is ordinary list wrapping.
+     * Eight is also the better number for the grid: seven left a ragged final row when expanded, and
+     * two full rows of four is what the layout was designed around.
+     *
+     * This count is primarily a guard against the label set changing silently, which would make
+     * every width assertion below vacuous.
      */
-    expect(LABELS).toHaveLength(7);
+    expect(LABELS).toHaveLength(8);
+    expect(LABELS.length % 4).toBe(0);
   });
 });
 

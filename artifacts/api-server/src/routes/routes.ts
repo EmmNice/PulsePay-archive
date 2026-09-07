@@ -208,7 +208,7 @@ import {
   STATUS_REJECTED,
   STATUS_LEGACY_SETTLED,
 } from "../referral";
-import { computeReadiness, computeSecurityConfig } from "../readiness";
+import { computeReadiness, computeSecurityConfig, setBillsRoutingProvider } from "../readiness";
 import { toKobo, koboToNumber, addKobo, subKobo, sumKobo, percentOfKobo, runningBalance, decimalPlacesOf } from "../money";
 import { issueAdminToken, verifyAdminToken, verifyAdminChallengeToken } from "../admin-token";
 import { rateLimitCounterSnapshot } from "../rateLimitStore.js";
@@ -419,7 +419,7 @@ import {
 } from "../wallet/fundingCards";
 import { FUNDING_CARD_REVOKED } from "@workspace/db";
 import { listRecurringMerchants } from "../cards/recurringMerchants";
-import { resolveBillerTarget } from "../subscriptions/billerTarget";
+import { isCreatableSubscriptionKind, resolveBillerTarget } from "../subscriptions/billerTarget";
 import { requireFundingAccount } from "../requireFundingAccount";
 import {
   applyTransferHold,
@@ -2426,6 +2426,32 @@ export async function registerRoutes(
        * see the note on `billerKind` in shared-routes.ts for why that was a charge with no
        * counterparty rather than a feature.
        */
+      /*
+       * ── WHICH KINDS MAY BE SCHEDULED AT ALL ────────────────────────────────
+       *
+       * Airtime and data were withdrawn from recurring payment on instruction, and the reasoning
+       * stands on its own: a data plan id is a perishable reference that the provider can withdraw
+       * from sale between renewals, and airtime has no expiry to protect against — so neither has a
+       * consequence for missing a payment, which is the entire purpose of a standing instruction.
+       * Electricity and cable do: the power goes off, the bouquet lapses.
+       *
+       * Checked HERE, before `resolveBillerTarget`, because that function is deliberately still able
+       * to resolve airtime and data — existing schedules have to keep being routable and describable
+       * so a customer can see and cancel their own. Gating creation and gating reading are different
+       * jobs, and conflating them would make somebody's live recurring charge unreadable in the one
+       * screen that can stop it.
+       */
+      if (!isCreatableSubscriptionKind(input.billerKind)) {
+        res.status(400).json({
+          code: "KIND_NOT_SCHEDULABLE",
+          message:
+            `${input.billerKind} cannot be set up as a recurring payment. Airtime and data are ` +
+            `pay-as-you-go — buy them from their own screens whenever you need them. ` +
+            `Recurring payments are for electricity and TV subscriptions.`,
+        });
+        return;
+      }
+
       const target = resolveBillerTarget(input.billerKind, input.billerParams);
       if (!target.ok) {
         { res.status(400).json({ code: "INVALID_BILLER_TARGET", message: target.reason }); return; }
@@ -3380,6 +3406,12 @@ export async function registerRoutes(
    * initialisation made the result depend on which file the process imported first.
    */
   bills.logBillChain();
+  /*
+   * Hand readiness a way to read the bill routing without importing `bills.ts` — see
+   * `setBillsRoutingProvider`. Registered here because this is already the module that owns the
+   * provider graph, and at boot rather than at import for the same reason `logBillChain` is.
+   */
+  setBillsRoutingProvider(bills.billsRoutingSnapshot);
 
   // ── Admin Invite System ──────────────────────────────────────────────────────
 

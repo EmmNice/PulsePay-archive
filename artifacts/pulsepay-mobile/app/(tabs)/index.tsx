@@ -29,6 +29,7 @@ import { PromoBanner } from '@/components/PromoBanner';
 import { DASHBOARD_QUERIES } from '@/lib/dashboardQueries';
 import {
   describeCacheAge,
+  live,
   resolveBalance,
   shouldShowDashboardSkeleton,
 } from '@/lib/dashboardState';
@@ -99,18 +100,21 @@ export default function HomeScreen() {
         queryFn: () => api.get<Wallet>(DASHBOARD_QUERIES.wallet.path),
         staleTime: DASHBOARD_QUERIES.wallet.staleTime,
         retry: 1,
+        ...live(DASHBOARD_QUERIES.wallet.liveIntervalMs),
       },
       {
         queryKey: [...DASHBOARD_QUERIES.transactions.key],
         queryFn: () => api.get<Transaction[]>(DASHBOARD_QUERIES.transactions.path),
         staleTime: DASHBOARD_QUERIES.transactions.staleTime,
         retry: 1,
+        ...live(DASHBOARD_QUERIES.transactions.liveIntervalMs),
       },
       {
         queryKey: [...DASHBOARD_QUERIES.unreadCount.key],
         queryFn: () => api.get<{ count: number }>(DASHBOARD_QUERIES.unreadCount.path),
         staleTime: DASHBOARD_QUERIES.unreadCount.staleTime,
         retry: 1,
+        ...live(DASHBOARD_QUERIES.unreadCount.liveIntervalMs),
       },
     ],
   });
@@ -196,7 +200,26 @@ export default function HomeScreen() {
     balance: walletQ.data?.balance,
     isPending: walletQ.isPending,
     isError: walletQ.isError,
-    hydratedFromDisk: hydratedCacheAgeMs !== null,
+    /*
+     * ── "Last updated 7 hours ago" THAT WOULD NOT GO AWAY ──────────────────
+     *
+     * This was `hydratedCacheAgeMs !== null`, and `hydratedCacheAgeMs` is captured once when the
+     * disk snapshot is rehydrated and never cleared. So it stayed true for the whole session, and
+     * `stale` is `hydratedFromDisk && revalidating` — which meant EVERY subsequent refetch, including
+     * a deliberate pull-to-refresh and now the 5-second poll, re-lit the "remembered figure" label
+     * and printed the ORIGINAL hydration age. Refreshing a seven-hour-old cache showed
+     * "Last updated 7 hours ago · updating…" and refreshing again showed exactly the same thing,
+     * for ever.
+     *
+     * The label was not merely ugly, it was FALSE: after the first confirmation the number on screen
+     * came from the network seconds ago, not from a seven-hour-old snapshot. On a screen whose whole
+     * job is to state a balance honestly, that is the worst kind of copy to leave wrong.
+     *
+     * `isFetchedAfterMount` is the precise signal: it is false only until this screen's own fetch
+     * lands. So the label appears during the first confirming refetch of the session — which is what
+     * it was designed for — and never again.
+     */
+    hydratedFromDisk: hydratedCacheAgeMs !== null && !walletQ.isFetchedAfterMount,
     revalidating: walletQ.isFetching,
   });
 

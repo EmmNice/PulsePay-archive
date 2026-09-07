@@ -4659,11 +4659,30 @@ export default function Admin() {
                 same question. The roll is also where the records the migration backfilled get their
                 department set, which nothing else can do.
               */}
-              <div className="bg-card border border-border/60 rounded-2xl p-5 shadow-e1">
-                <TabErrorBoundary label="Admin staff records">
-                  <AdminStaffRoll active={tab === "admin-members"} />
-                </TabErrorBoundary>
-              </div>
+              {/*
+                ── SUPER ADMIN ONLY, IN THE UI AS WELL AS ON THE SERVER ───────────
+                Every route behind this panel — GET /api/admin/staff and both PATCHes — is already
+                `isSuperAdminMiddleware`, so a non-super-admin could never actually change a
+                department. But the panel was rendered for every admin, which meant an ordinary
+                admin saw their own record with an "Edit" button and a department picker that
+                403s on save.
+
+                That is worse than it sounds. A control that looks available and always fails
+                teaches an operator that the console is broken, and it advertises an action the
+                organisation has decided is not theirs to take. A department is a staffing fact
+                issued BY the organisation — somebody putting themselves in "EXECUTIVE" is not a
+                control — so the affordance should not be there at all.
+
+                Gated in the UI as well as the API, deliberately. The server check is the one that
+                enforces it; this one is what stops the console making a promise it will not keep.
+              */}
+              {isSuperAdmin && (
+                <div className="bg-card border border-border/60 rounded-2xl p-5 shadow-e1">
+                  <TabErrorBoundary label="Admin staff records">
+                    <AdminStaffRoll active={tab === "admin-members"} />
+                  </TabErrorBoundary>
+                </div>
+              )}
 
               {/* Current Admins List */}
               <div className="bg-card border border-border/60 rounded-2xl overflow-hidden shadow-e1">
