@@ -448,3 +448,117 @@ describe("fact 6 — no USD card claims an issuer-side PIN", () => {
     expect(webhook).not.toMatch(/contactless[\s\S]{0,400}?(cardPinHash|setCardPin)/);
   });
 });
+
+
+/**
+ * A provider statement that their own API contradicts, measured 2026-09-07.
+ *
+ * Every other fact in this file is a statement Swerv made that our code was audited
+ * AGAINST. This one is the opposite case: a statement they made twice in writing that
+ * their live API disproves. It is recorded here because the statement is the reason
+ * `amounts.ts` defaults the way it does, and because losing the measurement would
+ * mean asking them a third time and getting the same wrong answer.
+ *
+ * ## What they said
+ *
+ *   2026-08-31, and again 2026-09-05 when re-asked specifically because their Create
+ *   Card page says the opposite: card amounts are in the SMALLEST currency unit, so
+ *   $10.00 is `1000`.
+ *
+ * ## What their sandbox did
+ *
+ * Measured against the live sandbox with production credentials:
+ *
+ *   POST /cards  { ..., amount: 2.5 }        -> card_N1ahJmizBe2EZhcdfZLW
+ *   GET  /cards/card_N1ahJmizBe2EZhcdfZLW    -> balance 2.5, total_funded 2.5
+ *
+ *   POST /cards/{id}/fund { amount: 0.5 }    -> 200, transaction amount 0.5, charges 0.5
+ *
+ * A minor unit is by definition indivisible. `2.5` cents is not a quantity of money,
+ * and neither is the `0.5` that `charges` carries on every funding attempt — a flat
+ * fee, since it is 0.5 whether the amount is 0.5, 2 or 5. So BOTH the `amount` field
+ * we send and the `balance` field we read are major units, and their Create Card page
+ * ("1000 means NGN 1,000, not 1,000 kobo") was right all along.
+ *
+ * This is the same rule `swervPayloadShapes.test.ts` already applies to webhook
+ * amounts, where it is stated as: "a fractional value is not an ambiguity to weigh
+ * up: it is proof that this field is expressed in major units." The card `amount` and
+ * `balance` fields now meet that same standard of proof.
+ *
+ * ## Why the code has NOT been changed here
+ *
+ * `SWERV_AMOUNT_UNIT` still defaults to `minor`, so the conversion is currently wrong
+ * by a factor of a hundred in both directions. That is deliberate for one commit, not
+ * an oversight — flipping it moves money differently on four paths (card funding,
+ * withdrawal, card balance reads and webhook ledger entries) and deserves its own
+ * change with its own test pass, rather than riding along on an unrelated one.
+ *
+ * Nothing is exposed while it stands: every post-creation funding call at Swerv
+ * currently FAILS and is reversed by them, so no amount we send is ever applied.
+ *
+ * The tests below therefore assert the CURRENT, KNOWN-WRONG arithmetic. They are here
+ * to make the size of the error impossible to miss and to fail loudly the moment
+ * someone changes the default — at which point they should be inverted, not deleted.
+ */
+describe("the unit answer Swerv gave twice is contradicted by their own API", () => {
+  it("the default is still minor, which is the unresolved part", async () => {
+    const { swervAmountUnit } = await import("../../payment/adapters/swerv/amounts.js");
+    const prior = process.env.SWERV_AMOUNT_UNIT;
+    delete process.env.SWERV_AMOUNT_UNIT;
+    try {
+      expect(swervAmountUnit()).toBe("minor");
+    } finally {
+      if (prior === undefined) delete process.env.SWERV_AMOUNT_UNIT;
+      else process.env.SWERV_AMOUNT_UNIT = prior;
+    }
+  });
+
+  it("reads the balance of the measured card as 3 cents instead of $2.50", async () => {
+    const { fromWireAmount } = await import("../../payment/adapters/swerv/amounts.js");
+    const prior = process.env.SWERV_AMOUNT_UNIT;
+    delete process.env.SWERV_AMOUNT_UNIT;
+    try {
+      /*
+       * Swerv reported balance 2.5 for card_N1ahJmizBe2EZhcdfZLW. It holds $2.50.
+       *
+       * Note the answer is 0.03 rather than 0.025: the minor-unit branch rounds to
+       * two decimals to keep 1/100ths clean, so a fractional wire value is not merely
+       * divided by a hundred, it is also rounded. The customer is shown three cents.
+       */
+      expect(fromWireAmount(2.5, "USD")).toBe(0.03);
+    } finally {
+      if (prior === undefined) delete process.env.SWERV_AMOUNT_UNIT;
+      else process.env.SWERV_AMOUNT_UNIT = prior;
+    }
+  });
+
+  it("would instruct Swerv to move $1,000 when a customer funds $10", async () => {
+    const { toWireAmount } = await import("../../payment/adapters/swerv/amounts.js");
+    const prior = process.env.SWERV_AMOUNT_UNIT;
+    delete process.env.SWERV_AMOUNT_UNIT;
+    try {
+      // Sent as 1000, which Swerv reads as one thousand dollars.
+      expect(toWireAmount(10, "USD")).toBe(1000);
+    } finally {
+      if (prior === undefined) delete process.env.SWERV_AMOUNT_UNIT;
+      else process.env.SWERV_AMOUNT_UNIT = prior;
+    }
+  });
+
+  it("is corrected by one environment variable, with no deploy and no code change", async () => {
+    const { swervAmountUnit, toWireAmount, fromWireAmount } = await import(
+      "../../payment/adapters/swerv/amounts.js"
+    );
+    const prior = process.env.SWERV_AMOUNT_UNIT;
+    process.env.SWERV_AMOUNT_UNIT = "major";
+    try {
+      expect(swervAmountUnit()).toBe("major");
+      // What the measurement says these should be.
+      expect(toWireAmount(10, "USD")).toBe(10);
+      expect(fromWireAmount(2.5, "USD")).toBe(2.5);
+    } finally {
+      if (prior === undefined) delete process.env.SWERV_AMOUNT_UNIT;
+      else process.env.SWERV_AMOUNT_UNIT = prior;
+    }
+  });
+});
