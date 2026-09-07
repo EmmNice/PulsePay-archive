@@ -145,12 +145,36 @@ function jwtExpiryMs(token: string): number | null {
  * of twenty minutes, the customer's request never got a response, and the row sat
  * in `processing` because nothing had returned to move it.
  *
- * ── Why the sandbox deadline is SHORTER, not longer ──────────────────────────
- * The instinct with a flaky test server is to be patient. That is wrong here: the
- * sandbox does not answer slowly, it does not answer at all. Waiting 30s × 5 calls
- * is 2½ minutes of a customer staring at a spinner to learn nothing. A short
- * deadline converts a silent hang into a prompt, classified failure that the refund
- * path and the reconciler can act on.
+ * ── THE SANDBOX DEADLINE WAS SHORTER, AND THAT WAS MEASURABLY WRONG ─────────
+ *
+ * This used to read: "the sandbox does not answer slowly, it does not answer at all", and set a
+ * single 12-second deadline for every call on that basis. The first half was true of the READ
+ * endpoints when it was written. It is NOT true of the vend, and the difference was costing every
+ * bill payment on the platform.
+ *
+ * Measured against `http://102.216.128.75:9090` with the production credentials, four consecutive
+ * airtime vends:
+ *
+ *     18.95s   HTTP 200  responseCode 200  "Airtime topup successful"
+ *     18.90s   HTTP 200  responseCode 200  "Airtime topup successful"
+ *     20.63s   HTTP 200  responseCode 200  "Airtime topup successful"
+ *     21.23s   HTTP 200  responseCode 200  "Airtime topup successful"
+ *
+ * Every one SUCCEEDED, and every one was aborted by our own 12-second deadline first. So we were
+ * cancelling a request the provider then completed: the customer was debited, the airtime was
+ * delivered, and the app was told the outcome was unknown. That is the worst available outcome —
+ * strictly worse than either succeeding or failing — because it manufactures exactly the
+ * "did it vend or not?" ambiguity that the refund logic and the reconciler exist to resolve, and it
+ * does so on every single purchase.
+ *
+ * For contrast, on the same host and credentials: authenticate 0.43s, network lookup 0.75s, data
+ * plans 0.89s, bills categories 0.33s, biller fields 0.35s, topup status 0.36s. The READS really do
+ * answer in under a second, so a short deadline on those is still right — a silent read should fail
+ * fast rather than hold a customer for half a minute.
+ *
+ * Hence a deadline PER OPERATION rather than one number for the host. Reads keep the tight bound
+ * that turns a hang into a prompt failure; the vend gets a bound above the provider's measured
+ * latency, so a successful vend is allowed to finish and be reported as the success it is.
  *
  * Gated on the HOST, never on `NODE_ENV` — this deployment runs `NODE_ENV=production`
  * against the sandbox IP, so `NODE_ENV` would be exactly the wrong signal. Same rule
@@ -159,9 +183,57 @@ function jwtExpiryMs(token: string): number | null {
 const VAS_TIMEOUT_PRODUCTION_MS = parseInt(process.env.PAYMENT_REQUEST_TIMEOUT_MS ?? "30000", 10);
 const VAS_TIMEOUT_SANDBOX_MS = parseInt(process.env.PSB_VAS_SANDBOX_TIMEOUT_MS ?? "12000", 10);
 
-/** The deadline for one VAS call, decided by which host we are actually talking to. */
-export function vasTimeoutMs(): number {
-  return looksLikeSandboxUrl(psbVasBaseUrl()) ? VAS_TIMEOUT_SANDBOX_MS : VAS_TIMEOUT_PRODUCTION_MS;
+/**
+ * The deadline for a VEND — the calls that actually move money and take ~20s on the sandbox.
+ *
+ * 35 seconds by default: comfortably above the 21.2s worst case measured above, and comfortably
+ * below the mobile client's own 45-second request budget, so the customer receives a real verdict
+ * rather than the app giving up first. Both ends of that inequality matter; a deadline above the
+ * client's budget would put us back to reporting an unknown outcome, just more slowly.
+ *
+ * Production keeps `PAYMENT_REQUEST_TIMEOUT_MS`. 9PSB's live host is not this host and there is no
+ * measurement for it, so nothing here presumes it is slow.
+ */
+const VAS_VEND_TIMEOUT_SANDBOX_MS = parseInt(
+  process.env.PSB_VAS_SANDBOX_VEND_TIMEOUT_MS ?? "35000",
+  10,
+);
+
+/**
+ * Operations that vend. Everything else is a read.
+ *
+ * Matched on the PATH, so a new endpoint is a read by default. That is the safe direction: giving a
+ * read the long deadline only wastes time on a hang, whereas giving a vend the short one aborts a
+ * successful payment — which is the bug this list exists to prevent.
+ */
+const VEND_PATHS = [
+  "/vas/api/v1/topup/airtime",
+  "/vas/api/v1/topup/data",
+  "/vas/api/v1/billspayment/pay",
+] as const;
+
+export function isVendPath(path: string): boolean {
+  /*
+   * Compared against the PATH ONLY, exactly — not `startsWith` on the whole string.
+   *
+   * `startsWith` was the first attempt and it classified `/vas/api/v1/topup/dataPlans` as a vend,
+   * because that path begins with `/vas/api/v1/topup/data`. Caught by its own test. The effect would
+   * have been mild — a read getting the longer deadline — but `dataPlans` is called during fraud
+   * scoring on every data purchase, so a hung one would have held the customer for 35 seconds
+   * instead of failing fast, which is the behaviour the short read deadline exists to give.
+   *
+   * The query string is stripped first because every real call carries one.
+   */
+  const pathname = String(path ?? "").split("?")[0];
+  return (VEND_PATHS as readonly string[]).includes(pathname);
+}
+
+/**
+ * The deadline for one VAS call, decided by which host we are talking to AND what the call does.
+ */
+export function vasTimeoutMs(path?: string): number {
+  if (!looksLikeSandboxUrl(psbVasBaseUrl())) return VAS_TIMEOUT_PRODUCTION_MS;
+  return path && isVendPath(path) ? VAS_VEND_TIMEOUT_SANDBOX_MS : VAS_TIMEOUT_SANDBOX_MS;
 }
 
 /** True when a thrown error was this module giving up on a silent provider. */
@@ -196,8 +268,16 @@ async function vasFetchText(
   url: string,
   init: RequestInit,
   label: string,
+  /**
+   * The VAS path, so the deadline can depend on whether this call vends.
+   *
+   * Passed separately from `url` rather than parsed back out of it: the base URL is operator
+   * configuration and could contain anything, and a vend that got the read deadline because a path
+   * check mis-parsed a host is the exact failure being fixed here.
+   */
+  path?: string,
 ): Promise<{ status: number; text: string }> {
-  const timeoutMs = vasTimeoutMs();
+  const timeoutMs = vasTimeoutMs(path);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -315,6 +395,7 @@ async function vasRequest<T = any>(method: string, path: string, body?: object, 
       body: body ? JSON.stringify(body) : undefined,
     },
     `${method} ${path}`,
+    path,
   );
   const res = { ok: status >= 200 && status < 300, status };
 
