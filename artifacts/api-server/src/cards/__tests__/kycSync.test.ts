@@ -862,3 +862,51 @@ describe("details only the customer can supply", () => {
     expect(e.missingDetails).toContain("postalCode");
   });
 });
+
+
+/**
+ * An identity already registered to a different customer at the issuer.
+ *
+ * Swerv enforces one BVN per customer and answers "BVN has been used by another customer". Observed
+ * live: a customer's tier-2 sync could never complete because their BVN was attached to a second
+ * Swerv customer created earlier.
+ *
+ * On the ordinary retry path that burns twelve attempts over a day and then abandons the row, while
+ * the customer reads "your verification is being processed" — a sentence that will never come true.
+ * Nothing about the profile PulsePay holds is wrong, and no number of retries frees a BVN.
+ */
+describe("an identity claimed by another customer at the issuer", () => {
+  const source = readFileSync(join(__dirname, "..", "kycSync.ts"), "utf8");
+  const code = source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+
+  it("is recognised from the provider's wording", () => {
+    // Swerv sends no code for it, so the string is the only signal available.
+    expect(code).toMatch(/has been used by another customer/i);
+  });
+
+  it("stops rather than retrying, because retrying cannot free a BVN", () => {
+    /*
+     * `skipped` is the terminal-but-not-broken state: it records the reason and stops. `failed`
+     * would reschedule, and twelve pointless attempts is how a real blocker gets buried under a
+     * generic "abandoned after 12 attempts".
+     */
+    const branch = code.slice(
+      code.indexOf("has been used by another customer"),
+      code.indexOf("has been used by another customer") + 400,
+    );
+    expect(branch).toMatch(/kind:\s*"skipped"/);
+  });
+
+  it("says an operator has to act, since the customer cannot fix it", () => {
+    // The customer supplied nothing wrong. Telling them to try again would be a lie.
+    expect(code).toMatch(/operator must free or merge/i);
+  });
+
+  it("stays narrow, so an unrelated provider error still retries", () => {
+    /*
+     * The guard is a single specific phrase. A timeout, a 500 or a validation complaint must keep
+     * its retries — those genuinely do resolve themselves.
+     */
+    expect(code).toMatch(/return \{ kind: "failed", detail: message \};/);
+  });
+});

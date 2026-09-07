@@ -664,7 +664,33 @@ async function syncOne(args: {
       // This issuer has no customer-KYC concept. Not a failure to retry.
       return { kind: "skipped", detail: err.message };
     }
-    return { kind: "failed", detail: err instanceof Error ? err.message : String(err) };
+    const message = err instanceof Error ? err.message : String(err);
+    /*
+     * An identity already attached to a DIFFERENT customer at the issuer.
+     *
+     * Swerv enforces one BVN per customer and answers "BVN has been used by another customer".
+     * Retrying cannot resolve that: the BVN is not going to become free, and the profile PulsePay
+     * holds is not wrong. Something upstream created a second issuer customer for the same person,
+     * or a test customer claimed the identity first.
+     *
+     * Left to the ordinary retry path this burns twelve attempts over a day and then abandons the
+     * row with a message nobody reads, while the customer sits on "your verification is being
+     * processed" — a sentence that will never come true. Marked skipped instead: it stops
+     * immediately, records the reason, and needs an operator to merge or free the duplicate.
+     *
+     * Matched on the provider's wording because Swerv sends no code for it. Deliberately narrow —
+     * anything else keeps retrying.
+     */
+    if (/has been used by another customer/i.test(message)) {
+      return {
+        kind: "skipped",
+        detail:
+          `${message} — the identity on this profile is already registered to a different ` +
+          `customer at ${provider}, so retrying cannot clear it. An operator must free or merge ` +
+          `the duplicate registration before this customer can be verified.`,
+      };
+    }
+    return { kind: "failed", detail: message };
   }
 
   await saveProviderCustomer({
