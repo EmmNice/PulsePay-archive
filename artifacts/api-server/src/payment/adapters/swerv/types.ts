@@ -333,6 +333,24 @@ export const SWERV_CARD_EVENTS = [
   "card.transaction",
   "card.charges",
   "card.contactless.activation",
+  /*
+   * ── Two events the docs list and this union did not ───────────────────────
+   *
+   * Both appear in Swerv's own event list on the card webhooks page and neither was here, so both
+   * fell to the handler's `default:` branch and were acknowledged with "no handler" — which looks
+   * like a deliberate choice in the log and is not one.
+   *
+   * `card.created.failed` is the consequential one. Issuance failing is not a no-op: without it a
+   * card sits in whatever pending state creation left it in, for ever, while the customer waits for
+   * something that is never coming.
+   *
+   * `card.authorization` fires at authorisation time, before `card.transaction` settles. It is
+   * deliberately NOT acted on for money — settlement is the event that moves the ledger — but it is
+   * named here so that "we ignore this on purpose" is a statement in the code rather than an
+   * accident of an incomplete list.
+   */
+  "card.created.failed",
+  "card.authorization",
 ] as const;
 
 export type SwervCardEvent = (typeof SWERV_CARD_EVENTS)[number];
@@ -466,6 +484,42 @@ export interface SwervCardChargeEventData {
   status?: string;
   created_at?: string;
   updated_at?: string;
+  /**
+   * The card, NESTED — and this is where the card id actually lives.
+   *
+   * Swerv's published `card.charges` sample carries no top-level `card_id` at all. The flat field
+   * above was declared on the assumption that it would, and `handleCardCharge` read
+   * `data.card_id ?? data.id` — so on a real payload it resolved `data.id`, which is the FEE
+   * transaction's id (`txn_…`), looked for a card by that, found none, and returned
+   * `{ status: "ignored" }`.
+   *
+   * Every decline fee and cross-border fee Swerv charged us was therefore dropped, while the log
+   * line read "card txn_… is not in virtual_cards" — a plausible-sounding note for an event that
+   * was in fact well-formed. The tests did not catch it because every fixture invented a top-level
+   * `card_id`, so they asserted our assumption rather than Swerv's format.
+   *
+   * `card_id` above is KEPT rather than replaced: the flat form may still appear on other charge
+   * payloads, and `chargeCardId` prefers the nested one and falls back.
+   */
+  card?: {
+    id?: string;
+    business_id?: string;
+    status?: string;
+    /** The card's balance after the charge. Same unit question as `amount` — see amounts.ts. */
+    balance?: number;
+    created_at?: string;
+    updated_at?: string;
+  };
+  /** Present on the sample; the fee's own detail line, e.g. "Card transaction charges". */
+  detail?: string;
+  /** Present on the sample. Unused — the charge is recorded in its own currency. */
+  fiat_rate?: number;
+  /** Present on the sample, e.g. "CARD". Not the same axis as `charge_type`. */
+  category?: string;
+  /** Present on the sample: DEBIT for a fee taken from the business wallet. */
+  type?: string;
+  /** Swerv charges its own fee on top of the fee, per the sample. */
+  charges?: number;
 }
 
 /**

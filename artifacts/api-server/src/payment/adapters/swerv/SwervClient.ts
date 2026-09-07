@@ -420,6 +420,36 @@ export function toPaymentError(err: unknown, operation: string): PaymentError {
         );
       default:
         if (err.status >= 500) {
+          /*
+           * ── Swerv answers BAD CREDENTIALS with a 500 ──────────────────────
+           *
+           * Verified against both hosts: an unauthenticated `POST /api/v1/auth` returns
+           *
+           *     HTTP/2 500
+           *     {"message":"failed to authenticate"}
+           *
+           * An authentication failure is a 401 everywhere else in this codebase, and treating this
+           * one as a 5xx meant the single most likely setup mistake — a wrong `SWERV_BUSINESS_ID` or
+           * `SWERV_SECRET_KEY` — was classified as `ProviderUnavailableError`. That is retryable, so
+           * the client backed off and retried, and the operator was told Swerv was DOWN.
+           *
+           * They would then wait for a provider outage that was never happening, while the actual
+           * fix was two environment variables. This integration has already lost an afternoon to
+           * exactly that shape of misdiagnosis with a different provider.
+           *
+           * Matched on the message because the status code carries no information here. Deliberately
+           * narrow: only a 5xx that SAYS it is an authentication problem is reclassified, so a
+           * genuine outage still reads as an outage and stays retryable.
+           */
+          if (/failed to authenticate|unauthorized|invalid (credentials|business|secret)/i.test(withDetail)) {
+            return new AuthenticationError(
+              PROVIDER,
+              `${operation}: ${withDetail} — Swerv reports this as HTTP ${err.status}, but it is a ` +
+                `credential failure, not an outage. Check SWERV_BUSINESS_ID and SWERV_SECRET_KEY, ` +
+                `and that they match the environment in SWERV_BASE_URL.`,
+              err,
+            );
+          }
           return new ProviderUnavailableError(PROVIDER, `${operation}: ${withDetail}`, err);
         }
         // An unexpected 4xx is a refusal, not an outage. Do not mark it retryable.
