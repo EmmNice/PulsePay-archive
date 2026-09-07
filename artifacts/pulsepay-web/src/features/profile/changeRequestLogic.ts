@@ -585,13 +585,61 @@ export function requestFormData(
   current: CurrentDetails,
   document: File,
   documentType: string,
+  /**
+   * The customer's authority for the change, which the bank asks for by e-mail.
+   *
+   * Required by the server. 9PSB have no rename API — a correction on the account they hold is done by
+   * their operations team from an e-mail carrying the evidence AND the customer's consent — so a
+   * request without it is one PulsePay cannot progress, whatever the document shows.
+   */
+  consent?: { email: string; agreed: boolean },
 ): FormData {
   const { changes, reason } = requestPayload(draft, current);
   const form = new FormData();
   form.append("changes", JSON.stringify(changes));
   form.append("reason", reason);
   form.append("documentType", documentType);
+  if (consent) {
+    form.append("consent", consent.agreed ? "true" : "false");
+    form.append("consentEmail", consent.email.trim());
+  }
   // Last, and named `document`, matching `kycUpload.single("document")` on the server.
   form.append("document", document);
   return form;
+}
+
+/**
+ * Is the consent complete enough to submit?
+ *
+ * Mirrors the server's rule rather than replacing it: a customer who has just scanned a court
+ * affidavit should be told about a missing tick BEFORE the upload, not after it. The address is
+ * checked shallowly for the same reason the server does — it is being recorded as the one the
+ * customer stood behind, not verified.
+ */
+export function validateConsent(consent: {
+  email: string;
+  agreed: boolean;
+}): { message: string } | null {
+  if (!consent.agreed) {
+    return {
+      message:
+        "Please confirm you authorise us to send this request and your document to the bank that holds your account.",
+    };
+  }
+  const email = consent.email.trim();
+  const at = email.indexOf("@");
+  const domain = email.slice(at + 1);
+  const usable =
+    email.length >= 5 &&
+    email.length <= 254 &&
+    !/\s/.test(email) &&
+    at > 0 &&
+    at === email.lastIndexOf("@") &&
+    domain.includes(".") &&
+    !domain.startsWith(".") &&
+    !domain.endsWith(".");
+  if (!usable) {
+    return { message: "Enter the email address the bank should use to reach you." };
+  }
+  return null;
 }

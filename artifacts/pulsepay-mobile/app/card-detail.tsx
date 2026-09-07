@@ -546,11 +546,21 @@ export default function CardDetailScreen() {
         setDialog({
           tone: 'info',
           title: freezing ? 'Freezing your card' : 'Unfreezing your card',
+          /*
+            Says which half is done, because the two halves protect against different things.
+            PulsePay's own block is immediate and stops anything moving through PulsePay. The
+            issuer's block is what stops a merchant charging the card, and Swerv answers a freeze
+            with "processing" — so until they confirm it, saying "frozen" would tell a customer
+            their compromised card is stopped at the network when it is not. If they need it
+            stopped for certain, terminating is the action that cannot half-apply.
+          */
           message: freezing
-            ? "We've blocked this card inside PulsePay straight away. Confirming it with the card " +
-              'issuer is still in progress — reopen this screen in a moment and it will be settled.'
-            : "We've asked the card issuer to release this card. It is not confirmed yet — reopen " +
-              'this screen in a moment and it will be settled.',
+            ? "We've blocked this card inside PulsePay straight away, and we've asked your card " +
+              'issuer to freeze it. Their confirmation is still outstanding, so treat the card as ' +
+              'still chargeable until this screen shows Frozen. If you need it stopped for ' +
+              'certain, delete the card instead.'
+            : "We've asked your card issuer to release this card. It is not confirmed yet — " +
+              'reopen this screen in a moment and it will be settled.',
         });
         return;
       }

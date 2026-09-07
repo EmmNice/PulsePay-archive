@@ -18,7 +18,7 @@ import { toUserMessage } from "@/lib/errors";
 import { formatDate } from "@/lib/formatDate";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Clock, CheckCircle2, XCircle, Pencil, X, Upload, FileCheck2, ShieldCheck } from "lucide-react";
+import { Clock, CheckCircle2, XCircle, Pencil, X, Upload, FileCheck2, ShieldCheck, Mail } from "lucide-react";
 import { API_BASE } from "@/lib/apiBase";
 import {
   approvedChangeNotYetVisible,
@@ -34,6 +34,7 @@ import {
   validateDraft,
   validateDocument,
   requestFormData,
+  validateConsent,
   DOCUMENT_ACCEPT_ATTRIBUTE,
   DOCUMENT_TYPE_OPTIONS,
   REASON_MAX_LENGTH,
@@ -51,9 +52,17 @@ const TONE_CLASSES: Record<string, string> = {
 
 export function ChangeRequestCard({
   current,
+  accountEmail,
   scheduledNameSource,
 }: {
   current: CurrentDetails;
+  /**
+   * The customer's e-mail on file, as the default for the consent.
+   *
+   * Passed in rather than added to `CurrentDetails`: that type is the set of fields a change request
+   * can ASK to change, and the e-mail is not one of them — it is the address the bank will write to.
+   */
+  accountEmail?: string | null;
   /** The auth user, for its `pendingName*` columns. See `scheduledNameChangeOf`. */
   scheduledNameSource?: {
     pendingFirstName?: string | null;
@@ -68,6 +77,19 @@ export function ChangeRequestCard({
   const [touched, setTouched] = useState(false);
   const [documentFile, setDocumentFile] = useState<File | null>(null);
   const [documentType, setDocumentType] = useState<string>("NIN_SLIP");
+  /*
+   * ── The consent the bank asks for ────────────────────────────────────────────
+   *
+   * 9PSB have no rename API: a correction on the account they hold is done by their operations team,
+   * from an e-mail carrying the customer's evidence AND their own authority for the change. Without
+   * it the request cannot be progressed, so the server requires it and this collects it.
+   *
+   * The address defaults to the one on file and stays editable — it is the address the BANK will
+   * write to, and a customer whose account e-mail is stale would otherwise consent to being contacted
+   * somewhere they cannot read.
+   */
+  const [consentAgreed, setConsentAgreed] = useState(false);
+  const [consentEmail, setConsentEmail] = useState<string>(accountEmail ?? "");
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const { data } = useQuery<{ requests: ChangeRequestSummary[] }>({
@@ -150,7 +172,10 @@ export function ChangeRequestCard({
       const res = await fetch(`${API_BASE}/api/profile/change-requests`, {
         method: "POST",
         credentials: "include",
-        body: requestFormData(draft, current, documentFile, documentType),
+        body: requestFormData(draft, current, documentFile, documentType, {
+          email: consentEmail,
+          agreed: consentAgreed,
+        }),
       });
       const body = await res.json();
       if (!res.ok) throw Object.assign(new Error(body.message || "Request failed"), { body });
@@ -206,7 +231,10 @@ export function ChangeRequestCard({
    * Fetching an ID document is the more expensive errand, so asking for it while the form
    * is still malformed wastes that trip. The button stays disabled for either.
    */
-  const firstProblem = problem ?? validateDocument(documentFile, documentType);
+  const firstProblem =
+    problem ??
+    validateDocument(documentFile, documentType) ??
+    validateConsent({ email: consentEmail, agreed: consentAgreed });
 
   /*
    * ── A name change that is authorised but not live yet ──────────────────────
@@ -491,6 +519,55 @@ export function ChangeRequestCard({
               instant it opens — every field starts unchanged, so `problem` is non-null from the
               first render.
             */}
+            {/*
+              ── Authority, not paperwork ──────────────────────────────────────
+              Last, after the customer has seen what they are asking to change: consenting to
+              something before reading it is not consent. The wording is the server's own — see
+              `CONSENT_STATEMENT` — and is stored verbatim on the request, so what a customer agreed
+              to can always be shown again.
+            */}
+            <div className="rounded-xl border border-border/60 bg-muted/40 p-4 space-y-3">
+              <div className="flex items-center gap-2">
+                <Mail className="w-4 h-4 text-primary" />
+                <p className="font-semibold text-sm">Your authorisation</p>
+              </div>
+              <p className="text-xs text-muted-foreground leading-relaxed">
+                I confirm that the name details I have given are mine and correct, and that the
+                document I have attached is genuine. I authorise PulsePay to send this request and my
+                supporting document to the bank that holds my account number, so they can correct the
+                name on it. I understand the bank may contact me at my email address to confirm this
+                request.
+              </p>
+              <div className="space-y-1.5">
+                <Label htmlFor="consent-email" className="text-xs">
+                  Email the bank should use
+                </Label>
+                <Input
+                  id="consent-email"
+                  type="email"
+                  value={consentEmail}
+                  onChange={(e) => setConsentEmail(e.target.value)}
+                  onBlur={() => setTouched(true)}
+                  data-testid="input-consent-email"
+                />
+              </div>
+              <label className="flex items-start gap-2.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  className="mt-0.5 h-4 w-4 rounded border-border accent-primary"
+                  checked={consentAgreed}
+                  onChange={(e) => {
+                    setConsentAgreed(e.target.checked);
+                    setTouched(true);
+                  }}
+                  data-testid="checkbox-name-change-consent"
+                />
+                <span className="text-xs leading-relaxed">
+                  I agree, and I authorise PulsePay to send this request to my bank.
+                </span>
+              </label>
+            </div>
+
             {touched && firstProblem && (
               <p className="text-xs text-destructive" data-testid="change-request-problem">
                 {firstProblem.message}

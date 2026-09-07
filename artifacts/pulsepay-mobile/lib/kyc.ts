@@ -233,11 +233,11 @@ export const TIER_DISPLAY: Record<
   KycTier,
   { label: string; perTransaction: number; daily: number; balanceCap: number }
 > = {
-  0: { label: 'Basic Profile', perTransaction: 3_000, daily: 3_000, balanceCap: 20_000 },
-  1: { label: 'Verified Wallet', perTransaction: 50_000, daily: 50_000, balanceCap: 300_000 },
-  2: { label: 'Premium Wallet', perTransaction: 100_000, daily: 100_000, balanceCap: 500_000 },
+  0: { label: 'Basic', perTransaction: 3_000, daily: 3_000, balanceCap: 20_000 },
+  1: { label: 'Standard', perTransaction: 50_000, daily: 50_000, balanceCap: 300_000 },
+  2: { label: 'Premium', perTransaction: 100_000, daily: 200_000, balanceCap: 500_000 },
   3: {
-    label: 'Ultimate Wallet',
+    label: 'Pro Tier',
     perTransaction: 2_000_000,
     daily: 2_000_000,
     balanceCap: 5_000_000,

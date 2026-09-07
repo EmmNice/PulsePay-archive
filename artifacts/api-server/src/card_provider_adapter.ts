@@ -153,18 +153,26 @@ export async function freezeCard(
   cardId: string,
   currency: "USD" | "NGN",
   issuedBy?: string | null,
-): Promise<{ status: string }> {
+): Promise<{ status: string; confirmed?: boolean }> {
   const result = await getCardProvider(currency, issuedBy).freezeVirtualCard(cardId);
-  return { status: result.status };
+  /*
+   * `confirmed` is carried through, not dropped.
+   *
+   * This returned `{ status }` alone, which threw away the distinction between "the issuer has
+   * frozen this card" and "the issuer has accepted a freeze it has not applied". Swerv answers the
+   * second — "Card frozen is processing" — and the card was still `freeze: false` at the provider a
+   * minute later, while PulsePay had recorded a CONFIRMED freeze and told the customer so.
+   */
+  return { status: result.status, confirmed: result.confirmed };
 }
 
 export async function unfreezeCard(
   cardId: string,
   currency: "USD" | "NGN",
   issuedBy?: string | null,
-): Promise<{ status: string }> {
+): Promise<{ status: string; confirmed?: boolean }> {
   const result = await getCardProvider(currency, issuedBy).unfreezeVirtualCard(cardId);
-  return { status: result.status };
+  return { status: result.status, confirmed: result.confirmed };
 }
 
 /**

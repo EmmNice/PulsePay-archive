@@ -3305,6 +3305,29 @@ export const profileChangeRequests = pgTable("profile_change_requests", {
   /** NIN_SLIP | VOTERS_CARD | PASSPORT | DRIVERS_LICENCE | COURT_AFFIDAVIT | OTHER */
   documentType: text("document_type"),
   /**
+   * The customer's own authority for the change, which the bank requires by e-mail.
+   *
+   * 9PSB expose no rename API: a name correction on the account they hold is performed by their
+   * operations team from an e-mail carrying the customer's evidence AND the customer's consent.
+   * PulsePay collected the evidence and never collected the consent, so anything forwarded was
+   * PulsePay asserting a change on a customer's behalf — which is precisely what a bank will not
+   * accept for a change of name.
+   *
+   * The address is COPIED onto the row at the moment of consent rather than read from `users` when
+   * the request is forwarded. An e-mail changed in between must not silently rewrite what was
+   * agreed to, and the forwarded packet has to be able to say which address authorised it.
+   */
+  consentEmail: text("consent_email"),
+  consentGivenAt: timestamp("consent_given_at"),
+  /**
+   * The exact wording the customer agreed to, stored verbatim.
+   *
+   * Not a version number and not a boolean. This text will be revised, and a row from six months
+   * ago must still be able to show what THAT customer saw — which is the only form of consent worth
+   * having when the question is later "what did they actually authorise".
+   */
+  consentStatement: text("consent_statement"),
+  /**
    * Why verification failed, for operators only.
    *
    * Kept apart from `review_note` because that field is shown to the customer. A

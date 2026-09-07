@@ -163,10 +163,10 @@ export interface GeneralAssistantContext {
 }
 
 const TIER_NAMES: Record<number, string> = {
-  0: "Unverified",
-  1: "Tier 1 (BVN verified)",
-  2: "Tier 2 (Full KYC)",
-  3: "Tier 3 (Premium)",
+  0: "Basic (unverified)",
+  1: "Tier 1 — Standard",
+  2: "Tier 2 — Premium",
+  3: "Tier 3 — Pro Tier",
 };
 
 export function formatGeneralContext(ctx: GeneralAssistantContext): string {

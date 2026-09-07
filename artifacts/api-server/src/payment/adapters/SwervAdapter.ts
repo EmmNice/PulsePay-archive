@@ -95,6 +95,7 @@ import {
 } from "./swerv/cardDetails.js";
 import { readBillingAddress } from "./swerv/billingAddress.js";
 import {
+  describesAcceptedNotConfirmed,
   describesAlreadyInTargetState,
   intendedStatusAfter,
   mapSwervCardStatus,
@@ -1405,16 +1406,32 @@ export class SwervAdapter implements IPaymentProvider {
     operation: "freeze" | "unfreeze" | "terminate",
   ): Promise<CardStatusDTO> {
     try {
-      await swervClient.request<SwervSuccessResponse>(
+      const res = await swervClient.request<SwervSuccessResponse>(
         "POST",
         `/cards/${encodeURIComponent(cardId)}/${operation}`,
       );
-      // Swerv answers with `{ message }` only — no status. PulsePay's lifecycle
-      // layer treats a successful call as confirmation and its reconciler
-      // re-reads the provider anyway, so reporting the intended settled status
-      // here is accurate about what was asked and never invents a state the
-      // provider contradicted.
-      return { cardId, status: intendedStatusAfter(operation) };
+      /*
+       * Swerv answers with `{ message }` only — no status. And the message matters: a freeze comes
+       * back "Card frozen is processing", which is an acknowledgement, not a confirmation.
+       *
+       * Measured against the live provider, more than a minute after that call, the card still read
+       * `{ "freeze": false, "status": "ACTIVE" }`. PulsePay was recording `frozen` with
+       * `syncStatus: CONFIRMED` on the strength of the word "processing", so a customer who froze a
+       * card they believed compromised was shown a frozen card the issuer would still authorise.
+       *
+       * `confirmed: false` hands that distinction to the lifecycle layer, which already models it:
+       * the card stays in an unusable `*_pending` status until the reconciler or the `card.freezed`
+       * webhook reads the provider's own state. The status reported here is still the INTENDED one,
+       * because that is what the operation asked for.
+       */
+      const accepted = describesAcceptedNotConfirmed(res?.message);
+      if (accepted) {
+        console.log(
+          `[Swerv] ${operation} on ${cardId} was ACCEPTED, not confirmed ("${res?.message}") — ` +
+            `leaving it pending for the reconciler`,
+        );
+      }
+      return { cardId, status: intendedStatusAfter(operation), confirmed: !accepted };
     } catch (err) {
       /*
        * "That is already the case" is not a failure.
@@ -1435,7 +1452,9 @@ export class SwervAdapter implements IPaymentProvider {
           `[Swerv] ${operation} on ${cardId}: provider reports it is already ` +
             `${intendedStatusAfter(operation)} — treating as settled`,
         );
-        return { cardId, status: intendedStatusAfter(operation) };
+        // `confirmed: true`, unlike the accepted-not-applied case above: the provider is not
+        // promising to act, it is stating that the card is already in this state.
+        return { cardId, status: intendedStatusAfter(operation), confirmed: true };
       }
       throw this.fail(err, `${operation}VirtualCard`);
     }

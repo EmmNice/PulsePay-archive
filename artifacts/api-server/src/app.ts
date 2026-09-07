@@ -1582,6 +1582,20 @@ app.use("/api/", generalApiLimiter);
           `[name-change-promote] user ${userId} had an effective time with no name; schedule cleared`,
         );
       },
+      /*
+       * A surface still holding the old name after a promotion.
+       *
+       * The card face is always reported: `virtual_cards.name_on_card` is embossed at the issuer
+       * when the card is created and there is no rename API — only a reissue changes it. Logged
+       * rather than hidden, because a customer whose name is corrected everywhere except the card
+       * they show a merchant will ask about it, and support should not have to discover this.
+       */
+      onStaleSurface: ({ userId, surface }) => {
+        console.warn(
+          `[name-change-promote] user ${userId}: ${surface} still holds the previous name ` +
+            `(no provider rename exists for it; a reissue is required)`,
+        );
+      },
     });
     if (outcome.promoted || outcome.cleared) {
       console.log(

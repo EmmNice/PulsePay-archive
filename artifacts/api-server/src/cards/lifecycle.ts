@@ -289,7 +289,8 @@ export async function transition(req: TransitionRequest): Promise<TransitionResu
 
   // ── 2. Call the issuer ───────────────────────────────────────────────────
   const providerBacked = isProviderBackedCard(cardId);
-  let providerOutcome: "SUCCESS" | "FAILED" | "SKIPPED" | "UNKNOWN" = "SKIPPED";
+  /** ACCEPTED: the issuer took the instruction and has not applied it. See the freeze note below. */
+  let providerOutcome: "SUCCESS" | "ACCEPTED" | "FAILED" | "SKIPPED" | "UNKNOWN" = "SKIPPED";
   let providerResponse: string | null = null;
   let providerError: string | undefined;
 
@@ -308,7 +309,25 @@ export async function transition(req: TransitionRequest): Promise<TransitionResu
         action === "FREEZE" ? await cardAdapter.freezeCard(cardId, cardCurrency, issuedBy)
         : action === "UNFREEZE" ? await cardAdapter.unfreezeCard(cardId, cardCurrency, issuedBy)
         : await cardAdapter.terminateCard(cardId, cardCurrency, issuedBy);
-      providerOutcome = "SUCCESS";
+      /*
+       * ── "Accepted" is not "done" ───────────────────────────────────────────
+       *
+       * Swerv answers a freeze with `{ "message": "Card frozen is processing" }`, and measured
+       * against the live provider the card still read `freeze: false` a minute later. Treating that
+       * acknowledgement as a SUCCESS is what made PulsePay write `frozen` / `CONFIRMED` and show a
+       * customer a frozen card the issuer would still authorise.
+       *
+       * The adapter now says which it was. An accepted-but-unapplied instruction takes the same
+       * path as an unreachable issuer — the card stays in its unusable `*_pending` status and the
+       * reconciler settles it from the provider's own state — but it is NOT a failure, and the two
+       * are distinguished in the sync status and the event so an operator reading either can tell
+       * "the issuer has not got round to it" from "the issuer refused".
+       */
+      const acceptedOnly =
+        result !== null &&
+        typeof result === "object" &&
+        (result as { confirmed?: boolean }).confirmed === false;
+      providerOutcome = acceptedOnly ? "ACCEPTED" : "SUCCESS";
       providerResponse = truncate(result ?? { ok: true });
     } catch (e: any) {
       // A timeout or aborted request means the provider MAY have acted. Guessing
@@ -337,7 +356,12 @@ export async function transition(req: TransitionRequest): Promise<TransitionResu
     ? "CONFIRMED"
     : providerOutcome === "UNKNOWN"
       ? "UNKNOWN"
-      : "FAILED";
+      : // ACCEPTED is PENDING, not FAILED: the issuer has the instruction and has not applied it.
+        // Calling it FAILED would put a working provider on a failure backoff and would read, to
+        // anyone looking at the row, as a refusal that never happened.
+        providerOutcome === "ACCEPTED"
+        ? "PENDING"
+        : "FAILED";
 
   if (settled) {
     await db
@@ -366,19 +390,42 @@ export async function transition(req: TransitionRequest): Promise<TransitionResu
         // the issuer has not confirmed.
         syncStatus,
         syncAttempts: attempts,
-        syncLastError: truncate(providerError ?? "unknown", 500),
+        /*
+         * For an ACCEPTED instruction there is no error, so recording one would put a fiction in the
+         * column an operator reads first. What is worth keeping is the provider's own words, which
+         * are the whole reason this branch was reached.
+         */
+        syncLastError: truncate(
+          providerOutcome === "ACCEPTED"
+            ? `Issuer accepted but has not applied it yet: ${providerResponse ?? "no detail"}`
+            : (providerError ?? "unknown"),
+          500,
+        ),
         syncNextRetryAt: nextRetryAt(attempts),
         updatedAt: new Date(),
       })
       .where(eq(virtualCards.cardId, cardId));
 
-    // An unreachable or refusing issuer on a protective action is a risk event,
-    // not a log line. Someone has to know the card may still be live.
+    /*
+     * An unreachable or refusing issuer on a protective action is a risk event, not a log line.
+     * Someone has to know the card may still be live.
+     *
+     * ACCEPTED is separated out and rated lower on purpose. It is the normal shape of an
+     * asynchronous provider — the instruction is in their hands — and rating it `critical` would
+     * bury the genuine failures under routine traffic, which is how an alert stops being read.
+     * It is still recorded, because "accepted" that never becomes "applied" is exactly the case
+     * where a customer believes a compromised card is blocked and it is not.
+     */
     logSecurityEvent("card_provider_sync_failed", {
       userId: card.userId,
       endpoint: providerOperation,
-      severity: action === "UNFREEZE" ? "medium" : "critical",
-      details: `${action} on ${cardId} could not be confirmed with the issuer (${providerOutcome}): ${providerError ?? "unknown"}`,
+      severity:
+        providerOutcome === "ACCEPTED" ? "low" : action === "UNFREEZE" ? "medium" : "critical",
+      details:
+        providerOutcome === "ACCEPTED"
+          ? `${action} on ${cardId} was accepted by the issuer but is not applied yet; the card ` +
+            `stays unusable until it is confirmed. Provider said: ${providerResponse ?? "nothing"}`
+          : `${action} on ${cardId} could not be confirmed with the issuer (${providerOutcome}): ${providerError ?? "unknown"}`,
     });
   }
 

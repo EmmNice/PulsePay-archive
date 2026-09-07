@@ -51,8 +51,8 @@ export interface TierLimits {
  * silently ignores "single".
  */
 export const TIER_LIMITS: Readonly<Record<KycTier, TierLimits>> = {
-  0: { label: "Basic Profile",   perTransaction: 3_000,     daily: 3_000,     balanceCap: 20_000 },
-  1: { label: "Verified Wallet", perTransaction: 50_000,    daily: 50_000,    balanceCap: 300_000 },
+  0: { label: "Basic",       perTransaction: 3_000,     daily: 3_000,     balanceCap: 20_000 },
+  1: { label: "Standard",    perTransaction: 50_000,    daily: 50_000,    balanceCap: 300_000 },
   /*
    * Tier 2 daily raised from ₦100,000 to ₦200,000.
    *
@@ -72,8 +72,8 @@ export const TIER_LIMITS: Readonly<Record<KycTier, TierLimits>> = {
    * entitled to, and told to "complete Tier 3 verification" to fix a limit that was
    * already theirs.
    */
-  2: { label: "Premium Wallet",  perTransaction: 100_000,   daily: 200_000,   balanceCap: 500_000 },
-  3: { label: "Ultimate Wallet", perTransaction: 2_000_000, daily: 2_000_000, balanceCap: 5_000_000 },
+  2: { label: "Premium",     perTransaction: 100_000,   daily: 200_000,   balanceCap: 500_000 },
+  3: { label: "Pro Tier",    perTransaction: 2_000_000, daily: 2_000_000, balanceCap: 5_000_000 },
 } as const;
 
 /**
@@ -398,7 +398,7 @@ export function applyPremiumVip(
     return base;
   }
 
-  return { label: PREMIUM_VIP_LABEL, perTransaction, daily, balanceCap };
+  return { label: ACCOUNT_UPGRADE_LABEL, perTransaction, daily, balanceCap };
 }
 
 /**
@@ -408,7 +408,13 @@ export function applyPremiumVip(
  * neither: the grant is not a tier and must not read like one in a receipt or a limit
  * error. It is an entitlement layered on top of Tier 3.
  */
-export const PREMIUM_VIP_LABEL = "Premium VIP";
+export const ACCOUNT_UPGRADE_LABEL = "Ultimate";
+
+/**
+ * @deprecated Use {@link ACCOUNT_UPGRADE_LABEL}. Kept as an alias only so an import that has not
+ * been updated fails loudly at review rather than silently printing the old name to a customer.
+ */
+export const PREMIUM_VIP_LABEL = ACCOUNT_UPGRADE_LABEL;
 
 /**
  * The minimum tier that may hold a Premium VIP grant.

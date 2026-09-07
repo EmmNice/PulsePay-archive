@@ -86,8 +86,14 @@ describe("the adapter acts on it", () => {
 
   it("settles the card instead of throwing", () => {
     expect(adapter).toContain("describesAlreadyInTargetState(operation, message)");
-    // And reports the state that was asked for, which is the state the provider says it is in.
-    expect(adapter).toMatch(/return \{ cardId, status: intendedStatusAfter\(operation\) \};/);
+    /*
+     * And reports it as CONFIRMED, unlike the accepted-but-unapplied case: the provider is not
+     * promising to act here, it is stating that the card is already in this state. The two must not
+     * collapse — one settles the card, the other has to leave it pending.
+     */
+    expect(adapter).toMatch(
+      /return \{ cardId, status: intendedStatusAfter\(operation\), confirmed: true \};/,
+    );
   });
 
   it("still throws for everything else", () => {

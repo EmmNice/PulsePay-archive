@@ -58,6 +58,7 @@ import {
   pendingRequest,
   pendingReviewNotice,
   requestFormData,
+  validateConsent,
   scheduledNameChangeOf,
   scheduledNameText,
   statusPresentation,
@@ -110,9 +111,16 @@ export default function NameChangeScreen() {
   } | null>(null);
   const [requestDocType, setRequestDocType] = useState<string>('NIN_SLIP');
 
-  const changeRequestsQuery = useQuery<{ requests: ChangeRequestSummary[] }>({
+  const changeRequestsQuery = useQuery<{
+    requests: ChangeRequestSummary[];
+    consent?: { required?: boolean; statement?: string };
+  }>({
     queryKey: ['/api/profile/change-requests'],
-    queryFn: () => api.get<{ requests: ChangeRequestSummary[] }>('/api/profile/change-requests'),
+    queryFn: () =>
+      api.get<{
+        requests: ChangeRequestSummary[];
+        consent?: { required?: boolean; statement?: string };
+      }>('/api/profile/change-requests'),
     staleTime: 30 * 1000,
   });
   const pending = pendingRequest(changeRequestsQuery.data?.requests);
@@ -205,7 +213,40 @@ export default function NameChangeScreen() {
    * Fetching an ID document is the more expensive errand, so asking for it while the form is
    * still malformed wastes that trip. The button stays disabled for either.
    */
-  const firstProblem = draftProblem ?? validateDocument(requestDoc, requestDocType);
+  /*
+   * ── The consent the bank asks for ──────────────────────────────────────────
+   *
+   * 9PSB have no rename API. A name correction on the account they hold is done by their operations
+   * team, from an e-mail carrying the customer's evidence AND the customer's own authority for the
+   * change. PulsePay collected the evidence and never collected the authority, so requests could not
+   * be progressed — the bank will not change a name on somebody's account because a fintech asked.
+   *
+   * The address defaults to the one on file and stays editable: it is the address the BANK will write
+   * to, and a customer whose account e-mail is stale would otherwise consent to being contacted
+   * somewhere they cannot read.
+   */
+  const [consentAgreed, setConsentAgreed] = useState(false);
+  /*
+   * The wording, from the server. Falling back to the same sentence rather than to nothing: an older
+   * build must still show a customer what they are agreeing to, and a blank consent box is worse than
+   * a duplicated string.
+   */
+  const consentStatement =
+    changeRequestsQuery.data?.consent?.statement ??
+    'I confirm that the name details I have given are mine and correct, and that the document ' +
+      'I have attached is genuine. I authorise PulsePay to send this request and my supporting ' +
+      'document to the bank that holds my account number, so they can correct the name on it. ' +
+      'I understand the bank may contact me at my email address to confirm this request.';
+  const [consentEmail, setConsentEmail] = useState('');
+  useEffect(() => {
+    // Seeded once the profile is known, and never overwritten afterwards so an edit survives a refetch.
+    setConsentEmail((current) => current || (user?.email ?? ''));
+  }, [user?.email]);
+
+  const firstProblem =
+    draftProblem ??
+    validateDocument(requestDoc, requestDocType) ??
+    validateConsent({ email: consentEmail, agreed: consentAgreed });
 
   /*
    * Multipart, not JSON.
@@ -220,7 +261,10 @@ export default function NameChangeScreen() {
       if (!requestDoc) throw new Error('Attach proof of the correction before submitting.');
       return api.uploadForm(
         '/api/profile/change-requests',
-        requestFormData(requestDraft, currentDetails, requestDoc, requestDocType),
+        requestFormData(requestDraft, currentDetails, requestDoc, requestDocType, {
+          email: consentEmail,
+          agreed: consentAgreed,
+        }),
       );
     },
     onSuccess: () => {
@@ -674,6 +718,68 @@ export default function NameChangeScreen() {
                   maxLength={REASON_MAX_LENGTH}
                   colors={colors}
                 />
+                {/*
+                  ── Authority, not paperwork ────────────────────────────────────────────
+                  Placed last, after the customer has seen exactly what they are asking to change:
+                  consenting to something before you have read it is not consent. The statement text
+                  comes from the server (`consent.statement` on the change-requests contract) and is
+                  stored verbatim on the request, so what a customer agreed to can always be shown
+                  again — a version number would not survive the first revision of the wording.
+                */}
+                <View
+                  style={[
+                    styles.proofBox,
+                    { backgroundColor: colors.muted, borderColor: colors.border },
+                  ]}
+                >
+                  <View style={styles.requestHeaderRow}>
+                    <Feather name="mail" size={15} color={colors.primary} />
+                    <Text style={[styles.proofTitle, { color: colors.foreground }]}>
+                      Your authorisation
+                    </Text>
+                  </View>
+                  <Text style={[styles.requestHint, { color: colors.mutedForeground }]}>
+                    {consentStatement}
+                  </Text>
+
+                  <LabeledInput
+                    label="Email the bank should use"
+                    value={consentEmail}
+                    onChangeText={setConsentEmail}
+                    onBlur={() => setRequestTouched(true)}
+                    colors={colors}
+                  />
+
+                  <TouchableOpacity
+                    onPress={() => {
+                      setConsentAgreed((v) => !v);
+                      setRequestTouched(true);
+                    }}
+                    style={styles.consentRow}
+                    accessibilityRole="checkbox"
+                    accessibilityState={{ checked: consentAgreed }}
+                    accessibilityLabel="I authorise PulsePay to send this request to my bank"
+                    testID="checkbox-name-change-consent"
+                  >
+                    <View
+                      style={[
+                        styles.consentBox,
+                        {
+                          borderColor: consentAgreed ? colors.primary : colors.border,
+                          backgroundColor: consentAgreed ? colors.primary : 'transparent',
+                        },
+                      ]}
+                    >
+                      {consentAgreed ? (
+                        <Feather name="check" size={13} color={colors.primaryForeground} />
+                      ) : null}
+                    </View>
+                    <Text style={[styles.consentText, { color: colors.foreground }]}>
+                      I agree, and I authorise PulsePay to send this request to my bank.
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+
                 {draftedChanges.length > 0 && (
                   <View style={[styles.diffBox, { backgroundColor: colors.muted, borderColor: colors.border }]}>
                     <Text style={[styles.diffLabel, { color: colors.mutedForeground }]}>
@@ -866,6 +972,19 @@ const styles = StyleSheet.create({
   proofButton: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, borderWidth: 1, borderStyle: 'dashed', borderRadius: 12, height: 44 },
   proofButtonText: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 12.5 },
   proofAttached: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 12, flex: 1 },
+  consentRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 10, marginTop: 12 },
+  /* 20px and square: a tick target smaller than this is missed on a phone, and a round one reads as
+     a radio button, i.e. as one of several choices rather than a single agreement. */
+  consentBox: {
+    width: 20,
+    height: 20,
+    borderRadius: 5,
+    borderWidth: 1.5,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: 1,
+  },
+  consentText: { flex: 1, fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13, lineHeight: 19 },
   diffBox: { borderWidth: 1, borderRadius: 12, padding: 12, gap: 2 },
   diffLabel: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 10, textTransform: 'uppercase', letterSpacing: 0.5 },
   error: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 12.5 },

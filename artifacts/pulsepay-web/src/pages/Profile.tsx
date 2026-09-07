@@ -19,10 +19,10 @@ import { toUserMessage } from "@/lib/errors";
  * reflects verification state.
  */
 const TIER_CONFIG: Record<number, { label: string; badge: string; badgeColor: string; ring: string }> = {
-  0: { label: "Unverified",   badge: "Tier 0", badgeColor: "bg-warning-surface text-warning", ring: "ring-warning/30" },
-  1: { label: "BVN Verified", badge: "Tier 1", badgeColor: "bg-info-surface text-info",       ring: "ring-info/30" },
-  2: { label: "Full KYC",     badge: "Tier 2", badgeColor: "bg-success-surface text-success", ring: "ring-success/30" },
-  3: { label: "Premium",      badge: "Tier 3", badgeColor: "bg-primary-surface text-accent-foreground", ring: "ring-primary/30" },
+  0: { label: "Basic",   badge: "Tier 0", badgeColor: "bg-warning-surface text-warning", ring: "ring-warning/30" },
+  1: { label: "Standard", badge: "Tier 1", badgeColor: "bg-info-surface text-info",       ring: "ring-info/30" },
+  2: { label: "Premium",     badge: "Tier 2", badgeColor: "bg-success-surface text-success", ring: "ring-success/30" },
+  3: { label: "Pro Tier",      badge: "Tier 3", badgeColor: "bg-primary-surface text-accent-foreground", ring: "ring-primary/30" },
 };
 
 function InfoRow({ label, value, verified }: { label: string; value: string; verified?: boolean }) {

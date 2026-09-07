@@ -337,6 +337,29 @@ export interface VirtualCardDTO {
 export interface CardStatusDTO {
   cardId: string;
   status: VirtualCardStatus;
+  /**
+   * Whether the issuer has APPLIED this state, or merely accepted the instruction.
+   *
+   * ## Why this had to exist
+   *
+   * Swerv answers `POST /cards/{id}/freeze` with `{ "message": "Card frozen is processing" }` — an
+   * acknowledgement, not a confirmation. The adapter reported the intended status and PulsePay wrote
+   * `status: frozen, syncStatus: CONFIRMED`, so the card face said "Frozen by you".
+   *
+   * Measured against the live provider, sixty-eight seconds after that call:
+   *
+   *     GET /cards/{id} → { "freeze": false, "status": "ACTIVE" }
+   *
+   * The freeze had not been applied. A customer who froze a card they believed compromised was
+   * shown a frozen card that the issuer would still authorise — the most dangerous shape of lie
+   * this product can tell, because the customer stops looking for the problem.
+   *
+   * `undefined` or `true` means the issuer states the card IS in this status. `false` means it took
+   * the instruction and has not applied it yet: `cards/lifecycle` then keeps the `*_pending` status
+   * (which is unusable) and lets the reconciler or the `card.freezed` webhook settle it from the
+   * provider's own state, rather than PulsePay asserting an outcome nobody has confirmed.
+   */
+  confirmed?: boolean;
 }
 
 /**
