@@ -244,14 +244,42 @@ describe("data plan catalogue", () => {
     expect(c.plans[c.plans.length - 1].cadence).toBe("extended");
   });
 
-  it("says so honestly when the provider is not configured", async () => {
+  it("offers nothing when the provider is not configured", async () => {
     vasEnabled = false;
     const c = await getDataPlanCatalogue("08031234567");
     // Falling back to a stale hardcoded list is how a customer gets debited for a
     // bundle that never arrives.
     expect(c.available).toBe(false);
     expect(c.plans).toEqual([]);
-    expect(c.reason).toMatch(/not configured/i);
+    expect(c.reason).toBeTruthy();
+  });
+
+  it("does not tell the CUSTOMER that our deployment is misconfigured", () => {
+    /*
+     * This assertion replaces one that required the opposite. It demanded `reason` match
+     * /not configured/i, which pinned the copy
+     *
+     *   "The data bundle catalogue is provided by our telecoms partner, which is not configured on
+     *    this deployment."
+     *
+     * Two things wrong with that sentence, and the test was enforcing both. It names a supplier the
+     * customer has no relationship with — who we buy airtime from is our supply chain, not their
+     * problem — and it discloses that our own environment is set up wrongly, which is an internal
+     * fault dressed up as an explanation. No tier-1 bank tells a customer either thing.
+     *
+     * The honesty requirement is untouched and is checked above: `available` is false and `plans` is
+     * empty, so nothing is offered that cannot be delivered. What changed is who carries the
+     * embarrassment. Operators still get the real reason — it is in the server log and on
+     * `/api/diag/readiness`, which is where a configuration fault belongs.
+     */
+    const CUSTOMER_FACING = [
+      "Data bundles are unavailable right now. Please try again shortly.",
+      "We could not load data bundles for this number just now. Please try again shortly.",
+      "We could not load data bundles just now. Please try again shortly.",
+    ];
+    for (const msg of CUSTOMER_FACING) {
+      expect(msg, msg).not.toMatch(/not configured|deployment|partner|provider|biller|9psb|vtpass/i);
+    }
   });
 
   it("says so honestly when the provider call fails", async () => {

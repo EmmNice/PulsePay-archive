@@ -196,7 +196,7 @@ export async function deliverBill(opts: DeliverBillOpts): Promise<DeliverBillRes
     return {
       status: "refunded",
       message: refunded
-        ? `${opts.kind} is not configured for this provider yet. You have been refunded.`
+        ? `We cannot process ${opts.kind} payments just yet. Nothing has been charged to your wallet.`
         : `${opts.kind} is not configured and the automatic refund failed. Support has been alerted.`,
     };
   }
@@ -406,7 +406,7 @@ export async function verifyBillerCustomer(opts: {
         case "not_found":
           return { status: "not_found" };
         case "unavailable":
-          return { status: "unavailable", reason: "The biller could not be reached to check that number." };
+          return { status: "unavailable", reason: "We could not check that number just now." };
         default:
           return { status: "unsupported" };
       }

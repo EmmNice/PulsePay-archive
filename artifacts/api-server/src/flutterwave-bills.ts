@@ -214,7 +214,7 @@ export async function deliverBill(opts: DeliverBillOpts): Promise<DeliverBillRes
         customer: opts.customerId,
       });
       if (!v.valid) {
-        return doRefund("Could not validate the meter/smartcard number with the provider");
+        return doRefund("We could not verify that number. Your wallet has been refunded.");
       }
     }
 
@@ -235,7 +235,7 @@ export async function deliverBill(opts: DeliverBillOpts): Promise<DeliverBillRes
       };
     }
     if (vr.status === "FAILED") {
-      return doRefund(vr.message || "Bill payment was declined by the provider");
+      return doRefund("This payment did not go through. Your wallet has been refunded.");
     }
 
     // PENDING → poll to a terminal state.
@@ -245,7 +245,7 @@ export async function deliverBill(opts: DeliverBillOpts): Promise<DeliverBillRes
       return { status: "delivered", providerRef: reference };
     }
     if (final === "FAILED") {
-      return doRefund("Bill payment was declined by the provider");
+      return doRefund("This payment did not go through. Your wallet has been refunded.");
     }
     // Still unresolved — DO NOT refund. Persist for reconciliation.
     await markTx(opts.transactionId, "processing", reference);

@@ -456,7 +456,12 @@ export async function getDataPlanCatalogue(phone: string): Promise<DataPlanCatal
       ...base,
       available: false,
       reason:
-        "The data bundle catalogue is provided by our telecoms partner, which is not configured on this deployment.",
+        /*
+         * PulsePay's voice, not a supply-chain disclosure. Was "provided by our telecoms partner,
+         * which is not configured on this deployment" — which tells a customer we buy from somebody
+         * else AND leaks that our own deployment is misconfigured. Neither is theirs to carry.
+         */
+        "Data bundles are unavailable right now. Please try again shortly.",
       network: null,
       plans: [],
       buckets: [],
@@ -580,7 +585,12 @@ export async function getDataPlanCatalogue(phone: string): Promise<DataPlanCatal
         available: false,
         reason: unsupportedNetwork
           ? `We do not sell data bundles for ${named} yet.`
-          : "Our telecoms partner returned no data bundles for this number.",
+          /*
+           * PulsePay's own voice. Was "Our telecoms partner returned no data bundles for this
+           * number" — which names a supplier the customer has no relationship with and makes us
+           * the messenger. Who we buy from is our concern, not theirs.
+           */
+          : "We could not load data bundles for this number just now. Please try again shortly.",
         network,
         plans: [],
         buckets: [],

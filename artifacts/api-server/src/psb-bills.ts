@@ -437,14 +437,14 @@ export async function deliverBill(opts: DeliverBillOpts): Promise<DeliverBillRes
         await markTx(opts.transactionId, "completed", reference);
         return { status: "delivered", providerRef: reference };
       }
-      if (status === "FAILED") return doRefund(vr.message || "Top-up was declined by the provider");
+      if (status === "FAILED") return doRefund("This top-up did not go through. Your wallet has been refunded.");
 
       const final = await pollTopupStatus(reference);
       if (final === "SUCCESS") {
         await markTx(opts.transactionId, "completed", reference);
         return { status: "delivered", providerRef: reference };
       }
-      if (final === "FAILED") return doRefund("Top-up was declined by the provider");
+      if (final === "FAILED") return doRefund("This top-up did not go through. Your wallet has been refunded.");
       await markTx(opts.transactionId, "processing", reference);
       return { status: "pending", providerRef: reference };
     } catch (err: any) {
@@ -470,7 +470,7 @@ export async function deliverBill(opts: DeliverBillOpts): Promise<DeliverBillRes
           `[9PsbBills] ${opts.kind} ${reference} rejected by provider ` +
             `(responseCode ${vasResponseCode(err)}) — refunding immediately`,
         );
-        return doRefund(err?.message || "The network could not complete this top-up");
+        return doRefund(err?.message || "We could not complete this top-up. Your wallet has been refunded.");
       }
 
       /*
@@ -484,7 +484,7 @@ export async function deliverBill(opts: DeliverBillOpts): Promise<DeliverBillRes
         await markTx(opts.transactionId, "completed", reference);
         return { status: "delivered", providerRef: reference };
       }
-      if (final === "FAILED") return doRefund("The network declined this top-up");
+      if (final === "FAILED") return doRefund("This top-up did not go through. Your wallet has been refunded.");
       /*
        * IN_PROGRESS, NOT_FOUND or UNKNOWN after a request we are not sure about. Park
        * it: the reconciler owns it from here, and the reference is deterministic so it
@@ -523,14 +523,14 @@ export async function deliverBill(opts: DeliverBillOpts): Promise<DeliverBillRes
       await markTx(opts.transactionId, "completed", reference);
       return { status: "delivered", providerRef: reference, token: vr.token };
     }
-    if (status === "FAILED") return doRefund(vr.message || "Bill payment was declined by the provider");
+    if (status === "FAILED") return doRefund("This payment did not go through. Your wallet has been refunded.");
 
     const final = await pollBillsStatus(reference);
     if (final === "SUCCESS") {
       await markTx(opts.transactionId, "completed", reference);
       return { status: "delivered", providerRef: reference };
     }
-    if (final === "FAILED") return doRefund("Bill payment was declined by the provider");
+    if (final === "FAILED") return doRefund("This payment did not go through. Your wallet has been refunded.");
     await markTx(opts.transactionId, "processing", reference);
     return { status: "pending", providerRef: reference };
   } catch (err: any) {
@@ -547,7 +547,7 @@ export async function deliverBill(opts: DeliverBillOpts): Promise<DeliverBillRes
         `[9PsbBills] ${opts.kind} ${reference} rejected by provider ` +
           `(responseCode ${vasResponseCode(err)}) — refunding immediately`,
       );
-      return doRefund(err?.message || "The biller could not complete this payment");
+      return doRefund("We could not complete this payment. Your wallet has been refunded.");
     }
 
     /*
@@ -560,7 +560,7 @@ export async function deliverBill(opts: DeliverBillOpts): Promise<DeliverBillRes
       await markTx(opts.transactionId, "completed", reference);
       return { status: "delivered", providerRef: reference };
     }
-    if (final === "FAILED") return doRefund("The biller declined this payment");
+    if (final === "FAILED") return doRefund("This payment did not go through. Your wallet has been refunded.");
     await markTx(opts.transactionId, "processing", reference);
     return { status: "pending", providerRef: reference, indeterminate: silent };
   }

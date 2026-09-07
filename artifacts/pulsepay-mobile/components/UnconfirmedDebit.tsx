@@ -8,7 +8,7 @@ import { Button } from '@/components/Button';
 import { INDETERMINATE_DEBIT_MESSAGE } from '@/lib/errors';
 
 /**
- * "We sent your payment and did not get an answer back."
+ * A debit whose outcome is not yet known.
  *
  * ## The third outcome
  *
@@ -36,8 +36,19 @@ import { INDETERMINATE_DEBIT_MESSAGE } from '@/lib/errors';
  * unknown is precisely what turns one debit into two. The two honest actions are to look at
  * the ledger, which holds the truth, or to leave — so those are the only two offered.
  *
- * It is also not styled as an error. Amber, not red, and "Not confirmed yet" rather than
- * "Failed", because the payment may well have gone through; the one that prompted this had.
+ * It is also not styled as an error. Amber, not red, because the payment may well have gone
+ * through; the one that prompted this had.
+ *
+ * ## The voice: PulsePay owns the payment
+ *
+ * The heading was "Not confirmed yet" over a question-mark glyph, above copy explaining that we had
+ * sent the payment somewhere and were waiting to hear back. Together those read as a courier
+ * shrugging — a question mark is the punctuation of not knowing, and "not confirmed" describes our
+ * internal state rather than the customer's money.
+ *
+ * A tier-1 bank shows an unsettled payment as IN PROGRESS, with a clock, and carries the
+ * uncertainty itself. The honesty rules above are untouched: this still does not claim success, and
+ * still offers no "Try again". It simply stops making the customer share our doubt.
  */
 export function UnconfirmedDebit({
   /** What was attempted, in the customer's words. e.g. "₦200 Airtel airtime for 0912…". */
@@ -51,11 +62,16 @@ export function UnconfirmedDebit({
   return (
     <View style={[styles.wrap, { backgroundColor: colors.background, paddingTop: insets.top + 56 }]}>
       <View style={[styles.icon, { backgroundColor: `${colors.warning}18` }]}>
-        <Feather name="help-circle" size={44} color={colors.warning} />
+        {/*
+          A clock, not a question mark. `help-circle` is the glyph for "I do not know" and it was the
+          first thing on the screen — the whole page read as confusion before a word had been read.
+          A clock says the same true thing, that this is not finished, without the shrug.
+        */}
+        <Feather name="clock" size={44} color={colors.warning} />
       </View>
 
       <Text style={[styles.title, { color: colors.foreground }]} testID="text-unconfirmed-title">
-        Not confirmed yet
+        Payment in progress
       </Text>
 
       {what ? (

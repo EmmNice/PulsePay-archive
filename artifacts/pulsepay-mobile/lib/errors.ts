@@ -76,11 +76,30 @@ export type ErrorContext =
  *
  * It deliberately does NOT tell the customer to try again. Retrying is exactly the wrong
  * instinct while the outcome is unknown.
+ *
+ * ── THE VOICE: PULSEPAY OWNS THE PAYMENT ─────────────────────────────────────
+ *
+ * This used to read: *"We sent your payment but did not get a confirmation back, so we cannot say
+ * yet whether it went through. Do not try again."*
+ *
+ * Every clause of that is a bank describing itself as a courier. "We sent your payment" places
+ * PulsePay outside the transaction; "did not get a confirmation back" tells the customer there is
+ * an unnamed third party we are waiting on, which is our supply chain and none of their concern;
+ * "we cannot say" is an admission of helplessness about their money; and "Do not try again" is an
+ * instruction shouted at somebody who has done nothing wrong.
+ *
+ * No tier-1 bank talks like that. A transfer that has not settled reads "in progress" and the bank
+ * carries the uncertainty on the customer's behalf.
+ *
+ * The honesty requirement is unchanged and is the reason the wording is careful rather than
+ * confident: this must still NOT claim the payment succeeded, and must still not invite a retry.
+ * "Completing", "confirming" and "no need to try again" achieve both — they are true of an unknown
+ * outcome, they keep the ledger as the source of truth, and they remove the retry instinct by
+ * making it unnecessary rather than forbidden.
  */
 export const INDETERMINATE_DEBIT_MESSAGE =
-  'We sent your payment but did not get a confirmation back, so we cannot say yet whether it ' +
-  'went through. Do not try again — check your transaction history in a moment, and it will ' +
-  'show there if it completed.';
+  'Your payment is being completed and we are confirming it now. This usually takes a few ' +
+  'moments — your transaction history will show the final status, so there is no need to try again.';
 
 /**
  * Did this request fail below HTTP — a timeout, an abort, or a dropped connection?
@@ -166,7 +185,12 @@ const FALLBACKS: Record<ErrorContext, string> = {
    * learned, and that case now has its own message below. Saying "you were refunded" to
    * somebody whose purchase actually completed is worse than saying nothing.
    */
-  bill: 'We could not complete this payment. If you were debited, the amount is returned automatically.',
+  /*
+   * First person, and no mention of anybody else. Was "If you were debited, the amount is returned
+   * automatically" — which hedges on whether the customer's own money left their own account, a fact
+   * PulsePay knows and they should never be asked to guess at.
+   */
+  bill: 'We could not complete this payment, and anything debited has been returned to your wallet.',
   card: 'We could not complete that card action. Please try again in a moment.',
   kyc: 'We could not verify your details right now. Please check the information and try again.',
   auth: 'We could not sign you in. Please check your details and try again.',

@@ -677,7 +677,7 @@ export async function deliverBill(opts: DeliverBillOpts): Promise<DeliverBillRes
         ? "That amount is below the minimum for this product."
         : reply.reason.includes("code 017")
           ? "That amount is above the maximum for this product."
-          : "The network could not complete this top-up.");
+          : "We could not complete this top-up. Your wallet has been refunded.");
 
     case "NO_ATTEMPT":
       /*
@@ -734,7 +734,7 @@ async function resolveExisting(
     return { status: "delivered", providerRef: existingRef };
   }
   if (reply.verdict === "FAILED") {
-    return doRefund("The network could not complete this top-up.");
+    return doRefund("We could not complete this top-up. Your wallet has been refunded.");
   }
   await markTx(opts.transactionId, "processing");
   return { status: "pending", providerRef: existingRef };
