@@ -13,7 +13,6 @@ import {
 import { Image } from 'expo-image';
 import { SvgUri } from 'react-native-svg';
 import * as ImagePicker from 'expo-image-picker';
-import { router } from 'expo-router';
 import { useMutation } from '@tanstack/react-query';
 import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
@@ -216,31 +215,15 @@ export default function ProfileScreen() {
         </View>
 
         {/*
-          ── The correction form used to be here ──────────────────────────────────
-          It is now its own screen, reachable from Services, because a request that a person reviews
-          over three days does not belong collapsed at the bottom of a screen customers open to check
-          their own phone number.
+          ── No correction entry point on this screen, deliberately ────────────────
+          The form is its own screen and is reached from Services → "Name and date of birth".
 
-          This row remains, and has to: somebody who opens Personal details BECAUSE their name is
-          wrong is looking at the wrong name right now, and would otherwise have found a screen that
-          shows the problem and offers no way to report it. It points at the form rather than
-          containing it, so neither screen has to know the other's state.
+          A row pointing at it used to sit here, on the argument that somebody opening Personal
+          details BECAUSE their name is wrong should be able to report it from the screen showing
+          the problem. That argument lost: Personal details is where a customer READS their
+          details, and a second route into a three-day review process made the screen look like a
+          place to edit them. One entry point, under Services, where the other requests live.
         */}
-        <TouchableOpacity
-          style={[styles.card, styles.correctionRow, { backgroundColor: colors.card, borderColor: colors.border }]}
-          onPress={() => router.push('/name-change')}
-          testID="link-request-correction"
-        >
-          <Feather name="edit-3" size={16} color={colors.primary} />
-          <View style={{ flex: 1 }}>
-            <Text style={[styles.nameEditTitle, { color: colors.foreground }]}>Something wrong here?</Text>
-            <Text style={[styles.nameEditSub, { color: colors.mutedForeground }]}>
-              Request a correction to your name or date of birth
-            </Text>
-          </View>
-          <Feather name="chevron-right" size={18} color={colors.mutedForeground} />
-        </TouchableOpacity>
-
         {memberSince && <Text style={[styles.memberSince, { color: colors.mutedForeground }]}>{memberSince}</Text>}
       </ScrollView>
 

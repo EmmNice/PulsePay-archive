@@ -98,9 +98,12 @@ const DEFAULTS: Record<Capability, readonly ProviderName[]> = {
    *
    * VTpass sits ahead of Flutterwave because it is the contracted fallback for airtime and
    * data, and because it reports its real commission on every vend — so a vend it serves can be
-   * costed exactly, which a Flutterwave vend cannot. It serves ONLY airtime and data: for
-   * electricity and cable it answers `unconfigured` and the chain moves on to Flutterwave
-   * untouched.
+   * costed exactly, which a Flutterwave vend cannot.
+   *
+   * It used to serve airtime and data ONLY, answering `unconfigured` for electricity and cable.
+   * That is no longer true — `SERVED_KINDS` in vtpass-bills.ts covers all four — and the stale
+   * claim is corrected here rather than deleted because it was cited as the reason cable never
+   * reached VTpass, which sent an investigation the wrong way.
    *
    * Order is the whole configuration. One entry means no fallback; `PROVIDER_BILLS` overrides
    * this list without a code change.
@@ -126,26 +129,23 @@ const DEFAULTS: Record<Capability, readonly ProviderName[]> = {
    */
   card_issuing_usd: ["swerv"],
   /*
-   * NGN has no live issuer, and that is stated rather than disguised.
+   * NGN card issuing, on Swerv's Verve product, contracted 2026-09-07.
    *
-   * Allawee is retired and PulsePay has NOT contracted Swerv's naira card — `SwervAdapter`
-   * refuses non-USD outright, see `CONTRACTED_CURRENCIES` there. `NGN_CARDS_VIA_9PSB=true`
-   * routes NGN to 9PSB for anyone who implements that card API.
+   * This line previously read `["allawee"]` — a deliberate fail-closed placeholder, because
+   * Allawee had retired, no naira agreement existed, and `providerConfigured` returns false
+   * for a retired provider. That was the honest way to say "naira cards are not available"
+   * given the value must be a real `ProviderName` and the list may never be empty.
    *
-   * `["allawee"]` is deliberately KEPT here, and the reasoning is worth being explicit about
-   * because it looks wrong: the value has to be a `ProviderName`, the list must never be
-   * empty (`providersFor` guarantees that), and every naming option is a lie of some kind.
-   * Naming `swerv` would claim an uncontracted product and route naira requests into an
-   * adapter that refuses them with a Swerv-branded error. Naming `psb` would claim a card API
-   * that is not implemented. Naming the retired provider resolves to `providerConfigured`
-   * returning false, which is the honest answer — NGN card issuing is not available — and
-   * `logCapabilityRouting` already prints a ⚠ naming the retirement at boot, so the state is
-   * announced rather than silent.
+   * Swerv is now the naira issuer, so the honest answer changed. Two other things had to move
+   * with it and neither is optional: `CONTRACTED_CURRENCIES` in `SwervAdapter` (which refused
+   * non-USD outright) and the ₦2,500 price in `cards/fees.ts`. Setting this alone would route
+   * naira requests into an adapter that refuses them with a Swerv-branded error.
    *
-   * It is a fail-closed default, not a routing intention. If an NGN issuer is ever
-   * contracted, set `PROVIDER_CARD_ISSUING_NGN` and this line becomes irrelevant.
+   * `NGN_CARDS_VIA_9PSB=true` still redirects to 9PSB via `legacyOverride`, and 9PSB's card
+   * methods still throw `UnsupportedOperationError` — that override remains a dead end and is
+   * left in place only because removing it is a separate decision.
    */
-  card_issuing_ngn: ["allawee"],
+  card_issuing_ngn: ["swerv"],
 };
 
 /**

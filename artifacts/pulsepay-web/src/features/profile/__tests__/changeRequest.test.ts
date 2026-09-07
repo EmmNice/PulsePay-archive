@@ -249,14 +249,21 @@ describe("the screen", () => {
     expect(profile).toContain("verified={!!(user as any)?.phoneVerified}");
   });
 
-  it("still offers a way to report a wrong name, now that the form lives elsewhere", () => {
+  it("keeps Personal details read-only, with no route into the correction flow", () => {
     /*
-     * The one thing that could go wrong in moving the form onto its own page. Somebody who opens
-     * Personal details BECAUSE their name is wrong is looking at the wrong name right now; a page that
-     * displays the problem and offers no way to report it would be worse than the buried card was.
+     * The reverse of what this used to assert, and the reversal was a decision.
+     *
+     * A "Something wrong here?" row used to sit at the bottom of this page, defended on the
+     * grounds that somebody opening Personal details BECAUSE their name is wrong should be able
+     * to report it from the page showing the problem.
+     *
+     * That lost. Personal details is where a customer READS their details; a second route into a
+     * three-day review process made the page read as a place to edit them, and the request now
+     * has one home under Services with the other requests. That the form is still reachable is
+     * asserted against the navigation model, not against this page.
      */
-    expect(profile).toContain("link-request-correction");
-    expect(profile).toContain('href="/name-change"');
+    expect(profile).not.toContain("link-request-correction");
+    expect(profile).not.toContain('href="/name-change"');
   });
 
   it("no longer carries the form itself, so there is one place a correction is requested", () => {

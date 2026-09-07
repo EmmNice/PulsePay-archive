@@ -166,7 +166,8 @@ export const SERVICE_GROUPS: NavGroup[] = [
      * It is a REQUEST, not a setting: it has a review, an outcome and a waiting period. That is the
      * same shape as everything else on Services and nothing like the toggles on /account, which is why
      * this belongs here despite the note at the top of Services.tsx about identity and preferences
-     * living elsewhere. Personal details still SHOWS the name and links here to change it.
+     * living elsewhere. Personal details SHOWS the name and deliberately does not link here —
+     * this is the only entry point, so a read-only page stays read-only.
      */
     id: "requests",
     title: "Requests",

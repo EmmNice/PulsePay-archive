@@ -26,6 +26,7 @@ import { isDuplicateRefund } from "./refundGuard";
 import { isVtpassTaggedPlanId } from "./billers/vtpassPlanTag.js";
 import { RECONCILIATION_REQUIRED } from "./migrate_reconciliation.js";
 import { describeBackoff, isRequeryDue } from "./bills/requeryBackoff.js";
+import { catalogueBillerId } from "./billerCatalogue.js";
 import {
   psbVasEnabled,
   toPsbNetworkName,
@@ -247,10 +248,34 @@ export async function setProductMap(map: ProductMap): Promise<void> {
     .onConflictDoUpdate({ target: bankControls.key, set: { value, updatedAt: new Date() } });
 }
 
+/**
+ * The 9PSB biller id for a product key: the admin map first, then 9PSB's own catalogue.
+ *
+ * The admin map keeps priority so an operator override still wins. The catalogue fallback is
+ * what makes cable work at all — see `catalogueBillerId` in billerCatalogue.ts for the full
+ * reasoning and the measurement behind it. In short: the map is keyed by the whole product key
+ * (`cable["DSTV:compe36"]`), so it needed one hand-written entry per bouquet, and an unmapped
+ * bouquet made 9PSB answer `unconfigured` for a biller it publishes and had already priced.
+ *
+ * A biller id names the biller, never the package, so the bouquet guard is untouched:
+ * `resolveBillsItemId` still price-matches and still refuses when nothing matches.
+ */
 async function resolveBillerId(kind: "electricity" | "cable", productKey: string): Promise<string | null> {
   const map = await getProductMap();
-  const id = map[kind]?.[productKey];
-  return id && String(id).trim() ? String(id).trim() : null;
+  const mapped = map[kind]?.[productKey];
+  if (mapped && String(mapped).trim()) return String(mapped).trim();
+
+  try {
+    return await catalogueBillerId(kind, productKey);
+  } catch (err: any) {
+    // The catalogue is a network read. Failing it must not look like a definitive
+    // "9PSB does not sell this" — returning null reports `unconfigured`, so the chain
+    // moves on with no vend attempted, which is the safe direction.
+    console.warn(
+      `[9PsbBills] catalogue biller lookup failed for ${kind}/${productKey}: ${err?.message}`,
+    );
+    return null;
+  }
 }
 
 /**

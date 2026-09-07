@@ -63,8 +63,21 @@ import { getFxConfig } from "./fx.js";
  * not belong in this file.
  */
 export const DEFAULT_CARD_ISSUANCE_FEE_USD = 3;
-/** Default one-off fee to issue an NGN card, in NGN. Priced directly, not converted. */
-export const DEFAULT_CARD_ISSUANCE_FEE_NGN = 2_000;
+/**
+ * Default one-off fee to issue an NGN card, in NGN. Priced directly, not converted.
+ *
+ * ## ₦2,500 as of 2026-09-07, when naira cards got an issuer
+ *
+ * Previously ₦2,000, set while NGN card issuing had no live provider — so it was a
+ * placeholder nobody could charge. Swerv's Verve card is now the contracted NGN product
+ * and this is the price against it.
+ *
+ * Changing this line alone does NOT move the price on a deployed environment, for the same
+ * reason documented on `DEFAULT_CARD_MAINTENANCE_FEE_USD`: the seed in `migrate_swerv.ts`
+ * inserts with `ON CONFLICT (key) DO NOTHING` and `cardPricing()` prefers the stored row.
+ * The other half is `ISSUANCE_FEE_NGN_SUPERSEDED_VALUES` plus the forward-move that reads it.
+ */
+export const DEFAULT_CARD_ISSUANCE_FEE_NGN = 2_500;
 /**
  * Default recurring fee per 30-day cycle for a USD card, in USD.
  *
@@ -104,6 +117,22 @@ export const DEFAULT_CARD_MAINTENANCE_FEE_USD = 2;
  * human editing the admin field would type `1.50`.
  */
 export const MAINTENANCE_FEE_SUPERSEDED_VALUES: readonly string[] = ["0.5", "0.50", "1.5", "1.50"];
+
+/**
+ * The same treatment for the NGN issuance fee, moving ₦2,000 → ₦2,500.
+ *
+ * Identical reasoning to `MAINTENANCE_FEE_SUPERSEDED_VALUES`: a stored row still holding a
+ * figure this code once shipped as its own default is one nobody has decided about, so it
+ * moves forward. Any other value is an operator's price and is left alone.
+ *
+ * The ₦2,000 case is stronger than the maintenance one, because there was never a naira card
+ * to charge it on — NGN card issuing had no live provider until Swerv's Verve product was
+ * contracted, so a stored `'2000'` cannot be a considered decision about a real price.
+ *
+ * Both spellings are listed because the seed writes `String(2000)` → `'2000'` while a human
+ * editing the admin field might type `2000.00`.
+ */
+export const ISSUANCE_FEE_NGN_SUPERSEDED_VALUES: readonly string[] = ["2000", "2000.00", "2000.0"];
 
 /**
  * A ceiling on each configurable price.

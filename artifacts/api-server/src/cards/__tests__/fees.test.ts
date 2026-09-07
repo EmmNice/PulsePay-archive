@@ -4,7 +4,9 @@
  * ## The defects these pin
  *
  * 1. NO ISSUANCE FEE EXISTED. Every card ever created was free, against a spec
- *    pricing them at $3 USD / ₦2,000 NGN.
+ *    pricing them at $3 USD / ₦2,500 NGN (the naira price was ₦2,000 until 2026-09-07, when
+ *    Swerv's Verve product became the contracted NGN card and the figure stopped being
+ *    hypothetical).
  * 2. MAINTENANCE WAS DOUBLE. The cron charged exactly $1 against a spec of $0.50.
  *    (The confirmed price is now $1.50 — see the pricing test below.)
  * 3. NGN CARDS WERE BILLED a dollar-denominated maintenance fee, because the
@@ -66,8 +68,35 @@ describe("prices match the spec", () => {
     expect(fees.DEFAULT_CARD_ISSUANCE_FEE_USD).toBe(3);
   });
 
-  it("charges ₦2,000 to issue an NGN card", () => {
-    expect(fees.DEFAULT_CARD_ISSUANCE_FEE_NGN).toBe(2_000);
+  it("charges ₦2,500 to issue an NGN card", () => {
+    /*
+     * ₦2,500 as of 2026-09-07, when naira cards got an issuer. Previously ₦2,000, set while NGN
+     * card issuing had no live provider — Allawee had retired and there was no naira agreement —
+     * so it was a placeholder nobody could charge. Swerv's Verve product is now the contracted
+     * NGN card and this is the price against it.
+     *
+     * `ISSUANCE_FEE_NGN_SUPERSEDED_VALUES` plus the forward-move in `migrate_swerv.ts` is what
+     * makes this reach an already-deployed environment; the seed alone cannot, because it
+     * inserts with `ON CONFLICT DO NOTHING`.
+     */
+    expect(fees.DEFAULT_CARD_ISSUANCE_FEE_NGN).toBe(2_500);
+  });
+
+  it("treats the old ₦2,000 default as superseded, and nothing else", () => {
+    /*
+     * The narrow match that lets the price move without overwriting an operator's decision: a
+     * stored row still holding a figure this code once shipped as its own default is one nobody
+     * has decided about. Both spellings, because the seed writes `String(2000)` while a human
+     * editing the admin field might type `2000.00`.
+     */
+    expect(fees.ISSUANCE_FEE_NGN_SUPERSEDED_VALUES).toContain("2000");
+    expect(fees.ISSUANCE_FEE_NGN_SUPERSEDED_VALUES).toContain("2000.00");
+    // The new value must NOT be in the list, or the move would not be idempotent.
+    expect(fees.ISSUANCE_FEE_NGN_SUPERSEDED_VALUES).not.toContain("2500");
+    // Nor may any plausible operator price be swept up by it.
+    for (const chosen of ["1500", "2200", "3000", "2499", "0"]) {
+      expect(fees.ISSUANCE_FEE_NGN_SUPERSEDED_VALUES).not.toContain(chosen);
+    }
   });
 
   it("charges $2.00 per maintenance cycle", () => {
@@ -179,7 +208,7 @@ describe("issuance pricing", () => {
   it("prices an NGN card in naira, so FX movement does not change it", async () => {
     await client.exec(`DELETE FROM card_settings;
       INSERT INTO card_settings (key, value) VALUES ('fx_base_rate', '9999');`);
-    expect(await fees.issuanceFeeNgn(testDb as any, "NGN")).toBe(2_000);
+    expect(await fees.issuanceFeeNgn(testDb as any, "NGN")).toBe(2_500);
   });
 });
 
@@ -255,8 +284,8 @@ describe("the issuance quote", () => {
     await client.exec(`DELETE FROM card_settings;
       INSERT INTO card_settings (key, value) VALUES ('fx_base_rate', '9999');`);
     const q = await fees.issuanceQuote(testDb as any, "NGN", NOW);
-    expect(q.amountNgn).toBe(2_000);
-    expect(q.priced).toBe("₦2,000");
+    expect(q.amountNgn).toBe(2_500);
+    expect(q.priced).toBe("₦2,500");
     expect(q.amountUsd).toBeNull();
     expect(q.baseRate).toBeNull();
     expect(q.rateSource).toBeNull();

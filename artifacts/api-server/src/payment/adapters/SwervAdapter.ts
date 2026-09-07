@@ -140,35 +140,29 @@ const SUPPORTED_COMBINATIONS: Record<string, Partial<Record<SwervCardIssuer, Swe
 };
 
 /**
- * The currencies PulsePay has actually contracted with Swerv for. **USD only.**
+ * The currencies PulsePay has actually contracted with Swerv for. **USD and NGN.**
  *
  * ## Why this is separate from SUPPORTED_COMBINATIONS above
  *
  * Two different facts, and collapsing them loses information. `SUPPORTED_COMBINATIONS`
- * records what *Swerv's API offers* — sourced from their Create Card page, and NGN/VERVE
- * genuinely is one of their products. This constant records what *PulsePay has agreed to
- * sell*, which is the USD card programme and nothing else.
+ * records what *Swerv's API offers*. This constant records what *PulsePay has agreed to
+ * sell*. They agree today, but they are not the same statement and a future product Swerv
+ * ships is not automatically one we may issue.
  *
- * Keeping both means the next person can see that NGN is available from the provider and
- * deliberately out of scope for us, rather than concluding Swerv cannot do it.
+ * ## NGN was added 2026-09-07
  *
- * ## Why a refusal rather than just "we won't set that env var"
+ * Swerv became PulsePay's naira card provider, on their Verve product, priced at ₦2,500
+ * (`DEFAULT_CARD_ISSUANCE_FEE_NGN`). Before that this list held USD alone and the refusal
+ * below fired for naira, because Allawee had retired and no naira agreement existed — a
+ * mistyped `PROVIDER_CARD_ISSUING_NGN` was otherwise enough to put an uncontracted card in a
+ * customer's hands and charge them for it.
  *
- * `PROVIDER_CARD_ISSUING_NGN` accepts any known provider name, and `swerv` is a known
- * provider whose credentials are configured the moment the USD programme goes live. So a
- * single mistyped or copy-pasted env var was enough to route naira card issuance here, and
- * `resolveCardProduct` would have answered `VERVE`/`DEFAULT` without hesitating — issuing a
- * real Verve card on a product with no commercial agreement behind it, and charging the
- * customer for it.
- *
- * That is worse than an outage. An error is recoverable; a card in a customer's hands on an
- * uncontracted product is a card we have to terminate and refund, and Swerv's own NGN Verve
- * issuance fee is charged to us on top of the initial balance either way.
- *
- * Re-enabling is one line here plus removing the NGN skip in `resolveCardProduct`, and the
- * message below names this constant so the path from error to fix is short.
+ * The guard is kept rather than deleted, because that reasoning still holds for every
+ * currency Swerv offers and PulsePay has not bought. `resolveCardProduct` answers
+ * VERVE/DEFAULT for NGN, which is the only combination Swerv's API accepts for naira, so
+ * there is nothing for the customer to choose and no way to ask for a different naira scheme.
  */
-const CONTRACTED_CURRENCIES: readonly string[] = ["USD"];
+const CONTRACTED_CURRENCIES: readonly string[] = ["USD", "NGN"];
 
 /**
  * The only value Swerv's `enum.KycTier` accepts on `POST /customers/{id}/kyc`.
@@ -312,10 +306,12 @@ export class SwervAdapter implements IPaymentProvider {
       throw new ValidationError(
         PROVIDER,
         `PulsePay's Swerv integration covers ${CONTRACTED_CURRENCIES.join(", ")} cards only — ` +
-          `refusing to issue a ${currency} card. Swerv's API does offer ${currency === "NGN" ? "NGN/VERVE" : "this currency"}, ` +
-          `but PulsePay has no agreement for it, so issuing one would put an uncontracted card ` +
-          `in a customer's hands. If NGN card issuing was meant to go elsewhere, check ` +
-          `PROVIDER_CARD_ISSUING_NGN — it accepts "swerv" and nothing else stops it.`,
+          `refusing to issue a ${currency} card. Swerv's API may well offer it, but PulsePay ` +
+          `has no commercial agreement for it, so issuing one would put an uncontracted card ` +
+          `in a customer's hands and charge them for it. Add the currency to ` +
+          `CONTRACTED_CURRENCIES once there is an agreement — and check that ` +
+          `SUPPORTED_COMBINATIONS has a scheme for it, because Swerv accepts only one ` +
+          `issuer/type pair per currency.`,
       );
     }
 

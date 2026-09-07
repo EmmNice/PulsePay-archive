@@ -2,8 +2,7 @@ import { useRef, useState } from "react";
 import { AvatarPicker } from "@/components/AvatarPicker";
 import { Layout } from "@/components/Layout";
 import { useAuth } from "@/hooks/use-auth";
-import { CheckCircle2, ChevronRight, Pencil, X } from "lucide-react";
-import { Link } from "wouter";
+import { CheckCircle2, X } from "lucide-react";
 import { useMutation } from "@tanstack/react-query";
 import { apiRequest, queryClient, API_BASE } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
@@ -241,27 +240,15 @@ export default function Profile() {
         </div>
 
         {/*
-          ── The correction form used to be here ────────────────────────────────
-          It is now its own page, reachable from Services, because a request a person reviews over
-          three days does not belong collapsed at the bottom of a page customers open to check their
-          own phone number.
+          ── No correction entry point on this page, deliberately ────────────────
+          The form is its own page and is reached from Services → "Name and date of birth".
 
-          This row remains, and has to: somebody who opens Personal details BECAUSE their name is
-          wrong is looking at the wrong name right now, and would otherwise have found a page that
-          shows the problem and offers no way to report it.
+          A row pointing at it used to sit here, on the argument that somebody opening Personal
+          details BECAUSE their name is wrong should be able to report it from the page showing
+          the problem. That argument lost: Personal details is where a customer READS their
+          details, and a second route into a three-day review process made the page look like a
+          place to edit them. One entry point, under Services, where the other requests live.
         */}
-        <Link
-          href="/name-change"
-          className="flex items-center gap-3 rounded-2xl border border-border/60 bg-card px-5 py-4 mb-4 hover:bg-muted/50 transition-colors"
-          data-testid="link-request-correction"
-        >
-          <Pencil className="w-4 h-4 text-primary shrink-0" />
-          <div className="flex-1 min-w-0">
-            <p className="font-semibold text-sm">Something wrong here?</p>
-            <p className="text-xs text-muted-foreground">Request a correction to your name or date of birth</p>
-          </div>
-          <ChevronRight className="w-4 h-4 text-muted-foreground shrink-0" />
-        </Link>
 
         {/* Member since */}
         {(user as any)?.createdAt && (
