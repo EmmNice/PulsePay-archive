@@ -105,6 +105,15 @@ export default function AirtimeScreen() {
    */
   const [outcome, setOutcome] = useState<PurchaseOutcome | null>(null);
   /*
+   * The ledger row the purchase produced, kept for the receipt.
+   *
+   * The response has always carried it — every bill route answers with the freshly re-read
+   * transaction — and the screen was discarding everything but the delivery status. Held in state
+   * rather than rebuilt from the form, so the receipt shows what the server recorded rather than
+   * what we asked for.
+   */
+  const [receiptTx, setReceiptTx] = useState<PurchaseResponse | null>(null);
+  /*
    * The PIN step. This screen had none.
    *
    * `POST /api/airtime/topup` sits behind `requirePinForDebit`, so it refuses any
@@ -299,6 +308,7 @@ export default function AirtimeScreen() {
         await createAutoRenew();
       }
 
+      setReceiptTx(result as PurchaseResponse);
       setOutcome(purchaseOutcome);
     } catch (err: unknown) {
       /*
@@ -358,7 +368,7 @@ export default function AirtimeScreen() {
   }
 
   if (outcome) {
-    return <PurchaseResult outcome={outcome} />;
+    return <PurchaseResult outcome={outcome} transaction={receiptTx} />;
   }
 
   /*

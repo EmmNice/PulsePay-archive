@@ -26,6 +26,11 @@ import { PinStepUp } from '@/components/PinStepUp';
 import { Banner } from '@/components/StateViews';
 import { useMoneyError, type MoneyErrorView } from '@/hooks/useMoneyError';
 import { toUserMessage } from '@/lib/errors';
+import { ReceiptCard } from '@/components/ReceiptCard';
+import { ShareReceipt } from '@/components/ShareReceipt';
+import { useReceiptOwner } from '@/hooks/useReceiptOwner';
+import { buildTransferReceipt, type TransferReceiptPayload } from '@/lib/receiptFromTransaction';
+import type { ReceiptData } from '@/lib/receipt';
 
 type Step = 'recipient' | 'amount' | 'pin' | 'success' | 'outcome';
 
@@ -70,6 +75,14 @@ export default function SendInternalScreen() {
   const { account } = useLocalSearchParams<{ account?: string }>();
 
   const [step, setStep] = useState<Step>('recipient');
+  /*
+   * The receipt for the transfer just made, from the route's own receipt block — which this screen
+   * was discarding along with the rest of the response.
+   */
+  const [transferReceipt, setTransferReceipt] = useState<ReceiptData | null>(null);
+  /** The view the image receipt is captured from. */
+  const receiptRef = useRef<View>(null);
+  const receiptOwner = useReceiptOwner();
   const [identifier, setIdentifier] = useState(account ?? '');
   const [recipient, setRecipient] = useState<RecipientInfo | null>(null);
   const [amount, setAmount] = useState('');
@@ -273,7 +286,7 @@ export default function SendInternalScreen() {
       const num = parseFloat(amount.replace(/,/g, ''));
       // Backend requires: toUserId, amount, note (opt), pin (opt), or
       // biometricAuthorization as an alternative to pin.
-      await api.post(
+      const sent = await api.post<{ receipt?: TransferReceiptPayload }>(
         '/api/transfers/internal',
         {
           toUserId: recipient?.id,
@@ -301,6 +314,9 @@ export default function SendInternalScreen() {
         { idempotencyKey: idempotencyKey ?? newIdempotencyKey() },
       );
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      if (sent?.receipt) {
+        setTransferReceipt(buildTransferReceipt(sent.receipt, receiptOwner, narration));
+      }
       setStep('success');
     } catch (err: unknown) {
       const view = describeError(err);
@@ -522,13 +538,27 @@ export default function SendInternalScreen() {
 
         {step === 'success' && (
           <View style={styles.successContainer}>
-            <View style={[styles.successIcon, { backgroundColor: `${colors.success}18` }]}>
-              <Feather name="check-circle" size={48} color={colors.success} />
-            </View>
-            <Text style={[styles.successTitle, { color: colors.foreground }]}>Transfer Sent!</Text>
-            <Text style={[styles.successSub, { color: colors.mutedForeground }]}>
-              {formatNaira(parseFloat(amount))} sent to {recipient?.name}
-            </Text>
+            {/*
+              A receipt rather than a dead end — see the same change on send-external. The tick and
+              one line of amount-and-name are kept as the fallback for a route that answers without
+              its receipt block, because a missing reference must not empty the screen.
+            */}
+            {transferReceipt ? (
+              <>
+                <ReceiptCard ref={receiptRef} data={transferReceipt} />
+                <ShareReceipt receipt={transferReceipt} captureRef={receiptRef} variant="link" />
+              </>
+            ) : (
+              <>
+                <View style={[styles.successIcon, { backgroundColor: `${colors.success}18` }]}>
+                  <Feather name="check-circle" size={48} color={colors.success} />
+                </View>
+                <Text style={[styles.successTitle, { color: colors.foreground }]}>Transfer sent</Text>
+                <Text style={[styles.successSub, { color: colors.mutedForeground }]}>
+                  {formatNaira(parseFloat(amount))} sent to {recipient?.name}
+                </Text>
+              </>
+            )}
             <Button title="Done" onPress={() => router.replace('/(tabs)')} style={{ marginTop: 16 }} />
           </View>
         )}

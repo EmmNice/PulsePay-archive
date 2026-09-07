@@ -1,3 +1,4 @@
+import React from 'react';
 import { ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { router } from 'expo-router';
 import { Feather } from '@expo/vector-icons';
@@ -5,6 +6,14 @@ import { useColors } from '@/hooks/useColors';
 import { useScreenLayout } from '@/hooks/useScreenLayout';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '@/lib/api';
+import {
+  beneficiaryDestination,
+  maskAccountForDisplay,
+  recentBeneficiaries,
+  recipientInitials,
+  recipientShortName,
+  type Beneficiary,
+} from '@/lib/transferLogic';
 
 /**
  * The Pay hub — moving money only.
@@ -143,6 +152,26 @@ export default function PayScreen() {
    * the eligibility summary; a 401/404 simply leaves `merchant` null and the group
    * hidden, which is the correct default.
    */
+  /*
+   * ── The people this customer actually pays ─────────────────────────────────
+   *
+   * `saved_beneficiaries` has been written on every successful transfer since it was created, and
+   * read by exactly two things: a typeahead on the bank-transfer form that only appears once you
+   * have started typing an account number, and the fraud engine. So a customer who pays the same
+   * landlord every month still chose a bank, typed ten digits and waited for a name lookup, every
+   * month, while PulsePay held that person's details the whole time.
+   *
+   * `retry: false` and a silent failure, deliberately: this is a shortcut, and the two rows below it
+   * are the actual way to send money. If it cannot load, the screen is the screen it has always been.
+   */
+  const beneficiaries = useQuery<Beneficiary[]>({
+    queryKey: ['beneficiaries'],
+    queryFn: () => api.get<Beneficiary[]>('/api/transfers/beneficiaries'),
+    staleTime: 5 * 60 * 1000,
+    retry: false,
+  });
+  const recents = recentBeneficiaries(beneficiaries.data ?? []);
+
   const qr = useQuery<{ merchant: { status: string } | null }>({
     queryKey: ['qr-merchant'],
     queryFn: () => api.get('/api/qr/merchant'),
@@ -162,7 +191,8 @@ export default function PayScreen() {
       <Text style={[styles.heading, { color: colors.foreground }]}>Pay</Text>
 
       {groups.map((group) => (
-        <View key={group.id} style={styles.group}>
+        <React.Fragment key={group.id}>
+        <View style={styles.group}>
           <Text style={[styles.groupTitle, { color: colors.mutedForeground }]}>{group.title}</Text>
 
           <View
@@ -198,6 +228,69 @@ export default function PayScreen() {
             ))}
           </View>
         </View>
+
+        {/*
+          Recent recipients, directly under the two ways of sending money.
+
+          Placed AFTER that group rather than above it, for two reasons. The rows are the reliable
+          route and belong first for somebody who has never sent money — and this section's height
+          depends on a request, so putting it above the primary actions would push them down the
+          screen a moment after the screen had settled. Same shift the dashboard was just fixed for.
+
+          Rendered only when there is something in it: an empty "Recent recipients" heading on a new
+          account is a promise about a feature the customer cannot use yet.
+        */}
+        {group.id === 'move' && recents.length > 0 ? (
+          <View style={styles.group}>
+            <Text style={[styles.groupTitle, { color: colors.mutedForeground }]}>
+              Recent recipients
+            </Text>
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={styles.recents}
+            >
+              {recents.map((b) => {
+                const destination = beneficiaryDestination(b);
+                const name = b.recipientAccountName.trim();
+                return (
+                  <TouchableOpacity
+                    key={`${b.recipientAccountNumber}-${b.recipientBankCode}`}
+                    style={styles.recent}
+                    activeOpacity={0.7}
+                    onPress={() => router.push({ pathname: destination.pathname, params: destination.params } as any)}
+                    accessibilityRole="button"
+                    /*
+                      The masked number is read out as well as shown: two people with the same first
+                      name are otherwise indistinguishable to a screen reader, on a screen where
+                      picking the wrong one sends money to the wrong person.
+                    */
+                    accessibilityLabel={`Send money to ${name}, account ${maskAccountForDisplay(b.recipientAccountNumber)}`}
+                  >
+                    <View style={[styles.recentAvatar, { backgroundColor: `${colors.primary}18` }]}>
+                      <Text style={[styles.recentInitials, { color: colors.primary }]}>
+                        {recipientInitials(name)}
+                      </Text>
+                    </View>
+                    {/*
+                      First name, title-cased, one line — `recipientShortName`, the same helper the
+                      bank-transfer form's own suggestion rows use, so a person looks identical
+                      wherever they are offered. Providers return names in full caps and a row of
+                      shouted surnames is what made the old suggestion list hard to scan.
+                    */}
+                    <Text style={[styles.recentName, { color: colors.foreground }]} numberOfLines={1}>
+                      {recipientShortName(name)}
+                    </Text>
+                    <Text style={[styles.recentAccount, { color: colors.mutedForeground }]} numberOfLines={1}>
+                      {maskAccountForDisplay(b.recipientAccountNumber)}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </ScrollView>
+          </View>
+        ) : null}
+        </React.Fragment>
       ))}
 
       <View style={{ height: tabBarClearance }} />
@@ -220,6 +313,13 @@ const styles = StyleSheet.create({
   row: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 14, paddingVertical: 14, gap: 13 },
   iconWrap: { width: 38, height: 38, borderRadius: 11, alignItems: 'center', justifyContent: 'center' },
   info: { flex: 1, gap: 2 },
+  recents: { gap: 14, paddingVertical: 2, paddingRight: 4 },
+  /* 64 wide: six fit within a thumb's reach on a small handset without the last being cut off. */
+  recent: { width: 64, alignItems: 'center', gap: 5 },
+  recentAvatar: { width: 52, height: 52, borderRadius: 26, alignItems: 'center', justifyContent: 'center' },
+  recentInitials: { fontFamily: 'Outfit_700Bold', fontSize: 17 },
+  recentName: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 12.5, maxWidth: 64 },
+  recentAccount: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 10.5, maxWidth: 64 },
   label: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 15 },
   desc: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13, lineHeight: 18 },
 });

@@ -1,7 +1,6 @@
 import React, { useRef, useState } from 'react';
 import {
   ActivityIndicator,
-  Alert,
   ScrollView,
   StyleSheet,
   Text,
@@ -26,10 +25,9 @@ import {
   transactionTimeline,
   type StatusTone,
 } from '@/lib/transactionsLogic';
-import { exportReceiptImage, exportReceiptPdf } from '@/lib/receiptExport';
-import { OptionSheet } from '@/components/OptionSheet';
+import { ShareReceipt } from '@/components/ShareReceipt';
 import type { ReceiptData } from '@/lib/receipt';
-import { receiptFieldsFromNote } from '@/lib/receiptFields';
+import { buildTransactionReceipt } from '@/lib/receiptFromTransaction';
 import { fullName } from '@/lib/profileLogic';
 import { useAuth } from '@/context/AuthContext';
 import { useAccountNumber } from '@/hooks/useAccountNumber';
@@ -91,130 +89,18 @@ export default function TransactionDetailScreen() {
   };
 
   /**
-   * The receipt, as data. One description used by the PDF, the PNG and the plain-text copy,
-   * so three artifacts of the same transaction cannot disagree about the amount.
+   * The receipt, as data — from the shared builder.
+   *
+   * This was assembled inline here, which was reasonable while this was the only screen in the
+   * product that could produce a receipt. It is not any more: the five bill success screens and
+   * both transfer success screens now offer one too, and seven screens each composing their own
+   * version of the same document is how a customer ends up with two PulsePay receipts for one
+   * payment that disagree about which field holds the recipient.
+   *
+   * `buildTransactionReceipt` is that description, once, in `lib/receiptFromTransaction.ts`.
    */
-  const receiptData = (): ReceiptData | null => {
-    if (!tx) return null;
-    const meta = classifyTransaction(tx);
-    const status = statusPresentation(tx.status);
-    return {
-      /*
-       * The counterparty, matching the list row and the detail header.
-       *
-       * Was `meta.label`, so an exported receipt read "Transfer sent" with the recipient's name
-       * nowhere on a document whose entire purpose is to prove who was paid.
-       */
-      title: txTitle(tx),
-      amount: formatNaira(parseAmount(tx.amount)),
-      incoming: meta.direction === 'in',
-      statusLabel: status.label,
-      statusTone: status.tone,
-      reference: tx.walletTransactionReference ?? null,
-      createdAt: tx.createdAt,
-      accountName: fullName(user ?? {}) || null,
-      accountNumber: accountNumber ?? null,
-      /*
-       * The resulting balance, when the row records one.
-       *
-       * Real data that the receipt never used. It is the figure somebody checks a receipt
-       * against, and omitted rather than guessed when an older row has no
-       * `availableBalanceAfter` — a balance we are not certain of, printed on a document used as
-       * evidence, is worse than no balance at all.
-       */
-      balanceAfter: tx.availableBalanceAfter
-        ? formatNaira(parseAmount(tx.availableBalanceAfter))
-        : null,
-      /*
-       * ONLY what the document's header cannot already say.
-       *
-       * These rows used to repeat Type, Date, Time, Status and Amount — five of eight rows
-       * restating what the receipt prints at the top in larger type. Printing a fact twice is
-       * the clearest sign nobody composed the page, and it pushed the details that were
-       * actually unique to this transaction below the fold.
-       */
-      rows: [
-        /*
-         * The counterparty's account, when the row has one.
-         *
-         * `accountName`/`accountNumber` above are the CUSTOMER'S own — the receipt's "from". These
-         * are the "to", which a bank receipt is not a bank receipt without. Absent for rows with no
-         * counterparty rather than printed empty.
-         */
-        ...(tx.counterpartyBank ? [{ label: 'Destination bank', value: tx.counterpartyBank }] : []),
-        ...(tx.counterpartyAccountNumber
-          ? [{ label: 'Destination account', value: tx.counterpartyAccountNumber }]
-          : []),
-        /*
-         * The note, broken into real fields.
-         *
-         * A data receipt used to carry one row reading `Note: Data bundle (GLO 1GB · 30 days)
-         * for 08012345678`. Every fact was present and none of it was usable — and the number
-         * that was topped up, which is the whole point of the receipt, was the least prominent
-         * thing on it. `receiptFieldsFromNote` yields Network, Data plan and Phone number, and
-         * hands the raw note back under `Details` if it cannot parse it, so nothing is ever
-         * silently lost.
-         */
-        ...receiptFieldsFromNote(tx.note),
-        ...(tx.transferNote ? [{ label: 'Transfer note', value: tx.transferNote }] : []),
-        ...(tx.gatewayTransactionReference
-          ? [{ label: 'Gateway reference', value: tx.gatewayTransactionReference }]
-          : []),
-      ],
-    };
-  };
-
-  /*
-   * A real file, and the customer chooses which kind.
-   *
-   * "Share receipt" used to call Share.share({ message }) with five lines of text: the
-   * Android sheet said "Sharing text", nothing landed in Downloads, and nothing could be
-   * attached to an email. A receipt is evidence — for a dispute, an expense claim, a
-   * landlord — and pasted text is not evidence.
-   *
-   * PDF and PNG rather than one of them, because they are wanted for different things: the
-   * PDF is the document you attach or file, the PNG is what actually gets sent on WhatsApp.
-   */
-  const [exporting, setExporting] = useState<null | 'pdf' | 'png'>(null);
-
-  const runExport = async (kind: 'pdf' | 'png') => {
-    const data = receiptData();
-    if (!data || exporting) return;
-    setExporting(kind);
-    try {
-      const result =
-        kind === 'pdf'
-          ? await exportReceiptPdf(data)
-          : await exportReceiptImage(receiptCardRef, data);
-      if (!result.ok && result.reason !== 'CANCELLED') {
-        // Surfaced rather than swallowed: silence after tapping "Download" is
-        // indistinguishable from the old bug this replaces.
-        Alert.alert('Could not save the receipt', result.message);
-      } else if (result.ok) {
-        void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-      }
-    } finally {
-      setExporting(null);
-    }
-  };
-
-  /*
-   * A PulsePay sheet, not the platform's dialog.
-   *
-   * This was `Alert.alert` with three buttons, which on Android renders a grey slab with
-   * system-teal capitalised text in a typeface the app uses nowhere else. On the screen where
-   * somebody saves proof of a payment it looked like another application had taken over.
-   *
-   * The options also now say what they are FOR. "PDF document" and "Image (PNG)" describe file
-   * formats; what a customer is actually choosing between is the thing they attach to a dispute
-   * and the thing they send on WhatsApp.
-   */
-  const [formatSheet, setFormatSheet] = useState(false);
-
-  const shareReceipt = () => {
-    if (!receiptData()) return;
-    setFormatSheet(true);
-  };
+  const receiptData = (): ReceiptData | null =>
+    tx ? buildTransactionReceipt(tx, { accountName: fullName(user ?? {}) || null, accountNumber }) : null;
 
   if (isLoading) {
     return (
@@ -443,28 +329,20 @@ export default function TransactionDetailScreen() {
 
         {/* Actions */}
         <View style={styles.actions}>
-          <TouchableOpacity
-            style={[styles.actionBtn, { backgroundColor: colors.card, borderColor: colors.border }]}
-            onPress={shareReceipt}
-            disabled={!!exporting}
-            accessibilityRole="button"
-            accessibilityLabel="Download receipt"
-            testID="button-download-receipt"
-          >
-            {exporting ? (
-              <ActivityIndicator size="small" color={colors.foreground} />
-            ) : (
-              <Feather name="download" size={16} color={colors.foreground} />
-            )}
-            {/*
-              "Download receipt", not "Share receipt". The old label described the mechanism
-              and the mechanism was the bug — the customer wanted a file, tapped something
-              that said share, and got a paragraph of text.
-            */}
-            <Text style={[styles.actionText, { color: colors.foreground }]}>
-              {exporting === 'pdf' ? 'Preparing PDF…' : exporting === 'png' ? 'Preparing image…' : 'Download receipt'}
-            </Text>
-          </TouchableOpacity>
+          {/*
+            "Download receipt", not "Share receipt". The old label described the mechanism and the
+            mechanism was the bug — the customer wanted a file, tapped something that said share,
+            and got a paragraph of text. The sheet, the two formats, the in-flight labels and the
+            cancelled-versus-failed distinction are now shared with every other receipt surface;
+            see components/ShareReceipt.tsx.
+          */}
+          <ShareReceipt
+            receipt={receiptData()}
+            captureRef={receiptCardRef}
+            label="Download receipt"
+            /* Half of the action row, alongside "Copy reference" — matching styles.actionBtn. */
+            containerStyle={styles.shareAction}
+          />
           {!!tx.walletTransactionReference && (
             <TouchableOpacity
               style={[styles.actionBtn, { backgroundColor: colors.card, borderColor: colors.border }]}
@@ -504,29 +382,6 @@ export default function TransactionDetailScreen() {
         </TouchableOpacity>
       </ScrollView>
 
-      <OptionSheet
-        visible={formatSheet}
-        onDismiss={() => setFormatSheet(false)}
-        title="Save this receipt"
-        subtitle="Both carry the full details and the reference."
-        testID="sheet-receipt-format"
-        options={[
-          {
-            key: 'pdf',
-            icon: 'file-text',
-            label: 'PDF document',
-            description: 'Best for a dispute, an expense claim or email',
-            onPress: () => void runExport('pdf'),
-          },
-          {
-            key: 'png',
-            icon: 'image',
-            label: 'Image',
-            description: 'Best for WhatsApp or saving to your photos',
-            onPress: () => void runExport('png'),
-          },
-        ]}
-      />
     </View>
   );
 }
@@ -619,6 +474,8 @@ const styles = StyleSheet.create({
   detailValueWrap: { flexDirection: 'row', alignItems: 'center', gap: 8, flexShrink: 1, maxWidth: '65%' },
   detailValue: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 13.5, textAlign: 'right', flexShrink: 1 },
   actions: { flexDirection: 'row', gap: 12 },
+  /* Mirrors `actionBtn`'s flex so the shared share button takes its half of the row. */
+  shareAction: { flex: 1 },
   actionBtn: {
     flex: 1,
     flexDirection: 'row',

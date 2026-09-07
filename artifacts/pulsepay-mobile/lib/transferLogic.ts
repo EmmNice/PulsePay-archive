@@ -82,6 +82,97 @@ export function matchBeneficiaries(
   return out;
 }
 
+/**
+ * The people this customer actually pays, for the top of the Send money screen.
+ *
+ * ## Why this is not `matchBeneficiaries`
+ *
+ * That one answers "who might this half-typed account number be", which is only useful once the
+ * customer has already decided to type an account number. This answers the question they arrive
+ * with: *send money to someone I have paid before*. Same table, opposite direction — and the table
+ * has been filled in on every successful transfer since it was created, read by nothing but a
+ * typeahead and the fraud engine.
+ *
+ * ## The rules
+ *
+ *  - INTERNAL RECIPIENTS INCLUDED. `matchBeneficiaries` excludes them because a PulsePay wallet is
+ *    not reachable through the bank-transfer form; here they are the best entries in the list,
+ *    because sending to them is instant and free. Their rows have been written all along
+ *    (`transferType: "internal"`) and nothing has ever displayed one.
+ *  - Order is the server's: `ORDER BY last_used_at DESC`, i.e. most recent first. NOT by
+ *    `useCount` — "who did I pay last" is a better prediction of the next transfer than "who have
+ *    I paid most", and a landlord paid monthly should not sit permanently below a friend paid
+ *    twice in one week two years ago.
+ *  - De-duplicated by account number, because that is the unique index the rows are written under;
+ *    the first occurrence wins, which is the most recent.
+ *  - A row with no name is dropped. The chip is a name and a masked number, and one showing only
+ *    digits tells the customer nothing they can recognise.
+ */
+export function recentBeneficiaries(beneficiaries: Beneficiary[], limit = 6): Beneficiary[] {
+  const seen = new Set<string>();
+  const out: Beneficiary[] = [];
+
+  for (const b of beneficiaries) {
+    const account = String(b.recipientAccountNumber ?? "").replace(/\D/g, "");
+    if (!account) continue;
+    if (!String(b.recipientAccountName ?? "").trim()) continue;
+    if (seen.has(account)) continue;
+    seen.add(account);
+    out.push(b);
+    if (out.length >= limit) break;
+  }
+  return out;
+}
+
+/**
+ * Which transfer screen a saved recipient belongs on, and what to prefill.
+ *
+ * A chip that dropped the customer on an empty form would be a shortcut to nothing: the whole value
+ * is that one tap replaces choosing a bank, typing ten digits and waiting for a name lookup.
+ *
+ * The internal/external split is decided from the stored row rather than guessed from the bank name,
+ * and it is checked three ways because three different writers have filled this column: the internal
+ * transfer route writes `bankCode: "pulsepay"`, the schema default is `"internal"`, and
+ * `transferType` is set explicitly by both routes. Getting it wrong sends somebody to the
+ * bank-transfer form for a PulsePay wallet, where the account lookup would offer to redirect them
+ * back — a loop with a name resolution in the middle of it.
+ */
+export function beneficiaryDestination(b: Beneficiary): {
+  pathname: "/send-internal" | "/send-external";
+  params: Record<string, string>;
+} {
+  const code = String(b.recipientBankCode ?? "").trim().toLowerCase();
+  const internal =
+    String(b.transferType ?? "").toLowerCase() === "internal" ||
+    code === "pulsepay" ||
+    code === "internal";
+
+  if (internal) {
+    return { pathname: "/send-internal", params: { account: b.recipientAccountNumber } };
+  }
+
+  return {
+    pathname: "/send-external",
+    params: {
+      account: b.recipientAccountNumber,
+      /*
+       * The bank code AND its name. The code is what the transfer is sent with; the name is what
+       * the form displays, and the screen has no way to look one up from the other without the bank
+       * list having loaded — which would leave the field reading as empty for a moment on exactly
+       * the path that exists to avoid filling fields in.
+       */
+      bank: b.recipientBankCode,
+      bankName: b.recipientBankName ?? "",
+      /*
+       * The saved name, shown immediately and then CONFIRMED by the screen's own lookup. It is not
+       * treated as authoritative: an account can be closed or reassigned, and the name that
+       * actually appears on the review sheet is the one the bank returns.
+       */
+      name: b.recipientAccountName,
+    },
+  };
+}
+
 /** Mask an account number for display in a suggestion row: 1234•••901. */
 export function maskAccountForDisplay(accountNumber: string): string {
   const s = accountNumber.replace(/\D/g, "");

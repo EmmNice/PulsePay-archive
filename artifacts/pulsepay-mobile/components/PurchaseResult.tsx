@@ -1,9 +1,14 @@
 import { StyleSheet, Text, View } from 'react-native';
+import { useRef } from 'react';
 import { router } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
 import { Button } from './Button';
+import { ReceiptCard } from './ReceiptCard';
+import { ShareReceipt } from './ShareReceipt';
+import { useReceiptOwner } from '@/hooks/useReceiptOwner';
+import { buildTransactionReceipt, type ReceiptSource } from '@/lib/receiptFromTransaction';
 import type { PurchaseOutcome } from '@/lib/purchaseOutcome';
 
 /**
@@ -30,16 +35,43 @@ import type { PurchaseOutcome } from '@/lib/purchaseOutcome';
  */
 export function PurchaseResult({
   outcome,
+  /**
+   * The transaction the purchase produced, for the receipt.
+   *
+   * Every bill route answers with the freshly re-read ledger row (see `billPurchaseResponse` on the
+   * server), so the reference, the timestamp, the amount and the narration are all already in the
+   * response these screens receive — and every one of them was being thrown away. The screen showed
+   * a tick and a sentence, and a customer who wanted proof of what they had just paid had to leave,
+   * open Transactions, find the row and tap into it.
+   *
+   * Optional so a screen with nothing to show still renders, rather than a receipt being faked out
+   * of what the screen happens to remember about the request.
+   */
+  transaction,
   /** Rendered under the body — the meter token, a reference, anything specific. */
   children,
 }: {
   outcome: PurchaseOutcome;
+  transaction?: ReceiptSource | null;
   children?: React.ReactNode;
 }) {
   const colors = useColors();
   const insets = useSafeAreaInsets();
+  const owner = useReceiptOwner();
+  /*
+   * The view the image receipt is captured from — the card the customer is looking at, not a
+   * second rendering of it.
+   */
+  const receiptRef = useRef<View>(null);
 
   const accent = outcome.tone === 'success' ? colors.success : colors.warning;
+
+  /*
+   * Built only when the response actually carried a transaction, and built by the SAME function the
+   * transaction-detail screen uses. That is what makes a receipt shared from here and one shared
+   * from history the same document rather than two documents about one payment.
+   */
+  const receipt = transaction ? buildTransactionReceipt(transaction, owner) : null;
 
   return (
     <View style={[styles.wrap, { backgroundColor: colors.background, paddingTop: insets.top + 60 }]}>
@@ -53,6 +85,13 @@ export function PurchaseResult({
 
       <Text style={[styles.title, { color: colors.foreground }]}>{outcome.title}</Text>
       <Text style={[styles.body, { color: colors.mutedForeground }]}>{outcome.body}</Text>
+
+      {receipt ? (
+        <View style={styles.receipt}>
+          <ReceiptCard ref={receiptRef} data={receipt} />
+          <ShareReceipt receipt={receipt} captureRef={receiptRef} variant="link" />
+        </View>
+      ) : null}
 
       {children}
 
@@ -93,4 +132,7 @@ const styles = StyleSheet.create({
     textAlign: 'center',
   },
   action: { marginTop: 12, width: '84%' },
+  /* Full width, unlike the buttons: a receipt with 16% of the screen cut off each side reads as
+     cramped, and the rows have two columns to fit. */
+  receipt: { width: '100%', marginTop: 14, gap: 2 },
 });

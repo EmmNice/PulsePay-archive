@@ -96,6 +96,15 @@ export default function BroadbandScreen() {
    */
   const [error, setError] = useState('');
   const [outcome, setOutcome] = useState<PurchaseOutcome | null>(null);
+  /*
+   * The ledger row the purchase produced, kept for the receipt.
+   *
+   * The response has always carried it — every bill route answers with the freshly re-read
+   * transaction — and the screen was discarding everything but the delivery status. Held in state
+   * rather than rebuilt from the form, so the receipt shows what the server recorded rather than
+   * what we asked for.
+   */
+  const [receiptTx, setReceiptTx] = useState<PurchaseResponse | null>(null);
   const [unconfirmed, setUnconfirmed] = useState(false);
 
   const providersQ = useQuery<{ providers: ProviderSummary[] }>({
@@ -213,6 +222,7 @@ export default function BroadbandScreen() {
       void queryClient.invalidateQueries({ queryKey: ['transactions'] });
       void queryClient.invalidateQueries({ queryKey: ['wallet'] });
       setCheckout(false);
+      setReceiptTx(result as PurchaseResponse);
       setOutcome(purchaseOutcome);
       if (shouldCelebrate(purchaseOutcome)) {
         void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
@@ -270,7 +280,7 @@ export default function BroadbandScreen() {
     return <UnconfirmedDebit what={purchaseDescription} />;
   }
   if (outcome) {
-    return <PurchaseResult outcome={outcome} />;
+    return <PurchaseResult outcome={outcome} transaction={receiptTx} />;
   }
 
   return (
