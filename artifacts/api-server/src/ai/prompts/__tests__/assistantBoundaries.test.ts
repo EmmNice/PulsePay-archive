@@ -57,7 +57,17 @@ describe("Fin stays on the customer's money", () => {
   });
 
   it("may state a refund happened but not whose system caused it", () => {
-    expect(FIN_IDENTITY).toMatch(/do not explain WHY a transaction was processed, delayed, flagged/i);
+    /*
+     * Same property, re-stated after the wording was reversed.
+     *
+     * This used to assert "do not explain WHY a transaction was processed, delayed, flagged…".
+     * Correct in intent and read too broadly in practice: a customer asking what happened to
+     * money that came back got a deflection, because explaining a refund at all looked
+     * forbidden. The rule is now written as the distinction it always meant — describe what
+     * happened to the money, never name the machinery.
+     */
+    expect(FIN_IDENTITY).toMatch(/Describe what happened to their money; never whose system did what/i);
+    expect(FIN_IDENTITY).toMatch(/returned to your wallet/i);
     expect(FIN_IDENTITY).toMatch(/flagged as unconfirmed/i);
   });
 
@@ -74,7 +84,22 @@ describe("Fin stays on the customer's money", () => {
      * defensive. One sentence and a pointer.
      */
     expect(FIN_IDENTITY).toMatch(/ONE short sentence/i);
-    expect(FIN_IDENTITY).toMatch(/do not give a partial answer/i);
+    expect(FIN_IDENTITY).toMatch(/Do not apologise at length and do not explain the rule/i);
+  });
+
+  it("no longer forbids a partial answer, because a partial answer is often the right one", () => {
+    /*
+     * "Do not give a partial answer to show willing" was removed on purpose, and this test
+     * records that so it is not restored as a tidy-up.
+     *
+     * It was written for the off-topic case, where there is nothing partial to give. But the model
+     * applied it inside its own subject: asked something it could only half answer, it gave
+     * nothing. A customer asking about yesterday's balance was told what could not be seen and
+     * nothing about what could. "I can see X and Y; the one thing I cannot see is Z" is the answer
+     * that rule was suppressing.
+     */
+    expect(FIN_IDENTITY).not.toMatch(/do not give a partial answer/i);
+    expect(FIN_IDENTITY).toMatch(/give everything around it that you do have/i);
   });
 });
 

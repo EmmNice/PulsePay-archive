@@ -66,7 +66,16 @@ import {
 } from "../adminPermissions";
 import { AIService } from "../ai";
 import { aiConfig } from "../ai/config/AIConfig";
-import { buildFinancialContext } from "../ai/finContext";
+import { buildFinancialContext, dailyClosingBalances } from "../ai/finContext";
+
+/**
+ * How far back Fin's balance history reaches.
+ *
+ * A fortnight answers what customers actually ask — "what did I have yesterday", "how much was
+ * left at the weekend" — without turning the prompt into a ledger. Older than that and the
+ * question is a statement, which the app already produces properly.
+ */
+const BALANCE_HISTORY_DAYS = 14;
 import { upcomingCommitments, type Commitment } from "../fin/recurring";
 import { listBudgets, budgetProgress, setBudget, deleteBudget, BudgetInputError, suggestBudgets, type BudgetProgress, type BudgetSuggestion } from "../fin/budgets";
 import { proposeActions, buildActionInstruction, looksLikeMoneyMovement, spendAmountInQuestion, MONEY_MOVEMENT_REFUSAL } from "../fin/actions";
@@ -76,6 +85,7 @@ import { getMemory, setMemory, forgetMemory, statedMonthlyIncome, MemoryInputErr
 import {
   categorise,
   spendByCategory,
+  netMoneyFlow,
   categoryLabel,
   isSettled,
   BUDGETABLE_CATEGORIES,
@@ -111,7 +121,7 @@ import {
 import { validateDocumentBytes } from "../documentBytes";
 import { scheduleNamePatch, describeNameChangeTime } from "../nameChangeSchedule";
 import { namedPeriods } from "../ai/finPeriods";
-import { lagosMonthName, startOfPreviousLagosMonth } from "../ai/finPeriods.js";
+import { lagosMonthName, startOfLagosDay, startOfPreviousLagosMonth } from "../ai/finPeriods.js";
 import { getDataPlanCatalogue, resolveDataPlan } from "../dataPlans.js";
 import {
   appendTurn,
@@ -19045,6 +19055,51 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         .limit(400);
 
       /*
+       * ── What the balance was on each of the last fortnight's days ──────────────────
+       *
+       * A customer told Fin "as of yesterday I don't even have up to 20k" and was told PulsePay
+       * could not see yesterday's closing balance, and to take it to Support. Every ledger row
+       * carries `available_balance_after`; `statements.ts` already reconstructs opening and
+       * closing balances from exactly this column. The figure was never missing — it was never
+       * passed to Fin.
+       *
+       * Its own query rather than a reuse of `recentTxs`, for two reasons: this needs UNSETTLED
+       * rows as well (a pending debit has already moved what the customer can see, and their
+       * question is about what they could see), and it needs only two columns, so it stays cheap.
+       *
+       * Failure omits the block. A wrong balance history is far worse than none, and Fin's other
+       * answers do not depend on it.
+       */
+      let dailyBalances: Array<{ date: string; closing: number }> | undefined;
+      try {
+        const balanceFloor = startOfLagosDay(
+          new Date(now.getTime() - BALANCE_HISTORY_DAYS * 24 * 60 * 60 * 1000),
+        );
+        const snapshots = await db
+          .select({
+            createdAt: transactions.createdAt,
+            availableBalanceAfter: transactions.availableBalanceAfter,
+          })
+          .from(transactions)
+          .where(
+            and(
+              storage.walletStatementScope(wallet.id),
+              gte(transactions.createdAt, balanceFloor),
+              sql`${transactions.availableBalanceAfter} IS NOT NULL`,
+            ),
+          )
+          // Newest first: `dailyClosingBalances` takes the first snapshot it sees for a date,
+          // which is the last one of that day only if the order is descending.
+          .orderBy(desc(transactions.createdAt), desc(transactions.id))
+          .limit(600);
+
+        const derived = dailyClosingBalances(snapshots, now, BALANCE_HISTORY_DAYS);
+        if (derived.length) dailyBalances = derived;
+      } catch (e: any) {
+        console.error(`[Fin] balance history unavailable (${e?.message}) — answering without it.`);
+      }
+
+      /*
        * The route's job is to decide WHICH of the customer's records Fin may see.
        * Everything after that — prompt, provider, model, redaction, degradation —
        * belongs to the AI layer, so switching provider never touches this file.
@@ -19344,6 +19399,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         // needs enough detail to explain a category, not just total it.
         recentLimit: 40,
         now,
+        dailyBalances,
         commitments,
         vaultBalance,
         budgets: budgetsWithProgress,
@@ -19674,82 +19730,31 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
           : Promise.resolve<SummaryRow[]>([]),
       ]);
 
-      // Compute totals
-      let moneyIn = 0;
-      let moneyOut = 0;
       /*
-       * Counted, not just skipped, so the client can say what the totals leave out. See the
-       * `excluded` key on the response.
-       */
-      let excludedUnsettled = 0;
-      let excludedInternal = 0;
-      /** Refund credits whose original debit was already excluded. See the `refund` branch. */
-      let excludedRefunds = 0;
-      const categoryMap: Record<string, { total: number; count: number }> = {};
-
-      for (const tx of allTxs) {
-        if (!isSettled(tx)) { excludedUnsettled++; continue; }
-        const amount = Math.abs(Number(tx.amount) || 0);
-        const cat = categorise(tx);
-        // Internal: funding a card or a vault moves the customer's money between their own
-        // pockets. Counting it as spending tells them they spent money that is still theirs.
-        if (cat.flow === "internal") { excludedInternal++; continue; }
-
-        /*
-         * ── Refunds cancel an expense; they are not income ──────────────────────
-         *
-         * Previously these were `flow: "in"`, so a ₦2,000 card fee that was charged and
-         * refunded appeared TWICE on one screen: ₦2,000 under "Fees and charges" as money
-         * spent, and ₦2,000 under "Money in" as money earned. Net change came out right,
-         * which is exactly why it survived — the two errors cancelled in the total while
-         * both rows lied.
-         *
-         * `cat.offsets` names the category to subtract from, or is null when the refund's
-         * original debit is ALREADY excluded (a failed bill's debit is flipped to
-         * `refunded`, which `isSettled` drops). Subtracting in that case would drive a
-         * category negative for money that was never counted, so the credit is dropped too
-         * and the pair nets to zero by both legs being absent.
-         */
-        if (cat.flow === "refund") {
-          if (!cat.offsets) { excludedRefunds++; continue; }
-          moneyOut -= amount;
-          const row = (categoryMap[cat.offsets] ??= { total: 0, count: 0 });
-          row.total -= amount;
-          /*
-           * The count is NOT decremented. "1 transaction" describes how many ledger events
-           * the customer can go and look at, and a charge plus its refund is two events that
-           * happened — reporting zero for a row that shows a figure would read as a bug. The
-           * row is hidden entirely when the net reaches zero, which is the case that matters.
-           */
-          row.count++;
-        } else if (cat.flow === "in") {
-          moneyIn += amount;
-        } else {
-          moneyOut += amount;
-          const row = (categoryMap[cat.key] ??= { total: 0, count: 0 });
-          row.total += amount;
-          row.count++;
-        }
-      }
-
-      /*
-       * A refund can arrive in a month whose original charge fell in the previous one, which
-       * would take a category — and the total — below zero. Clamped rather than shown negative:
-       * "you spent −₦2,000 on fees" is not a sentence, and a negative slice cannot be drawn.
+       * Totals, from the shared definition in `fin/categorise.ts`.
        *
-       * The residue is deliberately not carried into the next month. This screen answers "what
-       * did I spend in May", and a cross-month refund genuinely belongs to neither month's
-       * spending; a carry-forward would make one month's figure depend on another's, which is
-       * worse than losing a rounding-scale amount at a boundary.
+       * This was ~50 lines of netting rules living in this handler. They were correct — and
+       * they were the ONLY correct copy, which was the problem: Fin's own context had its own
+       * loop that booked refund credits as expenses, so this endpoint and Fin disagreed about
+       * the same rows on the same screen (header said ₦13,866.00, Fin said ₦27,621.00).
+       *
+       * The rules moved to `netMoneyFlow` unchanged, and Fin reads them too. The reasoning for
+       * each — unsettled, internal, the two refund cases, the clamp at zero — is in its
+       * docblock, where both callers can see it.
        */
-      moneyOut = Math.max(0, moneyOut);
+      const totals = netMoneyFlow(allTxs);
+      const moneyIn = totals.moneyIn;
+      const moneyOut = totals.moneyOut;
+      const excludedUnsettled = totals.excluded.unsettled;
+      const excludedInternal = totals.excluded.internal;
+      const excludedRefunds = totals.excluded.refunds;
 
-      const categoryBreakdown = Object.entries(categoryMap)
-        .map(([category, v]) => ({
-          category,
-          label: categoryLabel(category),
-          total: Math.round(Math.max(0, v.total) * 100) / 100,
-          count: v.count,
+      const categoryBreakdown = totals.categories
+        .map((row) => ({
+          category: row.key,
+          label: categoryLabel(row.key),
+          total: row.total,
+          count: row.count,
           /*
            * One decimal place, share of net outgoing spend.
            *
@@ -19758,42 +19763,18 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
            * exactly 100 either (nothing short of largest-remainder does), but it stops the
            * arithmetic looking wrong at a glance.
            */
-          percentage: moneyOut > 0 ? Math.round((Math.max(0, v.total) / moneyOut) * 1000) / 10 : 0,
-        }))
-        /*
-         * A fully-refunded category is removed, not shown as ₦0.00.
-         *
-         * A zero row with a zero-width bar is a row that asks the customer a question with no
-         * answer — they did not spend anything on it. `> 0.005` rather than `> 0` because the
-         * total is rounded to two decimals below, and a residue of a hundredth of a kobo from
-         * floating-point subtraction would otherwise render as "₦0.00" with a 0.0% share.
-         */
-        .filter((row) => row.total > 0.005)
-        .sort((a, b) => b.total - a.total);
+          percentage: moneyOut > 0 ? Math.round((row.total / moneyOut) * 1000) / 10 : 0,
+        }));
 
-      // Previous period comparison
-      let previousPeriodOut = 0;
-      {
-        // `prevTxs` is already resolved above (empty for period="all"), so the same guard
-        // is expressed by the array being empty rather than by a second query.
-        for (const tx of prevTxs) {
-          if (!isSettled(tx)) continue;
-          const cat = categorise(tx);
-          const amount = Math.abs(Number(tx.amount) || 0);
-          /*
-           * Netted the same way as the current period. Without this the comparison would
-           * measure last month gross against this month net, so refunding a fee would show as
-           * a spending DROP that the customer never made.
-           */
-          if (cat.flow === "refund") {
-            if (cat.offsets) previousPeriodOut -= amount;
-            continue;
-          }
-          if (cat.flow !== "out") continue;
-          previousPeriodOut += amount;
-        }
-        previousPeriodOut = Math.max(0, previousPeriodOut);
-      }
+      /*
+       * The comparison period, netted by the same function — which is the point of it being a
+       * function. Measuring last month gross against this month net would show refunding a fee
+       * as a spending DROP the customer never made.
+       *
+       * `prevTxs` is empty for period="all", so that guard is expressed by the array being
+       * empty rather than by a second query.
+       */
+      const previousPeriodOut = netMoneyFlow(prevTxs).moneyOut;
 
       const changePercent = previousPeriodOut > 0
         ? Math.round(((moneyOut - previousPeriodOut) / previousPeriodOut) * 100)

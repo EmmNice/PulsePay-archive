@@ -460,8 +460,8 @@ describe("buildFinancialContext", () => {
       balance: 0,
       periodLabel: "p",
       transactions: [
-        { amount: 100, type: "airtime", direction: "DEBIT" },
-        { amount: 900, type: "electricity", direction: "DEBIT" },
+        { amount: 100, type: "airtime", direction: "DEBIT", status: "completed" },
+        { amount: 900, type: "electricity", direction: "DEBIT", status: "completed" },
       ],
     });
     expect(ctx.spendingByCategory[0].category).toBe("electricity");
@@ -472,12 +472,33 @@ describe("buildFinancialContext", () => {
       balance: 0,
       periodLabel: "p",
       transactions: [
-        { amount: 100, type: "whatever", direction: "CREDIT" },
-        { amount: 50, type: "topup", direction: null },
+        { amount: 100, type: "whatever", direction: "CREDIT", status: "completed" },
+        { amount: 50, type: "topup", direction: null, status: "completed" },
       ],
     });
     expect(ctx.totalIncome).toBe(150);
     expect(ctx.totalExpenses).toBe(0);
+  });
+
+  it("counts nothing for a row whose outcome is not recorded", () => {
+    /*
+     * The two fixtures above used to carry no `status` at all, and were counted anyway,
+     * because the settled-status check lived in the SQL of the one route that calls this.
+     * The totals now apply it themselves (`netMoneyFlow`), which is deliberate: this
+     * function is shared with `/api/money/summary`, and a total that depends on its caller
+     * having filtered correctly is a total that will eventually be wrong for one of them.
+     *
+     * A row with no status is NOT settled. An unknown outcome must never be reported as
+     * money spent — that is the same rule `isSettled` has always stated, now enforced where
+     * the arithmetic happens rather than upstream of it.
+     */
+    const ctx = buildFinancialContext({
+      balance: 0,
+      periodLabel: "p",
+      transactions: [{ amount: 900, type: "electricity", direction: "DEBIT" }],
+    });
+    expect(ctx.totalExpenses).toBe(0);
+    expect(ctx.spendingByCategory).toEqual([]);
   });
 
   it("caps a long note rather than sending it whole", () => {

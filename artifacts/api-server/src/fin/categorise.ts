@@ -477,6 +477,15 @@ export interface SpendRow {
 
 export interface CategorisableTransaction extends ClassifiableTransaction {
   amount: unknown;
+  /**
+   * The status as recorded, so an aggregator can tell settled money from money in flight.
+   *
+   * Optional because the older aggregators here are given rows already filtered in SQL.
+   * `netMoneyFlow` checks it itself: it is the one function both a route and Fin call, and a
+   * total that silently depends on its caller having filtered correctly is a total that will
+   * eventually be wrong for one of them.
+   */
+  status?: string | null;
   /** A resolved counterparty display name, when the caller has one. */
   counterparty?: string | null;
   /**
@@ -504,6 +513,155 @@ export function spendByCategory(txs: readonly CategorisableTransaction[]): Spend
     acc.set(cat.key, row);
   }
   return [...acc.values()].sort((a, b) => b.total - a.total);
+}
+
+/**
+ * Which way the money went, for display, with refunds on the correct side.
+ *
+ * `isCredit` answers a narrower question — `flow === "in"` — and using it to choose a sign
+ * printed a refund as a DEBIT: a customer's own refund appeared in Fin's transaction list as
+ * `-₦2,000.00 | Bill refund`, money leaving for money that had come back. The categoriser
+ * knows better; only the two-way collapse lost it.
+ *
+ * `internal` follows the ledger's own `direction` column, because a card funding and a card
+ * withdrawal are the same category moving opposite ways and neither is spending.
+ */
+export function moneyDirection(tx: ClassifiableTransaction): "in" | "out" {
+  const flow = categorise(tx).flow;
+  if (flow === "in" || flow === "refund") return "in";
+  if (flow === "internal") {
+    return String(tx.direction ?? "").toUpperCase() === "CREDIT" ? "in" : "out";
+  }
+  return "out";
+}
+
+/**
+ * What was earned, what was actually spent, and what that spending was on.
+ *
+ * ## Why this exists as one function
+ *
+ * There were two definitions of "money out" in this codebase and they disagreed, on the same
+ * screen, six millimetres apart. `/api/money/summary` netted a refund off the spending it
+ * cancelled; Fin's context added the refund credit TO expenses, because its loop was
+ * `if (isCredit) income else expenses` and a `refund` flow is not `in`. So the customer read
+ * "SPENT ₦13,866.00" in the header and, in the bubble directly below it, Fin saying
+ * ₦27,621.00 had left their account — nearly double, on a day whose debits were mostly
+ * failures that had already been refunded.
+ *
+ * Both figures were computed from the same rows by the same categoriser. Nothing was broken
+ * except that the netting rule lived in one caller instead of here. So it lives here now, and
+ * both callers read it: they cannot disagree again without this function being wrong for
+ * everyone at once, which is a bug someone will actually notice.
+ *
+ * ## The rules, and why each one
+ *
+ *   · Unsettled rows are not spending. An unknown outcome must not be reported as money gone.
+ *   · Internal movements are not spending. Funding a card or a vault moves the customer's
+ *     money between their own pockets; counting it tells them they spent what is still theirs.
+ *   · A refund is not income — it is an expense being cancelled. Where its original debit is
+ *     still counted (`offsets` names the category) the refund subtracts from it and the pair
+ *     reaches zero. Where the debit was already excluded (`offsets: null`, a failed bill whose
+ *     row is flipped to `refunded`) the credit is excluded too, because subtracting from
+ *     nothing drives a category negative for money never counted.
+ *   · `moneyOut` and every category row are clamped at zero. A refund can land in a period
+ *     whose charge fell in the one before, and "you spent −₦2,000 on fees" is not a sentence.
+ *
+ * Exclusions are counted rather than silently dropped so a caller can disclose what its
+ * totals leave out.
+ */
+export interface MoneyFlowTotals {
+  moneyIn: number;
+  /** Net spending: gross out, minus refunds of it, never below zero. */
+  moneyOut: number;
+  /** Net spending per category, largest first. Fully-refunded categories are absent. */
+  categories: SpendRow[];
+  excluded: {
+    unsettled: number;
+    internal: number;
+    /** Refund credits whose original debit was already excluded. */
+    refunds: number;
+  };
+  /** Rows that contributed to a total, refunds included. */
+  counted: number;
+}
+
+export function netMoneyFlow(txs: readonly CategorisableTransaction[]): MoneyFlowTotals {
+  let moneyIn = 0;
+  let moneyOut = 0;
+  let counted = 0;
+  const excluded = { unsettled: 0, internal: 0, refunds: 0 };
+  const acc = new Map<string, SpendRow>();
+
+  const rowFor = (key: string, label: string): SpendRow => {
+    const existing = acc.get(key);
+    if (existing) return existing;
+    const created = { key, label, total: 0, count: 0 };
+    acc.set(key, created);
+    return created;
+  };
+
+  for (const tx of txs) {
+    if (!isSettled(tx)) {
+      excluded.unsettled += 1;
+      continue;
+    }
+
+    const cat = categorise(tx);
+    if (cat.flow === "internal") {
+      excluded.internal += 1;
+      continue;
+    }
+
+    const amount = Math.abs(Number(tx.amount) || 0);
+    if (amount === 0) continue;
+
+    if (cat.flow === "refund") {
+      if (!cat.offsets) {
+        excluded.refunds += 1;
+        continue;
+      }
+      moneyOut -= amount;
+      const row = rowFor(cat.offsets, categoryLabel(cat.offsets));
+      row.total -= amount;
+      /*
+       * The count is NOT decremented. It says how many ledger events the customer can go and
+       * look at, and a charge plus its refund is two things that happened — a row showing a
+       * figure against "0 transactions" reads as a bug. The row disappears entirely once the
+       * net reaches zero, which is the case that actually matters.
+       */
+      row.count += 1;
+      counted += 1;
+      continue;
+    }
+
+    if (cat.flow === "in") {
+      moneyIn += amount;
+      counted += 1;
+      continue;
+    }
+
+    moneyOut += amount;
+    const row = rowFor(cat.key, cat.label);
+    row.total += amount;
+    row.count += 1;
+    counted += 1;
+  }
+
+  return {
+    moneyIn: Math.round(moneyIn * 100) / 100,
+    moneyOut: Math.round(Math.max(0, moneyOut) * 100) / 100,
+    /*
+     * `> 0.005` rather than `> 0`: totals are rounded to two decimals, and a residue of a
+     * hundredth of a kobo left by floating-point subtraction would otherwise render as a
+     * "₦0.00" row with a 0.0% share.
+     */
+    categories: [...acc.values()]
+      .map((row) => ({ ...row, total: Math.round(Math.max(0, row.total) * 100) / 100 }))
+      .filter((row) => row.total > 0.005)
+      .sort((a, b) => b.total - a.total),
+    excluded,
+    counted,
+  };
 }
 
 /**

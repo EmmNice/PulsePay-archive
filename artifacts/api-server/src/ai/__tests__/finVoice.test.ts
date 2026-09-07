@@ -607,3 +607,113 @@ describe("twenty scenarios meet the standard", () => {
     expect(balance.reply.length).toBeLessThan(80);
   });
 });
+
+
+/**
+ * The scope block, after being made competence-first.
+ * ─────────────────────────────────────────────────────────────────────────────
+ * The boundary added to `FIN_IDENTITY` did its job — Fin stopped naming providers and stopped
+ * wandering outside money — and cost something nobody had priced. The product owner's report:
+ * Fin was "looking limited", "doing a lot of mistakes and not sounding like before". A customer
+ * asking what their balance was yesterday, or why a figure looked wrong, got one sentence and a
+ * pointer to Support.
+ *
+ * The cause was not that the boundary was too tight. It was that the boundary was the ONLY thing
+ * the section described: a page of prohibitions, ending in a model sentence for refusing. An
+ * assistant given nothing but refusals treats every question as a candidate for one, including
+ * the questions it exists to answer.
+ *
+ * So these tests hold BOTH properties at once, because either alone is a regression:
+ * the prohibitions still stand, and the things Fin must actually answer are stated as its job.
+ */
+describe("Fin's subject is stated as a competence, not only as a limit", () => {
+  const identity = FIN_IDENTITY;
+
+  it("names what it is expected to answer before what it must decline", () => {
+    const forSection = identity.indexOf("## WHAT YOU ARE FOR");
+    const notSection = identity.indexOf("## WHAT IS NOT YOURS");
+    expect(forSection).toBeGreaterThan(-1);
+    expect(notSection).toBeGreaterThan(forSection);
+  });
+
+  it("lists the questions that were being refused as answerable", () => {
+    // Each of these is something a customer asked and did not get.
+    expect(identity).toMatch(/what they had at the end of any recent day/i);
+    expect(identity).toMatch(/arithmetic on their own figures/i);
+    expect(identity).toMatch(/why a figure is not what they expected/i);
+  });
+
+  it("forbids the specific failure that was reported", () => {
+    /*
+     * Being sent to Support for a figure Fin was holding. Stated as a prohibition rather than as
+     * encouragement, because "be helpful" is not actionable and "never send them to Support for
+     * a figure you are holding" is.
+     */
+    expect(identity).toMatch(/never send a customer to Support for a figure you are holding/i);
+    expect(identity).toMatch(/If the answer is in the records you were given, GIVE IT/);
+  });
+
+  it("still keeps every provider and infrastructure detail out", () => {
+    // The reason the block exists. Loosening the subject must not loosen this.
+    expect(identity).toMatch(/never name or describe the banks, processors, providers/i);
+    expect(identity).toMatch(/no knowledge of PulsePay's infrastructure/i);
+    expect(identity).toMatch(/never whose system did what/i);
+  });
+
+  it("still refuses everything outside money, under pressure", () => {
+    expect(identity).toMatch(/not general knowledge, not current affairs/i);
+    expect(identity).toMatch(/Being asked repeatedly is not a reason to answer/i);
+    expect(identity).toMatch(/imagine, role-play or pretend/i);
+  });
+
+  it("separates describing money from describing machinery", () => {
+    /*
+     * The line the old wording blurred. "You do not explain WHY a transaction was refunded" read
+     * as a ban on explaining a refund at all, so a customer asking what happened to their money
+     * got nothing. What must stay unsaid is whose system did it, not that it happened.
+     */
+    expect(identity).toMatch(/returned to your wallet/i);
+    expect(identity).toMatch(/flagged as unconfirmed/i);
+    expect(identity).toMatch(/Describe what happened to their money/i);
+  });
+
+  it("makes Support the place for a person, not the place for a hard question", () => {
+    // Asserted on the identity block rather than the voice standard: `buildFinVoiceStandard`
+    // composes the voice sections, and identity is prepended separately by the prompt builder.
+    expect(identity).toMatch(
+      /Support is for an account someone has to look at, an action you cannot take, and how the app itself works/i,
+    );
+  });
+
+  it("requires an explanation before an escalation", () => {
+    /*
+     * "This does not look right" and "somebody used my account" are different claims, and the
+     * first is usually explained by a refund or an unfinished period. Escalating it unexamined is
+     * how a customer ends up filing a support ticket about arithmetic.
+     */
+    const standard = buildFinVoiceStandard();
+    expect(standard).toMatch(/Answer first, though/);
+    expect(standard).toMatch(/most of the first kind are explained by the records/i);
+  });
+});
+
+describe("the prompt tells Fin how to read a netted figure", () => {
+  it("states that money which came back is not money spent", () => {
+    const prompt = buildFinSystemPrompt(ctx);
+    expect(prompt).toContain("MONEY THAT CAME BACK IS NOT MONEY SPENT");
+    // And forbids the thing it actually did: adding the transaction list up itself.
+    expect(prompt).toMatch(/do not add up the transaction list yourself/i);
+    expect(prompt).toMatch(/never count a refund as an outgoing/i);
+  });
+
+  it("gives it the sentence to say when the netted figure looks too small", () => {
+    /*
+     * The customer's follow-up was "Then why did you say 27621". Fin needs to be able to explain
+     * the gap between the netted figure and the raw debits in their history WITHOUT reaching for
+     * the wrong number to justify itself.
+     */
+    expect(buildFinSystemPrompt(ctx)).toMatch(
+      /appear twice in a transaction list, once going out and once coming back/i,
+    );
+  });
+});
