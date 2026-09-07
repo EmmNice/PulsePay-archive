@@ -227,6 +227,28 @@ const SWERV_CARD_CREATION_MINIMUM_AMOUNT = 1;
  */
 const TYPES_REQUIRING_CARDHOLDER_DETAILS: readonly SwervCardType[] = ["LITE"];
 
+/*
+ * ── KNOWN GAP: nothing reads the constant above ───────────────────────────────
+ *
+ * `createVirtualCard` does not send `phone_number` or `document`, so the constant records a
+ * requirement the code does not satisfy. That was harmless while the default was VISA/DEFAULT and is
+ * not any more: the default is now MASTERCARD, which Swerv only issues as LITE.
+ *
+ * It is stated rather than fixed, deliberately, and this is the evidence for why. Probed against the
+ * live sandbox: `POST /cards` with `type: LITE` and NO phone or document returns 200 and a card id,
+ * exactly as it does with them — so their validator does not enforce it at request time. Every card in
+ * that sandbox then fails asynchronously regardless of issuer, type, currency, amount or whether the
+ * details were sent, which means there is currently no way to observe whether LITE genuinely needs
+ * them.
+ *
+ * Building it blind would mean threading the verified profile into an adapter that deliberately holds
+ * no database access, to satisfy a requirement we cannot confirm exists. The measurement to make first
+ * is Swerv's: once a card in their sandbox reaches ACTIVE, issue one LITE card without these fields. If
+ * it succeeds, delete this constant. If it fails, `submitCustomerKyc` already proves PulsePay holds both
+ * values — the phone is verified at Tier 1 and the document at Tier 2 — so supplying them is a wiring
+ * job, not a data-collection one.
+ */
+
 /**
  * A provider-supplied string, or null if there is nothing usable in it.
  *
@@ -1161,7 +1183,6 @@ export class SwervAdapter implements IPaymentProvider {
     }
 
     const issuer = paymentConfig.swerv.usdCardIssuer as SwervCardIssuer;
-    const type = paymentConfig.swerv.usdCardType as SwervCardType;
 
     const allowedForCurrency = SUPPORTED_COMBINATIONS[currency];
     if (!allowedForCurrency) {
@@ -1178,6 +1199,23 @@ export class SwervAdapter implements IPaymentProvider {
           `${Object.keys(allowedForCurrency).join(", ")}`,
       );
     }
+
+    /*
+     * ── The type is DERIVED when the issuer leaves no choice ──────────────────
+     *
+     * `usdCardType` returns null when unset, and this table is the authority on what is legal. USD
+     * Mastercard supports LITE and nothing else, so there is nothing for an operator to decide —
+     * and making them decide it was a trap: setting `SWERV_USD_CARD_ISSUER=MASTERCARD` alone left
+     * the type at its old `DEFAULT` and this function then refused the pairing it had just been
+     * asked for. Switching to the brand PulsePay actually sells broke card issuance.
+     *
+     * An explicit setting is still honoured and still validated below, so VISA's three types remain
+     * a real choice. Only the case with one legal answer is filled in.
+     */
+    const configured = paymentConfig.swerv.usdCardType as SwervCardType | null;
+    const type: SwervCardType =
+      configured ?? (allowedTypes.length === 1 ? allowedTypes[0]! : "DEFAULT");
+
     if (!allowedTypes.includes(type)) {
       throw new ValidationError(
         PROVIDER,

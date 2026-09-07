@@ -213,13 +213,39 @@ export const paymentConfig = Object.freeze({
      * and a document; COOPERATE requires company data PulsePay does not hold for
      * individual customers). `SwervAdapter` validates the pairing before sending.
      */
+    /**
+     * MASTERCARD, because that is the card programme PulsePay contracted.
+     *
+     * This defaulted to VISA, on the reasoning that VISA/DEFAULT is the only USD combination needing
+     * no extra identity payload. That is true of Swerv's API and false of our agreement: PulsePay's
+     * USD product is a Mastercard, so the default was quietly requesting a brand we do not sell.
+     *
+     * `SWERV_USD_CARD_ISSUER=VISA` still overrides it, so this is a default and not a lock.
+     */
     get usdCardIssuer() {
-      const v = (process.env.SWERV_USD_CARD_ISSUER ?? "VISA").toUpperCase();
-      return v === "MASTERCARD" ? "MASTERCARD" : "VISA";
+      const v = (process.env.SWERV_USD_CARD_ISSUER ?? "MASTERCARD").toUpperCase();
+      return v === "VISA" ? "VISA" : "MASTERCARD";
     },
-    get usdCardType() {
-      const v = (process.env.SWERV_USD_CARD_TYPE ?? "DEFAULT").toUpperCase();
-      return v === "LITE" || v === "COOPERATE" ? v : "DEFAULT";
+    /**
+     * `null` means "derive it from the issuer", and that is the point.
+     *
+     * This used to default to `"DEFAULT"` independently of the issuer, which made an illegal pairing
+     * reachable by setting one variable: Swerv's USD Mastercard supports LITE and nothing else, so
+     * `SWERV_USD_CARD_ISSUER=MASTERCARD` on its own produced
+     *
+     *     Swerv does not support USD/MASTERCARD/DEFAULT
+     *
+     * from our own adapter — an operator switching to the brand we actually sell would have broken
+     * card issuance and been told it was a support problem.
+     *
+     * Two independent variables that must agree is a configuration trap. When an issuer has exactly
+     * one legal type there is nothing to configure, so `resolveCardProduct` fills it in; an explicit
+     * value is still honoured and still validated, so a genuine choice (VISA has three) is unaffected.
+     */
+    get usdCardType(): string | null {
+      const raw = (process.env.SWERV_USD_CARD_TYPE ?? "").trim().toUpperCase();
+      if (!raw) return null;
+      return raw === "LITE" || raw === "COOPERATE" || raw === "DEFAULT" ? raw : null;
     },
 
     /**
