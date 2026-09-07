@@ -882,6 +882,19 @@ export class SwervAdapter implements IPaymentProvider {
       if (!profile.address?.city) missing.push("address.city");
       if (!profile.address?.state) missing.push("address.state");
       if (!profile.address?.postalCode) missing.push("address.postalCode");
+      /*
+       * The identity DOCUMENT, required when upgrading a customer who already holds tier-1 KYC —
+       * which is every customer PulsePay registers, because `createCustomer` submits tier 1 inline.
+       *
+       * Measured, because the requirement is invisible from the outside: submitting `tier: "FULL"`
+       * with no document to a customer created by a bare `POST /customers` is ACCEPTED, and the
+       * identical body to a customer who already has tier-1 KYC is rejected with
+       * `Key: 'CustomerKycInput.Tier2.Document' Error:Field validation for 'Document' failed on the
+       * 'required' tag`. The two differ only in the customer's prior state, so the same payload
+       * passing in a probe and failing in production is exactly what happened here.
+       */
+      if (!profile.documentType) missing.push("documentType");
+      if (!profile.documentNumber) missing.push("documentNumber");
 
       if (missing.length) {
         /*
@@ -916,6 +929,24 @@ export class SwervAdapter implements IPaymentProvider {
         city: profile.address!.city,
         state: profile.address!.state,
         postal_code: profile.address!.postalCode,
+        /*
+         * `{ type, number }` nested under `document`, and not one of the flatter spellings.
+         *
+         * Established by walking the plausible shapes against the live sandbox on 2026-09-07. This
+         * one returned `{"message":"Customer kyc submitted successfully"}` and moved the customer to
+         * `status: APPROVED, tier: TWO`. The alternatives were not needed once this passed, but the
+         * shapes tried and rejected before it are worth naming so nobody re-derives them:
+         * `document` as a bare string, `document_type` + `document_number`, a top-level `document`
+         * beside `information`, a `tier2: { document }` block, and `identity_type` +
+         * `identity_number`.
+         *
+         * `type` is PulsePay's provider-neutral name for the ID — NIN, DRIVERS_LICENSE, VOTERS_CARD,
+         * PASSPORT — mapped from 9PSB's numeric code in `kycSync.mapIdType`.
+         */
+        document: {
+          type: profile.documentType,
+          number: profile.documentNumber,
+        },
       };
 
       const body: Record<string, unknown> = {
