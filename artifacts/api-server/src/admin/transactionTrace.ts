@@ -222,6 +222,15 @@ export interface BillReconciliationTrace {
   providerStatus: string | null;
   /** Our reading of it, which is the thing the customer is shown. */
   pulsepayStatus: string;
+  /**
+   * The prepaid electricity token, and when it arrived.
+   *
+   * On the trace because "did the customer actually receive what they paid for" is the first question
+   * in an electricity dispute, and for a vend settled asynchronously the ledger status does not answer
+   * it — a row can be `completed` with no token, which is a customer debited for nothing they can use.
+   */
+  meterToken: string | null;
+  meterTokenAt: string | null;
   reconciliationStatus: string | null;
   reconciliationNote: string | null;
   lastRequeryAt: string | null;
@@ -429,6 +438,8 @@ async function buildBillReconciliation(
     providerReference: ledger.gatewayTransactionReference ?? null,
     providerStatus: ledger.providerStatus ?? null,
     pulsepayStatus: ledger.status,
+    meterToken: ledger.meterToken ?? null,
+    meterTokenAt: ledger.meterTokenAt ? new Date(ledger.meterTokenAt).toISOString() : null,
     reconciliationStatus: ledger.reconciliationStatus ?? null,
     reconciliationNote: ledger.reconciliationNote ?? null,
     lastRequeryAt: ledger.lastRequeryAt ? new Date(ledger.lastRequeryAt).toISOString() : null,
@@ -791,6 +802,13 @@ export function traceToCsv(trace: TransactionTrace): string {
       lastRequeryAt: b.lastRequeryAt,
       requeryAttempts: b.requeryAttempts,
       providerCostNote: b.providerCostNote,
+      /*
+       * The token goes in the export because this file is what gets attached to a customer complaint,
+       * and "we vended and here is the token we delivered" is the whole answer to an electricity
+       * dispute. It is already visible to anyone entitled to run a trace.
+       */
+      meterToken: b.meterToken,
+      meterTokenAt: b.meterTokenAt,
     });
     push("bill_customer_debit", b.customerDebit);
     push("bill_provider_cost", b.providerCost);

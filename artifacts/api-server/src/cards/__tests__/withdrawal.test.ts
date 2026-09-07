@@ -131,7 +131,9 @@ beforeAll(async () => {
       last_requery_at               timestamp,
       requery_attempts              integer NOT NULL DEFAULT 0,
       provider_status               text,
-      reconciliation_note           text
+      reconciliation_note           text,
+      meter_token                   text,
+      meter_token_at                timestamp
     );
     -- Every column the drizzle model selects — drizzle's bare .select() reads
     -- every declared column, and a partial table fails the whole query rather

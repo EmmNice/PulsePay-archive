@@ -153,7 +153,9 @@ async function resetDb() {
       last_requery_at               timestamp,
       requery_attempts              integer NOT NULL DEFAULT 0,
       provider_status               text,
-      reconciliation_note           text
+      reconciliation_note           text,
+      meter_token                   text,
+      meter_token_at                timestamp
     );
     -- The UNIQUE index below is the idempotency guarantee under test.
     CREATE TABLE card_failures (

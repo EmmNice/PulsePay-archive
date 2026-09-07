@@ -100,7 +100,9 @@ beforeAll(async () => {
       last_requery_at               timestamp,
       requery_attempts              integer NOT NULL DEFAULT 0,
       provider_status               text,
-      reconciliation_note           text
+      reconciliation_note           text,
+      meter_token                   text,
+      meter_token_at                timestamp
     );
     CREATE TABLE subscriptions (
       id serial PRIMARY KEY,

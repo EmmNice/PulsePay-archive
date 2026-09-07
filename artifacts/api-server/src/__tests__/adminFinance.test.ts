@@ -65,7 +65,9 @@ beforeAll(async () => {
       last_requery_at               timestamp,
       requery_attempts              integer NOT NULL DEFAULT 0,
       provider_status               text,
-      reconciliation_note           text
+      reconciliation_note           text,
+      meter_token                   text,
+      meter_token_at                timestamp
     );
     CREATE TABLE bank_transfers (
       id serial PRIMARY KEY, user_id text, wallet_id integer,
