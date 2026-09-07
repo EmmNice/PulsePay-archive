@@ -58,7 +58,9 @@ import {
   pendingRequest,
   pendingReviewNotice,
   requestFormData,
-  validateConsent,
+  validateAuthorisationLetter,
+  AUTHORISATION_LETTER_POINTS,
+  AUTHORISATION_LETTER_SUMMARY,
   scheduledNameChangeOf,
   scheduledNameText,
   statusPresentation,
@@ -113,13 +115,17 @@ export default function NameChangeScreen() {
 
   const changeRequestsQuery = useQuery<{
     requests: ChangeRequestSummary[];
-    consent?: { required?: boolean; statement?: string };
+    authorisationLetter?: { required?: boolean; summary?: string; mustInclude?: readonly string[] };
   }>({
     queryKey: ['/api/profile/change-requests'],
     queryFn: () =>
       api.get<{
         requests: ChangeRequestSummary[];
-        consent?: { required?: boolean; statement?: string };
+        authorisationLetter?: {
+          required?: boolean;
+          summary?: string;
+          mustInclude?: readonly string[];
+        };
       }>('/api/profile/change-requests'),
     staleTime: 30 * 1000,
   });
@@ -214,39 +220,43 @@ export default function NameChangeScreen() {
    * still malformed wastes that trip. The button stays disabled for either.
    */
   /*
-   * ── The consent the bank asks for ──────────────────────────────────────────
+   * ── The customer's signed letter of authorisation ──────────────────────────
    *
-   * 9PSB have no rename API. A name correction on the account they hold is done by their operations
-   * team, from an e-mail carrying the customer's evidence AND the customer's own authority for the
-   * change. PulsePay collected the evidence and never collected the authority, so requests could not
-   * be progressed — the bank will not change a name on somebody's account because a fintech asked.
+   * The authority for the change, in the customer's own words. A name correction changes the name on
+   * a real account, so the instruction has to come from the person whose account it is.
    *
-   * The address defaults to the one on file and stays editable: it is the address the BANK will write
-   * to, and a customer whose account e-mail is stale would otherwise consent to being contacted
-   * somewhere they cannot read.
+   * This replaced a consent tick-box and an e-mail field. Both were the wrong instrument: a tick
+   * records that a screen was passed, not that anybody instructed anything, and the wording it asked
+   * customers to agree to had PulsePay forwarding their documents to somebody else and warned them a
+   * third party might get in touch. PulsePay holds the account and makes the correction itself. The
+   * letter is addressed to us, and nothing on this screen suggests otherwise.
+   *
+   * A second attachment rather than a second screen: the customer is already here with a document in
+   * their hand, and splitting the two uploads across steps is how one of them gets forgotten.
    */
-  const [consentAgreed, setConsentAgreed] = useState(false);
+  const [requestLetter, setRequestLetter] = useState<{
+    uri: string;
+    name: string;
+    type: string;
+    size?: number;
+  } | null>(null);
+
   /*
-   * The wording, from the server. Falling back to the same sentence rather than to nothing: an older
-   * build must still show a customer what they are agreeing to, and a blank consent box is worse than
-   * a duplicated string.
+   * Guidance from the server, with the same list as a local fallback.
+   *
+   * Falling back to the same points rather than to nothing: a customer on an older build is about to
+   * write a letter by hand, and an empty checklist means they write the wrong one and have to do it
+   * twice. A parity test pins the two copies equal.
    */
-  const consentStatement =
-    changeRequestsQuery.data?.consent?.statement ??
-    'I confirm that the name details I have given are mine and correct, and that the document ' +
-      'I have attached is genuine. I authorise PulsePay to send this request and my supporting ' +
-      'document to the bank that holds my account number, so they can correct the name on it. ' +
-      'I understand the bank may contact me at my email address to confirm this request.';
-  const [consentEmail, setConsentEmail] = useState('');
-  useEffect(() => {
-    // Seeded once the profile is known, and never overwritten afterwards so an edit survives a refetch.
-    setConsentEmail((current) => current || (user?.email ?? ''));
-  }, [user?.email]);
+  const letterPoints =
+    changeRequestsQuery.data?.authorisationLetter?.mustInclude ?? AUTHORISATION_LETTER_POINTS;
+  const letterSummary =
+    changeRequestsQuery.data?.authorisationLetter?.summary ?? AUTHORISATION_LETTER_SUMMARY;
 
   const firstProblem =
     draftProblem ??
     validateDocument(requestDoc, requestDocType) ??
-    validateConsent({ email: consentEmail, agreed: consentAgreed });
+    validateAuthorisationLetter(requestLetter);
 
   /*
    * Multipart, not JSON.
@@ -259,12 +269,18 @@ export default function NameChangeScreen() {
   const submitRequest = useMutation({
     mutationFn: () => {
       if (!requestDoc) throw new Error('Attach proof of the correction before submitting.');
+      if (!requestLetter) {
+        throw new Error('Attach your signed letter of authorisation before submitting.');
+      }
       return api.uploadForm(
         '/api/profile/change-requests',
-        requestFormData(requestDraft, currentDetails, requestDoc, requestDocType, {
-          email: consentEmail,
-          agreed: consentAgreed,
-        }),
+        requestFormData(
+          requestDraft,
+          currentDetails,
+          requestDoc,
+          requestDocType,
+          requestLetter,
+        ),
       );
     },
     onSuccess: () => {
@@ -273,8 +289,10 @@ export default function NameChangeScreen() {
       setRequestTouched(false);
       setRequestError(null);
       // Cleared with the rest of the form. A retained attachment would be silently reused
-      // by the next request the customer opened.
+      // by the next request the customer opened — and reusing a LETTER would be worse than
+      // reusing a proof, because it would carry the previous request's instruction.
       setRequestDoc(null);
+      setRequestLetter(null);
       Alert.alert('Request submitted', 'Our compliance team will review it. Nothing has changed yet.');
     },
     onError: (err: unknown) => {
@@ -369,7 +387,15 @@ export default function NameChangeScreen() {
    * The size and extension checks are `validateDocument`'s, shared with web, so a file this
    * screen accepts is one the server will accept.
    */
-  const attachProof = async (source: ProofSourceId) => {
+  /*
+   * One picker for both attachments.
+   *
+   * `target` says which slot the result lands in. Copying this function for the letter would mean
+   * two permission flows, two normalisers and two sets of copy to keep in step — and the one that
+   * got less attention would be the letter, which is the attachment that actually carries the
+   * customer's authority.
+   */
+  const attachDocument = async (source: ProofSourceId, target: 'proof' | 'letter') => {
     setRequestError(null);
 
     /*
@@ -401,7 +427,7 @@ export default function NameChangeScreen() {
         source === 'camera' ? 'Camera access needed' : 'Photo access needed',
         source === 'camera'
           ? 'PulsePay needs your camera so you can photograph your ID. You can enable it in Settings.'
-          : 'PulsePay needs access to your photos so you can attach your ID. You can enable it in Settings.',
+          : 'PulsePay needs access to your photos so you can attach your document. You can enable it in Settings.',
       );
       return;
     }
@@ -422,9 +448,16 @@ export default function NameChangeScreen() {
      * caused by our own naming rather than by anything the customer did.
      */
     const picked = proofFromAsset(result.assets[0]!);
-    const problem = validateDocument(picked, requestDocType);
+    const problem =
+      target === 'proof'
+        ? validateDocument(picked, requestDocType)
+        : validateAuthorisationLetter(picked);
     if (problem) {
       setRequestError(problem.message);
+      return;
+    }
+    if (target === 'letter') {
+      setRequestLetter(picked);
       return;
     }
     setRequestDoc(picked);
@@ -451,7 +484,7 @@ export default function NameChangeScreen() {
           with no idea that a person reads it or how long that takes.
         */}
         <Text style={[styles.intro, { color: colors.mutedForeground }]}>
-          Your name and date of birth are on your bank account, so a person checks every change.
+          Your name and date of birth are on your PulsePay account, so a person checks every change.
           Nothing changes until it is approved.
         </Text>
 
@@ -560,7 +593,7 @@ export default function NameChangeScreen() {
             {showRequest && (
               <View style={styles.nameForm}>
                 <Text style={[styles.requestSub, { color: colors.mutedForeground }]}>
-                  These details are on your bank account, so a person checks each change. Nothing
+                  These details are on your PulsePay account, so a person checks each change. Nothing
                   changes until it is approved.
                 </Text>
                 <LabeledInput
@@ -671,7 +704,7 @@ export default function NameChangeScreen() {
                     {availableProofSources().map((source) => (
                       <TouchableOpacity
                         key={source.id}
-                        onPress={() => attachProof(source.id)}
+                        onPress={() => attachDocument(source.id, 'proof')}
                         style={[styles.proofButton, { borderColor: colors.border }]}
                         testID={`button-attach-proof-${source.id}`}
                       >
@@ -719,12 +752,19 @@ export default function NameChangeScreen() {
                   colors={colors}
                 />
                 {/*
-                  ── Authority, not paperwork ────────────────────────────────────────────
-                  Placed last, after the customer has seen exactly what they are asking to change:
-                  consenting to something before you have read it is not consent. The statement text
-                  comes from the server (`consent.statement` on the change-requests contract) and is
-                  stored verbatim on the request, so what a customer agreed to can always be shown
-                  again — a version number would not survive the first revision of the wording.
+                  ── Letter of authorisation ─────────────────────────────────────────────
+                  Placed last, after the customer has seen exactly what they are asking to change,
+                  because the letter has to state the corrected spelling and they need it in front
+                  of them to write it.
+
+                  A second attachment, and deliberately not a tick-box. The version this replaced
+                  asked the customer to agree to a statement and give an e-mail address a third
+                  party would write to — neither of which is an instruction, and the third party was
+                  not something a PulsePay customer should have been reading about at all. This is
+                  their letter, addressed to us.
+
+                  The checklist comes from the server so the guidance on screen and the rule the
+                  reviewer applies are the same list.
                 */}
                 <View
                   style={[
@@ -733,51 +773,70 @@ export default function NameChangeScreen() {
                   ]}
                 >
                   <View style={styles.requestHeaderRow}>
-                    <Feather name="mail" size={15} color={colors.primary} />
+                    <Feather name="edit-3" size={15} color={colors.primary} />
                     <Text style={[styles.proofTitle, { color: colors.foreground }]}>
-                      Your authorisation
+                      Letter of authorisation
                     </Text>
                   </View>
                   <Text style={[styles.requestHint, { color: colors.mutedForeground }]}>
-                    {consentStatement}
+                    {letterSummary}
                   </Text>
 
-                  <LabeledInput
-                    label="Email the bank should use"
-                    value={consentEmail}
-                    onChangeText={setConsentEmail}
-                    onBlur={() => setRequestTouched(true)}
-                    colors={colors}
-                  />
-
-                  <TouchableOpacity
-                    onPress={() => {
-                      setConsentAgreed((v) => !v);
-                      setRequestTouched(true);
-                    }}
-                    style={styles.consentRow}
-                    accessibilityRole="checkbox"
-                    accessibilityState={{ checked: consentAgreed }}
-                    accessibilityLabel="I authorise PulsePay to send this request to my bank"
-                    testID="checkbox-name-change-consent"
-                  >
-                    <View
-                      style={[
-                        styles.consentBox,
-                        {
-                          borderColor: consentAgreed ? colors.primary : colors.border,
-                          backgroundColor: consentAgreed ? colors.primary : 'transparent',
-                        },
-                      ]}
-                    >
-                      {consentAgreed ? (
-                        <Feather name="check" size={13} color={colors.primaryForeground} />
-                      ) : null}
+                  <Text style={[styles.proofLabel, { color: colors.mutedForeground }]}>
+                    Your letter must include
+                  </Text>
+                  {letterPoints.map((point) => (
+                    <View key={point} style={styles.letterPointRow}>
+                      <Feather name="check" size={13} color={colors.primary} />
+                      <Text
+                        style={[styles.letterPointText, { color: colors.foreground }]}
+                      >
+                        {point}
+                      </Text>
                     </View>
-                    <Text style={[styles.consentText, { color: colors.foreground }]}>
-                      I agree, and I authorise PulsePay to send this request to my bank.
+                  ))}
+
+                  <View style={styles.proofActions}>
+                    {availableProofSources().map((source) => (
+                      <TouchableOpacity
+                        key={source.id}
+                        onPress={() => attachDocument(source.id, 'letter')}
+                        style={[styles.proofButton, { borderColor: colors.border }]}
+                        testID={`button-attach-letter-${source.id}`}
+                      >
+                        <Feather name={source.icon} size={15} color={colors.primary} />
+                        <Text style={[styles.proofButtonText, { color: colors.foreground }]}>
+                          {source.label}
+                        </Text>
+                      </TouchableOpacity>
+                    ))}
+                  </View>
+
+                  {requestLetter ? (
+                    <View style={styles.requestHeaderRow}>
+                      <Feather name="check-circle" size={15} color={colors.success} />
+                      <Text
+                        style={[styles.proofAttached, { color: colors.foreground }]}
+                        numberOfLines={1}
+                        testID="text-letter-attached"
+                      >
+                        {requestLetter.name}
+                      </Text>
+                      <TouchableOpacity
+                        onPress={() => setRequestLetter(null)}
+                        testID="button-remove-letter"
+                      >
+                        <Text style={[styles.requestLink, { color: colors.primary }]}>Remove</Text>
+                      </TouchableOpacity>
+                    </View>
+                  ) : (
+                    <Text
+                      style={[styles.requestHint, { color: colors.mutedForeground }]}
+                      testID="letter-limits-note"
+                    >
+                      {proofFormatsNote()}
                     </Text>
-                  </TouchableOpacity>
+                  )}
                 </View>
 
                 {draftedChanges.length > 0 && (
@@ -972,6 +1031,14 @@ const styles = StyleSheet.create({
   proofButton: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, borderWidth: 1, borderStyle: 'dashed', borderRadius: 12, height: 44 },
   proofButtonText: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 12.5 },
   proofAttached: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 12, flex: 1 },
+  /** One line of the "your letter must include" checklist. */
+  letterPointRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 8, marginTop: 6 },
+  letterPointText: {
+    flex: 1,
+    fontFamily: 'PlusJakartaSans_400Regular',
+    fontSize: 13,
+    lineHeight: 19,
+  },
   consentRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 10, marginTop: 12 },
   /* 20px and square: a tick target smaller than this is missed on a phone, and a round one reads as
      a radio button, i.e. as one of several choices rather than a single agreement. */

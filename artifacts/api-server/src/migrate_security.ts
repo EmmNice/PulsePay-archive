@@ -231,26 +231,27 @@ export async function runMigrations() {
        * enforceable rather than a habit somebody has to remember.
        */
       /*
-       * ── The customer's consent, because the bank asks for it by e-mail ──────
+       * ── The customer's signed letter of authorisation ────────────────────────
        *
-       * 9PSB do not expose a rename API. A name correction on the account they hold is done by
-       * their operations team, from an e-mail carrying the customer's evidence AND the customer's
-       * own authority to make the change. PulsePay collected the evidence and never collected the
-       * authority — so every forwarded request was PulsePay asserting on a customer's behalf, which
-       * is exactly what a bank cannot accept for a change of name.
+       * The authority for a name correction, as a DOCUMENT rather than a tick-box: a short letter
+       * the customer writes, signs and dates, asking PulsePay to correct the name on their account.
+       * Held apart from `document_key` because the two answer different questions — that one is
+       * evidence of the correct spelling, this one is the instruction to act on it — and a reviewer
+       * needs both in front of them.
        *
-       * Three columns, deliberately not one boolean:
-       *   `consent_email`     — the address the customer confirmed at the moment of consent. Copied
-       *                         onto the row rather than read from `users` at forwarding time,
-       *                         because an e-mail changed afterwards must not silently rewrite what
-       *                         was consented to.
-       *   `consent_given_at`  — when. A consent with no timestamp is not evidence of anything.
-       *   `consent_statement` — the exact wording agreed to, stored verbatim. The text will be
-       *                         revised; a row must always be able to show what THIS customer saw.
+       * `consent_email`, `consent_given_at` and `consent_statement` below came first and are now
+       * unread. They are LEFT IN PLACE rather than dropped: rows carrying them are real history, and
+       * a destructive migration over an authority record to save three nullable columns is a bad
+       * trade. The statements stay so a database created from scratch still matches one that has
+       * been through both versions — a schema that differs by deployment age is how a query starts
+       * working on staging and failing in production.
        *
-       * Nullable, because rows submitted before this existed are still reviewable — but the handler
-       * requires all three for anything new.
+       * They were replaced for two reasons. A tick-box records that a screen was passed, not that a
+       * person instructed anything. And the wording it asked customers to agree to described
+       * PulsePay forwarding their documents to somebody else — PulsePay is the account provider and
+       * applies this change itself, so that framing was simply untrue.
        */
+      "ALTER TABLE profile_change_requests ADD COLUMN IF NOT EXISTS authorisation_letter_key text",
       "ALTER TABLE profile_change_requests ADD COLUMN IF NOT EXISTS consent_email text",
       "ALTER TABLE profile_change_requests ADD COLUMN IF NOT EXISTS consent_given_at timestamp",
       "ALTER TABLE profile_change_requests ADD COLUMN IF NOT EXISTS consent_statement text",

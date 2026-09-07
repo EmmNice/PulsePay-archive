@@ -3305,28 +3305,34 @@ export const profileChangeRequests = pgTable("profile_change_requests", {
   /** NIN_SLIP | VOTERS_CARD | PASSPORT | DRIVERS_LICENCE | COURT_AFFIDAVIT | OTHER */
   documentType: text("document_type"),
   /**
-   * The customer's own authority for the change, which the bank requires by e-mail.
+   * Storage KEY for the customer's signed letter of authorisation — never a public URL.
    *
-   * 9PSB expose no rename API: a name correction on the account they hold is performed by their
-   * operations team from an e-mail carrying the customer's evidence AND the customer's consent.
-   * PulsePay collected the evidence and never collected the consent, so anything forwarded was
-   * PulsePay asserting a change on a customer's behalf — which is precisely what a bank will not
-   * accept for a change of name.
+   * ## The authority for the change, in the customer's own words
    *
-   * The address is COPIED onto the row at the moment of consent rather than read from `users` when
-   * the request is forwarded. An e-mail changed in between must not silently rewrite what was
-   * agreed to, and the forwarded packet has to be able to say which address authorised it.
+   * Held separately from `document_key` because the two documents answer different questions and a
+   * reviewer needs both. `document_key` is EVIDENCE — a NIN slip or affidavit showing the correct
+   * spelling. This is the INSTRUCTION: a short letter the customer writes, signs and dates, asking
+   * PulsePay to correct the name on their account.
+   *
+   * ## Replaces consent_email / consent_given_at / consent_statement
+   *
+   * Those three columns held a tick-box and an e-mail address. They are dropped from the model (not
+   * from the database — an audit trail should outlive the mechanism that produced it) for two
+   * reasons:
+   *
+   *  - **A tick-box is not an instruction.** It records that a screen was passed. A signed, dated
+   *    letter in the customer's handwriting is the thing that can be produced years later and still
+   *    mean what it meant.
+   *  - **The wording was wrong about who PulsePay is.** The statement the customer agreed to had
+   *    PulsePay forwarding their documents elsewhere and described a third party contacting them.
+   *    PulsePay is the customer's account provider; it reviews this request and applies the change
+   *    itself. The copy now says that, and the letter is addressed to PulsePay.
+   *
+   * Served to administrators through the same 60-second HMAC-signed token as `document_key`, and
+   * for the same reason: a durable URL to a signed customer letter is a standing disclosure that
+   * outlives the review and cannot be revoked.
    */
-  consentEmail: text("consent_email"),
-  consentGivenAt: timestamp("consent_given_at"),
-  /**
-   * The exact wording the customer agreed to, stored verbatim.
-   *
-   * Not a version number and not a boolean. This text will be revised, and a row from six months
-   * ago must still be able to show what THAT customer saw — which is the only form of consent worth
-   * having when the question is later "what did they actually authorise".
-   */
-  consentStatement: text("consent_statement"),
+  authorisationLetterKey: text("authorisation_letter_key"),
   /**
    * Why verification failed, for operators only.
    *

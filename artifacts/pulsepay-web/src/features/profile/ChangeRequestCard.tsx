@@ -18,7 +18,7 @@ import { toUserMessage } from "@/lib/errors";
 import { formatDate } from "@/lib/formatDate";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Clock, CheckCircle2, XCircle, Pencil, X, Upload, FileCheck2, ShieldCheck, Mail } from "lucide-react";
+import { Clock, CheckCircle2, XCircle, Pencil, X, Upload, FileCheck2, ShieldCheck, PenLine, Check } from "lucide-react";
 import { API_BASE } from "@/lib/apiBase";
 import {
   approvedChangeNotYetVisible,
@@ -34,7 +34,9 @@ import {
   validateDraft,
   validateDocument,
   requestFormData,
-  validateConsent,
+  validateAuthorisationLetter,
+  AUTHORISATION_LETTER_POINTS,
+  AUTHORISATION_LETTER_SUMMARY,
   DOCUMENT_ACCEPT_ATTRIBUTE,
   DOCUMENT_TYPE_OPTIONS,
   REASON_MAX_LENGTH,
@@ -52,17 +54,9 @@ const TONE_CLASSES: Record<string, string> = {
 
 export function ChangeRequestCard({
   current,
-  accountEmail,
   scheduledNameSource,
 }: {
   current: CurrentDetails;
-  /**
-   * The customer's e-mail on file, as the default for the consent.
-   *
-   * Passed in rather than added to `CurrentDetails`: that type is the set of fields a change request
-   * can ASK to change, and the e-mail is not one of them — it is the address the bank will write to.
-   */
-  accountEmail?: string | null;
   /** The auth user, for its `pendingName*` columns. See `scheduledNameChangeOf`. */
   scheduledNameSource?: {
     pendingFirstName?: string | null;
@@ -78,19 +72,19 @@ export function ChangeRequestCard({
   const [documentFile, setDocumentFile] = useState<File | null>(null);
   const [documentType, setDocumentType] = useState<string>("NIN_SLIP");
   /*
-   * ── The consent the bank asks for ────────────────────────────────────────────
+   * ── The customer's signed letter of authorisation ────────────────────────────
    *
-   * 9PSB have no rename API: a correction on the account they hold is done by their operations team,
-   * from an e-mail carrying the customer's evidence AND their own authority for the change. Without
-   * it the request cannot be progressed, so the server requires it and this collects it.
+   * The authority for the change, in the customer's own words. A name correction changes the name on
+   * a real account, so the instruction has to come from the person whose account it is.
    *
-   * The address defaults to the one on file and stays editable — it is the address the BANK will
-   * write to, and a customer whose account e-mail is stale would otherwise consent to being contacted
-   * somewhere they cannot read.
+   * This replaced a consent tick-box and an e-mail field. Both were the wrong instrument: a tick
+   * records that a screen was passed, not that anybody instructed anything, and the wording it asked
+   * customers to agree to had PulsePay forwarding their documents to somebody else and warned them a
+   * third party might get in touch. PulsePay holds the account and makes the correction itself.
    */
-  const [consentAgreed, setConsentAgreed] = useState(false);
-  const [consentEmail, setConsentEmail] = useState<string>(accountEmail ?? "");
+  const [letterFile, setLetterFile] = useState<File | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const letterInputRef = useRef<HTMLInputElement | null>(null);
 
   const { data } = useQuery<{ requests: ChangeRequestSummary[] }>({
     queryKey: ["/api/profile/change-requests"],
@@ -163,6 +157,9 @@ export function ChangeRequestCard({
   const submit = useMutation({
     mutationFn: async () => {
       if (!documentFile) throw new Error("Attach proof of the correction before submitting.");
+      if (!letterFile) {
+        throw new Error("Attach your signed letter of authorisation before submitting.");
+      }
       /*
        * Raw fetch, not `apiRequest`: that helper JSON-stringifies its body and sets
        * `Content-Type: application/json`, so it cannot carry a file. This mirrors the
@@ -172,10 +169,7 @@ export function ChangeRequestCard({
       const res = await fetch(`${API_BASE}/api/profile/change-requests`, {
         method: "POST",
         credentials: "include",
-        body: requestFormData(draft, current, documentFile, documentType, {
-          email: consentEmail,
-          agreed: consentAgreed,
-        }),
+        body: requestFormData(draft, current, documentFile, documentType, letterFile),
       });
       const body = await res.json();
       if (!res.ok) throw Object.assign(new Error(body.message || "Request failed"), { body });
@@ -189,7 +183,9 @@ export function ChangeRequestCard({
       // submit reads as though the attachment is still pending, and re-opening the form
       // would silently reuse a document the customer thinks they have already sent.
       setDocumentFile(null);
+      setLetterFile(null);
       if (fileInputRef.current) fileInputRef.current.value = "";
+      if (letterInputRef.current) letterInputRef.current.value = "";
       toast({
         title: "Correction request submitted",
         description: "Our compliance team will review it. Nothing has changed yet.",
@@ -216,7 +212,9 @@ export function ChangeRequestCard({
       setOpen(false);
       setTouched(false);
       setDocumentFile(null);
+      setLetterFile(null);
       if (fileInputRef.current) fileInputRef.current.value = "";
+      if (letterInputRef.current) letterInputRef.current.value = "";
       toast({ title: "Request withdrawn", description: "You can submit a new one now." });
     },
     onError: (e: any) =>
@@ -234,7 +232,7 @@ export function ChangeRequestCard({
   const firstProblem =
     problem ??
     validateDocument(documentFile, documentType) ??
-    validateConsent({ email: consentEmail, agreed: consentAgreed });
+    validateAuthorisationLetter(letterFile);
 
   /*
    * ── A name change that is authorised but not live yet ──────────────────────
@@ -350,7 +348,7 @@ export function ChangeRequestCard({
         {open && (
           <div className="px-5 pb-5 space-y-3 border-t border-border/40">
             <p className="text-xs text-muted-foreground pt-3">
-              These details are on your bank account, so a person checks each change. Nothing
+              These details are on your PulsePay account, so a person checks each change. Nothing
               changes until it is approved.
             </p>
 
@@ -520,52 +518,66 @@ export function ChangeRequestCard({
               first render.
             */}
             {/*
-              ── Authority, not paperwork ──────────────────────────────────────
-              Last, after the customer has seen what they are asking to change: consenting to
-              something before reading it is not consent. The wording is the server's own — see
-              `CONSENT_STATEMENT` — and is stored verbatim on the request, so what a customer agreed
-              to can always be shown again.
+              ── Letter of authorisation ───────────────────────────────────────
+              Last, after the customer has seen exactly what they are asking to change, because the
+              letter has to state the corrected spelling and they need it in front of them.
+
+              A second attachment, and deliberately not a tick-box. The version this replaced asked
+              the customer to agree to a statement and give an e-mail address a third party would
+              write to — neither of which is an instruction, and the third party was not something a
+              PulsePay customer should have been reading about at all. This is their letter,
+              addressed to us.
             */}
             <div className="rounded-xl border border-border/60 bg-muted/40 p-4 space-y-3">
               <div className="flex items-center gap-2">
-                <Mail className="w-4 h-4 text-primary" />
-                <p className="font-semibold text-sm">Your authorisation</p>
+                <PenLine className="w-4 h-4 text-primary" />
+                <p className="font-semibold text-sm">Letter of authorisation</p>
               </div>
               <p className="text-xs text-muted-foreground leading-relaxed">
-                I confirm that the name details I have given are mine and correct, and that the
-                document I have attached is genuine. I authorise PulsePay to send this request and my
-                supporting document to the bank that holds my account number, so they can correct the
-                name on it. I understand the bank may contact me at my email address to confirm this
-                request.
+                {AUTHORISATION_LETTER_SUMMARY}
               </p>
-              <div className="space-y-1.5">
-                <Label htmlFor="consent-email" className="text-xs">
-                  Email the bank should use
-                </Label>
-                <Input
-                  id="consent-email"
-                  type="email"
-                  value={consentEmail}
-                  onChange={(e) => setConsentEmail(e.target.value)}
-                  onBlur={() => setTouched(true)}
-                  data-testid="input-consent-email"
-                />
+              <div className="space-y-1">
+                <p className="text-caption font-bold text-muted-foreground uppercase tracking-wider">
+                  Your letter must include
+                </p>
+                <ul className="space-y-1" data-testid="letter-requirements">
+                  {AUTHORISATION_LETTER_POINTS.map((point) => (
+                    <li key={point} className="flex items-start gap-2 text-xs">
+                      <Check className="w-3.5 h-3.5 text-primary shrink-0 mt-0.5" />
+                      <span>{point}</span>
+                    </li>
+                  ))}
+                </ul>
               </div>
-              <label className="flex items-start gap-2.5 cursor-pointer">
-                <input
-                  type="checkbox"
-                  className="mt-0.5 h-4 w-4 rounded border-border accent-primary"
-                  checked={consentAgreed}
-                  onChange={(e) => {
-                    setConsentAgreed(e.target.checked);
-                    setTouched(true);
-                  }}
-                  data-testid="checkbox-name-change-consent"
-                />
-                <span className="text-xs leading-relaxed">
-                  I agree, and I authorise PulsePay to send this request to my bank.
+              <input
+                ref={letterInputRef}
+                type="file"
+                accept={DOCUMENT_ACCEPT_ATTRIBUTE}
+                className="sr-only"
+                id="change-request-letter"
+                onChange={(e) => {
+                  setLetterFile(e.target.files?.[0] ?? null);
+                  setTouched(true);
+                }}
+                data-testid="input-change-letter"
+              />
+              <label
+                htmlFor="change-request-letter"
+                className="flex items-center gap-2 h-11 px-3 rounded-xl border border-dashed border-border cursor-pointer hover:bg-muted/50 transition-colors"
+                data-testid="label-change-letter"
+              >
+                {letterFile ? (
+                  <FileCheck2 className="w-4 h-4 text-success shrink-0" />
+                ) : (
+                  <Upload className="w-4 h-4 text-muted-foreground shrink-0" />
+                )}
+                <span className="text-sm text-foreground truncate">
+                  {letterFile ? letterFile.name : "Upload your signed letter"}
                 </span>
               </label>
+              <p className="text-caption text-muted-foreground" data-testid="letter-limits-note">
+                PNG, JPG, PDF (Max 5MB)
+              </p>
             </div>
 
             {touched && firstProblem && (
