@@ -142,26 +142,50 @@ describe('toUserMessage never shows the raw HTTP string', () => {
      * The reassurance is the point. A customer who reads this does not need to contact support,
      * and a fallback would send them there.
      */
-    const stated = 'Data bundle could not be delivered. You have been refunded.';
+    const stated = 'We could not complete this data purchase. Your wallet has been refunded.';
     expect(toUserMessage(apiError(502, { message: stated, refunded: true }), 'bill')).toBe(stated);
   });
 
   it('does not mistake a legitimate message that merely mentions a failure', () => {
-    const stated = 'This payment failed at the biller. Your wallet was not charged.';
+    const stated = 'This payment did not go through. Your wallet was not charged.';
     expect(toUserMessage(apiError(502, { message: stated }), 'bill')).toBe(stated);
   });
 });
 
 describe('the indeterminate copy stays honest', () => {
-  it('does not tell the customer to try again', () => {
+  it('does not invite a retry', () => {
     /*
-     * Retrying is the wrong instinct while the outcome is unknown — it is how one purchase
-     * becomes two debits. Pinned because "please try again" is the reflex ending for error copy.
+     * Retrying is the wrong instinct while the outcome is unknown — it is how one purchase becomes
+     * two debits. Pinned because "please try again" is the reflex ending for error copy.
+     *
+     * Asserted as the PROPERTY rather than a literal phrase. It used to require the exact words
+     * "do not try again", which then failed when the copy was rewritten to
+     * "there is no need to try again" — a change that improves the tone (a bank does not issue
+     * orders to a customer who has done nothing wrong) while achieving the identical outcome. A test
+     * pinned to one wording turns every copy improvement into a red build for no safety gain.
+     *
+     * So: it must not ASK them to try again, and it must say something that removes the impulse.
      */
-    expect(INDETERMINATE_DEBIT_MESSAGE).toMatch(/do not try again/i);
+    expect(INDETERMINATE_DEBIT_MESSAGE).not.toMatch(/please try again|try again (now|later|shortly)/i);
+    expect(INDETERMINATE_DEBIT_MESSAGE).toMatch(/no need to try again|do not try again/i);
   });
 
   it('claims neither success nor failure', () => {
     expect(INDETERMINATE_DEBIT_MESSAGE).not.toMatch(/\b(successful|refunded|completed successfully)\b/i);
+  });
+
+  it('does not describe PulsePay as waiting on somebody else', () => {
+    /*
+     * The copy used to read "We sent your payment but did not get a confirmation back" — a bank
+     * describing itself as a courier, and telling the customer there is an unnamed third party we
+     * are waiting on. Who we buy from is our supply chain and none of their concern.
+     *
+     * A tier-1 bank shows an unsettled payment as in progress and carries the uncertainty itself.
+     */
+    expect(INDETERMINATE_DEBIT_MESSAGE).not.toMatch(
+      /partner|provider|biller|third part|confirmation back|we cannot say|did not (get|hear)/i,
+    );
+    // And it must still name the state honestly rather than going silent about it.
+    expect(INDETERMINATE_DEBIT_MESSAGE).toMatch(/progress|completing|confirming/i);
   });
 });

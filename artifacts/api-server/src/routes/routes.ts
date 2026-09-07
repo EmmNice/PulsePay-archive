@@ -1791,7 +1791,7 @@ export async function registerRoutes(
         phoneNumber: input.phoneNumber,
       });
       if (delivery.status === "refunded") {
-        { res.status(502).json({ message: delivery.message || "Airtime could not be delivered. You have been refunded.", refunded: true }); return; }
+        { res.status(502).json({ message: delivery.message || "We could not complete this airtime purchase. Your wallet has been refunded.", refunded: true }); return; }
       }
       // Not refunded → money committed. Record commission (the discount margin) + notify.
       const airtimeCommission = koboToNumber(airtimeCommissionKobo);
@@ -2145,7 +2145,7 @@ export async function registerRoutes(
         phoneNumber: isBroadband ? (u?.phone || undefined) : destination,
       });
       if (delivery.status === "refunded") {
-        { res.status(502).json({ message: delivery.message || "Data bundle could not be delivered. You have been refunded.", refunded: true }); return; }
+        { res.status(502).json({ message: delivery.message || "We could not complete this data purchase. Your wallet has been refunded.", refunded: true }); return; }
       }
       // Not refunded → money committed. Record commission margin if configured.
       const dataCommission = koboToNumber(dataCommissionKobo);
