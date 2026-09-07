@@ -268,10 +268,34 @@ describe("KYC failures do not echo identity documents back", () => {
 });
 
 describe("provider diagnostics are admin-only", () => {
-  for (const route of ["/api/diag/allawee", "/api/diag/psb", "/api/diag/kyc-provider"]) {
-    it(`${route} requires an admin`, () => {
-      const decl = routes.split("\n").find((l) => l.includes(`app.get("${route}"`));
-      expect(decl, `${route} not registered`).toBeTruthy();
+  /*
+   * Matched on the route name appearing in the registration line, not on `app.get("<path>"`.
+   *
+   * These are now registered at TWO paths each — `["/api/diag/psb", "/api/admin/diag/psb"]` — because
+   * the admin session cookie is scoped to `Path=/api/admin`, so a browser never sent it to
+   * `/api/diag/*` and every one of these answered 401 to a signed-in super-admin. The gating property
+   * this group exists to check is unchanged; only the shape of the declaration moved.
+   */
+  for (const route of ["allawee", "psb", "kyc-provider", "swerv", "vtpass"]) {
+    it(`/api/diag/${route} requires an admin`, () => {
+      const decl = routes
+        .split("\n")
+        .find((l) => l.includes("app.get(") && l.includes(`"/api/diag/${route}"`));
+      expect(decl, `/api/diag/${route} not registered`).toBeTruthy();
+      expect(decl).toContain("isAuthenticated");
+      expect(decl).toContain("isAdminMiddleware");
+    });
+
+    it(`/api/admin/diag/${route} is reachable and equally gated`, () => {
+      /*
+       * The alias is the actual fix. Without it these diagnostics cannot be opened in a browser at
+       * all, which is the only way anybody uses them — and it must carry the same gate, or the fix
+       * would have created an ungated copy of an admin-only endpoint.
+       */
+      const decl = routes
+        .split("\n")
+        .find((l) => l.includes("app.get(") && l.includes(`"/api/admin/diag/${route}"`));
+      expect(decl, `/api/admin/diag/${route} alias missing`).toBeTruthy();
       expect(decl).toContain("isAuthenticated");
       expect(decl).toContain("isAdminMiddleware");
     });
@@ -288,8 +312,8 @@ describe("provider diagnostics are admin-only", () => {
     // They are `const` arrow functions; referencing one before its declaration is
     // a temporal-dead-zone error thrown at route-registration time, i.e. at boot.
     const middlewareAt = routes.indexOf("const isAdminMiddleware");
-    for (const route of ["/api/diag/allawee", "/api/diag/psb", "/api/diag/kyc-provider"]) {
-      expect(routes.indexOf(`app.get("${route}"`), route).toBeGreaterThan(middlewareAt);
+    for (const route of ["allawee", "psb", "kyc-provider"]) {
+      expect(routes.indexOf(`"/api/diag/${route}"`), route).toBeGreaterThan(middlewareAt);
     }
   });
 });

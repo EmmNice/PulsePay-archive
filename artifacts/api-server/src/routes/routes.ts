@@ -3040,7 +3040,23 @@ export async function registerRoutes(
    * middleware is a `const` declared further down — referencing it earlier is a
    * temporal-dead-zone error at registration time.
    */
-  app.get("/api/diag/allawee", isAuthenticated, isAdminMiddleware, async (_req, res) => {
+  /*
+   * ── These are registered at BOTH paths, and that is a bug fix ─────────────
+   *
+   * The admin session cookie is scoped to `Path=/api/admin` (ADMIN_SESSION_PATH in
+   * admin-session.ts). A browser therefore never sends it to `/api/diag/...`, so every one of these
+   * provider diagnostics answered `401 ADMIN_2FA_REQUIRED` to a fully signed-in super-admin — for
+   * the whole time they have existed.
+   *
+   * They were written to be opened in a browser tab while debugging a provider. They could not be.
+   * The twelve diagnostics under `/api/admin/diag/*` worked fine, which is what made this look like
+   * a login problem rather than a path problem.
+   *
+   * Both paths are kept rather than moving them: `/api/diag/*` may be referenced in runbooks or hit
+   * by a script with a bearer token, where the cookie path is irrelevant. Express accepts an array,
+   * so this is one registration serving two URLs — not a duplicate handler that can drift.
+   */
+  app.get(["/api/diag/allawee", "/api/admin/diag/allawee"], isAuthenticated, isAdminMiddleware, async (_req, res) => {
     const configured = allawee.allaweeEnabled;
     const auth = configured
       ? await allawee.testConnection()
@@ -3083,7 +3099,7 @@ export async function registerRoutes(
    * business id — so a business id shorter than 32 characters silently breaks PAN decryption
    * while authenticating perfectly well.
    */
-  app.get("/api/diag/swerv", isAuthenticated, isAdminMiddleware, async (_req, res) => {
+  app.get(["/api/diag/swerv", "/api/admin/diag/swerv"], isAuthenticated, isAdminMiddleware, async (_req, res) => {
     const { paymentConfig: cfg } = await import("../payment/config/PaymentConfig.js");
     const { PaymentProviderFactory } = await import("../payment/PaymentProviderFactory.js");
     const { cardProviderNameFor } = await import("../cards/provider-routing.js");
@@ -3149,7 +3165,7 @@ export async function registerRoutes(
     });
   });
 
-  app.get("/api/diag/psb", isAuthenticated, isAdminMiddleware, async (_req, res) => {
+  app.get(["/api/diag/psb", "/api/admin/diag/psb"], isAuthenticated, isAdminMiddleware, async (_req, res) => {
     const waasConfigured = psbWaas.psbWaasEnabled;
     const vasConfigured = psbVas.psbVasEnabled;
     const [waasAuth, vasAuth] = await Promise.all([
@@ -3187,7 +3203,7 @@ export async function registerRoutes(
    * Returns boolean presence of each required environment variable.
    * Useful for diagnosing why BVN verification is not responding.
    */
-  app.get("/api/diag/kyc-provider", isAuthenticated, isAdminMiddleware, async (_req, res) => {
+  app.get(["/api/diag/kyc-provider", "/api/admin/diag/kyc-provider"], isAuthenticated, isAdminMiddleware, async (_req, res) => {
     const envVars = {
       PSB_WAAS_USERNAME:      !!process.env.PSB_WAAS_USERNAME,
       PSB_WAAS_PASSWORD:      !!process.env.PSB_WAAS_PASSWORD,
@@ -3587,7 +3603,36 @@ export async function registerRoutes(
         /* How many records the backfill left incomplete, so the console can prompt for them. */
         incomplete: profiles.filter((p) => p.department === "UNASSIGNED" && p.isAdminNow).length,
       });
-    } catch (e: any) { internalError(res, e, "Failed to load admin staff"); }
+    } catch (e: any) {
+      /*
+       * ── This one reports WHY, unlike every other handler ──────────────────
+       *
+       * `internalError` logs the stack server-side and returns a generic sentence. That is right for
+       * a customer-facing route, and it made this screen undebuggable: it showed "Could not load the
+       * staff roll" and the actual reason was only in container logs nobody can read from outside.
+       *
+       * This surface is super-admin only and reads no customer data, so the Postgres error code and
+       * message are safe to return here and turn a guessing game into one look. `code`/`constraint`
+       * are what actually identify the fault — a missing table reads as 42P01, a missing column as
+       * 42703 — and neither carries any customer information.
+       *
+       * Deliberately not a general change to `internalError`. Widening that would leak schema detail
+       * from every route on the platform.
+       */
+      console.error("[AdminStaff] failed to load the staff roll:", e?.stack ?? e?.message ?? e);
+      res.status(500).json({
+        message: "Failed to load admin staff",
+        reason: String(e?.message ?? e).slice(0, 300),
+        pgCode: e?.code ?? null,
+        pgDetail: e?.detail ?? null,
+        hint:
+          e?.code === "42P01"
+            ? "admin_profiles does not exist — the migration did not run. Check the boot log for [AdminProfiles]."
+            : e?.code === "42703"
+              ? "a column is missing from admin_profiles — the migration ran against an older shape."
+              : null,
+      });
+    }
   });
 
   /*
@@ -21938,7 +21983,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
    * offline the moment the float runs out, and without this the first sign would be a customer's
    * failed top-up.
    */
-  app.get("/api/diag/vtpass", isAuthenticated, isAdminMiddleware, async (_req, res) => {
+  app.get(["/api/diag/vtpass", "/api/admin/diag/vtpass"], isAuthenticated, isAdminMiddleware, async (_req, res) => {
     const cfg = paymentConfig.vtpass;
     const out: Record<string, unknown> = {
       configured: cfg.enabled,
