@@ -294,6 +294,22 @@ export interface IPaymentProvider {
   readonly cardPinCurrencies?: readonly string[];
 
   /**
+   * Whether this issuer can list and revoke the merchants holding billing access to a card.
+   *
+   * Declared rather than discovered, for the same reason as `cardPinCurrencies`: every adapter has
+   * a `listMerchantTokens` method because the interface requires one, and an adapter without the
+   * capability throws `UnsupportedOperationError` from it. Attempting the call to find out means a
+   * customer taps "Connected Subscriptions" and is shown an error — which is precisely what
+   * happened. Swerv has no such API, so a Swerv card was answering a deliberate
+   * `UNSUPPORTED_OPERATION` that `internalError` then laundered into "Something went wrong on our
+   * side. Please try again".
+   *
+   * Undefined reads as FALSE. Under-promising hides a row; over-promising shows a customer a
+   * feature that errors on every tap.
+   */
+  readonly supportsMerchantTokens?: boolean;
+
+  /**
    * When a withdrawal from this issuer is actually settled.
    *
    * `"SYNCHRONOUS"` — a successful `withdrawFromVirtualCard` means the funds have moved.

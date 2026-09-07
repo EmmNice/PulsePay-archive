@@ -113,7 +113,42 @@ describe("money movement requires the finance role", () => {
     expect(moneyRoutes.length).toBeGreaterThanOrEqual(8);
   });
 
+  /**
+   * Exempt for launch, deliberately, and only this one.
+   *
+   * `PATCH /api/admin/users/:userId/balance` lost its finance-role gate at the product owner's
+   * explicit instruction — twice — because the restriction was unusable rather than strict. Neither
+   * admin account holds `is_finance_admin` or `is_super_admin`, and every admin gate answers a
+   * uniform 404 by policy, so the console showed "Error / Not found" for a route that exists on a
+   * customer that exists. Dual control then needed a SECOND finance-role admin to approve, which no
+   * account could be, so there was no path through it from the UI at all.
+   *
+   * An allowlist rather than a deleted assertion: the rule still holds for every other money route,
+   * the hole is named here, and the test below refuses to let it be a quiet one.
+   */
+  const PRE_LAUNCH_FINANCE_ROLE_EXEMPT = new Set(["patch /api/admin/users/:userId/balance"]);
+
   for (const r of moneyRoutes) {
+    const key = `${r.verb} ${r.path}`;
+    if (PRE_LAUNCH_FINANCE_ROLE_EXEMPT.has(key)) {
+      it(`${r.verb.toUpperCase()} ${r.path} is exempt for launch, and says so where it matters`, () => {
+        // Still admin-only, still behind admin 2FA and the IP allowlist.
+        expect(r.line).toContain("isAdminMiddleware");
+        // The removal is explained at the route, points at what restores it, and is on the checklist.
+        const at = routes.indexOf(r.line);
+        const preamble = routes.slice(Math.max(0, at - 2400), at);
+        expect(preamble).toMatch(/PRE-LAUNCH/);
+        expect(preamble).toMatch(/RESTORE BEFORE GO-LIVE/);
+        const checklist = readFileSync(
+          join(__dirname, "../../../../.kiro/steering/go-live-checklist.md"),
+          "utf8",
+        );
+        expect(checklist).toContain("PATCH /api/admin/users/:userId/balance");
+        expect(checklist).toContain("isFinanceAdminMiddleware");
+      });
+      continue;
+    }
+
     it(`${r.verb.toUpperCase()} ${r.path} requires the finance role`, () => {
       expect(r.line).toContain("isFinanceAdminMiddleware");
     });

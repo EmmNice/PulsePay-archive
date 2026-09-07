@@ -401,7 +401,6 @@ describe("the wiring", () => {
   const appendOnly = readFileSync(join(__dirname, "../migrate_fraud.ts"), "utf8");
 
   for (const [route, key] of [
-    ['app.patch("/api/admin/users/:userId/balance"', "USER_BALANCE_ADJUST"],
     ['app.patch("/api/admin/users/:userId/suspend"', "USER_UNSUSPEND"],
     ['app.patch("/api/admin/velocity"', "VELOCITY_LIMITS_UPDATE"],
   ] as const) {
@@ -413,10 +412,44 @@ describe("the wiring", () => {
     });
   }
 
-  it("mounts dual control after the role gate, not instead of it", () => {
+  it("balance adjustment is OFF dual control for launch, and says so", () => {
+    /*
+     * `USER_BALANCE_ADJUST` was in the list above. It is out at the product owner's explicit
+     * instruction — twice — because the restriction was unusable rather than strict: neither admin
+     * account holds `is_finance_admin`, so the role gate answered the uniform 404 ("Error / Not
+     * found" in the console), and dual control then needed a second finance-role admin to approve,
+     * which no account could be. There was no path through it from the UI.
+     *
+     * This test is not a rubber stamp. It holds the removal to three conditions:
+     *   1. the route is still admin-only,
+     *   2. the removal is marked as pre-launch and points at the checklist that restores it,
+     *   3. the policy entry survives in `fourEyes.ts`, so restoring is putting middleware back and
+     *      nothing else.
+     */
     const at = routes.indexOf('app.patch("/api/admin/users/:userId/balance"');
+    expect(at, "route not found").toBeGreaterThan(-1);
     const line = routes.slice(at, routes.indexOf("\n", at));
-    expect(line.indexOf("isFinanceAdminMiddleware")).toBeLessThan(line.indexOf("dualControl("));
+    expect(line).toContain("isAdminMiddleware");
+    expect(line).not.toContain("dualControl(");
+
+    const preamble = routes.slice(Math.max(0, at - 2400), at);
+    expect(preamble).toMatch(/PRE-LAUNCH/);
+    expect(preamble).toMatch(/RESTORE BEFORE GO-LIVE/);
+    expect(preamble).toMatch(/go-live-checklist/);
+  });
+
+  it("the adjustment is still attributed to the admin who made it", () => {
+    // Removing the approval requirement must not remove the record. This is the one control that
+    // cannot be restored retrospectively.
+    const at = routes.indexOf('app.patch("/api/admin/users/:userId/balance"');
+    const body = routes.slice(at, at + 4200);
+    expect(body).toContain('auditLog(req, "BALANCE_CREDIT"');
+    expect(body).toContain('auditLog(req, "BALANCE_DEBIT"');
+  });
+
+  it("the dual-control policy for it survives, so restoring is one line", () => {
+    const fourEyes = readFileSync(join(__dirname, "../fourEyes.ts"), "utf8");
+    expect(fourEyes).toContain("USER_BALANCE_ADJUST");
   });
 
   it("claims execution with a conditional UPDATE on the APPROVED state", () => {

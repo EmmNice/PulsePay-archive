@@ -68,6 +68,14 @@ interface VirtualCard {
    * for online, card-not-present use.
    */
   issuerHoldsPin?: boolean;
+  /**
+   * Whether this card's issuer can list and revoke merchant billing access.
+   *
+   * False for a Swerv-issued card — Swerv has no merchant-token API — so the Connected
+   * Subscriptions row is hidden rather than opening a screen that can only error. Read as
+   * `=== false`, never truthily: an older server omits the field.
+   */
+  supportsMerchantTokens?: boolean;
   onlinePaymentsEnabled?: boolean;
   contactlessEnabled?: boolean;
   spendingLimitUsd?: string | null;
@@ -2802,7 +2810,15 @@ export default function VirtualCards() {
                 </button>
 
                 
-                {/* ── Card PIN ── */}
+                {/*
+                  ── Card PIN: not offered when the issuer holds none ──────────────
+                  Swerv have confirmed there is no PIN-management API for USD Visa or Mastercard
+                  virtual cards. The capability was already known here and was spent on wording,
+                  while the row still walked a customer through choosing and confirming four digits
+                  that nothing they will ever touch can validate. `=== false` so a response from an
+                  older server does not hide a working feature on a naira card.
+                */}
+                {card.issuerHoldsPin === false ? null : (
                 <button
                   className="w-full flex items-center gap-3 px-3 py-3.5 rounded-xl hover:bg-accent transition-colors text-left"
                   onClick={() => { setView({ screen: "card-pin", card }); setSettingsOpen(false); setCardPinStep("enter"); setCardPinValue(""); setCardPinConfirm(""); setCardPinError(""); }}
@@ -2814,19 +2830,19 @@ export default function VirtualCards() {
                   <div className="flex-1">
                     <p className="font-semibold text-sm">Card PIN</p>
                     {/*
-                      "for POS & ATM" is only true when the issuer holds the PIN. On a USD
-                      card it advertised a capability the product does not have.
+                      No `issuerHoldsPin` branch left: the row only renders when the issuer holds the
+                      PIN, so "for POS & ATM" is true wherever this is read.
                     */}
                     <p className="text-xs text-muted-foreground">
                       {card.hasCardPin
-                        ? card.issuerHoldsPin === false
-                          ? "Change your PulsePay card PIN"
-                          : "Change your card PIN for POS & ATM"
-                        : "Set a PIN to authorise card payments"}
+                        ? "Change your card PIN for POS & ATM"
+                        : "Set a PIN for POS & ATM payments"}
                     </p>
                   </div>
                   <ChevronRight className="w-4 h-4 text-muted-foreground" />
                 </button>
+
+                )}
 
                 {/* ── Card Controls ── */}
                 <button
@@ -2860,7 +2876,15 @@ export default function VirtualCards() {
                   <ChevronRight className="w-4 h-4 text-muted-foreground" />
                 </button>
 
-                {/* Connected Subscriptions / Merchant Controls */}
+                {/*
+                  ── Connected Subscriptions: only where the issuer can answer ─────
+                  Swerv has no merchant-token API, so this opened a screen whose only possible
+                  outcome was "Something went wrong on our side. Please try again" — a retry prompt
+                  for the impossible, and an invitation to raise a support ticket about a feature the
+                  card does not have. Freezing the card stops every charge on it and is a real
+                  provider call.
+                */}
+                {card.supportsMerchantTokens === false ? null : (
                 <button
                   className="w-full flex items-center gap-3 px-3 py-3.5 rounded-xl hover:bg-muted transition-colors text-left"
                   onClick={() => { setSettingsOpen(false); setView({ screen: "merchants", card }); }}
@@ -2875,6 +2899,8 @@ export default function VirtualCards() {
                   </div>
                   <ChevronRight className="w-4 h-4 text-muted-foreground" />
                 </button>
+
+                )}
 
                 {/* Support */}
                 <button

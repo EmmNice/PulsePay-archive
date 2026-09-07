@@ -95,6 +95,7 @@ import {
 } from "./swerv/cardDetails.js";
 import { readBillingAddress } from "./swerv/billingAddress.js";
 import {
+  describesAlreadyInTargetState,
   intendedStatusAfter,
   mapSwervCardStatus,
   mapSwervTransactionStatus,
@@ -1081,6 +1082,15 @@ export class SwervAdapter implements IPaymentProvider {
   // Merchant Tokens — not offered by Swerv
   // ══════════════════════════════════════════════════════════════════════════
 
+  /**
+   * Declared so the product can stop OFFERING this, rather than offering it and failing.
+   *
+   * The methods below throw by design, and that was surfacing to customers as "Something went wrong
+   * on our side. Please try again" on their own Connected Subscriptions screen — a retry prompt for
+   * an API that does not exist. `merchantTokensSupported` reads this and the row is hidden.
+   */
+  readonly supportsMerchantTokens = false;
+
   async listMerchantTokens(_cardId: string): Promise<MerchantTokenDTO[]> {
     throw new UnsupportedOperationError(PROVIDER, "listMerchantTokens");
   }
@@ -1406,6 +1416,27 @@ export class SwervAdapter implements IPaymentProvider {
       // provider contradicted.
       return { cardId, status: intendedStatusAfter(operation) };
     } catch (err) {
+      /*
+       * "That is already the case" is not a failure.
+       *
+       * Swerv refuses `POST /cards/{id}/unfreeze` on a card that is not frozen, with a 400 reading
+       * "card is already unfrozen". PulsePay read that as the unfreeze having failed, left the row
+       * in `unfreeze_pending` — which `cardStateOf` reports as FROZEN BY YOU — and retried on a
+       * backoff that grew into hours. A customer's ACTIVE card was displayed as frozen, with both
+       * controls hidden, by the very error that said it was not frozen.
+       *
+       * These calls ask for a STATE, not for an event. If the provider says the card is already in
+       * it, the intent is satisfied and there is nothing to retry. See
+       * `describesAlreadyInTargetState` for why the phrase must agree with the operation.
+       */
+      const message = err instanceof Error ? err.message : String(err);
+      if (describesAlreadyInTargetState(operation, message)) {
+        console.log(
+          `[Swerv] ${operation} on ${cardId}: provider reports it is already ` +
+            `${intendedStatusAfter(operation)} — treating as settled`,
+        );
+        return { cardId, status: intendedStatusAfter(operation) };
+      }
       throw this.fail(err, `${operation}VirtualCard`);
     }
   }

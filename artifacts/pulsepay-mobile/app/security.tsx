@@ -273,7 +273,14 @@ export default function SecurityCenterScreen() {
           <Row
             icon="credit-card"
             title="Card PIN"
-            subtitle="Set per card, for ATM, POS and online card payments"
+            /*
+              Was "Set per card, for ATM, POS and online card payments", which is only true of a
+              naira card. There is no issuer PIN for a dollar card at all — the row on the card
+              itself is now hidden for those — so this account-level pointer must not promise one
+              either. It is card-agnostic and cannot know which cards the customer holds, so it says
+              where to look rather than what a PIN will do.
+            */
+            subtitle="Set per card, where your card supports one"
             onPress={() => router.push('/(tabs)/cards')}
             colors={colors}
           />

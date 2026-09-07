@@ -548,6 +548,9 @@ export class AllaweeAdapter implements IPaymentProvider {
 
   // ── Merchant Tokens ────────────────────────────────────────────────────────
 
+  /** Allawee does expose these, so the Connected Subscriptions row is real for its cards. */
+  readonly supportsMerchantTokens = true;
+
   async listMerchantTokens(cardId: string): Promise<MerchantTokenDTO[]> {
     // In mock mode there are no linked accounts, and there is no honest way to
     // invent any. An empty list is the truth for a card that cannot be charged.

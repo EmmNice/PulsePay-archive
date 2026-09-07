@@ -253,3 +253,58 @@ export function isFundingCategory(rawCategory: unknown): boolean {
   const category = canonical(rawCategory);
   return category === "funding" || category === "fund";
 }
+
+
+/**
+ * Is this provider error really just "that is already the case"?
+ *
+ * ## The bug this exists for
+ *
+ * A customer froze their dollar card, then could not unfreeze it, and could not freeze it again
+ * either. The card face read FROZEN BY YOU and both controls had vanished.
+ *
+ * What the ledger and the provider actually said:
+ *
+ *     PulsePay: status=unfreeze_pending  providerStatus=frozen  sync=FAILED
+ *               lastError="unfreezeVirtualCard: card is already unfrozen"
+ *     Swerv:    GET /cards/card_19Lrk… → { "status": "ACTIVE" }
+ *
+ * The card was ACTIVE at the issuer the whole time. Swerv refuses `POST /cards/{id}/unfreeze` on a
+ * card that is not frozen, with a 400 — and PulsePay read that 400 as "the unfreeze failed", left
+ * the row in `unfreeze_pending`, and then `cardStateOf` reported `unfreeze_pending` as
+ * FROZEN_BY_CUSTOMER. So a perfectly usable card was displayed as frozen and made unusable by the
+ * very error that said it was not frozen.
+ *
+ * ## Why "already" is success
+ *
+ * These three operations are requests for a STATE, not for an event: freeze means "let this card be
+ * frozen". If the provider says it already is, the intent is satisfied and there is nothing to
+ * retry — retrying is what produced four failed attempts and an exponential backoff measured in
+ * hours. This is the same reasoning `lifecycle.transition` already applies locally when a card is
+ * in the target settled state; it simply had no way to recognise the provider saying it.
+ *
+ * ## Why the match is per-operation and narrow
+ *
+ * The phrase has to agree with the operation that produced it. "Already unfrozen" in response to a
+ * FREEZE is not success — it is the provider contradicting us, which must stay a failure so the
+ * reconciler investigates. Matching "already" alone would silently settle a card into whatever we
+ * happened to be asking for.
+ */
+export function describesAlreadyInTargetState(
+  operation: "freeze" | "unfreeze" | "terminate",
+  message: string | null | undefined,
+): boolean {
+  const text = String(message ?? "").toLowerCase();
+  if (!text.includes("already")) return false;
+
+  switch (operation) {
+    case "freeze":
+      // Swerv's own wording is "card is already frozen"; the others cover the vocabulary its
+      // status endpoint uses for the same state, in case the error text follows it.
+      return /already\s+(?:been\s+)?(?:frozen|blocked|locked|suspended|inactive)/.test(text);
+    case "unfreeze":
+      return /already\s+(?:been\s+)?(?:unfrozen|unblocked|active|activated|enabled)/.test(text);
+    case "terminate":
+      return /already\s+(?:been\s+)?(?:terminated|deleted|closed|cancelled|canceled)/.test(text);
+  }
+}

@@ -141,33 +141,46 @@ describe('card PIN: promise only what the issuer accepted', () => {
     expect(webCards).toMatch(/issuerHoldsPin/);
   });
 
-  it("neither client promises terminal use unconditionally", () => {
-    // The old copy. If it reappears without a condition, a USD cardholder is misled again.
+  it("neither client promises terminal use to a card that cannot have it", () => {
+    /*
+     * ── This assertion was rewritten when the accommodation changed shape ───────
+     *
+     * It used to require every "POS & ATM" phrase to sit within 400 characters of an
+     * `issuerHoldsPin` / `issuerPin` / `atIssuer` condition — i.e. it enforced that the COPY was
+     * branched. That was the right test for the old design, where a USD cardholder was still offered
+     * PIN setup and the wording softened afterwards.
+     *
+     * The row is now HIDDEN outright for a card whose issuer holds no PIN, at the product owner's
+     * request: a four-digit code a customer is asked to choose, remember and confirm, which nothing
+     * they will ever touch can validate, is a dead control rather than a feature needing careful
+     * words. With the row gone, the copy inside it is unconditionally true — and the old assertion
+     * failed precisely because the branch it demanded had become unreachable.
+     *
+     * So the guarantee is asserted where it now lives, and it is a stronger one: the whole flow is
+     * gated, not the sentence. `matchAll` is kept for the position of EVERY occurrence — a mutation
+     * test once caught `indexOf` re-checking the first match and never examining the second.
+     */
     for (const [name, source] of [
       ['mobile', cardDetail],
       ['web', webCards],
     ] as const) {
-      /*
-       * `matchAll`, for the position of EVERY occurrence.
-       *
-       * This used `source.match(...)` and then `source.indexOf(promise)` per match — which
-       * always returns the position of the FIRST occurrence of that text. So a file with two
-       * "POS, ATM" phrases had the first one checked twice and the second not at all.
-       *
-       * A mutation test caught it: reverting the web PIN-entry screen to promise "Used for
-       * POS, ATM & online purchases" unconditionally left this test green, because the earlier
-       * success-screen occurrence was the only position ever examined.
-       */
+      // 1. The entry point is gated on the capability.
+      expect(source, `${name}: PIN flow must be gated`).toMatch(
+        /issuerHoldsPin === false \?\s*null/,
+      );
+
+      // 2. Any terminal promise is either inside that gate or itself conditional. Both clients keep
+      //    a conditional notice on the PIN entry screen as a belt-and-braces for a deep link.
       const promises = [
         ...source.matchAll(/POS, ATM|ATM, POS|POS and online|POS & ATM|POS and ATM/gi),
       ];
       expect(promises.length, `${name}: expected to find PIN copy to check`).toBeGreaterThan(0);
       for (const match of promises) {
         const at = match.index ?? 0;
-        const context = source.slice(Math.max(0, at - 400), at);
+        const context = source.slice(Math.max(0, at - 1800), at);
         expect(
           context,
-          `${name}: "${match[0]}" at ${at} must be conditional on the issuer holding the PIN`,
+          `${name}: "${match[0]}" at ${at} must sit inside the issuer-PIN gate`,
         ).toMatch(/issuerPin|issuerHoldsPin|atIssuer/);
       }
     }
@@ -222,18 +235,40 @@ describe('card PIN: tell the customer BEFORE they choose one', () => {
     }
   });
 
-  it('mobile stops advertising POS and ATM in the settings hint for such a card', () => {
-    const at = cardDetail.indexOf("label=\"Card PIN\"");
+  it('mobile does not show the Card PIN row at all for such a card', () => {
+    /*
+     * Was: the hint must mention `issuerHoldsPin` — i.e. the wording must be branched. The row is
+     * now absent instead, which is what the product owner asked for and a stronger guarantee than
+     * carefully-worded access to a PIN no terminal will validate. Asserted by looking BEFORE the row
+     * for the gate that wraps it.
+     */
+    const at = cardDetail.indexOf('label="Card PIN"');
     expect(at).toBeGreaterThan(-1);
-    const row = cardDetail.slice(at, at + 900);
-    expect(row).toContain('issuerHoldsPin');
+    const before = cardDetail.slice(Math.max(0, at - 1600), at);
+    expect(before).toMatch(/issuerHoldsPin === false \?\s*null/);
   });
 
-  it('web stops advertising POS and ATM in the settings hint for such a card', () => {
+  it('web does not show the Card PIN row at all for such a card', () => {
     const at = webCards.indexOf('settings-card-pin');
     expect(at).toBeGreaterThan(-1);
-    const row = webCards.slice(at, at + 1200);
-    expect(row).toContain('issuerHoldsPin');
+    const before = webCards.slice(Math.max(0, at - 1600), at);
+    expect(before).toMatch(/issuerHoldsPin === false \?\s*null/);
+  });
+
+  it('and hides Connected Subscriptions where the issuer cannot answer', () => {
+    /*
+     * The same shape of defect, found in the same report: Swerv has no merchant-token API, so that
+     * row opened a screen whose only possible outcome was "Something went wrong on our side. Please
+     * try again" — a retry prompt for the impossible.
+     */
+    for (const [name, source] of [
+      ['mobile', cardDetail],
+      ['web', webCards],
+    ] as const) {
+      expect(source, name).toMatch(/supportsMerchantTokens === false \?\s*null/);
+    }
+    expect(mobileTypes).toContain('supportsMerchantTokens');
+    expect(webCards).toContain('supportsMerchantTokens?: boolean');
   });
 
   it('web explains it on the PIN entry screen, before any digits are typed', () => {
