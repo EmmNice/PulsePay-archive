@@ -10,6 +10,7 @@ import { SupportAiCentre } from "@/components/admin/SupportAiCentre";
 import { SecurityEventLog, type SecurityEventSummary } from "@/components/admin/SecurityEventLog";
 import { ProfileChangeQueue } from "@/components/admin/ProfileChangeQueue";
 import { LimitUpgradeQueue } from "@/components/admin/LimitUpgradeQueue";
+import { AdminStaffRoll } from "@/components/admin/AdminStaffRoll";
 import { FraudQueue } from "@/components/admin/FraudQueue";
 import { RiskPanel } from "@/components/admin/RiskPanel";
 import { BrandsPanel } from "@/components/admin/BrandsPanel";
@@ -1737,6 +1738,19 @@ export default function Admin() {
   //  2. /api/admin/session checks both the DB-level admin flag AND the OTP verified flag
   //  3. This correctly handles the Vercel→Railway cross-origin session cookie flow
   const [adminSessionState, setAdminSessionState] = React.useState<"checking" | "ok" | "redirect">("checking");
+  /**
+   * The signed-in officer's staffing record, for the identity badge.
+   *
+   * Null until the session check answers, and null for an admin who has no staffing record yet — the
+   * badge then renders nothing rather than a placeholder, because a visible gap is something somebody
+   * fixes and "—" is something everybody ignores.
+   */
+  const [staffIdentity, setStaffIdentity] = React.useState<{
+    staffId: string | null;
+    fullName: string | null;
+    department: string | null;
+  }>({ staffId: null, fullName: null, department: null });
+
   React.useEffect(() => {
     let cancelled = false;
     const checkSession = async () => {
@@ -1761,6 +1775,18 @@ export default function Admin() {
         if (cancelled) return;
         if (data.ok) {
           setAdminSessionState("ok");
+          /*
+           * The staffing identity rides along on the session check.
+           *
+           * No second request: this is the one call the console already makes on mount, so the badge
+           * cannot show a stale staff ID after signing in as somebody else — which a separately
+           * cached query could.
+           */
+          setStaffIdentity({
+            staffId: typeof data.staffId === "string" ? data.staffId : null,
+            fullName: typeof data.fullName === "string" ? data.fullName : null,
+            department: typeof data.department === "string" ? data.department : null,
+          });
         } else {
           setAdminSessionState("redirect");
         }
@@ -1799,6 +1825,16 @@ export default function Admin() {
   const [adminMembersSearch, setAdminMembersSearch] = useState("");
   const [inviteEmail, setInviteEmail] = useState("");
   const [inviteRole, setInviteRole] = useState<"admin" | "super_admin" | "finance_admin" | "support_admin" | "card_admin">("admin");
+  /*
+   * The staffing details, set by the ISSUING super-admin rather than collected on the acceptance form.
+   *
+   * A staffing record is issued by the organisation: somebody choosing their own department on a signup
+   * page is not a control, and department is what a compliance export groups by. Both are required —
+   * the server refuses an invitation without them, so an admin can never come into existence with no
+   * staff record and therefore no attributable identity in the audit trail.
+   */
+  const [inviteFullName, setInviteFullName] = useState("");
+  const [inviteDepartment, setInviteDepartment] = useState("");
   const [cardSupportUserId, setCardSupportUserId] = useState("");
   const [cardSupportUserInput, setCardSupportUserInput] = useState("");
   // Card compliance dashboard state
@@ -2607,10 +2643,19 @@ export default function Admin() {
   async function handleSendInvite(e: React.FormEvent) {
     e.preventDefault();
     setInviteError(""); setInviteSuccess("");
-    if (!inviteEmail) return;
+    /*
+     * All three required before anything is sent. The server refuses an incomplete invitation, and
+     * finding that out after pressing the button teaches nothing — the disabled state does.
+     */
+    if (!inviteEmail || !inviteFullName.trim() || !inviteDepartment) return;
     setInviteLoading(true);
     try {
-      const res = await apiRequest("POST", "/api/admin/invites", { email: inviteEmail, role: inviteRole });
+      const res = await apiRequest("POST", "/api/admin/invites", {
+        email: inviteEmail,
+        role: inviteRole,
+        fullName: inviteFullName,
+        department: inviteDepartment,
+      });
       const data = await res.json();
       if (!res.ok) throw new Error(data.message || "Failed to send invitation");
       setInviteSuccess(`Invitation sent to ${inviteEmail}`);
@@ -3993,9 +4038,31 @@ export default function Admin() {
             )}
             <div className="flex-1 min-w-0">
               <div className="flex items-center gap-1">
-                <p className="text-xs font-bold text-sidebar-foreground truncate">{user?.firstName || "Admin"}</p>
+                <p className="text-xs font-bold text-sidebar-foreground truncate">
+                  {/*
+                    The STAFFING name in preference to the profile first name.
+
+                    `user.firstName` is the customer-facing profile name and the operator can edit it;
+                    the staffing name is the one an audit line resolves to. Showing the staffing name
+                    here means the console names the officer the same way the trail does — otherwise
+                    somebody comparing a log entry to the console sees two different people.
+                  */}
+                  {staffIdentity.fullName || user?.firstName || "Admin"}
+                </p>
                 {isSuperAdmin && <Crown className="w-3 h-3 text-yellow-400 shrink-0" />}
               </div>
+              {/* The staff ID above the email: it is the identifier that matters here. */}
+              {staffIdentity.staffId && (
+                <p
+                  className="text-micro font-mono text-sidebar-foreground/70 truncate"
+                  data-testid="admin-sidebar-staff-id"
+                >
+                  {staffIdentity.staffId}
+                  {staffIdentity.department && staffIdentity.department !== "UNASSIGNED"
+                    ? ` · ${staffIdentity.department.replace(/_/g, " ")}`
+                    : ""}
+                </p>
+              )}
               <p className="text-micro text-sidebar-foreground/50 truncate">{user?.email}</p>
             </div>
           </div>
@@ -4021,6 +4088,41 @@ export default function Admin() {
             </div>
           </div>
           <div className="flex items-center gap-2.5">
+            {/*
+              ── The acting officer's identity ──────────────────────────────────
+              Name and staff ID, in the top bar, on every screen of the console.
+
+              It is here rather than only in the sidebar because of what it is for: every action taken
+              in this console is written to the audit trail under this staff ID, and the person taking
+              the action should be able to see which identity they are acting as without navigating
+              anywhere. That matters most in the case it is designed for — a shared workstation, or an
+              operator who has two accounts — where acting as the wrong identity is silent and
+              permanent in an append-only table.
+
+              Renders nothing at all when there is no staffing record, rather than a dash. A missing
+              badge is a gap somebody notices and completes; a placeholder is furniture.
+            */}
+            {staffIdentity.staffId && (
+              <div
+                className="hidden md:flex flex-col items-end leading-tight px-2.5 py-1 rounded-lg bg-muted/60 border border-border/60"
+                data-testid="admin-staff-identity"
+                title={
+                  staffIdentity.department && staffIdentity.department !== "UNASSIGNED"
+                    ? `${staffIdentity.fullName ?? ""} · ${staffIdentity.department}`
+                    : staffIdentity.fullName ?? undefined
+                }
+              >
+                <span className="text-caption font-semibold text-admin-content-foreground">
+                  {staffIdentity.fullName ?? "Admin"}
+                </span>
+                <span
+                  className="text-[10px] font-mono font-semibold text-admin-muted-foreground tracking-wide"
+                  data-testid="admin-staff-id"
+                >
+                  {staffIdentity.staffId}
+                </span>
+              </div>
+            )}
             <div className="hidden sm:flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-emerald-50 dark:bg-emerald-900/20 border border-emerald-200 dark:border-emerald-800 text-caption font-semibold text-emerald-700 dark:text-emerald-400">
               <div className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
               Live
@@ -4550,6 +4652,19 @@ export default function Admin() {
               {/* Admin Profile Settings — available to all admins */}
               <AdminProfilePanel user={user} />
 
+              {/*
+                ── The staffing roll ─────────────────────────────────────────────
+                Above the privilege list on purpose. This is the record every audit line resolves to,
+                and the list below it is about who currently HOLDS admin rights — related, and not the
+                same question. The roll is also where the records the migration backfilled get their
+                department set, which nothing else can do.
+              */}
+              <div className="bg-card border border-border/60 rounded-2xl p-5 shadow-e1">
+                <TabErrorBoundary label="Admin staff records">
+                  <AdminStaffRoll active={tab === "admin-members"} />
+                </TabErrorBoundary>
+              </div>
+
               {/* Current Admins List */}
               <div className="bg-card border border-border/60 rounded-2xl overflow-hidden shadow-e1">
                 <div className="p-5 border-b border-border/50">
@@ -4602,7 +4717,7 @@ export default function Admin() {
                   <p className="text-xs text-muted-foreground mt-1">Send a secure invite link via email. The recipient sets their own password.</p>
                 </div>
                 <div className="p-5 space-y-3">
-                  <form onSubmit={handleSendInvite} className="flex flex-col sm:flex-row gap-2">
+                  <form onSubmit={handleSendInvite} className="flex flex-col sm:flex-row sm:flex-wrap gap-2">
                     <div className="relative flex-1">
                       <Mail className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
                       <input
@@ -4615,6 +4730,41 @@ export default function Admin() {
                         data-testid="input-invite-email"
                       />
                     </div>
+                    {/*
+                      The staffing name the audit trail will resolve to. Not the same thing as the
+                      profile name the invitee types when they accept — that is theirs to change, and
+                      this is not.
+                    */}
+                    <input
+                      type="text"
+                      required
+                      value={inviteFullName}
+                      onChange={e => { setInviteFullName(e.target.value); setInviteError(""); setInviteSuccess(""); }}
+                      placeholder="Full name, e.g. Ada Obi"
+                      className="flex-1 px-3 py-2.5 rounded-xl border border-border bg-background text-sm focus:outline-none focus:ring-2 focus:ring-primary/30"
+                      data-testid="input-invite-full-name"
+                    />
+                    {/*
+                      A closed list, matching ASSIGNABLE_DEPARTMENTS on the server. Free text produces
+                      "Compliance", "compliance" and "Comp." in one column inside a month, and a
+                      compliance export grouped by department then under-reports all of them.
+                    */}
+                    <select
+                      required
+                      value={inviteDepartment}
+                      onChange={e => { setInviteDepartment(e.target.value); setInviteError(""); setInviteSuccess(""); }}
+                      className="px-3 py-2.5 rounded-xl border border-border bg-background text-sm focus:outline-none focus:ring-2 focus:ring-primary/30 shrink-0"
+                      data-testid="select-invite-department"
+                    >
+                      <option value="">Department…</option>
+                      <option value="COMPLIANCE">Compliance</option>
+                      <option value="FINANCE">Finance</option>
+                      <option value="CUSTOMER_SUPPORT">Customer Support</option>
+                      <option value="OPERATIONS">Operations</option>
+                      <option value="ENGINEERING">Engineering</option>
+                      <option value="RISK">Risk</option>
+                      <option value="EXECUTIVE">Executive</option>
+                    </select>
                     <select
                       value={inviteRole}
                       onChange={e => setInviteRole(e.target.value as "admin" | "super_admin")}
@@ -4629,7 +4779,7 @@ export default function Admin() {
                     </select>
                     <button
                       type="submit"
-                      disabled={inviteLoading || !inviteEmail}
+                      disabled={inviteLoading || !inviteEmail || !inviteFullName.trim() || !inviteDepartment}
                       className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-primary-fill text-primary-foreground font-semibold text-sm hover:bg-primary/90 disabled:opacity-50 disabled:cursor-not-allowed transition-colors shrink-0"
                       data-testid="button-send-invite"
                     >

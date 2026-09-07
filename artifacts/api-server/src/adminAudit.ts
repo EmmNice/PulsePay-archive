@@ -355,8 +355,50 @@ async function forwardToSiem(row: Record<string, unknown>): Promise<void> {
   }
 }
 
+/**
+ * Report that an admin action went unrecorded.
+ *
+ * Imported dynamically for two reasons. It keeps `securityTelemetry` out of this module's import
+ * graph, which matters because this module is unit-tested with only `db` mocked — a static import
+ * would drag the whole telemetry surface into every one of those tests. And it means the cost is
+ * paid only on the path that has already failed.
+ *
+ * Swallows its own errors on purpose. This is the last line of defence; if it throws there is
+ * nowhere further to escalate, and it is called from a `res.on("finish")` handler where an unhandled
+ * rejection would crash the process over a logging problem.
+ */
+async function reportAuditFailure(input: {
+  method: string;
+  path: string;
+  reason: string;
+}): Promise<void> {
+  try {
+    const { logSecurityEvent } = await import("./securityTelemetry.js");
+    await logSecurityEvent("admin_audit_write_failed", {
+      severity: "critical",
+      endpoint: `${input.method} ${input.path}`,
+      /*
+       * No admin id and no request body. The row that failed to write is gone, and this event is
+       * about the GAP, not a second copy of the evidence — putting a redacted body here would create
+       * a parallel audit record in a table with different retention and different access rules.
+       */
+      details: `Admin audit row could not be written: ${input.reason}`.slice(0, 500),
+    });
+  } catch (err: any) {
+    console.error(`[AdminAudit] could not raise the audit-failure event: ${err?.message}`);
+  }
+}
+
 export interface AdminAuditRow {
   adminId: string;
+  /**
+   * `PP-2026-0012` — the acting officer's staff ID.
+   *
+   * Null only when the acting admin has no staffing record, which after the backfill means a row
+   * created outside every normal path. It is left null rather than filled with a placeholder: an
+   * audit line that names nobody is a finding, and `"UNKNOWN"` would make it look like a value.
+   */
+  adminStaffId: string | null;
   adminEmail: string;
   adminRole: string;
   action: string;
@@ -372,7 +414,7 @@ export interface AdminAuditRow {
 export function buildAuditRow(
   req: Request & { params?: Record<string, unknown>; body?: unknown },
   statusCode: number,
-  actor: { id: string; email: string; role: string },
+  actor: { id: string; email: string; role: string; staffId?: string | null },
 ): AdminAuditRow {
   const relative = adminRelativePath(req.originalUrl ?? req.url ?? "");
   const { targetId, targetType } = targetFromParams(req.params as Record<string, unknown>);
@@ -380,6 +422,7 @@ export function buildAuditRow(
 
   return {
     adminId: actor.id,
+    adminStaffId: actor.staffId ?? null,
     adminEmail: actor.email,
     adminRole: actor.role,
     action: deriveAuditAction(method, relative, req.params as Record<string, unknown>),
@@ -414,6 +457,8 @@ export function adminAuditTrail(resolveActor: (req: Request) => Promise<{
   id: string;
   email: string;
   role: string;
+  /** The acting officer's `PP-YYYY-NNNN`. Optional so a caller that cannot resolve one still audits. */
+  staffId?: string | null;
 } | null>) {
   return function adminAuditTrailMiddleware(req: Request, res: Response, next: NextFunction): void {
     const relative = adminRelativePath(req.originalUrl ?? req.url ?? "");
@@ -441,13 +486,29 @@ export function adminAuditTrail(resolveActor: (req: Request) => Promise<{
           void forwardToSiem({ ...row, at: new Date().toISOString() });
         } catch (err: any) {
           /*
-           * Loud, because a silent audit failure is the thing this module exists to
-           * prevent. There is nothing to roll back — the action has already completed —
-           * so the console log is the last line of defence.
+           * Loud, because a silent audit failure is the thing this module exists to prevent. There
+           * is nothing to roll back — the action has already completed and the response is flushed.
+           *
+           * ── WHY THIS ALSO RAISES A SECURITY EVENT ──────────────────────────
+           *
+           * A console line is invisible. Nobody reads container logs, and the one moment somebody
+           * needs to know an admin action went unrecorded is the moment they are reconstructing what
+           * happened — by which time the log has rotated. Under a "every action MUST be logged"
+           * standard, the failure to log is itself a reportable event, so it goes where reportable
+           * events go: the security queue an operator actually watches.
+           *
+           * Deliberately fire-and-forget and deliberately last. If raising the event fails too there
+           * is nowhere left to go, and throwing from here would take down a response that has
+           * already been sent.
            */
           console.error(
             `[AdminAudit] FAILED to record ${req.method} ${relative}: ${err?.message}`,
           );
+          void reportAuditFailure({
+            method: req.method ?? "?",
+            path: relative,
+            reason: String(err?.message ?? err),
+          });
         }
       })();
     });
@@ -460,7 +521,7 @@ export function adminAuditTrail(resolveActor: (req: Request) => Promise<{
 export function auditRowFingerprint(row: AdminAuditRow, at: string): string {
   return crypto
     .createHash("sha256")
-    .update([row.adminId, row.action, row.targetId ?? "", at].join("|"))
+    .update([row.adminId, row.adminStaffId ?? "", row.action, row.targetId ?? "", at].join("|"))
     .digest("hex")
     .slice(0, 32);
 }

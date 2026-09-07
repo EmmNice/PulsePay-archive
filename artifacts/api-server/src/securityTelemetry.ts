@@ -56,6 +56,19 @@ export type SecurityEventType =
   | "cable_price_mismatch"
   | "admin_suspicious"
   | "admin_forbidden"
+  /**
+   * An admin action completed but could not be written to the audit trail.
+   *
+   * Its own event type because under a "every admin action MUST be logged" standard the FAILURE to
+   * log is itself the reportable thing. The action has already happened and the response has been
+   * flushed by the time this is known, so there is nothing to roll back — the only remaining duty is
+   * to make sure somebody finds out, and a container log line does not achieve that. It rotates, and
+   * the moment it is needed is precisely the moment somebody is reconstructing events after the fact.
+   *
+   * Critical: an unrecorded privileged action is a hole in the evidence, and the queue is where an
+   * operator looks.
+   */
+  | "admin_audit_write_failed"
   /*
    * A customer asked to have their name or date of birth corrected, and an administrator
    * decided it. Recorded on both the request and the approval because a change to the name on
@@ -620,6 +633,7 @@ export const SEVERITY_MAP: Record<SecurityEventType, Severity> = {
   cable_price_mismatch: "medium",
   admin_suspicious: "critical",
   admin_forbidden: "critical",
+  admin_audit_write_failed: "critical",
   profile_change_requested: "low",
   profile_change_approved: "low",
   card_funding_indeterminate: "critical",

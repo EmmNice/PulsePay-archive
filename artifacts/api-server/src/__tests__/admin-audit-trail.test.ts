@@ -37,6 +37,7 @@ const {
   redactAuditDetails,
   shouldAudit,
   targetFromParams,
+  auditRowFingerprint,
 } = await import("../adminAudit.js");
 
 const ACTOR = { id: "admin-1", email: "ops@pulsepay.com.ng", role: "SUPER_ADMIN" };
@@ -337,10 +338,50 @@ describe("the middleware", () => {
     expect(() => boom(mutation(), res, () => { nexted = true; })).not.toThrow();
     expect(nexted).toBe(true);
     for (const fn of listeners) fn();
-    await new Promise((r) => setImmediate(r));
-    // Nothing recorded, and nothing thrown — the loud console error is the only trace,
-    // which is the documented residual risk of recording after the response.
-    expect(inserted).toHaveLength(0);
+    /*
+     * Wait for the condition, not for a number of ticks.
+     *
+     * The failure path dynamically `import()`s the telemetry module before it can write anything, and
+     * how many microtasks that takes depends on whether the module is already in the registry — which
+     * differs between running this file alone and running it in a full suite. A fixed
+     * `setImmediate` count is precisely the assertion that passes alone and fails in CI.
+     */
+    const deadline = Date.now() + 2000;
+    while (Date.now() < deadline && !inserted.some((r) => "severity" in r)) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+
+    /*
+     * ── The trace is no longer only a console line ─────────────────────────
+     *
+     * This used to assert that NOTHING was written, and called the console error "the documented
+     * residual risk of recording after the response". That risk is real and unchanged — the action has
+     * already completed and the response is flushed, so there is nothing to roll back.
+     *
+     * What changed is that the failure is now escalated rather than left in a log nobody reads.
+     * Container logs rotate, and the moment an unrecorded admin action matters is the moment somebody
+     * is reconstructing events afterwards. Under "every admin action MUST be logged", the failure to
+     * log is itself reportable, so it goes to the security queue an operator actually watches.
+     *
+     * Separated by shape rather than by table, because the mock captures every insert: an audit row
+     * carries `action` and `category`, a security event carries `type` and `severity`.
+     */
+    const auditRows = inserted.filter((r) => "action" in r && "category" in r);
+    const securityRows = inserted.filter((r) => "type" in r && "severity" in r);
+
+    // No audit row: the actor could not be resolved, so there was nothing truthful to write.
+    expect(auditRows).toHaveLength(0);
+    // But the gap is reported, at critical, naming the request that went unrecorded.
+    expect(securityRows).toHaveLength(1);
+    expect(securityRows[0].type).toBe("admin_audit_write_failed");
+    expect(securityRows[0].severity).toBe("critical");
+    expect(String(securityRows[0].endpoint)).toContain("/referrals/42/approve");
+    /*
+     * And the event carries no request body. It is a report of the GAP, not a second copy of the
+     * evidence — a redacted body here would create a parallel audit record in a table with different
+     * retention and different access rules.
+     */
+    expect(JSON.stringify(securityRows[0])).not.toContain("secret");
   });
 });
 
@@ -382,5 +423,108 @@ describe("history cannot be rewritten", () => {
     expect(sql).toContain("CREATE TABLE IF NOT EXISTS admin_audit_trails");
     expect(sql).toContain("admin_audit_logs_append_only");
     expect(sql).toContain("admin_audit_logs_no_truncate");
+  });
+});
+
+
+describe("every audit row names the acting officer by staff ID", () => {
+  /*
+   * The compliance requirement: an audit line has to identify WHO acted, by a handle that means
+   * something outside the database.
+   *
+   * `adminId` is a `users.id` — a uuid nobody can read out over the phone or reconcile against a
+   * staffing record. `adminEmail` is personal data that changes and gets reused. The staff ID is the
+   * identifier designed for the job, and it is denormalised onto the row rather than joined so that a
+   * line stays attributable even if the profile is later edited or the person leaves.
+   */
+  it("carries the staff ID when the actor has one", () => {
+    const row = buildAuditRow(
+      { originalUrl: "/api/admin/users/u9/suspend", method: "POST", params: { userId: "u9" }, body: {}, query: {}, headers: {}, ip: "1.2.3.4" } as any,
+      200,
+      { id: "admin-uuid", email: "ada@pulsepay.com.ng", role: "COMPLIANCE", staffId: "PP-2026-0012" },
+    );
+    expect(row.adminStaffId).toBe("PP-2026-0012");
+    // The internal id is kept alongside, not replaced — a row must stay joinable to the account.
+    expect(row.adminId).toBe("admin-uuid");
+  });
+
+  it("leaves it null rather than inventing one", () => {
+    /*
+     * An admin with no staffing record is a finding somebody should act on. `"UNKNOWN"` would look like
+     * a value and would sort and group as one in a compliance export.
+     */
+    const row = buildAuditRow(
+      { originalUrl: "/api/admin/users/u9/suspend", method: "POST", params: {}, body: {}, query: {}, headers: {}, ip: "1.2.3.4" } as any,
+      200,
+      { id: "admin-uuid", email: "ada@pulsepay.com.ng", role: "ADMIN" },
+    );
+    expect(row.adminStaffId).toBeNull();
+  });
+
+  it("still records the row when the staff ID is missing", () => {
+    /*
+     * The priority order, stated as a test. A line with no staff ID is imperfect; a MISSING line is a
+     * hole in the evidence. So the absence of a profile must never suppress the write.
+     */
+    const row = buildAuditRow(
+      { originalUrl: "/api/admin/users/u9/suspend", method: "POST", params: {}, body: {}, query: {}, headers: {}, ip: "1.2.3.4" } as any,
+      200,
+      { id: "admin-uuid", email: "x@y.z", role: "ADMIN", staffId: null },
+    );
+    expect(row.action).toBeTruthy();
+    expect(row.adminId).toBe("admin-uuid");
+  });
+
+  it("includes the staff ID in the integrity fingerprint", () => {
+    /*
+     * The fingerprint exists so an exported row cannot be altered undetected. If it did not cover the
+     * staff ID, re-attributing an action to a different officer would leave the hash intact — which is
+     * precisely the tampering the hash is for.
+     */
+    const base = {
+      adminId: "admin-uuid",
+      adminEmail: "a@b.c",
+      adminRole: "ADMIN",
+      action: "POST /users/:userId/suspend",
+      category: "USERS" as const,
+      details: "{}",
+      ipAddress: "1.2.3.4",
+      userAgent: null,
+    };
+    const at = "2026-09-06T10:00:00.000Z";
+    const one = auditRowFingerprint({ ...base, adminStaffId: "PP-2026-0012" }, at);
+    const two = auditRowFingerprint({ ...base, adminStaffId: "PP-2026-0099" }, at);
+    expect(one).not.toBe(two);
+  });
+});
+
+describe("an audit write that fails is itself reported", () => {
+  // Same local-require style as the group above, so this file keeps one convention.
+  const fs = require("node:fs") as typeof import("node:fs");
+  const path = require("node:path") as typeof import("node:path");
+  const source = fs.readFileSync(path.resolve(__dirname, "../adminAudit.ts"), "utf8");
+
+  it("raises a security event, not only a console line", () => {
+    /*
+     * Under "every admin action MUST be logged", the failure to log is the reportable event. A console
+     * line is invisible: nobody reads container logs, and the moment it is needed is the moment
+     * somebody is reconstructing events after the fact — by which time it has rotated.
+     */
+    expect(source).toMatch(/reportAuditFailure/);
+    expect(source).toMatch(/admin_audit_write_failed/);
+  });
+
+  it("imports the telemetry lazily, so this module stays unit-testable", () => {
+    // A static import would drag the whole telemetry surface into every test that mocks only `db`.
+    expect(source).toMatch(/await import\("\.\/securityTelemetry\.js"\)/);
+  });
+
+  it("does not let the reporting path throw out of the finish handler", () => {
+    /*
+     * It runs inside `res.on("finish")`, where an unhandled rejection crashes the process. Failing to
+     * log must not become an outage.
+     */
+    const fn = source.slice(source.indexOf("async function reportAuditFailure"));
+    expect(fn.slice(0, 1200)).toMatch(/catch \(err: any\)/);
   });
 });
