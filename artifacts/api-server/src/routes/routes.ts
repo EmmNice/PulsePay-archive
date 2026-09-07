@@ -10610,10 +10610,27 @@ export async function registerRoutes(
       }
       // Live, dynamic list from 9PSB GET /api/v1/get_banks (cached 24h server-side)
       const banks = await transfers.getBanks();
+      /*
+       * An empty list is a failure, not an answer.
+       *
+       * This used to `res.json(banks)` unconditionally, so an empty array reached the client as
+       * a perfectly successful `200` — and the customer got a bank-transfer screen whose "Choose
+       * bank" dropdown had nothing in it, with no error to explain why and no way forward.
+       *
+       * There is no state of the world in which PulsePay can send money and there are no banks
+       * to send it to, so this reports the same 502 as an outright fetch failure. `getBanks` no
+       * longer caches an empty result either, so "please try again" is honest advice rather than
+       * something that cannot work for the next twenty-four hours.
+       */
+      if (!banks.length) {
+        console.error("[Banks] 9PSB returned no usable banks — reporting unavailable to the client.");
+        res.status(502).json({ message: "Could not load the bank list. Please try again." });
+        return;
+      }
       res.json(banks);
     } catch (e: any) {
       console.error("[Banks] Failed to fetch from 9PSB:", e.message);
-      res.status(502).json({ message: "Could not load bank list from provider. Please try again." });
+      res.status(502).json({ message: "Could not load the bank list. Please try again." });
     }
   });
 

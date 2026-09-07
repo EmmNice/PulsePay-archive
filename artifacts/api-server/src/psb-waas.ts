@@ -1212,26 +1212,82 @@ export interface Psb9Bank {
 let banksCache: { data: Psb9Bank[]; expiresAt: number } | null = null;
 const BANKS_CACHE_TTL = 24 * 60 * 60 * 1000;
 
+/**
+ * The bank list, cached for a day.
+ *
+ * ## Why an empty result is never cached
+ *
+ * This used to cache unconditionally, and the parse above deliberately tolerates an
+ * unrecognised response shape by falling back to `[]`. Those two together meant a single
+ * unparseable or degraded reply from 9PSB pinned an EMPTY bank list for twenty-four hours.
+ *
+ * The route served that as `200 []`, so the customer got a bank-transfer screen with an empty
+ * "Choose bank" dropdown and no error anywhere — nothing to retry, nothing to report, and a
+ * whole day before it could recover on its own. A caller cannot tell "9PSB has no banks" from
+ * "we could not read the answer", so the empty list must not become the cached truth.
+ *
+ * 9PSB always has banks. An empty list is therefore a failure to read one, and it is treated as
+ * a cache miss: the value is returned to the caller (which decides how to report it) but the
+ * next request tries the provider again rather than being answered from a bad cache.
+ *
+ * Note this does NOT swallow the problem — it makes it transient instead of sticky, and logs it
+ * so a persistent shape change is visible rather than showing up as an empty dropdown.
+ */
+/**
+ * Turn 9PSB's `get_banks` body into bank records, dropping anything unusable.
+ *
+ * Exported for testing without the network or a WAAS token: this is the step that decides
+ * whether the customer sees a populated dropdown, and it is the step that silently produced an
+ * empty one. `9PSB wraps the list in `data.bankList[]`, but a bare array is also accepted
+ * because that is what the sandbox has returned at least once.
+ *
+ * An entry missing either a name or a code is dropped rather than rendered: a dropdown row with
+ * no label, or one that cannot be submitted, is worse than a shorter list.
+ */
+export function parseBankList(raw: unknown): Psb9Bank[] {
+  const container = raw as { bankList?: unknown } | null | undefined;
+  const list: any[] = Array.isArray(container?.bankList)
+    ? (container!.bankList as any[])
+    : Array.isArray(raw)
+      ? (raw as any[])
+      : [];
+
+  return list
+    .map((b: any) => ({
+      name:          b?.bankName  ?? b?.name  ?? "",
+      code:          b?.bankCode  ?? b?.code  ?? "",
+      nibssBankCode: b?.nibssBankCode ?? undefined,
+    }))
+    .filter((b) => b.name && b.code);
+}
+
+/** Drop the cached bank list. Exported so tests cannot leak cache state between them. */
+export function resetBanksCache(): void {
+  banksCache = null;
+}
+
+/** Whether a bank list is currently cached — for tests asserting the no-empty-cache rule. */
+export function banksAreCached(): boolean {
+  return banksCache !== null && Date.now() < banksCache.expiresAt;
+}
+
 export async function getBanks(forceRefresh = false): Promise<Psb9Bank[]> {
   if (!forceRefresh && banksCache && Date.now() < banksCache.expiresAt) return banksCache.data;
 
   const res = await waasRequest("GET", "/api/v1/get_banks");
   const raw = res.data;
+  const banks = parseBankList(raw);
 
-  // API wraps in data.bankList[]
-  const list: any[] = Array.isArray(raw?.bankList)
-    ? raw.bankList
-    : Array.isArray(raw)
-      ? raw
-      : [];
-
-  const banks: Psb9Bank[] = list
-    .map((b: any) => ({
-      name:          b.bankName  ?? b.name  ?? "",
-      code:          b.bankCode  ?? b.code  ?? "",
-      nibssBankCode: b.nibssBankCode ?? undefined,
-    }))
-    .filter((b) => b.name && b.code);
+  if (banks.length === 0) {
+    // Named keys only — the body may carry account identifiers, and this is enough to
+    // recognise a shape change.
+    console.error(
+      `[9PsbWaaS] get_banks produced no usable banks (response keys: ${
+        raw && typeof raw === "object" ? Object.keys(raw).join(", ") : typeof raw
+      }). NOT caching an empty list — the next request will ask 9PSB again.`,
+    );
+    return banks;
+  }
 
   banksCache = { data: banks, expiresAt: Date.now() + BANKS_CACHE_TTL };
   return banks;
