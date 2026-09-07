@@ -1,5 +1,5 @@
 /**
- * Admin staff IDs — `PP-2026-0012`.
+ * Admin staff IDs — `PP0234`.
  * ─────────────────────────────────────────────────────────────────────────────
  * ## What this is for
  *
@@ -16,98 +16,121 @@
  * audit trail, in the review queues, and next to the operator's own name in the console, so all
  * three can be reconciled without anybody publishing an email address or a uuid.
  *
- * ## The format, and why each part of it
+ * ## The format
  *
- *     PP-YYYY-NNNN        PP-2026-0012
+ *     PPNNNN        PP0234
  *
  *   `PP`    PulsePay. Fixed, so an id is recognisable out of context — pasted into a ticket, read
  *           over a phone line, or found in a log with no surrounding schema.
- *   `YYYY`  the year the admin was ONBOARDED, not the current year. It never changes after issue.
- *           This is what makes the number below meaningful: `0012` alone would be ambiguous across
- *           years, and a rolling counter would eventually collide with a reissued id.
- *   `NNNN`  a per-year sequence, zero-padded to four. Padding matters because these get sorted as
- *           text in spreadsheets and exports, where `10` sorts before `9`.
+ *   `NNNN`  four digits, drawn at RANDOM and zero-padded. `PP0234`, not `PP234`: fixed width keeps
+ *           text sorting sane in the spreadsheets and exports these end up in, where `10` sorts
+ *           before `9`.
  *
- * Deliberately NOT random. A random id would be simpler to generate and impossible to sanity-check:
- * an operator cannot tell whether `PP-2026-8842` is plausible when only forty admins exist, and a
- * transposed digit would silently name a different officer. A sequence makes both obvious.
+ * ## Why random rather than sequential, and what that costs
+ *
+ * This was `PP-2026-0001`, a per-year sequence. It was replaced on instruction, and the instruction
+ * is a reasonable one: a sequence publishes facts nobody asked it to publish. `PP-2026-0001` says
+ * "first admin ever hired", `PP-2026-0002` says "second", and the gap between two ids tells an
+ * outsider how many people were onboarded between them. Staff IDs appear in review queues and
+ * compliance exports, so that is organisational information leaking through an identifier, and the
+ * embedded year dates every officer on sight.
+ *
+ * What is genuinely lost is sanity-checking. A sequence lets an operator notice that `PP-2026-8842`
+ * cannot be right when only forty admins exist, and makes a transposed digit obvious. Random ids
+ * give that up: `PP8842` and `PP8482` are equally plausible, so a mistyped id can silently name a
+ * different officer.
+ *
+ * That loss is mitigated, not ignored:
+ *
+ *   - allocation refuses any id already issued — including ids that have been RETIRED and ids
+ *     recorded in the append-only audit trail — so a live id never denotes two people;
+ *   - a mistyped id overwhelmingly hits nothing at all, because the roll is tiny against 10,000;
+ *   - the console resolves an id to a name wherever it displays one, so the check happens against
+ *     something a human can actually verify.
+ *
+ * ## Legacy ids are still READ, and must stay readable
+ *
+ * `PP-2026-0001` and `PP-2026-0002` were issued and are sitting in `admin_audit_logs`, which is
+ * append-only and UPDATE-blocked by a database trigger. Those rows are evidence: they name the
+ * officer who took an action at the time they took it, and rewriting them would be editing an audit
+ * trail to match a cosmetic decision made afterwards.
+ *
+ * So the legacy shape stays VALID for reading and matching, and is refused only for MINTING. The
+ * profile keeps its former ids in `previous_staff_ids`, which is what lets an old audit line still
+ * resolve to a person, and what stops a retired id from being handed to somebody new.
  *
  * ## Pure by design
  *
- * No database import. Parsing, formatting and validation are decided here and tested without a
- * connection; `allocateStaffId` in `adminProfile.ts` owns the one part that needs a transaction,
- * which is picking the next number without two concurrent invitations taking the same one.
+ * No database import. Generation, parsing and validation are decided here and tested without a
+ * connection; `issueAdminProfile` in `adminProfile.ts` owns the one part that needs the database,
+ * which is knowing which ids are already taken.
  */
+import { randomInt } from "node:crypto";
 
 /** The fixed prefix. `PP` for PulsePay. */
 export const STAFF_ID_PREFIX = "PP";
 
 /**
- * Digits in the per-year sequence.
+ * Digits in the number.
  *
- * Four gives 9,999 admins in a single year. If that is ever reached the allocator throws rather
- * than widening or wrapping: a fifth digit would break every stored id's sort order, and wrapping
- * would hand out an id that already belongs to somebody — which in an audit trail means two
- * officers' actions become indistinguishable.
+ * Four gives 10,000 possible ids, which is far more than a staff roll will ever hold — the number is
+ * an identifier, not a capacity plan. Widening it later is safe for NEW ids but would break the text
+ * sort order of every id already stored, so it is fixed deliberately rather than tuned.
  */
-export const STAFF_ID_SEQUENCE_DIGITS = 4;
+export const STAFF_ID_DIGITS = 4;
 
-/** The largest sequence number a year can hold. */
-export const STAFF_ID_MAX_SEQUENCE = 10 ** STAFF_ID_SEQUENCE_DIGITS - 1;
+/** How many distinct ids the format can express. */
+export const STAFF_ID_SPACE = 10 ** STAFF_ID_DIGITS;
+
+/** The canonical shape: `PP` followed by exactly four digits. */
+export const STAFF_ID_PATTERN = new RegExp(`^${STAFF_ID_PREFIX}\\d{${STAFF_ID_DIGITS}}$`);
 
 /**
- * The canonical shape.
+ * The shape that USED to be minted: `PP-2026-0001`.
  *
- * Anchored at both ends, and the year is `20\d\d` rather than `\d{4}` — a staff ID dated 1970 or
- * 9999 is a bug in whatever produced it, and accepting it here would put an obviously wrong value
- * into the audit trail where it can never be corrected.
+ * Still recognised, because ids in this shape were issued and are recorded in an append-only audit
+ * table that cannot be rewritten. The year is `20\d\d` rather than `\d{4}` — an id dated 1970 was
+ * never issued by this code and accepting it would only widen what counts as a staff ID.
  */
-export const STAFF_ID_PATTERN = new RegExp(
-  `^${STAFF_ID_PREFIX}-20\\d{2}-\\d{${STAFF_ID_SEQUENCE_DIGITS}}$`,
-);
+export const LEGACY_STAFF_ID_PATTERN = /^PP-20\d{2}-\d{4}$/;
 
-export interface StaffIdParts {
-  year: number;
-  sequence: number;
+/** Build an id from its number. Throws on anything that cannot be represented. */
+export function formatStaffId(sequence: number): string {
+  if (!Number.isInteger(sequence) || sequence < 0 || sequence >= STAFF_ID_SPACE) {
+    throw new Error(`Staff ID number must be an integer in 0..${STAFF_ID_SPACE - 1}, got ${sequence}`);
+  }
+  return `${STAFF_ID_PREFIX}${String(sequence).padStart(STAFF_ID_DIGITS, "0")}`;
 }
 
-/** Build an id from its parts. Throws on anything that cannot be represented. */
-export function formatStaffId(year: number, sequence: number): string {
-  if (!Number.isInteger(year) || year < 2000 || year > 2099) {
-    throw new Error(`Staff ID year must be a four-digit year in this century, got ${year}`);
-  }
-  if (!Number.isInteger(sequence) || sequence < 1 || sequence > STAFF_ID_MAX_SEQUENCE) {
-    throw new Error(
-      `Staff ID sequence must be between 1 and ${STAFF_ID_MAX_SEQUENCE}, got ${sequence}`,
-    );
-  }
-  return `${STAFF_ID_PREFIX}-${year}-${String(sequence).padStart(STAFF_ID_SEQUENCE_DIGITS, "0")}`;
-}
-
-/** Is this a well-formed staff ID? */
-export function isStaffId(value: unknown): boolean {
+/** Is this a staff ID this code would mint today? */
+export function isCurrentStaffId(value: unknown): boolean {
   return typeof value === "string" && STAFF_ID_PATTERN.test(value);
 }
 
+/** Is this one of the ids issued under the old `PP-YYYY-NNNN` scheme? */
+export function isLegacyStaffId(value: unknown): boolean {
+  return typeof value === "string" && LEGACY_STAFF_ID_PATTERN.test(value);
+}
+
 /**
- * Split an id back into its parts, or null when it is not one.
+ * Is this a well-formed staff ID, of EITHER generation?
  *
- * Returns null rather than throwing because the common caller is a filter over stored data, where
- * a malformed value is something to report rather than a crash.
+ * Both, deliberately. This is the predicate used to validate stored values, filter operator input
+ * and decide whether an audit row names an officer — and a legacy id in an audit row names an
+ * officer just as well as a current one. Narrowing this to the new shape would make two real
+ * officers' entire history read as unattributed.
  */
-export function parseStaffId(value: unknown): StaffIdParts | null {
-  if (!isStaffId(value)) return null;
-  const [, year, sequence] = (value as string).split("-");
-  return { year: Number(year), sequence: Number(sequence) };
+export function isStaffId(value: unknown): boolean {
+  return isCurrentStaffId(value) || isLegacyStaffId(value);
 }
 
 /**
  * Normalise operator input before comparing it to a stored id.
  *
- * Upper-cases and trims, and nothing else. It deliberately does NOT insert missing hyphens or pad a
- * short number: `PP-2026-12` is not `PP-2026-0012` as far as this is concerned, because guessing
- * what somebody meant is how a search lands on the wrong officer. It exists so that `pp-2026-0012`
- * typed into a filter box matches, which is a difference in typing, not in meaning.
+ * Upper-cases and trims, and nothing else. It deliberately does NOT insert hyphens, strip them, or
+ * pad a short number: `PP234` is not `PP0234` as far as this is concerned, because guessing what
+ * somebody meant is how a search lands on the wrong officer. It exists so that `pp0234` typed into
+ * a filter box matches, which is a difference in typing, not in meaning.
  */
 export function normaliseStaffId(value: string | null | undefined): string | null {
   const raw = String(value ?? "").trim().toUpperCase();
@@ -115,28 +138,59 @@ export function normaliseStaffId(value: string | null | undefined): string | nul
 }
 
 /**
- * The next id for a year, given the ids already issued in it.
+ * A fresh staff ID that is not in `taken`.
  *
- * Takes the whole set rather than a count. A count would be wrong the moment an id is ever removed
- * — the next allocation would reuse a number that is still sitting in an immutable audit row, and
- * two officers would share an identity in the trail. `max + 1` cannot do that.
+ * ## Why the whole taken set, not a count
  *
- * Ignores ids from other years and anything malformed, so a hand-edited row cannot stall allocation.
+ * `taken` must include every id ever issued — live profiles, ids retired by the format change, and
+ * the ids recorded in `admin_audit_logs`. Reissuing any of them would put two officers behind one
+ * identity in a table that cannot be corrected, which is the one outcome an audit trail must never
+ * produce. It is cheap to be thorough here: this runs a handful of times a year.
+ *
+ * ## Why `crypto.randomInt` and not `Math.random`
+ *
+ * Not for secrecy — a staff ID is not a credential and is printed in queues. It is for the uniform,
+ * unbiased draw: `Math.floor(Math.random() * n)` is fine in practice but `randomInt` is exactly the
+ * function for "an integer in a range" and cannot be got subtly wrong.
+ *
+ * ## Exhaustion
+ *
+ * Throws rather than looping for ever or widening the format. With 10,000 ids and a staff roll in
+ * the tens this is unreachable, and if it ever is reached the honest answer is that the format needs
+ * a deliberate decision, not that onboarding should hang.
  */
-export function nextStaffId(year: number, existing: readonly (string | null | undefined)[]): string {
-  let highest = 0;
-  for (const candidate of existing) {
-    const parts = parseStaffId(candidate);
-    if (!parts || parts.year !== year) continue;
-    if (parts.sequence > highest) highest = parts.sequence;
+export function generateStaffId(taken: Iterable<string | null | undefined>): string {
+  const used = new Set<string>();
+  for (const t of taken) {
+    const n = String(t ?? "").trim().toUpperCase();
+    if (n) used.add(n);
   }
-  if (highest >= STAFF_ID_MAX_SEQUENCE) {
-    throw new Error(
-      `Staff IDs for ${year} are exhausted (${STAFF_ID_MAX_SEQUENCE} issued). Widen ` +
-        `STAFF_ID_SEQUENCE_DIGITS deliberately — every stored id's sort order depends on the width.`,
-    );
+
+  /*
+   * Attempts scaled to how full the space is, so a nearly-full roll still terminates instead of
+   * relying on luck. `+ 64` keeps the small-roll case generous without ever being unbounded.
+   */
+  const attempts = Math.min(STAFF_ID_SPACE, used.size * 4 + 64);
+  for (let i = 0; i < attempts; i += 1) {
+    const candidate = formatStaffId(randomInt(0, STAFF_ID_SPACE));
+    if (!used.has(candidate)) return candidate;
   }
-  return formatStaffId(year, highest + 1);
+
+  /*
+   * Exhaustive sweep before giving up. Random draws can miss a free id when the space is crowded,
+   * and refusing to onboard an admin while ids are genuinely available would be a bug in this
+   * function rather than a real limit.
+   */
+  for (let n = 0; n < STAFF_ID_SPACE; n += 1) {
+    const candidate = formatStaffId(n);
+    if (!used.has(candidate)) return candidate;
+  }
+
+  throw new Error(
+    `Staff IDs are exhausted — all ${STAFF_ID_SPACE} ids in the ${STAFF_ID_PREFIX}NNNN format are ` +
+      `issued. Widen STAFF_ID_DIGITS deliberately: every stored id's text sort order depends on ` +
+      `the width.`,
+  );
 }
 
 // ── The other required fields ────────────────────────────────────────────────

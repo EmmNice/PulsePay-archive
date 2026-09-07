@@ -29,18 +29,18 @@
  * `CREATE TABLE IF NOT EXISTS`, `ADD COLUMN IF NOT EXISTS`, and the backfill inserts skip anybody who
  * already has a profile. Running it on every boot for ever does nothing after the first time.
  *
- * ## Why the year comes from the admin's own `created_at`
+ * ## The format changed after this first shipped
  *
- * A staff ID's year is the year the person was onboarded, and for a backfill that is a fact already
- * in the database. Stamping everybody with the year the migration ran would make every existing
- * admin look like a 2026 hire.
+ * Ids were `PP-2026-0001` — a per-year sequence. They are now `PP0234`, drawn at random, because a
+ * sequence publishes facts nobody asked it to publish: `0001` says "first admin ever hired", the gap
+ * between two ids counts the hires between them, and the embedded year dates every officer on sight.
+ * Staff IDs appear in review queues and compliance exports, so that is organisational information
+ * leaking through an identifier.
+ *
+ * `renumberLegacyStaffIds` below migrates the ids that were already issued, and keeps the old ones.
  */
 import { pool } from "./db";
-import {
-  formatStaffId,
-  STAFF_ID_MAX_SEQUENCE,
-  parseStaffId,
-} from "./admin/staffId";
+import { generateStaffId, isCurrentStaffId, isLegacyStaffId } from "./admin/staffId";
 
 export function adminProfileCommands(): string[] {
   return [
@@ -59,6 +59,11 @@ export function adminProfileCommands(): string[] {
       updated_at timestamp NOT NULL DEFAULT now()
     );
     `,
+    /*
+     * Ids this officer used to hold. Added separately because the table already exists in
+     * production — see `renumberLegacyStaffIds` for what fills it and why the old ids must survive.
+     */
+    `ALTER TABLE admin_profiles ADD COLUMN IF NOT EXISTS previous_staff_ids jsonb NOT NULL DEFAULT '[]'::jsonb;`,
     /*
      * One staff ID for ever, one profile per admin.
      *
@@ -162,6 +167,8 @@ export interface AdminProfileMigrationResult {
   backfilled: number;
   /** Staff IDs stamped onto audit rows that could be attributed. */
   auditRowsAttributed: number;
+  /** Profiles moved off the old `PP-YYYY-NNNN` format onto `PP0234`. */
+  renumbered: number;
 }
 
 export async function runAdminProfileMigration(): Promise<AdminProfileMigrationResult> {
@@ -186,16 +193,35 @@ export async function runAdminProfileMigration(): Promise<AdminProfileMigrationR
       ORDER BY created_at ASC NULLS LAST, id ASC`,
   );
 
-  const issued = await pool.query(`SELECT staff_id, user_id FROM admin_profiles`);
+  const issued = await pool.query(
+    `SELECT staff_id, user_id, previous_staff_ids FROM admin_profiles`,
+  );
   const haveProfile = new Set<string>(issued.rows.map((r: any) => String(r.user_id)));
-  /** Highest sequence already issued, per year, so the backfill continues rather than collides. */
-  const highestByYear = new Map<number, number>();
-  for (const row of issued.rows) {
-    const parts = parseStaffId(row.staff_id);
-    if (!parts) continue;
-    const current = highestByYear.get(parts.year) ?? 0;
-    if (parts.sequence > current) highestByYear.set(parts.year, parts.sequence);
+  /*
+   * Every id already issued, so a fresh draw cannot land on one.
+   *
+   * Includes ids each profile has RETIRED, not just its current one. A retired id is still in the
+   * audit trail naming real actions, so reissuing it would put two officers behind one identity in
+   * a table that cannot be corrected.
+   */
+  const taken = new Set<string>();
+  for (const row of issued.rows as any[]) {
+    if (row.staff_id) taken.add(String(row.staff_id));
+    const prev = Array.isArray(row.previous_staff_ids) ? row.previous_staff_ids : [];
+    for (const p of prev) if (p) taken.add(String(p));
   }
+  /*
+   * And the trail itself. `.catch` so a restricted table degrades to profile-only rather than
+   * blocking the boot — weaker, and still correct unless a profile has been deleted by hand.
+   */
+  await pool
+    .query(`SELECT DISTINCT admin_staff_id FROM admin_audit_logs WHERE admin_staff_id IS NOT NULL`)
+    .then((r) => {
+      for (const row of r.rows as any[]) if (row.admin_staff_id) taken.add(String(row.admin_staff_id));
+    })
+    .catch((err: any) =>
+      console.error(`[AdminProfiles] could not read issued ids from the trail: ${err?.message}`),
+    );
 
   let backfilled = 0;
   let existing = 0;
@@ -206,18 +232,23 @@ export async function runAdminProfileMigration(): Promise<AdminProfileMigrationR
       continue;
     }
 
-    // The year they became an admin, as far as the database knows — not the year this ran.
-    const created = row.created_at ? new Date(row.created_at) : new Date();
-    const year = Number.isFinite(created.getTime()) ? created.getUTCFullYear() : new Date().getUTCFullYear();
-    const next = (highestByYear.get(year) ?? 0) + 1;
-    if (next > STAFF_ID_MAX_SEQUENCE) {
+    /*
+     * A random id, drawn against every id ever issued.
+     *
+     * This used to derive the id from the admin's own `created_at`, so the backfill recorded join
+     * order. That was the point of a sequence and is gone with it — an id no longer encodes when
+     * somebody joined, which is exactly what was asked for. `created_at` is still on the `users` row
+     * for anybody who needs the date.
+     */
+    let staffId: string;
+    try {
+      staffId = generateStaffId(taken);
+    } catch (err: any) {
       console.error(
-        `[AdminProfiles] staff IDs for ${year} are exhausted — ${row.email ?? row.id} was not backfilled`,
+        `[AdminProfiles] could not draw a staff ID for ${row.email ?? row.id}: ${err?.message}`,
       );
       continue;
     }
-
-    const staffId = formatStaffId(year, next);
     /*
      * ON CONFLICT DO NOTHING on both unique indexes.
      *
@@ -234,7 +265,7 @@ export async function runAdminProfileMigration(): Promise<AdminProfileMigrationR
       [staffId, row.id, fullNameFor(row), String(row.email ?? "").trim() || `${row.id}@unknown`, roleIdFor(row)],
     );
     if (inserted.rows.length > 0) {
-      highestByYear.set(year, next);
+      taken.add(staffId);
       backfilled += 1;
     } else {
       existing += 1;
@@ -287,8 +318,133 @@ export async function runAdminProfileMigration(): Promise<AdminProfileMigrationR
     },
   );
 
+  const renumbered = await renumberLegacyStaffIds();
+
   console.log(
-    `[AdminProfiles] ${existing} existing, ${backfilled} backfilled, ${attributed} audit rows attributed`,
+    `[AdminProfiles] ${existing} existing, ${backfilled} backfilled, ${attributed} audit rows ` +
+      `attributed, ${renumbered} renumbered`,
   );
-  return { existing, backfilled, auditRowsAttributed: attributed };
+  return { existing, backfilled, auditRowsAttributed: attributed, renumbered };
+}
+
+/**
+ * Move ids already issued in the old `PP-YYYY-NNNN` shape onto the new `PP0234` one.
+ * ─────────────────────────────────────────────────────────────────────────────
+ * ## Why the old id is kept rather than replaced
+ *
+ * `admin_audit_logs` is append-only and UPDATE-blocked by a database trigger. Rows written under a
+ * legacy id still carry it, and those rows are EVIDENCE: they name the officer who took an action at
+ * the time they took it. Rewriting them so they match a cosmetic decision made afterwards would be
+ * editing an audit trail — the exact thing the trigger exists to prevent, and it is not lifted here.
+ *
+ * The migration that runs above does lift it, for a different and much narrower purpose: filling a
+ * NULL. Adding a name to an actor a row already identifies by uuid is not the same operation as
+ * overwriting a name that is already there, and only the first is defensible.
+ *
+ * So the old id goes into `previous_staff_ids`, which does two jobs:
+ *
+ *   - an audit line reading `PP-2026-0001` still resolves to a person;
+ *   - allocation reads the column, so `PP-2026-0001` is never handed to a new colleague — which
+ *     would make that officer's history ambiguous between two people.
+ *
+ * ## Idempotent
+ *
+ * Only rows whose `staff_id` is a LEGACY id are touched. After the first run there are none, so this
+ * does nothing on every subsequent boot. A row already in the new shape is never redrawn — an id
+ * that has been read out over the phone and pasted into tickets must not change again.
+ */
+export async function renumberLegacyStaffIds(): Promise<number> {
+  const rows = await pool
+    .query(`SELECT id, staff_id, previous_staff_ids FROM admin_profiles`)
+    .catch((err: any) => {
+      console.error(`[AdminProfiles] could not read profiles to renumber: ${err?.message}`);
+      return { rows: [] as any[] };
+    });
+
+  const legacy = (rows.rows as any[]).filter((r) => isLegacyStaffId(String(r.staff_id)));
+  if (!legacy.length) return 0;
+
+  /*
+   * The full taken set, including the legacy ids being retired right now. A new draw must not land
+   * on one of them, and must not land on another profile's current id either.
+   */
+  const taken = new Set<string>();
+  for (const r of rows.rows as any[]) {
+    if (r.staff_id) taken.add(String(r.staff_id));
+    const prev = Array.isArray(r.previous_staff_ids) ? r.previous_staff_ids : [];
+    for (const p of prev) if (p) taken.add(String(p));
+  }
+  await pool
+    .query(`SELECT DISTINCT admin_staff_id FROM admin_audit_logs WHERE admin_staff_id IS NOT NULL`)
+    .then((r) => {
+      for (const row of r.rows as any[]) if (row.admin_staff_id) taken.add(String(row.admin_staff_id));
+    })
+    .catch(() => undefined);
+
+  let moved = 0;
+  for (const row of legacy) {
+    const old = String(row.staff_id);
+    let next: string;
+    try {
+      next = generateStaffId(taken);
+    } catch (err: any) {
+      console.error(`[AdminProfiles] could not draw a replacement for ${old}: ${err?.message}`);
+      continue;
+    }
+    if (!isCurrentStaffId(next)) {
+      // Belt and braces: a draw that is not in the new shape would corrupt the column it writes to.
+      console.error(`[AdminProfiles] refusing to write "${next}" — not a current-format staff ID`);
+      continue;
+    }
+
+    /*
+     * The old id is appended, not replaced. A profile can in principle have been renumbered before
+     * (it cannot today, but a future format change would use this same column), so the array grows
+     * rather than being overwritten — losing an id from it would let allocation reissue it.
+     *
+     * `WHERE staff_id = $2` rather than by row id, so two boots racing each other cannot both
+     * renumber the same profile: the second one matches nothing and moves on.
+     */
+    const updated = await pool
+      .query(
+        `UPDATE admin_profiles
+            SET staff_id = $1,
+                previous_staff_ids = COALESCE(previous_staff_ids, '[]'::jsonb) || to_jsonb($2::text),
+                updated_at = now()
+          WHERE staff_id = $2
+          RETURNING id`,
+        [next, old],
+      )
+      .catch((err: any) => {
+        console.error(`[AdminProfiles] could not renumber ${old}: ${err?.message}`);
+        return { rows: [] as any[] };
+      });
+
+    if (updated.rows.length > 0) {
+      taken.add(next);
+      moved += 1;
+      console.log(`[AdminProfiles] ${old} → ${next} (old id kept, so its audit lines still resolve)`);
+    }
+  }
+
+  /*
+   * `created_by_staff_id` points at whoever issued each profile, and a renumbered issuer would leave
+   * it dangling. Repointed through `previous_staff_ids` so the console can still name the person who
+   * created an account. This is a staffing cross-reference, not an audit row — it is a pointer to a
+   * live record, and a pointer that no longer resolves is simply broken.
+   */
+  await pool
+    .query(
+      `UPDATE admin_profiles c
+          SET created_by_staff_id = p.staff_id
+         FROM admin_profiles p
+        WHERE c.created_by_staff_id IS NOT NULL
+          AND c.created_by_staff_id <> p.staff_id
+          AND p.previous_staff_ids @> to_jsonb(c.created_by_staff_id::text)`,
+    )
+    .catch((err: any) =>
+      console.error(`[AdminProfiles] could not repoint created_by_staff_id: ${err?.message}`),
+    );
+
+  return moved;
 }

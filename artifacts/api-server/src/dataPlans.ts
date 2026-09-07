@@ -49,6 +49,7 @@ import {
   vtpassMnoDataPlans,
 } from "./billers/vtpassDataPlans.js";
 import { detectNetwork } from "@workspace/nigeria";
+import { providersFor } from "./payment/config/ProviderCapabilities.js";
 
 /** How PulsePay describes a bundle to its own clients. */
 export interface NormalisedDataPlan {
@@ -397,6 +398,53 @@ export async function getDataPlanCatalogue(phone: string): Promise<DataPlanCatal
   const now = new Date();
   const base = { source: "provider" as const, fetchedAt: now.toISOString() };
 
+  /*
+   * ── WHOSE CATALOGUE IS THIS, ACCORDING TO THE CONFIGURATION? ─────────────────
+   *
+   * This module asked 9PSB unconditionally. `PROVIDER_BILLS` (and legacy `BILL_PROVIDER`) decides
+   * which provider VENDS a bill, and the catalogue simply did not consult it — so an operator who
+   * pinned bills to VTpass still had every data plan LIST come from 9PSB, priced by 9PSB, with plan
+   * ids only 9PSB understands. The setting appeared to do nothing for data, because for the half
+   * that chooses the product it genuinely did nothing.
+   *
+   * That is not a cosmetic inconsistency. The price a customer is charged comes from whichever
+   * catalogue answered, and the vend has to go to the provider that published the plan id. Reading
+   * the catalogue from one provider while the chain is pinned to another guarantees they disagree.
+   *
+   * So the configured order is honoured: if 9PSB is not in the bills chain, its catalogue is not
+   * consulted either, and VTpass supplies the bundles with tagged plan ids so the vend follows.
+   */
+  const chain = providersFor("bills");
+  const psbInChain = chain.includes("psb");
+
+  if (!psbInChain) {
+    const routed = networkForFallback(await networkNameFor(phone), phone);
+    const plans = routed
+      ? await vtpassMnoDataPlans(routed).catch((e: any) => {
+          console.warn(`[DataPlans] VTpass catalogue failed for ${routed}: ${e?.message}`);
+          return [] as NormalisedDataPlan[];
+        })
+      : [];
+    if (plans.length) {
+      console.log(
+        `[DataPlans] bills chain is [${chain.join(" → ")}] — 9PSB is not in it, ` +
+          `so ${routed} bundles come from VTpass (${plans.length}).`,
+      );
+      cache.set(routed ?? `phone:${phone}`, { plans, fetchedAt: Date.now() });
+      return { ...base, available: true, network: routed, plans, buckets: bucketsFor(plans) };
+    }
+    return {
+      ...base,
+      available: false,
+      reason: routed
+        ? `We do not sell data bundles for ${routed} yet.`
+        : "We could not load data bundles just now. Please try again shortly.",
+      network: routed,
+      plans: [],
+      buckets: [],
+    };
+  }
+
   if (!psbVas.psbVasEnabled) {
     /*
      * 9PSB is what identifies the network from the MSISDN, so with it unconfigured there is no way to
@@ -415,14 +463,7 @@ export async function getDataPlanCatalogue(phone: string): Promise<DataPlanCatal
     };
   }
 
-  let network: string | null = null;
-  try {
-    network = await psbVas.getPhoneNetwork(phone);
-  } catch {
-    // Not fatal: the plans call also keys on the phone number. The network is
-    // only used for the cache key and for display.
-    network = null;
-  }
+  const network = await networkNameFor(phone);
 
   /*
    * The FULL number when the network is unknown, not its last four digits.
@@ -626,6 +667,21 @@ export async function getDataPlanCatalogue(phone: string): Promise<DataPlanCatal
  * Returns null for a network VTpass is the only source for. Smile and Spectranet are served by the
  * untagged path above and must not be routed through the tagged MNO fallback.
  */
+/**
+ * 9PSB's authoritative MSISDN → network lookup, or null.
+ *
+ * Never throws. Not fatal on its own: the plans call also keys on the phone number, and the name is
+ * used for the cache key, for display, and for choosing which VTpass service to ask.
+ */
+async function networkNameFor(phone: string): Promise<string | null> {
+  if (!psbVas.psbVasEnabled) return null;
+  try {
+    return await psbVas.getPhoneNetwork(phone);
+  } catch {
+    return null;
+  }
+}
+
 function networkForFallback(network: string | null, phone: string): string | null {
   const named = typeof network === "string" ? network.trim() : "";
   if (named) return isVtpassOnlyNetwork(named) ? null : named;

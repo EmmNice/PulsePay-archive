@@ -246,11 +246,41 @@ export function isRetiredProvider(name: ProviderName): boolean {
 function legacyOverride(capability: Capability): ProviderName[] | null {
   switch (capability) {
     case "bills": {
-      // BILL_PROVIDER=9psb | flutterwave | flw | auto
+      // BILL_PROVIDER=9psb | psb | vtpass | flutterwave | flw | auto
       const raw = (process.env.BILL_PROVIDER ?? "").trim().toLowerCase();
       if (!raw || raw === "auto") return null;
       if (raw === "9psb" || raw === "psb") return ["psb"];
+      /*
+       * `vtpass` was MISSING, and its absence was silent.
+       *
+       * This predates VTpass being a bills provider at all, so the list was exhaustive when it was
+       * written. Once VTpass was wired in, an operator setting `BILL_PROVIDER=vtpass` — the obvious
+       * thing to write, and what was actually set in production — fell through to `return null`,
+       * which means "no override". So the default chain stayed in force with 9PSB primary, and the
+       * operator's explicit instruction was discarded without a word.
+       *
+       * That is the worst shape a configuration bug can take: the deployment looks configured, the
+       * variable is right there in the dashboard, and the behaviour is the default.
+       */
+      if (raw === "vtpass") return ["vtpass"];
       if (raw === "flutterwave" || raw === "flw") return ["flutterwave"];
+      /*
+       * Loud, and still ignored — matching how `parseList` treats a name it does not know.
+       *
+       * Ignoring is right: a misunderstood provider name must not silently REDUCE the chain to
+       * something the operator did not ask for, and the default chain is the safe reading of an
+       * unusable value. Saying so is what was missing. `PROVIDER_BILLS` is named in the message
+       * because it is the current interface and takes an ordered list, which is what somebody
+       * reaching for this variable usually wants.
+       */
+      console.error(
+        `[ProviderCapabilities] BILL_PROVIDER="${process.env.BILL_PROVIDER}" is not a value this ` +
+          `variable understands, so it has been IGNORED and the default chain ` +
+          `[${DEFAULTS.bills.join(", ")}] is in force. Accepted: 9psb, psb, vtpass, flutterwave, ` +
+          `flw, auto. BILL_PROVIDER is legacy and pins ONE provider with no fallback — prefer ` +
+          `PROVIDER_BILLS, which takes an ordered comma-separated list, e.g. ` +
+          `PROVIDER_BILLS=vtpass,psb`,
+      );
       return null;
     }
     case "card_issuing_ngn": {

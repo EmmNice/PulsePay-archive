@@ -392,7 +392,7 @@ async function reportAuditFailure(input: {
 export interface AdminAuditRow {
   adminId: string;
   /**
-   * `PP-2026-0012` — the acting officer's staff ID.
+   * `PP0234` — the acting officer's staff ID.
    *
    * Null only when the acting admin has no staffing record, which after the backfill means a row
    * created outside every normal path. It is left null rather than filled with a placeholder: an
@@ -457,7 +457,13 @@ export function adminAuditTrail(resolveActor: (req: Request) => Promise<{
   id: string;
   email: string;
   role: string;
-  /** The acting officer's `PP-YYYY-NNNN`. Optional so a caller that cannot resolve one still audits. */
+  /**
+   * The acting officer's `PP0234`. Optional so a caller that cannot resolve one still audits.
+   *
+   * Rows written before the format change carry a `PP-YYYY-NNNN` id and keep it — this table is
+   * append-only and UPDATE-blocked, and those values are evidence. `isStaffId` recognises both
+   * generations so such a row still counts as attributed.
+   */
   staffId?: string | null;
 } | null>) {
   return function adminAuditTrailMiddleware(req: Request, res: Response, next: NextFunction): void {
