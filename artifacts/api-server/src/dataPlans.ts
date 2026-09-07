@@ -43,7 +43,12 @@
  */
 import * as psbVas from "./psb-vas.js";
 import { recordProviderFailure } from "./providerDiag.js";
-import { isVtpassOnlyNetwork, vtpassDataPlans } from "./billers/vtpassDataPlans.js";
+import {
+  isVtpassOnlyNetwork,
+  vtpassDataPlans,
+  vtpassMnoDataPlans,
+} from "./billers/vtpassDataPlans.js";
+import { detectNetwork } from "@workspace/nigeria";
 
 /** How PulsePay describes a bundle to its own clients. */
 export interface NormalisedDataPlan {
@@ -545,6 +550,56 @@ export async function getDataPlanCatalogue(phone: string): Promise<DataPlanCatal
     return { ...base, available: true, network, plans, buckets: bucketsFor(plans) };
   } catch (err: any) {
     recordProviderFailure("psb-vas", "getDataPlans", err);
+
+    /*
+     * ── THIS BRANCH USED TO BE THE END OF MOBILE DATA ──────────────────────
+     *
+     * "Data plans unavailable" on every network, for everybody, whenever 9PSB's catalogue call
+     * threw — which is exactly what was happening in production while VTpass sat there configured,
+     * healthy and already vending, holding 26 Airtel bundles, 37 MTN, 79 Glo and 18 9mobile.
+     *
+     * Every other bill product walks a provider chain. The data CATALOGUE did not: it was hardwired
+     * to one provider, so one provider's outage was a total outage of the highest-volume product on
+     * the platform. The empty-list branch above had a fallback; the error branch had none, which is
+     * the difference between "9PSB says there is nothing" and "9PSB did not answer".
+     *
+     * The plan ids come back TAGGED (`vt:626`). That is not cosmetic — see the long note in
+     * vtpassDataPlans.ts. 9PSB sells all four MNOs, so without the tag the vend would go to 9PSB
+     * first with a VTpass variation code, be rejected, and be refunded TERMINALLY, because
+     * `canFallBack` is exactly `unconfigured`. Every purchase would debit and refund. The tag makes
+     * 9PSB report `unconfigured` without attempting anything, so the chain reaches VTpass.
+     */
+    const fallbackNetwork = networkForFallback(network, phone);
+    if (fallbackNetwork) {
+      const vtplans = await vtpassMnoDataPlans(fallbackNetwork).catch((e: any) => {
+        console.warn(`[DataPlans] VTpass MNO fallback failed for ${fallbackNetwork}: ${e?.message}`);
+        return [] as NormalisedDataPlan[];
+      });
+      if (vtplans.length) {
+        console.warn(
+          `[DataPlans] 9PSB could not supply a catalogue for ${fallbackNetwork} ` +
+            `(${err?.message ?? "unknown error"}) — serving ${vtplans.length} VTpass bundle(s) instead.`,
+        );
+        /*
+         * Cached under the same key as a primary answer, deliberately.
+         *
+         * These are real, vendable bundles at VTpass's own prices, and a customer who is shown one
+         * should be able to buy it. If the cache expires and 9PSB has recovered, the tagged id is
+         * simply not in 9PSB's catalogue, so `resolveDataPlan` refuses the purchase with "that plan
+         * is no longer available" — before any money moves. The stale case fails safe, so there is
+         * nothing to be gained from a shorter TTL and a second cache shape to maintain.
+         */
+        cache.set(cacheKey, { plans: vtplans, fetchedAt: Date.now() });
+        return {
+          ...base,
+          available: true,
+          network: network ?? fallbackNetwork,
+          plans: vtplans,
+          buckets: bucketsFor(vtplans),
+        };
+      }
+    }
+
     return {
       ...base,
       available: false,
@@ -554,6 +609,35 @@ export async function getDataPlanCatalogue(phone: string): Promise<DataPlanCatal
       buckets: [],
     };
   }
+}
+
+/**
+ * Which network to ask VTpass about when 9PSB could not tell us.
+ *
+ * 9PSB's MSISDN lookup is AUTHORITATIVE and is preferred whenever it answered, because Nigeria has
+ * full number portability: a 0803 line may well be on Airtel, and only a lookup knows.
+ *
+ * Prefix detection is the last resort, used only when the provider that normally answers is the
+ * provider that is down — which is precisely the case this fallback exists for, so refusing to guess
+ * would leave the fallback unreachable exactly when it is needed. The cost of a wrong guess is
+ * bounded and already handled: VTpass rejects a bundle for the wrong network and the existing chain
+ * refunds. The cost of not guessing is that the customer can buy nothing at all.
+ *
+ * Returns null for a network VTpass is the only source for. Smile and Spectranet are served by the
+ * untagged path above and must not be routed through the tagged MNO fallback.
+ */
+function networkForFallback(network: string | null, phone: string): string | null {
+  const named = typeof network === "string" ? network.trim() : "";
+  if (named) return isVtpassOnlyNetwork(named) ? null : named;
+
+  const detected = detectNetwork(phone);
+  if (!detected) return null;
+  console.warn(
+    `[DataPlans] 9PSB could not name the network for this line either — falling back to the ` +
+      `dialling prefix, which reads ${detected}. A ported number will be refused by VTpass and ` +
+      `refunded rather than mis-vended.`,
+  );
+  return detected;
 }
 
 /**

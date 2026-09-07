@@ -169,6 +169,60 @@ describe("9PSB reports unconfigured for a product it cannot sell", () => {
   });
 });
 
+describe("a VTpass-sourced bundle for a network 9PSB DOES sell", () => {
+  /*
+   * ── THE SECOND HALF OF THE SAME TRAP ───────────────────────────────────────
+   *
+   * The guard above keys on the NETWORK, which is sufficient for Smile and Spectranet because 9PSB
+   * does not sell them. It is not sufficient once VTpass can supply MTN, Airtel, Glo and 9mobile
+   * bundles — which it now does, because `getDataPlanCatalogue`'s error branch had no fallback and
+   * one provider throwing took mobile data down on every network.
+   *
+   * For those four the network test PASSES, so a VTpass `variation_code` would be sent to 9PSB as
+   * though it were a 9PSB productId. Same ending as the Spectranet bug: definitive rejection →
+   * `refunded` → terminal → the provider that could vend it is never asked → debit and refund on
+   * every attempt.
+   *
+   * So the plan id carries a `vt:` tag, and these tests assert the tag is honoured for exactly the
+   * networks where the network test alone cannot help.
+   */
+  it("returns unconfigured for a tagged Airtel bundle, though 9PSB sells Airtel", async () => {
+    expect(psbSellsNetwork("Airtel")).toBe(true);
+    const result = await deliverBill(opts("data", "Airtel:vt:626"));
+    expect(result.status).toBe("unconfigured");
+  });
+
+  it("sends nothing to 9PSB for a tagged bundle", async () => {
+    /*
+     * THE safety property, again. `unconfigured` licenses `bills.ts` to vend the same money
+     * elsewhere, and that is only sound because nothing was attempted here.
+     */
+    await deliverBill(opts("data", "MTN:vt:mtn-1gb-1000"));
+    expect(purchaseData).not.toHaveBeenCalled();
+    expect(purchaseAirtime).not.toHaveBeenCalled();
+  });
+
+  it("honours the tag for every network 9PSB sells", async () => {
+    for (const network of ["MTN", "Airtel", "Glo", "9mobile", "T2"]) {
+      purchaseData.mockClear();
+      const result = await deliverBill(opts("data", `${network}:vt:626`));
+      expect(result.status, network).toBe("unconfigured");
+      expect(purchaseData, network).not.toHaveBeenCalled();
+    }
+  });
+
+  it("does not apply the tag rule to airtime, which has no plan id", async () => {
+    /*
+     * An airtime product key is the bare network, so there is no second half to inspect. Reading one
+     * anyway would be reading the network name as a plan id — and a network literally called `vt:…`
+     * does not exist, so the risk is not a false positive but the confusion of a guard that claims to
+     * cover a product it cannot.
+     */
+    await deliverBill(opts("airtime", "MTN")).catch(() => undefined);
+    expect(purchaseAirtime).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("the guard does not disturb the networks 9PSB does serve", () => {
   it("lets an MTN data bundle through to the provider", async () => {
     /*

@@ -83,6 +83,7 @@ import {
   vtpassPriceToleranceNgn,
 } from "./billers/vtpassCatalogue.js";
 import { isVtpassOnlyNetwork } from "./billers/vtpassDataPlans.js";
+import { stripVtpassPlanTag } from "./billers/vtpassPlanTag.js";
 
 /** The value written to `transactions.bill_provider`. Must match the `ProviderName`. */
 export const VTPASS_PROVIDER = "vtpass";
@@ -345,6 +346,36 @@ export function resolveProduct(
     if (!mapReadable) {
       // A corrupt map is an operator error, and papering over it here would defeat the rule that an
       // unreadable map disables this provider rather than being half-guessed at.
+      return null;
+    }
+    /*
+     * ── A TAGGED PLAN ID IS PROOF THE CODE IS OURS ─────────────────────────
+     *
+     * The restriction above is right for BARE plan ids: for the four MNOs the catalogue normally
+     * comes from 9PSB, so its `planId` is a 9PSB productId that means nothing here, and deriving a
+     * variation code from it would be guessing at a bundle.
+     *
+     * A `vt:` prefix removes the ambiguity entirely. It is minted only by `vtpassMnoDataPlans` from
+     * VTpass's OWN published catalogue, and only on the path where 9PSB's catalogue call failed and
+     * VTpass supplied the bundles the customer actually saw. So the remainder is a VTpass variation
+     * code by construction — for MTN and Airtel just as much as for Smile — and this is not guessing
+     * but reading back a code we published.
+     *
+     * Checked BEFORE the `isVtpassOnlyNetwork` branch, since a tagged id is the stronger signal and
+     * the network half of a tagged key is an MNO the untagged rule would reject.
+     */
+    const tagged = stripVtpassPlanTag(derivedVariation);
+    if (networkHalf && tagged) {
+      const taggedService = serviceIdFor("data", networkHalf);
+      if (taggedService) return { serviceID: taggedService, variationCode: tagged };
+      /*
+       * Tagged, but the network half names no VTpass service. Nothing sane to do: falling through to
+       * the untagged rule would strip nothing and send a `vt:`-prefixed code as a variation.
+       */
+      console.error(
+        `[VtpassBills] data product "${productKey}" is VTpass-tagged but "${networkHalf}" maps to no ` +
+          `VTpass service — treating as unmapped rather than vending a guess.`,
+      );
       return null;
     }
     if (networkHalf && derivedVariation && isVtpassOnlyNetwork(networkHalf)) {
