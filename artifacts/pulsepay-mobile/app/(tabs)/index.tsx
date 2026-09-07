@@ -1,4 +1,4 @@
-import React, { useCallback, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   Alert,
   FlatList,
@@ -10,7 +10,7 @@ import {
   View,
 } from 'react-native';
 import { router } from 'expo-router';
-import { useMutation, useQueries, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
 import { useScreenLayout } from '@/hooks/useScreenLayout';
@@ -31,6 +31,8 @@ import {
   describeCacheAge,
   live,
   resolveBalance,
+  REVEAL_BUDGET_MS,
+  shouldReserveBannerSlot,
   shouldShowDashboardSkeleton,
 } from '@/lib/dashboardState';
 import { Avatar } from '@/components/Avatar';
@@ -77,6 +79,26 @@ export default function HomeScreen() {
    * the screen is designed around.
    */
   const [actionsExpanded, setActionsExpanded] = useState(false);
+
+  /*
+   * ── A ceiling on how long "all at once" is allowed to cost ─────────────────
+   *
+   * The paint gate waits for the balance, the transactions and the account number so the screen
+   * arrives in one piece. That is right when they are all a moment away and wrong when one
+   * request has stalled: a single slow endpoint would otherwise hold a balance we already have
+   * behind a grey box for as long as it takes.
+   *
+   * So the wait is bounded. Once the budget is spent the screen reveals whatever has arrived, and
+   * every piece that has not has an honest state of its own — see REVEAL_BUDGET_MS.
+   *
+   * Set once, from mount, and never reset: it measures this visit, not the current request. A
+   * timer that restarted on refetch could hold the skeleton open indefinitely on a poll.
+   */
+  const [waitedPastBudget, setWaitedPastBudget] = useState(false);
+  useEffect(() => {
+    const timer = setTimeout(() => setWaitedPastBudget(true), REVEAL_BUDGET_MS);
+    return () => clearTimeout(timer);
+  }, []);
 
   /*
    * ── One aggregated read, from the declared spec ────────────────────────────
@@ -183,6 +205,37 @@ export default function HomeScreen() {
   const showSkeleton = shouldShowDashboardSkeleton({
     wallet: { hasData: walletQ.data !== undefined, isPending: walletQ.isPending, isError: walletQ.isError },
     transactions: { hasData: txQ.data !== undefined, isPending: txQ.isPending, isError: txQ.isError },
+    /*
+     * The account number is part of the same reveal now. It was the last piece still arriving on
+     * its own schedule, and the way it arrived was the worst of the four: not an empty box
+     * filling in, but a card that had already been drawn changing what it said — a "Verify" pill
+     * for a beat, replaced by a NUBAN.
+     */
+    account: account.facts,
+    /*
+     * A returning customer's figures are already on hand from the disk snapshot. Covering them
+     * with a skeleton to wait for one straggler would make the cache worse than not having it.
+     */
+    hydrated: hydratedCacheAgeMs !== null,
+    waitedPastBudget,
+  });
+
+  /*
+   * Whether to hold the banner's slot open while the skeleton is up.
+   *
+   * Read through the SAME spec `PromoBanner` fetches with, so the two share one cache entry and
+   * this costs no request. Without it the skeleton reserves nothing, the content pass then
+   * reserves 150px, and the piecemeal reveal comes back in the one place it was worst.
+   */
+  const bannerQ = useQuery({
+    queryKey: [...DASHBOARD_QUERIES.banners.key],
+    queryFn: () => api.get<unknown[]>(DASHBOARD_QUERIES.banners.path),
+    staleTime: DASHBOARD_QUERIES.banners.staleTime,
+    retry: false,
+  });
+  const reserveBanner = shouldReserveBannerSlot({
+    isPending: bannerQ.isPending,
+    bannerCount: bannerQ.data?.length ?? 0,
   });
 
   /*
@@ -328,7 +381,7 @@ export default function HomeScreen() {
          * time the screen mounts (the redirect required it), so the greeting and avatar are
          * real content on the very first frame and skeletoning them would be a downgrade.
          */
-        <DashboardSkeleton />
+        <DashboardSkeleton showBanner={reserveBanner} />
       ) : (
         <>
           <BalanceCard
@@ -480,15 +533,27 @@ export default function HomeScreen() {
           
           `txQ.isLoading` used to draw five grey bars here on its own schedule, which is one of
           the four independent reveals that made the screen assemble in pieces. Reaching this
-          code at all now means `shouldShowDashboardSkeleton` was false — so either the
-          transactions are here, or the wallet is and these are moments behind it.
+          code at all now means the paint gate was satisfied — and the gate waits for the
+          transactions to have ANSWERED, so "still in flight" is no longer a state this branch
+          can be reached in.
           
-          The remaining case is "wallet arrived first, transactions still in flight": rendering
-          nothing for a moment is right there, because the section heading above already holds
-          the space and a second skeleton appearing under a real balance card is precisely the
-          piecemeal effect being removed.
+          What is left is the case the gate deliberately does not hold for: they answered with a
+          failure. That used to render `null`, which put a real "Recent activity" heading above
+          nothing at all — indistinguishable from an account with no transactions, for a customer
+          who may have plenty. Same distinction the balance card draws, and the same reason: "we
+          could not load this" and "there is nothing here" are opposite claims.
         */}
-        {txQ.data === undefined ? null : txQ.data.length === 0 ? (
+        {txQ.data === undefined ? (
+          <View style={styles.empty}>
+            <Feather name="wifi-off" size={32} color={colors.mutedForeground} />
+            <Text style={[styles.emptyText, { color: colors.mutedForeground }]}>
+              We couldn&apos;t load your recent activity
+            </Text>
+            <TouchableOpacity onPress={() => void txQ.refetch()} accessibilityRole="button">
+              <Text style={[styles.seeAll, { color: colors.primary }]}>Try again</Text>
+            </TouchableOpacity>
+          </View>
+        ) : txQ.data.length === 0 ? (
           <View style={styles.empty}>
             <Feather name="inbox" size={36} color={colors.mutedForeground} />
             <Text style={[styles.emptyText, { color: colors.mutedForeground }]}>

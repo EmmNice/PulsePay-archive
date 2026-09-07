@@ -39,21 +39,112 @@ export interface QueryFacts {
 /**
  * Whether to draw the unified skeleton instead of the dashboard.
  *
- * The rule is "do we have anything real to show": the skeleton is for a genuinely cold first
- * launch, and once disk hydration is in play a returning customer should essentially never see
- * it. Deliberately NOT `walletPending || txPending` — that is the four-branch bug in one
- * expression, and it would flash the skeleton back on every pull-to-refresh.
+ * ## Why this is now "has everything answered", not "is anything here"
  *
- * Note `isError` does not force the skeleton. A failed wallet with no data is a screen that
- * must say so, which the skeleton cannot; see `resolveBalance`.
+ * The rule used to be `nothingToShow && stillTrying`, where `nothingToShow` meant neither the
+ * wallet nor the transactions had data. It removed the four skeletons and it left the reveal
+ * itself piecemeal, because it stops being true the moment the FIRST query lands: the wallet
+ * arrives, the gate opens, and the customer gets a balance card above an empty Recent activity
+ * heading, with the account number and the transactions filling in behind it.
+ *
+ * That is the report — "inside when you open it takes some side to load up slowly, I want
+ * everything to come up at once". Waiting for one piece was never the complaint; watching the
+ * screen assemble was.
+ *
+ * So the skeleton now stands until every piece it is standing in for has ANSWERED — data or
+ * error, whichever comes. One reveal, with the balance, the account number and the transactions
+ * all present in the same frame.
+ *
+ * Three things this deliberately does not do:
+ *
+ *   · It does not wait for a SUCCESSFUL answer. `isPending` is false once a query has settled
+ *     either way, so a failed wallet reveals the screen and `resolveBalance` says so — the
+ *     skeleton cannot express "unavailable", and holding it would be a lie shaped like patience.
+ *
+ *   · It does not re-appear on a refresh. `isPending` means "no data yet", not "fetching": a
+ *     pull-to-refresh and the five-second wallet poll both leave it false, so the screen never
+ *     flashes back to grey over data it already has.
+ *
+ *   · It does not hide data restored from disk. `hydrated` short-circuits it, because a
+ *     returning customer already has real figures on hand and putting a skeleton over them to
+ *     wait for one straggling query would make the cache actively harmful. Partial hydration is
+ *     the case that needs this: a full snapshot leaves nothing pending anyway.
  */
 export function shouldShowDashboardSkeleton(input: {
   wallet: QueryFacts;
   transactions: QueryFacts;
+  /**
+   * The account-number pair — `/api/onboarding/status` and `/api/virtual-account` — collapsed
+   * into one set of facts by the caller.
+   *
+   * Included in the gate because it was the last independent reveal on the screen: the NUBAN
+   * appeared INSIDE a balance card that had already been drawn, so the card visibly changed its
+   * mind about what it was — a "Verify" pill for a moment, then an account number.
+   */
+  account: QueryFacts;
+  /** The cache was restored from disk this launch, so real figures are already on hand. */
+  hydrated?: boolean;
+  /**
+   * The wait for the slowest piece has gone on too long — see `REVEAL_BUDGET_MS`.
+   *
+   * Waiting for everything is right when everything is a moment away and wrong when one request
+   * has stalled. Without this, a single slow endpoint on a bad Nigerian mobile connection would
+   * hold a balance we already have behind a grey box indefinitely, which is a worse screen than
+   * the piecemeal one this replaces.
+   */
+  waitedPastBudget?: boolean;
 }): boolean {
-  const nothingToShow = !input.wallet.hasData && !input.transactions.hasData;
-  const stillTrying = input.wallet.isPending || input.transactions.isPending;
-  return nothingToShow && stillTrying;
+  if (input.hydrated) return false;
+  if (input.waitedPastBudget) return false;
+  return [input.wallet, input.transactions, input.account].some((q) => q.isPending);
+}
+
+/**
+ * How long the dashboard will hold everything back for the sake of one clean reveal.
+ *
+ * A ceiling, not a delay: the screen paints the instant the last piece answers, and this only
+ * decides when to stop waiting. Two and a half seconds is about the point at which a customer
+ * stops reading a loading state as "nearly there" and starts reading it as "broken" — and past
+ * it, a real balance with the activity list still filling in is plainly better than a skeleton.
+ *
+ * Every piece that has not answered by then has an honest state of its own to render: the balance
+ * card draws a placeholder row or "Balance unavailable" with a retry, the activity section says it
+ * could not load, and the card shows the server's next-action pill instead of an account number.
+ * Revealing early is therefore degradation, not a lie.
+ */
+export const REVEAL_BUDGET_MS = 2500;
+
+/**
+ * The account-number pair as a single answer.
+ *
+ * Two queries, one piece of the screen: the balance card cannot be drawn honestly until both
+ * have spoken, because one of them says whether there IS an account number and the other says
+ * what it is. `hasData` requires both — a status with no account row yet is not an answer about
+ * the card's contents — while `isPending` is either still outstanding.
+ */
+export function combineAccountFacts(status: QueryFacts, account: QueryFacts): QueryFacts {
+  return {
+    hasData: status.hasData && account.hasData,
+    isPending: status.isPending || account.isPending,
+    isError: status.isError || account.isError,
+  };
+}
+
+/**
+ * Whether to hold the promo banner's 150px open during the skeleton.
+ *
+ * The banner is NOT in the paint gate — marketing must never delay a balance — so its slot has
+ * to be reserved in the skeleton under exactly the conditions `PromoBanner` will reserve it
+ * under a moment later. Otherwise the fix trades one shift for another: a skeleton with no
+ * banner block, then a content pass that immediately reserves 150px.
+ *
+ * `pending` covers "we do not know yet", which is what `PromoBanner` reserves for; `hasBanner`
+ * covers the settled case where a campaign really is about to be drawn. When the answer is
+ * already "no campaign" — the common case, and the one that was shifting for everybody — no
+ * space is held in either pass, and nothing moves at all.
+ */
+export function shouldReserveBannerSlot(input: { isPending: boolean; bannerCount: number }): boolean {
+  return input.isPending || input.bannerCount > 0;
 }
 
 export type BalanceDisplay =

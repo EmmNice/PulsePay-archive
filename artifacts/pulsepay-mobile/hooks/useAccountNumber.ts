@@ -1,5 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
 import { api, ApiError } from '@/lib/api';
+import { combineAccountFacts } from '@/lib/dashboardState';
 
 /**
  * The customer's PulsePay account number (NUBAN), and why they don't have one yet.
@@ -119,6 +120,21 @@ export function useAccountNumber() {
      * could not start until the first had answered.
      */
     isLoading: statusQ.isLoading || accountQ.isLoading,
+    /**
+     * The pair as one answer, for the dashboard's paint gate.
+     *
+     * Exposed as facts rather than as booleans the screen has to recombine, because getting the
+     * combination wrong is what left the account number outside the gate in the first place: the
+     * hook already offered `isLoading`, and the screen simply never read it.
+     *
+     * A 404 — a customer with no account number yet — settles `accountQ` as an error, which
+     * counts as answered. That is the point: they have no NUBAN, the card must say so, and
+     * waiting longer will not produce one.
+     */
+    facts: combineAccountFacts(
+      { hasData: statusQ.data !== undefined, isPending: statusQ.isPending, isError: statusQ.isError },
+      { hasData: accountQ.data !== undefined, isPending: accountQ.isPending, isError: accountQ.isError },
+    ),
     /** True when the status call itself failed — distinct from "no account yet". */
     statusUnavailable: !!statusQ.error && !(statusQ.error instanceof ApiError && statusQ.error.status === 404),
   };

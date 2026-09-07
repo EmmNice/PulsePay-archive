@@ -247,6 +247,49 @@ describe('one skeleton, and nothing that pops in under it', () => {
     const declared = skeleton.match(/SKELETON_BALANCE_HEIGHT\s*=\s*(\d+)/)?.[1];
     expect(declared).toBe('160');
   });
+
+  it('the skeleton is TOLD whether to hold the banner slot', () => {
+    /*
+     * `<DashboardSkeleton />` was rendered with no `showBanner`, and the prop defaults to false —
+     * so the skeleton reserved nothing, and `PromoBanner` then reserved 150px a frame after the
+     * gate opened. The banner's own reserve was correct in isolation and the two passes did not
+     * agree, which is a layout shift assembled out of two fixes.
+     */
+    expect(dashboard).toMatch(/<DashboardSkeleton\s+showBanner=/);
+    expect(dashboard).toContain('shouldReserveBannerSlot');
+  });
+
+  it('reads the banner through the shared spec, so it shares one cache entry', () => {
+    /*
+     * The screen needs the banner's loading state to size the skeleton, and `PromoBanner` owns
+     * the query. Asking for it under the SAME key means React Query serves both from one entry
+     * and no second request is made. A hand-written key here would double the request and, worse,
+     * size the skeleton from a query nobody else is waiting on.
+     */
+    expect(dashboard).toContain('DASHBOARD_QUERIES.banners.key');
+    expect(dashboard).toContain('DASHBOARD_QUERIES.banners.path');
+  });
+
+  it('the account number waits in the gate rather than appearing inside a drawn card', () => {
+    /*
+     * The last independent reveal, and the only one that changed something already on screen: the
+     * card rendered a "Verify" pill, then swapped it for a NUBAN a round trip later. The hook has
+     * exposed `facts` since this change specifically so the screen cannot forget to gate on it —
+     * it already exposed `isLoading`, and the screen simply never read it.
+     */
+    expect(dashboard).toContain('account: account.facts');
+    expect(code('hooks/useAccountNumber.ts')).toContain('combineAccountFacts');
+  });
+
+  it('a failed activity list says so instead of rendering an empty heading', () => {
+    /*
+     * `txQ.data === undefined ? null` put a real "Recent activity" heading above nothing at all,
+     * which reads as "you have no transactions" to a customer who may have plenty. Same
+     * distinction the balance card draws.
+     */
+    expect(dashboard).toMatch(/couldn&apos;t load your recent activity/);
+    expect(dashboard).toContain('txQ.refetch()');
+  });
 });
 
 describe('the balance is never a fabricated zero', () => {
