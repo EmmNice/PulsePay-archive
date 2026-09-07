@@ -907,8 +907,30 @@ describe("submitCustomerKyc sends the identity document", () => {
     expect(typeof info.document).toBe("object");
   });
 
+  it("sends no document at all for a tier-1 profile, which has none", async () => {
+    /*
+     * The regression this prevents, caught in production within minutes of shipping the requirement
+     * unconditionally: `buildVerifiedProfile` attaches the document only at tier 2 and above, because
+     * tier 1 is BVN-only and no ID has been verified yet. Demanding it at tier 1 refused a submission
+     * for lacking something that legitimately does not exist, replacing a provider error with ours.
+     */
+    request
+      .mockResolvedValueOnce({ message: "ok" })
+      .mockResolvedValueOnce({ id: "cus_1", status: "PENDING" });
+
+    await adapter.submitCustomerKyc({
+      customerId: "cus_1",
+      profile: { ...(full as object), tier: 1, documentType: undefined, documentNumber: undefined } as never,
+    });
+
+    const info = (request.mock.calls[0][2] as { information: Record<string, unknown> }).information;
+    // Absent, not an empty object: `{}` is a different claim from "no document".
+    expect(info.document).toBeUndefined();
+    expect(info.bvn).toBe("22222222222");
+  });
+
   it.each([["documentType"], ["documentNumber"]])(
-    "refuses rather than sending a blank when %s is missing",
+    "refuses rather than sending a blank when %s is missing at tier 2",
     async (field) => {
       /*
        * The requirement is invisible from the outside: submitting `tier: "FULL"` with no document to
