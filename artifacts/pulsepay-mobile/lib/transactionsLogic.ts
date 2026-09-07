@@ -258,6 +258,15 @@ export interface RawTransaction {
   transferNote?: string | null;
   walletTransactionReference?: string | null;
   gatewayTransactionReference?: string | null;
+  /**
+   * The person or account on the other side, resolved by the server.
+   *
+   * Absent on rows that have no counterparty (an airtime purchase), and on rows where one exists but
+   * could not be named (a closed account). Both cases fall back to the type label, never to a blank.
+   */
+  counterpartyName?: string | null;
+  counterpartyBank?: string | null;
+  counterpartyAccountNumber?: string | null;
 }
 
 /**
@@ -479,11 +488,91 @@ export function groupByDay<T extends RawTransaction>(txs: T[]): { key: string; r
     .map(([key, rows]) => ({ key, rows }));
 }
 
-/** The best short description for a row: transfer note, note, then the label. */
-export function txDescription(tx: RawTransaction, myWalletId?: number | null): string {
+/**
+ * The narration the customer typed, or null.
+ *
+ * Extracted so the two callers cannot drift: this is what belongs in the DETAIL view and nowhere
+ * else. It used to be the list row's title, which is the bug the functions below exist to fix.
+ */
+export function txNarration(tx: RawTransaction): string | null {
   const note = (tx.transferNote || tx.note || '').trim();
-  if (note) return note;
-  return classifyTransaction(tx, myWalletId).label;
+  return note || null;
+}
+
+/**
+ * The PRIMARY TITLE of a ledger row.
+ * ─────────────────────────────────────────────────────────────────────────────
+ * ## What was wrong
+ *
+ * This was `txDescription`, which returned the customer's own narration whenever there was one. So a
+ * transfer to a colleague was titled "carry buy airtime" — the note the sender typed, promoted to
+ * the position a statement uses to say who was paid. A history screen full of those reads like a
+ * list of half-remembered errands, and the one fact a customer scans for (who) was the one fact
+ * missing.
+ *
+ * ## What it is now
+ *
+ *   debit   →  "Transfer to Ada Obi"
+ *   credit  →  "Transfer from Chidi Nwosu"
+ *
+ * The narration is not lost. It moves to the detail view (see `txNarration`), which is where a note
+ * to oneself belongs — findable when wanted, not competing with the counterparty for the title.
+ *
+ * ## Why the name is not always there, and why that is fine
+ *
+ * The server resolves `counterpartyName` from the wallet on the other side, or from the bank transfer
+ * record. It comes back absent for rows that have no counterparty at all, and for rows whose
+ * counterparty cannot be named — a closed account. Those fall back to the type label ("Transfer
+ * sent"), which is what the row showed before any of this and is never blank.
+ *
+ * Deliberately NOT falling back to the narration. That would make the fix intermittent: most rows
+ * titled by name, some still titled "carry buy airtime", with no way for a customer to know which
+ * rule applied to which row. A consistent generic label is more legible than an inconsistent
+ * specific one.
+ */
+export function txTitle(tx: RawTransaction, myWalletId?: number | null): string {
+  const meta = classifyTransaction(tx, myWalletId);
+  const name = String(tx.counterpartyName ?? '').trim();
+
+  if (name && meta.category === 'transfer') {
+    return meta.direction === 'in' ? `Transfer from ${name}` : `Transfer to ${name}`;
+  }
+  /*
+   * A named counterparty on a non-transfer row — there are none today, but a future product could
+   * add one — is still worth showing, just without the "Transfer" verb, which would be a lie.
+   */
+  if (name) return name;
+  return meta.label;
+}
+
+/**
+ * The SUBTITLE: when it happened, and what kind of thing it was.
+ *
+ * The category tag is new. The subtitle was the date alone, which meant a row identified its type
+ * only through a small coloured icon — legible to somebody who already knows the icon set, and
+ * nothing at all to anybody else. Naming the category in words costs one short string and makes the
+ * row self-describing.
+ *
+ * `status` is appended by the caller rather than here, because a pending or failed row needs that
+ * word in a different colour and this function returns plain text.
+ */
+export function txSubtitle(tx: RawTransaction, formattedDate: string, myWalletId?: number | null): string {
+  const meta = classifyTransaction(tx, myWalletId);
+  const tag = categoryLabel(meta.category);
+  return tag ? `${formattedDate} · ${tag}` : formattedDate;
+}
+
+/**
+ * The old title function.
+ *
+ * Kept as the narration-first description because the receipt builder and the detail header both want
+ * exactly that — "what did the customer call this" — and deleting it would push the same
+ * `transferNote || note || label` expression back into two screens.
+ *
+ * It must NOT be used for a list row's title. `txTitle` is that.
+ */
+export function txDescription(tx: RawTransaction, myWalletId?: number | null): string {
+  return txNarration(tx) ?? classifyTransaction(tx, myWalletId).label;
 }
 
 

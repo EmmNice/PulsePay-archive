@@ -14,6 +14,9 @@ import {
   transactionTimeline,
   statusPresentation,
   txDescription,
+  txNarration,
+  txSubtitle,
+  txTitle,
   txDirection,
   type RawTransaction,
 } from '../transactionsLogic';
@@ -238,6 +241,126 @@ describe('txDescription', () => {
     expect(txDescription(tx({ transferNote: 'for lunch', note: 'x' }))).toBe('for lunch');
     expect(txDescription(tx({ transferNote: null, note: 'groceries' }))).toBe('groceries');
     expect(txDescription(tx({ type: 'airtime', transferNote: null, note: null }))).toBe('Airtime');
+  });
+
+  it('is no longer what titles a list row', () => {
+    /*
+     * It still exists, and still means "what the customer called this" — the receipt builder and the
+     * detail header both want exactly that. What changed is that it is not the TITLE any more.
+     *
+     * Asserted as a contrast so the two cannot be quietly re-merged: given the same row, the
+     * description is the narration and the title is the counterparty.
+     */
+    const row = tx({ note: 'carry buy airtime', counterpartyName: 'Ada Obi' });
+    expect(txDescription(row)).toBe('carry buy airtime');
+    expect(txTitle(row)).toBe('Transfer to Ada Obi');
+  });
+});
+
+describe('txNarration', () => {
+  it('returns what the customer typed, or null', () => {
+    expect(txNarration(tx({ transferNote: 'for lunch', note: 'x' }))).toBe('for lunch');
+    expect(txNarration(tx({ transferNote: null, note: 'groceries' }))).toBe('groceries');
+    // Null, not '', so a caller can tell "wrote nothing" from "wrote whitespace".
+    expect(txNarration(tx({ note: null, transferNote: null }))).toBeNull();
+    expect(txNarration(tx({ note: '   ', transferNote: null }))).toBeNull();
+  });
+});
+
+/**
+ * The primary title of a ledger row.
+ * ─────────────────────────────────────────────────────────────────────────────
+ * ## The bug
+ *
+ * The title was the customer's own narration. So a transfer to a colleague was titled "carry buy
+ * airtime" — the note the sender typed, promoted to the position a statement uses to say who was
+ * paid. A history screen full of those reads like a list of half-remembered errands, and the one
+ * fact a customer scans for is the one fact missing.
+ *
+ * The narration is not lost; it moves to the detail view. These tests pin the direction words, the
+ * fallback when no name is available, and the deliberate refusal to fall back to narration.
+ */
+describe('txTitle', () => {
+  it('names the recipient on a debit and the sender on a credit', () => {
+    expect(txTitle(tx({ type: 'transfer_out', counterpartyName: 'Ada Obi' }))).toBe('Transfer to Ada Obi');
+    expect(txTitle(tx({ type: 'transfer_in', counterpartyName: 'Chidi Nwosu' }))).toBe(
+      'Transfer from Chidi Nwosu',
+    );
+  });
+
+  it('uses the recipient name for an external bank transfer too', () => {
+    expect(txTitle(tx({ type: 'bank_transfer', counterpartyName: 'Ngozi Obi-Eze' }))).toBe(
+      'Transfer to Ngozi Obi-Eze',
+    );
+  });
+
+  it('ignores the narration entirely, even a long one', () => {
+    /*
+     * THE fix. The reported row was titled "carry buy airtime"; the note must have no influence on
+     * the title at all, not merely lower precedence.
+     */
+    expect(
+      txTitle(tx({ type: 'transfer_out', note: 'carry buy airtime', counterpartyName: 'Ada Obi' })),
+    ).toBe('Transfer to Ada Obi');
+    expect(
+      txTitle(tx({ type: 'transfer_out', transferNote: 'rent money', counterpartyName: 'Ada Obi' })),
+    ).toBe('Transfer to Ada Obi');
+  });
+
+  it('falls back to the type label when no name could be resolved', () => {
+    /*
+     * A closed account, or a row that predates the resolution. Never blank — a row with no title
+     * looks broken — and deliberately NOT the narration, which would make the fix intermittent:
+     * most rows titled by name, some still titled "carry buy airtime", with no way for a customer
+     * to tell which rule applied to which row.
+     */
+    expect(txTitle(tx({ type: 'transfer_out', note: 'carry buy airtime' }))).toBe('Transfer sent');
+    expect(txTitle(tx({ type: 'transfer_in', note: 'from mum' }))).toBe('Transfer received');
+    expect(txTitle(tx({ type: 'transfer_out', counterpartyName: '   ' }))).toBe('Transfer sent');
+    expect(txTitle(tx({ type: 'transfer_out', counterpartyName: null }))).toBe('Transfer sent');
+  });
+
+  it('leaves non-transfer rows titled by their type', () => {
+    // A bill has no counterparty to name, and "Transfer to MTN" would be wrong about what happened.
+    expect(txTitle(tx({ type: 'airtime', note: 'top up' }))).toBe('Airtime');
+    expect(txTitle(tx({ type: 'funding', note: 'salary' }))).toBe('Money added');
+  });
+
+  it('does not say "Transfer" for a named counterparty on a non-transfer row', () => {
+    /*
+     * There are none today. If a future product adds one, the name is still worth showing — but
+     * prefixing it with a verb the row did not perform would be a lie about the transaction.
+     */
+    const title = txTitle(tx({ type: 'airtime', counterpartyName: 'Ada Obi' }));
+    expect(title).toBe('Ada Obi');
+    expect(title).not.toMatch(/transfer/i);
+  });
+
+  it('is never empty for any row shape', () => {
+    for (const t of [undefined, null, '', 'unknown_future_type', 'transfer_out', 'card_funding']) {
+      const title = txTitle(tx({ type: t as any, note: null, transferNote: null }));
+      expect(title.length, String(t)).toBeGreaterThan(0);
+    }
+  });
+});
+
+describe('txSubtitle', () => {
+  it('is the date and the category, in words', () => {
+    /*
+     * The category tag is new. The subtitle was the date alone, so a row's kind was conveyed only by
+     * a small coloured icon — legible to somebody who already knows the icon set and nothing at all
+     * to anybody else.
+     */
+    expect(txSubtitle(tx({ type: 'transfer_out' }), '10 Aug')).toBe('10 Aug · Transfers');
+    expect(txSubtitle(tx({ type: 'airtime' }), '10 Aug')).toBe('10 Aug · Airtime');
+  });
+
+  it('takes the formatted date from the caller rather than formatting one', () => {
+    /*
+     * Locale and relative-date formatting live in lib/api. Duplicating them here would give two
+     * date formats in the same list depending on which function rendered the row.
+     */
+    expect(txSubtitle(tx({}), 'Yesterday')).toContain('Yesterday');
   });
 });
 

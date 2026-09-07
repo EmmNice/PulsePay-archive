@@ -7,7 +7,8 @@ import {
   classifyTransaction,
   parseAmount,
   statusPresentation,
-  txDescription,
+  txSubtitle,
+  txTitle,
 } from '@/lib/transactionsLogic';
 import type { Transaction } from '@/lib/types';
 
@@ -43,7 +44,17 @@ function TransactionItemComponent({ tx, myWalletId, onPress }: TransactionItemPr
   const iconColor = isCredit ? colors.success : colors.destructive;
   const amountColor = isCredit ? colors.success : colors.foreground;
 
-  const description = txDescription(tx, myWalletId);
+  /*
+   * ── THE TITLE IS WHO, NOT WHAT THE SENDER CALLED IT ────────────────────────
+   *
+   * This was `txDescription`, which returned the customer's own narration whenever there was one — so
+   * a transfer to a colleague was titled "carry buy airtime". The note the sender typed had been
+   * promoted to the position a statement uses to say who was paid.
+   *
+   * The narration is not lost; it lives in the detail view, which is where a note to oneself belongs.
+   */
+  const title = txTitle(tx, myWalletId);
+  const subtitle = txSubtitle(tx, formatDate(tx.createdAt), myWalletId);
   const amount = parseAmount(tx.amount);
 
   const Container: React.ComponentType<any> = onPress ? TouchableOpacity : View;
@@ -61,10 +72,10 @@ function TransactionItemComponent({ tx, myWalletId, onPress }: TransactionItemPr
       </View>
       <View style={styles.info}>
         <Text style={[styles.desc, { color: colors.foreground }]} numberOfLines={1}>
-          {description}
+          {title}
         </Text>
-        <Text style={[styles.date, { color: colors.mutedForeground }]}>
-          {formatDate(tx.createdAt)}
+        <Text style={[styles.date, { color: colors.mutedForeground }]} numberOfLines={1}>
+          {subtitle}
           {status.tone === 'pending' && ' · Pending'}
           {status.tone === 'destructive' && ` · ${status.label}`}
         </Text>
@@ -90,6 +101,12 @@ function TransactionItemComponent({ tx, myWalletId, onPress }: TransactionItemPr
  * `updatedAt` is deliberately not compared — the model has no such column. `status` and
  * `amount` are, because a pending row settling is the one in-place change that must
  * repaint.
+ *
+ * `counterpartyName` is compared because it is now the TITLE. It was added to the payload after this
+ * comparator was written, and omitting it would mean a row whose name arrives on a refetch — the
+ * common case, since the first paint can come from a cache written before the field existed — keeps
+ * rendering the old generic label for ever. A memo comparator that misses the field driving the most
+ * prominent text on the row is the failure mode that looks like a caching bug.
  */
 export const TransactionItem = React.memo(
   TransactionItemComponent,
@@ -98,6 +115,7 @@ export const TransactionItem = React.memo(
     prev.tx.status === next.tx.status &&
     prev.tx.amount === next.tx.amount &&
     prev.tx.note === next.tx.note &&
+    prev.tx.counterpartyName === next.tx.counterpartyName &&
     prev.myWalletId === next.myWalletId,
 );
 

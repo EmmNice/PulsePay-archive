@@ -4,6 +4,7 @@ import { createHash, randomBytes, timingSafeEqual, randomInt } from "crypto";
 import path from "path";
 import fs from "fs";
 import { storage, TRANSACTION_PAGE_DEFAULT, TRANSACTION_PAGE_MAX } from "../storage";
+import { withCounterparties } from "../transactions/counterparty.js";
 import { db, pool } from "../db";
 import { subscriptions, supportMessages, chatRooms, chatMessages, transactions, virtualAccounts, identityVerificationSessions, bankTransfers, virtualCards, vaultSavings, vaultPayouts, wallets, platformRevenue, webhookLogs, securityEvents, activeSessions, webhookQueue, reconciliationReports, notifications, disputes, type Dispute, type InsertDispute, adminPricingTiers, referrals } from "@workspace/db";
 import { eq, desc, asc, and, or, sql, gte, lte, lt, isNull, isNotNull, gt, ne, inArray, notInArray } from "drizzle-orm";
@@ -1671,7 +1672,23 @@ export async function registerRoutes(
         );
       }
 
-      res.json(txs);
+      /*
+       * ── WHO WAS ON THE OTHER SIDE ──────────────────────────────────────
+       *
+       * Every client titled a ledger row with the customer's own narration, so a transfer to a
+       * colleague read "carry buy airtime" in the history. The name to show instead was not in the
+       * row — `transactions` has no counterparty column, and for internal transfers the identity
+       * was never persisted at all.
+       *
+       * Resolved here on READ rather than added as a column, because the complaint is about the
+       * history that already exists: a column populated at insert time would leave every existing
+       * row blank for ever. Two batched queries per page, never one per row. See
+       * transactions/counterparty.ts.
+       *
+       * Additive — the response is the same array of the same objects with up to three extra keys,
+       * so a client that ignores them behaves exactly as before.
+       */
+      res.json(await withCounterparties(txs, wallet.id));
     } catch (err: any) {
       console.error("[GET /api/transactions] Error:", err.message);
       res.status(500).json({ message: "Failed to load transactions. Please try again." });
@@ -19889,7 +19906,14 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       const [tx] = await db.select().from(transactions).where(and(eq(transactions.id, txId), storage.walletStatementScope(wallet.id)));
       if (!tx) { res.status(404).json({ message: "Transaction not found" }); return; }
 
-      res.json(tx);
+      /*
+       * The same enrichment the list gets. Applied here too because the detail screen and the
+       * receipt it exports both name the counterparty, and a receipt that says "Transfer sent"
+       * where the list says "Transfer to Ada Obi" is the sort of inconsistency that makes a
+       * customer doubt both. One row, so this is a single batched lookup of size one.
+       */
+      const [enriched] = await withCounterparties([tx], wallet.id);
+      res.json(enriched ?? tx);
     } catch (e: any) {
       console.error("[TransactionDetails] Error:", e.message);
       res.status(500).json({ message: "Failed to fetch transaction details" });
