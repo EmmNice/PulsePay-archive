@@ -154,3 +154,35 @@ export function describeCacheAge(ageMs: number | null | undefined): string | nul
   const days = Math.floor(hours / 24);
   return `${days} day${days === 1 ? '' : 's'} ago`;
 }
+
+
+/**
+ * React Query options for a query that should keep itself up to date while on screen.
+ * ─────────────────────────────────────────────────────────────────────────────
+ * Money arriving should appear without the customer pulling to refresh. That is most of what makes an
+ * app feel like a bank rather than a form.
+ *
+ * ## The two flags that make this safe rather than expensive
+ *
+ * `refetchIntervalInBackground: false` — the default, restated because it is the whole safety
+ * property and a future edit that flips it would be invisible. React Query pauses an interval when
+ * the app is not focused, so a phone in a pocket makes no requests. Without it, every installed copy
+ * of the app would poll for ever on a mobile data allowance, to update a screen nobody is looking at.
+ *
+ * `refetchOnWindowFocus` is left alone. Returning to the app already triggers a refetch through the
+ * app-state listener React Query installs, and adding another would double the request on resume.
+ *
+ * ## Why an interval of 0 must mean "no timer" and not "poll continuously"
+ *
+ * React Query treats `refetchInterval: 0` as falsy and disables the timer, which is the behaviour we
+ * want — but relying on that is relying on a coercion. Returning an object with no
+ * `refetchInterval` key at all is explicit, and it means a spec that has not opted in cannot be
+ * accidentally polled by a truthiness bug.
+ */
+export function live(intervalMs: number): {
+  refetchInterval?: number;
+  refetchIntervalInBackground?: false;
+} {
+  if (!Number.isFinite(intervalMs) || intervalMs <= 0) return {};
+  return { refetchInterval: intervalMs, refetchIntervalInBackground: false };
+}

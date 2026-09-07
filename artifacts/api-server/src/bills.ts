@@ -35,6 +35,11 @@ import * as psbVas from "./psb-vas";
 import { flutterwaveEnabled } from "./flutterwave";
 import type { ProviderName } from "./payment/types/IPaymentProvider";
 import { providersFor } from "./payment/config/ProviderCapabilities";
+import {
+  buildBillsRoutingSnapshot,
+  isBillProviderUsable,
+  recordBillOutcome,
+} from "./bills/providerHealth.js";
 import { runProviderChain } from "./payment/ProviderChain";
 import { isDuplicateRefund } from "./refundGuard";
 
@@ -224,10 +229,38 @@ export async function deliverBill(opts: DeliverBillOpts): Promise<DeliverBillRes
  * fallback: nothing was tried, so there is nothing to double.
  */
 async function dispatchBill(opts: DeliverBillOpts): Promise<DeliverBillResult> {
+  const chain = providersFor("bills");
+
   const outcome = await runProviderChain<DeliverBillResult>({
     capability: "bills",
-    isEligible: billProviderEligible,
-    attempt: (provider) => BILL_PROVIDERS[provider]!.deliverBill(opts),
+    /*
+     * ── ELIGIBILITY NOW INCLUDES HEALTH, NOT JUST CREDENTIALS ───────────────
+     *
+     * Airtime, data, electricity and cable were all failing on a deployment where VTpass vends every
+     * one of them — confirmed live. The bills never reached VTpass, because 9PSB is first in the
+     * chain, its VAS host here is a SANDBOX, and a sandbox rejection is a definitive failure, which
+     * becomes `refunded`, which is TERMINAL. Every bill was debited, rejected, refunded, and the
+     * healthy provider next in line was never asked.
+     *
+     * `refunded` has to stay terminal — the wallet was credited back, so vending elsewhere would give
+     * the product away. So the fix is not to relax `canFallBack` (untouched below) but to stop asking
+     * a provider that has just proved it cannot deliver.
+     *
+     * Being unhealthy is treated exactly like having no credentials: the provider is SKIPPED, which
+     * this chain already documents as safe because nothing is attempted, so there is nothing to
+     * double. See bills/providerHealth.ts — including why `unconfigured` is deliberately not a
+     * health signal, and why the last usable provider is never shunned.
+     */
+    isEligible: (provider) => isBillProviderUsable(provider, chain, billProviderEligible),
+    attempt: async (provider) => {
+      const result = await BILL_PROVIDERS[provider]!.deliverBill(opts);
+      /*
+       * Every outcome is recorded, not just the failures. A breaker that only hears about failures
+       * cannot close, and would shun a provider permanently after one bad afternoon.
+       */
+      recordBillOutcome(provider, result.status, result.message);
+      return result;
+    },
     // THE safety rule. See the block comment above before touching this.
     canFallBack: (result) => result.status === "unconfigured",
     onFallback: ({ from, to }) => {
@@ -237,7 +270,8 @@ async function dispatchBill(opts: DeliverBillOpts): Promise<DeliverBillResult> {
       );
     },
     onSkip: (provider) => {
-      console.log(`[Bills] ${provider} skipped for tx ${opts.transactionId} — not configured`);
+      const why = billProviderEligible(provider) ? "unhealthy" : "not configured";
+      console.log(`[Bills] ${provider} skipped for tx ${opts.transactionId} — ${why}`);
     },
   }).catch((err) => {
     /*
@@ -459,3 +493,13 @@ export const reconcilePendingBills = async () => {
  * means fallback in that order.
  */
 export const activeBillProviders = (): ProviderName[] => providersFor("bills");
+
+/**
+ * The bill routing picture, for the readiness endpoint.
+ *
+ * Assembled here rather than in `readiness.ts` because this is the only module that knows both the
+ * configured order and each provider's credential state, and re-deriving either there would give a
+ * diagnostic that can disagree with the code it describes.
+ */
+export const billsRoutingSnapshot = () =>
+  buildBillsRoutingSnapshot(providersFor("bills"), billProviderEligible);

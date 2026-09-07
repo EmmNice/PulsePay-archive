@@ -49,7 +49,7 @@ describe('canCancel / canResume', () => {
   });
 });
 
-describe('the four billers a subscription can pay', () => {
+describe('the billers a subscription can pay', () => {
   /*
    * What replaced the free-text creation form.
    *
@@ -65,25 +65,27 @@ describe('the four billers a subscription can pay', () => {
    * price, the meter and smartcard name lookups, the PIN step-up and the fraud controls — and each
    * already ends in an auto-renew toggle whose frequency is the schedule.
    */
-  it('offers exactly the kinds the server can vend on a schedule', () => {
+  it('offers exactly the kinds the server will SCHEDULE', () => {
     /*
-     * `SUBSCRIPTION_BILLER_KINDS` in api-server/src/subscriptions/billerTarget.ts. A fifth entry
-     * here would offer a recurring payment the create route refuses with INVALID_BILLER_TARGET; a
-     * missing one hides a product that works.
+     * `SUBSCRIPTION_CREATABLE_KINDS` in api-server/src/subscriptions/billerTarget.ts — deliberately
+     * narrower than `SUBSCRIPTION_BILLER_KINDS`, which stays wide so existing airtime and data
+     * schedules remain readable and cancellable.
+     *
+     * Airtime and data were withdrawn from recurring payment on instruction, and the reasoning holds
+     * on its own: a data plan id is a perishable reference the provider can withdraw from sale
+     * between renewals, and airtime has no expiry to protect against — so neither has a consequence
+     * for missing a payment, which is the whole purpose of a standing instruction. Electricity and
+     * cable do: the power goes off, the bouquet lapses.
+     *
+     * An extra entry here would offer a recurring payment the create route now refuses with
+     * KIND_NOT_SCHEDULABLE; a missing one hides a product that works.
      */
-    expect(SUBSCRIPTION_SETUP_ROUTES.map((r) => r.kind)).toEqual([
-      'airtime',
-      'data',
-      'cable',
-      'electricity',
-    ]);
+    expect(SUBSCRIPTION_SETUP_ROUTES.map((r) => r.kind)).toEqual(['cable', 'electricity']);
   });
 
   it('points each one at the screen that can actually set it up', () => {
     const routes = Object.fromEntries(SUBSCRIPTION_SETUP_ROUTES.map((r) => [r.kind, r.route]));
     expect(routes).toEqual({
-      airtime: '/airtime',
-      data: '/data-plans',
       cable: '/cable',
       electricity: '/electricity',
     });
@@ -106,7 +108,14 @@ describe('the four billers a subscription can pay', () => {
      */
     expect(setupRouteFor('cable')?.route).toBe('/cable');
     expect(setupRouteFor('CABLE')?.route).toBe('/cable');
-    expect(setupRouteFor('  data  ')?.route).toBe('/data-plans');
+    expect(setupRouteFor('  electricity  ')?.route).toBe('/electricity');
+    /*
+     * And nothing for the withdrawn kinds. An existing airtime subscription is still LISTED and
+     * cancellable — `subscriptionBrandMark` and the target description still handle it — but there is
+     * no setup screen to send somebody to for a product that can no longer be scheduled.
+     */
+    expect(setupRouteFor('airtime')).toBeNull();
+    expect(setupRouteFor('data')).toBeNull();
   });
 
   it('resolves nothing for a kind it cannot pay', () => {

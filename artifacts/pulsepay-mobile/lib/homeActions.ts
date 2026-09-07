@@ -53,18 +53,22 @@ export const HOME_RECENT_TX_COUNT = 2;
  * moving money has a more prominent entry point than a tile ever was, and the grid can
  * lead with the services instead.
  *
- * ## Vault is NOT here, and that is the fix rather than an omission
+ * ## Vault is BACK here — but pointing at the hub, not the create form
  *
- * There used to be a `{ label: 'Vault', route: '/vault-create' }` tile, and its route is the
- * problem: tapping a thing called "Vault" opened a form for creating a NEW one. A customer with
- * three vaults had no tile that showed them their vaults.
+ * There used to be a `{ label: 'Vault', route: '/vault-create' }` tile, and it was removed because
+ * of that route: tapping a thing called "Vault" opened a form for creating a NEW one, so a customer
+ * with three vaults had no tile that showed them their vaults. Removing the tile fixed the wrong
+ * half of the problem — the destination was wrong, not the shortcut.
  *
- * Vault now lives in `SERVICE_ROWS` below, pointing at the `/vault` hub. That is also where web
- * has always put it — `pulsepay-web/src/lib/navigation.ts` lists Pulse Vault under its Services
- * hub in the "Saving and scheduled" group — so the two clients finally agree on where saving
- * lives. Keeping a tile here as well would break the rule this module is organised around: the
- * Services tab is what Home does NOT already offer, and `homeActions.test.ts` asserts the two
- * lists share no route.
+ * It is restored on request, as the EIGHTH tile, and it points at `/vault` — the hub that lists
+ * what the customer already has and offers creation from inside it. Saving is a thing people come
+ * back to, which is exactly what earns a tile.
+ *
+ * It also stays in `SERVICE_ROWS`, deliberately. That makes it the second documented exception to
+ * the no-overlap rule, alongside Subscriptions, and for the same reason: the rule exists to stop
+ * Services becoming a copy of Home (it once held five of the same rows), not to forbid a management
+ * screen having two doors. `homeActions.test.ts` now asserts the exceptions explicitly rather than
+ * asserting the lists are disjoint, so a THIRD overlap still fails the build.
  */
 export const QUICK_ACTIONS: QuickAction[] = [
   { icon: 'smartphone', label: 'Airtime', route: '/airtime' },
@@ -74,6 +78,14 @@ export const QUICK_ACTIONS: QuickAction[] = [
   { icon: 'repeat', label: 'Transfer', route: '/(tabs)/transfer' },
   { icon: 'credit-card', label: 'Cards', route: '/(tabs)/cards' },
   { icon: 'refresh-cw', label: 'Subscriptions', route: '/subscriptions' },
+  /*
+   * Eight, so the expanded grid is two FULL rows of four.
+   *
+   * Seven left a half-empty row, which reads as something having failed to load — the same reason
+   * `HOME_COLLAPSED_COUNT` is a multiple of the column count. Vault being the eighth is what makes
+   * the expanded grid land evenly.
+   */
+  { icon: 'target', label: 'Vault', route: '/vault' },
 ];
 
 /** The quick actions to render, given whether the customer has expanded the grid. */
@@ -195,7 +207,8 @@ export const SERVICE_ROWS: ServiceRow[] = [
  *
  * This is what the Services list is checked against — see
  * `lib/__tests__/homeActions.test.ts`. A row appearing in both lists is the duplication
- * that made Services look like a copy of Home.
+ * that made Services look like a copy of Home — with two named exceptions, Subscriptions and
+ * Vault, both of which are management screens rather than payment entry points.
  *
  * `/transactions` is NOT in here even though Home links to it, and that is deliberate: on
  * Home it is a contextual "See all" beside two recent rows, answering "show me the rest of

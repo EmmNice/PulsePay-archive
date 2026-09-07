@@ -33,7 +33,51 @@
  */
 
 /** The bill kinds a subscription can deliver. Mirrors `bills.BillKind`. */
+/**
+ * The bill kinds PulsePay will pay on a SCHEDULE.
+ *
+ * ── AIRTIME AND DATA WERE REMOVED, ON INSTRUCTION ───────────────────────────
+ *
+ * Both are still fully payable on demand — nothing about the airtime or data screens changed. What is
+ * gone is standing instructions for them, and the reasoning holds up independently of the request:
+ *
+ *   - a data PLAN is a perishable reference. Its id comes live from the provider's catalogue and can
+ *     be withdrawn from sale at any time, so a monthly renewal can find its bundle simply gone. The
+ *     engine handles that honestly ("the data plan for this renewal is no longer saved") but the
+ *     honest outcome is still a subscription that silently stops delivering.
+ *   - airtime on a schedule is a standing instruction to spend money on something with no expiry.
+ *     Nobody is cut off for not topping up on the 1st, so the recurring form of it protects against
+ *     nothing and its only distinctive behaviour is charging a customer who forgot they set it up.
+ *
+ * Electricity and cable are the opposite on both counts: the product is stable (a meter, an IUC
+ * number, a bouquet), and MISSING a payment has a consequence — the power goes off, the subscription
+ * lapses. That is what a standing instruction is for.
+ *
+ * Removing values from this list is safe for EXISTING rows: `isSubscriptionBillerKind` starts
+ * refusing them, so `resolveBillerTarget` reports an unpayable target and the engine skips the
+ * renewal with a reason rather than charging for something it can no longer route. No customer is
+ * debited for a product that has been withdrawn.
+ */
 export const SUBSCRIPTION_BILLER_KINDS = ["airtime", "data", "cable", "electricity"] as const;
+
+/**
+ * The kinds a NEW subscription may be created with.
+ *
+ * Narrower than `SUBSCRIPTION_BILLER_KINDS` above, which stays wide on purpose: schedules for airtime
+ * and data already exist, and the engine has to keep describing and routing them so a customer can
+ * see and cancel their own standing instruction. Narrowing the read type would make those rows
+ * unreadable in the one screen that can stop them — and an unrecognised recurring charge is far worse
+ * than one that is merely no longer offered.
+ *
+ * So creation is gated and reading is not. Same split as the staff-ID format change: what may be
+ * MINTED is narrower than what must still be UNDERSTOOD.
+ */
+export const SUBSCRIPTION_CREATABLE_KINDS = ["cable", "electricity"] as const;
+export type SubscriptionCreatableKind = (typeof SUBSCRIPTION_CREATABLE_KINDS)[number];
+
+export function isCreatableSubscriptionKind(v: unknown): v is SubscriptionCreatableKind {
+  return typeof v === "string" && (SUBSCRIPTION_CREATABLE_KINDS as readonly string[]).includes(v);
+}
 export type SubscriptionBillerKind = (typeof SUBSCRIPTION_BILLER_KINDS)[number];
 
 /**

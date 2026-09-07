@@ -48,6 +48,31 @@ export interface DashboardQuerySpec {
    */
   readonly persist: boolean;
   /**
+   * How often to re-ask while the dashboard is open and the app is in the FOREGROUND.
+   *
+   * `0` means "only on mount, focus and pull-to-refresh" — the previous behaviour for everything.
+   *
+   * ## Why this is per-query and not one global interval
+   *
+   * A live balance is what makes an app feel like a bank: money arriving should appear without the
+   * customer doing anything. But "poll everything every five seconds" is how this product previously
+   * acquired its single most expensive operation — the web client polled the full transaction list
+   * every eight seconds against a table with no index to serve it.
+   *
+   * So the interval is set per query, according to what the request actually costs and how fast the
+   * answer really changes:
+   *
+   *   wallet         one row, by primary key. The number people watch. Poll it fast.
+   *   transactions   a paged scan plus two batched counterparty lookups. Poll it slower.
+   *   everything else  not at all. An account number does not change; a campaign does not
+   *                  change in five seconds; a stale unread badge is worse than a late one.
+   *
+   * Foreground-only, and only while this screen is focused — see the note on `refetchIntervalInBackground`
+   * where these are consumed. A timer that keeps firing on a backgrounded phone spends a customer's
+   * data allowance and our request budget to update a screen nobody is looking at.
+   */
+  readonly liveIntervalMs: number;
+  /**
    * Whether to warm this during the launch reveal.
    *
    * Everything the FIRST viewport needs, and nothing else. The reveal is roughly two
@@ -71,16 +96,37 @@ export const DASHBOARD_QUERIES = {
   wallet: {
     key: ['wallet'],
     path: '/api/wallet',
-    staleTime: 30_000,
+    /*
+     * Five seconds, matching the live interval.
+     *
+     * A 30-second staleTime would make a 5-second poll a no-op for the first six ticks: React Query
+     * serves fresh data from cache without asking. The two numbers have to agree or the interval is
+     * decoration.
+     */
+    staleTime: 5_000,
     persist: true,
     prefetch: true,
+    /*
+     * The balance. One row, fetched by primary key, and the number a customer stares at while
+     * waiting for money to land — so this is the one worth polling hard.
+     */
+    liveIntervalMs: 5_000,
   },
   transactions: {
     key: ['transactions'],
     path: '/api/transactions',
-    staleTime: 30_000,
+    staleTime: 15_000,
     persist: true,
     prefetch: true,
+    /*
+     * Fifteen seconds, NOT five.
+     *
+     * This is a paged keyset scan plus the two batched counterparty lookups the list now does. The
+     * web client polling this every eight seconds was documented as the single most expensive thing
+     * the product did. A credit arriving shows on the balance within five seconds either way; the
+     * row behind it appearing ten seconds later is not a defect anybody can perceive.
+     */
+    liveIntervalMs: 15_000,
   },
   onboardingStatus: {
     key: ['onboarding-status'],
@@ -88,6 +134,8 @@ export const DASHBOARD_QUERIES = {
     staleTime: 60_000,
     persist: true,
     prefetch: true,
+    // Changes when a human reviews a document. Not on a timer.
+    liveIntervalMs: 0,
   },
   virtualAccount: {
     key: ['virtual-account'],
@@ -95,6 +143,8 @@ export const DASHBOARD_QUERIES = {
     staleTime: 10 * 60_000,
     persist: true,
     prefetch: true,
+    // An account number is issued once and never changes. Polling it would be pure waste.
+    liveIntervalMs: 0,
   },
   /*
    * Marketing. Prefetched because it occupies real estate ABOVE the fold and its late
@@ -107,6 +157,7 @@ export const DASHBOARD_QUERIES = {
     staleTime: 60_000,
     persist: false,
     prefetch: true,
+    liveIntervalMs: 0,
   },
   /*
    * The bell badge. Not prefetched and not persisted: it is a single digit in the corner,
@@ -119,6 +170,12 @@ export const DASHBOARD_QUERIES = {
     staleTime: 30_000,
     persist: false,
     prefetch: false,
+    /*
+     * The bell badge. Thirty seconds: it is a single digit with no layout of its own, so a late
+     * update costs nothing, and polling it at the balance's rate would triple the dashboard's
+     * request count for a number nobody is watching.
+     */
+    liveIntervalMs: 30_000,
   },
   /*
    * ── The support taxonomy: persisted, NOT prefetched ────────────────────────
@@ -147,6 +204,8 @@ export const DASHBOARD_QUERIES = {
     staleTime: 60 * 60_000,
     persist: true,
     prefetch: false,
+    // A reference list. Refetched on mount, never on a timer.
+    liveIntervalMs: 0,
   },
 } as const satisfies Record<string, DashboardQuerySpec>;
 

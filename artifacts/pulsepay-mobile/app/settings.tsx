@@ -594,6 +594,47 @@ export default function SettingsScreen() {
           </View>
         </View>
 
+        {/*
+          ── APP & CONNECTION ────────────────────────────────────────────────────
+          The diagnostics screen existed already, and was reachable ONLY from the login screen and
+          the launch-failure screen — so a customer who was signed in and having trouble could not
+          open it, and neither could anybody helping them.
+
+          That gap cost days. A bug was chased from the backend end for a long time: deploys were
+          verified from outside the container, provider vends were verified directly against VTpass
+          and all four succeeded, and the app still did not work — so the server looked like the liar.
+          It was not. The phone was running JavaScript published the previous evening, and the one
+          screen that could have said so was unreachable from inside the app.
+
+          It reports which bundle is running, when it was published and on which channel. That is not
+          a developer detail: an update published to one channel does nothing for a phone subscribed
+          to another, and neither the app version nor the build number can reveal it, because both
+          come from the update manifest and are replaced by an update.
+        */}
+        <View style={styles.section}>
+          <Text style={[styles.sectionLabel, { color: colors.mutedForeground }]}>APP &amp; CONNECTION</Text>
+          <TouchableOpacity
+            style={[
+              styles.card,
+              styles.navRow,
+              { backgroundColor: colors.card, borderColor: colors.border, borderRadius: colors.radius },
+            ]}
+            onPress={() => router.push('/diagnostics')}
+            accessibilityRole="button"
+            accessibilityLabel="App and connection diagnostics"
+            testID="settings-diagnostics"
+          >
+            <Feather name="activity" size={18} color={colors.mutedForeground} />
+            <View style={{ flex: 1 }}>
+              <Text style={[styles.navRowTitle, { color: colors.foreground }]}>Diagnostics</Text>
+              <Text style={[styles.navRowSub, { color: colors.mutedForeground }]}>
+                App version, update status and what the app can reach
+              </Text>
+            </View>
+            <Feather name="chevron-right" size={18} color={colors.mutedForeground} />
+          </TouchableOpacity>
+        </View>
+
         <TouchableOpacity
           style={[styles.logoutBtn, { backgroundColor: `${colors.destructive}12`, borderRadius: colors.radius }]}
           onPress={handleLogout}
@@ -796,4 +837,8 @@ const styles = StyleSheet.create({
   rowHint: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12.5, marginTop: 2 },
   logoutBtn: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 10, padding: 14 },
   logoutText: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 15 },
+  /* The Diagnostics row. Same card treatment as the sections above it. */
+  navRow: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 14, paddingHorizontal: 14 },
+  navRowTitle: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 14.5 },
+  navRowSub: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12, marginTop: 2 },
 });

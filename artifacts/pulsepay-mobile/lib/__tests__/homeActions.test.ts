@@ -47,14 +47,13 @@ describe('the collapsed quick-action grid', () => {
      * Transfer and Cards have their own prominent entry points (Send Money button; the
      * Cards tab), so they sit behind the fold while the services lead.
      *
-     * `Vault` is no longer among them. Its route was `/vault-create`, so tapping a tile called
-     * "Vault" opened a form for making a NEW one — a customer with three vaults had no tile that
-     * showed them their vaults. Saving now lives as one Services row pointing at the `/vault`
-     * hub, which is also where web puts it. Keeping a tile here as well would break the
-     * no-overlap rule asserted below.
+     * `Vault` is among them again, as the eighth tile — restored on request, and pointing at the
+     * `/vault` HUB rather than the old `/vault-create`. That route was the actual defect: tapping a
+     * tile called "Vault" opened a form for making a new one, so a customer with three vaults had no
+     * tile that showed them their vaults. Removing the tile had fixed the wrong half.
      */
     const hidden = visibleQuickActions(true).slice(HOME_COLLAPSED_COUNT).map((a) => a.label);
-    expect(hidden).toEqual(['Transfer', 'Cards', 'Subscriptions']);
+    expect(hidden).toEqual(['Transfer', 'Cards', 'Subscriptions', 'Vault']);
   });
 
   it('no longer offers a "Vault" tile that opens the create form', () => {
@@ -93,7 +92,7 @@ describe('recent activity on Home', () => {
 });
 
 describe('the Services tab is not a second copy of Home', () => {
-  it('repeats none of Home’s quick actions, except the one management screen', () => {
+  it('repeats none of Home’s quick actions, except the two management screens', () => {
     /*
      * The rule stands; the exception is named rather than the rule dropped.
      *
@@ -103,12 +102,17 @@ describe('the Services tab is not a second copy of Home', () => {
      * Transactions and Pulse Vault — and on Home it sits at index 6, behind "View more", where
      * nobody finds it.
      *
-     * Listed explicitly so a SECOND overlap still fails. That is the whole value of this test: it
-     * is not "overlap is allowed now", it is "this one overlap is a decision somebody made".
+     * Vault is the second, added on request as Home's eighth tile. Same shape of exception: `/vault`
+     * is a hub that lists what a customer has already saved and offers creation from inside it, not a
+     * payment flow. The old tile pointed at `/vault-create`, which is why it was removed — the
+     * destination was the defect, not the shortcut.
+     *
+     * Listed explicitly so a THIRD overlap still fails. That is the whole value of this test: it is
+     * not "overlap is allowed now", it is "these two overlaps are decisions somebody made".
      */
     const homeRoutes = new Set(homeActionRoutes());
     const overlap = SERVICE_ROWS.filter((s) => homeRoutes.has(s.route)).map((s) => s.label);
-    expect(overlap).toEqual(['Subscriptions']);
+    expect(overlap.sort()).toEqual(['Pulse Vault', 'Subscriptions']);
   });
 
   it('no longer lists the bills and top-ups', () => {

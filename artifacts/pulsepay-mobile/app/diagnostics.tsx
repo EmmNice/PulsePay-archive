@@ -14,6 +14,7 @@ import { useSystemColors } from '@/hooks/useSystemColors';
 import { collectBuildInfo, runProbes, type BuildInfo } from '@/lib/diagnostics';
 import {
   classify,
+  describeBundleAge,
   describeProbe,
   explanationFor,
   headlineFor,
@@ -126,6 +127,53 @@ export default function Diagnostics() {
             </Text>
           </View>
 
+          {/*
+            ── WHICH JAVASCRIPT IS RUNNING ────────────────────────────────────
+            First, above everything else, because it is the question that was unanswerable for days
+            while a healthy backend was blamed. Backend deploys were verified from outside; provider
+            vends were verified directly against VTpass and all succeeded; the app still failed. The
+            phone was running JavaScript published the previous evening and nothing could say so.
+
+            `App version` below cannot answer this — it comes from the update manifest, so an OTA
+            replaces it. Only the publish date and the channel can.
+          */}
+          <Text style={[styles.h2, { color: colors.foreground }]}>Running code</Text>
+          {info ? (
+            (() => {
+              const age = describeBundleAge(info);
+              const tint =
+                age.tone === 'ok'
+                  ? colors.success
+                  : age.tone === 'warn'
+                    ? colors.warning
+                    : colors.destructive;
+              return (
+                <View
+                  style={[styles.verdict, { backgroundColor: `${tint}14`, borderColor: `${tint}44` }]}
+                  testID="diagnostics-bundle-age"
+                >
+                  <Feather
+                    name={age.tone === 'ok' ? 'check-circle' : 'alert-triangle'}
+                    size={16}
+                    color={tint}
+                  />
+                  <Text style={[styles.probeText, { color: colors.foreground }]} selectable>
+                    {age.text}
+                  </Text>
+                </View>
+              );
+            })()
+          ) : null}
+          <Row
+            label="Bundle published"
+            value={info?.bundleCreatedAt ?? (info?.runningEmbeddedBundle ? 'never (built in)' : '—')}
+            colors={colors}
+            testID="text-diagnostics-bundle-date"
+          />
+          <Row label="Update channel" value={info?.updateChannel ?? '—'} colors={colors} testID="text-diagnostics-channel" />
+          <Row label="Update runtime" value={info?.updateRuntimeVersion ?? '—'} colors={colors} />
+          <Row label="Bundle id" value={info?.updateId ?? '(built in)'} colors={colors} />
+
           <Text style={[styles.h2, { color: colors.foreground }]}>This build</Text>
           <Row label="App version" value={info ? `${info.version} (build ${info.buildNumber})` : '—'} colors={colors} testID="text-diagnostics-build" />
           <Row label="API address" value={info?.apiBase ?? '—'} colors={colors} />
@@ -217,6 +265,7 @@ const styles = StyleSheet.create({
   rowLabel: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13 },
   rowValue: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 13, flexShrink: 1, textAlign: 'right' },
   probe: { flexDirection: 'row', gap: 8, alignItems: 'flex-start', borderWidth: 1, borderRadius: 10, padding: 10 },
+  verdict: { flexDirection: 'row', gap: 8, alignItems: 'flex-start', borderWidth: 1, borderRadius: 12, padding: 12, marginBottom: 4 },
   probeText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12.5, lineHeight: 18, flexShrink: 1 },
   button: { marginTop: 20, paddingVertical: 15, borderRadius: 12, alignItems: 'center' },
   buttonText: { fontFamily: 'Outfit_600SemiBold', fontSize: 15 },
