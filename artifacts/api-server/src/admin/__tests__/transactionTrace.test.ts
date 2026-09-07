@@ -31,6 +31,7 @@ const {
   buildTimeline,
   correlationKeys,
   describeEvidenceGaps,
+  isBillTransaction,
   normaliseEventRef,
   traceToCsv,
 } = await import("../transactionTrace");
@@ -395,6 +396,7 @@ describe("the CSV export survives a dispute", () => {
     idempotency: [],
     transfer: null,
     cardLeg: null,
+    billReconciliation: null,
     webhooks: [],
     queue: [],
     cardWebhookEvents: [],
@@ -436,5 +438,102 @@ describe("the CSV export survives a dispute", () => {
     const csv = traceToCsv(trace({ webhooks: [{ id: 3, meta: { a: 1 } }] }));
     expect(csv).toContain('"{""a"":1}"');
     expect(csv).not.toContain("[object Object]");
+  });
+
+  /** A bill leg with every part populated, which is the shape a real dispute arrives as. */
+  const billLeg = {
+    provider: "vtpass",
+    providerReference: "202609070837VTA0000000106",
+    providerStatus: "delivered",
+    pulsepayStatus: "refunded",
+    reconciliationStatus: "REQUIRED",
+    reconciliationNote: "VTpass gave no definitive verdict within 30m",
+    lastRequeryAt: "2026-09-07T08:37:00.000Z",
+    requeryAttempts: 4,
+    customerDebit: { amount: "1000.00", availableBalanceBefore: "5000.00", availableBalanceAfter: "4000.00" },
+    providerCost: {
+      totalCharged: "985.00",
+      netMargin: "15.00",
+      recordedAt: "2026-09-07T08:38:00.000Z",
+      description: "airtime via vtpass",
+    },
+    providerCostNote: "The provider's own figure for this vend, not an estimate.",
+    refundLeg: {
+      transactionId: 2,
+      amount: "1000.00",
+      status: "completed",
+      reference: "REFUND-1",
+      createdAt: "2026-09-07T08:39:00.000Z",
+    },
+    exceptions: [
+      {
+        kind: "REFUNDED_BUT_PROVIDER_DELIVERED" as const,
+        transactionId: 1,
+        ledgerStatus: "refunded",
+        providerStatus: "delivered",
+        provider: "vtpass",
+        providerReference: "202609070837VTA0000000106",
+        amount: "1000.00",
+        createdAt: "2026-09-07T08:30:00.000Z",
+        detail: "We refunded but VTpass reports delivered.",
+      },
+    ],
+  };
+
+  it("carries the two numbers a bill dispute turns on as plain rows", () => {
+    /*
+     * What we charged the customer and what the provider charged us live in different tables, and
+     * the whole argument is between them. Nested as JSON in one cell they are unreadable to the
+     * person who actually settles the claim, so both are flattened into their own sections.
+     */
+    const csv = traceToCsv(trace({ billReconciliation: billLeg }));
+    expect(csv).toContain('"bill_customer_debit","amount","1000.00"');
+    expect(csv).toContain('"bill_provider_cost","totalCharged","985.00"');
+    expect(csv).toContain('"bill","providerStatus","delivered"');
+    expect(csv).toContain('"bill","pulsepayStatus","refunded"');
+    expect(csv).toContain('"bill","reconciliationStatus","REQUIRED"');
+    expect(csv).toContain('"bill_refund","amount","1000.00"');
+    expect(csv).toContain('"bill_exception_1","REFUNDED_BUT_PROVIDER_DELIVERED"');
+  });
+
+  it("explains an absent provider cost rather than leaving it blank", () => {
+    /*
+     * An empty cost is not evidence our float was untouched — 9PSB never reports what a vend cost.
+     * A reader who takes the blank as zero closes a real loss, so the reason travels with the export.
+     */
+    const csv = traceToCsv(
+      trace({
+        billReconciliation: { ...billLeg, providerCost: null, providerCostNote: "9PSB VAS does not report what a vend cost." },
+      }),
+    );
+    expect(csv).toContain('"bill","providerCostNote","9PSB VAS does not report what a vend cost."');
+  });
+
+  it("adds no bill sections to a transaction that is not a bill", () => {
+    // A panel of dashes on a transfer would imply a bill whose provider details went missing.
+    const csv = traceToCsv(trace());
+    expect(csv).not.toContain('"bill"');
+    expect(csv).not.toContain('"bill_provider_cost"');
+  });
+});
+
+describe("only bills get a bill leg", () => {
+  it.each(["airtime", "data", "electricity", "cable", "AIRTIME", "Cable"])(
+    "%s is a bill",
+    (t) => expect(isBillTransaction(t)).toBe(true),
+  );
+
+  it.each(["transfer", "funding", "bill_refund", "card_withdrawal", "vault_deposit", "", null, undefined])(
+    "%s is not",
+    (t) => expect(isBillTransaction(t as string)).toBe(false),
+  );
+
+  it("does not treat a bill refund as a bill", () => {
+    /*
+     * `bill_refund` is the CREDIT leg written by the refund path, and it carries the
+     * `REFUND-<id>` reference the bill panel looks up. Classifying it as a bill would give the
+     * refund its own bill panel, pointing at a provider reference that belongs to the debit.
+     */
+    expect(isBillTransaction("bill_refund")).toBe(false);
   });
 });

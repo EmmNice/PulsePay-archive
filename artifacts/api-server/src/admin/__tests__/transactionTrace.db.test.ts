@@ -77,7 +77,12 @@ beforeAll(async () => {
       created_at timestamp DEFAULT now(),
       assigned_admin_id text,
       transfer_note text,
-      bill_provider text
+      bill_provider text,
+      reconciliation_status         text,
+      last_requery_at               timestamp,
+      requery_attempts              integer NOT NULL DEFAULT 0,
+      provider_status               text,
+      reconciliation_note           text
     );
     CREATE TABLE bank_transfers (
       id serial PRIMARY KEY,
@@ -215,6 +220,26 @@ beforeAll(async () => {
       received_at timestamp DEFAULT now(),
       processed_at timestamp
     );
+    /*
+     * Where a bill's wholesale cost actually lives. There is no provider-cost table: recordProviderCost
+     * books the provider's own figure here as type bill_provider_cost, with reference_id holding the
+     * transaction id as text.
+     *
+     * This table has to be real in this suite rather than absent, because the bill panel's queries are
+     * individually guarded so the whole trace cannot be lost to one failed lookup. A missing table would
+     * therefore be swallowed and the panel would report "no cost recorded" - indistinguishable from a
+     * genuine absence, and the same silent-empty-result bug the detector queries already had once.
+     */
+    CREATE TABLE platform_revenue (
+      id             serial PRIMARY KEY,
+      type           text NOT NULL,
+      amount         numeric(10,2) NOT NULL,
+      wholesale_cost numeric(10,2),
+      net_margin     numeric(10,2),
+      reference_id   text,
+      description    text,
+      created_at     timestamp DEFAULT now()
+    );
   `);
 });
 
@@ -223,7 +248,7 @@ beforeEach(async () => {
   await client.exec(`
     TRUNCATE users, wallets, transactions, bank_transfers, webhook_logs, webhook_queue,
              inbound_credit_quarantine, idempotency_keys, card_withdrawals, card_transactions,
-             card_webhook_events RESTART IDENTITY;
+             card_webhook_events, platform_revenue RESTART IDENTITY;
     INSERT INTO users (id, email, first_name, last_name)
       VALUES ('u-ada', 'ada@example.com', 'Ada', 'Obi'), ('u-bola', 'bola@example.com', 'Bola', 'Eze');
     INSERT INTO wallets (user_id, balance) VALUES ('u-ada', 250000.00), ('u-bola', 10000.00);
@@ -573,5 +598,196 @@ describe("both time zones are rendered, from the same instant", () => {
     const trace = (await traceTransaction(5001))!;
     expect(trace.ledger.createdAtUtc).toBe("2026-09-01T10:00:00.000Z");
     expect(String(trace.ledger.createdAtWat)).toMatch(/11:00:00/);
+  });
+});
+
+
+/**
+ * The bill leg.
+ * ─────────────────────────────────────────────────────────────────────────────
+ * A bill dispute asks a question no other panel here could answer: what we charged the customer and
+ * what the provider charged us are recorded in two different tables by two different code paths, and
+ * every disagreement worth having is between those two numbers.
+ *
+ * Each of these queries is individually guarded so one failed lookup cannot cost the operator the
+ * whole page. That guard is also a hazard — a broken query returns "nothing found", which reads
+ * exactly like "nothing happened" — so these tests exist to prove each lookup really executes.
+ */
+describe("the bill leg", () => {
+  /** A refunded airtime vend that VTpass says it delivered: the worst case, and a real one. */
+  async function seedRefundedBill() {
+    await client.exec(`
+      INSERT INTO transactions
+        (id, gateway_transaction_reference, from_wallet_id, amount, available_balance_before,
+         available_balance_after, type, direction, status, note, bill_provider, provider_status,
+         reconciliation_status, reconciliation_note, requery_attempts, last_requery_at, created_at)
+        VALUES (7001, '202609070837VTA0000000106', 1, 1000.00, 5000.00, 4000.00, 'airtime', 'DEBIT',
+                'refunded', 'MTN Airtime', 'vtpass', 'delivered', 'REQUIRED',
+                'VTpass gave no definitive verdict within 30m', 4, '2026-09-07 08:37:00',
+                '2026-09-07 08:30:00');
+      INSERT INTO transactions
+        (id, gateway_transaction_reference, to_wallet_id, amount, type, direction, status, note, created_at)
+        VALUES (7002, 'REFUND-7001', 1, 1000.00, 'bill_refund', 'CREDIT', 'completed',
+                'Refund: airtime', '2026-09-07 08:39:00');
+      INSERT INTO platform_revenue (type, amount, wholesale_cost, net_margin, reference_id, description)
+        VALUES ('bill_provider_cost', 15.00, 985.00, 15.00, '7001', 'airtime via vtpass');
+    `);
+  }
+
+  it("puts the provider's word and ours side by side", async () => {
+    await seedRefundedBill();
+    const bill = (await traceTransaction(7001))!.billReconciliation!;
+    expect(bill).toBeTruthy();
+    // The provider's own words, verbatim — not our interpretation of them.
+    expect(bill.providerStatus).toBe("delivered");
+    // And our interpretation, which is what the customer was shown.
+    expect(bill.pulsepayStatus).toBe("refunded");
+    expect(bill.provider).toBe("vtpass");
+    expect(bill.providerReference).toBe("202609070837VTA0000000106");
+    expect(bill.reconciliationStatus).toBe("REQUIRED");
+    expect(bill.reconciliationNote).toMatch(/no definitive verdict/);
+    expect(bill.requeryAttempts).toBe(4);
+    expect(bill.lastRequeryAt).toBe("2026-09-07T08:37:00.000Z");
+  });
+
+  it("finds the provider cost in platform_revenue, keyed by the id as text", async () => {
+    /*
+     * The lookup that was originally written against a table that does not exist. `reference_id` is
+     * text and the transaction id is an integer, so this only works with the cast — and because the
+     * query is guarded, getting it wrong would have looked like "the provider charged us nothing".
+     */
+    await seedRefundedBill();
+    const bill = (await traceTransaction(7001))!.billReconciliation!;
+    expect(bill.providerCost).toBeTruthy();
+    expect(bill.providerCost!.totalCharged).toBe("985.00");
+    expect(bill.providerCost!.netMargin).toBe("15.00");
+    expect(bill.providerCostNote).toMatch(/own figure/i);
+  });
+
+  it("does not confuse a cost row belonging to another transaction", async () => {
+    await seedRefundedBill();
+    await client.exec(`
+      INSERT INTO platform_revenue (type, amount, wholesale_cost, reference_id)
+        VALUES ('bill_provider_cost', 1.00, 4242.00, '7009');
+    `);
+    const bill = (await traceTransaction(7001))!.billReconciliation!;
+    expect(bill.providerCost!.totalCharged).toBe("985.00");
+  });
+
+  it("ignores revenue rows that are not provider costs", async () => {
+    /*
+     * `platform_revenue` is shared by transfer margins, FX spreads and vault penalties. Reading a
+     * transfer margin as a bill's wholesale cost would invent a float charge that never happened.
+     */
+    await client.exec(`
+      INSERT INTO transactions (id, from_wallet_id, amount, type, direction, status, bill_provider, created_at)
+        VALUES (7101, 1, 500.00, 'data', 'DEBIT', 'completed', 'vtpass', now());
+      INSERT INTO platform_revenue (type, amount, wholesale_cost, reference_id)
+        VALUES ('transfer_margin', 10.00, 26.88, '7101');
+    `);
+    const bill = (await traceTransaction(7101))!.billReconciliation!;
+    expect(bill.providerCost).toBeNull();
+  });
+
+  it("says WHY a 9PSB vend has no cost, instead of leaving it blank", async () => {
+    /*
+     * The most consequential sentence in this panel. 9PSB VAS never reports what a vend cost, so an
+     * empty figure is the norm for the primary provider — and an operator who reads the blank as zero
+     * concludes our float is intact and closes a genuine loss.
+     */
+    await client.exec(`
+      INSERT INTO transactions (id, from_wallet_id, amount, type, direction, status, bill_provider, created_at)
+        VALUES (7201, 1, 500.00, 'airtime', 'DEBIT', 'processing', 'psb', now());
+    `);
+    const bill = (await traceTransaction(7201))!.billReconciliation!;
+    expect(bill.providerCost).toBeNull();
+    expect(bill.providerCostNote).toMatch(/9PSB VAS does not report/i);
+    expect(bill.providerCostNote).toMatch(/NOT that our float was untouched/i);
+  });
+
+  it("finds the refund credit through the REFUND- reference", async () => {
+    /*
+     * The refund is its own ledger row carrying `REFUND-<id>`, which is also the partial unique index
+     * that makes a refund exactly-once. So finding it is the same lookup that guarantees it is single.
+     */
+    await seedRefundedBill();
+    const bill = (await traceTransaction(7001))!.billReconciliation!;
+    expect(bill.refundLeg).toBeTruthy();
+    expect(bill.refundLeg!.transactionId).toBe(7002);
+    expect(bill.refundLeg!.amount).toBe("1000.00");
+    expect(bill.refundLeg!.reference).toBe("REFUND-7001");
+  });
+
+  it("reports no refund leg when none was issued", async () => {
+    await client.exec(`
+      INSERT INTO transactions (id, from_wallet_id, amount, type, direction, status, bill_provider, created_at)
+        VALUES (7301, 1, 500.00, 'cable', 'DEBIT', 'processing', 'psb', now());
+    `);
+    expect((await traceTransaction(7301))!.billReconciliation!.refundLeg).toBeNull();
+  });
+
+  it("shows the disagreement the reconciliation queue would show, for this row only", async () => {
+    /*
+     * The same detector, scoped — not a second copy of it. A trace that said "clean" for a row the
+     * queue was flagging would discredit both, and an operator cannot tell which one to believe.
+     */
+    await seedRefundedBill();
+    await client.exec(`
+      INSERT INTO transactions (id, gateway_transaction_reference, from_wallet_id, amount, type,
+                                direction, status, bill_provider, provider_status, created_at)
+        VALUES (7002001, 'REF-OTHER', 1, 300.00, 'data', 'DEBIT', 'refunded', 'vtpass', 'delivered', now());
+    `);
+    const bill = (await traceTransaction(7001))!.billReconciliation!;
+    expect(bill.exceptions.map((e) => e.kind)).toContain("REFUNDED_BUT_PROVIDER_DELIVERED");
+    // Scoped: the other equally-broken row is NOT reported on this transaction's trace.
+    for (const e of bill.exceptions) expect(e.transactionId).toBe(7001);
+  });
+
+  it("gives a clean bill no exceptions", async () => {
+    await client.exec(`
+      INSERT INTO transactions (id, gateway_transaction_reference, from_wallet_id, amount, type,
+                                direction, status, bill_provider, provider_status, created_at)
+        VALUES (7401, 'REF-CLEAN', 1, 500.00, 'airtime', 'DEBIT', 'completed', 'vtpass', 'delivered', now());
+    `);
+    const bill = (await traceTransaction(7401))!.billReconciliation!;
+    expect(bill.exceptions).toEqual([]);
+    expect(bill.reconciliationStatus).toBeNull();
+  });
+
+  it("is absent entirely on a transaction that is not a bill", async () => {
+    /*
+     * Null rather than a shell of empty fields. A populated-looking panel of dashes on a transfer
+     * would suggest a bill whose provider details had gone missing, which is a different and much
+     * more alarming claim than "this was never a bill".
+     */
+    await seedTransferWithReleasedWebhook();
+    expect((await traceTransaction(5001))!.billReconciliation).toBeNull();
+  });
+
+  it("is absent on the refund credit itself", async () => {
+    /*
+     * The `bill_refund` row carries the `REFUND-<id>` reference the bill panel looks up. Treating it
+     * as a bill would give the refund its own panel pointing at the debit's provider reference.
+     */
+    await seedRefundedBill();
+    expect((await traceTransaction(7002))!.billReconciliation).toBeNull();
+  });
+
+  it("changes nothing, on a bill as on anything else", async () => {
+    await seedRefundedBill();
+    const before = await client.query(
+      `SELECT id, status, reconciliation_status, provider_status, requery_attempts FROM transactions ORDER BY id`,
+    );
+    const revenueBefore = await client.query(`SELECT * FROM platform_revenue ORDER BY id`);
+
+    for (let i = 0; i < 5; i++) await traceTransaction(7001);
+
+    const after = await client.query(
+      `SELECT id, status, reconciliation_status, provider_status, requery_attempts FROM transactions ORDER BY id`,
+    );
+    expect(after.rows).toEqual(before.rows);
+    expect((await client.query(`SELECT * FROM platform_revenue ORDER BY id`)).rows).toEqual(
+      revenueBefore.rows,
+    );
   });
 });

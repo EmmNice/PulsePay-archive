@@ -46,12 +46,20 @@ import {
   cardWithdrawals,
   idempotencyKeys,
   inboundCreditQuarantine,
+  platformRevenue,
   transactions,
   users,
   wallets,
   webhookLogs,
   webhookQueue,
 } from "@workspace/db";
+// The constant rather than the string literal, so renaming the revenue type cannot silently empty
+// the provider-cost panel while every test still passes.
+import { BILL_PROVIDER_COST_TYPE } from "../billProviderCost.js";
+import {
+  reconciliationExceptions,
+  type ReconciliationException,
+} from "../bills/reconciliationExceptions.js";
 // Bare specifier, matching the majority of `src/**` and — more importantly — matching the
 // `vi.mock("../../db")` the PGlite integration test uses to swap the handle.
 import { db } from "../db";
@@ -195,12 +203,71 @@ export function buildTimeline(input: {
   return steps;
 }
 
+/**
+ * The bill leg: what we charged, what the provider charged us, and whether the two agree.
+ * ─────────────────────────────────────────────────────────────────────────────
+ * Present only for `airtime | data | electricity | cable`. Null for everything else, rather than a
+ * shell of empty fields — a populated-looking panel of dashes on a transfer would suggest a bill
+ * whose provider details are missing, which is a different and much more alarming claim.
+ *
+ * This section exists because a bill dispute asks a question no other panel could answer: the
+ * customer's debit and the provider's charge are recorded in two different tables, by two different
+ * code paths, and until now nobody could see them side by side. Every disagreement worth having is
+ * between those two numbers.
+ */
+export interface BillReconciliationTrace {
+  provider: string | null;
+  providerReference: string | null;
+  /** The provider's own last word, verbatim. Not our reading of it. */
+  providerStatus: string | null;
+  /** Our reading of it, which is the thing the customer is shown. */
+  pulsepayStatus: string;
+  reconciliationStatus: string | null;
+  reconciliationNote: string | null;
+  lastRequeryAt: string | null;
+  requeryAttempts: number;
+  /** What the customer paid, with the balances either side of the debit. */
+  customerDebit: {
+    amount: string;
+    availableBalanceBefore: string | null;
+    availableBalanceAfter: string | null;
+  };
+  /**
+   * What the provider charged our float, from the provider's own figures.
+   *
+   * Null when no cost was recorded, which is NOT the same as free — see `providerCostNote`.
+   */
+  providerCost: {
+    totalCharged: string | null;
+    netMargin: string | null;
+    recordedAt: string | null;
+    description: string | null;
+  } | null;
+  /**
+   * Why `providerCost` may be null, in words. Without this an operator reads an empty cost as "the
+   * provider did not charge us", concludes our float is intact, and closes a real loss.
+   */
+  providerCostNote: string;
+  /** The refund credit, if one was issued. Its own ledger row, found by the `REFUND-<id>` reference. */
+  refundLeg: {
+    transactionId: number;
+    amount: string;
+    status: string;
+    reference: string | null;
+    createdAt: string | null;
+  } | null;
+  /** Live output of the same detector the reconciliation queue uses. Never a second copy of it. */
+  exceptions: ReconciliationException[];
+}
+
 export interface TransactionTrace {
   ledger: Record<string, unknown>;
   counterparties: { fromWallet: unknown; toWallet: unknown };
   idempotency: unknown[];
   transfer: Record<string, unknown> | null;
   cardLeg: { withdrawal: unknown; cardTransaction: unknown } | null;
+  /** The bill leg. Null for any transaction that is not a bill. */
+  billReconciliation: BillReconciliationTrace | null;
   webhooks: unknown[];
   queue: unknown[];
   cardWebhookEvents: unknown[];
@@ -280,6 +347,125 @@ export function describeEvidenceGaps(input: {
   }
 
   return gaps;
+}
+
+/** The four ledger types that are bills. Anything else has no provider vend to reconcile. */
+const BILL_TYPES = new Set(["airtime", "data", "electricity", "cable"]);
+
+/**
+ * Is this row a bill? Exported so the frontend contract and the tests share one definition.
+ */
+export function isBillTransaction(type: string | null | undefined): boolean {
+  return BILL_TYPES.has(String(type ?? "").toLowerCase());
+}
+
+/**
+ * The provider side of a bill, assembled from the three places it is recorded.
+ *
+ * Read-only, like everything else in this module. It reads `platform_revenue` for the wholesale
+ * figure, the ledger again for the refund credit, and the shared detector for disagreements.
+ *
+ * Each part is independently guarded. A trace is opened when something has already gone wrong, so
+ * losing the whole page because one supporting query failed would take away the only tool available
+ * at exactly the wrong moment. A missing part renders as absent, and `providerCostNote` says which
+ * kind of absence it is.
+ */
+async function buildBillReconciliation(
+  ledger: typeof transactions.$inferSelect,
+): Promise<BillReconciliationTrace | null> {
+  if (!isBillTransaction(ledger.type)) return null;
+
+  /*
+   * `billProviderCost.ts` books the real wholesale figure here, keyed by `reference_id` holding the
+   * transaction id AS TEXT — hence the cast. There is no provider-cost table; this is it.
+   */
+  const costRows = await db
+    .select({
+      wholesaleCost: platformRevenue.wholesaleCost,
+      netMargin: platformRevenue.netMargin,
+      createdAt: platformRevenue.createdAt,
+      description: platformRevenue.description,
+    })
+    .from(platformRevenue)
+    .where(
+      and(
+        eq(platformRevenue.type, BILL_PROVIDER_COST_TYPE),
+        eq(platformRevenue.referenceId, String(ledger.id)),
+      ),
+    )
+    .orderBy(desc(platformRevenue.id))
+    .limit(5)
+    .catch(() => []);
+
+  /*
+   * The refund credit is a SEPARATE ledger row carrying the deterministic `REFUND-<id>` reference —
+   * which is also the partial unique index that makes a refund exactly-once. So finding it is the
+   * same lookup that guarantees there is only one.
+   */
+  const refundRows = await db
+    .select({
+      id: transactions.id,
+      amount: transactions.amount,
+      status: transactions.status,
+      gatewayTransactionReference: transactions.gatewayTransactionReference,
+      createdAt: transactions.createdAt,
+    })
+    .from(transactions)
+    .where(eq(transactions.gatewayTransactionReference, `REFUND-${ledger.id}`))
+    .limit(1)
+    .catch(() => []);
+
+  /*
+   * The SAME detector the reconciliation queue runs, scoped to this row. Not a reimplementation: a
+   * trace that said "clean" for a row the queue was flagging would discredit both.
+   */
+  const exceptions = await reconciliationExceptions(50, ledger.id).catch(() => []);
+
+  const cost = costRows[0];
+  const refund = refundRows[0];
+
+  return {
+    provider: ledger.billProvider ?? null,
+    providerReference: ledger.gatewayTransactionReference ?? null,
+    providerStatus: ledger.providerStatus ?? null,
+    pulsepayStatus: ledger.status,
+    reconciliationStatus: ledger.reconciliationStatus ?? null,
+    reconciliationNote: ledger.reconciliationNote ?? null,
+    lastRequeryAt: ledger.lastRequeryAt ? new Date(ledger.lastRequeryAt).toISOString() : null,
+    requeryAttempts: Number(ledger.requeryAttempts ?? 0),
+    customerDebit: {
+      amount: String(ledger.amount),
+      availableBalanceBefore: ledger.availableBalanceBefore ?? null,
+      availableBalanceAfter: ledger.availableBalanceAfter ?? null,
+    },
+    providerCost: cost
+      ? {
+          totalCharged: cost.wholesaleCost ?? null,
+          netMargin: cost.netMargin ?? null,
+          recordedAt: cost.createdAt ? new Date(cost.createdAt).toISOString() : null,
+          description: cost.description ?? null,
+        }
+      : null,
+    providerCostNote: cost
+      ? "The provider's own figure for this vend, not an estimate."
+      : ledger.billProvider === "psb"
+        ? "9PSB VAS does not report what a vend cost, so no wholesale figure exists for any 9PSB " +
+          "bill. An empty cost here means the provider never told us — NOT that our float was " +
+          "untouched. Confirm the charge on the 9PSB statement before concluding nothing was spent."
+        : "No provider cost was recorded. For a VTpass vend that normally means the vend never " +
+          "reached a delivered state, since the cost is written from the delivery reply. Treat it " +
+          "as unknown rather than as zero.",
+    refundLeg: refund
+      ? {
+          transactionId: refund.id,
+          amount: String(refund.amount),
+          status: refund.status,
+          reference: refund.gatewayTransactionReference ?? null,
+          createdAt: refund.createdAt ? new Date(refund.createdAt).toISOString() : null,
+        }
+      : null,
+    exceptions,
+  };
 }
 
 /**
@@ -479,6 +665,9 @@ export async function traceTransaction(txId: number): Promise<TransactionTrace |
         .limit(5)
     : [];
 
+  // ── The bill leg ────────────────────────────────────────────────────────────
+  const billReconciliation = await buildBillReconciliation(ledger);
+
   const firstWebhook = webhooks[0] as any;
 
   return {
@@ -501,6 +690,7 @@ export async function traceTransaction(txId: number): Promise<TransactionTrace |
     idempotency,
     transfer: transfer ?? null,
     cardLeg,
+    billReconciliation,
     webhooks: webhooks.map((w: any) => ({ ...w, normalisedRef: normaliseEventRef(w.eventRef) })),
     queue,
     cardWebhookEvents,
@@ -583,6 +773,32 @@ export function traceToCsv(trace: TransactionTrace): string {
   push("from_wallet", trace.counterparties.fromWallet);
   push("to_wallet", trace.counterparties.toWallet);
   push("transfer", trace.transfer);
+  /*
+   * The bill leg goes in the export, flattened, because this file is what gets attached to a
+   * customer complaint or a provider claim. The nested objects are pushed as their own sections so
+   * the two numbers a bill dispute turns on — what we charged and what the provider charged us —
+   * appear as plain rows rather than as JSON inside one cell.
+   */
+  if (trace.billReconciliation) {
+    const b = trace.billReconciliation;
+    push("bill", {
+      provider: b.provider,
+      providerReference: b.providerReference,
+      providerStatus: b.providerStatus,
+      pulsepayStatus: b.pulsepayStatus,
+      reconciliationStatus: b.reconciliationStatus,
+      reconciliationNote: b.reconciliationNote,
+      lastRequeryAt: b.lastRequeryAt,
+      requeryAttempts: b.requeryAttempts,
+      providerCostNote: b.providerCostNote,
+    });
+    push("bill_customer_debit", b.customerDebit);
+    push("bill_provider_cost", b.providerCost);
+    push("bill_refund", b.refundLeg);
+    b.exceptions.forEach((e, i) =>
+      lines.push([esc(`bill_exception_${i + 1}`), esc(e.kind), esc(e.detail)].join(",")),
+    );
+  }
   push("card_withdrawal", trace.cardLeg?.withdrawal);
   push("card_transaction", trace.cardLeg?.cardTransaction);
   trace.webhooks.forEach((w, i) => push(`webhook_${i + 1}`, w));

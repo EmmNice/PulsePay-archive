@@ -93,7 +93,12 @@ beforeAll(async () => {
       direction text,
       status text NOT NULL DEFAULT 'completed',
       created_at timestamp NOT NULL DEFAULT now(),
-      bill_provider text
+      bill_provider text,
+      reconciliation_status         text,
+      last_requery_at               timestamp,
+      requery_attempts              integer NOT NULL DEFAULT 0,
+      provider_status               text,
+      reconciliation_note           text
     );
   `);
 });

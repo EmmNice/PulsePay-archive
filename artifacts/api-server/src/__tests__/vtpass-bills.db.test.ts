@@ -130,7 +130,12 @@ beforeAll(async () => {
       created_at                    timestamp NOT NULL DEFAULT now(),
       assigned_admin_id             text,
       transfer_note                 text,
-      bill_provider                 text
+      bill_provider                 text,
+      reconciliation_status         text,
+      last_requery_at               timestamp,
+      requery_attempts              integer NOT NULL DEFAULT 0,
+      provider_status               text,
+      reconciliation_note           text
     );
     CREATE UNIQUE INDEX uniq_bill_refund_ref
       ON transactions (gateway_transaction_reference)
@@ -215,6 +220,38 @@ const rowOf = async (txId: number) =>
       gateway_transaction_reference: string | null;
       bill_provider: string | null;
     }>(`SELECT status, gateway_transaction_reference, bill_provider FROM transactions WHERE id = $1`, [txId])
+  ).rows[0]!;
+
+/**
+ * Pretend the requery backoff has elapsed, by backdating the row's own `last_requery_at`.
+ *
+ * Backdating the DATA rather than faking the clock, because that column is the only thing the sweep
+ * consults to decide whether a row is due — so this drives the real predicate. Seven hours clears
+ * every step of the schedule including its six-hour ceiling.
+ */
+async function waitOutBackoff(txId: number): Promise<void> {
+  await client.query(
+    `UPDATE transactions SET last_requery_at = last_requery_at - interval '7 hours' WHERE id = $1`,
+    [txId],
+  );
+}
+
+/** The reconciliation bookkeeping, which `rowOf` deliberately does not select. */
+const reconRowOf = async (txId: number) =>
+  (
+    await client.query<{
+      status: string;
+      reconciliation_status: string | null;
+      reconciliation_note: string | null;
+      provider_status: string | null;
+      last_requery_at: string | null;
+      requery_attempts: number;
+    }>(
+      `SELECT status, reconciliation_status, reconciliation_note, provider_status,
+              last_requery_at, requery_attempts
+         FROM transactions WHERE id = $1`,
+      [txId],
+    )
   ).rows[0]!;
 
 const balanceOf = async (walletId: number) =>
@@ -833,22 +870,134 @@ describe("the reconciler resolves what delivery could not", () => {
     expect(await balanceOf(walletId)).toBe("500.00");
   });
 
-  it("releases a stuck row on the SANDBOX once its deadline passes", async () => {
+  it("escalates a stuck row past its deadline WITHOUT refunding it", async () => {
     /*
-     * Sandbox only, and correct there because nothing was really vended: the row is simply stuck
-     * and refunding it is unambiguous. Production escalates instead — that is a money-policy
-     * decision, and psb-bills documents why it is not made silently.
+     * ── THE MONEY-SAFETY RULE OF THIS WHOLE FILE ─────────────────────────────
+     *
+     * This test used to assert the opposite. It expected the row to become `refunded` and the wallet
+     * to be credited, on the reasoning that a sandbox vend is not real so releasing it is
+     * unambiguous.
+     *
+     * That reasoning was wrong, and the earlier version of this test is what kept it in place. A
+     * 9PSB sandbox vend takes 18-45 seconds and SUCCEEDS — measured against the live host with
+     * production credentials — so a vend whose result we never received may well have been
+     * delivered. Refunding it hands the customer both the service and their money while our float
+     * pays for it, and records nothing anywhere about the disagreement. `099` means "transaction is
+     * processing"; refunding on it is refunding on an explicit instruction to ask again.
+     *
+     * A provider that has said NOTHING and a provider that has said FAILED are opposite. Only the
+     * second may move money. So the deadline escalates and nothing else: the row keeps the status it
+     * truthfully has, and a human is told which row to look at.
      */
     const { walletId, txId } = await seedDebited({ amount: "19.00", balance: "500.00" });
     payQueue = [{ throws: "timeout" }];
     await vtpassBills.deliverBill(opts({ transactionId: txId, walletId }));
-    await age(txId, 60); // past the 30-minute sandbox deadline
+    await age(txId, 60); // past the 30-minute deadline
 
     requeryQueue = [{ body: { code: "099" } }];
     await vtpassBills.reconcilePendingBills();
 
-    expect((await rowOf(txId)).status).toBe("refunded");
+    const row = await reconRowOf(txId);
+    // Still processing, which is what it is, and what the customer's app already shows.
+    expect(row.status).toBe("processing");
+    // The wallet is untouched and no refund row exists. This is the assertion that matters.
+    expect(await balanceOf(walletId)).toBe("500.00");
+    expect(await refundRows(txId)).toHaveLength(0);
+    // And it is now findable, rather than being a log line nobody reads.
+    expect(row.reconciliation_status).toBe("REQUIRED");
+    expect(row.reconciliation_note).toMatch(/confirm with VTpass before refunding/i);
+    expect(row.provider_status).toBe("code 099 — outcome unknown, requery");
+  });
+
+  it("does not re-flag or overwrite the first diagnosis on a later pass", async () => {
+    /*
+     * The transition has to be idempotent for the same reason every other one here does: the sweep
+     * runs on a timer and can overlap itself. `WHERE ... AND reconciliation_status IS NULL` makes the
+     * flag a claim rather than an assignment, so the note stays the FIRST diagnosis — the one written
+     * closest to the event — instead of being overwritten by the most recent pass.
+     */
+    const { walletId, txId } = await seedDebited({ amount: "19.00", balance: "500.00" });
+    payQueue = [{ throws: "timeout" }];
+    await vtpassBills.deliverBill(opts({ transactionId: txId, walletId }));
+    await age(txId, 60);
+
+    requeryQueue = [{ body: { code: "099" } }];
+    await vtpassBills.reconcilePendingBills();
+    const first = await reconRowOf(txId);
+
+    await age(txId, 90);
+    await waitOutBackoff(txId);
+    requeryQueue = [{ body: { code: "015" } }];
+    await vtpassBills.reconcilePendingBills();
+    const second = await reconRowOf(txId);
+
+    expect(second.reconciliation_note).toBe(first.reconciliation_note);
+    expect(second.status).toBe("processing");
+    expect(await balanceOf(walletId)).toBe("500.00");
+    /*
+     * The requery bookkeeping DOES keep moving, and must: it is the difference between "asked once
+     * and gave up" and "asked twice and the provider still will not say", which an operator needs in
+     * order to know whether anything is still trying.
+     */
+    expect(Number(second.requery_attempts)).toBeGreaterThan(Number(first.requery_attempts));
+  });
+
+  it("records every requery on the row, including ones that resolve nothing", async () => {
+    /*
+     * "Are we still trying?" was the first question anybody asked about a stuck payment and it had no
+     * answer at all. Written unconditionally, before the reply is interpreted, so an unresolvable row
+     * still shows its attempts.
+     */
+    const { walletId, txId } = await seedDebited({ amount: "19.00", balance: "500.00" });
+    payQueue = [{ throws: "timeout" }];
+    await vtpassBills.deliverBill(opts({ transactionId: txId, walletId }));
+
+    await age(txId, 5);
+    requeryQueue = [{ body: { code: "099" } }];
+    await vtpassBills.reconcilePendingBills();
+    const one = await reconRowOf(txId);
+    expect(Number(one.requery_attempts)).toBe(1);
+    expect(one.last_requery_at).toBeTruthy();
+    expect(one.provider_status).toBe("code 099 — outcome unknown, requery");
+    // Still within the deadline, so nothing is flagged yet and nothing is refunded.
+    expect(one.reconciliation_status).toBeNull();
+    expect(await balanceOf(walletId)).toBe("500.00");
+
+    /*
+     * The immediate next sweep must NOT ask again — that is the backoff, and before it existed an
+     * unresolvable row was requeried on every pass for ever.
+     */
+    await age(txId, 6);
+    requeryQueue = [{ body: { code: "099" } }];
+    await vtpassBills.reconcilePendingBills();
+    expect(Number((await reconRowOf(txId)).requery_attempts)).toBe(1);
+
+    // Once the interval has passed it does ask again, and the counter moves.
+    await waitOutBackoff(txId);
+    requeryQueue = [{ body: { code: "099" } }];
+    await vtpassBills.reconcilePendingBills();
+    expect(Number((await reconRowOf(txId)).requery_attempts)).toBe(2);
+  });
+
+  it("still refunds immediately when VTpass states a failure after the deadline", async () => {
+    /*
+     * The other half of the rule, and the half a careless reading of this change would break. Not
+     * refunding on silence must not become not refunding at all. A stated verdict is evidence, and a
+     * row past its deadline with a definitive `016` is refunded on the spot rather than parked for a
+     * human — there is nothing for a human to establish.
+     */
+    const { walletId, txId } = await seedDebited({ amount: "19.00", balance: "500.00" });
+    payQueue = [{ throws: "timeout" }];
+    await vtpassBills.deliverBill(opts({ transactionId: txId, walletId }));
+    await age(txId, 60);
+
+    requeryQueue = [{ body: { code: "016" } }];
+    await vtpassBills.reconcilePendingBills();
+
+    const row = await reconRowOf(txId);
+    expect(row.status).toBe("refunded");
     expect(await balanceOf(walletId)).toBe("519.00");
+    expect(row.reconciliation_status).toBeNull();
   });
 
   it("ignores rows belonging to another provider", async () => {

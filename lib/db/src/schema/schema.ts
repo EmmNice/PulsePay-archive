@@ -69,6 +69,36 @@ export const transactions = pgTable("transactions", {
    * rather than a naming convention.
    */
   billProvider: text("bill_provider"),
+  /**
+   * ── RECONCILIATION STATE ────────────────────────────────────────────────────
+   *
+   * `REQUIRED | RESOLVED | EXCEPTION`, or NULL for the overwhelming majority of rows that never
+   * needed reconciling. See api-server/src/migrate_reconciliation.ts for the full account.
+   *
+   * Deliberately SEPARATE from `status` rather than a new value in it. Both customer apps render
+   * `status`, and an internal accounting state is not something a customer can act on — their
+   * transaction is, correctly, still `processing`. This is the operator's view of the same row.
+   *
+   * It exists because both bill reconcilers used to refund an unresolved row after thirty minutes
+   * with no definitive provider failure, on the assumption that "nothing was really vended". A 9PSB
+   * vend takes 18-45s and succeeds, so that assumption is false often enough to hand a customer both
+   * the airtime and their money back while our float paid for it.
+   */
+  reconciliationStatus: text("reconciliation_status"),
+  /** When the provider was last asked about this row. Answers "are we still trying?". */
+  lastRequeryAt: timestamp("last_requery_at"),
+  /** How many times. Drives backoff and separates "gave up once" from "asked forty times". */
+  requeryAttempts: integer("requery_attempts").notNull().default(0),
+  /**
+   * The provider's OWN last reported status, verbatim.
+   *
+   * `status` is our interpretation; this is the evidence it came from — and it is what keeps a
+   * ledger-versus-provider disagreement investigable after the provider's records age out, which for
+   * a VTpass reference is a real deadline because its request id embeds the send date.
+   */
+  providerStatus: text("provider_status"),
+  /** Why a human is being asked to look, in words rather than a code. */
+  reconciliationNote: text("reconciliation_note"),
 }, (t) => ({
   /**
    * The customer's ledger, in the order it is always read.

@@ -13,6 +13,7 @@ import { runEmailOutboxMigration } from "./migrate_email_outbox";
 import { runPndMigration } from "./migrate_pnd";
 import { runHighValueMigration } from "./migrate_high_value";
 import { runBillProviderMigration } from "./migrate_bill_provider";
+import { runReconciliationMigration } from "./migrate_reconciliation";
 import { runBroadcastMigration } from "./migrate_broadcasts";
 import { drainOutbox, pollReceipts, pruneSentOutbox } from "./notifications/worker";
 import { drainEmailOutbox, pruneSentEmailOutbox } from "./email/worker";
@@ -1162,6 +1163,11 @@ app.use("/api/", generalApiLimiter);
      * inbound money path, which is strictly worse than losing a redundancy.
      */
     await runBillProviderMigration();
+    /*
+     * Reconciliation state. Non-fatal for the same reason as the bill-provider column above: without
+     * it the reconciler loses its bookkeeping, which is a visibility loss rather than a money loss.
+     */
+    await runReconciliationMigration();
   } catch (e) {
     logger.error({ err: e }, "bill_provider migration failed — the VTpass bill fallback will not vend, continuing to serve");
   }

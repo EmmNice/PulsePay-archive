@@ -24,6 +24,8 @@ import { eq, and, inArray, isNull, lt, or, sql } from "drizzle-orm";
 import { storage } from "./storage";
 import { isDuplicateRefund } from "./refundGuard";
 import { isVtpassTaggedPlanId } from "./billers/vtpassPlanTag.js";
+import { RECONCILIATION_REQUIRED } from "./migrate_reconciliation.js";
+import { describeBackoff, isRequeryDue } from "./bills/requeryBackoff.js";
 import {
   psbVasEnabled,
   toPsbNetworkName,
@@ -771,29 +773,39 @@ export async function deliverBill(opts: DeliverBillOpts): Promise<DeliverBillRes
 const BILL_TYPES: BillKind[] = ["airtime", "data", "electricity", "cable"];
 
 /**
- * How long a `processing` bill may go unconfirmed before it is terminally resolved.
+ * How long a `processing` bill may go unconfirmed before a human is asked about it.
  *
  * ─────────────────────────────────────────────────────────────────────────────
- * WHY SANDBOX AND PRODUCTION GET DIFFERENT ANSWERS
+ * WHAT THIS DEADLINE DOES, AND WHAT IT DELIBERATELY DOES NOT
  * ─────────────────────────────────────────────────────────────────────────────
- * When the provider will not confirm, we genuinely cannot know whether the vend
- * happened. There are only two options and both cost something:
+ * When the provider will not confirm, we genuinely do not know whether the vend
+ * happened. There were only two automatic options and both cost something:
  *
- *   refund  → if it DID vend, the customer keeps the airtime and the money.
+ *   refund  → if it DID vend, the customer keeps the airtime AND the money, and
+ *             our float paid for it.
  *   wait    → the customer's money is held indefinitely for a purchase nobody
  *             can account for.
  *
- * On the **sandbox** that dilemma does not exist. Nothing was really vended and no
- * real money moved, so a row the test server will not confirm is simply stuck, and
- * refunding it is unambiguously correct. This is what stops "airtime hanging on
- * pending" during testing — the row now resolves itself instead of being requeried
- * for ever.
+ * This code used to take the first option on sandbox hosts, justified as "nothing
+ * was really vended". That justification has since been disproved by measurement:
+ * a 9PSB sandbox vend takes 18-45 seconds and SUCCEEDS, so a vend we stopped
+ * waiting for may well have been delivered. The sandbox is not a place where the
+ * dilemma disappears; it is a place where we had simply assumed an answer.
  *
- * On **production** it is a real money-policy decision and not mine to make
- * silently. So production keeps the existing behaviour: a loud escalation log at 24h
- * and no automatic movement of a customer's money. If an auto-refund rule is wanted
- * there, it should be an explicit, deliberate policy — the last time I nearly shipped
- * one, production data showed it would have refunded a legitimate purchase.
+ * So neither option is taken automatically any more. The deadline now only
+ * ESCALATES: the row keeps the status it truthfully has (`processing`, which is
+ * what the customer's app already shows) and is flagged `reconciliation_status =
+ * REQUIRED` with a note, so an operator can establish what the provider actually
+ * did. Production already behaved this way; the only change is that sandbox stopped
+ * settling with the customer's money, and that the escalation is recorded on the row
+ * instead of being a log line nobody reads.
+ *
+ * An unresolved outcome is not a failure. A provider that has said nothing and a
+ * provider that has said FAILED are opposite, and only the second one may move money.
+ *
+ * The two windows differ because the SLAs do: a sandbox that has gone quiet for 30
+ * minutes is worth a human's attention sooner than a production vend that may still
+ * settle through a late callback within the day.
  */
 const SANDBOX_TERMINAL_MS = parseInt(process.env.PSB_VAS_SANDBOX_STUCK_MS ?? "1800000", 10); // 30 min
 const PRODUCTION_ESCALATE_MS = 24 * 60 * 60 * 1000;
@@ -843,12 +855,46 @@ export async function reconcilePendingBills(): Promise<void> {
   }
 
   for (const tx of stale) {
+    /*
+     * Backoff, shared with the VTpass reconciler so the two cannot drift apart.
+     *
+     * Filtered here rather than in the query above on purpose: the expensive thing being rationed is
+     * the provider HTTP call, not the indexed read, and a pure function over the fetched row is
+     * something a test can assert directly instead of inferring from timing. The row is still
+     * counted in the log line above, so a quiet sweep is visibly "nothing due" rather than looking
+     * like the reconciler stopped seeing the row.
+     */
+    if (!isRequeryDue(tx)) {
+      console.log(
+        `[9PsbBillRecon] tx ${tx.id} not due yet — ${describeBackoff(tx)}`,
+      );
+      continue;
+    }
     try {
       const kind = tx.type as BillKind;
       const reference = billReference(kind, tx.id);
       const isTopup = kind === "airtime" || kind === "data";
       const s = isTopup ? await getTopupStatus(reference) : await getBillsPaymentStatus(reference);
       const status = normalizeStatus(s.status);
+
+      /*
+       * Record that we asked, and what we were told, BEFORE interpreting it.
+       *
+       * Written unconditionally so "are we still trying?" has an answer even for a row that stays
+       * unresolved — which was the first question about a stuck payment and had none. `sql` increment
+       * rather than read-modify-write so two concurrent passes cannot lose a count.
+       */
+      await db
+        .update(transactions)
+        .set({
+          lastRequeryAt: new Date(),
+          requeryAttempts: sql`${transactions.requeryAttempts} + 1`,
+          providerStatus: s.status || status,
+        })
+        .where(eq(transactions.id, tx.id))
+        .catch((err: any) =>
+          console.warn(`[9PsbBillRecon] could not record requery for tx ${tx.id}: ${err?.message}`),
+        );
 
       if (status === "SUCCESS") {
         await db.update(transactions).set({ status: "completed" })
@@ -862,39 +908,55 @@ export async function reconcilePendingBills(): Promise<void> {
           console.log(`[9PsbBillRecon] Bill tx ${tx.id} FAILED → refunded=${did}`);
         }
       } else if (tx.createdAt && new Date(tx.createdAt) < escalateBefore) {
-        if (sandbox) {
+        /*
+         * ── UNRESOLVED PAST THE SLA → RECONCILIATION, NEVER A REFUND ────────
+         *
+         * This used to refund the customer whenever the host was a sandbox, justified as: "The test
+         * server has had its deadline and will not say what happened. Nothing was really vended, so
+         * the row is released back to the customer."
+         *
+         * That last sentence is an assumption, and it is false often enough to be expensive. A 9PSB
+         * vend takes 18-45 seconds and SUCCEEDS — measured — so a vend we stopped waiting for may
+         * well have been delivered. Refunding it hands the customer both the airtime and their money
+         * while our float pays for it, and records nothing anywhere about the disagreement.
+         *
+         * An unresolved outcome is not a failure. The provider has not said FAILED — it has said
+         * nothing, and the two are opposite in every way that matters here. So the row stays
+         * `processing` (which is what it truthfully is, and what the customer's app already shows)
+         * and is flagged for a human.
+         *
+         * Production behaved correctly all along by escalating. The only change is that sandbox now
+         * does the same thing instead of quietly settling with the customer's money — and that the
+         * escalation is now RECORDED rather than being a log line nobody reads.
+         */
+        const claimed = await db
+          .update(transactions)
+          .set({
+            reconciliationStatus: RECONCILIATION_REQUIRED,
+            providerStatus: s.status || status,
+            reconciliationNote:
+              `9PSB gave no definitive verdict within ` +
+              `${Math.round(terminalAfterMs / 60000)}m (last provider status: ${s.status || status}). ` +
+              `The vend may have been delivered — confirm with 9PSB before refunding.`,
+          })
           /*
-           * TERMINAL RESOLUTION — sandbox only.
-           *
-           * The test server has had its deadline and will not say what happened.
-           * Nothing was really vended, so the row is released back to the customer
-           * rather than being requeried every ten minutes for ever.
-           *
-           * The same conditional claim as the FAILED branch above
-           * (`WHERE status = 'processing'`), so this cannot race a concurrent pass or
-           * a late webhook into a double refund.
+           * Only a row still `processing` AND not already flagged, so a concurrent pass cannot
+           * re-flag it and the note stays the FIRST diagnosis rather than the most recent overwrite.
            */
-          const claimed = await db.update(transactions).set({ status: "refunded" })
-            .where(and(eq(transactions.id, tx.id), eq(transactions.status, "processing")))
-            .returning({ id: transactions.id });
-          if (claimed.length && tx.fromWalletId) {
-            const did = await refundOnce(
-              tx.id,
-              tx.fromWalletId,
-              Number(tx.amount),
-              `Auto-refund: ${tx.type} #${tx.id} unconfirmed by 9PSB sandbox`,
-            );
-            console.warn(
-              `[9PsbBillRecon] SANDBOX: bill tx ${tx.id} (${tx.type}) unconfirmed after ` +
-                `${Math.round(terminalAfterMs / 60000)}m — released, refunded=${did}`,
-            );
-          } else if (claimed.length) {
-            console.warn(
-              `[9PsbBillRecon] SANDBOX: bill tx ${tx.id} marked refunded but has no source wallet to credit`,
-            );
-          }
-        } else {
-          console.error(`[9PsbBillRecon] ESCALATION: bill tx ${tx.id} (${tx.type}) still unresolved after 24h — provider status ${status}. Needs manual reconciliation.`);
+          .where(
+            and(
+              eq(transactions.id, tx.id),
+              eq(transactions.status, "processing"),
+              isNull(transactions.reconciliationStatus),
+            ),
+          )
+          .returning({ id: transactions.id });
+        if (claimed.length) {
+          console.error(
+            `[9PsbBillRecon] RECONCILIATION REQUIRED: bill tx ${tx.id} (${tx.type}) unresolved after ` +
+              `${Math.round(terminalAfterMs / 60000)}m — provider status "${s.status || status}". ` +
+              `NOT refunded: no definitive failure, so the vend may have landed.`,
+          );
         }
       }
     } catch (err: any) {

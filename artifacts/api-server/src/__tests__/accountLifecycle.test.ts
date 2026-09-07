@@ -87,7 +87,12 @@ beforeAll(async () => {
       id serial PRIMARY KEY, from_wallet_id integer, to_wallet_id integer,
       amount numeric(10,2) NOT NULL, type text NOT NULL,
       status text NOT NULL DEFAULT 'completed', created_at timestamp DEFAULT now(),
-      bill_provider text
+      bill_provider text,
+      reconciliation_status         text,
+      last_requery_at               timestamp,
+      requery_attempts              integer NOT NULL DEFAULT 0,
+      provider_status               text,
+      reconciliation_note           text
     );
   `);
 });

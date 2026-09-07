@@ -147,6 +147,15 @@ describe('the Services tab is not a second copy of Home', () => {
       'Pulse Vault',
       'Broadband',
       'Request limit upgrade',
+      /*
+       * The name/date-of-birth correction. Moved here from a collapsed card at the bottom of
+       * Personal details, which is a screen customers open to check their own phone number - so a
+       * request that a person reviews over three days was sitting behind one nobody scrolls.
+       *
+       * It fits this list by the rule the list already states: everything here is something a
+       * customer asks PulsePay to do and then waits for an answer on.
+       */
+      'Name and date of birth',
       'Referrals',
       'Subscriptions',
       'Help & support',
