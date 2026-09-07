@@ -104,9 +104,12 @@ export interface VirtualAccount {
  *
  * The taxonomy — direction, category, label, icon — is derived from `type` and
  * `direction` by `lib/transactionsLogic.ts`, not stored here, so this stays a
- * faithful mirror of the backend shape. There are deliberately NO counterparty
- * (recipient/sender) or fee columns: the backend does not return them on this
- * endpoint.
+ * faithful mirror of the backend shape.
+ *
+ * The counterparty fields below were added when the list route began resolving them. The note that
+ * used to sit here said there were "deliberately NO counterparty columns: the backend does not return
+ * them" — accurate at the time, and the reason a transfer's title had to fall back to the sender's own
+ * narration. There is still no FEE column on this endpoint.
  */
 export interface Transaction {
   id: number;
@@ -129,6 +132,18 @@ export interface Transaction {
   note?: string | null;
   transferNote?: string | null;
   createdAt: string;
+  /**
+   * The person or account on the other side, resolved server-side per request.
+   *
+   * Not a stored column — the server derives it from the counterparty wallet, or from the
+   * `bank_transfers` row the ledger entry references. Absent when the row has no counterparty (an
+   * airtime purchase) or when one exists but cannot be named (a closed account); both fall back to
+   * the type label rather than to a blank title. See transactions/counterparty.ts on the server.
+   */
+  counterpartyName?: string | null;
+  /** "PulsePay" for an internal transfer, the recipient's bank for an external one. */
+  counterpartyBank?: string | null;
+  counterpartyAccountNumber?: string | null;
 }
 
 export interface Card {

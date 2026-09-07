@@ -18,9 +18,11 @@ import { ScreenHeader } from '@/components/ScreenHeader';
 import { useScreenLayout } from '@/hooks/useScreenLayout';
 import { api, formatNaira } from '@/lib/api';
 import {
+  categoryLabel,
   classifyTransaction,
   parseAmount,
   statusPresentation,
+  txTitle,
   transactionTimeline,
   type StatusTone,
 } from '@/lib/transactionsLogic';
@@ -97,7 +99,13 @@ export default function TransactionDetailScreen() {
     const meta = classifyTransaction(tx);
     const status = statusPresentation(tx.status);
     return {
-      title: meta.label,
+      /*
+       * The counterparty, matching the list row and the detail header.
+       *
+       * Was `meta.label`, so an exported receipt read "Transfer sent" with the recipient's name
+       * nowhere on a document whose entire purpose is to prove who was paid.
+       */
+      title: txTitle(tx),
       amount: formatNaira(parseAmount(tx.amount)),
       incoming: meta.direction === 'in',
       statusLabel: status.label,
@@ -126,6 +134,17 @@ export default function TransactionDetailScreen() {
        * actually unique to this transaction below the fold.
        */
       rows: [
+        /*
+         * The counterparty's account, when the row has one.
+         *
+         * `accountName`/`accountNumber` above are the CUSTOMER'S own — the receipt's "from". These
+         * are the "to", which a bank receipt is not a bank receipt without. Absent for rows with no
+         * counterparty rather than printed empty.
+         */
+        ...(tx.counterpartyBank ? [{ label: 'Destination bank', value: tx.counterpartyBank }] : []),
+        ...(tx.counterpartyAccountNumber
+          ? [{ label: 'Destination account', value: tx.counterpartyAccountNumber }]
+          : []),
         /*
          * The note, broken into real fields.
          *
@@ -275,9 +294,25 @@ export default function TransactionDetailScreen() {
                 />
               </View>
               <View style={styles.typeText}>
-                <Text style={[styles.typeLabel, { color: colors.foreground }]}>{meta.label}</Text>
+                {/*
+                  The counterparty, matching the list row exactly.
+                  ─────────────────────────────────────────────────────────────
+                  This was `meta.label` — "Transfer sent" — above the narration. So the list said
+                  "carry buy airtime" and the detail said "Transfer sent", and neither said who was
+                  paid. `txTitle` is the single source for both surfaces, which is what stops them
+                  disagreeing about the same row.
+                */}
+                <Text style={[styles.typeLabel, { color: colors.foreground }]} numberOfLines={1}>
+                  {txTitle(tx)}
+                </Text>
                 <Text style={[styles.typeSub, { color: colors.mutedForeground }]} numberOfLines={1}>
-                  {tx.note || tx.transferNote || 'No description'}
+                  {/*
+                    The category and the type, NOT the narration.
+                    The note has its own labelled row further down — see the Details card. Repeating
+                    it here as an unlabelled subtitle is what made it look like the row's identity
+                    rather than a remark about it.
+                  */}
+                  {categoryLabel(meta.category)} · {meta.label}
                 </Text>
               </View>
             </View>
@@ -356,6 +391,31 @@ export default function TransactionDetailScreen() {
         */}
         <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
           <DetailRow label="Type" value={meta.label} colors={colors} />
+          {/*
+            The counterparty, as labelled rows.
+            ───────────────────────────────────────────────────────────────────
+            This is the DETAIL view, so the narration below is welcome here — it is what the customer
+            called the payment, and it belongs beside the facts rather than in front of them. What was
+            missing was the facts: who, which bank, which account.
+          */}
+          {!!tx.counterpartyName && (
+            <DetailRow
+              label={incoming ? 'Received from' : 'Sent to'}
+              value={tx.counterpartyName}
+              colors={colors}
+            />
+          )}
+          {!!tx.counterpartyBank && (
+            <DetailRow label="Bank" value={tx.counterpartyBank} colors={colors} />
+          )}
+          {!!tx.counterpartyAccountNumber && (
+            <DetailRow
+              label="Account number"
+              value={tx.counterpartyAccountNumber}
+              colors={colors}
+              onCopy={() => copy(tx.counterpartyAccountNumber!)}
+            />
+          )}
           {!!tx.note && <DetailRow label="Note" value={tx.note} colors={colors} />}
           {!!tx.transferNote && <DetailRow label="Transfer note" value={tx.transferNote} colors={colors} />}
           {!!tx.walletTransactionReference && (

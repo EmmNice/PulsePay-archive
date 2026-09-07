@@ -278,7 +278,23 @@ export default function SendInternalScreen() {
         {
           toUserId: recipient?.id,
           amount: num,
-          note: narration || `Transfer to ${recipient?.name ?? recipient?.firstName}`,
+          /*
+         * The narration ONLY, with no fabricated fallback.
+         *
+         * This was `narration || \`Transfer to ${recipient?.name}\``, which meant the note column
+         * held either the customer's remark or a synthesised sentence naming the recipient — and the
+         * history screen titled rows from that column. So the name was in the title only when the
+         * customer left the note EMPTY; type "carry buy airtime" and the name was discarded and the
+         * errand became the title.
+         *
+         * The server now resolves the counterparty for display, so baking a name into free text is
+         * both unnecessary and actively harmful: it would show up as "Transfer to Ada Obi" inside the
+         * Note row of a receipt that already has a "Sent to" row saying the same thing.
+         *
+         * Undefined rather than an empty string when there is no narration, so the column stays NULL
+         * and `txNarration` reports honestly that the customer wrote nothing.
+         */
+        note: narration.trim() || undefined,
           ...(pin ? { pin } : {}),
           ...(biometricAuthorization ? { biometricAuthorization } : {}),
         },
