@@ -165,12 +165,12 @@ describe("fact 3 — webhook authentication and the controls around it", () => {
   it("applies the IP allowlist to the Swerv route — the gap this audit found", () => {
     /*
      * `webhookIpAllowlist` was wired to exactly one route: the generic
-     * `/api/webhooks/:provider`. Swerv and Allawee are registered ABOVE that handler so it
-     * cannot swallow their dispatch, and in gaining their own registration they silently lost
+     * `/api/webhooks/:provider`. The card-issuer webhooks are registered ABOVE that handler so
+     * it cannot swallow their dispatch, and in gaining their own registration they silently lost
      * the control.
      *
      * Worse than simply being unprotected: `/api/diag/readiness` reported the allowlist as
-     * "Enforced — only WEBHOOK_ALLOWED_IPS accepted" while these two routes accepted anything.
+     * "Enforced — only WEBHOOK_ALLOWED_IPS accepted" while those routes accepted anything.
      * An operator who turned it on believed card webhooks were filtered and they were not.
      *
      * Swerv's team named IP allowlisting as a control to apply alongside the shared secret, so
@@ -181,14 +181,31 @@ describe("fact 3 — webhook authentication and the controls around it", () => {
     );
   });
 
-  it("applies it to the Allawee route too, which had the same gap", () => {
-    expect(routes).toMatch(
-      /app\.post\(\s*"\/api\/webhooks\/allawee"\s*,\s*webhookIpAllowlist/,
-    );
+  it("leaves NO specifically-registered webhook route without the allowlist", () => {
+    /*
+     * A second card-issuer webhook used to be asserted here by name, and was deleted with its
+     * issuer on 2026-09-07. Naming the surviving one again would only repeat the test above, so
+     * this asserts the PROPERTY instead: every webhook route with its own registration carries
+     * the allowlist as its first middleware.
+     *
+     * That is the exact shape of the original gap — a route gaining its own registration and
+     * silently losing the middleware the generic handler provided — so checking the shape
+     * catches the next one without anybody remembering to add a test.
+     */
+    const registrations = [
+      ...routes.matchAll(/app\.post\(\s*"(\/api\/webhooks\/[^"]+)"\s*,\s*([A-Za-z]+)/g),
+    ];
+    expect(registrations.length).toBeGreaterThan(0);
+    for (const [, path, firstMiddleware] of registrations) {
+      expect(
+        firstMiddleware,
+        `${path} is registered without webhookIpAllowlist as its first middleware`,
+      ).toBe("webhookIpAllowlist");
+    }
   });
 
   it("still applies it to the generic provider route", () => {
-    // The original wiring, which must not be lost while adding the two specific ones.
+    // The original wiring, which must not be lost while adding the specific ones.
     expect(routes).toMatch(
       /app\.post\(\s*"\/api\/webhooks\/:provider"\s*,\s*webhookIpAllowlist/,
     );
@@ -324,8 +341,9 @@ describe("the readiness report tells the truth about fabricated cards", () => {
 
   it("never reports the issuing mode as fabricated when it is not", () => {
     const readiness = code("readiness.ts");
-    expect(readiness).not.toMatch(/allaweeMode:\s*env\.ALLOW_MOCK_CARDS/);
-    expect(readiness).toMatch(/allaweeMode:\s*mockCardsAllowedIn\(env\)/);
+    // Renamed from a vendor-specific field to the role on 2026-09-07; the rule is unchanged.
+    expect(readiness).not.toMatch(/cardIssuerMode:\s*env\.ALLOW_MOCK_CARDS/);
+    expect(readiness).toMatch(/cardIssuerMode:\s*mockCardsAllowedIn\(env\)/);
   });
 });
 

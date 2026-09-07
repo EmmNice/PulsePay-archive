@@ -4,7 +4,6 @@
  * - Duplicate transaction prevention
  * - Webhook IP allowlist (generic, opt-in)
  * - HTTP security response headers
- * - Allawee webhook HMAC-SHA256 signature verification
  */
 
 import rateLimit, { ipKeyGenerator } from "express-rate-limit";
@@ -588,38 +587,6 @@ export function requireRecentActivity(req: Request, res: Response, next: NextFun
     }
   }
   next();
-}
-
-// ── Allawee Webhook Signature Verification ────────────────────────────────────
-
-const ALLAWEE_API_KEY = process.env.ALLAWEE_API_KEY ?? "";
-
-/**
- * Verify an Allawee webhook payload using HMAC-SHA256.
- * Allawee signs the raw request body with the API key and sends the hex digest
- * in the `x-allawee-signature` header (optionally prefixed with "sha256=").
- */
-export function verifyAllaweeSignature(
-  rawBody: Buffer | string,
-  receivedSignature: string,
-): boolean {
-  if (!ALLAWEE_API_KEY) {
-    console.warn("[Allawee Webhook] ALLAWEE_API_KEY not configured — cannot verify signature.");
-    return false;
-  }
-  const computed = crypto
-    .createHmac("sha256", ALLAWEE_API_KEY)
-    .update(rawBody)
-    .digest("hex");
-  const received = receivedSignature.replace(/^sha256=/, "");
-  try {
-    return crypto.timingSafeEqual(
-      Buffer.from(computed, "hex"),
-      Buffer.from(received, "hex"),
-    );
-  } catch {
-    return false;
-  }
 }
 
 // ── 9PSB Webhook Basic Auth ───────────────────────────────────────────────────

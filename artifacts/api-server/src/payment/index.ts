@@ -66,5 +66,5 @@ export type { IPaymentProvider, ProviderName } from "./types/IPaymentProvider.js
 
 // ── Adapter classes (needed only for custom provider registration) ─────────────
 export { PsbAdapter } from "./adapters/PsbAdapter.js";
-export { AllaweeAdapter } from "./adapters/AllaweeAdapter.js";
+export { SwervAdapter } from "./adapters/SwervAdapter.js";
 export { FlutterwaveAdapter } from "./adapters/FlutterwaveAdapter.js";

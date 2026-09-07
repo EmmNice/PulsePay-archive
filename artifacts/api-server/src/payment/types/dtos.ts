@@ -424,7 +424,7 @@ export interface CardFundingReceipt {
    * The issuer's own status verbatim, e.g. `COMPLETED`.
    *
    * Null for an issuer that has no status concept on funding — the NGN path never calls a
-   * provider at all, and Allawee's fund call returns no transaction envelope.
+   * provider at all, and some issuers' fund calls return no transaction envelope.
    */
   providerStatus: string | null;
 }

@@ -130,7 +130,7 @@ export async function runMigrations() {
       "ALTER TABLE identity_verification_sessions ALTER COLUMN date_of_birth_encrypted DROP NOT NULL",
       "ALTER TABLE identity_verification_sessions ALTER COLUMN phone_encrypted DROP NOT NULL",
       // ── Card lifecycle ──────────────────────────────────────────────────────
-      // Allawee has no "delete my record" concept — termination is DELETE /cards/{id}
+      // The issuer has no "delete my record" concept — termination is DELETE /cards/{id}
       // at the issuer and is irreversible. The row must survive for reconciliation,
       // chargebacks and audit, so "remove this card from my list" is an archive
       // flag. archived_at is only ever set on an already-terminated card.
@@ -152,7 +152,7 @@ export async function runMigrations() {
          VALUES ('max_live_cards_per_currency', '1',
                  'Maximum non-terminated cards a customer may hold per currency')
          ON CONFLICT (key) DO NOTHING`,
-      // Idempotency for provider card webhooks. Allawee's handler had none, so a
+      // Idempotency for provider card webhooks. Its handler had none, so a
       // replayed card.debit debited the balance twice and inserted a duplicate row.
       `CREATE TABLE IF NOT EXISTS card_webhook_events (
         id serial PRIMARY KEY,

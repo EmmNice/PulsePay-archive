@@ -141,33 +141,86 @@ describe("9PSB corporate-account webhook", () => {
   });
 });
 
-describe("Allawee webhook", () => {
-  const routes = read("routes/routes.ts");
+/**
+ * The card-issuer webhook.
+ *
+ * ## Why this describe block was rewritten rather than deleted
+ *
+ * It pinned two properties of the previous card issuer's webhook handler, which was deleted with
+ * that issuer on 2026-09-07:
+ *
+ *   1. A rejected signature is a SECURITY EVENT, not a console line. Every other webhook did
+ *      this; that one did not, so somebody probing the card provider's endpoint was invisible to
+ *      `security_events`, to the admin failure diagnostics and to the critical-alert path, while
+ *      the identical probe against 9PSB paged someone.
+ *   2. NON-MONEY events are replay-protected. That issuer signed the body with no timestamp and
+ *      no nonce, and only card DEBITS were deduped — so a captured `customer.kyc.approved` was
+ *      replayable forever, restoring a tier compliance had revoked, and a captured
+ *      `card.activated` would un-freeze a card an admin had frozen for fraud.
+ *
+ * Neither lesson belonged to that vendor. Both are now asserted against the surviving card
+ * webhook, because a property pinned only against deleted code is a property nothing enforces.
+ */
+describe("card-issuer webhook", () => {
+  const handler = read("webhooks/swervWebhook.ts");
 
-  it("records a rejected signature as a security event", () => {
-    // Every other webhook logged this; Allawee only wrote a console line, so
-    // probing the card provider's webhook was invisible to security_events, the
-    // admin failure diagnostics and the critical-alert email.
-    const rejectIdx = routes.indexOf('console.warn("[Allawee Webhook] Rejected — missing or invalid signature")');
-    expect(rejectIdx).toBeGreaterThan(0);
-    const window = routes.slice(rejectIdx, rejectIdx + 900);
-    expect(window).toContain('logSecurityEvent("webhook_signature_fail"');
-    expect(window).toContain('endpoint: "/api/webhooks/allawee"');
+  it("records a rejected signature as a security event, not just a console line", () => {
+    const rejectIdx = handler.indexOf("[Swerv Webhook] rejected:");
+    expect(rejectIdx, "the rejection branch could not be found").toBeGreaterThan(0);
+
+    const window = handler.slice(rejectIdx, rejectIdx + 1400);
+    expect(window).toContain("logSecurityEvent(");
+    expect(window).toContain('endpoint: "/api/webhooks/swerv"');
+    expect(window).toContain('"webhook_signature_fail"');
   });
 
-  it("deduplicates the non-money events, which had no replay protection", () => {
-    // Allawee signs the body with no timestamp and no nonce, and only card DEBITS
-    // were deduped. A captured `customer.kyc.approved` was replayable forever —
-    // restoring a tier compliance had revoked — and a captured `card.activated`
-    // would un-freeze a card an admin froze for fraud.
-    expect(routes).toContain("const stateEventKey = `${event}:${dedupeSubject}:${dedupeRef}`;");
-    expect(routes).toContain('logSecurityEvent("webhook_replay_attempt"');
+  it("distinguishes a probe from an unset secret, so alerts stay readable", () => {
+    /*
+     * Not in the original suite, and it belongs here: filing a missing secret as a signature
+     * failure is what exhausted a month's email quota, at which point NOTHING gets through
+     * including the alerts that matter. An alerting channel that has been shouted down is
+     * indistinguishable from one that is switched off.
+     */
+    const rejectIdx = handler.indexOf("[Swerv Webhook] rejected:");
+    const window = handler.slice(rejectIdx, rejectIdx + 1400);
+    expect(window).toContain('"webhook_secret_missing"');
+    expect(window).toContain('auth.code === "NOT_CONFIGURED"');
   });
 
-  it("still exempts money events from the state-dedupe path", () => {
-    // Card debits have their own, stricter key that includes the amount.
-    expect(routes).toContain("const isMoneyEvent =");
-    expect(routes).toContain("if (event && !isMoneyEvent && dedupeRef)");
+  it("gives every event kind a dedupe identity, not just the ones that move money", () => {
+    /*
+     * The replacement for "deduplicates the non-money events". State-change events —
+     * created/terminated/freezed/unfreezed — each derive an identity, and the fallback branch
+     * gives an UNKNOWN event one too rather than leaving it undeduped. That last clause is the
+     * one that matters: a new event type the issuer adds must not arrive replayable by default.
+     */
+    const events = read("payment/adapters/swerv/webhookEvents.ts");
+
+    for (const kind of ["card.created", "card.terminated", "card.freezed", "card.unfreezed"]) {
+      expect(events, `${kind} must have a dedupe identity`).toContain(`case "${kind}":`);
+    }
+    expect(events).toContain('return ["state", event, id, str(data.status), str(data.updated_at)].join("|");');
+
+    // The default branch: an unrecognised event still dedupes on whatever identity it exposes.
+    expect(events).toContain('return ["generic", event, id, str(data.status), str(data.updated_at)].join("|");');
+  });
+
+  it("keeps money events on a stricter identity that includes the amount", () => {
+    // A second purchase at the same merchant for a different amount is a different event, and
+    // must not be swallowed as a redelivery of the first.
+    const events = read("payment/adapters/swerv/webhookEvents.ts");
+    const at = events.indexOf('case "card.transaction"');
+    expect(at, "the money-event branch could not be found").toBeGreaterThan(-1);
+
+    const branch = events.slice(at, at + 1200);
+    expect(branch).toMatch(/amount/);
+  });
+
+  it("namespaces the dedupe key by issuer, so keys cannot collide across providers", () => {
+    // `card_webhook_events` is shared. An unnamespaced key from a new issuer could match a row
+    // written by another and be discarded as a duplicate of an unrelated event.
+    const events = read("payment/adapters/swerv/webhookEvents.ts");
+    expect(events).toContain("return `swerv:${event}:${digest.slice(0, 40)}`;");
   });
 });
 

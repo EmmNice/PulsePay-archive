@@ -87,15 +87,16 @@ export type ReadinessCheck =
   /** VTpass — the airtime/data fallback. Non-blocking on its own; see `features.bills`. */
   | "vtpass"
   | "psbInboundWebhook"
-  | "allawee"
   | "swerv"
   /**
    * Whether ANY card issuer is usable — the rollup that actually blocks.
    *
-   * Separate from the two per-issuer checks because those describe credentials and this
-   * describes the feature. With one issuer they were the same thing; with two, "Allawee's key
-   * is missing" and "cards cannot be issued" are different statements, and only the second is
-   * worth waking someone for.
+   * Separate from the per-issuer credential checks because those describe credentials and
+   * this describes the feature. With one issuer they were the same thing; with more than one,
+   * "this issuer's key is missing" and "cards cannot be issued" are different statements, and
+   * only the second is worth waking someone for. The rollup is kept even though exactly one
+   * issuer is configured today, because collapsing it back would have to be undone the next
+   * time a second one appears.
    */
   | "cardIssuing"
   | "flutterwave"
@@ -127,8 +128,9 @@ export interface CheckImpact {
  *
  * Named after the ROLE, not the vendor. When the issuer changes, this constant and the adapter
  * change; nothing else in this file mentions a card vendor's credentials. That is the whole
- * point of the rename — the previous version spelled `ALLAWEE_API_KEY` into a blocking gap,
- * and an operator following it would have restored a credential for a retired provider.
+ * point of the rename — the previous version spelled a now-retired issuer's API key into a
+ * blocking gap, and an operator following it would have restored a credential that no longer
+ * enables anything.
  */
 const CARD_ISSUER_ENV_VARS = ["SWERV_BUSINESS_ID", "SWERV_SECRET_KEY"] as const;
 
@@ -136,14 +138,10 @@ const CARD_ISSUER_ENV_VARS = ["SWERV_BUSINESS_ID", "SWERV_SECRET_KEY"] as const;
  * Every `ProviderFlags` key that represents a card issuer.
  *
  * The one place to edit when an issuer is added or dropped. `features.virtualCards` and the
- * `cardIssuing` rollup both fold over this, so neither has to name a vendor.
- *
- * `allaweeEnabled` stays in the list even though Allawee is retired: `providerConfigured`
- * enforces the retirement, and this file's job is to report what credentials are present, not
- * to re-litigate whether they would be honoured. Dropping it would make a deployment that
- * still has the old key look like it has no issuer at all, which is a different untruth.
+ * `cardIssuing` rollup both fold over this, so neither has to name a vendor. A one-element
+ * list is the current state, not a reason to remove the fold.
  */
-const CARD_ISSUER_FLAGS = ["allaweeEnabled", "swervEnabled"] as const satisfies readonly (keyof ProviderFlags)[];
+const CARD_ISSUER_FLAGS = ["swervEnabled"] as const satisfies readonly (keyof ProviderFlags)[];
 
 export const READINESS_IMPACT: Record<ReadinessCheck, CheckImpact> = {
   database: {
@@ -188,29 +186,24 @@ export const READINESS_IMPACT: Record<ReadinessCheck, CheckImpact> = {
     blocking: true,
   },
   /*
-   * ── Neither card issuer blocks on its own ────────────────────────────────────
+   * ── A card issuer's own credentials do not block ─────────────────────────────
    *
    * (See CARD_ISSUER_ENV_VARS above for why the blocking rollup does not spell out a
    * vendor's variables inline.)
    *
-   * Both were `blocking: true` when only Allawee existed, which was right then and became
-   * actively misleading the moment there were two issuers: removing `ALLAWEE_API_KEY` from a
-   * deployment that issues through Swerv reported a BLOCKING gap naming a RETIRED provider's
-   * credential as the thing to fix. Allawee is in `RETIRED_PROVIDERS`, so re-adding that key
-   * would have changed nothing — `providerConfigured` refuses it regardless.
+   * This was `blocking: true` per issuer when only one existed, which was right then and
+   * became actively misleading as soon as issuers could come and go: removing the previous
+   * issuer's key from a deployment that issues perfectly well through Swerv reported a
+   * BLOCKING gap naming a retired provider's credential as the thing to fix, and re-adding
+   * that key would have changed nothing.
    *
-   * `blocking: false` on each, plus a single blocking gap raised in `computeReadiness` when
-   * NEITHER is configured. That way the report still fails loudly when card issuing is
-   * genuinely dead, and stays quiet when one issuer is deliberately gone.
+   * `blocking: false` here, plus a single blocking gap raised in `computeReadiness` when NO
+   * issuer is configured. That way the report still fails loudly when card issuing is
+   * genuinely dead, and stays quiet about an issuer that is deliberately gone.
    */
-  allawee: {
-    envVars: ["ALLAWEE_API_KEY"],
-    breaks: "Virtual cards via Allawee (RETIRED — restoring this key does not re-enable issuing).",
-    blocking: false,
-  },
   swerv: {
     envVars: [...CARD_ISSUER_ENV_VARS],
-    breaks: "Virtual cards via Swerv, the current USD card issuer.",
+    breaks: "Virtual cards — Swerv is the current issuer for both USD and NGN.",
     blocking: false,
   },
   cardIssuing: {
@@ -342,19 +335,17 @@ export interface ProviderFlags {
   psbVasDebitAccountConfigured: boolean;
   /** VTpass — the airtime/data fallback. All three keys present. */
   vtpassEnabled: boolean;
-  allaweeEnabled: boolean;
   /**
-   * Swerv — the USD card issuer.
+   * Swerv — the card issuer, USD and NGN.
    *
-   * Readiness did not measure Swerv at all: `swerv` appeared zero times in this file while
-   * `allawee` appeared twelve times, and `features.virtualCards` was `configured.allawee`
-   * alone. So the report could not describe card issuing once Swerv became the issuer.
+   * Readiness did not measure Swerv at all for a while: it named only the previous issuer,
+   * twelve times, and `features.virtualCards` was that issuer's flag alone. So the report
+   * could not describe card issuing once Swerv became the issuer.
    *
-   * Both halves of that were wrong in production at the same time. `ALLAWEE_API_KEY` was
-   * removed — correctly, Allawee is in `RETIRED_PROVIDERS` — and readiness immediately
-   * reported `virtualCards: false` with `ALLAWEE_API_KEY` as a BLOCKING gap, naming a
-   * retired provider's credential as the thing to go and fix. A fully working Swerv
-   * deployment would have produced exactly the same report.
+   * Both halves of that were wrong in production at the same time. The old key was removed —
+   * correctly — and readiness immediately reported `virtualCards: false` with that key as a
+   * BLOCKING gap, naming a retired provider's credential as the thing to go and fix. A fully
+   * working Swerv deployment produced exactly the same report.
    */
   swervEnabled: boolean;
   flutterwaveEnabled: boolean;
@@ -564,19 +555,17 @@ export function computeReadiness(env: NodeJS.ProcessEnv, flags: ProviderFlags): 
     psbVasDebitAccount: flags.psbVasDebitAccountConfigured,
     vtpass: flags.vtpassEnabled,
     psbInboundWebhook: !!(env.PSB_WEBHOOK_USERNAME && env.PSB_WEBHOOK_PASSWORD),
-    allawee: flags.allaweeEnabled,
     swerv: flags.swervEnabled,
     /*
      * The rollup that decides whether card issuing works at all, rather than whether one
      * particular issuer's key is present. This is the check that carries `blocking: true`.
-     */
-    /*
-     * ANY issuer, expressed as a fold over the set rather than `a || b`.
      *
-     * `flags.allaweeEnabled || flags.swervEnabled` meant adding or removing a card issuer was
-     * an edit to this line, in a file whose job is to report rather than to route. Folding the
-     * list means a new issuer is added in exactly one place — `CARD_ISSUER_FLAGS` — and both
-     * this rollup and `features.virtualCards` follow automatically.
+     * ANY issuer, expressed as a fold over the set rather than `a || b`. Spelling the issuers
+     * out here meant adding or removing one was an edit to this line, in a file whose job is
+     * to report rather than to route. Folding the list means an issuer is added or dropped in
+     * exactly one place — `CARD_ISSUER_FLAGS` — and both this rollup and
+     * `features.virtualCards` follow automatically. That is what made removing the previous
+     * issuer a one-line change here instead of a hunt.
      */
     cardIssuing: CARD_ISSUER_FLAGS.some((k) => flags[k]),
     flutterwave: flags.flutterwaveEnabled,
@@ -816,12 +805,13 @@ export function computeReadiness(env: NodeJS.ProcessEnv, flags: ProviderFlags): 
         configured.flutterwave,
       cardFunding: configured.flutterwave && configured.flutterwaveWebhookSecret,
       /*
-       * Either issuer, not Allawee specifically.
+       * Any issuer, not one vendor specifically.
        *
-       * This was `configured.allawee`, so a deployment issuing perfectly well through Swerv
-       * reported its virtual cards as DOWN — and a deployment with only an Allawee key
-       * reported them UP even though Allawee is retired and `providerConfigured` refuses it.
-       * The flag described one vendor's credential rather than the feature it is named after.
+       * This named the previous issuer's credential, so a deployment issuing perfectly well
+       * through Swerv reported its virtual cards as DOWN — and a deployment holding only the
+       * old key reported them UP even though that provider was retired and
+       * `providerConfigured` refused it. The flag described one vendor's credential rather
+       * than the feature it is named after.
        */
       virtualCards: configured.cardIssuing,
       otpDelivery: configured.sms || configured.email,
@@ -852,17 +842,21 @@ export interface SecurityConfigReport {
    * What a card request actually does.
    *
    * "fabricated" — invented locally, cannot transact (ALLOW_MOCK_CARDS=true).
-   * "provider-live" — real issuance against a live_ key.
-   * "provider-test" — reaches Allawee, which serves its test environment because
-   *   the key is a test key. Still a real API call, so contract errors surface
-   *   here; it is not local mocking.
-   * "disabled" — no key; issuance fails rather than inventing a card.
+   * "provider-live" — real issuance against the issuer's live credentials.
+   * "provider-test" — reaches the issuer's test environment. Still a real API call, so
+   *   contract errors surface here; it is not local mocking.
+   * "disabled" — no credentials; issuance fails rather than inventing a card.
    *
-   * Reported because readiness shows `allawee: configured: true` for three of
-   * these four, and they differ in whether a customer's card request touches
-   * live financial infrastructure.
+   * Reported because readiness shows the issuer as `configured: true` for three of these
+   * four, and they differ in whether a customer's card request touches live financial
+   * infrastructure.
+   *
+   * Named after the ROLE. It used to carry the vendor's name, which meant a change of issuer
+   * renamed a field in the admin diagnostic — and while the field still carried the old
+   * vendor's name it was being computed from that vendor's key, so it answered "disabled"
+   * on a deployment issuing cards perfectly well through Swerv.
    */
-  allaweeMode: "provider-live" | "provider-test" | "fabricated" | "disabled";
+  cardIssuerMode: "provider-live" | "provider-test" | "fabricated" | "disabled";
   /**
    * What actually happens to an uploaded identity document.
    *
@@ -889,7 +883,14 @@ export interface SecurityConfigReport {
 export function computeSecurityConfig(
   env: NodeJS.ProcessEnv,
   flutterwave: { enabled: boolean; isLive: boolean },
-  allawee: { enabled: boolean; isLive: boolean } = { enabled: false, isLive: false },
+  /**
+   * The CURRENT card issuer's credential state, passed in by the route.
+   *
+   * Named after the role for the same reason as `cardIssuerMode`: this parameter used to be
+   * the retired vendor's flags, so after the switch to Swerv the caller kept handing over a
+   * key nobody used and the report described the wrong provider.
+   */
+  cardIssuer: { enabled: boolean; isLive: boolean } = { enabled: false, isLive: false },
   documentStorage: { provider: string; durable: boolean } = { provider: "local-disk", durable: false },
 ): SecurityConfigReport {
   const sessionSecret = env.SESSION_SECRET ?? "";
@@ -940,9 +941,9 @@ export function computeSecurityConfig(
     warnings.push("Flutterwave is using a TEST key — card charges are not real. Expected during sandbox testing.");
   }
   // Fabricated-data switches. These must be impossible to leave on by accident:
-  // mock card issuance previously activated silently on any non-`live_` Allawee
-  // key, so the entire virtual-card product was fake while diagnostics reported
-  // the provider as healthy.
+  // mock card issuance previously activated silently on any non-`live_` issuer key,
+  // so the entire virtual-card product was fake while diagnostics reported the
+  // provider as healthy. Production still holds four `MOCK-` cards from that era.
   if (mockCardsAllowedIn(env)) {
     warnings.push(
       "ALLOW_MOCK_CARDS=true — virtual cards are FABRICATED. The PAN and CVV shown to " +
@@ -973,11 +974,11 @@ export function computeSecurityConfig(
    * infrastructure. Neither readiness nor this report said which environment
    * cards used, so there was no way to notice either way.
    */
-  if (allawee.enabled && allawee.isLive && (testMode || (flutterwave.enabled && !flutterwave.isLive))) {
+  if (cardIssuer.enabled && cardIssuer.isLive && (testMode || (flutterwave.enabled && !flutterwave.isLive))) {
     warnings.push(
-      "MIXED ENVIRONMENTS — ALLAWEE_API_KEY is a LIVE issuing key while the rest of the " +
-      "platform is in test mode. Card requests reach real issuing infrastructure. Use an " +
-      "Allawee test key for sandbox work, or take the platform out of test mode.",
+      "MIXED ENVIRONMENTS — the card issuer holds LIVE credentials while the rest of the " +
+      "platform is in test mode. Card requests reach real issuing infrastructure. Use the " +
+      "issuer's test credentials for sandbox work, or take the platform out of test mode.",
     );
   }
 
@@ -1011,11 +1012,11 @@ export function computeSecurityConfig(
     // Effective, like every other mock-cards read in this file: a flag production refuses does
     // not make the issuing mode "fabricated", and reporting it as such sends an operator
     // hunting for fake cards that are in fact real.
-    allaweeMode: mockCardsAllowedIn(env)
+    cardIssuerMode: mockCardsAllowedIn(env)
       ? "fabricated"
-      : !allawee.enabled
+      : !cardIssuer.enabled
         ? "disabled"
-        : allawee.isLive
+        : cardIssuer.isLive
           ? "provider-live"
           : "provider-test",
     documentStorageMode:

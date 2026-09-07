@@ -381,7 +381,7 @@ describe("the client preview must agree with the server", () => {
  * ORDER OF OPERATIONS, asserted against the source.
  *
  * The bug being pinned lost real money: `fundCardUsd` computed the conversion AND
- * called Allawee in one function, so the issuer was funded before the wallet was
+ * called the issuer in one function, so the issuer was funded before the wallet was
  * debited. A customer with an insufficient balance got a card carrying spendable
  * USD and was never charged — `debitWallet` threw, the request 400'd, and
  * PulsePay's own books recorded nothing at all.

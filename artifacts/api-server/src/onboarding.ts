@@ -37,7 +37,8 @@ import { logSecurityEvent, getClientIp } from "./securityTelemetry.js";
 import { normalizeGenderLabel } from "./psb-format.js";
 import { phoneVerificationEnforced } from "./contactVerification.js";
 import { internalError } from "./http-errors";
-import { sendEmail, welcomeEmailHtml } from "./email";
+import { welcomeEmailHtml, WELCOME_EMAIL_SUBJECT } from "./email";
+import { enqueueEmail } from "./email/outbox.js";
 import * as cardKycSync from "./cards/kycSync.js";
 
 /** In order. A customer's position is an index into this. */
@@ -462,6 +463,18 @@ export function registerOnboardingRoutes(app: Express, isAuthenticated: any, get
       const [user] = await db.select().from(users).where(eq(users.id, userId));
       if (!user) { res.status(404).json({ message: "Account not found" }); return; }
 
+      /*
+       * Captured BEFORE the write, because the welcome email below fires on the
+       * TRANSITION into COMPLETE and not on the state.
+       *
+       * This endpoint is reachable for the life of the account — it is the profile
+       * editor as well as the last onboarding step, and the card flow sends existing
+       * customers back here to add a postcode. Reading the step after the update
+       * would see "COMPLETE" every time, which is how a customer of several months
+       * received "Welcome to PulsePay!" three times in one afternoon.
+       */
+      const priorStep = normaliseStep(user.onboardingStep);
+
       // Ordering, enforced server-side: both contacts verified first.
       if (stepIndex(user.onboardingStep) < stepIndex("PROFILE")) {
         res.status(409).json({
@@ -606,14 +619,38 @@ export function registerOnboardingRoutes(app: Express, isAuthenticated: any, get
        * Welcome email fires HERE, and only here — the one point where onboarding
        * reaches COMPLETE. Moved out of the email-verify handler, which sent it the
        * moment the email was confirmed and so told customers their account was
-       * ready while they were still mid-signup. `sendEmail` never throws.
+       * ready while they were still mid-signup.
+       *
+       * ── Two guards, covering different windows ───────────────────────────────
+       *
+       * `priorStep !== "COMPLETE"` is the durable one. The gate at the top of this
+       * handler is a FLOOR (`< PROFILE` is refused), so an account that finished
+       * onboarding months ago passes it, re-writes `onboardingStep: "COMPLETE"`, and
+       * used to re-send the welcome on every single profile save. Anchoring on the
+       * transition means the mail belongs to the event that earned it.
+       *
+       * The dedupe key covers what the transition check cannot: this is read-then-
+       * write, so two concurrent submits — a double-tapped Save — can both observe
+       * `PROFILE` and both pass. `UNIQUE (dedupe_key)` makes the second one a no-op
+       * at the database, which is the only place a race can be settled. It is not a
+       * substitute for the transition check, because delivered outbox rows are pruned
+       * after 30 days and the key is released with them.
+       *
+       * Queued rather than sent inline for the reason the outbox exists: the old
+       * `void sendEmail(...).catch(() => {})` dropped the welcome silently whenever
+       * the mail host was rate-limiting, and left nothing an operator could find.
+       * Nothing in this response claims the mail was sent, so queueing costs the
+       * customer nothing.
        */
-      if (updated?.email) {
-        sendEmail({
+      if (updated?.email && priorStep !== "COMPLETE") {
+        enqueueEmail({
+          dedupeKey: `welcome:${userId}`,
+          category: "welcome",
+          userId,
           to: updated.email,
-          subject: "Welcome to PulsePay!",
+          subject: WELCOME_EMAIL_SUBJECT,
           html: welcomeEmailHtml(updated.firstName || "there"),
-        }).catch(() => {});
+        });
       }
 
       res.json({

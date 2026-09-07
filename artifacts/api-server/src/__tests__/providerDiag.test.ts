@@ -62,14 +62,14 @@ describe("recordProviderFailure", () => {
   beforeEach(() => resetProviderFailures());
 
   it("keeps the provider's status and code alongside the message", () => {
-    recordProviderFailure("allawee", "POST /customers", {
+    recordProviderFailure("swerv", "POST /customers", {
       message: "customer rejected",
       status: 422,
       code: "BVN_MISMATCH",
     });
     const [failure] = recentProviderFailures();
     expect(failure).toMatchObject({
-      provider: "allawee",
+      provider: "swerv",
       operation: "POST /customers",
       status: 422,
       code: "BVN_MISMATCH",
@@ -80,7 +80,7 @@ describe("recordProviderFailure", () => {
 
   it("returns newest first and stays bounded", () => {
     for (let i = 0; i < 40; i++) {
-      recordProviderFailure("allawee", `op-${i}`, new Error(`failure ${i}`));
+      recordProviderFailure("swerv", `op-${i}`, new Error(`failure ${i}`));
     }
     const failures = recentProviderFailures();
     expect(failures.length).toBeLessThanOrEqual(25);
@@ -88,9 +88,9 @@ describe("recordProviderFailure", () => {
   });
 
   it("keeps field-level detail, which is often the only diagnostic part", () => {
-    // Allawee answers a rejected registration with the summary "Validation
+    // the issuer answers a rejected registration with the summary "Validation
     // failed" and names the offending field only in the body.
-    recordProviderFailure("allawee", "POST /customers", {
+    recordProviderFailure("swerv", "POST /customers", {
       message: "Validation failed",
       status: 400,
       detail: [{ field: "dateOfBirth", issue: "required" }],
@@ -101,7 +101,7 @@ describe("recordProviderFailure", () => {
   });
 
   it("scrubs detail as well as message", () => {
-    recordProviderFailure("allawee", "POST /customers", {
+    recordProviderFailure("swerv", "POST /customers", {
       message: "Validation failed",
       detail: '{"bvn":"22345678901"}',
     });
@@ -111,12 +111,12 @@ describe("recordProviderFailure", () => {
   it("scrubs on the way in, not on the way out", () => {
     // Storing raw and filtering at read time would leave sensitive text sitting
     // in process memory, and one forgotten reader would expose it.
-    recordProviderFailure("allawee", "POST /cards", new Error("pan 4111111111111111 refused"));
+    recordProviderFailure("swerv", "POST /cards", new Error("pan 4111111111111111 refused"));
     expect(recentProviderFailures()[0].message).not.toContain("4111111111111111");
   });
 
   it("survives a thrown non-Error", () => {
-    recordProviderFailure("allawee", "POST /cards", "plain string failure");
+    recordProviderFailure("swerv", "POST /cards", "plain string failure");
     expect(recentProviderFailures()[0].message).toBe("plain string failure");
   });
 });

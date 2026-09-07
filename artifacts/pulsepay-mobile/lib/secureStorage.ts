@@ -28,7 +28,7 @@
  * ## What must never be stored at all
  *
  * The raw password, the raw transaction PIN, and any provider credential (9PSB,
- * Allawee, AWS/Bedrock, database). The PIN is submitted to the server for
+ * card issuer, AWS/Bedrock, database). The PIN is submitted to the server for
  * verification and discarded; it is never persisted, and no "remember my PIN"
  * affordance exists. Provider credentials do not exist on the device in any form
  * — the backend holds them and the device never sees them.

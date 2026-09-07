@@ -16,7 +16,7 @@ import { MAX_BODY_CHARS, MAX_TITLE_CHARS, truncateForPush } from "./pushErrors.j
  *
  * Every call site is next to a money operation. The card-spend handler has already
  * debited the card balance and inserted a card_transactions row by the time it gets
- * here. A rejection escaping this function would surface as a 500 from the Allawee
+ * here. A rejection escaping this function would surface as a 500 from the card-issuer
  * webhook, and a provider that receives a 500 retries — so a failure to write a
  * notification would turn into repeated webhook deliveries against a balance that had
  * already moved.

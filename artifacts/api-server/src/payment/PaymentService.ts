@@ -13,7 +13,7 @@
  *   BVN + NIN identity verification                         →  9PSB WAAS
  *   Transaction verification (TSQ)                          →  9PSB WAAS
  *   Card (ATM/Debit) wallet funding                         →  Flutterwave *
- *   Virtual Cards / Customers / Tokens                      →  Allawee
+ *   Virtual Cards / Customers / Tokens                      →  the card issuer
  *
  *   * Flutterwave is a deliberately-scoped FALLBACK. It is authorized ONLY for
  *     card/ATM funding and bill payments. Never route virtual accounts,
@@ -319,14 +319,14 @@ export const PaymentService = Object.freeze({
    * ── Virtual cards, customers and merchant tokens are NOT here ───────────────
    *
    * Deleted, not moved. This facade carried sixteen card/customer/merchant-token methods,
-   * each naming `"allawee"` twice — once as the retry/telemetry label and once as
-   * `getProvider("allawee")` — for thirty-two hardcoded vendor literals routing card work at
+   * each naming one vendor twice — once as the retry/telemetry label and once in
+   * `getProvider(...)` — for thirty-two hardcoded vendor literals routing card work at
    * a provider that is now in `RETIRED_PROVIDERS`.
    *
    * Every one of them had ZERO callers outside `PaymentService.test.ts`. The real card path
    * goes through `card_provider_adapter.getCardProvider(currency, issuedBy)`, which resolves
    * the provider from the CARD'S OWN recorded issuer first and falls back to
-   * `cardProviderNameFor(currency)` — so a legacy Allawee card stays addressable after USD
+   * `cardProviderNameFor(currency)` — so a card held at a previous issuer stays addressable after USD
    * issuance moves to Swerv, which a hardcoded facade could never do.
    *
    * Three reasons deleting beat rewiring:

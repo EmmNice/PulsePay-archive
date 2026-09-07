@@ -37,8 +37,22 @@ restored.
 - **`VTPASS_BASE_URL` is unset**, so it defaults to the VTpass **sandbox**. Must be
   `https://vtpass.com` before launch. Sandbox prices are fiction — a DStv bouquet quoted ₦7,900
   there against ₦19,000 live — and the bill-price guard compares the two.
+- **`SWERV_BASE_URL` is unset**, so the card issuer defaults to
+  `https://sandbox.swervpay.co/api/v1`. Must be the production host before launch. This one is
+  quieter than the others and worse for it: an unset variable produces NO warning anywhere,
+  because the readiness URL check only examines variables that are actually set. So a deployment
+  with live Swerv keys and no `SWERV_BASE_URL` sends every card request to the sandbox, and the
+  customer is handed a card that looks real and can never transact.
+
+  It is deliberately not made to refuse-on-unset the way `PSB_BASE_URL` does: flipping that would
+  take card issuing offline on any deployment relying on the default, which is an operational
+  decision rather than a code one. `go-live.test.ts` pins that this entry exists so the variable
+  cannot be forgotten silently.
 - **Swerv is on `sk_dev_…` keys.** Sandbox card funding always ends `PROCESSING → FAILED` and
-  reverses, so card funding cannot be proven working until live keys are in place.
+  reverses, so card funding cannot be proven working until live keys are in place. The sandbox
+  also **accepts a freeze and never applies it** — `POST /cards/{id}/freeze` answers
+  `"Card frozen is processing"` and the card is still `freeze: false` a minute later — so the
+  freeze cycle can only be proven end to end on live keys.
 - **`sandboxPhoneOtpActive` is true** in the readiness probe. Phone OTP must be real at launch.
 
 ## Credentials pasted into a chat transcript — rotate

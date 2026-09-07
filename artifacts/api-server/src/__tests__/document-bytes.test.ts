@@ -242,7 +242,7 @@ describe("what the customer is told", () => {
      * message that reads as a bug report.
      */
     for (const m of ALL_MESSAGES) {
-      expect(m).not.toMatch(/9psb|swerv|allawee|flutterwave|multer|s3|bucket|magic|latin1/i);
+      expect(m).not.toMatch(/9psb|swerv|flutterwave|vtpass|multer|s3|bucket|magic|latin1/i);
       expect(m).not.toMatch(/partner|vendor|third[- ]party|provider/i);
       expect(m).not.toMatch(/DOCUMENT_[A-Z_]+/);
       expect(m).not.toMatch(/0x[0-9a-f]{2}/i);

@@ -456,7 +456,7 @@ app.use(
 /*
  * The same rawBody capture as the JSON parser above.
  *
- * Allawee's and Resend's signatures are computed over the exact bytes we received,
+ * The card issuer's and Resend's signatures are computed over the exact bytes we received,
  * and `verify` is the only hook that can see them. Without it here, a delivery sent
  * as application/x-www-form-urlencoded left `req.rawBody` undefined —
  * `createHmac().update(undefined)` throws inside the route's try/catch and becomes
@@ -696,8 +696,8 @@ app.use("/api/", generalApiLimiter);
    * the card_webhook_events audit columns.
    *
    * Logged rather than fatal, because nothing currently routed depends on it: USD
-   * cards still resolve to Allawee by default and the Allawee path uses the legacy
-   * users.allawee_customer_id columns, which this migration does not touch. What a
+   * cards still resolved to the previous issuer by default, and that path used a pair of
+   * vendor-named columns on `users` which this migration does not touch. What a
    * failure DOES mean is that Swerv card issuance cannot work — the adapter needs
    * provider_customers to resolve a customer_id — so it fails visibly at the first
    * Swerv card request rather than silently.

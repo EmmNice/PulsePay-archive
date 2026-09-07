@@ -18,7 +18,7 @@
  *      the naira credited to the wallet.
  *
  * The two used to be one step: the wallet was credited as soon as the issuer call
- * returned without throwing. For Allawee that is defensible, because its response carries
+ * returned without throwing. For an issuer whose response carries
  * the updated card. For Swerv it is not: `POST /cards/{id}/withdraw` answers with
  * `{ message }` and nothing else, which cannot distinguish "settled" from "accepted". So
  * whether the credit may happen immediately is a property of the ISSUER, declared by the
@@ -878,7 +878,7 @@ export type WithdrawalMatch =
  *   1. The withdrawal row and its hold are inserted BEFORE the issuer is called, so there
  *      is a window in which a row is PENDING with a null id. Swerv's webhook can win that
  *      race.
- *   2. Not every issuer returns an id. Allawee does not.
+ *   2. Not every issuer returns an id.
  *   3. Rows authorised before this column existed have null forever.
  *
  * What makes card-plus-category sufficient as a fallback is that only one withdrawal per
@@ -1123,7 +1123,7 @@ async function recordAuthorisationReceipt(
   withdrawalId: number,
   outcome: cardAdapter.CardWithdrawalOutcome,
 ): Promise<void> {
-  // Nothing to store. Common and expected: NGN cards make no provider call, and Allawee
+  // Nothing to store. Common and expected: NGN cards make no provider call, and some issuers
   // returns no id.
   if (!outcome.providerTransactionId && !outcome.providerRef) return;
 

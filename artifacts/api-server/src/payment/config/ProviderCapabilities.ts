@@ -9,7 +9,7 @@
  *
  *   bills.ts:37   `RAW === "9psb" ? "9psb" : RAW === "flutterwave" ? ...`
  *   bills.ts:143  `if (MODE === "flutterwave") return flw.deliverBill(opts)`
- *   cards/provider-routing.ts  `process.env.NGN_CARDS_VIA_9PSB === "true" ? "psb" : "allawee"`
+ *   cards/provider-routing.ts  `process.env.NGN_CARDS_VIA_9PSB === "true" ? "psb" : "<vendor>"`
  *
  * So swapping a vendor meant editing business logic in several files. This module
  * makes the choice a single, declarative lookup: core code asks for "whoever
@@ -82,11 +82,11 @@ const ENV_KEY: Record<Capability, string> = {
  *
  * This mattered more than it looked when the capability layer was introduced: that refactor
  * must not change which vendor serves any capability, so the defaults reproduced the routing
- * the hardcoded call sites had — 9PSB for banking, Flutterwave as the bills fallback, Allawee
+ * the hardcoded call sites had — 9PSB for banking, Flutterwave as the bills fallback, one vendor
  * for both card currencies.
  *
  * The card half of that is no longer true and the note is kept to explain why it changed.
- * Allawee has since been retired and Swerv is the USD issuer, so "reproduce the old routing"
+ * That vendor has since been removed and Swerv is the issuer, so "reproduce the old routing"
  * would now mean defaulting to a provider this file itself refuses. See the card-issuing
  * entries below.
  */
@@ -113,12 +113,12 @@ const DEFAULTS: Record<Capability, readonly ProviderName[]> = {
   /*
    * ── Card issuing: Swerv for USD, nothing for NGN ───────────────────────────
    *
-   * Both of these defaulted to `["allawee"]`, which contradicted this same file: `allawee`
+   * Both of these defaulted to the retired vendor, which contradicted this same file: it
    * is in `RETIRED_PROVIDERS` below, and `providerConfigured` refuses a retired provider as
    * its FIRST statement, before it ever looks at credentials.
    *
    * So a deployment that set no `PROVIDER_CARD_ISSUING_*` variable resolved card issuing to
-   * `"allawee"`, then found it unconfigured, and card issuing was unavailable out of the box
+   * that vendor, then found it unconfigured, and card issuing was unavailable out of the box
    * — while `logCapabilityRouting` printed a ⚠ line about a retired provider at every boot.
    * Swerv only worked if someone knew to set `PROVIDER_CARD_ISSUING_USD=swerv` explicitly,
    * which is exactly the kind of undocumented required-variable that makes a provider switch
@@ -131,8 +131,8 @@ const DEFAULTS: Record<Capability, readonly ProviderName[]> = {
   /*
    * NGN card issuing, on Swerv's Verve product, contracted 2026-09-07.
    *
-   * This line previously read `["allawee"]` — a deliberate fail-closed placeholder, because
-   * Allawee had retired, no naira agreement existed, and `providerConfigured` returns false
+   * This line previously named the retired vendor — a deliberate fail-closed placeholder,
+   * because it had retired, no naira agreement existed, and `providerConfigured` returns false
    * for a retired provider. That was the honest way to say "naira cards are not available"
    * given the value must be a real `ProviderName` and the list may never be empty.
    *
@@ -156,7 +156,6 @@ const DEFAULTS: Record<Capability, readonly ProviderName[]> = {
  */
 const KNOWN_PROVIDERS: readonly ProviderName[] = [
   "psb",
-  "allawee",
   "swerv",
   "flutterwave",
   "vtpass",
@@ -189,25 +188,28 @@ function isKnownProvider(value: string): value is ProviderName {
 }
 
 /**
- * Providers PulsePay no longer does new business with.
+ * Providers PulsePay no longer does new business with, but whose adapter is still needed.
  *
- * ## Why retirement is a state rather than a deletion
+ * ## Empty today, and kept anyway
  *
- * Allawee is no longer a PulsePay provider. The obvious move — delete the adapter and drop
- * the name from `ProviderName` — would be wrong twice over:
+ * Retirement is a two-stage thing, and this list is stage one. A provider goes here when
+ * PulsePay has stopped sending it new work but customers still hold objects at it —
+ * cards that must still freeze, unfreeze and terminate, addressed by the card's OWN
+ * stored issuer (`virtual_cards.provider`) rather than by the currency default. Stage two
+ * is deleting the adapter, and it is only safe once nothing is left there.
  *
- *  1. **Customers still hold Allawee-issued cards.** Freeze, unfreeze, terminate and lookup
- *     on those cards must keep working, and they route by the card's OWN stored issuer
- *     (`virtual_cards.provider`), not by the currency default — that is exactly what
- *     `migrate_swerv.ts` backfilled the column for, and what
- *     `currency-provider-routing.test.ts` pins ("freezes a legacy Allawee card at Allawee
- *     even though USD now routes to Swerv"). Removing the adapter would strand real cards.
- *  2. **Historical financial records must stay queryable.** Transactions, card events and
- *     reconciliation rows name the provider; a name the code can no longer resolve turns
- *     the audit trail into orphaned strings.
+ * The provider this list was built for reached stage two on 2026-09-07. Production was
+ * audited first, and the case for keeping its adapter had simply stopped being true:
  *
- * So the adapter stays and the NAME stays. What changes is that the provider can no longer
- * be chosen for anything NEW.
+ *  - **No customer held a card at it.** Every `virtual_cards` row was either `swerv` or
+ *    NULL, and every NULL one was a fabricated `MOCK-` card that had never been at any
+ *    issuer.
+ *  - **No record named it.** No `provider_customers` row, no `card_webhook_events` row,
+ *    no `card_failures` row. Nothing in the audit trail was orphaned by the deletion.
+ *
+ * So the adapter went. The MECHANISM stays, empty, because the next provider PulsePay
+ * retires will need exactly this and rebuilding it under time pressure — while real
+ * customer cards sit at a vendor being switched off — is how cards get stranded.
  *
  * ## How it is enforced
  *
@@ -218,18 +220,11 @@ function isKnownProvider(value: string): value is ProviderName {
  * at all — so retirement surfaces through the existing "this provider is not available"
  * path, cleanly and fail-closed, rather than as a late failure inside a payment call.
  *
- * ## What this deliberately does NOT do
- *
- * It does not silently repoint NGN card issuing at a different vendor. There is no
- * replacement: Swerv is the USD issuer, and every card method on `PsbAdapter` throws
- * `UnsupportedOperationError` because 9PSB publishes no card-issuance API. Choosing the next
- * NGN issuer is a commercial decision, and quietly routing customer card creation to a
- * vendor nobody verified would be worse than reporting the gap. The effect today is that NGN
- * card issuing reports itself unavailable, which is the honest state of the world.
- *
  * Retiring a provider is therefore: add it here. Bringing one back: remove it here.
+ * Deleting one for good: audit production first, then remove the name from `ProviderName`
+ * and let the compiler find the rest.
  */
-export const RETIRED_PROVIDERS: readonly ProviderName[] = ["allawee"] as const;
+export const RETIRED_PROVIDERS: readonly ProviderName[] = [];
 
 export function isRetiredProvider(name: ProviderName): boolean {
   return RETIRED_PROVIDERS.includes(name);
@@ -417,9 +412,9 @@ export function logCapabilityRouting(): void {
 /**
  * Does this provider have the credentials it needs to be called at all?
  *
- * Core code must not ask "is Allawee configured?" — it asks "is whoever issues
+ * Core code must not ask "is <vendor> configured?" — it asks "is whoever issues
  * USD cards configured?" via `providerConfigured(cardProviderNameFor("USD"))`.
- * That is what let the `allawee.allaweeEnabled` gates leave the routes layer.
+ * That is what let the vendor-named enablement gates leave the routes layer.
  *
  * The switch is exhaustive over the closed `ProviderName` union, so adding a
  * provider without teaching this function about it is a COMPILE error rather than
@@ -436,8 +431,6 @@ export function providerConfigured(name: ProviderName): boolean {
       return paymentConfig.psb.enabled;
     case "flutterwave":
       return paymentConfig.flutterwave.enabled;
-    case "allawee":
-      return paymentConfig.allawee.enabled;
     case "swerv":
       return paymentConfig.swerv.enabled;
     case "vtpass":

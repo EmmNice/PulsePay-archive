@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
 /**
- * The Allawee webhook must not be able to fail because of a notification.
+ * A card webhook must not be able to fail because of a notification.
  *
  * These are source assertions, in the style of portal-entry-point.test.ts, because what
  * is being protected is an ORDERING and an ABSENCE — the notification comes last, it is
@@ -12,15 +12,25 @@ import { describe, expect, it } from "vitest";
  * webhook against a real database.
  *
  * The failure this guards against is specific and expensive: if a rejection escaped the
- * notification call, this webhook would answer 500, and Allawee retries a 500 — so a
- * failure to write a *notification* would produce repeated webhook deliveries against a
- * card balance that had already been debited.
+ * notification call, the handler would fail, the issuer retries a failure — so a failure
+ * to write a *notification* would produce repeated webhook deliveries against a card
+ * balance that had already been debited.
+ *
+ * ## Why this file moved
+ *
+ * It used to read `routes/routes.ts`, because the card-spend notification lived in the
+ * inline webhook handler of the previous card issuer. That issuer was removed on
+ * 2026-09-07 and its handler with it — and removing it revealed that the push had ONLY
+ * ever existed there, on a code path that never received a single delivery. So a customer
+ * whose card was charged got an email and nothing on their phone, and the gap was
+ * invisible because the code for it existed.
+ *
+ * The push now lives beside the email in the surviving handler, and this suite follows it.
  */
 
-const ROUTES = readFileSync(
-  join(__dirname, "..", "..", "routes", "routes.ts"),
-  "utf8",
-);
+const HANDLER_PATH = join(__dirname, "..", "..", "webhooks", "swervWebhook.ts");
+const HANDLER = readFileSync(HANDLER_PATH, "utf8");
+const ROUTES = readFileSync(join(__dirname, "..", "..", "routes", "routes.ts"), "utf8");
 
 /**
  * Located by line, not by stripping comments from the whole file.
@@ -29,22 +39,25 @@ const ROUTES = readFileSync(
  * `/*` inside `/api/*` opens a block comment as far as the usual strip regex is
  * concerned — swallowing everything to the next close and taking real code with it.
  */
-const LINES = ROUTES.split("\n");
+const LINES = HANDLER.split("\n");
+const ROUTE_LINES = ROUTES.split("\n");
 
-function lineIndexOf(predicate: (line: string) => boolean, from = 0): number {
-  for (let i = from; i < LINES.length; i += 1) {
-    if (predicate(LINES[i])) return i;
+function indexOfLine(lines: string[], predicate: (line: string) => boolean, from = 0): number {
+  for (let i = from; i < lines.length; i += 1) {
+    if (predicate(lines[i])) return i;
   }
   return -1;
 }
 
-/** The card-spend branch of the Allawee webhook. */
-const CARD_SPEND_NOTIFY = lineIndexOf((l) =>
+/** The card-spend branch of the card webhook. */
+const CARD_SPEND_NOTIFY = indexOfLine(LINES, (l) =>
   l.includes("dedupeKey: `card-spend:${eventKey}`"),
 );
 
 describe("the card-spend notification is isolated from the money path", () => {
   it("is present at all", () => {
+    // The assertion that would have caught the gap this file's header describes: a card
+    // charge must reach the customer's phone, not only their inbox.
     expect(CARD_SPEND_NOTIFY).toBeGreaterThan(-1);
   });
 
@@ -53,9 +66,10 @@ describe("the card-spend notification is isolated from the money path", () => {
      * `void` rather than `await`. Awaiting would put the notification's latency and its
      * failure modes inside the webhook's response path.
      */
-    const callStart = lineIndexOf(
+    const callStart = indexOfLine(
+      LINES,
       (l) => l.includes("void notifyUser({"),
-      Math.max(0, CARD_SPEND_NOTIFY - 12),
+      Math.max(0, CARD_SPEND_NOTIFY - 14),
     );
     expect(callStart).toBeGreaterThan(-1);
     expect(callStart).toBeLessThan(CARD_SPEND_NOTIFY);
@@ -65,44 +79,51 @@ describe("the card-spend notification is isolated from the money path", () => {
     expect(block).not.toMatch(/await\s+notifyUser/);
   });
 
-  it("comes after the idempotency gate, so a replay never reaches it", () => {
-    // card_webhook_events is the unique-key insert that makes a replayed event return
-    // early. The notification must sit below it.
-    const gate = lineIndexOf((l) => l.includes("INSERT INTO card_webhook_events"));
-    expect(gate).toBeGreaterThan(-1);
-    expect(gate).toBeLessThan(CARD_SPEND_NOTIFY);
-  });
-
-  it("comes after the balance update and the transaction insert", () => {
-    // Both money operations complete before anything is said to the customer.
-    const balance = lineIndexOf((l) =>
-      l.includes("await storage.updateVirtualCard(cardIdFromEvent"),
+  it("fires only for a settled debit", () => {
+    /*
+     * A DECLINED transaction has its own notice with its own fee, a REVERSED one is money
+     * coming back, and a CREDIT is a funding announced elsewhere. Alerting on any of those as
+     * "card charged" would be telling the customer they had been debited when they had not.
+     */
+    const branch = indexOfLine(
+      LINES,
+      (l) => l.includes('status === "SUCCESS" && type === "DEBIT" && amount > 0'),
     );
-    const ledger = lineIndexOf((l) => l.includes("await db.insert(cardTransactions)"));
-
-    expect(balance).toBeGreaterThan(-1);
-    expect(ledger).toBeGreaterThan(-1);
-    expect(balance).toBeLessThan(CARD_SPEND_NOTIFY);
-    expect(ledger).toBeLessThan(CARD_SPEND_NOTIFY);
+    expect(branch).toBeGreaterThan(-1);
+    expect(branch).toBeLessThan(CARD_SPEND_NOTIFY);
   });
 
-  it("derives its dedupe key from the webhook's own idempotency key", () => {
+  it("comes after the balance update, so nothing is announced before it is true", () => {
+    const balance = indexOfLine(LINES, (l) => l.includes("balance: sql`GREATEST(0,"));
+    expect(balance).toBeGreaterThan(-1);
+    expect(balance).toBeLessThan(CARD_SPEND_NOTIFY);
+  });
+
+  it("derives its dedupe key from the provider's own transaction id", () => {
     /*
      * Duplicate suppression twice over, independently: card_webhook_events stops the
      * handler re-running, and UNIQUE(push_outbox.dedupe_key) stops a second enqueue
      * even if it somehow did.
+     *
+     * And the SAME key as the email, so a redelivery cannot produce one channel's duplicate
+     * without the other's — two alerts for one purchase reads as being charged twice.
      */
-    expect(LINES[CARD_SPEND_NOTIFY]).toContain("eventKey");
+    const keyLine = indexOfLine(LINES, (l) => l.includes("const eventKey = providerTxnId"));
+    expect(keyLine).toBeGreaterThan(-1);
+    expect(keyLine).toBeLessThan(CARD_SPEND_NOTIFY);
+
+    const block = LINES.slice(keyLine, CARD_SPEND_NOTIFY + 2).join("\n");
+    expect(block).toContain("providerEventKey: eventKey");
+    expect(block).toContain("dedupeKey: `card-spend:${eventKey}`");
   });
 
   it("is not inside a database transaction", () => {
     /*
      * A notification enqueue inside the money transaction would make a push failure
-     * able to roll back a debit. Checked by confirming no `db.transaction` opens
-     * between the idempotency gate and the notification.
+     * able to roll back a debit.
      */
-    const gate = lineIndexOf((l) => l.includes("INSERT INTO card_webhook_events"));
-    const between = LINES.slice(gate, CARD_SPEND_NOTIFY).join("\n");
+    const balance = indexOfLine(LINES, (l) => l.includes("balance: sql`GREATEST(0,"));
+    const between = LINES.slice(balance, CARD_SPEND_NOTIFY).join("\n");
     expect(between).not.toMatch(/db\.transaction\(/);
   });
 });
@@ -110,8 +131,9 @@ describe("the card-spend notification is isolated from the money path", () => {
 describe("every notification trigger is fire-and-forget", () => {
   it("uses void at each money-adjacent call site", () => {
     /*
-     * Card status, card spend, wallet funded, and the card maintenance NSF escalation. The admin
-     * broadcast is awaited on purpose: it is an admin request that should report what it queued.
+     * Wallet funded and the card maintenance NSF escalation in routes.ts, plus the transfer
+     * hold. The admin broadcast is awaited on purpose: it is an admin request that should
+     * report what it queued.
      *
      * The NSF one is a single `void notifyUser` inside a `notifyNsf` helper that all four
      * escalation stages call, so it counts once here. Its placement per stage and its dedupe key
@@ -120,9 +142,71 @@ describe("every notification trigger is fire-and-forget", () => {
      * This is a census, so the number moves when a trigger is added — deliberately. Raising it
      * without checking the new call site is `void`-ed would defeat the point: an awaited
      * `notifyUser` next to a debit lets a push-queue failure surface as a failed money operation.
+     *
+     * It went from 4 to 2 in routes.ts when the retired issuer's inline webhook handler was
+     * deleted; the card-spend and card-status triggers moved out of this file's routes census
+     * and into the card webhook module, where the census below counts them.
      */
-    const voided = LINES.filter((l) => l.includes("void notifyUser({")).length;
-    expect(voided).toBe(4);
+    const inRoutes = ROUTE_LINES.filter((l) => l.includes("void notifyUser({")).length;
+    expect(inRoutes).toBe(2);
+
+    const inCardWebhook = LINES.filter((l) => l.includes("void notifyUser({")).length;
+    expect(inCardWebhook).toBe(1);
+  });
+
+  it("never awaits notifyUser on a money path", () => {
+    /*
+     * The general form, swept rather than counted, so a new trigger in a file this census does
+     * not name still cannot be awaited beside a debit.
+     *
+     * The property is that a push failure cannot propagate into a money path — NOT that the
+     * word `await` is absent. Two shapes satisfy it:
+     *
+     *   void notifyUser({ … })
+     *   await notifyUser({ … }).catch(err => …)
+     *
+     * The second is deliberate in `cards/failures.ts`: the freeze path awaits so it can log
+     * "froze this card but could not tell the customer" with the freeze still in context, and
+     * the attached `.catch` is what makes that safe. A blanket ban on `await` would have made
+     * that site throw away its diagnostic for no gain.
+     *
+     * So an awaited call is checked for its guard rather than forbidden.
+     */
+    for (const [label, text] of [
+      ["swervWebhook.ts", HANDLER],
+      ["cards/failures.ts", readFileSync(join(__dirname, "..", "..", "cards", "failures.ts"), "utf8")],
+    ] as const) {
+      const lines = text.split("\n");
+      lines.forEach((line, i) => {
+        if (!/await\s+notifyUser\(/.test(line)) return;
+        // The call spans several lines; the guard sits on its closing `})`.
+        const block = lines.slice(i, i + 40).join("\n");
+        expect(
+          block,
+          `${label}:${i + 1} awaits notifyUser with no .catch — a push-queue failure there ` +
+            `surfaces as a failed money operation`,
+        ).toMatch(/\}\)\s*\.catch\(/);
+      });
+    }
+
+    /*
+     * routes.ts is allowed exactly ONE awaited call: the admin broadcast, which is an admin
+     * request that should report what it queued rather than answer before it knows.
+     *
+     * Asserted as a count with the site identified, rather than exempted by file. A second
+     * awaited call appearing here is the thing to catch, and blanket-exempting routes.ts —
+     * which contains the wallet-credit and card-maintenance triggers — would exempt the file
+     * where it matters most.
+     */
+    const awaited = ROUTE_LINES.map((l, i) => [l, i] as const).filter(([l]) =>
+      /await\s+notifyUser\(/.test(l),
+    );
+    expect(awaited.map(([, i]) => i + 1)).toHaveLength(1);
+    const [, at] = awaited[0]!;
+    const context = ROUTE_LINES.slice(at, at + 14).join("\n");
+    expect(context, "the one awaited notifyUser must be the admin broadcast").toContain(
+      "broadcastId",
+    );
   });
 
   it("no longer fans out Web Push inline", () => {
@@ -151,9 +235,11 @@ describe("every notification trigger is fire-and-forget", () => {
 
 describe("the wallet-funded trigger", () => {
   it("fires after the credit has committed, and is deduped on the gateway reference", () => {
-    const credit = lineIndexOf((l) => l.includes("await storage.creditWallet(wallet.id"));
-    const notify = lineIndexOf(
-      (l) => l.includes("dedupeKey: `wallet-funded:${ref}`"),
+    const credit = indexOfLine(ROUTE_LINES, (l) =>
+      l.includes("await storage.creditWallet(wallet.id"),
+    );
+    const notify = indexOfLine(ROUTE_LINES, (l) =>
+      l.includes("dedupeKey: `wallet-funded:${ref}`"),
     );
     expect(credit).toBeGreaterThan(-1);
     expect(notify).toBeGreaterThan(-1);

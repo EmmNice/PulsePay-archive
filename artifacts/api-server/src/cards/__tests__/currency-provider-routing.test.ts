@@ -16,24 +16,26 @@ import { MockPaymentProvider } from "../../payment/__tests__/mocks/MockPaymentPr
 const cardAdapter = await import("../../card_provider_adapter.js");
 
 /**
- * USD now resolves to Swerv, so the USD assertions use `swervMock`.
+ * Two registered issuers, which is what makes "route to the right one" a real assertion.
  *
- * `allaweeMock` is still registered, and deliberately: the "stored provider wins" suite below
- * exercises LEGACY Allawee cards, which must stay addressable after the USD default moved.
- * That is the whole point of `getCardProvider` preferring the card's own recorded issuer over
- * the currency default, and dropping the Allawee mock would delete the regression guard for it.
+ * Swerv issues both currencies today; 9PSB is reachable through `NGN_CARDS_VIA_9PSB` and is
+ * used below as the second destination. A single-provider version of this file could not tell
+ * correct routing from no routing at all.
+ *
+ * A third mock for a retired issuer used to live here, so the pinning suite could prove a card
+ * held at the old vendor stayed addressable after the USD default moved. That vendor's adapter
+ * was deleted on 2026-09-07 — production held no card at it — and the suite now pins the
+ * property that replaced it: an issuer the factory cannot resolve is REFUSED, never silently
+ * re-addressed. See "issuer pinning overrides currency routing" below.
  */
 let swervMock: MockPaymentProvider;
-let allaweeMock: MockPaymentProvider;
 let psbMock: MockPaymentProvider;
 const ORIGINAL_FLAG = process.env.NGN_CARDS_VIA_9PSB;
 
 beforeEach(() => {
   swervMock = new MockPaymentProvider("swerv");
-  allaweeMock = new MockPaymentProvider("allawee");
   psbMock = new MockPaymentProvider("psb");
   PaymentProviderFactory.override("swerv", swervMock);
-  PaymentProviderFactory.override("allawee", allaweeMock);
   PaymentProviderFactory.override("psb", psbMock);
 });
 
@@ -44,7 +46,7 @@ afterEach(() => {
 });
 
 describe("createCard", () => {
-  it("USD always creates at Allawee, regardless of the NGN flag", async () => {
+  it("USD always creates at the USD issuer, regardless of the NGN flag", async () => {
     process.env.NGN_CARDS_VIA_9PSB = "true";
     swervMock.setResponse("createVirtualCard", {
       cardId: "USD-1", maskedNumber: "•••1", expiryMonth: "12", expiryYear: "2030",
@@ -57,7 +59,7 @@ describe("createCard", () => {
 
   it("NGN resolves to Swerv, which now holds the Verve contract", async () => {
     /*
-     * This asserted the opposite until 2026-09-07: NGN went to the retired Allawee, and the point
+     * This asserted the opposite until 2026-09-07: NGN went to the now-retired issuer, and the point
      * of the test was that flipping the USD default to Swerv must not drag naira along with it,
      * because Swerv refused non-USD outright and would have produced a Swerv-branded error for a
      * product PulsePay had not contracted.
@@ -76,7 +78,6 @@ describe("createCard", () => {
     });
     await cardAdapter.createCard({ userId: "u1", currency: "NGN", nameOnCard: "A B" });
     expect(swervMock.calls("createVirtualCard")).toHaveLength(1);
-    expect(allaweeMock.calls("createVirtualCard")).toHaveLength(0);
     expect(psbMock.calls("createVirtualCard")).toHaveLength(0);
   });
 
@@ -89,7 +90,6 @@ describe("createCard", () => {
     await cardAdapter.createCard({ userId: "u1", currency: "NGN", nameOnCard: "A B" });
     expect(psbMock.calls("createVirtualCard")).toHaveLength(1);
     expect(swervMock.calls("createVirtualCard")).toHaveLength(0);
-    expect(allaweeMock.calls("createVirtualCard")).toHaveLength(0);
   });
 });
 
@@ -123,7 +123,7 @@ describe("freezeCard / unfreezeCard / terminateCard / getCard", () => {
 });
 
 describe("fundCardUsdAtIssuer", () => {
-  it("always calls Allawee, unaffected by the NGN routing flag", async () => {
+  it("always calls the USD issuer, unaffected by the NGN routing flag", async () => {
     process.env.NGN_CARDS_VIA_9PSB = "true";
     swervMock.setResponse("fundVirtualCard", { cardId: "USD-1" });
     await cardAdapter.fundCardUsdAtIssuer({ cardId: "USD-1", amountUsd: 10 });
@@ -133,7 +133,7 @@ describe("fundCardUsdAtIssuer", () => {
 });
 
 describe("withdrawFromCard", () => {
-  it("USD calls Allawee's withdrawFromVirtualCard", async () => {
+  it("USD calls the issuer's withdrawFromVirtualCard", async () => {
     swervMock.setResponse("withdrawFromVirtualCard", { cardId: "USD-1" });
     await cardAdapter.withdrawFromCard({ cardId: "USD-1", currency: "USD", amount: 5 });
     expect(swervMock.calls("withdrawFromVirtualCard")).toHaveLength(1);
@@ -168,29 +168,35 @@ describe("getMerchantTokens / revokeMerchantToken", () => {
 
 
 /**
- * The card's RECORDED issuer beats currency routing.
+ * The card's RECORDED issuer beats currency routing — and an issuer we cannot reach is
+ * REFUSED rather than swapped for one we can.
  *
  * ## The failure this prevents
  *
- * Currency routing alone is correct only while a currency has one issuer for all
- * time. USD issuance is moving from Allawee to Swerv, so it does not. Under pure
- * currency routing, the moment `PROVIDER_CARD_ISSUING_USD` flips to `swerv` every
- * USD card ever issued starts being addressed at Swerv — so freezing a legacy
- * Allawee card sends its Allawee card id to Swerv, takes a 404, and records a
- * FAILED freeze on a card that is still perfectly spendable at Allawee.
+ * Currency routing alone is correct only while a currency has one issuer for all time, and it
+ * does not. The moment `PROVIDER_CARD_ISSUING_USD` changes, every USD card ever issued starts
+ * being addressed at the new provider — so freezing a card held at the old one sends the old
+ * issuer's card id to the new one, takes a 404, and records a FAILED freeze on a card that is
+ * still perfectly spendable.
  *
- * A customer pressing "freeze" on a card they believe is compromised, and being
- * told it worked, is precisely the outcome `cards/status.ts` exists to prevent.
+ * A customer pressing "freeze" on a card they believe is compromised, and being told it
+ * worked, is precisely the outcome `cards/status.ts` exists to prevent.
  *
- * `virtual_cards.provider` pins each card to whoever actually created it, and
- * these tests prove the adapter honours it.
+ * `virtual_cards.provider` pins each card to whoever actually created it, and these tests
+ * prove the adapter honours it.
+ *
+ * ## The refusal, which used to be a fallback
+ *
+ * An unresolvable stored issuer used to `console.warn` and fall through to currency routing, on
+ * the reasoning that "a typo in one column must not make an existing card unmanageable". That
+ * traded a visible problem for an invisible one: the card was not unmanageable, it was
+ * addressed at the WRONG issuer, with the id of a card held somewhere else. Best case a 404
+ * that marks a healthy card FAILED; worst case that id means something at the other issuer.
+ *
+ * It now throws, and the test that used to assert the fallback asserts the refusal.
  */
 describe("issuer pinning overrides currency routing", () => {
-  let swervMock: MockPaymentProvider;
-
   beforeEach(() => {
-    swervMock = new MockPaymentProvider("swerv");
-    PaymentProviderFactory.override("swerv", swervMock);
     // Route USD cards to Swerv, as a post-migration deployment would.
     process.env.PROVIDER_CARD_ISSUING_USD = "swerv";
   });
@@ -199,54 +205,54 @@ describe("issuer pinning overrides currency routing", () => {
     delete process.env.PROVIDER_CARD_ISSUING_USD;
   });
 
-  it("freezes a legacy Allawee card at Allawee even though USD now routes to Swerv", async () => {
-    allaweeMock.setResponse("freezeVirtualCard", { cardId: "legacy-usd", status: "frozen" });
+  it("freezes a card recorded against 9PSB at 9PSB even though USD routes to Swerv", async () => {
+    psbMock.setResponse("freezeVirtualCard", { cardId: "other-issuer-usd", status: "frozen" });
 
-    await cardAdapter.freezeCard("legacy-usd", "USD", "allawee");
+    await cardAdapter.freezeCard("other-issuer-usd", "USD", "psb");
 
-    expect(allaweeMock.calls("freezeVirtualCard")).toHaveLength(1);
+    expect(psbMock.calls("freezeVirtualCard")).toHaveLength(1);
     expect(swervMock.calls("freezeVirtualCard")).toHaveLength(0);
   });
 
-  it("freezes a new Swerv card at Swerv", async () => {
+  it("freezes a Swerv card at Swerv", async () => {
     swervMock.setResponse("freezeVirtualCard", { cardId: "new-usd", status: "frozen" });
 
     await cardAdapter.freezeCard("new-usd", "USD", "swerv");
 
     expect(swervMock.calls("freezeVirtualCard")).toHaveLength(1);
-    expect(allaweeMock.calls("freezeVirtualCard")).toHaveLength(0);
+    expect(psbMock.calls("freezeVirtualCard")).toHaveLength(0);
   });
 
   it("sends unfreeze, terminate and read to the recorded issuer too", async () => {
-    allaweeMock.setResponse("unfreezeVirtualCard", { cardId: "legacy-usd", status: "active" });
+    psbMock.setResponse("unfreezeVirtualCard", { cardId: "other-issuer-usd", status: "active" });
     // `null`, not `undefined`: MockPaymentProvider treats an undefined response as
     // "no stub configured" and throws UnsupportedOperationError. terminate returns
     // void, so any non-undefined value stands in for a successful call.
-    allaweeMock.setResponse("terminateVirtualCard", null);
-    allaweeMock.setResponse("getVirtualCard", {
-      cardId: "legacy-usd", maskedNumber: "•••1", expiryMonth: "12", expiryYear: "2030",
+    psbMock.setResponse("terminateVirtualCard", null);
+    psbMock.setResponse("getVirtualCard", {
+      cardId: "other-issuer-usd", maskedNumber: "•••1", expiryMonth: "12", expiryYear: "2030",
       cardType: "MASTERCARD", currency: "USD", balance: 0, status: "active", nameOnCard: "A B",
     });
 
-    await cardAdapter.unfreezeCard("legacy-usd", "USD", "allawee");
-    await cardAdapter.terminateCard("legacy-usd", "USD", "allawee");
-    await cardAdapter.getCard("legacy-usd", "USD", "allawee");
+    await cardAdapter.unfreezeCard("other-issuer-usd", "USD", "psb");
+    await cardAdapter.terminateCard("other-issuer-usd", "USD", "psb");
+    await cardAdapter.getCard("other-issuer-usd", "USD", "psb");
 
-    expect(allaweeMock.calls("unfreezeVirtualCard")).toHaveLength(1);
-    expect(allaweeMock.calls("terminateVirtualCard")).toHaveLength(1);
-    expect(allaweeMock.calls("getVirtualCard")).toHaveLength(1);
+    expect(psbMock.calls("unfreezeVirtualCard")).toHaveLength(1);
+    expect(psbMock.calls("terminateVirtualCard")).toHaveLength(1);
+    expect(psbMock.calls("getVirtualCard")).toHaveLength(1);
     expect(swervMock.calls("unfreezeVirtualCard")).toHaveLength(0);
   });
 
   it("routes a card estate split across two issuers to both, in one run", async () => {
     // The state a migration actually produces: old and new cards side by side.
-    allaweeMock.setResponse("freezeVirtualCard", { cardId: "legacy-usd", status: "frozen" });
+    psbMock.setResponse("freezeVirtualCard", { cardId: "other-issuer-usd", status: "frozen" });
     swervMock.setResponse("freezeVirtualCard", { cardId: "new-usd", status: "frozen" });
 
-    await cardAdapter.freezeCard("legacy-usd", "USD", "allawee");
+    await cardAdapter.freezeCard("other-issuer-usd", "USD", "psb");
     await cardAdapter.freezeCard("new-usd", "USD", "swerv");
 
-    expect(allaweeMock.calls("freezeVirtualCard")).toHaveLength(1);
+    expect(psbMock.calls("freezeVirtualCard")).toHaveLength(1);
     expect(swervMock.calls("freezeVirtualCard")).toHaveLength(1);
   });
 
@@ -260,21 +266,120 @@ describe("issuer pinning overrides currency routing", () => {
     expect(swervMock.calls("freezeVirtualCard")).toHaveLength(1);
   });
 
-  it("falls back rather than throwing when the recorded issuer is not a known provider", async () => {
-    // A typo in one column must not make an existing card permanently unmanageable.
-    swervMock.setResponse("freezeVirtualCard", { cardId: "typo-issuer", status: "frozen" });
+  it("accepts a recorded issuer whose casing or spacing differs", async () => {
+    psbMock.setResponse("freezeVirtualCard", { cardId: "other-issuer-usd", status: "frozen" });
 
-    await cardAdapter.freezeCard("typo-issuer", "USD", "allawe");
+    await cardAdapter.freezeCard("other-issuer-usd", "USD", "  PSB  ");
 
-    expect(swervMock.calls("freezeVirtualCard")).toHaveLength(1);
+    expect(psbMock.calls("freezeVirtualCard")).toHaveLength(1);
+    expect(swervMock.calls("freezeVirtualCard")).toHaveLength(0);
+  });
+});
+
+/**
+ * A stored issuer the factory cannot resolve must stop the operation, not redirect it.
+ *
+ * This is the regression guard for the deletion of a card issuer. Nothing can write an
+ * unregistered name today — the column is populated from `ProviderName` — so this is the net
+ * under a removed adapter, a hand-edited row, or a rollback to a build that does not know the
+ * name. Each case ends with a card id belonging to one issuer and a request about to be sent
+ * to another.
+ */
+describe("an unresolvable recorded issuer", () => {
+  beforeEach(() => {
+    process.env.PROVIDER_CARD_ISSUING_USD = "swerv";
+  });
+  afterEach(() => {
+    delete process.env.PROVIDER_CARD_ISSUING_USD;
   });
 
-  it("accepts a recorded issuer whose casing or spacing differs", async () => {
-    allaweeMock.setResponse("freezeVirtualCard", { cardId: "legacy-usd", status: "frozen" });
+  /**
+   * Every per-card operation that PROPAGATES the refusal, so none can regain the fallback
+   * on its own.
+   *
+   * `getCard` is deliberately absent and has its own case below: it catches everything and
+   * answers null by contract, because it backs the CVV reveal and degrading is correct
+   * there. What it must still not do is call a different issuer.
+   */
+  const OPERATIONS: Array<[string, (issuer: string) => Promise<unknown>]> = [
+    ["freezeCard", (i) => cardAdapter.freezeCard("held-elsewhere", "USD", i)],
+    ["unfreezeCard", (i) => cardAdapter.unfreezeCard("held-elsewhere", "USD", i)],
+    ["terminateCard", (i) => cardAdapter.terminateCard("held-elsewhere", "USD", i)],
+    ["getCardTransactions", (i) => cardAdapter.getCardTransactions("held-elsewhere", "USD", i)],
+  ];
 
-    await cardAdapter.freezeCard("legacy-usd", "USD", "  Allawee  ");
+  for (const [name, run] of OPERATIONS) {
+    it(`${name} refuses rather than re-addressing the card`, async () => {
+      // Stubbed so that a fallback to Swerv would SUCCEED. If the refusal is ever
+      // softened back into a warning, this stub is what the card gets sent to — which
+      // is exactly the silent misroute being guarded against, and the test would then
+      // fail on the rejection assertion rather than passing quietly.
+      swervMock.setResponse("freezeVirtualCard", { cardId: "held-elsewhere", status: "frozen" });
+      swervMock.setResponse("unfreezeVirtualCard", { cardId: "held-elsewhere", status: "active" });
+      swervMock.setResponse("terminateVirtualCard", null);
+      swervMock.setResponse("getVirtualCard", {
+        cardId: "held-elsewhere", maskedNumber: "•••9", expiryMonth: "12", expiryYear: "2030",
+        cardType: "MASTERCARD", currency: "USD", balance: 0, status: "active", nameOnCard: "A B",
+      });
+      swervMock.setResponse("getCardTransactions", []);
 
-    expect(allaweeMock.calls("freezeVirtualCard")).toHaveLength(1);
+      await expect(run("a-provider-we-removed")).rejects.toThrow(
+        /no longer a provider PulsePay can reach/i,
+      );
+
+      // The point of the whole suite: nothing reached the wrong issuer.
+      expect(swervMock.calls("freezeVirtualCard")).toHaveLength(0);
+      expect(swervMock.calls("unfreezeVirtualCard")).toHaveLength(0);
+      expect(swervMock.calls("terminateVirtualCard")).toHaveLength(0);
+      expect(swervMock.calls("getVirtualCard")).toHaveLength(0);
+      expect(swervMock.calls("getCardTransactions")).toHaveLength(0);
+    });
+  }
+
+  it("getCard degrades to null without reading a different issuer's card", async () => {
+    /*
+     * `getCard` catches and returns null by contract — "callers must degrade rather than
+     * fabricate" — and that is right for the path it serves: /reveal fetching a CVV, where a
+     * blank is acceptable and a wrong card's CVV is not.
+     *
+     * So the assertion here is not about the error. It is that the fallback did not happen:
+     * a stub is armed on Swerv that would return a full card object, and the test proves it
+     * was never asked. If the refusal were softened, this would silently return ANOTHER
+     * CARD'S details to a reveal request.
+     */
+    swervMock.setResponse("getVirtualCard", {
+      cardId: "held-elsewhere", maskedNumber: "•••9", expiryMonth: "12", expiryYear: "2030",
+      cardType: "MASTERCARD", currency: "USD", balance: 0, status: "active", nameOnCard: "A B",
+      cvv: "999",
+    });
+
+    const result = await cardAdapter.getCard("held-elsewhere", "USD", "a-provider-we-removed");
+
+    expect(result).toBeNull();
+    expect(swervMock.calls("getVirtualCard")).toHaveLength(0);
+  });
+
+  it("says the card was NOT re-addressed, because that is the question support will ask", async () => {
+    const err = await cardAdapter
+      .freezeCard("held-elsewhere", "USD", "a-provider-we-removed")
+      .then(() => null)
+      .catch((e: Error) => e);
+
+    expect(err).toBeInstanceOf(Error);
+    // The two facts an operator needs: which issuer the row names, and that nothing
+    // was sent anywhere else.
+    expect(err!.message).toContain("a-provider-we-removed");
+    expect(err!.message).toMatch(/has NOT been re-addressed/);
+  });
+
+  it("still refuses a name that merely LOOKS like a registered one", async () => {
+    // A typo used to fall through to currency routing. "swer" is not "swerv", and a
+    // card whose column says "swer" is a card whose provenance we do not know.
+    swervMock.setResponse("freezeVirtualCard", { cardId: "typo-issuer", status: "frozen" });
+
+    await expect(cardAdapter.freezeCard("typo-issuer", "USD", "swer")).rejects.toThrow(
+      /no longer a provider PulsePay can reach/i,
+    );
     expect(swervMock.calls("freezeVirtualCard")).toHaveLength(0);
   });
 });
@@ -285,16 +390,12 @@ describe("issuer pinning overrides currency routing", () => {
  *
  * These five functions originally kept resolving by currency while
  * freeze/unfreeze/terminate/read learned the stored issuer. That half-done state was
- * worse than not doing it: a legacy Allawee card would freeze correctly and then fail
- * on funding, withdrawal and its subscriptions screen, with the diagnostics naming
- * the wrong vendor.
+ * worse than not doing it: a card held at a previous issuer would freeze correctly and
+ * then fail on funding, withdrawal and its subscriptions screen, with the diagnostics
+ * naming the wrong vendor.
  */
 describe("issuer pinning on funding, withdrawal and merchant tokens", () => {
-  let swervMock: MockPaymentProvider;
-
   beforeEach(() => {
-    swervMock = new MockPaymentProvider("swerv");
-    PaymentProviderFactory.override("swerv", swervMock);
     process.env.PROVIDER_CARD_ISSUING_USD = "swerv";
   });
 
@@ -302,69 +403,69 @@ describe("issuer pinning on funding, withdrawal and merchant tokens", () => {
     delete process.env.PROVIDER_CARD_ISSUING_USD;
   });
 
-  it("funds a legacy Allawee card at Allawee", async () => {
-    allaweeMock.setResponse("fundVirtualCard", { cardId: "legacy-usd", status: "active" });
+  it("funds a card recorded against another issuer at that issuer", async () => {
+    psbMock.setResponse("fundVirtualCard", { cardId: "other-issuer-usd", status: "active" });
 
     await cardAdapter.fundCardUsdAtIssuer({
-      cardId: "legacy-usd",
+      cardId: "other-issuer-usd",
       amountUsd: 10,
-      issuedBy: "allawee",
+      issuedBy: "psb",
     });
 
-    expect(allaweeMock.calls("fundVirtualCard")).toHaveLength(1);
+    expect(psbMock.calls("fundVirtualCard")).toHaveLength(1);
     expect(swervMock.calls("fundVirtualCard")).toHaveLength(0);
   });
 
-  it("withdraws from a legacy Allawee card at Allawee", async () => {
-    allaweeMock.setResponse("withdrawFromVirtualCard", { cardId: "legacy-usd", status: "active" });
+  it("withdraws from a card at its recorded issuer", async () => {
+    psbMock.setResponse("withdrawFromVirtualCard", { cardId: "other-issuer-usd", status: "active" });
 
     await cardAdapter.withdrawFromCard({
-      cardId: "legacy-usd",
+      cardId: "other-issuer-usd",
       currency: "USD",
       amount: 5,
-      issuedBy: "allawee",
+      issuedBy: "psb",
     });
 
-    expect(allaweeMock.calls("withdrawFromVirtualCard")).toHaveLength(1);
+    expect(psbMock.calls("withdrawFromVirtualCard")).toHaveLength(1);
     expect(swervMock.calls("withdrawFromVirtualCard")).toHaveLength(0);
   });
 
-  it("reads a legacy Allawee card's merchant tokens from Allawee", async () => {
+  it("reads merchant tokens from the card's recorded issuer", async () => {
     // Swerv throws UnsupportedOperationError for merchant tokens, so resolving by
     // currency here would 500 a subscriptions screen that worked yesterday.
-    allaweeMock.setResponse("listMerchantTokens", []);
+    psbMock.setResponse("listMerchantTokens", []);
 
-    await cardAdapter.getMerchantTokens("legacy-usd", "USD", "allawee");
+    await cardAdapter.getMerchantTokens("other-issuer-usd", "USD", "psb");
 
-    expect(allaweeMock.calls("listMerchantTokens")).toHaveLength(1);
+    expect(psbMock.calls("listMerchantTokens")).toHaveLength(1);
     expect(swervMock.calls("listMerchantTokens")).toHaveLength(0);
   });
 
-  it("revokes a legacy Allawee card's merchant token at Allawee", async () => {
-    allaweeMock.setResponse("revokeMerchantToken", { success: true, merchantName: "Netflix" });
+  it("revokes a merchant token at the card's recorded issuer", async () => {
+    psbMock.setResponse("revokeMerchantToken", { success: true, merchantName: "Netflix" });
 
-    await cardAdapter.revokeMerchantToken("legacy-usd", "tok_1", "USD", "allawee");
+    await cardAdapter.revokeMerchantToken("other-issuer-usd", "tok_1", "USD", "psb");
 
-    expect(allaweeMock.calls("revokeMerchantToken")).toHaveLength(1);
+    expect(psbMock.calls("revokeMerchantToken")).toHaveLength(1);
     expect(swervMock.calls("revokeMerchantToken")).toHaveLength(0);
   });
 
-  it("reads a legacy Allawee card's transactions from Allawee", async () => {
-    allaweeMock.setResponse("getCardTransactions", []);
+  it("reads transactions from the card's recorded issuer", async () => {
+    psbMock.setResponse("getCardTransactions", []);
 
-    await cardAdapter.getCardTransactions("legacy-usd", "USD", "allawee");
+    await cardAdapter.getCardTransactions("other-issuer-usd", "USD", "psb");
 
-    expect(allaweeMock.calls("getCardTransactions")).toHaveLength(1);
+    expect(psbMock.calls("getCardTransactions")).toHaveLength(1);
     expect(swervMock.calls("getCardTransactions")).toHaveLength(0);
   });
 
-  it("sends a new Swerv card's funding to Swerv", async () => {
+  it("sends a Swerv card's funding to Swerv", async () => {
     swervMock.setResponse("fundVirtualCard", { cardId: "new-usd", status: "active" });
 
     await cardAdapter.fundCardUsdAtIssuer({ cardId: "new-usd", amountUsd: 10, issuedBy: "swerv" });
 
     expect(swervMock.calls("fundVirtualCard")).toHaveLength(1);
-    expect(allaweeMock.calls("fundVirtualCard")).toHaveLength(0);
+    expect(psbMock.calls("fundVirtualCard")).toHaveLength(0);
   });
 
   it("still falls back to currency routing when no issuer is recorded", async () => {
@@ -375,18 +476,34 @@ describe("issuer pinning on funding, withdrawal and merchant tokens", () => {
     expect(swervMock.calls("fundVirtualCard")).toHaveLength(1);
   });
 
+  it("refuses to fund a card whose recorded issuer cannot be resolved", async () => {
+    // Funding is the one where a misroute could move money at the wrong provider, so it
+    // gets its own case rather than relying on the freeze path's guard.
+    swervMock.setResponse("fundVirtualCard", { cardId: "held-elsewhere", status: "active" });
+
+    await expect(
+      cardAdapter.fundCardUsdAtIssuer({
+        cardId: "held-elsewhere",
+        amountUsd: 10,
+        issuedBy: "a-provider-we-removed",
+      }),
+    ).rejects.toThrow(/no longer a provider PulsePay can reach/i);
+
+    expect(swervMock.calls("fundVirtualCard")).toHaveLength(0);
+  });
+
   it("does not call the issuer at all for an NGN withdrawal", async () => {
     // NGN withdrawal has never called a provider; pinning must not change that.
     await cardAdapter.withdrawFromCard({
       cardId: "ngn-1",
       currency: "NGN",
       amount: 5000,
-      issuedBy: "allawee",
+      issuedBy: "psb",
     });
 
     // FX now lives entirely in cards/fx.ts; this function only instructs the issuer,
     // and for NGN there is no issuer call to make.
-    expect(allaweeMock.calls("withdrawFromVirtualCard")).toHaveLength(0);
+    expect(psbMock.calls("withdrawFromVirtualCard")).toHaveLength(0);
     expect(swervMock.calls("withdrawFromVirtualCard")).toHaveLength(0);
   });
 });
@@ -395,7 +512,7 @@ describe("getCard returns a constructed object, not the raw DTO", () => {
   it("exposes only the declared fields", async () => {
     // The previous implementation cast the full VirtualCardDTO to a narrow type, so
     // the object carried a PAN that the signature said could not be there.
-    allaweeMock.setResponse("getVirtualCard", {
+    psbMock.setResponse("getVirtualCard", {
       cardId: "usd-1",
       maskedNumber: "•••• •••• •••• 5678",
       fullCardNumber: "5412750112345678",
@@ -416,7 +533,7 @@ describe("getCard returns a constructed object, not the raw DTO", () => {
       providerRef: "prov-ref-1",
     });
 
-    const card = await cardAdapter.getCard("usd-1", "USD", "allawee");
+    const card = await cardAdapter.getCard("usd-1", "USD", "psb");
 
     expect(Object.keys(card ?? {}).sort()).toEqual(
       [

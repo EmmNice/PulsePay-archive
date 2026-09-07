@@ -5,21 +5,27 @@
  * ## Why this module exists
  *
  * PulsePay stored exactly one issuer customer id, in two vendor-named columns on
- * `users`:
+ * `users` (a customer id and a KYC status), read from about ten places including
+ * that issuer's webhook owner lookup. That was survivable while exactly one issuer
+ * existed. It stopped being survivable the moment a second one did: the new issuer's
+ * customer id written into the old issuer's column would be found by the old issuer's
+ * webhook handler and treated as its own, and a user with an identity at both issuers
+ * had nowhere to put the second.
  *
- *   users.allawee_customer_id
- *   users.allawee_status
+ * Identity is therefore stored per (user, provider) in `provider_customers`. This is
+ * now the ONLY storage — the legacy columns were dropped from the model on 2026-09-07
+ * with the issuer that was the last thing writing them.
  *
- * Those columns are read from about ten places, including the Allawee webhook's
- * `WHERE users.allaweeCustomerId = ...` lookup. That was survivable while exactly
- * one issuer existed. It stops being survivable the moment a second one does: a
- * Swerv customer id written into `allawee_customer_id` would be found by the
- * Allawee webhook handler and treated as an Allawee customer, and a user who has
- * an identity at both issuers has nowhere to put the second one.
+ * ## Why the legacy fallbacks are gone rather than kept "just in case"
  *
- * So identity is stored per (user, provider) in `provider_customers`, and the
- * legacy columns remain the storage for Allawee specifically. Nothing that reads
- * them today has to change, and nothing new has to know they exist.
+ * They were not harmless. Each read path tried this table first and fell back to the
+ * legacy column, and each write path mirrored into it — but only for the retired
+ * issuer. So the mirror stopped being updated the moment that issuer stopped being
+ * used, while its readers carried on. Production ended up with a customer whose
+ * legacy status said PENDING and whose real `provider_customers` row said APPROVED,
+ * `card_eligible = true`, under a different customer id. The compliance queue showed
+ * the stale one. A fallback that can disagree with the source of truth is not a safety
+ * net; it is a second, quieter answer.
  *
  * ## PulsePay user ids stay primary
  *
@@ -70,30 +76,14 @@ export interface ProviderCustomerRecord {
   cardEligible: boolean | null;
 }
 
-/**
- * Read a user's customer id at a provider.
- *
- * For `allawee` this falls back to the legacy `users.allawee_customer_id` column
- * when no `provider_customers` row exists, so existing users keep working with no
- * backfill required.
- */
+/** Read a user's customer id at a provider. */
 export async function getProviderCustomerId(
   userId: string,
   provider: ProviderName,
 ): Promise<string | null> {
   const db = await database();
   const row = await readMappingRow(db, userId, provider);
-  if (row?.provider_customer_id) return String(row.provider_customer_id);
-
-  if (provider === "allawee") {
-    const [user] = await db
-      .select({ legacyId: users.allaweeCustomerId })
-      .from(users)
-      .where(eq(users.id, userId));
-    return user?.legacyId ?? null;
-  }
-
-  return null;
+  return row?.provider_customer_id ? String(row.provider_customer_id) : null;
 }
 
 /** Read the full record, including provider-reported status and tier. */
@@ -121,25 +111,6 @@ export async function getProviderCustomer(
     };
   }
 
-  if (provider === "allawee") {
-    const [user] = await db
-      .select({ legacyId: users.allaweeCustomerId, legacyStatus: users.allaweeStatus })
-      .from(users)
-      .where(eq(users.id, userId));
-    if (user?.legacyId) {
-      return {
-        userId,
-        provider,
-        customerId: user.legacyId,
-        status: user.legacyStatus ?? null,
-        tier: null,
-        // Legacy Allawee rows predate KYC-sync tracking; unknown, not zero/false.
-        syncedKycTier: null,
-        cardEligible: null,
-      };
-    }
-  }
-
   return null;
 }
 
@@ -151,9 +122,13 @@ export async function getProviderCustomer(
  * and one would fail on the unique index. `COALESCE` on status/tier means a later
  * call that knows less does not erase what an earlier one recorded.
  *
- * For `allawee`, the legacy columns are written as well, so the existing webhook
- * lookups and KYC code paths keep seeing what they expect. This is a deliberate
- * dual-write for one provider, not the general pattern.
+ * ## Failure is fatal, and that is a change
+ *
+ * This used to log the failure and return normally for one provider, because that
+ * provider had a second place to store the id and losing the row was survivable. There
+ * is no second place any more: if this write does not land, the customer exists at the
+ * issuer and PulsePay has no record of it, and the next attempt creates a duplicate at
+ * the issuer. Better to fail the operation the caller is in the middle of.
  */
 export async function saveProviderCustomer(args: {
   userId: string;
@@ -181,17 +156,13 @@ export async function saveProviderCustomer(args: {
   const cardEligible = args.cardEligible ?? null;
 
   /*
-   * The mapping write must not be able to lose an Allawee registration.
+   * Logged before it is rethrown.
    *
-   * If `provider_customers` is missing (its migration is non-fatal at boot), an
-   * unguarded failure here would abort before the legacy dual-write below — so a
-   * customer created at Allawee would exist at the provider with no record of it
-   * anywhere in PulsePay, and the next attempt would create a duplicate.
-   *
-   * For a NEW provider a failure is genuinely fatal — there is no fallback slot —
-   * so it is rethrown after the Allawee branch has had its chance to run.
+   * The most likely cause is `provider_customers` not existing — its migration is
+   * deliberately non-fatal at boot — and the caller's error will be about card
+   * creation, not about a missing table. Naming the real cause here is what turns
+   * "card creation is 503-ing" into a one-line diagnosis.
    */
-  let mappingError: unknown = null;
   try {
     await db.execute(sql`
       INSERT INTO provider_customers
@@ -217,64 +188,11 @@ export async function saveProviderCustomer(args: {
         updated_at = now()
     `);
   } catch (err) {
-    mappingError = err;
     console.error(
       `[ProviderCustomers] could not persist the ${provider} customer mapping for user ${userId}: ` +
         `${err instanceof Error ? err.message : String(err)}`,
     );
-  }
-
-  if (provider === "allawee") {
-    /*
-     * `allawee_status` keeps the vocabulary its READERS understand.
-     *
-     * This column is not internal bookkeeping: `GET /api/kyc/status` returns it,
-     * the mobile client types it as a closed union
-     * (`'PENDING' | 'PENDING_ADDRESS' | 'PENDING_REVIEW' | 'VERIFIED' | null`), and
-     * the admin compliance queue renders it as a badge. The code this replaced
-     * wrote the literal `"VERIFIED"`.
-     *
-     * Writing the provider's verbatim status here instead would put values none of
-     * those readers recognise into a column they switch on — so the provider status
-     * is mapped onto that union, and an unmappable value leaves the column
-     * untouched rather than corrupting it.
-     */
-    const legacyStatus = toLegacyAllaweeStatus(status);
-    await db
-      .update(users)
-      .set({
-        allaweeCustomerId: customerId,
-        ...(legacyStatus ? { allaweeStatus: legacyStatus } : {}),
-        updatedAt: new Date(),
-      })
-      .where(eq(users.id, userId));
-    // The legacy columns are authoritative for Allawee, so the registration is
-    // safely recorded even if the mapping table was unavailable.
-    return;
-  }
-
-  if (mappingError) throw mappingError;
-}
-
-/**
- * Map a provider customer status onto the closed vocabulary `users.allawee_status`
- * readers expect. Returns null when there is no safe mapping, which leaves the
- * existing value in place.
- */
-function toLegacyAllaweeStatus(status: string | null): string | null {
-  switch ((status ?? "").trim().toUpperCase()) {
-    case "APPROVED":
-    case "ACTIVE":
-    case "VERIFIED":
-      return "VERIFIED";
-    case "PENDING_ADDRESS":
-      return "PENDING_ADDRESS";
-    case "PENDING":
-      return "PENDING";
-    case "PENDING_REVIEW":
-      return "PENDING_REVIEW";
-    default:
-      return null;
+    throw err;
   }
 }
 
@@ -298,17 +216,7 @@ export async function findUserByProviderCustomerId(
     LIMIT 1
   `);
   const row = firstRow(rows);
-  if (row?.user_id) return String(row.user_id);
-
-  if (provider === "allawee") {
-    const [user] = await db
-      .select({ id: users.id })
-      .from(users)
-      .where(eq(users.allaweeCustomerId, customerId));
-    return user?.id ?? null;
-  }
-
-  return null;
+  return row?.user_id ? String(row.user_id) : null;
 }
 
 /**
@@ -316,17 +224,19 @@ export async function findUserByProviderCustomerId(
  *
  * ## Why the failure is swallowed
  *
- * `runSwervMigrations` creates this table and is deliberately non-fatal at boot,
- * on the reasoning that nothing currently routed depends on it. That reasoning
- * only holds if a failure to read it is survivable — and it was not: this query
- * runs BEFORE the legacy `users.allawee_customer_id` fallback, so a missing table
- * made `getProviderCustomerId` throw, which turned `POST /api/cards/create` into
- * `503 CARD_PREREGISTRATION_FAILED` for every card including Allawee's.
+ * `runSwervMigrations` creates this table and is deliberately non-fatal at boot, on
+ * the reasoning that a failed migration should not stop the server coming up. A read
+ * that throws would undo that: it turned `POST /api/cards/create` into
+ * `503 CARD_PREREGISTRATION_FAILED` for every card.
  *
- * Returning null instead means the caller falls through to the legacy column, so a
- * failed migration degrades to exactly the pre-change behaviour rather than taking
- * card issuance offline. The error is logged once per call so the cause is visible
- * rather than silent.
+ * Returning null answers "this user has no recorded identity at that provider", which
+ * is the same thing the caller does when the row genuinely does not exist — it
+ * re-registers the customer. That is the right degradation for a READ. It is not the
+ * right one for a write, and `saveProviderCustomer` rethrows for exactly that reason:
+ * a lost write leaves a customer at the issuer that PulsePay cannot see, and the next
+ * attempt duplicates them.
+ *
+ * The error is logged on every call so the cause is visible rather than silent.
  */
 async function readMappingRow(
   db: { execute: (q: unknown) => Promise<unknown> },

@@ -127,7 +127,7 @@ Everything below was written against
 [Swerv's OpenAPI document](https://docs.swervpay.co/api-reference/openapi.json) and
 [their card](https://docs.swervpay.co/card/introduction) and
 [webhook](https://docs.swervpay.co/webhooks/card) references, not against assumed shapes.
-That is the whole point: `docs/allawee-integration-gap.md` records what happened last
+That is the whole point: `docs/card-issuer-integration-gap.md` records what happened last
 time a card issuer was integrated against guesses — every field of `POST /customers` was
 rejected as unknown and no card was ever created. The provider's own component names
 (`TypesCreateCardInput`, `TypesBusinessVirtualCard`, …) are preserved in
@@ -401,7 +401,7 @@ every request.
 So `deriveSwervEventKey` synthesises one, preferring in order: a real
 `X-SWERV-Event-Id` → the envelope's `id` → the identifying fields of that event type → a
 hash of the raw body. Keys are namespaced `swerv:<event>:<sha256 prefix>` so they cannot
-collide with the Allawee keys already in the table, and carry no payload content.
+collide with another issuer's keys already in the table, and carry no payload content.
 
 The identity deliberately includes **mutable** fields:
 
@@ -426,7 +426,7 @@ The identity deliberately includes **mutable** fields:
 | `card.contactless.activation` | Acknowledged; the code is **never stored, logged or forwarded** |
 
 Every handler first confirms the card is recorded as Swerv-issued. Matching on `card_id`
-alone would let a Swerv-authenticated delivery act on an Allawee row that happened to share
+alone would let a Swerv-authenticated delivery act on another issuer's row that happened to share
 an id — the same class of cross-provider confusion `provider_customers` exists to prevent.
 
 ### Backfilling card details after async issuance
@@ -683,7 +683,7 @@ the customer already has.
 | **Authorise** | Validate → atomically debit the card balance (this **is** the hold) → write a `PENDING` `card_withdrawals` row and a `PENDING` `card_transactions` row with the FX snapshot → instruct the issuer | Card balance reduced. **No naira yet.** |
 | **Confirm** | The issuer's settling event arrives → claim the row → credit the main NGN wallet → settle both ledger rows | Naira in their wallet |
 
-For an issuer that settles synchronously (Allawee) both steps run inside the one request and
+For an issuer that settles synchronously (the issuer) both steps run inside the one request and
 nothing observable changes. For Swerv, step 2 is the `card.transaction` webhook.
 
 Which applies is read from the adapter's `withdrawalSettlement` declaration, so
@@ -950,12 +950,12 @@ operation name and nothing derived from the PIN.
 
 A card did not record who issued it; the issuer was re-derived from `currency` on every
 call. That is correct only while a currency has one issuer for all time, and USD issuance
-is moving from Allawee to Swerv.
+is moving from the issuer to Swerv.
 
 Under the old scheme, flipping `PROVIDER_CARD_ISSUING_USD` would **retroactively
-re-address every USD card ever issued**. Freezing a legacy Allawee card would send its
-Allawee card id to Swerv, take a 404, and record a FAILED freeze on a card still perfectly
-spendable at Allawee. A customer pressing "freeze" on a card they believe is compromised
+re-address every USD card ever issued**. Freezing a a card held at a previous issuer would send its
+the issuer card id to Swerv, take a 404, and record a FAILED freeze on a card still perfectly
+spendable at the issuer. A customer pressing "freeze" on a card they believe is compromised
 and being told it worked is exactly the outcome `cards/status.ts` exists to prevent.
 
 `getCardProvider(currency, issuedBy)` now prefers the recorded issuer, falling back to
@@ -963,24 +963,24 @@ currency routing for legacy rows and for an unrecognised value (loudly — a typ
 column must not make a card permanently unmanageable). Threaded through
 `cards/lifecycle.ts` (both `transition` and `reconcileCard`) and the `/reveal` route.
 
-Backfill sets `'allawee'` for every non-fabricated card, since that is where they all went.
+Backfill sets `'swerv'` for every non-fabricated card, since that is where they all went.
 `MOCK-`/`PENDING-` cards are left NULL — they exist at no issuer, which is what
 `lifecycle.isProviderBackedCard` already assumes.
 
 ### `provider_customers`
 
 Issuer identity lived in `users.allawee_customer_id` / `allawee_status`, read from about
-ten places including the Allawee webhook's owner lookup. With two issuers that is wrong: a
-Swerv customer id written there would be found by the Allawee handler and treated as an
-Allawee customer, and a user with an identity at both issuers has nowhere to put the second.
+ten places including that issuer's webhook owner lookup. With two issuers that is wrong: a
+Swerv customer id written there would be found by that issuer's handler and treated as an
+the issuer customer, and a user with an identity at both issuers has nowhere to put the second.
 
 `provider_customers` is keyed `UNIQUE (user_id, provider)` — which is also the concurrency
 control, since `saveProviderCustomer` upserts through `ON CONFLICT`. The legacy columns are
-still dual-written for Allawee, so no existing reader changes. `users.id` remains the only
+still dual-written for the issuer, so no existing reader changes. `users.id` remains the only
 identifier PulsePay reasons about internally.
 
 This also fixed a latent bug: the create-card route's precondition was
-`!user.allaweeCustomerId`, so a user who already held an Allawee card would be **skipped**
+`!user.allaweeCustomerId`, so a user who already held another issuer's card would be **skipped**
 and their first Swerv card would fail with "no customer id at this provider" and nothing
 explaining why. `cardIssuer.ensureCardCustomer()` asks the question per (user, issuer).
 
@@ -1052,7 +1052,7 @@ withdrawal).
 | `SWERV_AMOUNT_UNIT` | `minor` | Confirmed by Swerv. Only `major` overrides. See below |
 | `SWERV_ALLOW_MONEY_MOVEMENT` | `true` | Kill switch for fund/withdraw. Only an explicit `false` disables. See §9 |
 | `SWERV_REQUEST_TIMEOUT_MS` | `PAYMENT_REQUEST_TIMEOUT_MS` or 30000 | Per-request abort |
-| `PROVIDER_CARD_ISSUING_USD` | `allawee` | Set to `swerv` to route USD cards to Swerv |
+| `PROVIDER_CARD_ISSUING_USD` | `the issuer` | Set to `swerv` to route USD cards to Swerv |
 
 Credentials are read only through `paymentConfig` and never leave the server. The startup
 log reports configuration state, the active card product and the amount-unit assumption
@@ -1410,18 +1410,18 @@ inference would have built a pending pipeline the provider does not need.
 
 ## 12. Rollout
 
-1. Deploy. Nothing changes: `PROVIDER_CARD_ISSUING_USD` still defaults to `allawee`, the
+1. Deploy. Nothing changes: `PROVIDER_CARD_ISSUING_USD` still defaults to `the issuer`, the
    migration is additive, and Swerv is inert without credentials. The only behaviour that
    changes for existing customers is the **$2.00 maintenance fee** (from $1.50) and the
    **FX conversion fee now applied on withdrawal** — both are pricing changes and should be
    announced rather than shipped quietly.
 2. Confirm the migration ran: `provider_customers` (with the three KYC columns),
-   `card_kyc_sync`, and `virtual_cards.provider` backfilled to `allawee` for existing
+   `card_kyc_sync`, and `virtual_cards.provider` backfilled to `the issuer` for existing
    non-mock cards.
 3. Set the Swerv sandbox credentials and the webhook secret. Check the startup log and
    `checkProviderHealth` (a real authenticated `GET /business`, so a pass proves the whole
    chain).
-4. Set `PROVIDER_CARD_ISSUING_USD=swerv`. Existing Allawee cards keep working because they
+4. Set `PROVIDER_CARD_ISSUING_USD=swerv`. Existing the issuer cards keep working because they
    record their issuer in `virtual_cards.provider`, and every operation on an existing card
    — freeze, unfreeze, terminate, status read, reveal, funding, withdrawal, merchant tokens,
    transaction reads — resolves the issuer from that column rather than from the currency.

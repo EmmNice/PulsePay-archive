@@ -14,7 +14,7 @@ retired Monnify integration, and **two different customers were shown the same n
 | Payment / card funding | **Flutterwave** | `PaymentService.initializeCardPayment` / `verifyCardPayment` |
 | Bills (airtime, data, electricity, cable) | **9PSB VAS**, Flutterwave fallback | `ProviderCapabilities` `bills` capability |
 | Disbursement / outbound transfers | **9PSB** | `PaymentService.disburseFunds`, `psb-transfers.ts` |
-| Virtual cards | **Allawee** | `PaymentService` card methods, `cards/provider-routing.ts` |
+| Virtual cards | **the issuer** | `PaymentService` card methods, `cards/provider-routing.ts` |
 
 Monnify/Wema is **not** an active provider or fallback for any capability.
 
@@ -121,7 +121,7 @@ not merely stale, it is *not addressable to one person at all*.
 No `MONNIFY_*`, `WEMA_*` or `PAYSTACK_*` variable is read anywhere in the codebase.
 No secret values were read or reproduced during this audit.
 
-`KNOWN_PROVIDERS` in `ProviderCapabilities.ts` is a closed set — `psb`, `allawee`,
+`KNOWN_PROVIDERS` in `ProviderCapabilities.ts` is a closed set — `psb`, `the issuer`,
 `flutterwave`, `mock` — and unknown names are dropped with a warning, so a legacy
 provider cannot be configured back in. `PaymentProviderFactory` registers only those
 three real adapters; no legacy adapter file exists.

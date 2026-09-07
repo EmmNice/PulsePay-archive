@@ -497,11 +497,11 @@ export const bankTransfers = pgTable("bank_transfers", {
   statusAge: index("bank_transfers_status_created_idx").on(t.status, t.createdAt),
 }));
 
-// ── Virtual Cards (Allawee) ──────────────────────────────────────────────────
+// ── Virtual Cards (the issuer) ──────────────────────────────────────────────────
 export const virtualCards = pgTable("virtual_cards", {
   id: serial("id").primaryKey(),
   userId: varchar("user_id").notNull().references(() => users.id),
-  cardId: text("card_id").notNull().unique(), // Allawee card ID
+  cardId: text("card_id").notNull().unique(), // the issuer card ID
   maskedNumber: text("masked_number"), // e.g. •••• •••• •••• 1234
   expiryMonth: text("expiry_month"),
   expiryYear: text("expiry_year"),
@@ -516,7 +516,7 @@ export const virtualCards = pgTable("virtual_cards", {
    * Pending: freeze_pending | unfreeze_pending | termination_pending
    *
    * The pending states exist because a card action is NOT complete when this
-   * column changes — it is complete when Allawee agrees. Without them, PulsePay
+   * column changes — it is complete when the issuer agrees. Without them, PulsePay
    * recorded a card as frozen while it was still unblocked at the issuer, and told
    * the customer they were protected when they were not.
    *
@@ -525,7 +525,7 @@ export const virtualCards = pgTable("virtual_cards", {
    */
   status: text("status").default("active").notNull(),
   /**
-   * Confidence that `status` matches Allawee: CONFIRMED | PENDING | FAILED | UNKNOWN.
+   * Confidence that `status` matches the issuer: CONFIRMED | PENDING | FAILED | UNKNOWN.
    * A divergence must never be hidden, so this is a first-class column rather
    * than something inferred from timestamps.
    */
@@ -536,7 +536,7 @@ export const virtualCards = pgTable("virtual_cards", {
   syncLastError: text("sync_last_error"),
   /** Earliest time the reconciler should retry. */
   syncNextRetryAt: timestamp("sync_next_retry_at"),
-  /** Which Allawee operation is outstanding, e.g. "POST /cards/{id}/block". */
+  /** Which the issuer operation is outstanding, e.g. "POST /cards/{id}/block". */
   pendingOperation: text("pending_operation"),
   /**
    * Why the card is not active — CUSTOMER | ADMIN_RISK | FRAUD_ENGINE | NSF |
@@ -608,7 +608,7 @@ export const virtualCards = pgTable("virtual_cards", {
   cardPinAttempts: integer("card_pin_attempts").default(0).notNull(),               // wrong PIN counter (max 3 → freeze)
   createdAt: timestamp("created_at").defaultNow(),
   // ── Lifecycle ───────────────────────────────────────────────────────────────
-  // Allawee exposes no "delete my record" concept: termination is DELETE /cards/{id}
+  // the issuer exposes no "delete my record" concept: termination is DELETE /cards/{id}
   // at the issuer, after which the card can never transact again. We must still
   // keep the row for reconciliation, chargebacks and audit, so "remove from my
   // cards" is expressed as an archive flag rather than a row deletion.
@@ -621,16 +621,16 @@ export const virtualCards = pgTable("virtual_cards", {
   providerStatus: text("provider_status"), // last status string the provider reported, verbatim
   statusSyncedAt: timestamp("status_synced_at"), // when provider status was last confirmed
   /**
-   * The issuer that actually holds this card: `allawee` | `swerv` | `psb`.
+   * The issuer that actually holds this card: `the issuer` | `swerv` | `psb`.
    *
    * Set at issuance and never changed afterwards. Before this column existed the
    * issuer was re-derived from `currency` on every call
    * (`cardProviderNameFor(card.currency)`), which is correct only while a currency
-   * has one issuer for all time. It does not: USD issuance is moving from Allawee
+   * has one issuer for all time. It does not: USD issuance is moving from the issuer
    * to Swerv. Under the old scheme, flipping `PROVIDER_CARD_ISSUING_USD` would
    * retroactively re-address every USD card ever issued — so freezing a legacy
-   * Allawee card would send its Allawee card id to Swerv, take a 404, and mark the
-   * card FAILED while leaving it perfectly spendable at Allawee.
+   * the issuer card would send its the issuer card id to Swerv, take a 404, and mark the
+   * card FAILED while leaving it perfectly spendable at the issuer.
    *
    * NULL means "issued before this column existed" and callers should fall back to
    * resolving by currency. Fabricated `MOCK-`/`PENDING-` cards are deliberately
@@ -651,17 +651,17 @@ export const virtualCards = pgTable("virtual_cards", {
  *
  * ## Why this is a table and not more columns on `users`
  *
- * Issuer identity used to live in two vendor-named columns, `users
- * .allawee_customer_id` and `users.allawee_status`, read from roughly ten places
- * including the Allawee webhook's `WHERE allaweeCustomerId = ...` owner lookup.
- * With one issuer that was merely ugly. With two it is wrong: a Swerv customer id
- * written into `allawee_customer_id` would be found by the Allawee handler and
- * treated as an Allawee customer, and a user with an identity at both issuers has
- * nowhere to put the second.
+ * Issuer identity used to live in two vendor-named columns on `users`, holding one
+ * issuer's customer id and its KYC verdict, read from roughly ten places including a
+ * webhook's `WHERE <vendor>_customer_id = ...` owner lookup. With one issuer that was
+ * merely ugly. With two it is wrong: the second issuer's customer id written into the
+ * first issuer's column would be found by the first issuer's handler and treated as
+ * its own, and a user with an identity at both has nowhere to put the second.
  *
- * The legacy columns remain the storage for Allawee specifically — see
- * `payment/providerCustomers.ts`, which dual-writes them — so no existing reader
- * changes. New providers use this table only.
+ * Those columns are gone from the model as of 2026-09-07, along with the issuer that
+ * was the last thing writing them. This table is now the only place an issuer identity
+ * lives. The columns themselves remain in the database, unread, because an audit trail
+ * should outlive the integration that produced it.
  *
  * ## PulsePay user ids stay primary
  *
@@ -675,7 +675,7 @@ export const virtualCards = pgTable("virtual_cards", {
 export const providerCustomers = pgTable("provider_customers", {
   id: serial("id").primaryKey(),
   userId: varchar("user_id").notNull(),
-  /** `allawee` | `swerv` | `psb` — matches ProviderName. */
+  /** `the issuer` | `swerv` | `psb` — matches ProviderName. */
   provider: text("provider").notNull(),
   /** The id this user has at that provider. */
   providerCustomerId: text("provider_customer_id").notNull(),
@@ -755,7 +755,7 @@ export type ProviderCustomer = typeof providerCustomers.$inferSelect;
 export const cardKycSync = pgTable("card_kyc_sync", {
   id: serial("id").primaryKey(),
   userId: varchar("user_id").notNull(),
-  /** `swerv` | `allawee` — matches ProviderName. */
+  /** `swerv` | `the issuer` — matches ProviderName. */
   provider: text("provider").notNull(),
   /** The PulsePay KYC tier that was approved and is being synced (1, 2 or 3). */
   tier: integer("tier").notNull(),
@@ -985,7 +985,7 @@ export const cardWithdrawals = pgTable("card_withdrawals", {
    * that, the adapter believed the response was `{ message }` and nothing more, so the only
    * available correlation was card plus amount.
    *
-   * Nullable, and every reader must treat it so. An issuer may return no id (Allawee), and
+   * Nullable, and every reader must treat it so. An issuer may return no id (the issuer), and
    * there is a real window during which a row is PENDING and this is still null: the row is
    * inserted with the hold BEFORE the issuer is called, so a fast webhook can arrive first.
    * Matching therefore prefers this column and falls back, rather than requiring it.
@@ -1585,7 +1585,7 @@ export type ReconciliationReport = typeof reconciliationReports.$inferSelect;
 // that prevents replay attacks from double-crediting wallets.
 export const webhookLogs = pgTable("webhook_logs", {
   id: serial("id").primaryKey(),
-  provider: text("provider").notNull(),    // "psb" | "flutterwave" | "allawee"
+  provider: text("provider").notNull(),    // "psb" | "flutterwave" | "swerv"
   eventRef: text("event_ref").notNull(),   // Provider's unique transaction/event ID
   eventType: text("event_type"),           // e.g. "SUCCESSFUL_TRANSACTION"
   status: text("status").notNull().default("processed"), // "processed" | "failed" | "skipped"
@@ -3384,7 +3384,7 @@ export type ProfileChangeRequest = typeof profileChangeRequests.$inferSelect;
 // survives someone later deciding it looks bad.
 export const cardLifecycleEvents = pgTable("card_lifecycle_events", {
   id: serial("id").primaryKey(),
-  /** Allawee card id. Not a FK: the row must outlive the card record. */
+  /** the issuer card id. Not a FK: the row must outlive the card record. */
   cardId: text("card_id").notNull(),
   /** Card owner, for investigation joins. */
   userId: varchar("user_id").notNull(),
@@ -3400,7 +3400,7 @@ export const cardLifecycleEvents = pgTable("card_lifecycle_events", {
   note: text("note"),
   previousStatus: text("previous_status").notNull(),
   newStatus: text("new_status").notNull(),
-  /** The exact Allawee operation attempted, e.g. "POST /cards/{id}/block". */
+  /** The exact the issuer operation attempted, e.g. "POST /cards/{id}/block". */
   providerOperation: text("provider_operation"),
   /** SUCCESS | FAILED | SKIPPED | UNKNOWN — SKIPPED covers mock/local-only cards. */
   providerOutcome: text("provider_outcome"),

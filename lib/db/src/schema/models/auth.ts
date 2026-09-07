@@ -186,8 +186,26 @@ export const users = pgTable("users", {
    * concludes, so it means exactly one thing.
    */
   identityPendingSince: timestamp("identity_pending_since"),
-  allaweeStatus: varchar("allawee_status"), // null | PENDING | PENDING_ADDRESS | APPROVED | FAILED
-  allaweeCustomerId: varchar("allawee_customer_id"), // Allawee customer profile ID
+  /*
+   * ── Removed: allawee_status / allawee_customer_id ───────────────────────────
+   *
+   * Two vendor-named columns held a card issuer's customer id and its KYC verdict.
+   * `provider_customers` replaced them — keyed (user_id, provider), so a customer can
+   * hold an identity at more than one issuer — and the retired issuer was the only
+   * thing still writing the old pair.
+   *
+   * They are dropped from the MODEL, not from the database. There is nothing to gain
+   * from a destructive migration against columns nobody reads, and audit rows should
+   * outlive the integration that produced them.
+   *
+   * They had also gone stale in a way that mattered: production held
+   * `allawee_status = 'PENDING'` for a customer whose real card-issuer record said
+   * APPROVED with `card_eligible = true`, and a different customer id — because the
+   * mirror was only ever written for the retired issuer. The admin compliance queue
+   * rendered that stale PENDING as the customer's card-KYC badge. Anything wanting
+   * that status now reads `provider_customers`, which is the record the issuer
+   * actually answered.
+   */
   kycRejectionReason: text("kyc_rejection_reason"), // why KYC was rejected
   // Tier 3 address document review
   kycStatus: varchar("kyc_status"),         // null | PENDING_REVIEW | APPROVED | REJECTED

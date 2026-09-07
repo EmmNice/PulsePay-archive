@@ -1556,7 +1556,7 @@ export default function CardDetailScreen() {
                     charge on a card whose issuer will not enumerate them, and it is two rows up.
 
                     `=== false` for the same reason as the PIN row above: an older response omitting
-                    the field must not hide a row that works for Allawee-issued cards.
+                    the field must not hide a row that works for another issuer's cards.
                   */}
                   {card.supportsMerchantTokens === false ? null : (
                     <SettingsRow

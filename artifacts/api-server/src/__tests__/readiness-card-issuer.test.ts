@@ -3,23 +3,23 @@
  *
  * ## The defect, observed in production
  *
- * `ALLAWEE_API_KEY` was removed from the deployment — correctly, because Allawee is in
- * `RETIRED_PROVIDERS` and `providerConfigured` refuses it whatever its key says. Readiness
+ * The previous card issuer's API key was removed from the deployment — correctly, because that
+ * provider had retired and `providerConfigured` refused it whatever its key said. Readiness
  * immediately reported:
  *
  *     features.virtualCards: false
- *     missing: [{ check: "allawee", envVars: ["ALLAWEE_API_KEY"], blocking: true }]
+ *     missing: [{ check: "<retired vendor>", envVars: ["<ITS_API_KEY>"], blocking: true }]
  *     blockingCount: 1
  *
- * Both lines were misleading. `features.virtualCards` was literally `configured.allawee`, and
- * `swerv` — the current USD issuer — appeared ZERO times in `readiness.ts` against twelve
- * mentions of `allawee`. So the report:
+ * Both lines were misleading. `features.virtualCards` was literally that one vendor's flag, and
+ * `swerv` — the current issuer — appeared ZERO times in `readiness.ts` against twelve mentions
+ * of the retired one. So the report:
  *
  *   1. named a RETIRED provider's credential as the blocking thing to go and fix. Re-adding
  *      that key would have changed nothing.
  *   2. would have said exactly the same on a deployment issuing cards perfectly through
  *      Swerv, because it never asked about Swerv.
- *   3. would have said `virtualCards: true` for an Allawee-only deployment, even though
+ *   3. would have said `virtualCards: true` for a retired-vendor-only deployment, even though
  *      issuance through a retired provider fails.
  *
  * A readiness report that points at the wrong variable is worse than one that says nothing:
@@ -27,8 +27,16 @@
  *
  * ## The shape of the fix
  *
- * Two per-issuer checks that describe credentials and do NOT block, plus one `cardIssuing`
- * rollup that describes the feature and does. `features.virtualCards` reads the rollup.
+ * Per-issuer checks that describe CREDENTIALS and do not block, plus one `cardIssuing` rollup
+ * that describes the FEATURE and does. `features.virtualCards` reads the rollup.
+ *
+ * ## Why this file survives the vendor's deletion
+ *
+ * The retired adapter was removed on 2026-09-07, so there is one issuer again and the obvious
+ * move would be to collapse the rollup back into a single check and delete this suite. That
+ * would restore the exact defect above the next time an issuer changes — which is a thing that
+ * has now happened twice. The fold is what makes an issuer swap a one-line change, and these
+ * tests are what keep it a fold.
  */
 import { describe, it, expect } from "vitest";
 
@@ -40,7 +48,6 @@ const FLAGS: ProviderFlags = {
   psbVasEnabled: false,
   psbVasDebitAccountConfigured: false,
   vtpassEnabled: false,
-  allaweeEnabled: false,
   swervEnabled: false,
   flutterwaveEnabled: false,
   emailConfigured: false,
@@ -61,91 +68,103 @@ const env = (): NodeJS.ProcessEnv => ({}) as NodeJS.ProcessEnv;
 const blockingChecks = (r: ReturnType<typeof computeReadiness>) =>
   r.missing.filter((m) => m.blocking).map((m) => m.check);
 
-describe("features.virtualCards follows the feature, not Allawee", () => {
-  it("is true when Swerv alone is configured", () => {
-    // The production case the old code got wrong: Swerv issuing, Allawee key deliberately gone.
+describe("features.virtualCards follows the feature, not a vendor", () => {
+  it("is true when the configured issuer has its credentials", () => {
+    // The production case the old code got wrong: Swerv issuing, previous issuer's key gone.
     const r = computeReadiness(env(), flags({ swervEnabled: true }));
     expect(r.features.virtualCards).toBe(true);
   });
 
-  it("is true when Allawee alone is configured", () => {
-    // Preserved so this change cannot be read as dropping Allawee support outright — the
-    // retirement is enforced by providerConfigured, which is a separate concern from whether
-    // a credential is present.
-    const r = computeReadiness(env(), flags({ allaweeEnabled: true }));
-    expect(r.features.virtualCards).toBe(true);
-  });
-
-  it("is false only when NEITHER issuer is configured", () => {
+  it("is false when NO issuer is configured", () => {
     const r = computeReadiness(env(), flags({}));
     expect(r.features.virtualCards).toBe(false);
   });
+
+  it("is derived from the rollup, not from a named vendor's flag", () => {
+    /*
+     * The property that actually prevented the defect, asserted directly rather than through a
+     * two-issuer scenario that no longer exists: `features.virtualCards` and `checks.cardIssuing`
+     * must be the same answer. If somebody re-points `virtualCards` at a specific issuer's flag,
+     * they will agree today and diverge the moment a second issuer appears — which is precisely
+     * how this broke last time.
+     */
+    for (const swervEnabled of [true, false]) {
+      const r = computeReadiness(env(), flags({ swervEnabled }));
+      expect(r.features.virtualCards).toBe(r.checks.cardIssuing.configured);
+    }
+  });
 });
 
-describe("neither issuer's key blocks on its own", () => {
-  it("a missing Allawee key is not blocking when Swerv is configured", () => {
-    /*
-     * The exact production report this fixes. `ALLAWEE_API_KEY` may legitimately be absent
-     * forever now, and naming it as the blocker sent an operator to re-add a credential for a
-     * provider that is refused regardless.
-     */
+describe("an issuer's own credentials do not block", () => {
+  it("a configured issuer raises no blocking card gap at all", () => {
     const r = computeReadiness(env(), flags({ swervEnabled: true }));
-
-    expect(blockingChecks(r)).not.toContain("allawee");
-    expect(blockingChecks(r)).not.toContain("cardIssuing");
-    expect(r.missing.find((m) => m.check === "allawee")?.blocking).toBe(false);
-  });
-
-  it("a missing Swerv credential is not blocking when Allawee is configured", () => {
-    const r = computeReadiness(env(), flags({ allaweeEnabled: true }));
 
     expect(blockingChecks(r)).not.toContain("swerv");
     expect(blockingChecks(r)).not.toContain("cardIssuing");
   });
 
-  it("but losing BOTH raises exactly one blocking gap, on the rollup", () => {
+  it("an unconfigured issuer is reported, but not as blocking on its own", () => {
+    /*
+     * The distinction the original defect erased. A per-issuer credential check answers "is this
+     * vendor usable"; only the rollup answers "can a customer get a card". Marking the former
+     * blocking is what named a retired provider's key as the thing to fix.
+     */
+    const r = computeReadiness(env(), flags({}));
+
+    expect(r.missing.find((m) => m.check === "swerv")?.blocking).toBe(false);
+  });
+
+  it("losing every issuer raises exactly one blocking gap, on the rollup", () => {
     /*
      * The report must still fail loudly when card issuing is genuinely dead — it just says so
-     * once, about the feature, instead of twice about two vendors' credentials.
+     * once, about the feature, instead of once per vendor credential.
      */
     const r = computeReadiness(env(), flags({}));
 
     expect(blockingChecks(r)).toContain("cardIssuing");
-    expect(blockingChecks(r).filter((c) => ["allawee", "swerv", "cardIssuing"].includes(c))).toEqual(
-      ["cardIssuing"],
-    );
+    expect(blockingChecks(r).filter((c) => ["swerv", "cardIssuing"].includes(c))).toEqual([
+      "cardIssuing",
+    ]);
   });
 
-  it("the blocking gap names Swerv's variables, since Swerv is the current issuer", () => {
-    // Pointing at ALLAWEE_API_KEY here would recreate the original defect in a new place.
+  it("the blocking gap names the CURRENT issuer's variables", () => {
+    // Naming a retired vendor's variable here is the original defect, in a new place.
     const r = computeReadiness(env(), flags({}));
     const gap = r.missing.find((m) => m.check === "cardIssuing");
 
     expect(gap?.envVars).toContain("SWERV_BUSINESS_ID");
     expect(gap?.envVars).toContain("SWERV_SECRET_KEY");
-    expect(gap?.envVars).not.toContain("ALLAWEE_API_KEY");
+  });
+
+  it("names no removed provider's credential anywhere in the report", () => {
+    /*
+     * A deployment may still carry the old key in its environment. Readiness must not mention
+     * it: the whole failure mode was an operator being sent to restore a credential that
+     * enables nothing. Asserted across every gap rather than one, so a re-added entry cannot
+     * hide in a check this file does not name.
+     */
+    const r = computeReadiness(env(), flags({}));
+    const everyVar = r.missing.flatMap((m) => m.envVars).join(" ");
+
+    expect(everyVar).not.toMatch(/ALLAWEE/i);
   });
 });
 
-describe("Swerv is measured at all, which it previously was not", () => {
+describe("the current issuer is measured at all, which it previously was not", () => {
   it("appears as its own check", () => {
     const r = computeReadiness(env(), flags({ swervEnabled: true }));
     expect(r.checks.swerv).toEqual({ configured: true });
   });
 
   it("reports unconfigured when its credentials are absent", () => {
-    const r = computeReadiness(env(), flags({ allaweeEnabled: true }));
+    const r = computeReadiness(env(), flags({}));
     expect(r.checks.swerv).toEqual({ configured: false });
   });
 
-  it("describes Allawee as retired, so nobody tries to revive it", () => {
-    /*
-     * The wording matters more than usual here: an operator seeing `allawee: configured: false`
-     * with no further context would reasonably try to restore the key. The `breaks` text is the
-     * only place the report can say that would not help.
-     */
-    const r = computeReadiness(env(), flags({ swervEnabled: true }));
-    const entry = r.missing.find((m) => m.check === "allawee");
-    expect(entry?.breaks).toMatch(/retired/i);
+  it("has no check for a provider that no longer exists", () => {
+    // The retired vendor's check is gone with its adapter. A stale entry would report a
+    // permanently-unconfigured provider forever, which is noise an operator has to learn to
+    // ignore — and gaps that get ignored are how a real one gets missed.
+    expect(Object.keys(computeReadiness(env(), flags({})).checks)).not.toContain("allawee");
   });
 });

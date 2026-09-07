@@ -71,7 +71,7 @@ third parties, no HMAC request signing. Admin cross-origin access uses a short-l
 
 **Provider abstraction that already exists and is worth reusing:**
 `payment/types/IPaymentProvider.ts` (235 lines), `payment/PaymentService.ts` (488),
-`payment/types/dtos.ts` (328), with adapters `PsbAdapter.ts` (607), `AllaweeAdapter.ts` (511),
+`payment/types/dtos.ts` (328), with adapters `PsbAdapter.ts` (607), `the previous card adapter.ts` (511),
 `FlutterwaveAdapter.ts` (261). This is the correct seam for new collection operations.
 
 **Consumer coupling that constrains design (see §15):**
@@ -87,7 +87,7 @@ third parties, no HMAC request signing. Admin cross-origin access uses a short-l
 `artifacts/api-server/src/flutterwave.ts` (517 lines). Its header states a deliberately narrow
 authorised scope: **(a) wallet funding by card, (b) bill payments.** Explicitly declared out of
 scope and owned by 9PSB: virtual accounts/NUBAN, BVN/NIN identity, outbound transfers, statements.
-Virtual cards belong to Allawee. The module also documents that it never mutates a wallet.
+Virtual cards belong to the issuer. The module also documents that it never mutates a wallet.
 
 Implemented today:
 

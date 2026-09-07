@@ -29,12 +29,17 @@ export interface KycStatus {
   bvnVerified: boolean;
   ninVerified: boolean;
   identityStatus?: 'PENDING' | 'VERIFIED' | 'FAILED' | 'SIMULATED' | null;
-  allaweeStatus?:
-    | 'PENDING'
-    | 'PENDING_ADDRESS'
-    | 'PENDING_REVIEW'
-    | 'VERIFIED'
-    | null;
+  /*
+   * There was a vendor-named card-issuer status here. It is gone, and nothing replaces it.
+   *
+   * No screen ever read it — it was declared, typed as a closed union, and branched on
+   * nowhere. The server has stopped returning it because it named a retired issuer and had
+   * gone stale: it was only written for that one issuer, so it reported whatever it last
+   * said while the real card-issuer record moved on.
+   *
+   * Card availability is answered by the card endpoints (`cardEligible` on the cards
+   * response), which read the issuer's live verdict. This type describes identity KYC.
+   */
   kycRejectionReason?: string | null;
   kycStatus?:
     | 'AWAITING_DOCUMENT'

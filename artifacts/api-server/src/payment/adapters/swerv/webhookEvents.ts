@@ -47,7 +47,7 @@
  *     structure to key on: a replay is byte-identical, and a genuine repeat from
  *     Swerv always differs somewhere (a timestamp, a status).
  *
- * This is the same reasoning already applied to the Allawee webhook in
+ * This is the same reasoning already applied to the card-issuer webhook in
  * `routes/routes.ts`, which fell back to a body hash for exactly this reason.
  *
  * The resulting key is written to `card_webhook_events.event_key`, which carries a
@@ -409,7 +409,7 @@ function identifyingFields(event: string, data: Record<string, unknown>): string
 
 function compose(event: string, identity: string): string {
   const digest = createHash("sha256").update(`${event}::${identity}`, "utf8").digest("hex");
-  // `swerv:` namespaces the key so it cannot collide with the Allawee keys
+  // `swerv:` namespaces the key so it cannot collide with another issuer's keys
   // already in card_webhook_events.
   return `swerv:${event}:${digest.slice(0, 40)}`;
 }

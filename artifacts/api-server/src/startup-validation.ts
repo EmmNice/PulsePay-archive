@@ -89,9 +89,19 @@ function check(): void {
       prodOnly: true,
     },
     {
-      name: "ALLAWEE_API_KEY",
-      valid: () => !!process.env.ALLAWEE_API_KEY,
-      message: "ALLAWEE_API_KEY not set — virtual cards will run in mock mode.",
+      /*
+       * The card issuer, by role.
+       *
+       * This named the previous issuer's API key and said a missing one meant "virtual cards
+       * will run in mock mode" — untrue since fabrication became an explicit ALLOW_MOCK_CARDS
+       * opt-in. Missing credentials mean issuance FAILS, which is the safer behaviour and the
+       * opposite of what the warning claimed.
+       */
+      name: "SWERV_BUSINESS_ID / SWERV_SECRET_KEY",
+      valid: () => !!(process.env.SWERV_BUSINESS_ID && process.env.SWERV_SECRET_KEY),
+      message:
+        "Card-issuer credentials not set — virtual card issuance will FAIL (it does not fall " +
+        "back to fabricating cards; that needs ALLOW_MOCK_CARDS outside production).",
       severity: "warn",
       prodOnly: true,
     },

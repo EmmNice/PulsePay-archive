@@ -33,7 +33,7 @@ vi.mock("../../db", () => ({
 const reversal = await import("../reversal");
 
 const USER = "u1";
-const CARD = "allawee-card-1";
+const CARD = "the issuer-card-1";
 const ADMIN_A = "admin-a";
 const ADMIN_B = "admin-b";
 

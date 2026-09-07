@@ -19,7 +19,7 @@ describe("normalizeProviderCardStatus", () => {
   });
 
   it("maps block-like values onto frozen", () => {
-    // Allawee's freeze verb is "block", so a provider echoing its own vocabulary
+    // the issuer's freeze verb is "block", so a provider echoing its own vocabulary
     // must not be read as an unknown state.
     for (const raw of ["blocked", "BLOCK", "suspended", "locked", "inactive", "disabled", "paused"]) {
       expect(normalizeProviderCardStatus(raw)).toBe("frozen");

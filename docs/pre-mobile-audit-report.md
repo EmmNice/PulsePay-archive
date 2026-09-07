@@ -1,7 +1,7 @@
 # PulsePay — final pre-Android/iOS engineering audit
 
 Environment: `https://pulsepay.com.ng`, `NODE_ENV=production`, `ALLOW_TEST_MODE=true`,
-Flutterwave test key, Allawee test key. Account used: `info@pulsepay.com.ng`
+Flutterwave test key, the issuer test key. Account used: `info@pulsepay.com.ng`
 (super-admin, KYC tier 3, BVN verified, PIN set).
 
 Everything below was executed against the running deployment, not read from code
@@ -60,17 +60,17 @@ archiving a live card `409`; terminate step-up returns `PIN_REQUIRED 400` and
 `PIN_INVALID 401` with the card unchanged.
 
 Not completed: terminate-to-completion (needs the account's transaction PIN,
-which I do not have) and the two webhook steps (need `ALLAWEE_API_KEY` to compute
+which I do not have) and the two webhook steps (need `the issuer's API key` to compute
 an HMAC signature — the handler fails closed with `timingSafeEqual`, which is
 correct).
 
-### 8. **Release-blocking: the Allawee integration has never worked**
+### 8. **Release-blocking: the card-issuer integration has never worked**
 
 Every card in the database is a `MOCK-` card, and `isMockCard()` short-circuits
 freeze, unfreeze and terminate before any provider call. The lifecycle in 7
 therefore passes without the issuer being involved.
 
-New card requests do reach Allawee, and are rejected on contract grounds:
+New card requests do reach the issuer, and are rejected on contract grounds:
 
 ```
 POST /customers → 400 bad-request "Validation failed"
@@ -84,10 +84,10 @@ contract against the client: `POST /customers` expects the data nested under
 `claims.individualInformation`; `POST /cards` requires `program`, `reference` and
 `customer`, none of which are sent; the create response returns no PAN, CVV,
 expiry or balance where the client expects all four; cards arrive `inactive`, not
-`active`; and card secrets live on a separate `secure.allawee.com` base URL the
+`active`; and card secrets live on a separate `secure.the issuer.com` base URL the
 client never calls. Block, unblock and terminate verbs are correct.
 
-Full analysis: `docs/allawee-integration-gap.md`. Closing it needs a card program
+Full analysis: `docs/card-issuer-integration-gap.md`. Closing it needs a card program
 ID, structured address data KYC does not collect, an FX-hash flow, and a decision
 about provider-side activation versus the deliberate CVV destruction in 4.
 
@@ -210,10 +210,10 @@ tree — say the word and it goes.
 
 1. Rotate `@Emmy6nice` and every secret the leaked admin OTP protected (5).
 2. Replace `GEMINI_API_KEY` — the current one is invalid (15).
-3. Supply an Allawee card **program ID**, and confirm what the test key may
+3. Supply another issuer's card **program ID**, and confirm what the test key may
    exercise, before card issuance can be rebuilt (8).
 4. Provide a transaction PIN or a PIN-less Tier 2 test account to finish
-   terminate, and `ALLAWEE_API_KEY` to test webhook signatures (7).
+   terminate, and `the issuer's API key` to test webhook signatures (7).
 5. Raise the 9PSB sandbox OTP failure (code 41) with 9PSB support (18).
 6. Upload Coral-compatible banner artwork through Admin → Banners; the customer
    app renders whatever Admin makes active and nothing is hard-coded.
@@ -241,7 +241,7 @@ What *is* ready: the brand and theme system, navigation and IA, Security Centre,
 PAN-at-rest and CVV handling, the wallet and transfer surfaces, Fin with graceful
 degradation, and the diagnostics needed to debug the provider work.
 
-Recommended sequence: settle 19.1–19.3, rebuild the Allawee client against the
+Recommended sequence: settle 19.1–19.3, rebuild the issuer client against the
 documented contract and prove one real card end-to-end in the provider's test
 environment, then start the native builds with real biometrics as the first
 security feature.

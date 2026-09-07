@@ -15,7 +15,7 @@
  * EVERY other operation throws UnsupportedOperationError by design:
  *   • Virtual accounts, BVN/NIN identity, disbursements, transaction
  *     verification, wallet statements  →  9PSB owns these.
- *   • Virtual cards, customers, merchant tokens  →  Allawee owns these.
+ *   • Virtual cards, customers, merchant tokens  →  the card issuer owns these.
  * Do not "helpfully" implement them here — that would silently re-introduce a
  * second banking provider.
  */
@@ -51,6 +51,14 @@ const PROVIDER: ProviderName = "flutterwave" as ProviderName;
 
 export class FlutterwaveAdapter implements IPaymentProvider {
   readonly providerName: ProviderName = PROVIDER;
+
+  /**
+   * Declared false rather than left undefined. Flutterwave never issues virtual cards here — it
+   * funds wallets from a customer's own ATM card — so there is nothing to tokenise. Stated
+   * explicitly for the same reason as on every other adapter: an undeclared capability is
+   * discovered by attempting it, and the customer sees the failure.
+   */
+  readonly supportsMerchantTokens = false;
 
   // ── Card / ATM funding ─────────────────────────────────────────────────────
 
@@ -235,7 +243,7 @@ export class FlutterwaveAdapter implements IPaymentProvider {
     throw new UnsupportedOperationError(PROVIDER, "verifyTransaction");
   }
 
-  // ── Unsupported: Allawee owns all virtual-card operations ──────────────────
+  // ── Unsupported: the card issuer owns all virtual-card operations ──────────────────
 
   async createVirtualCard(): Promise<VirtualCardDTO> {
     throw new UnsupportedOperationError(PROVIDER, "createVirtualCard");

@@ -188,7 +188,7 @@ export interface IStorage {
   updateBankTransferStatus(id: number, status: string, gatewayReference?: string): Promise<BankTransfer>;
   getBankTransfers(userId: string): Promise<BankTransfer[]>;
 
-  // Virtual Cards (Allawee)
+  // Virtual Cards
   getVirtualCards(userId: string): Promise<VirtualCard[]>;
   createVirtualCard(params: {
     userId: string;
@@ -1360,7 +1360,7 @@ export class DatabaseStorage implements IStorage {
      *
      * Without it the issuer is re-derived from `currency` on every later call, so
      * changing `PROVIDER_CARD_ISSUING_USD` would retroactively re-address every
-     * existing USD card at the new provider — sending an Allawee card id to Swerv,
+     * existing USD card at the new provider — sending one issuer's card id to another,
      * taking a 404, and marking a perfectly live card FAILED. Callers should always
      * pass it; null is tolerated only for rows predating the column.
      */

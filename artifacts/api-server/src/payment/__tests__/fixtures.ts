@@ -151,7 +151,7 @@ export const fixture_cardPaymentVerify: CardPaymentVerifyDTO = {
 // ── Virtual Cards ─────────────────────────────────────────────────────────────
 
 export const fixture_usdVirtualCard: VirtualCardDTO = {
-  cardId: "allawee-card-uuid-001",
+  cardId: "the issuer-card-uuid-001",
   maskedNumber: "•••• •••• •••• 1234",
   expiryMonth: "12",
   expiryYear: "2028",
@@ -160,7 +160,7 @@ export const fixture_usdVirtualCard: VirtualCardDTO = {
   balance: 50.00,
   status: "active",
   nameOnCard: "JANE DOE",
-  providerRef: "allawee-card-uuid-001",
+  providerRef: "the issuer-card-uuid-001",
   isMock: false,
 };
 
@@ -181,19 +181,19 @@ export const fixture_mockUsdCard: VirtualCardDTO = {
 };
 
 export const fixture_frozenCard: CardStatusDTO = {
-  cardId: "allawee-card-uuid-001",
+  cardId: "the issuer-card-uuid-001",
   status: "frozen",
 };
 
 export const fixture_activeCard: CardStatusDTO = {
-  cardId: "allawee-card-uuid-001",
+  cardId: "the issuer-card-uuid-001",
   status: "active",
 };
 
 // ── Customer ──────────────────────────────────────────────────────────────────
 
 export const fixture_customer: CustomerDTO = {
-  customerId: "allawee-customer-001",
+  customerId: "the issuer-customer-001",
   firstName: "Jane",
   lastName: "Doe",
   email: "jane@example.com",

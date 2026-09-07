@@ -180,8 +180,6 @@ import * as vtpassApi from "../vtpass";
 import { handleVtpassCallback } from "../webhooks/vtpassCallback";
 import { vtpassCatalogueStatus } from "../billers/vtpassCatalogue";
 import { broadbandCatalogue, broadbandProviders, resolveBroadbandPlan } from "../broadband";
-import * as allawee from "../allawee";
-import { AllaweeError } from "../allawee";
 import { paymentConfig } from "../payment/config/PaymentConfig.js";
 import { PaymentError } from "../payment/types/errors";
 import { recordProviderFailure, recentProviderFailures, scrubProviderMessage } from "../providerDiag";
@@ -273,7 +271,6 @@ import {
   otpLimiter,
   inactivityCheck,
   requireRecentActivity,
-  verifyAllaweeSignature,
   verifyPsbWebhookBasicAuth,
   webhookIpAllowlist,
   adminAuthLimiter,
@@ -301,12 +298,11 @@ import { requireDualControl, canApprove, nextState, approverRoleFor, DUAL_CONTRO
 import { countOtherActiveAdmins } from "../adminApprovers";
 import { upgradeApprovalStatusConfigured } from "../psb-upgrade-approval";
 import { simulatePsbUpgradeWebhook, SimulationRefused } from "../psbWebhookSimulator";
-import { simulateSwervCardWebhook, SwervSimulationRefused } from "../swervWebhookSimulator";
 import { extractUpgradeStatus } from "../kycUpgradeReconciler";
 import { autocompleteTier2InSandbox } from "../kyc/tier2Sandbox";
 import { classifyUpgradeStatus } from "../webhooks/handleInboundWebhook";
 import type { DualControlAction } from "../fourEyes";
-import { describePayloadShape, maskAdminTransfer, maskAdminUser } from "../piiMask";
+import { maskAdminTransfer, maskAdminUser } from "../piiMask";
 import { traceTransaction, traceToCsv } from "../admin/transactionTrace";
 import { reconciliationExceptions } from "../bills/reconciliationExceptions";
 import { RECONCILIATION_REQUIRED } from "../migrate_reconciliation";
@@ -1050,11 +1046,11 @@ export async function registerRoutes(
       // Read from paymentConfig, like Swerv above, so readiness agrees with what the adapter and
       // the boot-time chain log use rather than re-deriving it from the environment here.
       vtpassEnabled: paymentConfig.vtpass.enabled,
-      allaweeEnabled: allawee.allaweeEnabled,
       /*
        * Swerv, read from paymentConfig rather than the env directly, so this agrees with the
-       * `swerv.enabled` the adapter and the startup log use. Readiness measured Allawee only,
-       * which meant it reported virtual cards as DOWN on a deployment issuing through Swerv.
+       * `swerv.enabled` the adapter and the startup log use. Readiness used to measure the
+       * previous card issuer only, which meant it reported virtual cards as DOWN on a
+       * deployment issuing through Swerv.
        */
       swervEnabled: paymentConfig.swerv.enabled,
       flutterwaveEnabled: flutterwave.flutterwaveEnabled,
@@ -3175,7 +3171,7 @@ export async function registerRoutes(
    * the presence of each individual 9PSB environment variable.
    *
    * They are also outbound-request amplifiers: every hit makes PulsePay
-   * authenticate against 9PSB or Allawee, so an anonymous caller could burn our
+   * authenticate against a provider, so an anonymous caller could burn our
    * provider quota and rate limits at will.
    *
    * The webhook ping endpoints had their `configured` flag removed for exactly
@@ -3203,29 +3199,21 @@ export async function registerRoutes(
    * by a script with a bearer token, where the cookie path is irrelevant. Express accepts an array,
    * so this is one registration serving two URLs — not a duplicate handler that can drift.
    */
-  app.get(["/api/diag/allawee", "/api/admin/diag/allawee"], isAuthenticated, isAdminMiddleware, async (_req, res) => {
-    const configured = allawee.allaweeEnabled;
-    const auth = configured
-      ? await allawee.testConnection()
-      : { ok: false, message: "not configured" };
-    res.json({ configured, authOk: auth.ok, authMessage: auth.message });
-  });
-
   /*
    * GET /api/diag/swerv — can we actually issue a card in Swerv's sandbox right now?
    *
    * ## Why this exists
    *
-   * There was a `/api/diag/allawee` for the RETIRED issuer and nothing at all for the live
-   * one. `SwervAdapter.checkProviderHealth()` was written and exposed by no route, so the only
+   * There was a diagnostic for the RETIRED issuer and nothing at all for the live one.
+   * `SwervAdapter.checkProviderHealth()` was written and exposed by no route, so the only
    * way to find out whether the sandbox credentials worked was to ask a customer to create a
    * card and read the server log afterwards.
    *
    * ## Why it answers more than "do the credentials authenticate"
    *
-   * Authenticating is the easy half. The adapter's own docblock records why: Allawee's
-   * diagnostics reported `authOk: true` while every card creation was failing, because the key
-   * authenticated fine and nothing checked further.
+   * Authenticating is the easy half. The retired issuer's diagnostic reported `authOk: true`
+   * while every card creation was failing, because the key authenticated fine and nothing
+   * checked further.
    *
    * So this reports the whole chain a card issuance depends on, and the checks are ordered the
    * way they fail:
@@ -7157,7 +7145,19 @@ export async function registerRoutes(
       bvnVerified: users.bvnVerified,
       ninVerified: users.ninVerified,
       identityStatus: users.identityStatus,
-      allaweeStatus: users.allaweeStatus,
+      /*
+       * A vendor-named card-issuer status used to be returned here and is not replaced.
+       *
+       * It named a retired issuer, no client ever read it — the mobile app declared it in
+       * its `KycStatus` type and branched on it nowhere — and it had gone stale: it was
+       * only ever written for that one issuer, so it kept reporting whatever it last said
+       * while the live card-issuer record moved on. Production held `PENDING` for a
+       * customer the issuer had APPROVED.
+       *
+       * Card eligibility has its own answer, from the issuer, in `provider_customers`
+       * (`card_eligible`), surfaced by the card routes. This endpoint is about identity
+       * KYC and does not need to speak for the issuer as well.
+       */
       kycRejectionReason: users.kycRejectionReason,
       kycStatus: users.kycStatus,
       kycDocPath: users.kycDocPath,
@@ -7181,7 +7181,7 @@ export async function registerRoutes(
     res.json(user);
   });
 
-  // POST /api/kyc/tier1 — BVN verify (9PSB) → 9PSB wallet/NUBAN → fire-and-forget Allawee customer
+  // POST /api/kyc/tier1 — BVN verify (9PSB) → 9PSB wallet/NUBAN → fire-and-forget card-issuer customer
   // `otpLimiter` here as well as on /api/kyc/verify-otp: this is the route that makes
   // 9PSB DISPATCH an OTP, so without it the send side was throttled only by the global
   // 120 req/min while the verify side was capped at 5 per 10 minutes.
@@ -7531,7 +7531,7 @@ export async function registerRoutes(
        * was a `console.warn` and a comment saying "will retry at Tier 2", so a
        * provider outage left the customer unregistered with nothing recording that it
        * had been attempted and no retry until they happened to reach the next tier.
-       * And it wrote the vendor-named `users.allawee_*` columns directly, so it could
+       * And it wrote a pair of vendor-named columns on `users` directly, so it could
        * only ever register with one issuer.
        *
        * `enqueueCardKycSync` writes a durable row instead: retried with backoff,
@@ -7554,8 +7554,8 @@ export async function registerRoutes(
       /*
        * The reason goes to the log, never to the response.
        *
-       * This returned `e.message` verbatim. The throw sites above it are 9PSB and
-       * Allawee identity calls, and a rejected identity call routinely echoes the
+       * This returned `e.message` verbatim. The throw sites above it are provider
+       * identity calls, and a rejected identity call routinely echoes the
        * submitted request back in its error body — so this handed the customer's
        * own BVN, date of birth, full name and phone number back over HTTP, in the
        * one route on the platform where all four are present at once. Anything
@@ -7567,7 +7567,7 @@ export async function registerRoutes(
     }
   });
 
-  // POST /api/kyc/address — Allawee address & document verification (Tier 2 submission)
+  // POST /api/kyc/address — address & document verification (Tier 3 submission)
   app.post("/api/kyc/address", isAuthenticated, checkSuspension, async (req: any, res) => {
     try {
       const userId = getUserId(req);
@@ -7584,19 +7584,22 @@ export async function registerRoutes(
       // admin review workflow operates identically in both environments.
       // This lets admins test the complete PENDING_REVIEW → APPROVE/REJECT cycle
       // on sandbox before going live.
-      const allaweeIsLive = process.env.ALLAWEE_API_KEY?.startsWith("live_") ?? false;
-
-      if (allaweeIsLive && user.allaweeCustomerId) {
-        // Production with Allawee: also notify Allawee of address submission
-        try {
-          await cardIssuer.verifyCardCustomerAddress({
-            customerId: user.allaweeCustomerId,
-            address, city, state, documentType, documentUrl,
-          });
-        } catch (e: any) {
-          console.warn(`[KYC Address] Allawee address submission failed (non-blocking): ${e.message}`);
-        }
-      }
+      /*
+       * ── Removed: the forward-the-address-to-the-issuer call ──────────────────
+       *
+       * This block asked whether the retired issuer's API key began with `live_` and,
+       * if so, posted the address to that issuer for its own address verification.
+       * Three reasons it is not being reimplemented against the current issuer rather
+       * than deleted:
+       *
+       *  - It was gated on a credential prefix, not on who actually issues cards. With
+       *    that key absent — as it is everywhere — the branch never ran, so no address
+       *    has been forwarded to any issuer for a long time.
+       *  - The current issuer takes the billing address with the card creation request
+       *    (`swerv/billingAddress.ts`), which is the point at which it needs one.
+       *  - Tier 3 here is PulsePay's own proof-of-address review, ending in an admin
+       *    decision. It was never the issuer's decision to make.
+       */
 
       /*
        * Save the address and record that we are now waiting on the customer's
@@ -7615,7 +7618,6 @@ export async function registerRoutes(
        */
       await db.update(users).set({
         address: `${address}, ${city}, ${state}`,
-        allaweeStatus: allaweeIsLive ? "PENDING_ADDRESS" : "PENDING_REVIEW",
         kycStatus: "AWAITING_DOCUMENT",
         updatedAt: new Date(),
       }).where(eq(users.id, userId));
@@ -8232,7 +8234,6 @@ export async function registerRoutes(
         identityStatus: users.identityStatus,
         kycDocPath: users.kycDocPath,
         address: users.address,
-        allaweeStatus: users.allaweeStatus,
         createdAt: users.createdAt,
         updatedAt: users.updatedAt,
       }).from(users).where(
@@ -9402,12 +9403,13 @@ export async function registerRoutes(
    * `webhookIpAllowlist`, which this route did not have.
    *
    * The middleware was wired to exactly one route — the generic
-   * `app.post("/api/webhooks/:provider", webhookIpAllowlist, …)` further down. Swerv and
-   * Allawee are registered ABOVE that handler so it cannot swallow their dispatch (see the note
-   * immediately above), and in gaining their own registration they silently lost the control.
+   * `app.post("/api/webhooks/:provider", webhookIpAllowlist, …)` further down. The card-issuer
+   * webhooks are registered ABOVE that handler so it cannot swallow their dispatch (see the
+   * note immediately above), and in gaining their own registration they silently lost the
+   * control.
    *
    * That is worse than an unprotected endpoint, because `/api/diag/readiness` reported
-   * `webhookIpAllowlist: "Enforced — only WEBHOOK_ALLOWED_IPS accepted"` while these two routes
+   * `webhookIpAllowlist: "Enforced — only WEBHOOK_ALLOWED_IPS accepted"` while those routes
    * accepted anything. An operator who set `WEBHOOK_IP_ALLOWLIST_ENABLED=true` believed card
    * webhooks were IP-filtered and they were not.
    *
@@ -9432,421 +9434,6 @@ export async function registerRoutes(
    *  other providers' `/ping` endpoints. Returns no configuration detail. */
   app.get("/api/webhooks/swerv/ping", (_req, res) => {
     res.json({ ok: true, provider: "swerv" });
-  });
-
-  // POST /api/webhooks/allawee — Allawee webhook for KYC approval / rejection
-  // Same gap, same fix — see the note on the Swerv route above.
-  app.post("/api/webhooks/allawee", webhookIpAllowlist, async (req: any, res) => {
-    try {
-      // HMAC-SHA256 signature verification — Allawee sends hex digest in x-allawee-signature
-      const sigHeader = (req.headers["x-allawee-signature"] ?? req.headers["x-webhook-signature"]) as string | undefined;
-      if (!sigHeader || !verifyAllaweeSignature(req.rawBody as Buffer, sigHeader)) {
-        console.warn("[Allawee Webhook] Rejected — missing or invalid signature");
-        /*
-         * Record it. Every other webhook logs a rejected signature as a security
-         * event; this one only wrote a console line, so somebody probing the card
-         * provider's webhook was invisible to `security_events`, to the admin
-         * failure diagnostics and to the critical-alert email — while the same
-         * probe against 9PSB or the email webhook would have paged someone.
-         */
-        logSecurityEvent("webhook_signature_fail", {
-          ipAddress: getClientIp(req),
-          endpoint: "/api/webhooks/allawee",
-          details: sigHeader
-            ? "Allawee webhook HMAC did not match"
-            : "Allawee webhook arrived with no signature header",
-        }).catch(() => {});
-        { res.status(401).json({ message: "Invalid webhook signature" }); return; }
-      }
-
-      const { event, data } = req.body;
-      /*
-       * Field NAMES and value shapes, never the values.
-       *
-       * This was `JSON.stringify(data).slice(0, 200)`, and it was the only place in
-       * the codebase where a whole provider object reached a log unscrubbed. The
-       * first 200 characters of a JSON object are its top-level fields, and
-       * Allawee's `customer.kyc.*` and `card.*` events carry customer identity and
-       * card fields — so a routine card-provider delivery wrote customer PII into
-       * the log, where it then inherits the log's retention rather than the
-       * database's.
-       *
-       * Nothing is lost. What made this line useful was knowing WHICH fields a
-       * delivery carried when reconciling an event against Allawee's docs, and that
-       * is exactly what the shape gives. Same convention as the `open_wallet`
-       * request diagnostic in psb-waas.ts, which documents the reasoning at length.
-       */
-      console.log(`[Allawee Webhook] event=${event} payload=${describePayloadShape(data)}`);
-
-      /*
-       * Replay protection for the NON-money events.
-       *
-       * Card debits were already deduped through `card_webhook_events`, but the KYC
-       * approval/rejection and card-status events had nothing — and Allawee's
-       * signature covers only the body, with no timestamp and no nonce. A captured
-       * signed `customer.kyc.approved` body was therefore replayable indefinitely:
-       * after compliance revoked someone's Tier 2, the same recorded request would
-       * silently restore it, and a captured `card.activated` would un-freeze a card
-       * an admin had frozen for fraud.
-       *
-       * The same UNIQUE(event_key) table is reused, so a duplicate is a constraint
-       * violation rather than a read-then-write race.
-       */
-      const dedupeSubject =
-        data?.customerId ?? data?.id ?? data?.cardId ?? data?.card_id ?? data?.card?.id ?? "unknown";
-      /*
-       * Fall back to a hash of the exact signed body when the payload carries no
-       * reference of its own.
-       *
-       * The dedupe was `if (event && !isMoneyEvent && dedupeRef)` — so a payload
-       * with no reference, transaction id, event id or timestamp skipped replay
-       * protection entirely. Allawee's signature covers only the body, with no
-       * nonce and no timestamp, which means a captured signed body is valid
-       * forever. Those two facts together made an unreferenced
-       * `customer.kyc.approved` replayable indefinitely: restore a Tier 2 that
-       * compliance had revoked, or reactivate a card frozen for fraud, by
-       * re-sending a request recorded once.
-       *
-       * The body hash is exactly the right key here: the signature is over the
-       * body, so two deliveries an attacker cannot distinguish are two deliveries
-       * we cannot distinguish either — and replaying requires byte-identical
-       * content, which this catches. A genuine repeat event from Allawee always
-       * differs somewhere (a timestamp, a status), so this does not suppress real
-       * ones.
-       */
-      const dedupeRef =
-        data?.reference ?? data?.transactionId ?? data?.transaction_id ?? data?.eventId ??
-        data?.timestamp ?? data?.updatedAt ?? data?.createdAt ??
-        `body:${createHash("sha256").update((req.rawBody as Buffer) ?? Buffer.from("")).digest("hex").slice(0, 32)}`;
-      const isMoneyEvent =
-        event === "card.transaction.created" || event === "card.transaction.approved" ||
-        event === "card.debit" || event === "transaction.debit";
-      if (event && !isMoneyEvent) {
-        const stateEventKey = `${event}:${dedupeSubject}:${dedupeRef}`;
-        try {
-          await db.execute(sql`
-            INSERT INTO card_webhook_events (event_key, event_type, card_id)
-            VALUES (${stateEventKey}, ${String(event)}, ${String(dedupeSubject)})
-          `);
-        } catch {
-          console.log(`[Allawee Webhook] Duplicate ${event} for ${dedupeSubject} ignored (replay)`);
-          logSecurityEvent("webhook_replay_attempt", {
-            ipAddress: getClientIp(req),
-            endpoint: "/api/webhooks/allawee",
-            details: `Replay of ${event} for ${dedupeSubject}`,
-          }).catch(() => {});
-          { res.json({ ok: true, duplicate: true }); return; }
-        }
-      }
-
-      if (event === "customer.kyc.approved" || event === "customer.approved") {
-        const customerId = data?.customerId || data?.id;
-        if (!customerId) { res.json({ ok: true }); return; }
-
-        const [user] = await db.select().from(users).where(eq(users.allaweeCustomerId, customerId));
-        if (!user) { res.json({ ok: true }); return; }
-
-        /*
-         * Ask Allawee before raising a tier.
-         *
-         * This granted Tier 2 on the strength of the signature alone — the only
-         * privileged write in the whole webhook surface with no server-to-server
-         * re-confirmation. Every money event goes through
-         * handleInboundWebhook's mandatory `confirm()` step for exactly this
-         * reason, and a KYC tier is not a smaller decision than a credit: Tier 2
-         * lifts the balance cap and unlocks USD card issuance.
-         *
-         * A signature proves the body was authored by someone holding the shared
-         * key. It does not prove the customer passed verification, and it cannot
-         * prove the body is not one we have seen before. So we ask the source of
-         * truth, and grant only what it reports.
-         *
-         * If Allawee is unreachable we refuse to grant and let Allawee retry —
-         * failing closed on a privilege escalation is the cheap direction, because
-         * the customer is either approved (and the retry lands) or they are not.
-         */
-        let allaweeConfirmedApproved = false;
-        let allaweeConfirmationNote = "";
-        try {
-          const remote = await cardIssuer.getCardCustomer(String(customerId));
-          const remoteStatus = String(
-            (remote as any)?.status ?? (remote as any)?.kycStatus ?? (remote as any)?.verificationStatus ?? "",
-          ).toUpperCase();
-          allaweeConfirmedApproved = remoteStatus === "APPROVED" || remoteStatus === "VERIFIED" || remoteStatus === "ACTIVE";
-          allaweeConfirmationNote = remoteStatus || "no status field";
-        } catch (err: any) {
-          allaweeConfirmationNote = `unreachable: ${scrubProviderMessage(String(err?.message ?? ""))}`;
-        }
-
-        if (!allaweeConfirmedApproved) {
-          console.warn(
-            `[Allawee Webhook] kyc.approved for customer ${customerId} NOT confirmed by Allawee ` +
-              `(${allaweeConfirmationNote}) — tier unchanged.`,
-          );
-          logSecurityEvent("kyc_bypass_attempt", {
-            userId: user.id,
-            ipAddress: getClientIp(req),
-            endpoint: "/api/webhooks/allawee",
-            severity: "high",
-            details: `customer.kyc.approved could not be confirmed with Allawee (${allaweeConfirmationNote}) — Tier 2 refused`,
-          }).catch(() => {});
-          { res.json({ ok: true, confirmed: false }); return; }
-        }
-
-        await db.update(users).set({
-          // GREATEST, so a webhook can never demote a customer who has already
-          // reached Tier 3 through the admin review workflow.
-          kycTier: sql`GREATEST(${users.kycTier}, 2)`,
-          allaweeStatus: "APPROVED",
-          kycRejectionReason: null,
-          updatedAt: new Date(),
-        }).where(eq(users.id, user.id));
-
-        // Notify user
-        emailUser(user.id, "🎉 Tier 2 Verified — Full Access Unlocked",
-          `<p>Hi ${user.firstName || "there"},</p><p>Your full identity verification (Tier 2) has been approved! You now have access to USD virtual cards with higher limits.</p><p>Thank you,<br/>PulsePay Team</p>`);
-
-        console.log(`[Allawee Webhook] KYC approved → Tier 2 for user ${user.id}`);
-      }
-
-      if (event === "customer.kyc.rejected" || event === "customer.rejected") {
-        const customerId = data?.customerId || data?.id;
-        const reason = data?.reason || data?.rejectionReason || "Verification could not be completed";
-        if (!customerId) { res.json({ ok: true }); return; }
-
-        const [user] = await db.select().from(users).where(eq(users.allaweeCustomerId, customerId));
-        if (!user) { res.json({ ok: true }); return; }
-
-        await db.update(users).set({
-          allaweeStatus: "FAILED",
-          kycRejectionReason: reason,
-          updatedAt: new Date(),
-        }).where(eq(users.id, user.id));
-
-        emailUser(user.id, "KYC Verification Update",
-          `<p>Hi ${user.firstName || "there"},</p><p>Your Tier 2 verification was unsuccessful: <strong>${reason}</strong></p><p>Please contact support if you need assistance.</p><p>PulsePay Team</p>`);
-
-        console.log(`[Allawee Webhook] KYC rejected for user ${user.id}: ${reason}`);
-      }
-
-      /*
-       * Card STATUS events — keep the issuer and our DB in agreement.
-       *
-       * Nothing previously consumed card-status events, and no job polled the
-       * provider, so an issuer-initiated block, fraud freeze, expiry or
-       * cancellation never reached our database: the customer could be shown an
-       * "active" card the issuer had already stopped.
-       *
-       * The provider's vocabulary is normalised (never cast blindly), and a
-       * terminated card is never walked back to active — termination is final.
-       */
-      if (
-        event === "card.status.changed" || event === "card.updated" ||
-        event === "card.blocked" || event === "card.frozen" ||
-        event === "card.unblocked" || event === "card.activated" ||
-        event === "card.terminated" || event === "card.cancelled" ||
-        event === "card.canceled" || event === "card.deleted" || event === "card.expired"
-      ) {
-        const statusCardId = data?.cardId || data?.card_id || data?.card?.id;
-        const reportedRaw =
-          data?.status ?? data?.cardStatus ?? data?.card?.status ??
-          // Fall back to the event name when no explicit status is supplied.
-          event.replace(/^card\./, "");
-        const normalized = normalizeProviderCardStatus(reportedRaw);
-
-        if (!statusCardId) { res.json({ ok: true }); return; }
-
-        const [statusCard] = await db.select().from(virtualCards)
-          .where(eq(virtualCards.cardId, statusCardId));
-        if (!statusCard) { res.json({ ok: true }); return; }
-
-        if (!normalized) {
-          // Unknown vocabulary: record what the issuer said, change nothing else.
-          console.warn(`[Allawee Webhook] Unmapped card status "${String(reportedRaw)}" for ${statusCardId}`);
-          await storage.updateVirtualCard(statusCardId, {
-            providerStatus: String(reportedRaw).slice(0, 64),
-            statusSyncedAt: new Date(),
-          } as any);
-          res.json({ ok: true });
-          return;
-        }
-
-        const patch: Record<string, unknown> = {
-          providerStatus: String(reportedRaw).slice(0, 64),
-          statusSyncedAt: new Date(),
-          updatedAt: new Date(),
-        };
-        if (canTransition(statusCard.status, normalized)) {
-          patch.status = normalized;
-        } else {
-          console.warn(
-            `[Allawee Webhook] Refusing ${statusCard.status} → ${normalized} for ${statusCardId}: ` +
-            "termination is final.",
-          );
-        }
-        await storage.updateVirtualCard(statusCardId, patch as any);
-
-        if (patch.status && patch.status !== statusCard.status) {
-          const label = normalized === "terminated"
-            ? "Your card was terminated by the issuer."
-            : normalized === "frozen"
-              ? "Your card was blocked by the issuer."
-              : "Your card is active again.";
-          /*
-           * Gains push, which it never had — an in-app row only, which a customer
-           * sees the next time they open the app rather than when their card stops
-           * working. On the `security` channel because a card being blocked is not
-           * something to batch with promotions.
-           *
-           * Deduped on the destination status rather than the event: the provider can
-           * resend the same status, and this block only runs when the status actually
-           * changed, so one notification per distinct transition is correct.
-           */
-          void notifyUser({
-            userId: statusCard.userId,
-            title: "Card status updated",
-            body: label,
-            type: "alert",
-            channelId: "security",
-            data: { url: "/cards" },
-            dedupeKey: `card-status:${statusCardId}:${String(patch.status)}`,
-          });
-        }
-        console.log(`[Allawee Webhook] Card ${statusCardId} status → ${patch.status ?? statusCard.status}`);
-        res.json({ ok: true });
-        return;
-      }
-
-      // Card spend / debit event — record transaction + notify user
-      if (event === "card.transaction.created" || event === "card.transaction.approved" || event === "card.debit" || event === "transaction.debit") {
-        const cardIdFromEvent = data?.cardId || data?.card_id || data?.card?.id;
-        const rawAmount = parseFloat(data?.amount || data?.amount_usd || data?.debitAmount || "0");
-        const currency = (data?.currency || "USD").toUpperCase();
-        const description = data?.description || data?.narration || data?.merchant || "Card purchase";
-
-        if (!cardIdFromEvent || rawAmount <= 0) { res.json({ ok: true }); return; }
-
-        const [card] = await db.select().from(virtualCards).where(eq(virtualCards.cardId, cardIdFromEvent));
-        if (!card) { res.json({ ok: true }); return; }
-
-        /*
-         * IDEMPOTENCY. This handler had none: a replayed card.debit deducted the
-         * balance a second time and inserted a duplicate card_transactions row.
-         * Providers retry, so replays are expected, not exceptional.
-         *
-         * The key prefers the provider's own reference and otherwise derives a
-         * stable fingerprint from the event. A duplicate insert violates the
-         * UNIQUE constraint, which we treat as "already processed".
-         */
-        const providerRef =
-          data?.reference ?? data?.transactionId ?? data?.transaction_id ??
-          data?.id ?? data?.rrn ?? null;
-        const eventKey = providerRef
-          ? `${event}:${providerRef}`
-          : `${event}:${cardIdFromEvent}:${rawAmount}:${data?.timestamp ?? data?.createdAt ?? ""}`;
-        try {
-          await db.execute(sql`
-            INSERT INTO card_webhook_events (event_key, event_type, card_id)
-            VALUES (${eventKey}, ${event}, ${cardIdFromEvent})
-          `);
-        } catch {
-          console.log(`[Allawee Webhook] Duplicate ${event} for ${cardIdFromEvent} ignored`);
-          res.json({ ok: true, duplicate: true });
-          return;
-        }
-
-        // Update card balance (deduct spend)
-        const currentBalance = parseFloat(card.balance);
-        const newBalance = Math.max(0, currentBalance - rawAmount);
-        await storage.updateVirtualCard(cardIdFromEvent, { balance: newBalance.toFixed(2) as any });
-
-        // Record card transaction
-        await db.insert(cardTransactions).values({
-          cardId: cardIdFromEvent,
-          userId: card.userId,
-          amount: String(rawAmount),
-          currency,
-          type: "DEBIT",
-          status: "SUCCESS",
-          description,
-          providerRef: providerRef ? String(providerRef) : null,
-        } as any);
-
-        /*
-         * Notify the customer of the spend.
-         *
-         * DELIBERATELY THE LAST THING, AND DELIBERATELY NOT AWAITED.
-         *
-         * Everything above has already happened: the duplicate gate
-         * (card_webhook_events), the balance deduction, and the card_transactions
-         * insert. Those are the money operations and they are complete before this
-         * line. Nothing here can roll them back — `notifyUser` opens no transaction,
-         * takes no lock, and makes no network call; it writes the in-app row and
-         * queues a row in push_outbox for the worker.
-         *
-         * `notifyUser` also cannot throw. That matters more than it looks: an
-         * exception escaping here would become a 500 from this webhook, and Allawee
-         * retries a 500 — so a failure to write a *notification* would produce
-         * repeated webhook deliveries against a balance that had already moved. The
-         * `void` states at the call site that the result is not awaited.
-         *
-         * `dedupeKey` reuses `eventKey`, the idempotency key computed above from the
-         * provider reference. So duplicate suppression holds twice over,
-         * independently: card_webhook_events stops the handler re-running, and
-         * UNIQUE(push_outbox.dedupe_key) stops a second enqueue even if it did.
-         *
-         * One call replaces two. The previous pair wrote different words for the same
-         * event — "deducted from your USD card" in-app against "charged —" in the
-         * push — because nothing tied them together.
-         */
-        const spendLabel = currency === "NGN" ? `₦${rawAmount.toLocaleString("en-NG")}` : `$${rawAmount.toFixed(2)}`;
-        void notifyUser({
-          userId: card.userId,
-          title: "Card Spend 💳",
-          body: `${spendLabel} deducted from your ${currency} card. ${description}`,
-          type: "alert",
-          channelId: "transactions",
-          data: { url: "/cards" },
-          dedupeKey: `card-spend:${eventKey}`,
-        });
-
-        console.log(`[Allawee Webhook] Card spend: ${cardIdFromEvent} −${rawAmount} ${currency}`);
-      }
-
-      // ── Compliance audit logging (via abstraction layer) ─────────────────
-      setImmediate(async () => {
-        try {
-          const isKycFailure = event === "customer.kyc.rejected" || event === "customer.rejected";
-          const customerId = data?.customerId || data?.id;
-          if (isKycFailure && customerId) {
-            const [userRow] = await db
-              .select({ id: users.id })
-              .from(users)
-              .where(eq(users.allaweeCustomerId, customerId));
-            if (userRow) {
-              await handleVerificationFailure(userRow.id, "CARD_PROVIDER", {
-                event,
-                customerId,
-                reason: data?.reason ?? "Allawee KYC rejected",
-              });
-            }
-          } else {
-            await logComplianceAudit({
-              actorId: customerId ?? "unknown",
-              actionType: "WEBHOOK_RECEIVED",
-              provider: "CARD_PROVIDER",
-              payload: { event, customerId, dataKeys: Object.keys(data ?? {}) },
-              severity: "INFO",
-            });
-          }
-        } catch (_) {}
-      });
-
-      res.json({ ok: true });
-    } catch (e: any) {
-      console.error("[Allawee Webhook] Error:", e);
-      internalError(res, e);
-    }
   });
 
   // ── Virtual Account Routes (9PSB open_wallet) ───────────────────────────────
@@ -10428,7 +10015,7 @@ export async function registerRoutes(
    * Express matches in registration order, and `/api/webhooks/:provider` below resolves its slug
    * through `webhooks/registry.ts` — which is the INBOUND BANK CREDIT pipeline. A VTpass callback is
    * not an inbound credit, and letting it reach `handleInboundWebhook` would point a bill-vend
-   * notification at the wallet-crediting path. Same ordering constraint as the Swerv and Allawee
+   * notification at the wallet-crediting path. Same ordering constraint as the card-issuer
    * routes above, for a more serious reason.
    *
    * ── WHY THIS IS SAFE DESPITE HAVING NO AUTHENTICATION ──────────────────────
@@ -11462,7 +11049,7 @@ export async function registerRoutes(
     res.json(transfers);
   });
 
-  // ── Virtual Card Routes (Allawee) ───────────────────────────────────────────
+  // ── Virtual Card Routes ───────────────────────────────────────────
 
   /**
    * Strip payment credentials from a card row before it leaves the server.
@@ -12133,16 +11720,14 @@ export async function registerRoutes(
       /*
        * Resolved per (user, ISSUER) rather than per user.
        *
-       * This condition used to be `!user.allaweeCustomerId`, which asks "does this
-       * user have an Allawee id?" — the wrong question the moment a currency can
-       * be routed to a different issuer. A user who already held an Allawee card
-       * would satisfy it and be skipped, so their first card at a new issuer would
+       * This condition used to name one vendor's customer-id column, which asks "does
+       * this user have an id at THAT issuer?" — the wrong question the moment a currency
+       * can be routed to a different one. A user who already held a card at the old
+       * issuer would satisfy it and be skipped, so their first card at a new issuer would
        * fail with "no customer id at this provider" and nothing would explain why.
        *
        * `ensureCardCustomer` asks the right question and records the answer in
-       * `provider_customers`, keyed by the issuer actually about to be called. For
-       * Allawee it also dual-writes the legacy `users.allawee_*` columns, so the
-       * KYC routes and the Allawee webhook's owner lookup keep working unchanged.
+       * `provider_customers`, keyed by the issuer actually about to be called.
        */
       if (cardIssuer.cardIssuingConfigured(normalizedCurrency) && !cardAdapter.CARDS_ARE_FABRICATED) {
         try {
@@ -12156,9 +11741,6 @@ export async function registerRoutes(
               bvn: bvnPlain, dateOfBirth: readDateOfBirth(fu) ?? "", phone: fu?.phone ?? "",
             },
           });
-          // Keep the in-memory user object consistent for the rest of this request
-          // on the Allawee path, where other code still reads this field.
-          if (ensured.provider === "allawee") (user as any).allaweeCustomerId = ensured.customerId;
           if (ensured.created) {
             console.log(
               `[Cards] Card-issuer customer created on-demand before card at ${ensured.provider}: ${ensured.customerId}`,
@@ -12381,8 +11963,8 @@ export async function registerRoutes(
            *
            * Fabricated cards deliberately record no provider: they exist at no
            * issuer, which is exactly what `lifecycle.isProviderBackedCard`
-           * already assumes from their MOCK-/PENDING- prefix. Writing "allawee"
-           * on one would assert a relationship that does not exist.
+           * already assumes from their MOCK-/PENDING- prefix. Writing an issuer
+           * name on one would assert a relationship that does not exist.
            */
           provider: cardAdapter.CARDS_ARE_FABRICATED
             ? undefined
@@ -12465,24 +12047,15 @@ export async function registerRoutes(
        * gateway failure so the client can tell "the issuer refused" from "we
        * broke".
        */
-      if (e instanceof AllaweeError) {
-        recordProviderFailure("allawee", e.operation, e);
-        console.error(`[Cards] Issuer refused card creation:`, e.status, e.message, e.detail ?? "");
-        res.status(502).json({
-          code: "ISSUER_REJECTED",
-          message: "The card issuer could not create this card right now. Please try again later or contact support.",
-        });
-        return;
-      }
       /*
-       * Every other issuer reports failure as a `PaymentError`.
+       * Issuers report failure as a `PaymentError`.
        *
-       * This branch used to test only `AllaweeError`, so an issuer that maps its
-       * failures through the unified hierarchy — which the adapter contract
-       * requires, and which Swerv's adapter does — produced an unclassified 500
-       * with no `recordProviderFailure` entry. That is precisely the blindness
-       * docs/allawee-integration-gap.md was written about: a provider refusing
-       * every card while the diagnostics showed nothing.
+       * This branch used to test the retired issuer's own error class FIRST, so an issuer
+       * that maps its failures through the unified hierarchy — which the adapter contract
+       * requires, and which Swerv's adapter does — fell past it and produced an
+       * unclassified 500 with no `recordProviderFailure` entry. That was the blindness
+       * that let a provider refuse every card while the diagnostics showed nothing, and
+       * the vendor-specific branch went with the vendor.
        *
        * The customer still gets the generic sentence. A provider's rejection reason
        * is not theirs to act on and can echo their own data back at them.
@@ -12512,7 +12085,7 @@ export async function registerRoutes(
    * own card teaches them not to bother.
    *
    * All the sequencing lives in cards/lifecycle.ts. The important guarantee is
-   * that the card is left UNUSABLE even if Allawee cannot be reached: the status
+   * that the card is left UNUSABLE even if the issuer cannot be reached: the status
    * goes to `freeze_pending`, which `isUsable()` refuses, and the reconciler keeps
    * retrying. We never tell the customer the card is frozen unless the issuer has
    * confirmed it.
@@ -12648,7 +12221,7 @@ export async function registerRoutes(
   /**
    * DELETE /api/cards/:cardId — TERMINATE the card at the issuer.
    *
-   * This is irreversible. Allawee's termination IS an HTTP DELETE /cards/{id};
+   * This is irreversible. the issuer's termination IS an HTTP DELETE /cards/{id};
    * there is no cancel/close/reactivate operation, so a terminated card can never
    * come back. Ordering therefore matters absolutely:
    *
@@ -12727,7 +12300,7 @@ export async function registerRoutes(
       if (!termination.ok) {
         /*
          * The card is in `termination_pending` and therefore already unusable, but
-         * we must NOT report it terminated. Allawee's DELETE is the only
+         * we must NOT report it terminated. the issuer's DELETE is the only
          * termination operation and it is irreversible, so claiming success we
          * have not been given would leave a live card at the issuer that PulsePay
          * has stopped tracking.
@@ -12934,7 +12507,7 @@ export async function registerRoutes(
        * ORDER OF OPERATIONS: take the customer's naira FIRST, then fund at the
        * issuer.
        *
-       * This was the other way round. `fundCardUsd` calls Allawee and only then
+       * This was the other way round. `fundCardUsd` calls the issuer and only then
        * was `debitWallet` invoked — so a customer with an insufficient balance had
        * their card funded at the issuer and was never charged for it. The wallet
        * debit threw, the request 400'd, and the card carried real spendable USD
@@ -13035,7 +12608,15 @@ export async function registerRoutes(
           });
           return;
         }
-        recordProviderFailure("allawee", "fundVirtualCard", issuerErr);
+        /*
+         * Labelled by the ROLE, not by a hardcoded vendor.
+         *
+         * This named one vendor as a string literal, which stayed put while the
+         * issuer changed, so every funding failure was filed under a provider that was never
+         * called. The diagnostics then showed zero failures for the issuer actually refusing
+         * them, which is the exact blindness the provider-failure log exists to remove.
+         */
+        recordProviderFailure(cardIssuer.cardIssuerName("USD"), "fundVirtualCard", issuerErr);
         res.status(502).json({
           code: "ISSUER_REFUSED",
           message: "The card issuer could not complete this funding. You have not been charged.",
@@ -13096,7 +12677,7 @@ export async function registerRoutes(
            * and the customer ends up with double the balance PulsePay bought. The webhook now
            * looks for this `providerRef` and treats a match as already recorded.
            *
-           * Null for an issuer that returns no transaction envelope (Allawee), which is exactly
+           * Null for an issuer that returns no transaction envelope, which is exactly
            * the behaviour that existed before: no key, no dedupe, same as always.
            */
           providerRef: fundingReceipt.providerTransactionId,
@@ -13135,7 +12716,7 @@ export async function registerRoutes(
        * up, which reads as two debits.
        *
        * Falls back to the card plus the credited balance when the issuer returns no envelope
-       * (Allawee), which is deterministic for one funding: the post-credit balance is the
+       * which is deterministic for one funding: the post-credit balance is the
        * result of this specific top-up, so a replay computes the same key while a genuinely
        * separate funding lands on a different balance.
        */
@@ -13951,12 +13532,12 @@ export async function registerRoutes(
        * Lockout after 3 wrong attempts.
        *
        * This used to be a bare `db.update(virtualCards).set({ status: "frozen" })`
-       * with NO Allawee call at all. The customer was told the card was frozen
+       * with no issuer call at all. The customer was told the card was frozen
        * while it remained unblocked at the issuer — so the card was still spendable
        * by exactly the person who had just been brute-forcing its PIN. That is the
        * worst possible instance of local/provider divergence.
        *
-       * It now goes through the lifecycle service, which blocks the card at Allawee
+       * It now goes through the lifecycle service, which blocks the card at the issuer
        * and records PIN_LOCKOUT as the reason so the customer cannot simply
        * unfreeze it from the same session.
        */
@@ -14008,7 +13589,7 @@ export async function registerRoutes(
 
       if (newAttempts >= CARD_PIN_ATTEMPT_LIMIT) {
         /*
-         * Freeze through the lifecycle service, which blocks the card at Allawee.
+         * Freeze through the lifecycle service, which blocks the card at the issuer.
          *
          * This branch used to write `status: "frozen"` straight to our own table.
          * The docblock above describes that exact defect as fixed — but only the
@@ -15014,9 +14595,18 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
         enabled: flutterwave.flutterwaveEnabled,
         isLive: flutterwave.flutterwaveIsLive,
       },
+      /*
+       * The CURRENT card issuer, read from paymentConfig.
+       *
+       * This used to pass the RETIRED issuer's credentials, so `cardIssuerMode` reported
+       * "disabled" on a deployment issuing cards perfectly well through Swerv, and the
+       * mixed-environment warning — live issuing keys alongside a test-mode funding bypass
+       * — could never fire, because the flags it examined belonged to a provider nobody
+       * called.
+       */
       {
-        enabled: allawee.allaweeEnabled,
-        isLive: (process.env.ALLAWEE_API_KEY ?? "").startsWith("live_"),
+        enabled: paymentConfig.swerv.enabled,
+        isLive: paymentConfig.swerv.isLive,
       },
       {
         provider: StorageService.providerName,
@@ -15671,26 +15261,16 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
   app.get("/api/admin/integrations/status", isAuthenticated, isAdminMiddleware, async (_req, res) => {
     const ipWhitelistEnabled = process.env.WEBHOOK_IP_ALLOWLIST_ENABLED === "true";
 
-    // Non-blocking live ping to Allawee — confirms key is valid and API is reachable
-    let allaweeReachable: boolean | null = null;
-    let allaweeError: string | null = null;
-    if (allawee.allaweeEnabled) {
-      try {
-        // Fetch cards for an intentionally-nonexistent userId: a 404 still means the
-        // API key was accepted; any 401/403 means the key is wrong/revoked.
-        const r = await fetch(`${process.env.ALLAWEE_BASE_URL || "https://api.allawee.com"}/v1/cards?userId=_ping_`, {
-          headers: { Authorization: `Bearer ${process.env.ALLAWEE_API_KEY}` },
-          signal: AbortSignal.timeout(8000),
-        });
-        // 200 (empty list) or 404 (no cards) → key authenticated ✅
-        // 401 / 403 → key rejected ❌
-        allaweeReachable = r.status !== 401 && r.status !== 403;
-        if (!allaweeReachable) allaweeError = `API key rejected (HTTP ${r.status})`;
-      } catch (e: any) {
-        allaweeReachable = false;
-        allaweeError = e.message || "Network error";
-      }
-    }
+    /*
+     * The retired issuer's live reachability ping used to run here.
+     *
+     * It is not reimplemented for the current issuer, and that is deliberate rather than an
+     * omission: `GET /api/diag/swerv` already answers the same question properly. It goes
+     * further than "did the credentials authenticate" — which is exactly the check that
+     * reported the previous issuer as healthy while every card creation was failing — and
+     * this endpoint is a configuration snapshot, not a prober. Making an outbound provider
+     * call from a page an admin refreshes is also how a rate limit gets spent.
+     */
 
     res.json({
       psb: {
@@ -15714,11 +15294,22 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
           ? "Enforced — only WEBHOOK_ALLOWED_IPS accepted"
           : "OPEN — all IPs accepted (signature verification is the control)",
       },
-      allawee: {
-        enabled: allawee.allaweeEnabled,
-        mockMode: !allawee.allaweeEnabled,
-        reachable: allaweeReachable,
-        error: allaweeError,
+      cardIssuer: {
+        enabled: paymentConfig.swerv.enabled,
+        role: "virtual cards — USD and NGN issuance, freeze/unfreeze/terminate",
+        mode: paymentConfig.swerv.isLive ? "production" : "sandbox",
+        /*
+         * Reported from the platform flag, not from "is the issuer configured".
+         *
+         * The old key here was `mockMode: !<vendor>Enabled`, which conflated "no credentials"
+         * with "fabricating cards". Those are opposite behaviours: without credentials
+         * issuance FAILS, and fabrication requires ALLOW_MOCK_CARDS to be set explicitly.
+         * An admin reading `mockMode: true` off a deployment with no key would conclude the
+         * cards on screen were fake when there were none.
+         */
+        fabricatingCards: cardAdapter.CARDS_ARE_FABRICATED,
+        webhookPath: "/api/webhooks/swerv",
+        liveHealthCheck: "GET /api/admin/diag/swerv",
       },
       /*
        * Reported by capability, not by vendor. The key `resend` is kept so the
@@ -16578,7 +16169,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
                * clear signal AND time to act. The card remains selectable by this
                * cron, which is what makes termination reachable.
                *
-               * This used to write `status: 'frozen'` FIRST and then call Allawee
+               * This used to write `status: 'frozen'` FIRST and then call the issuer
                * inside a try whose catch was a console.error — so a provider outage
                * left the card recorded as frozen in PulsePay while it was still
                * live at the issuer, with no alert and nothing to reconcile from.
@@ -16653,7 +16244,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
               }
 
               // Same inversion as the freeze branch: termination is irreversible at
-              // Allawee, so PulsePay must not record it until the issuer confirms.
+              // the issuer, so PulsePay must not record it until the issuer confirms.
               await db.update(virtualCards).set({ nsfDay: stageDay }).where(eq(virtualCards.id, card.id));
               await cardLifecycle.transition({
                 cardId: card.cardId,
@@ -16770,7 +16361,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
   })();
 
   /*
-   * ── Card ↔ Allawee reconciliation cron ────────────────────────────────────
+   * ── Card ↔ issuer reconciliation cron ────────────────────────────────────
    *
    * The mechanism that makes "fail into a pending state" recoverable instead of
    * permanent. Any card whose sync status is not CONFIRMED, or which is stuck in a
@@ -16779,7 +16370,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
    *   - the operation actually landed and the response was lost → settled, no
    *     second provider call
    *   - the provider genuinely has not moved → the operation is re-issued
-   *     (block/unblock are idempotent at Allawee, and a deleted card stays deleted)
+   *     (block/unblock are idempotent at the issuer, and a deleted card stays deleted)
    *   - the provider disagrees with a settled state → the issuer is authoritative
    *     about its own card, so PulsePay is corrected and a divergence event raised
    *
@@ -18642,108 +18233,6 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
           return;
         }
         internalError(res, e, "Failed to simulate the upgrade webhook");
-      }
-    },
-  );
-
-  /*
-   * POST /api/admin/diag/swerv/simulate-card-webhook
-   *
-   * Replay one of Swerv's card webhooks against our own endpoint. Non-production only.
-   * See ../swervWebhookSimulator.ts for the full reasoning.
-   *
-   * Swerv's sandbox cannot trigger `card.transaction` or `card.charges`; their team injects
-   * test events on request, and their only self-service simulator is for collection accounts,
-   * which PulsePay does not integrate. That left the WITHDRAW settlement — the ONLY
-   * authoritative confirmation that a card withdrawal succeeded, and the thing that credits
-   * the customer — never executed against a real delivery. Same for the decline-fee charge and
-   * a declined transaction feeding the protective freeze.
-   *
-   * Body: { event, cardId, feeAmount?, amount?, merchant?, currency? }
-   *   event: "withdraw_completed" | "withdraw_failed" | "decline_fee" | "transaction_declined"
-   *
-   * Unlike the 9PSB simulator this DOES include a money event, and the reason it is safe is
-   * structural rather than a judgement: a WITHDRAW settlement cannot create value. The
-   * simulator looks the pending withdrawal up and refuses when there is not one, and
-   * `matchPendingWithdrawal` independently refuses an inflated amount or a mismatched issuer
-   * transaction. So it can only advance a withdrawal a real customer already authorised, at
-   * the amount already debited from their card.
-   */
-  const SIMULATABLE_SWERV_EVENTS = [
-    "withdraw_completed",
-    "withdraw_failed",
-    "decline_fee",
-    "transaction_declined",
-  ] as const;
-
-  app.post(
-    "/api/admin/diag/swerv/simulate-card-webhook",
-    isAuthenticated,
-    isSuperAdminMiddleware,
-    async (req: any, res) => {
-      try {
-        const event = String(req.body?.event ?? "");
-        if (!(SIMULATABLE_SWERV_EVENTS as readonly string[]).includes(event)) {
-          res.status(400).json({
-            code: "UNSUPPORTED_EVENT",
-            message: `event must be one of: ${SIMULATABLE_SWERV_EVENTS.join(", ")}.`,
-          });
-          return;
-        }
-
-        const cardId = String(req.body?.cardId ?? "").trim();
-        if (!cardId) {
-          res.status(400).json({ code: "CARD_ID_REQUIRED", message: "cardId is required." });
-          return;
-        }
-
-        /*
-         * Audited BEFORE the delivery, not after.
-         *
-         * This writes a row into `card_webhook_events` that looks like a genuine Swerv
-         * delivery. The audit entry is the only thing distinguishing "we replayed this" from
-         * "the issuer sent this", so it must exist even if the simulated delivery then fails.
-         */
-        await auditLog(req, "ADMIN_SWERV_WEBHOOK_SIMULATED", "card", cardId, {
-          event,
-          feeAmount: req.body?.feeAmount,
-          amount: req.body?.amount,
-        });
-
-        const result = await simulateSwervCardWebhook({
-          event: event as (typeof SIMULATABLE_SWERV_EVENTS)[number],
-          cardId,
-          feeAmount: req.body?.feeAmount !== undefined ? Number(req.body.feeAmount) : undefined,
-          amount: req.body?.amount !== undefined ? Number(req.body.amount) : undefined,
-          /*
-           * The switch between the two decline branches. Omitted leaves the failure UNKNOWN
-           * and unbilled; a positive value makes it BILLABLE and charges the customer
-           * PulsePay's failed-transaction fee. Both need exercising, and only one of them
-           * takes money from anybody.
-           */
-          providerCharge:
-            req.body?.providerCharge !== undefined ? Number(req.body.providerCharge) : undefined,
-          merchant: req.body?.merchant,
-          currency: req.body?.currency,
-        });
-
-        res.json({
-          ...result,
-          note:
-            "Delivered to this server's own /api/webhooks/swerv over the loopback with a real " +
-            "X-SWERV-SECRET, so the shared-secret check, the IP allowlist, the " +
-            "card_webhook_events idempotency mutex and the claim/release semantics all ran. " +
-            "Only the caller differs from a genuine Swerv delivery. Compare `payload` against " +
-            "the next real delivery to confirm the shape, and re-post the same body to verify " +
-            "it is deduplicated rather than processed twice.",
-        });
-      } catch (e: any) {
-        if (e instanceof SwervSimulationRefused) {
-          // A refusal is the guard working. It must not be a 500 that invites a retry.
-          res.status(403).json({ code: "SIMULATION_REFUSED", message: e.message });
-          return;
-        }
-        internalError(res, e, "Failed to simulate the Swerv card webhook");
       }
     },
   );
@@ -22433,7 +21922,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
        * WHERE clause precisely so that an ownership check can never be forgotten.
        */
       const [card] = await db
-        .select({ id: virtualCards.id, allaweeCardId: virtualCards.cardId })
+        .select({ id: virtualCards.id, issuerCardId: virtualCards.cardId })
         .from(virtualCards)
         .where(
           and(
@@ -22444,7 +21933,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
           ),
         );
       if (!card) { res.status(404).json({ message: "Card not found" }); return; }
-      const txs = await db.select().from(cardTransactions).where(eq(cardTransactions.cardId, card.allaweeCardId)).orderBy(desc(cardTransactions.createdAt)).limit(100);
+      const txs = await db.select().from(cardTransactions).where(eq(cardTransactions.cardId, card.issuerCardId)).orderBy(desc(cardTransactions.createdAt)).limit(100);
 
       /*
        * ── Attach the merchant ──────────────────────────────────────────────────
@@ -24295,7 +23784,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
       const userRows = await db.execute(sql`
         SELECT
           u.id, u.email, u.first_name, u.last_name,
-          u.identity_status, u.allawee_status,
+          u.identity_status,
           u.bvn_verified, u.nin_verified,
           u.bvn_encrypted,
           u.kyc_tier, u.risk_rating, u.failed_verification_count,
@@ -24309,13 +23798,72 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
         LIMIT ${limit} OFFSET ${offset}
       `) as unknown as any[];
 
+      /*
+       * ── The card-issuer KYC column, read from the issuer's own record ─────────
+       *
+       * This used to read a vendor-named status column on `users`, and it was
+       * WRONG on screen. That column was only ever written for the issuer it was named
+       * after, so once cards moved to a different issuer it froze at whatever it last
+       * said. Production held `PENDING` for a customer whose real issuer record was
+       * APPROVED with `card_eligible = true` — under a different customer id entirely.
+       * A compliance officer reading that badge would chase an approval that had already
+       * happened.
+       *
+       * `provider_customers` is the record the issuer actually answered. Taken as the
+       * most recently synced row per user, so a customer with an identity at more than
+       * one issuer shows the current one rather than an arbitrary one.
+       *
+       * A SEPARATE query, not a LEFT JOIN, for one reason: `provider_customers` is created
+       * by a migration that is deliberately non-fatal at boot, so it can be absent. Joined
+       * in, a missing table would take the entire compliance list down; here it costs the
+       * one column and the list still loads. Same trade `readMappingRow` makes.
+       */
+      const cardIssuerStatusByUser = new Map<string, { status: string | null; eligible: boolean | null }>();
+      try {
+        const ids = userRows.map((u: any) => String(u.id));
+        /*
+         * The emptiness guard is load-bearing, not defensive tidiness.
+         *
+         * Drizzle expands a JS array in a template into a parenthesised parameter list —
+         * `IN ($1, $2)` — which is why this is `IN` and not `= ANY(...)`; the latter binds the
+         * array as one parameter and Postgres rejects it. An EMPTY array expands to `IN ()`,
+         * which is a syntax error, so the last page of a filtered list would have thrown.
+         */
+        if (ids.length > 0) {
+          const pcRows = await db.execute(sql`
+            SELECT DISTINCT ON (user_id) user_id, status, card_eligible
+            FROM provider_customers
+            WHERE user_id IN ${ids}
+            ORDER BY user_id, last_synced_at DESC NULLS LAST, updated_at DESC NULLS LAST
+          `) as unknown as any[];
+          for (const r of pcRows) {
+            cardIssuerStatusByUser.set(String(r.user_id), {
+              status: r.status ?? null,
+              eligible: r.card_eligible === null || r.card_eligible === undefined ? null : Boolean(r.card_eligible),
+            });
+          }
+        }
+      } catch (err: any) {
+        console.error(
+          `[Compliance] could not read card-issuer KYC status: ${err?.message ?? err}. ` +
+            `The list is being returned without that column.`,
+        );
+      }
+
       const userList = userRows.map((u: any) => ({
         id: u.id,
         email: u.email,
         firstName: u.first_name,
         lastName: u.last_name,
         identityStatus: u.identity_status,
-        allaweeStatus: u.allawee_status,
+        /*
+         * Null means "the issuer has not been asked about this customer", which is a real and
+         * common state — a customer who has never requested a card. It is deliberately NOT
+         * flattened to a pending-looking value: the badge should read as "nothing to review",
+         * not as work in a queue.
+         */
+        cardIssuerStatus: cardIssuerStatusByUser.get(String(u.id))?.status ?? null,
+        cardEligible: cardIssuerStatusByUser.get(String(u.id))?.eligible ?? null,
         bvnVerified: u.bvn_verified,
         ninVerified: u.nin_verified,
         bvnHash: u.bvn_encrypted ? u.bvn_encrypted.slice(-8) : null, // last 8 chars only (not actual BVN)
@@ -24387,7 +23935,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
   // customer. Before this there was NO admin card freeze of any kind.
   //
   // Every route here goes through cards/lifecycle.ts, so an admin cannot change a
-  // status without the Allawee call being attempted, and every action is recorded
+  // status without the issuer call being attempted, and every action is recorded
   // with the admin's identity, the reason, the previous and new state, the exact
   // provider operation and the provider's response. There are no silent
   // administrative changes.
@@ -24430,7 +23978,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
         syncStatus: result.syncStatus,
         message: result.ok
           ? "Card frozen and confirmed with the issuer."
-          : `Card blocked in PulsePay and unusable, but the issuer has NOT confirmed (${result.syncStatus}). Automatic retry scheduled — treat this card as possibly still live at Allawee until sync is CONFIRMED.`,
+          : `Card blocked in PulsePay and unusable, but the issuer has NOT confirmed (${result.syncStatus}). Automatic retry scheduled — treat this card as possibly still live at the issuer until sync is CONFIRMED.`,
       });
     } catch (e: any) {
       if (e instanceof cardLifecycle.CardLifecycleError) { res.status(e.httpStatus).json({ code: e.code, message: e.message }); return; }
@@ -24474,7 +24022,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
   });
 
   /**
-   * Admin termination. Irreversible — Allawee's only termination operation is
+   * Admin termination. Irreversible — the issuer's only termination operation is
    * DELETE /cards/{id}, with no reactivate — so this requires super-admin on top
    * of the card-admin role, and an explicit acknowledgement.
    */
@@ -24579,7 +24127,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
     }
   });
 
-  /** Cards whose PulsePay state is not confirmed against Allawee. */
+  /** Cards whose PulsePay state is not confirmed against the issuer. */
   app.get("/api/admin/cards/sync-health", isAuthenticated, isAdminMiddleware, isCardAdminMiddleware, async (_req, res) => {
     try {
       const [counts] = await db.execute(sql`
@@ -24615,7 +24163,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
           unknown: counts?.unknown ?? 0,
           inTransition: counts?.in_transition ?? 0,
         },
-        // Non-empty means at least one card's real state at Allawee is not what
+        // Non-empty means at least one card's real state at the issuer is not what
         // PulsePay believes. Never hidden.
         needsAttention: diverged,
       });
@@ -24624,7 +24172,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
     }
   });
 
-  /** Force an immediate reconciliation of one card against Allawee. */
+  /** Force an immediate reconciliation of one card against the issuer. */
   app.post("/api/admin/cards/:cardId/reconcile", isAuthenticated, isAdminMiddleware, isCardAdminMiddleware, async (req: any, res) => {
     try {
       const outcome = await cardLifecycle.retryPendingCard(req.params.cardId);
@@ -24641,7 +24189,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
    *
    * Freezing the card alone is not enough: whoever has the device may still hold a
    * live session, and could unfreeze the card, change the PIN, or move money. This
-   * does all of it in one action — freeze every live card at Allawee, revoke every
+   * does all of it in one action — freeze every live card at the issuer, revoke every
    * session, and force re-authentication.
    */
   app.post("/api/admin/users/:userId/device-compromise", isAuthenticated, isAdminMiddleware, isCardAdminMiddleware, async (req: any, res) => {

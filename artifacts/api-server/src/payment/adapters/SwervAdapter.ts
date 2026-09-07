@@ -202,7 +202,7 @@ export function parseSwervTier(tier: string | null | undefined): number | undefi
  *
  * Swerv became PulsePay's naira card provider, on their Verve product, priced at ₦2,500
  * (`DEFAULT_CARD_ISSUANCE_FEE_NGN`). Before that this list held USD alone and the refusal
- * below fired for naira, because Allawee had retired and no naira agreement existed — a
+ * below fired for naira, because the previous issuer had retired and no naira agreement existed — a
  * mistyped `PROVIDER_CARD_ISSUING_NGN` was otherwise enough to put an uncontracted card in a
  * customer's hands and charge them for it.
  *
@@ -1157,7 +1157,7 @@ export class SwervAdapter implements IPaymentProvider {
    *
    * Uses `GET /business`, which is an authenticated read — so a success proves the
    * whole chain (Basic auth → token → Bearer call), not merely that the host
-   * resolves. This is deliberate: Allawee's diagnostics reported `authOk: true`
+   * resolves. This is deliberate: the previous issuer's diagnostics reported `authOk: true`
    * while every card creation was failing, because the key authenticated fine and
    * nothing checked further.
    */

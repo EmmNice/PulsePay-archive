@@ -195,7 +195,7 @@ describe("the card PIN counter, and the freeze it triggers", () => {
     /*
      * The bug: the branch that reached the third wrong PIN wrote
      * `{ cardPinAttempts: newAttempts, status: "frozen" }` straight to our table
-     * and never called Allawee. Only the guard clause on a LATER request went
+     * and never called the issuer. Only the guard clause on a LATER request went
      * through the lifecycle service — so an attacker who stopped after the third
      * guess left the customer looking at a frozen card that was still spendable.
      */

@@ -275,7 +275,7 @@ const STALE_ALERT_INTERVAL_MS = 24 * 60 * 60_000;
  * so neither would ever have healed on its own:
  *
  *  1. `kyc_tier >= 2` AND `identity_status = 'PENDING'`. The upgrade this marker refers
- *     to has already been granted — by the Allawee `customer.kyc.approved` webhook, which
+ *     to has already been granted — by the card issuer's `customer.kyc.approved` webhook, which
  *     raises the tier without clearing the marker, or by an admin override. The customer
  *     is fine, but they appear in `GET /api/admin/kyc/pending` for ever as an applicant
  *     with nothing outstanding, and if they ever gain a 9PSB account they get polled

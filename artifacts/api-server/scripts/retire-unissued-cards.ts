@@ -3,7 +3,7 @@
  *
  * ## Why these exist
  *
- * `AllaweeAdapter` used to fabricate a card whenever issuance was not configured,
+ * The previous card adapter used to fabricate a card whenever issuance was not configured,
  * persisting it with an id prefixed `MOCK-`. `PENDING-` ids come from an issuance
  * that was started and never confirmed. The comments in `PaymentConfig.ts` and
  * `MockFacialProvider.ts` record that for a long stretch *every* row in
@@ -27,7 +27,7 @@
  *     whose id does not carry one of the two prefixes.
  *   - Termination goes through `cardLifecycle.transition`, not a raw UPDATE, so the
  *     status machine, the audit row and the sync bookkeeping all happen exactly as
- *     they would for a customer-initiated termination. `AllaweeAdapter` deliberately
+ *     they would for a customer-initiated termination. the previous card adapter deliberately
  *     allows termination for un-issued ids (nothing to send upstream), so no
  *     provider call is attempted.
  *   - It refuses to touch a card that holds a balance, and reports it instead.

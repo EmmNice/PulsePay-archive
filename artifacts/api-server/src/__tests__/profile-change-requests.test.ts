@@ -745,7 +745,7 @@ describe("what the customer is told, and what they are not", () => {
      */
     const forbidden = [
       "partner", "vendor", "third-party", "third party", "provider", "9psb", "swerv",
-      "allawee", "flutterwave", "bank provider", "upstream", "error code", "s3", "bucket",
+      "swerv", "flutterwave", "bank provider", "upstream", "error code", "s3", "bucket",
     ];
     const lowered = VERIFICATION_FAILED_CUSTOMER_MESSAGE.toLowerCase();
     for (const word of forbidden) {

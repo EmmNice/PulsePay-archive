@@ -58,7 +58,18 @@ function KycStatusBadge({ status }: { status: string | null }) {
     APPROVED: "text-emerald-600",
     PASSED: "text-emerald-600",
     PENDING: "text-amber-600",
+    PENDING_REVIEW: "text-amber-600",
     FAILED: "text-red-600",
+    /*
+     * The card issuer reports a refusal as REJECTED, not FAILED.
+     *
+     * Unstyled it fell through to the neutral grey used for "some status we do not recognise",
+     * so a refused card KYC sat in the same colour as an unremarkable one, directly beside a
+     * green APPROVED. On a compliance screen the one row that needs attention must not be the
+     * quietest thing on it.
+     */
+    REJECTED: "text-red-600",
+    BLOCKED: "text-red-600",
   };
   return (
     <span className={`text-micro font-semibold ${styles[status.toUpperCase()] ?? "text-muted-foreground"}`}>
@@ -191,7 +202,15 @@ export function ComplianceTab({ isSuperAdmin }: { isSuperAdmin: boolean }) {
               <tr className="border-b border-border/50 bg-muted/30">
                 <th className="px-4 py-3 text-left text-micro font-bold text-muted-foreground uppercase tracking-wide">User</th>
                 <th className="px-4 py-3 text-left text-micro font-bold text-muted-foreground uppercase tracking-wide">Identity KYC</th>
-                <th className="px-4 py-3 text-left text-micro font-bold text-muted-foreground uppercase tracking-wide">Card Provider</th>
+                {/*
+                  * "Card KYC", not "Card Provider".
+                  *
+                  * The column never showed a provider — it showed the card issuer's verdict on
+                  * the customer. The old heading sent people looking for a vendor name, and the
+                  * cell underneath it was reading a stale vendor-named column that disagreed
+                  * with the issuer's actual answer.
+                  */}
+                <th className="px-4 py-3 text-left text-micro font-bold text-muted-foreground uppercase tracking-wide">Card KYC</th>
                 <th className="px-4 py-3 text-left text-micro font-bold text-muted-foreground uppercase tracking-wide">BVN/NIN</th>
                 <th className="px-4 py-3 text-left text-micro font-bold text-muted-foreground uppercase tracking-wide">Tier</th>
                 <th className="px-4 py-3 text-left text-micro font-bold text-muted-foreground uppercase tracking-wide">Risk</th>
@@ -222,7 +241,7 @@ export function ComplianceTab({ isSuperAdmin }: { isSuperAdmin: boolean }) {
                       <p className="text-micro text-muted-foreground truncate max-w-[140px]">{u.email}</p>
                     </td>
                     <td className="px-4 py-3"><KycStatusBadge status={u.identityStatus} /></td>
-                    <td className="px-4 py-3"><KycStatusBadge status={u.allaweeStatus} /></td>
+                    <td className="px-4 py-3"><KycStatusBadge status={u.cardIssuerStatus} /></td>
                     <td className="px-4 py-3">
                       <div className="flex gap-1">
                         {u.bvnVerified ? (

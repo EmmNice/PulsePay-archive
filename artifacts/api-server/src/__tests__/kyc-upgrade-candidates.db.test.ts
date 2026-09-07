@@ -326,7 +326,7 @@ describe("PENDING markers that cannot describe an open upgrade are cleared", () 
     /*
      * FOUND IN PRODUCTION. A customer at kyc_tier 2 with identity_status still PENDING.
      *
-     * The Allawee `customer.kyc.approved` webhook raises the tier without clearing this
+     * A card issuer's `customer.kyc.approved` webhook raises the tier without clearing this
      * column, and so does an admin override in some paths. The customer is fine, but they
      * sit in GET /api/admin/kyc/pending for ever looking like an unreviewed applicant —
      * and neither the candidate query nor anything else would ever have healed it.

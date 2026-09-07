@@ -295,6 +295,14 @@ export function otpEmailHtml(firstName: string, code: string): string {
   </td></tr>`);
 }
 
+/**
+ * Subject for the welcome email, exported so the sender does not carry its own copy.
+ *
+ * The body and the subject describe the same event and are changed together; keeping
+ * the string here means a reworded welcome cannot end up under a stale subject line.
+ */
+export const WELCOME_EMAIL_SUBJECT = "Welcome to PulsePay";
+
 export function welcomeEmailHtml(firstName: string): string {
   return emailWrapper(`
   <tr><td style="padding:48px 48px 32px;">
@@ -1217,7 +1225,7 @@ export function cardDeclineFeeEmailHtml(opts: {
  * Nine call sites in routes.ts sent naked HTML — literally `<p>Hi there,</p><p>…</p>` with
  * no masthead, no card, no footer and no support link. Among them: the card maintenance
  * NSF ladder, which is the sequence that ends in a card being permanently terminated;
- * the Allawee Tier 2 KYC decision; two business-verification decisions; and the device
+ * the card-issuer KYC decision; two business-verification decisions; and the device
  * compromise notice that tells a customer their cards have been frozen and their sessions
  * revoked.
  *
