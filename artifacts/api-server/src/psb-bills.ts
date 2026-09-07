@@ -313,6 +313,29 @@ export interface DeliverBillResult {
   providerRef?: string;
   token?: string;
   message?: string;
+  /**
+   * True when this `pending` came from SILENCE rather than from acceptance.
+   *
+   * ── WHY THIS DISTINCTION HAD TO EXIST ──────────────────────────────────────
+   *
+   * `pending` covers two opposite situations that happen to need the same treatment for the
+   * customer's money, and the OPPOSITE treatment for provider routing:
+   *
+   *   accepted   the provider took the vend and is working on it. It is healthy.
+   *   silent     the provider did not answer within its timeout. We requeried, and that timed out
+   *              too. It may or may not have vended, so the money must stay committed and the
+   *              reconciler must resolve it — but the provider is plainly not working.
+   *
+   * Both are `pending`, and the circuit breaker was told to treat `pending` as a success. So a
+   * provider that timed out on every single vend looked perfectly healthy, the breaker never opened,
+   * and every bill kept being sent to it first. The customer's app waited, hit its own 45-second
+   * request timeout, and showed "Not confirmed yet" — for airtime, for DStv, for everything.
+   *
+   * A timeout is also a STRONGER signal than a decline. A declined vend can be about one customer's
+   * meter number; a timeout is the provider being unreachable for everybody. That is why the breaker
+   * opens on the first one rather than waiting for a streak.
+   */
+  indeterminate?: boolean;
 }
 
 export async function deliverBill(opts: DeliverBillOpts): Promise<DeliverBillResult> {
@@ -430,6 +453,12 @@ export async function deliverBill(opts: DeliverBillOpts): Promise<DeliverBillRes
         return doRefund(err?.message || "The network could not complete this top-up");
       }
 
+      /*
+       * Silent, or answered-and-declined? A timeout means the provider never answered at all, which
+       * is the signal the circuit breaker needs — see `indeterminate` on DeliverBillResult. Captured
+       * BEFORE the requery, because the requery has its own timeout and would overwrite it.
+       */
+      const silent = isVasTimeout(err);
       const final = await pollTopupStatus(reference, 2, 1500);
       if (final === "SUCCESS") {
         await markTx(opts.transactionId, "completed", reference);
@@ -442,7 +471,7 @@ export async function deliverBill(opts: DeliverBillOpts): Promise<DeliverBillRes
        * can always be requeried.
        */
       await markTx(opts.transactionId, "processing", reference);
-      return { status: "pending", providerRef: reference };
+      return { status: "pending", providerRef: reference, indeterminate: silent };
     }
   }
 
@@ -501,6 +530,11 @@ export async function deliverBill(opts: DeliverBillOpts): Promise<DeliverBillRes
       return doRefund(err?.message || "The biller could not complete this payment");
     }
 
+    /*
+     * Was the PROVIDER silent, or did it answer and decline? A timeout here means it never answered,
+     * which is what the breaker needs to know — see `indeterminate` on DeliverBillResult.
+     */
+    const silent = isVasTimeout(err);
     const final = await pollBillsStatus(reference, 2, 1500);
     if (final === "SUCCESS") {
       await markTx(opts.transactionId, "completed", reference);
@@ -508,7 +542,7 @@ export async function deliverBill(opts: DeliverBillOpts): Promise<DeliverBillRes
     }
     if (final === "FAILED") return doRefund("The biller declined this payment");
     await markTx(opts.transactionId, "processing", reference);
-    return { status: "pending", providerRef: reference };
+    return { status: "pending", providerRef: reference, indeterminate: silent };
   }
 }
 

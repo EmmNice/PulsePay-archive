@@ -121,6 +121,19 @@ export function recordBillOutcome(
   provider: string,
   status: BillOutcomeStatus,
   message?: string,
+  opts: {
+    /**
+     * True when a `pending` came from SILENCE rather than acceptance — the provider did not answer
+     * within its timeout and the requery timed out too.
+     *
+     * This flag is the difference between the breaker working and the breaker being decorative. It was
+     * missing, and `pending` was counted as a success, so a provider that timed out on EVERY vend
+     * looked perfectly healthy. Every bill kept going to it first, the customer's app waited out its
+     * own 45-second request timeout, and the app showed "Not confirmed yet" — for airtime, for DStv,
+     * for everything — while a healthy provider sat next in the chain and was never asked.
+     */
+    indeterminate?: boolean;
+  } = {},
 ): void {
   const h = entry(provider);
   h.lastOutcomeAt = Date.now();
@@ -131,6 +144,35 @@ export function recordBillOutcome(
    * working primary offline the first time somebody bought something only the fallback sells.
    */
   if (status === "unconfigured") return;
+
+  /*
+   * ── A TIMEOUT OPENS THE BREAKER IMMEDIATELY ────────────────────────────────
+   *
+   * Not after a streak, unlike a decline. The two carry very different amounts of information:
+   *
+   *   a decline  may be about ONE customer — a wrong meter number, an unmapped bouquet. Shunning a
+   *              provider on the first of those would reroute everybody's traffic because one person
+   *              mistyped something, so it needs a second occurrence to look like a pattern.
+   *   a timeout  is the provider not answering AT ALL. That is never customer-specific, and there is
+   *              nothing to learn from a second one except by making another customer wait 45 seconds
+   *              for a screen that says we do not know what happened to their money.
+   *
+   * So the threshold for silence is one. The next purchase goes straight to the working provider.
+   */
+  if (status === "pending" && opts.indeterminate) {
+    h.consecutiveFailures = Math.max(h.consecutiveFailures + 1, FAILURE_THRESHOLD);
+    h.lastFailureMessage = message ?? "no response (timeout)";
+    const reopening = h.openedAt !== null;
+    h.openedAt = Date.now();
+    if (!reopening) {
+      console.warn(
+        `[BillHealth] ${provider} did not answer a vend within its timeout — shunning it for ` +
+          `${Math.round(COOLDOWN_MS / 1000)}s so the chain starts at the next provider. A timeout is ` +
+          `never customer-specific, so there is nothing to gain from waiting for a second one.`,
+      );
+    }
+    return;
+  }
 
   if (status === "delivered" || status === "pending") {
     if (h.openedAt !== null) {
