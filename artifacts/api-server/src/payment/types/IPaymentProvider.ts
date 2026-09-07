@@ -218,6 +218,22 @@ export interface IPaymentProvider {
     currency: string;
     nameOnCard: string;
     fundingAmountUsd?: number;
+    /**
+     * The card scheme the CUSTOMER asked for, e.g. `VISA` or `MASTERCARD`.
+     *
+     * Optional, and absent means "whatever this deployment is configured for" — so every existing
+     * caller, and both adapters that refuse card issuance outright, are unaffected.
+     *
+     * It exists because the scheme is a visible property of the product a customer is paying for:
+     * some merchants take one network and not the other, and the logo is printed on the card face.
+     * Deciding it from a deployment-wide environment variable made it an operator setting, which is
+     * the wrong owner for a choice only the cardholder can make.
+     *
+     * An adapter is expected to VALIDATE it against what the provider actually issues and refuse
+     * rather than substitute. Silently issuing a different network from the one somebody chose and
+     * paid for is worse than refusing, because the card arrives looking wrong and the money is gone.
+     */
+    network?: string;
   }): Promise<VirtualCardDTO>;
 
   getVirtualCard(cardId: string): Promise<VirtualCardDTO>;

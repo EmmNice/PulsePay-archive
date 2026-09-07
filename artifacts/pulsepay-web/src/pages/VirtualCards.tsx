@@ -192,22 +192,27 @@ function MastercardLogo({ size = 30 }: { size?: number }) {
  * distribute approved SVGs through their brand portal and those should replace this
  * before a store release; the geometry is right, only provenance differs.
  */
-function VisaLogo({ width = 38 }: { width?: number }) {
+function VisaLogo({ width = 38, color = "#FFFFFF" }: { width?: number; color?: string }) {
+  /*
+   * `color` because this mark now appears on two opposite backgrounds. On a card face it sits on
+   * graphite or coral, so white stays the default; on the create picker it sits on a dark swatch for
+   * exactly that reason. Visa's guidance permits a single-colour reversed or positive treatment.
+   */
   const height = (width * 40) / 124;
   return (
     <svg width={width} height={height} viewBox="8 3 124 40" fill="none" aria-hidden="true">
-      <path d="M10 6 L23 6 L34 31 L45 6 L58 6 L39 38 L27 38 Z" fill="#FFFFFF" />
-      <path d="M63 6 L75 6 L67 38 L55 38 Z" fill="#FFFFFF" />
+      <path d="M10 6 L23 6 L34 31 L45 6 L58 6 L39 38 L27 38 Z" fill={color} />
+      <path d="M63 6 L75 6 L67 38 L55 38 Z" fill={color} />
       <path
         d="M104 7.5 C100.5 6 96 5 91 5 C81 5 74 10 74 17.5 C74 23 79 26 84 28.2
            C88 30 89.5 31 89.5 32.6 C89.5 35 86.5 36.2 83 36.2 C78 36.2 73.5 34.5 70.5 32.6
            L68.5 39.5 C72 41.2 77 42 82 42 C93 42 100 37 100 29 C100 23.6 96 20.4 90.5 18
            C86.5 16.2 84.5 15.2 84.5 13.6 C84.5 11.8 87 10.6 90.5 10.6 C94.5 10.6 98 11.6 100.5 12.8 Z"
-        fill="#FFFFFF"
+        fill={color}
       />
       <path
         d="M124 6 L112 6 L96 38 L107 38 L110 31 L122 31 L122.5 38 L132 38 L129 6 Z M113 24 L118.5 12 L119.5 24 Z"
-        fill="#FFFFFF"
+        fill={color}
         fillRule="evenodd"
       />
     </svg>
@@ -823,6 +828,14 @@ export default function VirtualCards() {
   const [fundAmt, setFundAmt] = useState("");
   const [withdrawAmt, setWithdrawAmt] = useState("");
   const [newCurrency, setNewCurrency] = useState<"USD" | "NGN">("USD");
+  /*
+   * The card scheme, USD only. A customer-visible property of what they are paying for — some
+   * merchants take one network and not the other, and the logo is on the card face. It used to be a
+   * deployment environment variable, which made it an operator setting rather than the cardholder's.
+   *
+   * Naira has no choice to offer: Verve is the only naira scheme the issuer supports.
+   */
+  const [newNetwork, setNewNetwork] = useState<"MASTERCARD" | "VISA">("MASTERCARD");
   const [activeCardIdx, setActiveCardIdx] = useState(0);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [deleteConfirm, setDeleteConfirm] = useState(false);
@@ -1084,6 +1097,8 @@ export default function VirtualCards() {
     mutationFn: () =>
       apiRequest("POST", "/api/cards/create", {
         currency: newCurrency,
+        // USD only. The server ignores it for naira rather than refusing, so an older client keeps working.
+        ...(newCurrency === "USD" ? { network: newNetwork } : {}),
         /*
          * What we showed the customer, in naira.
          *
@@ -2934,6 +2949,56 @@ export default function VirtualCards() {
             shown before the customer commits — the button is disabled until it
             has loaded, so nobody is ever charged a figure they were not shown.
           */}
+          {/*
+            ── The card scheme, USD only ──────────────────────────────────────────
+            On a dark swatch rather than a plain tile, for two reasons that agree: both marks are
+            reversed artwork drawn for a dark card face, and somebody choosing between two networks is
+            better served by seeing what the card will look like than by reading two words.
+
+            No picker for naira — Verve is the only naira scheme the issuer supports, and a control
+            with one option is worse than none.
+          */}
+          {newCurrency === "USD" && (
+            <div className="space-y-2">
+              <p className="text-micro font-bold tracking-wider text-muted-foreground">CARD NETWORK</p>
+              <div className="grid grid-cols-2 gap-3">
+                {(["MASTERCARD", "VISA"] as const).map((n) => {
+                  const selected = newNetwork === n;
+                  return (
+                    <button
+                      key={n}
+                      type="button"
+                      role="radio"
+                      aria-checked={selected}
+                      onClick={() => setNewNetwork(n)}
+                      data-testid={`button-network-${n}`}
+                      className={`rounded-2xl border p-4 text-left transition-all ${
+                        selected
+                          ? "border-primary bg-primary/5 shadow-sm"
+                          : "border-border/60 bg-card hover:border-border"
+                      }`}
+                    >
+                      <div className="h-10 rounded-lg bg-[#1C1C1E] flex items-center justify-center">
+                        {n === "MASTERCARD" ? <MastercardLogo size={22} /> : <VisaLogo width={36} />}
+                      </div>
+                      <p className="font-semibold text-sm text-foreground mt-2">
+                        {n === "MASTERCARD" ? "Mastercard" : "Visa"}
+                      </p>
+                      <p className="text-xs text-muted-foreground mt-0.5">
+                        {n === "MASTERCARD"
+                          ? "Widely accepted for international payments"
+                          : "Accepted by some merchants that decline Mastercard"}
+                      </p>
+                    </button>
+                  );
+                })}
+              </div>
+              <p className="text-xs text-muted-foreground">
+                Same price either way. You cannot change the network after the card is created.
+              </p>
+            </div>
+          )}
+
           <div className="rounded-2xl border border-border/60 bg-card divide-y divide-border/50 overflow-hidden">
             <div className="px-4 pt-3 pb-2.5">
               <p className="text-micro font-bold tracking-wider text-muted-foreground">

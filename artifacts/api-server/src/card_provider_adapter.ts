@@ -116,6 +116,8 @@ export async function createCard(params: {
   currency: "USD" | "NGN";
   nameOnCard: string;
   fundingAmountUsd?: number;
+  /** The scheme the customer chose. Passed through untouched; the issuer validates it. */
+  network?: string;
 }): Promise<CardProviderResult> {
   const card = await getCardProvider(params.currency).createVirtualCard(params);
   return {

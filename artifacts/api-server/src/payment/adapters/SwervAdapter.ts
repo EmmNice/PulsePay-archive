@@ -291,6 +291,7 @@ export class SwervAdapter implements IPaymentProvider {
     currency: string;
     nameOnCard: string;
     fundingAmountUsd?: number;
+    network?: string;
   }): Promise<VirtualCardDTO> {
     const op = "createVirtualCard";
     const currency = (params.currency ?? "USD").toUpperCase();
@@ -328,7 +329,7 @@ export class SwervAdapter implements IPaymentProvider {
         );
       }
 
-      const { issuer, type } = this.resolveCardProduct(currency);
+      const { issuer, type } = this.resolveCardProduct(currency, params.network);
 
       const body: SwervCreateCardInput = {
         currency,
@@ -1176,13 +1177,37 @@ export class SwervAdapter implements IPaymentProvider {
   // ══════════════════════════════════════════════════════════════════════════
 
   /** Choose and validate the issuer/type pairing for a currency. */
-  private resolveCardProduct(currency: string): { issuer: SwervCardIssuer; type: SwervCardType } {
+  private resolveCardProduct(
+    currency: string,
+    /**
+     * The scheme the customer chose, if they were offered a choice.
+     *
+     * Takes precedence over the configured default, because the customer is the right owner of this
+     * decision and is paying for the result. It is still validated against `SUPPORTED_COMBINATIONS`
+     * below — a request for a scheme Swerv does not issue in this currency is refused, never
+     * quietly downgraded to the configured one. Issuing a network somebody did not pick, after
+     * taking their money for the one they did, is the failure this ordering prevents.
+     */
+    requested?: string,
+  ): { issuer: SwervCardIssuer; type: SwervCardType } {
     if (currency === "NGN") {
-      // Only one legal NGN combination exists.
+      // Only one legal NGN combination exists, so there is nothing to choose.
       return { issuer: "VERVE", type: "DEFAULT" };
     }
 
-    const issuer = paymentConfig.swerv.usdCardIssuer as SwervCardIssuer;
+    const asked = (requested ?? "").trim().toUpperCase();
+    /*
+     * An unrecognised value is REFUSED rather than ignored. Falling back to the default would take
+     * payment and hand over a card the customer did not ask for — and a typo in a client build would
+     * do it silently, across every customer, with nothing in the logs to say so.
+     */
+    if (asked && asked !== "VISA" && asked !== "MASTERCARD") {
+      throw new ValidationError(
+        PROVIDER,
+        `Unknown card network "${requested}". PulsePay offers VISA and MASTERCARD for USD cards.`,
+      );
+    }
+    const issuer = (asked || paymentConfig.swerv.usdCardIssuer) as SwervCardIssuer;
 
     const allowedForCurrency = SUPPORTED_COMBINATIONS[currency];
     if (!allowedForCurrency) {

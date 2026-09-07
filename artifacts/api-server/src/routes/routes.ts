@@ -11677,7 +11677,13 @@ export async function registerRoutes(
    * who genuinely wants two cards of the same currency can send their own
    * `Idempotency-Key`, or retry after the derived-key window.
    */
-  app.post("/api/cards/create", isAuthenticated, idempotent("card.create", fingerprintOf({ body: ["currency", "expectedNgn"] })), checkSuspension, requireNoPnd, requireFundingAccount(getUserId), async (req: any, res) => {
+  /*
+   * `network` is part of the idempotency fingerprint, and leaving it out would be a real bug rather
+   * than an omission: "create a Visa" straight after "create a Mastercard" has the same currency and
+   * the same price, so without it the second request is treated as a replay of the first and the
+   * customer is handed the card they did not choose — while being told it succeeded.
+   */
+  app.post("/api/cards/create", isAuthenticated, idempotent("card.create", fingerprintOf({ body: ["currency", "network", "expectedNgn"] })), checkSuspension, requireNoPnd, requireFundingAccount(getUserId), async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const [user] = await db.select().from(users).where(eq(users.id, userId));
@@ -11699,6 +11705,27 @@ export async function registerRoutes(
 
       const { currency = "USD" } = req.body;
       const normalizedCurrency = (currency === "NGN" ? "NGN" : "USD") as "NGN" | "USD";
+
+      /*
+       * ── The card scheme the customer chose ──────────────────────────────────
+       *
+       * Validated here, before a naira leaves their wallet, and REFUSED rather than defaulted. A
+       * client that sent a typo would otherwise have the customer pay for one network and receive
+       * another, which is a worse outcome than an error: the card arrives with the wrong logo on it,
+       * some merchants decline it, and the money is already spent.
+       *
+       * NGN is not offered a choice — Swerv issues naira on Verve only — so the field is ignored
+       * there rather than rejected, which keeps an older client that always sends a network working.
+       */
+      const requestedNetwork = String(req.body?.network ?? "").trim().toUpperCase();
+      if (normalizedCurrency === "USD" && requestedNetwork && !["VISA", "MASTERCARD"].includes(requestedNetwork)) {
+        res.status(400).json({
+          code: "CARD_NETWORK_INVALID",
+          message: "Choose either Visa or Mastercard for a USD card.",
+        });
+        return;
+      }
+      const chosenNetwork = normalizedCurrency === "USD" && requestedNetwork ? requestedNetwork : undefined;
       const nameOnCard = `${user?.firstName || ""} ${user?.lastName || ""}`.trim().toUpperCase() || "PULSEPAY USER";
 
       /*
@@ -12004,7 +12031,7 @@ export async function registerRoutes(
 
       let card;
       try {
-        card = await cardAdapter.createCard({ userId, currency: normalizedCurrency, nameOnCard });
+        card = await cardAdapter.createCard({ userId, currency: normalizedCurrency, nameOnCard, network: chosenNetwork });
       } catch (issueErr) {
         await refundIssuanceFee("card could not be issued");
         throw issueErr;
