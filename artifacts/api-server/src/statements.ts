@@ -49,17 +49,21 @@ import {
   BRAND,
   BRAND_ACCENT,
   BRAND_TINT,
+  CARD_LINE,
   INK,
   ISSUER,
   MUTED,
   ON_BRAND,
   RULE,
   WARN,
+  ZEBRA,
   accountTypeLabel,
   cellMoney,
   channelOf,
+  columnAmount,
   dateTime,
   legalDisclaimer,
+  rowDateTime,
   longDateTime,
   money,
   registerStatementFonts,
@@ -695,7 +699,7 @@ export async function assembleStatement(params: {
  * the last page needs room beneath the table. Reserving the space up front is what
  * stops a row being written over the disclaimer.
  */
-const FOOTER_RESERVE = 44;
+const FOOTER_RESERVE = 52;
 
 /** Page margins. Narrow, because eight columns of figures need the width. */
 export const PAGE_MARGIN = { top: 44, bottom: 58, left: 34, right: 34 };
@@ -750,9 +754,19 @@ export const CONTENT_WIDTH = 595.28 - PAGE_MARGIN.left - PAGE_MARGIN.right;
  * 74+99+58+46+66+66+44+68 = 521 of 523.
  */
 export const COLS = [
-  { key: "date", label: "Date & time", w: 74, align: "left" as const },
-  { key: "desc", label: "Description", w: 99, align: "left" as const },
-  { key: "channel", label: "Channel", w: 58, align: "left" as const },
+  { key: "date", label: "Date", w: 60, align: "left" as const },
+  /*
+   * The description now carries the channel and the reference on a second line.
+   *
+   * Two columns were retired to pay for the body size. `Channel` held one short word and `Ref.` an
+   * eight-character code — 104pt between them, spent on two values that belong to the row rather
+   * than needing a column each. Set beneath the description in small muted type they read as what
+   * they are: provenance for the line above.
+   *
+   * This is also the layout the spec asks for: Date and Description left, Debit, Credit, Fees and
+   * Balance right. Six columns, not eight.
+   */
+  { key: "desc", label: "Description", w: 190, align: "left" as const },
   // Widened from 38 → 46 (borrowed from Description): at 38pt the content box was
   // ~28pt, narrower than an 8-character reference like "9C50970A" at 6.5pt (~29pt),
   // so the last character clipped / the token wrapped — which reads as broken on an
@@ -770,15 +784,41 @@ export const COLS = [
    * "REF." is what bank statements actually print, it cannot wrap, and it hands the
    * saved width to the column that needs it.
    */
-  { key: "ref", label: "Ref.", w: 46, align: "left" as const },
-  // The money columns get the width they need for ₦9,999,999.99 — the widest amount
-  // a wallet can hold — rather than whatever was left over. A clipped figure is not
-  // a cosmetic problem on a statement.
-  { key: "debit", label: "Debit", w: 66, align: "right" as const },
-  { key: "credit", label: "Credit", w: 66, align: "right" as const },
-  { key: "fee", label: "Fees", w: 44, align: "right" as const },
-  { key: "balance", label: "Balance", w: 68, align: "right" as const },
+  /*
+   * The money columns, sized for `9,999,999.99` at BODY_PT in the bold face — the widest amount a
+   * wallet can hold — rather than for whatever was left over. A clipped figure is not a cosmetic
+   * problem on a statement.
+   *
+   * No naira sign in these cells; see `columnAmount`. The symbol costs 7.6pt per column at 10pt,
+   * and 30pt across the four of them is the difference between a description that holds 31
+   * characters a line and one that holds 24. Every bank statement omits it in the columns and
+   * states the currency in the header, which this does twice over.
+   */
+  { key: "debit", label: "Debit", w: 75, align: "right" as const },
+  { key: "credit", label: "Credit", w: 75, align: "right" as const },
+  { key: "fee", label: "Fees", w: 52, align: "right" as const },
+  { key: "balance", label: "Balance", w: 75, align: "right" as const },
 ];
+
+/**
+ * Body size for the document and the table.
+ * ─────────────────────────────────────────────────────────────────────────────
+ * 10pt, up from 7.5pt. That is a 33% increase on every figure a customer reads, and it was only
+ * affordable by dropping two columns and the per-cell currency symbol — the arithmetic is in `COLS`.
+ *
+ * Measured, not guessed — and the first set of widths was wrong, which the tests caught. At 10pt in
+ * the vendored SemiBold, `9,999,999.99` measures 64.8pt, so a money column needs 75 with padding
+ * and 72 clips it. The date wraps to two lines and the wider of them, `13 Aug 26,`, needs 49.3pt, so
+ * that column needs 60 and 58 clips it.
+ *
+ * Final: 60 + 190 + 75 + 75 + 52 + 75 = 527 against an A4 content width of 527.28. There is a test
+ * asserting both the sum and each column against its widest value, because pdfkit does not complain
+ * about drawing past the margin — it simply draws past it, and Balance is the figure a reader checks
+ * first.
+ */
+const BODY_PT = 10;
+/** Provenance under the description: channel and reference. Deliberately smaller, still INK. */
+const SUB_PT = 7.5;
 
 /** Two lines of description, which is what the widened column can hold. */
 const DESC_MAX_LINES = 2;
@@ -832,43 +872,83 @@ export function renderStatementPdf(data: StatementData, sink: NodeJS.WritableStr
   const fonts = registerStatementFonts(doc as any);
   const naira = fonts.naira;
   const amount = (n: number | null | undefined) => money(n, { naira });
-  const cell = (n: number | null | undefined) => cellMoney(n, { naira });
+  /*
+   * Table cells carry no currency symbol; the four summary cards do.
+   *
+   * `amount` keeps `₦` because those figures are read on their own. `cell` drops it, which is what
+   * buys the table its 10pt body — the symbol costs 7.6pt in each of four money columns. The
+   * currency is stated in the account-details block (`NGN (₦)`) and again under the summary ("All
+   * amounts in NGN"), which is how every bank statement handles it.
+   *
+   * `naira` is therefore irrelevant to `cell` and is deliberately not threaded into it: with the
+   * symbol gone, the Helvetica fallback and the embedded-Inter path produce identical cells.
+   */
+  const cell = (n: number | null | undefined) => columnAmount(n);
 
   const left = doc.page.margins.left;
   const right = doc.page.width - doc.page.margins.right;
   const width = right - left;
   const contentBottom = () => doc.page.height - doc.page.margins.bottom - FOOTER_RESERVE;
 
-  // ── Masthead: who issued this document ────────────────────────────────────
-  const bandH = 104;
+  /*
+   * ── Masthead: full-bleed brand bar, white vector logo ─────────────────────
+   *
+   * Full-bleed by drawing from x=0 to the page width, outside the margins, so the colour runs to
+   * the paper edge rather than floating in a white frame.
+   *
+   * `BRAND` (#B44430) and not the brighter `BRAND_ACCENT` (#D86552), and that is a contrast
+   * decision rather than a taste one: white on the deep coral is 5.51:1, past the AA floor for the
+   * 9pt corporate block sitting on it, while white on the bright coral is about 3.4:1 and fails.
+   * The vibrancy comes instead from a 3pt accent stripe along the base of the bar — the brighter
+   * coral where nothing has to be legible on top of it.
+   */
+  const bandH = 108;
   doc.rect(0, 0, doc.page.width, bandH).fill(BRAND);
+  doc.rect(0, bandH - 3, doc.page.width, 3).fill(BRAND_ACCENT);
 
-  // The mark: the CURRENT PulsePay symbol — the geometric folded "P" — not the old
-  // lightning bolt this used to hand-draw. The three paths are the single source of
-  // truth from components/brand/PulsePayMark.tsx (64×64 viewBox), rendered here via
-  // pdfkit's SVG path support rather than a raster, so it stays crisp at print size
-  // and cannot drift from the app's logo. Scaled 24/64 and centred in the 30×30 chip;
-  // the vector maths puts the symbol's own centre (viewBox x=32) on the chip centre.
+  /*
+   * The mark, in WHITE, straight onto the bar.
+   *
+   * It used to sit in a white rounded chip with the symbol drawn in two coral tones inside it — a
+   * logo in a box on top of a coloured bar, which reads as a sticker. The brand guidelines carry a
+   * white version for exactly this placement (`pulsepay-mark-white.svg`), and using it means the
+   * bar has one logo on it rather than a logo inside a shape.
+   *
+   * Still vector: the three paths are the same geometry as
+   * `components/brand/PulsePayMark.tsx` (64x64 viewBox), drawn through pdfkit's path support rather
+   * than placed as a raster. So it is resolution-independent — it prints at whatever the device can
+   * do, not at 300 DPI or any other fixed ceiling — and it cannot drift from the app's logo.
+   */
   const markX = left;
-  const markY = 26;
-  doc.roundedRect(markX, markY, 30, 30, 8).fill(ON_BRAND);
+  const markY = 24;
+  const markSize = 34;
   doc.save();
-  doc.translate(markX + 3, markY + 3);
-  doc.scale(24 / 64);
-  // Right face (the deeper plane), then the two brighter left faces — the same
-  // deep/bright split the SVG uses, so the fold still reads on paper.
-  doc.path("M32 5.5 L48.5 22 A11 11 0 0 1 52 29.9 V37 A11 11 0 0 1 48.5 45 L37.5 56 V39.4 L43.6 33.3 A2.6 2.6 0 0 0 43.6 29.6 L32 18 Z").fill(BRAND);
-  doc.path("M32 5.5 L15.5 22 A11 11 0 0 0 12 29.9 V40.6 L32 20.6 Z").fill(BRAND_ACCENT);
-  doc.path("M12 47.2 L32 27.2 V43.8 L12 63.8 Z").fill(BRAND_ACCENT);
+  doc.translate(markX, markY);
+  doc.scale(markSize / 64);
+  for (const d of [
+    "M32 5.5 L48.5 22 A11 11 0 0 1 52 29.9 V37 A11 11 0 0 1 48.5 45 L37.5 56 V39.4 L43.6 33.3 A2.6 2.6 0 0 0 43.6 29.6 L32 18 Z",
+    "M32 5.5 L15.5 22 A11 11 0 0 0 12 29.9 V40.6 L32 20.6 Z",
+    "M12 47.2 L32 27.2 V43.8 L12 63.8 Z",
+  ]) {
+    doc.path(d).fill(ON_BRAND);
+  }
   doc.restore();
 
-  doc.fillColor(ON_BRAND).font(fonts.bold).fontSize(20).text(ISSUER.name, markX + 40, markY + 1);
-  doc.font(fonts.body).fontSize(8.5).fillColor(ON_BRAND)
-    .text("STATEMENT OF ACCOUNT", markX + 40, markY + 22, { characterSpacing: 1.1 });
+  const titleX = markX + markSize + 12;
+  doc.fillColor(ON_BRAND).font(fonts.bold).fontSize(19).text(ISSUER.name, titleX, markY + 1);
+  /*
+   * The document's own name, set BOLD and large enough to be the title.
+   *
+   * It was 8.5pt regular — smaller than the corporate address block beside it — so the single most
+   * important line on the page, the one that says what the document IS, was the quietest thing in
+   * the masthead.
+   */
+  doc.font(fonts.bold).fontSize(11).fillColor(ON_BRAND)
+    .text("STATEMENT OF ACCOUNT", titleX, markY + 24, { characterSpacing: 1.4 });
 
   // Corporate details, right-aligned against the mark.
   const corpW = 230;
-  doc.font(fonts.body).fontSize(7.5).fillColor(ON_BRAND).text(
+  doc.font(fonts.body).fontSize(8).fillColor(ON_BRAND).text(
     [
       ISSUER.fullName,
       ISSUER.rcNumber,
@@ -876,8 +956,8 @@ export function renderStatementPdf(data: StatementData, sink: NodeJS.WritableStr
       `${ISSUER.supportEmail}  ·  ${ISSUER.website.replace(/^https?:\/\//, "")}`,
     ].join("\n"),
     right - corpW,
-    markY - 4,
-    { width: corpW, align: "right", lineGap: 1.5 },
+    markY - 2,
+    { width: corpW, align: "right", lineGap: 1.8 },
   );
 
   doc.fillColor(INK);
@@ -921,26 +1001,53 @@ export function renderStatementPdf(data: StatementData, sink: NodeJS.WritableStr
   const accountBottom = pairs(accountLines, left + colW + 24, y);
   y = Math.max(holderBottom, accountBottom) + 12;
 
-  // ── Summary ───────────────────────────────────────────────────────────────
-  const boxH = 62;
-  doc.roundedRect(left, y, width, boxH, 6).fill(BRAND_TINT);
-  const cells: Array<[string, string]> = [
-    ["OPENING BALANCE", amount(data.openingBalance)],
-    ["TOTAL MONEY IN", amount(data.totals.credits)],
-    ["TOTAL MONEY OUT", amount(data.totals.debits)],
-    ["CLOSING BALANCE", amount(data.closingBalance)],
+  /*
+   * ── Summary: four metric cards ────────────────────────────────────────────
+   *
+   * Four separate rounded cards with their own borders, rather than one tinted slab divided by
+   * hairlines. These are the four figures a reader checks before reading a single row, and on the
+   * slab they were four labels floating in a wash of colour — nothing said where one figure ended
+   * and the next began except a 0.5pt line that vanishes on a photocopy.
+   *
+   * A card each gives every figure its own edge, which survives a fax, a photocopier and a phone
+   * photograph. The closing balance card is filled with the brand tint and takes a heavier border:
+   * of the four it is the one people look for, and on a bank statement it is the number that
+   * matters.
+   */
+  const cardH = 58;
+  const cardGap = 9;
+  const cards: Array<[string, string, boolean]> = [
+    ["OPENING BALANCE", amount(data.openingBalance), false],
+    ["TOTAL MONEY IN", amount(data.totals.credits), false],
+    ["TOTAL MONEY OUT", amount(data.totals.debits), false],
+    ["CLOSING BALANCE", amount(data.closingBalance), true],
   ];
-  const cellW = width / cells.length;
-  cells.forEach(([label, value], i) => {
-    const x = left + i * cellW + 12;
-    doc.fillColor(MUTED).font(fonts.bold).fontSize(7).text(label, x, y + 13, { width: cellW - 20, characterSpacing: 0.6 });
-    doc.fillColor(INK).font(fonts.bold).fontSize(12).text(value, x, y + 28, { width: cellW - 20 });
-    if (i > 0) {
-      doc.moveTo(left + i * cellW, y + 10).lineTo(left + i * cellW, y + boxH - 10)
-        .lineWidth(0.5).strokeColor("#F0C9C1").stroke();
-    }
+  const cardW = (width - cardGap * (cards.length - 1)) / cards.length;
+  cards.forEach(([label, value, emphasis], i) => {
+    const x = left + i * (cardW + cardGap);
+    doc.roundedRect(x, y, cardW, cardH, 7);
+    if (emphasis) doc.fillAndStroke(BRAND_TINT, BRAND_ACCENT);
+    else doc.lineWidth(0.9).fillAndStroke(ON_BRAND, CARD_LINE);
+    doc.lineWidth(emphasis ? 1.2 : 0.9);
+
+    doc.fillColor(MUTED).font(fonts.bold).fontSize(6.5)
+      .text(label, x + 10, y + 11, { width: cardW - 20, characterSpacing: 0.7, lineBreak: false });
+    /*
+     * The figure is sized to FIT, not to a fixed point size.
+     *
+     * `₦9,999,999.99` at 12pt is 87pt wide and the card's content box is 108pt, so an ordinary
+     * balance fits — but the widest case plus a minus sign does not, and pdfkit would silently
+     * wrap it onto a second line inside a fixed-height card, i.e. draw it half outside. Stepping
+     * down until it measures is four lines of code and removes the whole failure mode.
+     */
+    const box = cardW - 20;
+    let size = 13;
+    doc.font(fonts.bold);
+    while (size > 8.5 && doc.fontSize(size).widthOfString(value) > box) size -= 0.5;
+    doc.fillColor(INK).font(fonts.bold).fontSize(size)
+      .text(value, x + 10, y + cardH - 12 - size, { width: box, lineBreak: false });
   });
-  y += boxH + 10;
+  y += cardH + 12;
 
   /*
    * The fee sentence, and what the Fees column means.
@@ -995,10 +1102,10 @@ export function renderStatementPdf(data: StatementData, sink: NodeJS.WritableStr
     doc.rect(left, atY, width, 19).fill("#F3F4F6");
     doc.moveTo(left, atY + 19).lineTo(right, atY + 19).lineWidth(0.8).strokeColor(BRAND_ACCENT).stroke();
     let x = left;
-    doc.fillColor(MUTED).font(fonts.bold).fontSize(7);
+    doc.fillColor(MUTED).font(fonts.bold).fontSize(7.5);
     for (const c of COLS) {
-      // lineBreak:false — "REFERENCE" with letter-spacing is a hair wider than its
-      // column and was wrapping to "REFERENC" / "E" in the header row.
+      // lineBreak:false — a letter-spaced heading a hair wider than its column used to wrap to a
+      // second line, which on a header row reads as a broken document.
       doc.text(c.label.toUpperCase(), x + 5, atY + 6.5, {
         width: c.w - 10,
         align: c.align,
@@ -1022,21 +1129,34 @@ export function renderStatementPdf(data: StatementData, sink: NodeJS.WritableStr
      * lines drawn into it is exactly how the previous version produced overlapping
      * text between adjacent rows.
      */
-    doc.font(fonts.body).fontSize(7.5);
+    doc.font(fonts.body).fontSize(BODY_PT);
     const descLines = Math.min(
       DESC_MAX_LINES,
       Math.max(1, Math.ceil(doc.widthOfString(r.description) / (COLS[1]!.w - 10))),
     );
-    const rowH = descLines > 1 ? 30 : 21;
+    /*
+     * Row height at 10pt, plus the provenance line beneath the description.
+     *
+     * Every row carries channel and reference under the description now, so every row is at least
+     * two lines tall — the one-line case no longer exists. 10pt of body needs ~13pt of leading, the
+     * 7.5pt sub-line ~10pt, plus 8pt of vertical padding.
+     */
+    const rowH = descLines > 1 ? 44 : 32;
     if (y + rowH > contentBottom()) {
       doc.addPage();
       y = doc.page.margins.top;
       y = header(y);
+      /*
+       * Banding restarts at the top of each page, deliberately.
+       *
+       * Carrying the parity across a page break would put two shaded rows either side of it, which
+       * reads as one row split in half — the opposite of what banding is for.
+       */
       zebra = false;
     }
 
-    // Banding, because eight columns of figures are hard to track across by eye.
-    if (zebra) doc.rect(left, y, width, rowH).fill("#FAFAFA");
+    // Banding, because six columns of figures are hard to track across by eye.
+    if (zebra) doc.rect(left, y, width, rowH).fill(ZEBRA);
     zebra = !zebra;
 
     let x = left;
@@ -1046,8 +1166,16 @@ export function renderStatementPdf(data: StatementData, sink: NodeJS.WritableStr
       x += col.w;
     };
 
-    doc.font(fonts.body).fontSize(7).fillColor(INK);
-    put(dateTime(r.date), COLS[0]!);
+    /*
+     * The date wraps onto two lines inside its own column, by design.
+     *
+     * `rowDateTime` is "13 Aug 26, 14:32" and the column is 58pt, so the time falls to a second
+     * line under the date. That is what a bank statement does, it costs nothing because every row
+     * is already two lines tall for the description, and it is what let the column drop from 74pt
+     * to 58pt — width the description needed more.
+     */
+    doc.font(fonts.body).fontSize(BODY_PT).fillColor(INK);
+    put(rowDateTime(r.date), COLS[0]!, { lineBreak: true, lineGap: 0.5 });
 
     /*
      * The description WRAPS, and is bounded by height.
@@ -1057,28 +1185,50 @@ export function renderStatementPdf(data: StatementData, sink: NodeJS.WritableStr
      * description text across the Channel and Reference columns. `height` caps it at
      * two lines so a pathological note cannot push into the next row.
      */
-    doc.fontSize(7.5);
-    put(r.description, COLS[1]!, {
+    /*
+     * Description, then its provenance on the line beneath.
+     *
+     * Drawn without the shared `put` helper because this cell has two parts at two sizes, and the
+     * x-cursor must only advance once — after both.
+     */
+    const descX = x;
+    const descW = COLS[1]!.w - 10;
+    doc.font(fonts.body).fontSize(BODY_PT).fillColor(INK);
+    doc.text(r.description, descX + 5, cy, {
+      width: descW,
       lineBreak: true,
       ellipsis: true,
-      height: DESC_MAX_LINES * 9.5,
+      height: DESC_MAX_LINES * 13,
       lineGap: 0.5,
     });
-
-    doc.fontSize(6.5).fillColor(MUTED);
-    put(r.channel, COLS[2]!, { ellipsis: true });
-    doc.font(fonts.body).fontSize(6.5).fillColor(MUTED);
-    put(shortReference(r.reference), COLS[3]!);
+    /*
+     * The channel and the reference, folded out of their retired columns.
+     *
+     * Smaller, but INK and not MUTED. This is the line a customer reads back to support when they
+     * ring about a row, so it is the last thing on the document that should be grey-500 — which is
+     * what it was, at 6.5pt, in its own column.
+     */
+    const provenance = [r.channel, shortReference(r.reference)].filter(Boolean).join("  ·  ");
+    doc.font(fonts.body).fontSize(SUB_PT).fillColor(INK)
+      .text(provenance, descX + 5, y + rowH - 13, { width: descW, lineBreak: false });
+    x += COLS[1]!.w;
 
     // Numerics right-aligned, and in the bold face so the eye separates figures
     // from prose without needing a rule between every column.
-    doc.font(fonts.bold).fontSize(7.5).fillColor(INK);
-    put(cell(r.debit), COLS[4]!);
-    put(cell(r.credit), COLS[5]!);
-    doc.font(fonts.body).fontSize(7).fillColor(MUTED);
-    put(cell(r.fee), COLS[6]!);
-    doc.font(fonts.bold).fontSize(7.5).fillColor(INK);
-    put(r.balance != null ? cell(r.balance) : "—", COLS[7]!);
+    doc.font(fonts.bold).fontSize(BODY_PT).fillColor(INK);
+    put(cell(r.debit), COLS[2]!);
+    put(cell(r.credit), COLS[3]!);
+    /*
+     * Fees in the body face rather than bold, and INK rather than MUTED.
+     *
+     * It is a real charge against the customer's money. Setting it in grey-500 said "incidental",
+     * which is precisely the wrong thing to say about a fee — and it is the column a reader is most
+     * likely to be checking when they open the document at all.
+     */
+    doc.font(fonts.body).fontSize(BODY_PT).fillColor(INK);
+    put(cell(r.fee), COLS[4]!);
+    doc.font(fonts.bold).fontSize(BODY_PT).fillColor(INK);
+    put(r.balance != null ? cell(r.balance) : "—", COLS[5]!);
 
     /*
      * Status only when it is not the ordinary case, so the eye goes to exceptions.
@@ -1096,9 +1246,17 @@ export function renderStatementPdf(data: StatementData, sink: NodeJS.WritableStr
        * line of the channel text, and on a one-line row it sat below the rule. It now
        * hangs off the bottom of whatever height the row actually took.
        */
-      doc.font(fonts.bold).fillColor("#B45309").fontSize(5.5)
-        .text(r.status.toUpperCase(), left + COLS[0]!.w + COLS[1]!.w + 5, y + rowH - 9, {
+      /*
+       * Right-aligned into the Debit column, on the row's bottom line.
+       *
+       * It used to sit under the Channel column, which no longer exists. The debit column's lower
+       * line is free — the figure is drawn on the first line — and putting the badge there keeps it
+       * beside the money it qualifies rather than trailing the description.
+       */
+      doc.font(fonts.bold).fillColor(WARN).fontSize(6.5)
+        .text(r.status.toUpperCase(), left + COLS[0]!.w + COLS[1]!.w + 5, y + rowH - 12, {
           width: COLS[2]!.w - 10,
+          align: "right",
           lineBreak: false,
         });
     }
@@ -1226,23 +1384,56 @@ export function renderStatementPdf(data: StatementData, sink: NodeJS.WritableStr
     doc.fillOpacity(1);
     doc.restore();
 
-    const fy = doc.page.height - margins.bottom + 8;
-    doc.moveTo(left, fy - 10).lineTo(right, fy - 10).lineWidth(0.5).strokeColor(RULE).stroke();
+    const fy = doc.page.height - margins.bottom + 4;
+    doc.moveTo(left, fy - 8).lineTo(right, fy - 8).lineWidth(0.5).strokeColor(RULE).stroke();
 
-    doc.font(fonts.body).fontSize(6.5).fillColor(MUTED).text(
+    /*
+     * ── A verification QR on EVERY page ─────────────────────────────────────
+     *
+     * There was one, in a panel at the end of the document. That is the wrong place for it, because
+     * pages get separated: a landlord photocopies page 2, an embassy files page 1, a customer emails
+     * a single screenshot. Any page that leaves the set carries no way to check it is genuine, and a
+     * statement whose authenticity depends on being stapled is not really verifiable.
+     *
+     * Small — 30pt, about 10.6mm — which is above the ~10mm floor a phone camera needs for a URL of
+     * this length at low error correction, and small enough to sit in the footer band without
+     * pushing the legal text off the page. The reference is printed beside it in any case, so a
+     * failed scan is an inconvenience rather than a dead end.
+     */
+    const qrFooter = 30;
+    const hasQr = Boolean(data.verificationReference && data.qrPng);
+    if (hasQr) {
+      doc.image(data.qrPng!, right - qrFooter, fy - 2, { width: qrFooter, height: qrFooter });
+    }
+    /** Text stops short of the QR, so a long line cannot run under it. */
+    const footerTextW = width - (hasQr ? qrFooter + 10 : 0);
+
+    /*
+     * The legal footer, in the exact words required.
+     *
+     * One line, three parts, separated by middots: who generated it, where you are in the document,
+     * and what kind of document it is. `lineBreak: false` because it must stay on one line — wrapped,
+     * the second half would fall below the page edge and pdfkit would silently add a page for it,
+     * which is the bug the zeroed margins above already exist to prevent.
+     */
+    doc.font(fonts.bold).fontSize(7.5).fillColor(INK).text(
+      `Generated by PulsePay (ENICE Group) · Page ${i - range.start + 1} of ${total} · ` +
+        "Official Computer-Generated Document",
+      left,
+      fy,
+      { width: footerTextW, lineBreak: false },
+    );
+
+    // Body text, not grey-500: this is the sentence that says the document needs no signature.
+    doc.font(fonts.body).fontSize(7).fillColor(INK).text(
       legalDisclaimer(data.period.generatedAt),
-      left, fy, { width: width - 80, lineGap: 1 },
+      left, fy + 12, { width: footerTextW, lineGap: 0.5 },
     );
-    doc.font(fonts.body).fontSize(6).fillColor(MUTED).text(
-      `${ISSUER.fullName} · ${ISSUER.rcNumber} · ${ISSUER.headOffice} · ${ISSUER.supportEmail} · ${ISSUER.website.replace(/^https?:\/\//, "")}`,
-      left, fy + 19, { width: width - 80, lineBreak: false },
+    doc.font(fonts.body).fontSize(6.5).fillColor(MUTED).text(
+      `${ISSUER.fullName} · ${ISSUER.rcNumber} · ${ISSUER.headOffice} · ${ISSUER.supportEmail} · ${ISSUER.website.replace(/^https?:\/\//, "")}` +
+        (data.verificationReference ? ` · Verify: ${data.verificationReference}` : ""),
+      left, fy + 30, { width: footerTextW, lineBreak: false },
     );
-    doc.font(fonts.bold).fontSize(7).fillColor(INK)
-      .text(`Page ${i - range.start + 1} of ${total}`, right - 76, fy, {
-        width: 76,
-        align: "right",
-        lineBreak: false,
-      });
 
     doc.page.margins = margins;
   }

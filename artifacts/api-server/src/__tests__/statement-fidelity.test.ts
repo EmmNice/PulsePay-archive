@@ -40,15 +40,29 @@ describe("the description column can hold a real description", () => {
     expect(usable * 2).toBeGreaterThanOrEqual(needed);
   });
 
-  it("is wider than the reference column, which needs the least", async () => {
+  it("is the widest column on the table, because it carries the prose", async () => {
     /*
-     * A cheap structural check on the rebalance: Reference renders an 8-character
-     * short code and had 58pt, more than Description had for prose.
+     * Re-pointed when the layout went from eight columns to six.
+     *
+     * This used to compare Description against a Reference column that no longer exists: the
+     * channel and the reference are now set beneath the description, inside its cell, which is what
+     * paid for the body type going from 7.5pt to 10pt. The property worth keeping is the one this
+     * was really about — the column holding sentences must not be narrower than the columns holding
+     * fixed-width figures.
      */
     const { COLS } = await import("../statements.js");
     const desc = COLS.find((c) => c.key === "desc")!;
-    const ref = COLS.find((c) => c.key === "ref")!;
-    expect(desc.w).toBeGreaterThan(ref.w * 2);
+    const widestFigure = Math.max(
+      ...COLS.filter((c) => c.key !== "desc").map((c) => c.w),
+    );
+    expect(desc.w).toBeGreaterThan(widestFigure * 2);
+  });
+
+  it("has no separate channel or reference column left to drift", async () => {
+    // Their content moved into the description cell. A column reappearing would silently take its
+    // width back from the description, which is the regression this whole file exists about.
+    const { COLS } = await import("../statements.js");
+    expect(COLS.map((c) => c.key)).toEqual(["date", "desc", "debit", "credit", "fee", "balance"]);
   });
 
   it("still fits the page", async () => {

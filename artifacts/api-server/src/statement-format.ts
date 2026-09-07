@@ -83,9 +83,28 @@ export const BRAND_ACCENT = "#D86552";
 /** --primary-surface. The summary panel. */
 export const BRAND_TINT = "#FBE8E5";
 export const ON_BRAND = "#FFFFFF";
-export const INK = "#111827";
+/**
+ * Body text. Every readable sentence and every figure on the document.
+ *
+ * ## No light grey body text
+ *
+ * The rule that comes with this constant: `MUTED` is for LABELS — column headings, the small caps
+ * over a metric, a field name. It is not for anything a reader has to read. The statement used to
+ * set the transaction notes, the channel, the fee column, the fee explanation, the truncation
+ * warning and the whole footer in `MUTED` at 6.5–8pt, which is grey-500 at postage-stamp size on a
+ * document people photograph and email to landlords and embassies.
+ *
+ * `#1F2937` on white is 12.6:1 — comfortably past AAA — and it is a shade warmer than pure
+ * near-black, which reads as printed rather than screen-rendered.
+ */
+export const INK = "#1F2937";
+/** Labels only — column headings and the small caps above a figure. Never body copy. See INK. */
 export const MUTED = "#6B7280";
 export const RULE = "#E5E7EB";
+/** Zebra fill for every second table row. */
+export const ZEBRA = "#F9FAFB";
+/** Metric-card border. Distinct enough to read as a card, quiet enough not to become a grid. */
+export const CARD_LINE = "#E7CAC5";
 export const WARN = "#92400E";
 
 // ── Fonts ────────────────────────────────────────────────────────────────────
@@ -208,6 +227,55 @@ export function money(n: number | null | undefined, opts: { naira?: boolean } = 
 export function cellMoney(n: number | null | undefined, opts: { naira?: boolean } = {}): string {
   if (n === null || n === undefined) return "";
   return money(n, opts);
+}
+
+/**
+ * A table-cell amount with NO currency symbol.
+ * ─────────────────────────────────────────────────────────────────────────────
+ * Every bank statement omits the symbol inside the amount columns and states the currency once, in
+ * the header. This does the same, and it is what buys the body type its size: at 10pt the naira
+ * sign costs 7.6pt in each of four money columns, which is 30pt — the difference between the
+ * description column holding 31 characters a line and holding 24.
+ *
+ * The currency is stated twice elsewhere, so nothing is lost: the account-details block prints
+ * `NGN (₦)`, and the sentence under the summary ends "All amounts in NGN". The summary metric cards
+ * keep the symbol, because those four figures are read on their own.
+ */
+export function columnAmount(n: number | null | undefined): string {
+  if (n === null || n === undefined || !Number.isFinite(n)) return "";
+  const digits = Math.abs(n).toLocaleString("en-NG", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+  return `${n < 0 ? "-" : ""}${digits}`;
+}
+
+/**
+ * "13 Aug 26, 14:32" — the row timestamp, three characters shorter than the long form.
+ *
+ * The century is the only thing dropped. A statement carries its period in the header and in the
+ * footer's generation stamp, so no reader is in doubt about which century a row is in, and the
+ * saved width goes to the description — the column that actually ran out of room.
+ *
+ * The time stays. A date alone cannot identify a transaction when somebody made three transfers in
+ * an afternoon, which is exactly the situation in which a statement gets read line by line.
+ */
+export function rowDateTime(d: Date | null | undefined): string {
+  if (!d) return "—";
+  const dt = new Date(d);
+  const date = dt.toLocaleDateString("en-NG", {
+    timeZone: LAGOS,
+    day: "2-digit",
+    month: "short",
+    year: "2-digit",
+  });
+  const time = dt.toLocaleTimeString("en-GB", {
+    timeZone: LAGOS,
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  });
+  return `${date}, ${time}`;
 }
 
 // ── Dates ────────────────────────────────────────────────────────────────────

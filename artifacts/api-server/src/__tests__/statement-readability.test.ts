@@ -119,13 +119,18 @@ describe("the copy reads like a document, not a form", () => {
     expect(CODE).toMatch(/count === 1 \? "transaction" : "transactions"/);
   });
 
-  it("labels the reference column so it cannot wrap", () => {
+  it("keeps the reference on the row, now that it has no column of its own", () => {
     /*
-     * "REF." rather than another two points of width. Chasing width would have taken it
-     * from Description — the column that has just been given the recipient's name to
-     * display — and "REF." is what bank statements actually print.
+     * Re-pointed when the table went to six columns. The reference used to be a column labelled
+     * "Ref." — chosen over "Reference" because the longer word wrapped in its own header.
+     *
+     * It is now printed under the description with the channel, which is where the width for 10pt
+     * body type came from. What still has to be true is that it is on the row AT ALL: it is the
+     * string a customer reads back to support, and dropping it while retiring its column would be
+     * the easy mistake.
      */
-    expect(CODE).toMatch(/label: "Ref\."/);
+    expect(CODE).toMatch(/shortReference\(r\.reference\)/);
+    expect(CODE).not.toMatch(/label: "Ref\."/);
     expect(CODE).not.toMatch(/label: "Reference"/);
   });
 });
