@@ -147,8 +147,13 @@ function ConnectionRetry({ onRetry }: { onRetry: () => Promise<void> }) {
         was running them before asking the customer to draw the conclusion. While they are in
         flight the copy makes no claim at all rather than guessing and correcting itself.
       */}
+      {/*
+        While the probes are in flight this said "Can't reach PulsePay" — an accusation made before
+        anything had been checked, and the first words of the app on a weak signal. "Reconnecting"
+        is what is actually happening, and it is true whichever way the checks come out.
+      */}
       <Text style={[styles.title, { color: colors.foreground }]}>
-        {verdict ? headlineFor(verdict) : "Can't reach PulsePay"}
+        {verdict ? headlineFor(verdict) : 'Reconnecting…'}
       </Text>
       <Text style={[styles.body, { color: colors.mutedForeground }]}>
         {verdict

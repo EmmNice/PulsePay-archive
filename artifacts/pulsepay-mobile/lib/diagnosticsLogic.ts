@@ -87,18 +87,36 @@ export function classify(results: readonly ProbeResult[]): Verdict {
 }
 
 /** The headline a person reads, matched to the verdict. */
+/**
+ * The headline a CUSTOMER reads, on the screen that greets them when the app cannot start.
+ *
+ * ## Why these were rewritten
+ *
+ * They used to be the diagnosis itself — "This device has no internet connection", "The internet
+ * works, but this app cannot reach PulsePay", "PulsePay answered, but with an error". Each is
+ * accurate, and each reads like the output of a network tool rather than the front door of a bank.
+ * A customer opening their wallet on a weak signal met a warning triangle and a sentence about
+ * their device, which is not the tone anything else in the app takes.
+ *
+ * So the headline is now human and the DIAGNOSIS keeps its precision one line down, in
+ * `explanationFor`, which is where somebody actually looking for a cause will read it. Nothing was
+ * made vaguer to achieve that: the two strings together say exactly what the one string said.
+ *
+ * `healthy` keeps a plain confirmation, because that one is only ever read inside /diagnostics by
+ * someone who asked a direct question and wants a direct answer.
+ */
 export function headlineFor(verdict: Verdict): string {
   switch (verdict) {
     case 'offline':
-      return 'This device has no internet connection';
+      return "You're offline";
     case 'ours_blocked':
-      return 'The internet works, but this app cannot reach PulsePay';
+      return "We can't connect right now";
     case 'ours_erroring':
-      return 'PulsePay answered, but with an error';
+      return 'PulsePay is having trouble';
     case 'healthy':
       return 'Connection to PulsePay is working';
     case 'unknown':
-      return 'Could not complete the checks';
+      return 'Something is not quite right';
   }
 }
 
