@@ -234,6 +234,22 @@ export interface Card {
   spendingLimitUsd?: number | string | null;
 }
 
+/**
+ * The billing address the CARD ISSUER holds — not the cardholder's own address.
+ *
+ * Foreign merchants AVS-check the address typed at checkout against this one, and
+ * for a USD card it is a US address the issuer assigns. A customer who enters their
+ * Nigerian address instead is declined, which is why this is shown alongside the
+ * PAN and CVV rather than left for support to explain.
+ */
+export interface CardBillingAddress {
+  street: string;
+  postalCode: string;
+  city?: string;
+  state?: string;
+  country?: string;
+}
+
 export interface CardReveal {
   /** Full card number with spaces, e.g. "5412 1234 5678 9012" */
   fullCardNumber: string;
@@ -242,6 +258,10 @@ export interface CardReveal {
   cvvAvailable?: boolean;
   expiryMonth: string;
   expiryYear: string;
+  /** Absent when the issuer supplied no usable address — never partially filled. */
+  billingAddress?: CardBillingAddress;
+  /** The same address on one line, ready to copy: "1603 Capitol Avenue, Cheyenne, …" */
+  billingAddressLine?: string;
 }
 
 /** GET /api/cards/pricing — what a card costs, before the customer commits. */

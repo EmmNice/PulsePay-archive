@@ -20,7 +20,7 @@ import {
   ChevronRight, Settings, Bell, BellOff, HelpCircle, Wifi,
   X, Lock, ShieldCheck, CheckCircle2, Link2, ShieldOff, Calendar, RefreshCw,
   History, Trash2, AlertTriangle, Globe, ShoppingBag, DollarSign, KeyRound, Smartphone, WifiOff,
-  Archive, ArrowLeft, AlertCircle,
+  Archive, ArrowLeft, AlertCircle, Copy, Check, MapPin,
 } from "lucide-react";
 import { describePinWeakness } from "@workspace/pin-policy";
 import { PulsePayMark } from "@/components/brand/PulsePayMark";
@@ -350,6 +350,71 @@ function NetworkLogo({ cardType }: { cardType: string }) {
     >
       {network || "CARD"}
     </span>
+  );
+}
+
+/**
+ * The billing address registered to the card, with copy buttons.
+ *
+ * The postal code is repeated on its own row deliberately: a great many checkouts
+ * (Apple, Google, Netflix) ask for the ZIP alone, and picking it out of a one-line
+ * address by hand is where customers make the mistake that gets them declined.
+ *
+ * `navigator.clipboard` is absent on insecure origins and in older browsers, so the
+ * copy button degrades to a no-op and the text stays selectable — the address is
+ * rendered as real text, never only as a clipboard payload.
+ */
+function CopyableRow({ label, value, testId }: { label: string; value: string; testId: string }) {
+  const [copied, setCopied] = useState(false);
+
+  const copy = async () => {
+    try {
+      await navigator.clipboard?.writeText(value);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch {
+      // No clipboard access. The value is on screen and selectable.
+    }
+  };
+
+  return (
+    <div className="flex items-start justify-between gap-3">
+      <div className="min-w-0">
+        <p className="text-xs text-muted-foreground mb-0.5">{label}</p>
+        <p className="text-sm text-foreground break-words" data-testid={testId}>
+          {value}
+        </p>
+      </div>
+      <button
+        onClick={copy}
+        className="shrink-0 text-muted-foreground hover:text-foreground p-1"
+        aria-label={copied ? `${label} copied` : `Copy ${label}`}
+        data-testid={`${testId}-copy`}
+      >
+        {copied ? <Check className="w-4 h-4 text-emerald-500" /> : <Copy className="w-4 h-4" />}
+      </button>
+    </div>
+  );
+}
+
+function BillingAddressPanel({ line, postalCode }: { line: string; postalCode: string }) {
+  return (
+    <div
+      className="rounded-2xl border border-border/60 bg-card px-5 py-4 shadow-sm space-y-3"
+      data-testid="card-billing-address"
+    >
+      <div className="flex items-center gap-2">
+        <MapPin className="w-4 h-4 text-muted-foreground" />
+        <p className="text-sm font-medium text-foreground">Billing address for this card</p>
+      </div>
+      <CopyableRow label="Address" value={line} testId="billing-address-line" />
+      <CopyableRow label="Postal Code (ZIP)" value={postalCode} testId="billing-address-zip" />
+      <p className="text-xs text-muted-foreground">
+        When a website asks for a billing address, use the address above — not your home
+        address. It is the address registered to this card, and payments are declined when
+        it does not match.
+      </p>
+    </div>
   );
 }
 
@@ -823,7 +888,24 @@ export default function VirtualCards() {
   const [pinError, setPinError] = useState<string | null>(null);
   const [pinAttemptsLeft, setPinAttemptsLeft] = useState<number | null>(null);
   const [showDetails, setShowDetails] = useState(false);
-  const [revealedCard, setRevealedCard] = useState<{ fullCardNumber: string; cvv: string } | null>(null);
+  /*
+   * `billingAddress` is the address the ISSUER holds for the card — a US address for a
+   * USD card, not the customer's. Foreign merchants AVS-check the checkout form against
+   * it, so a customer who is never shown it enters their home address and is declined.
+   * Absent whenever the issuer supplied no usable one; never partially filled.
+   */
+  const [revealedCard, setRevealedCard] = useState<{
+    fullCardNumber: string;
+    cvv: string;
+    billingAddress?: {
+      street: string;
+      postalCode: string;
+      city?: string;
+      state?: string;
+      country?: string;
+    };
+    billingAddressLine?: string;
+  } | null>(null);
   const [revealLoading, setRevealLoading] = useState(false);
   const [fundAmt, setFundAmt] = useState("");
   const [withdrawAmt, setWithdrawAmt] = useState("");
@@ -2456,6 +2538,19 @@ export default function VirtualCards() {
             {revealLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : showDetails ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
             {revealLoading ? "Fetching details…" : showDetails ? "Hide Card Details" : "View Card Details"}
           </button>
+
+          {/*
+            The card's billing address. Not a credential, but it is only shown with the
+            rest of the details because that is the moment the customer is filling in a
+            checkout form. It is the ISSUER's US address — using a home address instead
+            fails the merchant's AVS check and the payment is declined.
+          */}
+          {showDetails && revealedCard?.billingAddress && (
+            <BillingAddressPanel
+              line={revealedCard.billingAddressLine ?? ""}
+              postalCode={revealedCard.billingAddress.postalCode}
+            />
+          )}
 
           {/* Balance + status */}
           <div className="rounded-2xl border border-border/60 bg-card px-5 py-4 shadow-sm">

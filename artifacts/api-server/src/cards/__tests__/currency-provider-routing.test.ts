@@ -400,6 +400,10 @@ describe("getCard returns a constructed object, not the raw DTO", () => {
       balance: 25,
       status: "active",
       nameOnCard: "A B",
+      // The issuer's billing address for the card. Declared and forwarded because
+      // /reveal shows it to the customer — a merchant AVS-checks the checkout form
+      // against it, so withholding it causes declines.
+      billingAddress: { street: "1603 Capitol Avenue", postalCode: "82001", country: "US" },
       // Fields that must NOT survive into the result.
       isMock: false,
       providerRef: "prov-ref-1",
@@ -408,9 +412,27 @@ describe("getCard returns a constructed object, not the raw DTO", () => {
     const card = await cardAdapter.getCard("usd-1", "USD", "allawee");
 
     expect(Object.keys(card ?? {}).sort()).toEqual(
-      ["balance", "cardType", "cvv", "expiryMonth", "expiryYear", "fullCardNumber", "maskedNumber", "status"].sort(),
+      [
+        "balance",
+        "billingAddress",
+        "cardType",
+        "cvv",
+        "expiryMonth",
+        "expiryYear",
+        "fullCardNumber",
+        "maskedNumber",
+        "status",
+      ].sort(),
     );
     expect(card).not.toHaveProperty("providerRef");
     expect(card).not.toHaveProperty("isMock");
+
+    // Forwarded intact, not flattened or stringified — /reveal reads .postalCode
+    // off it to show the ZIP on its own row.
+    expect(card?.billingAddress).toEqual({
+      street: "1603 Capitol Avenue",
+      postalCode: "82001",
+      country: "US",
+    });
   });
 });

@@ -93,6 +93,7 @@ import {
   splitExpiry,
   type SwervCardSecrets,
 } from "./swerv/cardDetails.js";
+import { readBillingAddress } from "./swerv/billingAddress.js";
 import {
   intendedStatusAfter,
   mapSwervCardStatus,
@@ -1332,6 +1333,7 @@ export class SwervAdapter implements IPaymentProvider {
 
     const maskedFromProvider = raw.masked_pan?.trim();
     const maskedFromSecrets = maskPan(secrets?.pan);
+    const billingAddress = readBillingAddress(raw);
 
     return {
       cardId: raw.id ?? fallbackId,
@@ -1348,6 +1350,9 @@ export class SwervAdapter implements IPaymentProvider {
       nameOnCard: raw.name_on_card ?? secrets?.nameOnCard ?? "",
       providerRef: raw.id ?? fallbackId,
       isMock: false,
+      // The issuer's US address for this card — what a merchant's AVS check
+      // verifies. Omitted when Swerv supplies no usable one.
+      ...(billingAddress ? { billingAddress } : {}),
     };
   }
 

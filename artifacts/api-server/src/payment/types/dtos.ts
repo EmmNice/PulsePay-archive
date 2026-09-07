@@ -293,6 +293,22 @@ export interface CardPaymentVerifyDTO {
 
 export type VirtualCardStatus = "active" | "frozen" | "terminated" | "pending";
 
+/**
+ * A card's billing address, as a merchant's checkout form expects it.
+ *
+ * Provider-neutral on purpose: it is the issuer's address for the card, and every
+ * card issuer has one. `street` and `postalCode` are required because those are the
+ * two fields AVS verifies — a partial address is worse than none, since it invites
+ * the customer to guess the rest and be declined.
+ */
+export interface CardBillingAddress {
+  street: string;
+  postalCode: string;
+  city?: string;
+  state?: string;
+  country?: string;
+}
+
 export interface VirtualCardDTO {
   cardId: string;
   maskedNumber: string;     // •••• •••• •••• 1234 — safe to log
@@ -307,6 +323,15 @@ export interface VirtualCardDTO {
   nameOnCard: string;
   providerRef?: string;
   isMock: boolean;
+  /**
+   * The billing address held by the ISSUER for this card — what a merchant's AVS
+   * check compares the checkout form against. For a Swerv USD card this is a US
+   * address Swerv assigns, not the cardholder's Nigerian address.
+   *
+   * Absent when the issuer supplies no usable one. See
+   * `payment/adapters/swerv/billingAddress.ts`.
+   */
+  billingAddress?: CardBillingAddress;
 }
 
 export interface CardStatusDTO {
