@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   BackHandler,
@@ -135,7 +135,7 @@ export default function CardDetailScreen() {
   const colors = useColors();
   const insets = useSafeAreaInsets();
   const queryClient = useQueryClient();
-  const { cardId } = useLocalSearchParams<{ cardId: string }>();
+  const { cardId, intent } = useLocalSearchParams<{ cardId: string; intent?: string }>();
 
   const [mode, setMode] = useState<Mode>('detail');
   const [fundAmount, setFundAmount] = useState('');
@@ -787,6 +787,30 @@ export default function CardDetailScreen() {
     card?.status === 'pending';
   /** Usable for money movement: not frozen, not terminated, not mid-transition. */
   const cardUsable = Boolean(card) && !isFrozen && !cardTransitioning && card?.status !== 'terminated';
+
+  /*
+   * ── `intent=fund`: open straight onto the funding form ─────────────────────
+   *
+   * Sent by the Cards tab's "Fund" quick action, which sits directly beneath the
+   * card face in the carousel. Without it that button and "Manage" and "Freeze"
+   * all landed on this screen in the identical `detail` state — three controls for
+   * one outcome, which is the duplication the tab was rebuilt to remove.
+   *
+   * Deliberately NOT applied in `useState`'s initialiser. On the first render
+   * `card` is still loading, so nothing here knows whether the card can be funded
+   * — and opening the funding form for a frozen or terminated card means a
+   * customer types an amount and gets a refusal for a state the screen already
+   * knew about. So the intent waits for the card, and is dropped if the card
+   * cannot take money. `applied` makes it a one-shot: without it, closing the form
+   * back to `detail` would be immediately undone by this effect re-running.
+   */
+  const fundIntentApplied = useRef(false);
+  useEffect(() => {
+    if (fundIntentApplied.current) return;
+    if (intent !== 'fund' || !card) return;
+    fundIntentApplied.current = true;
+    if (cardUsable) setMode('fund');
+  }, [intent, card, cardUsable]);
 
   /** Badge colours per state. Warning for a block, muted for an end state. */
   const stateTone = (() => {
