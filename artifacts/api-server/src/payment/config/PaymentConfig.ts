@@ -127,22 +127,28 @@ export const paymentConfig = Object.freeze({
     },
   },
 
-  // ── Allawee ────────────────────────────────────────────────────────────────
-  allawee: {
-    get apiKey()  { return process.env.ALLAWEE_API_KEY ?? ""; },
-    get baseUrl() { return process.env.ALLAWEE_BASE_URL ?? "https://api.allawee.com"; },
-    get enabled() { return !!this.apiKey; },
-    get isLive()  { return this.apiKey.startsWith("live_"); },
+  /*
+   * ── Virtual cards, issuer-independent ──────────────────────────────────────
+   *
+   * These settings belong to the card PRODUCT, not to whoever issues it. They used
+   * to live in a vendor-named block, which read as "this vendor's mock switch" and
+   * was in fact the platform-wide one: `CARDS_ARE_FABRICATED` in
+   * `card_provider_adapter.ts` is derived from it and gates issuance for every
+   * issuer. When that vendor was retired the flag would have been deleted with it,
+   * silently turning fabrication back on by removing the thing that reported it.
+   */
+  cards: {
     /**
      * Mock card issuance — EXPLICIT OPT-IN ONLY.
      *
-     * This used to be `!enabled || !isLive`, so ANY sandbox/test Allawee key
+     * This used to be `!enabled || !isLive`, so ANY sandbox or test issuer key
      * silently switched the whole virtual-card product into fabrication: a
      * generated PAN, a generated CVV, and a `MOCK-` card id, all persisted and
-     * shown to the customer as real credentials. `/api/diag/allawee` reported
+     * shown to the customer as real credentials. The issuer diagnostic reported
      * `authOk: true` throughout, because the API key authenticated fine — the
-     * cards simply were never created at Allawee. That is precisely the class of
-     * hidden mock data that must not exist on a platform heading for production.
+     * cards simply were never created at the issuer. That is precisely the class of
+     * hidden mock data that must not exist on a platform heading for production,
+     * and production still carries four `MOCK-` cards from that era.
      *
      * Now it requires ALLOW_MOCK_CARDS=true. Absent that, an unconfigured or
      * failing issuer produces an error, not an invented card.
@@ -157,7 +163,6 @@ export const paymentConfig = Object.freeze({
     get mockCardsAllowed() {
       return (process.env.ALLOW_MOCK_CARDS ?? "false") === "true" && !isProduction;
     },
-    get effectiveMock() { return this.mockCardsAllowed; },
   },
 
   // ── Swerv / Swervpay (USD virtual cards) ───────────────────────────────────
@@ -327,7 +332,7 @@ export const paymentConfig = Object.freeze({
 
 /** Log provider readiness on startup — call once from server/index.ts. */
 export function logPaymentProviderStatus(): void {
-  const { psb, flutterwave, allawee, swerv } = paymentConfig;
+  const { psb, flutterwave, cards, swerv } = paymentConfig;
   console.log(
     `[PaymentConfig] 9PSB WAAS (primary): ${psb.enabled ? "✅ configured" : "❌ disabled"}`,
   );
@@ -341,9 +346,21 @@ export function logPaymentProviderStatus(): void {
       "[PaymentConfig] ⚠ FLW_SECRET_HASH is not set — Flutterwave webhooks will be REJECTED.",
     );
   }
-  console.log(
-    `[PaymentConfig] Allawee (virtual cards): ${allawee.enabled ? (allawee.isLive ? "LIVE" : "sandbox/test") : "❌ disabled"} (effectiveMock=${allawee.effectiveMock})`,
-  );
+  /*
+   * Fabrication is reported on its own line, and only when it is ON.
+   *
+   * It used to be a parenthetical on a vendor's status line, which is the wrong place
+   * for it twice over: it is a property of the card product rather than of one issuer,
+   * and it was printed on every boot as `effectiveMock=false` — a line an operator
+   * learns to skip. Cards that cannot transact being handed to customers deserves a
+   * warning that only appears when it is true.
+   */
+  if (cards.mockCardsAllowed) {
+    console.warn(
+      "[PaymentConfig] ⚠ ALLOW_MOCK_CARDS=true — virtual cards are FABRICATED locally. " +
+        "They carry a real-looking PAN, are stored like real cards, and can never transact.",
+    );
+  }
   /*
    * The amount unit is read from `swervAmountUnit()`, NOT re-derived here.
    *

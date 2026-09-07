@@ -63,18 +63,18 @@ describe("capability configuration", () => {
   it("defaults route each capability at its live provider", () => {
     /*
      * When the capability layer was introduced this test asserted the refactor was a NO-OP:
-     * the defaults reproduced the routing the hardcoded call sites had, Allawee included.
+     * the defaults reproduced the routing the hardcoded call sites had, one card vendor included.
      *
-     * The card half is deliberately no longer a no-op. `card_issuing_usd` defaulted to
-     * `["allawee"]`, which contradicted `RETIRED_PROVIDERS` in the same file — so a deployment
+     * The card half is deliberately no longer a no-op. `card_issuing_usd` defaulted to that
+     * vendor, which contradicted `RETIRED_PROVIDERS` in the same file — so a deployment
      * that set no capability variables resolved USD issuing to a provider `providerConfigured`
      * refuses as its first statement. Card issuing was unavailable out of the box and Swerv
      * only worked if someone knew to set `PROVIDER_CARD_ISSUING_USD=swerv`, which is exactly
      * the undocumented required-variable that makes switching provider feel like a code change.
      *
-     * `card_issuing_ngn` still names the retired provider, and that IS deliberate — see the
-     * long note on DEFAULTS. That reasoning applied to NGN card issuing until 2026-09-07, when
-     * Swerv's Verve product was contracted and the honest answer stopped being "nothing".
+     * `card_issuing_ngn` named the retired provider for the same reason, as a fail-closed
+     * placeholder — see the long note on DEFAULTS. That applied until 2026-09-07, when Swerv's
+     * Verve product was contracted and the honest answer stopped being "nothing".
      */
     expect(providersFor("bank_credit")).toEqual(["psb"]);
     /*
@@ -87,9 +87,10 @@ describe("capability configuration", () => {
     expect(providersFor("disbursement")).toEqual(["psb"]);
     expect(providersFor("card_issuing_usd")).toEqual(["swerv"]);
     /*
-     * NGN joined USD at Swerv on 2026-09-07, on their Verve product. This asserted `["allawee"]`
-     * before that — the fail-closed placeholder for "no naira issuer is contracted", which worked
-     * because a retired provider reports itself unconfigured rather than throwing at vend time.
+     * NGN joined USD at Swerv on 2026-09-07, on their Verve product. Before that it named the
+     * retired vendor — the fail-closed placeholder for "no naira issuer is contracted", which
+     * worked because a retired provider reports itself unconfigured rather than throwing at
+     * vend time.
      */
     expect(providersFor("card_issuing_ngn")).toEqual(["swerv"]);
   });
@@ -111,9 +112,9 @@ describe("capability configuration", () => {
   it("routes NGN and USD cards to DIFFERENT providers from configuration", () => {
     // The explicit product requirement: Naira card → Provider A, Dollar → Provider B.
     process.env.PROVIDER_CARD_ISSUING_NGN = "psb";
-    process.env.PROVIDER_CARD_ISSUING_USD = "allawee";
+    process.env.PROVIDER_CARD_ISSUING_USD = "swerv";
     expect(primaryProviderFor("card_issuing_ngn")).toBe("psb");
-    expect(primaryProviderFor("card_issuing_usd")).toBe("allawee");
+    expect(primaryProviderFor("card_issuing_usd")).toBe("swerv");
   });
 
   it("maps a currency to its issuing capability", () => {
@@ -169,7 +170,7 @@ describe("capability configuration", () => {
       /*
        * The assertion is about the exact-string rule, not the provider name — a near-miss must
        * leave the default alone. That default is now `swerv` (Verve, contracted 2026-09-07);
-       * it read `allawee` while naira card issuing had no issuer.
+       * it named a retired vendor while naira card issuing had no issuer.
        *
        * The rule matters more now than it did then: 9PSB's card methods all throw, so a truthy
        * value slipping through would move naira issuing from a provider that works to one that
@@ -328,7 +329,7 @@ describe("core logic does not compare provider names", () => {
   ];
 
   const NAME_COMPARISON =
-    /(===|!==)\s*["'](psb|9psb|allawee|flutterwave|flw|paystack|monnify)["']|["'](psb|9psb|allawee|flutterwave|flw|paystack|monnify)["']\s*(===|!==)/i;
+    /(===|!==)\s*["'](psb|9psb|swerv|flutterwave|flw|vtpass|paystack|monnify)["']|["'](psb|9psb|swerv|flutterwave|flw|vtpass|paystack|monnify)["']\s*(===|!==)/i;
 
   for (const file of CORE_FILES) {
     it(`${file} contains no provider-name comparison`, () => {
@@ -359,10 +360,18 @@ describe("core logic does not compare provider names", () => {
 
   it("the routes layer resolves the card issuer by capability, not by vendor", () => {
     const code = codeOnly(read("routes/routes.ts"));
-    // The customer lifecycle calls that used to name Allawee directly.
-    expect(code).not.toMatch(/allawee\.createCustomer\(/);
-    expect(code).not.toMatch(/allawee\.verifyCustomerAddress\(/);
-    expect(code).not.toMatch(/allawee\.getCustomer\(/);
+    /*
+     * The customer-lifecycle calls that used to name one vendor's module directly. Written as a
+     * shape rather than that vendor's name — the module was deleted on 2026-09-07, so naming it
+     * would assert against something that cannot come back, while the MISTAKE can: importing an
+     * issuer's client into the routes layer and calling it.
+     */
+    for (const call of ["createCustomer", "verifyCustomerAddress", "getCustomer"]) {
+      expect(
+        code,
+        `routes.ts calls ${call} on a vendor module directly — go through cards/issuer.ts`,
+      ).not.toMatch(new RegExp(`\\b(psb|swerv|flutterwave|vtpass)\\.${call}\\(`));
+    }
 
     /*
      * This used to assert `cardIssuer.registerCardCustomer(` and
@@ -388,26 +397,27 @@ describe("core logic does not compare provider names", () => {
     expect(code).toContain("cardIssuingConfigured(");
     // And it must not hardcode one. A vendor name here would mean a second issuer
     // silently never received KYC.
-    expect(code).not.toMatch(/"allawee"/);
     expect(code).not.toMatch(/"swerv"/);
+    expect(code).not.toMatch(/"psb"/);
   });
 
   it("card routing returns any registered provider, not a two-vendor union", () => {
     const code = codeOnly(read("cards/provider-routing.ts"));
     expect(code).toContain("ProviderName");
     // The old signature hard-coded the only two possible answers.
-    expect(code).not.toMatch(/:\s*"allawee"\s*\|\s*"psb"/);
+    expect(code).not.toMatch(/:\s*"[a-z]+"\s*\|\s*"[a-z]+"/);
   });
 });
 
 describe("provider names are validated against the closed union", () => {
   it("knows exactly the provider names that may be configured", () => {
     // Kept closed deliberately: a bad name should fail the build, not a payment.
-    // `swerv` was added 2026-08-31 as the USD card issuer; `vtpass` 2026-09-05 as the
-    // airtime/data bills fallback. Updating this list is the intended cost of adding a
-    // provider — it forces the addition to be deliberate and reviewed rather than incidental.
+    // `swerv` was added 2026-08-31 as the card issuer; `vtpass` 2026-09-05 as the airtime/data
+    // bills fallback; the previous card issuer was REMOVED 2026-09-07 after a production audit
+    // found no card, customer or webhook row naming it. Updating this list is the intended cost
+    // of adding or dropping a provider — it forces the change to be deliberate and reviewed.
     expect([...KNOWN_PROVIDER_NAMES].sort()).toEqual(
-      ["allawee", "flutterwave", "mock", "psb", "swerv", "vtpass"].sort(),
+      ["flutterwave", "mock", "psb", "swerv", "vtpass"].sort(),
     );
   });
 

@@ -254,7 +254,7 @@ against the list:
 | Wallet / balance | `/api/wallet`, `/api/transactions` |
 | Transfers | `/api/transfers/*`, name enquiry, PIN verify, tiered fee preview `/api/pricing/fee-preview` |
 | Bills | `/api/{airtime,data,electricity,cable}` — **now refund-on-unvended**, so the UI must render `refunded` honestly |
-| Cards | `/api/cards/*`, Allawee; reveal is now `409` when credentials were never issued |
+| Cards | `/api/cards/*`, the issuer; reveal is now `409` when credentials were never issued |
 | KYC | `/api/kyc/*`, BVN/NIN, `/api/kyc/verify-otp` |
 | AI | `/api/ai/chat`, `/api/chat/room` |
 | Admin | 86 `/api/admin/*` routes |

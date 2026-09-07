@@ -27,7 +27,7 @@ Runs anywhere with `pnpm test`.
 | Chunking at Expo's 100-message and 1000-ticket limits; retry on 429/5xx, not on 4xx | `expoPushClient.test.ts` |
 | Ticket→row attribution, fan-out, positional alignment | `sendPlan.test.ts` |
 | Migration SQL shape: idempotent, both unique indexes, no Web Push columns | `migrate_push_devices.test.ts` |
-| Allawee isolation: notification last, `void`ed, outside any transaction | `webhook-notification-isolation.test.ts` |
+| the issuer isolation: notification last, `void`ed, outside any transaction | `webhook-notification-isolation.test.ts` |
 | `aps-environment` per build profile; EAS project id present and surviving the dynamic config | `pulsepay-mobile/lib/__tests__/appConfig.test.ts` |
 | Notification tap allowlist resolves only to real file routes | `notificationsLogic.test.ts` |
 
@@ -493,10 +493,10 @@ adb shell pm get-app-links ng.com.pulsepay.app
 
 ## 6. Things deliberately left alone
 
-- **The Allawee money path is unchanged.** The notification is the last statement in the
+- **The card-issuer money path is unchanged.** The notification is the last statement in the
   branch, after the idempotency gate, the balance update and the ledger insert. It is
   `void`ed, opens no transaction, takes no lock, makes no network call, and `notifyUser`
-  cannot throw — which matters because an escaping rejection would answer 500, and Allawee
+  cannot throw — which matters because an escaping rejection would answer 500, and the issuer
   retries a 500, turning a notification failure into repeated webhook deliveries against
   an already-moved balance. Five tests in
   `notifications/__tests__/webhook-notification-isolation.test.ts` assert that

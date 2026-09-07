@@ -413,9 +413,9 @@ export type SecurityEventType =
   | "inbound_credit_quarantined"
   // A card freeze/unfreeze/terminate could not be confirmed with the issuer. The
   // card is left in a protected pending state, but somebody must know that the
-  // card may still be live at Allawee.
+  // card may still be live at the issuer.
   | "card_provider_sync_failed"
-  // PulsePay and Allawee disagreed about a card's state and the local record was
+  // PulsePay and the issuer disagreed about a card's state and the local record was
   // corrected to match the issuer. Worth knowing about: it means an earlier action
   // silently did not land, or the issuer acted on its own.
   | "card_state_diverged"

@@ -71,7 +71,7 @@ describe("prices match the spec", () => {
   it("charges ₦2,500 to issue an NGN card", () => {
     /*
      * ₦2,500 as of 2026-09-07, when naira cards got an issuer. Previously ₦2,000, set while NGN
-     * card issuing had no live provider — Allawee had retired and there was no naira agreement —
+     * card issuing had no live provider — the issuer had retired and there was no naira agreement —
      * so it was a placeholder nobody could charge. Swerv's Verve product is now the contracted
      * NGN card and this is the price against it.
      *

@@ -80,6 +80,20 @@ const PROVIDER: ProviderName = "psb" as ProviderName;
 export class PsbAdapter implements IPaymentProvider {
   readonly providerName: ProviderName = PROVIDER;
 
+  /**
+   * Declared false rather than left undefined.
+   *
+   * 9PSB publishes no card-issuance API, so every card method below throws
+   * `UnsupportedOperationError` — merchant tokens included. Omitting this field leaves
+   * `merchantTokensSupported` reading `undefined`, and the product then OFFERS the feature and
+   * discovers it does not exist by calling it, which surfaced to a customer as a retry prompt on
+   * their own Connected Subscriptions screen for an API that has never existed.
+   *
+   * An adapter that cannot do something should say so, not stay silent and let the caller find
+   * out.
+   */
+  readonly supportsMerchantTokens = false;
+
   // ── Wallet (open_wallet → maps to VirtualAccountDTO) ─────────────────────
   // 9PSB open_wallet creates a numbered wallet account (accountNumber returned).
   // We map it to VirtualAccountDTO so PaymentService can route transparently.

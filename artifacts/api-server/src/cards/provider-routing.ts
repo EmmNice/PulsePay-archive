@@ -5,18 +5,18 @@
  *
  * This module used to answer the question with vendor names in the code:
  *
- *   return process.env.NGN_CARDS_VIA_9PSB === "true" ? "psb" : "allawee";
+ *   return process.env.NGN_CARDS_VIA_9PSB === "true" ? "psb" : "<one hardcoded vendor>";
  *
- * That worked for exactly one transition (Allawee → 9PSB for NGN) and could not
+ * That worked for exactly one transition (the incumbent → 9PSB for NGN) and could not
  * express any other. Pointing NGN cards at a third issuer meant editing this
- * function, and the return type `"allawee" | "psb"` made even that a type change.
+ * function, and a return type naming two vendors made even that a type change.
  *
  * Routing is now a capability lookup: NGN and USD card issuing are separate
  * capabilities, each configured independently, each resolving to any registered
  * provider. So this is a configuration change, not a code change:
  *
  *   PROVIDER_CARD_ISSUING_NGN=paystack
- *   PROVIDER_CARD_ISSUING_USD=allawee
+ *   PROVIDER_CARD_ISSUING_USD=swerv
  *
  * The core card system (`cards/lifecycle.ts`, `card_provider_adapter.ts`,
  * the card routes) never learns who the issuer is — it asks for "the issuer for
@@ -24,7 +24,7 @@
  *
  * ## Behaviour is unchanged by default
  *
- * `ProviderCapabilities` defaults both currencies to Allawee and still honours
+ * `ProviderCapabilities` defaults both currencies to Swerv and still honours
  * the legacy `NGN_CARDS_VIA_9PSB=true` flag, so a deployment that sets none of
  * the new variables routes exactly as it did before.
  *

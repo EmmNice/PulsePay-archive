@@ -1189,32 +1189,32 @@ describe("a Swerv event must not act on another issuer's card", () => {
   beforeEach(async () => {
     await client.exec(`
       INSERT INTO virtual_cards (user_id, card_id, currency, status, provider, balance)
-      VALUES ('${USER_ID}', 'card_allawee_1', 'USD', 'active', 'allawee', '10.00');
+      VALUES ('${USER_ID}', 'card_other_issuer_1', 'USD', 'active', 'psb', '10.00');
     `);
   });
 
-  it("refuses to record a transaction against an Allawee-issued card", async () => {
-    await handleSwervWebhook(makeReq(transactionEvent({ card_id: "card_allawee_1" })), makeRes().res);
+  it("refuses to record a transaction against another issuer's card", async () => {
+    await handleSwervWebhook(makeReq(transactionEvent({ card_id: "card_other_issuer_1" })), makeRes().res);
 
     expect(await rows("SELECT * FROM card_transactions")).toHaveLength(0);
     const [row] = await rows("SELECT * FROM card_webhook_events");
     expect(row.process_status).toBe("ignored");
   });
 
-  it("refuses to reconcile an Allawee-issued card", async () => {
+  it("refuses to reconcile another issuer's card", async () => {
     await handleSwervWebhook(
-      makeReq({ event: "card.freezed", data: { id: "card_allawee_1", updated_at: "t" } }),
+      makeReq({ event: "card.freezed", data: { id: "card_other_issuer_1", updated_at: "t" } }),
       makeRes().res,
     );
     expect(reconcileCalls).toHaveLength(0);
   });
 
-  it("refuses to rewrite an Allawee card's balance", async () => {
+  it("refuses to rewrite another issuer's card's balance", async () => {
     await handleSwervWebhook(
-      makeReq({ event: "card.updated", data: { id: "card_allawee_1", balance: 99900 } }),
+      makeReq({ event: "card.updated", data: { id: "card_other_issuer_1", balance: 99900 } }),
       makeRes().res,
     );
-    const [card] = await rows(`SELECT * FROM virtual_cards WHERE card_id = 'card_allawee_1'`);
+    const [card] = await rows(`SELECT * FROM virtual_cards WHERE card_id = 'card_other_issuer_1'`);
     expect(Number(card.balance)).toBe(10);
   });
 
@@ -1295,7 +1295,7 @@ describe("the card balance follows settled transactions", () => {
     /*
      * The other half. The dedupe must not swallow a genuine funding that happened outside
      * PulsePay's flow, or one from an issuer that returns no transaction id — which is exactly
-     * the Allawee case, and the behaviour that existed before the guard.
+     * the other-issuer case, and the behaviour that existed before the guard.
      */
     await handleSwervWebhook(
       makeReq(

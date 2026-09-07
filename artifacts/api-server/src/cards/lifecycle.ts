@@ -3,7 +3,7 @@
  *
  * ## Why this module exists
  *
- * PulsePay is the customer-facing platform; Allawee is the issuer. A card action
+ * PulsePay is the customer-facing platform; a third party is the issuer. A card action
  * is NOT complete because a PulsePay row changed — it is complete when the issuer
  * agrees. Before this module the codebase had four different ways of changing a
  * card's state, with three different orderings and two outright divergence bugs:
@@ -11,12 +11,12 @@
  *  - `POST /cards/:id/freeze` called the provider then wrote the DB, and on
  *    provider failure returned a bare 500 with the provider's raw message.
  *  - The maintenance cron did the exact opposite: wrote `status: 'frozen'` (and
- *    later `'terminated'`) FIRST, then called Allawee inside a `try` whose `catch`
+ *    later `'terminated'`) FIRST, then called the issuer inside a `try` whose `catch`
  *    was a `console.error`. A provider outage therefore left the card recorded as
  *    frozen or terminated in PulsePay while it was still live at the issuer — with
  *    no alert, no retry, and nothing to reconcile from.
  *  - `POST /cards/:id/pin/verify` froze the card after three wrong PIN attempts
- *    with NO Allawee call at all. The customer was told their card was frozen; the
+ *    with no issuer call at all. The customer was told their card was frozen; the
  *    card was still spendable by whoever was guessing the PIN. (Half-fixed for a
  *    while: the route's guard clause called this module, but the branch that
  *    actually reached the third wrong PIN still wrote `status: 'frozen'` directly,
@@ -27,15 +27,15 @@
  *
  * ## The only provider operations that exist
  *
- * Verified against `allawee.ts` and `docs/allawee-integration-gap.md`. Nothing
+ * Verified against the issuer's own client and `docs/card-issuer-integration-gap.md`. Nothing
  * here invents an endpoint:
  *
- *   freeze      → POST /cards/{cardId}/block      (allawee.freezeCard)
- *   unfreeze    → POST /cards/{cardId}/unblock    (allawee.unfreezeCard)
- *   terminate   → DELETE /cards/{cardId}          (allawee.terminateCard)
- *   status read → GET /cards/{cardId}             (allawee.getCard)
+ *   freeze      → POST /cards/{cardId}/block      (freezeCard)
+ *   unfreeze    → POST /cards/{cardId}/unblock    (unfreezeCard)
+ *   terminate   → DELETE /cards/{cardId}          (terminateCard)
+ *   status read → GET /cards/{cardId}             (getCard)
  *
- * Allawee has NO close, cancel, deactivate or reactivate operation, and no
+ * The issuer has NO close, cancel, deactivate or reactivate operation, and no
  * separate "delete" distinct from termination. Termination is therefore
  * irreversible, which is why `canTransition` treats it as absorbing and why the
  * archive route is presentation-only rather than pretending to delete anything.
@@ -43,7 +43,7 @@
  * ## The ordering, and why
  *
  * 1. Claim: move to the matching `*_pending` state with `syncStatus = PENDING`.
- * 2. Call Allawee.
+ * 2. Call the issuer.
  * 3. On success: settle to the target state, `syncStatus = CONFIRMED`.
  * 4. On failure: STAY pending, `syncStatus = FAILED` (or `UNKNOWN` if we cannot
  *    tell whether the provider acted), schedule a retry, raise an admin alert.
@@ -207,7 +207,7 @@ function nextRetryAt(attempts: number): Date {
 }
 
 /**
- * Perform a lifecycle transition, keeping PulsePay and Allawee in step.
+ * Perform a lifecycle transition, keeping PulsePay and the issuer in step.
  *
  * Idempotent: if the card is already in the target settled state, no provider
  * call is made and `alreadySettled` is returned. A network timeout that the
@@ -347,7 +347,7 @@ export async function transition(req: TransitionRequest): Promise<TransitionResu
       });
     }
   } else {
-    providerResponse = "Card is not provider-backed (mock or pre-issuance); no Allawee call made.";
+    providerResponse = "Card is not provider-backed (mock or pre-issuance); no issuer call made.";
   }
 
   // ── 3/4. Settle or stay protected ────────────────────────────────────────
@@ -490,7 +490,7 @@ export interface ReconcileOutcome {
 }
 
 /**
- * Ask Allawee what it actually thinks, and make PulsePay agree.
+ * Ask the issuer what it actually thinks, and make PulsePay agree.
  *
  * Used for cards stuck in a pending state and for periodic drift detection. This
  * is the mechanism that makes "fail pending" recoverable rather than permanent:

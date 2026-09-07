@@ -182,16 +182,6 @@ const OPS_ONLY: Record<string, string> = {
   "/api/admin/diag/psb/identity-initiate": "provider probe, run by hand",
   "/api/admin/diag/psb/identity-verify-otp": "provider probe, run by hand",
   "/api/admin/diag/psb/simulate-upgrade-webhook": "sandbox-only simulation",
-  /*
-   * Same reasoning as the 9PSB one above, and deliberately NOT given a button.
-   *
-   * It replays a Swerv card webhook — including the WITHDRAW settlement that credits a
-   * customer — against our own endpoint. The simulator refuses in production and refuses to
-   * invent a withdrawal, so it cannot create value. But a one-click control for "settle this
-   * withdrawal" is a control somebody presses to see what happens, and in a sandbox shared
-   * with real test accounts that is how a confusing ledger gets made. Driven by hand.
-   */
-  "/api/admin/diag/swerv/simulate-card-webhook": "sandbox-only simulation",
   "/api/admin/diag/psb/upgrade-status/:userId": "diagnostic, run by hand",
   "/api/admin/diag/psb/vas/billers/:categoryId": "provider catalogue probe",
   "/api/admin/diag/psb/vas/categories": "provider catalogue probe",

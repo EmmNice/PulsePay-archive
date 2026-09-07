@@ -76,6 +76,7 @@ import type {
 import { reconcileCard } from "../cards/lifecycle.js";
 import { confirmFailureBillable, recordCardFailure } from "../cards/failures.js";
 import { emailCardSpend } from "../cards/emails.js";
+import { notifyUser } from "../notifications/notifyUser.js";
 import { parseMerchantDescriptor } from "../cards/merchantDescriptor.js";
 import { recordMerchantSighting } from "../cards/merchantService.js";
 import { classifyRecurring } from "../cards/recurringCharge.js";
@@ -132,7 +133,7 @@ export async function handleSwervWebhook(req: Request, res: Response): Promise<v
   if (!auth.ok) {
     console.warn(`[Swerv Webhook] rejected: ${auth.reason}`);
     /*
-     * Recorded as a security event for the same reason the Allawee handler does it:
+     * Recorded as a security event for the same reason the other webhook handlers do it:
      * otherwise somebody probing the card provider's webhook endpoint is invisible to
      * security_events, to the admin failure diagnostics and to the critical-alert path,
      * while the identical probe against 9PSB pages someone.
@@ -746,7 +747,7 @@ async function handleCardTransaction(envelope: SwervWebhookEnvelope): Promise<Pr
    *
    * `providerTxnId` is used rather than `data.transaction_id` alone because this is a dedupe key,
    * not a correlation key — any stable value the row also carries is a true match. A funding with
-   * NO id (Allawee, or an issuer that returns no envelope) cannot be matched and falls through to
+   * NO id (an issuer that returns no envelope) cannot be matched and falls through to
    * the old behaviour, which is what happened before this existed.
    */
   if (isFundingCategory(data.category) && providerTxnId) {
@@ -958,17 +959,56 @@ async function handleCardTransaction(envelope: SwervWebhookEnvelope): Promise<Pr
    * email is a bad trade.
    */
   if (status === "SUCCESS" && type === "DEBIT" && amount > 0) {
+    // The cleaned label when a rule justified one, and the raw acquirer string otherwise —
+    // which is what `ParsedDescriptor.label`'s null case documents as the correct fallback.
+    // "POS-NETFLIX-US" is unlovely but it is something the customer can recognise; an
+    // empty merchant on a charge alert is not.
+    const merchant = parsedMerchant.label ?? rawMerchant;
+    /*
+     * One key for both channels, derived from the provider's own transaction id — which is
+     * also what `card_webhook_events` dedupes redeliveries on. A redelivered charge must not
+     * announce itself twice: two alerts for one purchase reads as being charged twice, which
+     * is exactly the alarm this is supposed to raise honestly.
+     */
+    const eventKey = providerTxnId || `${providerCardId}:${data.updated_at ?? ""}`;
+
     void emailCardSpend({
       userId: card.userId,
       cardId: providerCardId,
       amountUsd: amount,
-      // The cleaned label when a rule justified one, and the raw acquirer string otherwise —
-      // which is what `ParsedDescriptor.label`'s null case documents as the correct fallback.
-      // "POS-NETFLIX-US" is unlovely but it is something the customer can recognise; an
-      // empty merchant on a charge alert is not.
-      merchant: parsedMerchant.label ?? rawMerchant,
+      merchant,
       reference: providerRef ?? providerTxnId ?? "—",
-      providerEventKey: providerTxnId || `${providerCardId}:${data.updated_at ?? ""}`,
+      providerEventKey: eventKey,
+    });
+
+    /*
+     * ── And a push, which this path did not have ──────────────────────────────
+     *
+     * A card-spend push existed, but only in the previous issuer's webhook handler — an
+     * issuer that never delivered a single card event. So in practice a customer whose card
+     * was charged got an email and nothing on their phone, and the gap was invisible because
+     * the code for it was sitting in a handler nobody could trigger. Deleting that handler
+     * with its issuer on 2026-09-07 is what surfaced it.
+     *
+     * Email is not a substitute here. This is the fraud alert: the whole reason it exists is
+     * that a virtual card is not in anybody's pocket and its use is not visible anywhere the
+     * customer passes by. Minutes matter, and a push is the only channel that reaches them in
+     * minutes.
+     *
+     * `void`, after the balance write, outside any transaction: the push queue must never be
+     * able to fail a settled debit or cause Swerv to redeliver a money event.
+     */
+    void notifyUser({
+      userId: card.userId,
+      title: "Card charged",
+      body:
+        `$${amount.toFixed(2)} at ${merchant || "an online merchant"}. ` +
+        `Not you? Freeze the card now.`,
+      type: "warning",
+      // Max importance. A charge the customer may not have made is not a "general" notice.
+      channelId: "transactions",
+      data: { url: "/cards" },
+      dedupeKey: `card-spend:${eventKey}`,
     });
   }
 
@@ -1335,7 +1375,7 @@ async function handleCardCharge(envelope: SwervWebhookEnvelope): Promise<Process
  *
  * The issuer check is the point. Matching on `card_id` alone would let a
  * Swerv-authenticated delivery rewrite the balance and provider status of — or
- * trigger a provider read against — an Allawee-issued row that happened to share
+ * trigger a provider read against — a row from another issuer that happened to share
  * an id. A collision is improbable given how issuers mint ids, but this is the
  * same class of cross-provider confusion `provider_customers` exists to prevent,
  * and the `provider` column makes the guard free.

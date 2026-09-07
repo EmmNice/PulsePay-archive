@@ -246,7 +246,7 @@ One mobile change is worth making: `AuthContext.logout` should call
 `DELETE /api/push/expo-token`. Without it a signed-out handset stays attached until
 someone signs in again and the `ON CONFLICT` reassigns it.
 
-## The Allawee webhook — exact change
+## The card-issuer webhook — exact change
 
 This is the only money-path edit. Nothing above or before it moves.
 

@@ -43,7 +43,6 @@ const NO_PROVIDERS = {
   psbWaasEnabled: false,
   psbVasEnabled: false,
   psbInboundEnabled: false,
-  allaweeEnabled: false,
   flutterwaveEnabled: false,
 } as any;
 

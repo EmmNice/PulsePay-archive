@@ -28,7 +28,7 @@ const { computeReadiness, computeSecurityConfig } = await import("../readiness")
 
 const NO_PROVIDERS = {
   psbWaasEnabled: false, psbVasEnabled: false, psbInboundEnabled: false,
-  allaweeEnabled: false, flutterwaveEnabled: false,
+  flutterwaveEnabled: false,
 } as any;
 
 const env = (o: Record<string, string | undefined>) => o as NodeJS.ProcessEnv;
@@ -53,7 +53,7 @@ describe("sandbox host detection", () => {
   });
 
   it("does not flag a genuine production host", () => {
-    for (const url of ["https://api.allawee.com", "https://api.flutterwave.com", "https://waas.9psb.com.ng"]) {
+    for (const url of ["https://api.swervpay.co", "https://api.flutterwave.com", "https://waas.9psb.com.ng"]) {
       expect(looksLikeSandboxUrl(url), url).toBe(false);
     }
   });
@@ -110,7 +110,7 @@ describe("the readiness report exposes go-live blockers", () => {
     const r = computeReadiness(env({
       PSB_BASE_URL: "https://waas.9psb.com.ng",
       PSB_VAS_BASE_URL: "https://vas.9psb.com.ng",
-      ALLAWEE_BASE_URL: "https://api.allawee.com",
+      SWERV_BASE_URL: "https://api.swervpay.co",
       FLW_BASE_URL: "https://api.flutterwave.com",
       NODE_ENV: "production",
     }), NO_PROVIDERS);
@@ -127,7 +127,7 @@ describe("the readiness report exposes go-live blockers", () => {
     const warnings = providerUrlWarnings(env({
       PSB_BASE_URL: "https://sandbox.9psb.com",
       PSB_VAS_BASE_URL: "https://sandbox.9psb.com",
-      ALLAWEE_BASE_URL: "https://sandbox.allawee.com",
+      SWERV_BASE_URL: "https://sandbox.swervpay.co",
       FLW_BASE_URL: "http://api.flutterwave.com",
     }));
     expect(warnings).toHaveLength(4);
@@ -184,23 +184,53 @@ describe("nothing needs a code edit to go live", () => {
     const fs = await import("fs");
     const path = await import("path");
     const src = path.join(__dirname, "..");
-    const files = ["psb-waas.ts", "psb-vas.ts", "allawee.ts", "flutterwave.ts"];
+    const files = [
+      "psb-waas.ts",
+      "psb-vas.ts",
+      "flutterwave.ts",
+      // The card issuer's host lives in PaymentConfig rather than its own module. This entry
+      // used to name the retired issuer's client file, which was deleted on 2026-09-07.
+      path.join("payment", "config", "PaymentConfig.ts"),
+    ];
     for (const f of files) {
       const text = fs.readFileSync(path.join(src, f), "utf8");
       expect(text, `${f} must read its base URL from process.env`).toMatch(/process\.env\.[A-Z_]*BASE_URL/);
     }
   });
 
-  it("guards the two providers whose default is a sandbox", async () => {
-    // Allawee and Flutterwave default to their real production hosts, so an unset
-    // variable there is harmless. 9PSB's default is a test system, which is why
-    // only those two go through resolveProviderBaseUrl.
+  it("guards the providers whose default is a sandbox", async () => {
+    // Flutterwave defaults to its real production host, so an unset variable there is
+    // harmless. 9PSB's default is a test system, which is why those two go through
+    // resolveProviderBaseUrl.
     const fs = await import("fs");
     const path = await import("path");
     for (const f of ["psb-waas.ts", "psb-vas.ts"]) {
       const text = fs.readFileSync(path.join(__dirname, "..", f), "utf8");
       expect(text, `${f} must refuse a sandbox fallback in production`).toContain("lazyProviderBaseUrl");
     }
+  });
+
+  it("records that the card issuer's default host is a SANDBOX", async () => {
+    /*
+     * `SWERV_BASE_URL` defaults to `https://sandbox.swervpay.co/api/v1`. Unset in production,
+     * every card request goes to the issuer's sandbox — cards that look real and can never
+     * transact — and nothing in the readiness report says so, because the URL warnings only
+     * examine variables that are actually SET.
+     *
+     * This is not fixed here: making it refuse, the way 9PSB does through
+     * `lazyProviderBaseUrl`, would take card issuing offline on any deployment that has been
+     * relying on the default, and that is a deliberate operational decision rather than a
+     * quiet test-driven one. What this pins is that the fact is written down where a go-live
+     * check will find it, so the variable cannot be forgotten silently.
+     */
+    const fs = await import("fs");
+    const path = await import("path");
+    const checklist = fs.readFileSync(
+      path.join(__dirname, "..", "..", "..", "..", ".kiro", "steering", "go-live-checklist.md"),
+      "utf8",
+    );
+    expect(checklist).toMatch(/SWERV_BASE_URL/);
+    expect(checklist).toMatch(/sandbox/i);
   });
 
   it("keeps fees, limits and card pricing operator-configurable rather than hardcoded", async () => {

@@ -44,7 +44,7 @@ const cardAdapter = await import("../../card_provider_adapter.js");
  * under test.
  *
  * That prediction came true on 2026-09-07, which is why `swerv` is in the list. NGN card issuing
- * moved from the retired Allawee placeholder to Swerv's Verve product, so an NGN currency began
+ * moved from a retired placeholder to Swerv's Verve product, so an NGN currency began
  * resolving to the real `SwervAdapter` — which declares `cardPinCurrencies = ["NGN"]` — and four
  * tests about an ABSENT capability started reading the genuine one instead. They were asserting
  * "no PIN currencies means false" and getting `true` from a provider they never meant to reach.
@@ -52,9 +52,9 @@ const cardAdapter = await import("../../card_provider_adapter.js");
  * The one test that genuinely cares about issuer resolution passes `issuedBy` explicitly.
  */
 function registerPinCapability(currencies: readonly string[] | undefined): MockPaymentProvider {
-  const mock = new MockPaymentProvider("allawee");
+  const mock = new MockPaymentProvider("psb");
   mock.cardPinCurrencies = currencies;
-  for (const name of ["allawee", "psb", "swerv"] as const) {
+  for (const name of ["psb", "swerv"] as const) {
     PaymentProviderFactory.override(name, mock);
   }
   return mock;
@@ -96,7 +96,7 @@ describe("cardPinSupported", () => {
   it("is false when the issuer has no setCardPin method at all", () => {
     /*
      * The interface tells an adapter that cannot push a PIN to OMIT the method rather than
-     * throw — which is what Allawee, PSB and Flutterwave all do. So "the method is absent" is
+     * throw — which is what PSB and Flutterwave both do. So "the method is absent" is
      * the common real-world case, not an edge one, and it must read as false even if a
      * currency list were somehow present.
      */
@@ -125,12 +125,15 @@ describe("cardPinSupported", () => {
     /*
      * A card carries the issuer that actually holds it. Resolving by currency alone would give
      * the wrong answer for a card issued before a routing change.
+     *
+     * `psb` is the second issuer here rather than the currency default, so the assertion is
+     * genuinely about `issuedBy` being read.
      */
     registerPinCapability(["NGN"]);
-    expect(cardAdapter.cardPinSupported({ currency: "NGN", issuedBy: "allawee" })).toBe(true);
+    expect(cardAdapter.cardPinSupported({ currency: "NGN", issuedBy: "psb" })).toBe(true);
 
     registerPinCapability([]);
-    expect(cardAdapter.cardPinSupported({ currency: "NGN", issuedBy: "allawee" })).toBe(false);
+    expect(cardAdapter.cardPinSupported({ currency: "NGN", issuedBy: "psb" })).toBe(false);
   });
 
   it("is false rather than throwing when the issuer cannot be resolved", () => {

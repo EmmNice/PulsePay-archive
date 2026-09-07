@@ -1,15 +1,15 @@
-# Allawee integration: implementation vs published contract
+# the issuer integration: implementation vs published contract
 
 Status: **open — blocks real card issuance.** Recorded during the pre-mobile
 engineering audit. Nothing here is speculative: the customer-registration row was
 confirmed against the live provider, and the rest is a direct reading of
-[the Allawee API docs](https://docs.allawee.com/).
+the retired issuer's API documentation.
 
 **Scope update, 2026-08-19:** product decision moved NGN virtual card issuance
-to 9PSB (see `docs/9psb-card-issuance-open-questions.md`); Allawee is now the
+to 9PSB (see `docs/9psb-card-issuance-open-questions.md`); the issuer is now the
 issuer for USD cards only. Everything below is unaffected by that split — the
-gap is in Allawee's own request/response contract and applies to whichever
-currency Allawee issues, so it must still be fixed before any real Allawee
+gap is in the issuer's own request/response contract and applies to whichever
+currency the issuer issues, so it must still be fixed before any real the issuer
 card can be created.
 
 **Scope update, 2026-08-31:** Swerv (Swervpay) is now implemented as a USD card
@@ -18,12 +18,12 @@ against Swerv's published OpenAPI document precisely to avoid repeating what thi
 document records, and its adapter is verified by tests that encrypt with the
 provider's own documented scheme rather than assuming it.
 
-This does not close the gap below, and it does not retire Allawee. Routing is
+This does not close the gap below, and it does not retire the issuer. Routing is
 per-currency configuration (`PROVIDER_CARD_ISSUING_USD`), so both issuers can be
-configured at once and existing Allawee cards continue to be addressed at Allawee
+configured at once and existing the issuer cards continue to be addressed at the issuer
 — cards now record their issuer in `virtual_cards.provider` rather than having it
 re-derived from currency, so a routing change no longer retargets cards that
-already exist. If Allawee is to keep issuing anything, the five items below still
+already exist. If the issuer is to keep issuing anything, the five items below still
 have to be resolved. If it is not, the decision to retire it should be recorded
 here explicitly rather than left implicit in a routing variable.
 
@@ -36,14 +36,14 @@ call. So the card lifecycle passes end-to-end on those cards without the issuer
 being involved at all.
 
 Fabrication now requires an explicit `ALLOW_MOCK_CARDS=true`, which is **not**
-set here, so new card requests do reach Allawee — and fail. The audit environment
-uses an Allawee *test* key, so these are real API calls served by the provider's
+set here, so new card requests do reach the issuer — and fail. The audit environment
+uses the issuer's *test* key, so these are real API calls served by the provider's
 test environment: no live financial infrastructure was touched, and the contract
 errors below are the provider's own validation.
 
 ## Confirmed live
 
-`POST /customers`, sent by `allawee.createCustomer`:
+`POST /customers`, sent by `the issuer.createCustomer`:
 
 ```
 status 400  code "bad-request"  message "Validation failed"
@@ -57,7 +57,7 @@ Every field is rejected as unknown. The provider validates against a whitelist,
 and the request bears no resemblance to the documented body — this call has never
 succeeded.
 
-`POST /cards`, sent by `allawee.createCard` once pre-registration was taken out of
+`POST /cards`, sent by `the issuer.createCard` once pre-registration was taken out of
 the way, fails the same way:
 
 ```
@@ -74,8 +74,8 @@ created.
 | `POST /customers` | flat `{firstName, lastName, email, bvn, dateOfBirth, phone}` | `{name, reference, type:"individual", claims:{individualInformation, individualAddress, individualIdentity}, verifications:["tier-2"], metadata}` |
 | `POST /cards` | `{currency, nameOnCard, fundingAmount, userId}` | `{program, reference, customer, amount, cardHolderName, debitCurrency, fxHash (FX only), controls, metadata}` — `program`, `reference` and `customer` are required and none are sent |
 | create-card response | reads `cardNumber`, `cvv`, `expiryMonth`, `expiryYear`, `balance`, `cardType` | returns `{id, type, network, status:"inactive", currency, customer, program, details:{cardHolderName}}` — no PAN, no CVV, no expiry, no balance |
-| card state after create | recorded `active` | provider returns `inactive`; a card must be activated via `POST secure.allawee.com/cards/:id/activate` with CVV + cardholder PIN |
-| PAN / CVV retrieval | expected from the create response | separate card-secrets call on the **secure** base URL (`secure.allawee.com`), which the client does not use at all |
+| card state after create | recorded `active` | provider returns `inactive`; a card must be activated via `POST secure.the issuer.com/cards/:id/activate` with CVV + cardholder PIN |
+| PAN / CVV retrieval | expected from the create response | separate card-secrets call on the **secure** base URL (`secure.the issuer.com`), which the client does not use at all |
 | `POST /cards/:id/block` | matches | matches |
 | `POST /cards/:id/unblock` | matches | matches |
 | `DELETE /cards/:id` | matches | matches (permanent, as assumed) |
@@ -88,7 +88,7 @@ its scheme field is `network`, while the client reads `cardType` for the scheme.
 Engineering cannot close this alone:
 
 1. **A card program ID.** `POST /cards` requires `program` (`c.prg.…`), created
-   in the Allawee dashboard. There is no environment variable for it because the
+   in the issuer's dashboard. There is no environment variable for it because the
    client never sent one.
 2. **Confirmation of what the test key may do.** Test-key calls do reach the
    provider, so request shapes can be verified without touching live issuing —

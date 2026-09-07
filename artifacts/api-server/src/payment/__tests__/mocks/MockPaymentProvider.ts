@@ -161,7 +161,7 @@ export class MockPaymentProvider implements IPaymentProvider {
   /**
    * Card currencies this mock claims a PIN for.
    *
-   * `undefined` by default, which is what the real Allawee and PSB adapters effectively
+   * `undefined` by default, which is what the real the issuer and PSB adapters effectively
    * declare — they have no PIN concept. A test that cares assigns to it, so PIN capability is
    * something a test opts into rather than something every mock silently advertises.
    *

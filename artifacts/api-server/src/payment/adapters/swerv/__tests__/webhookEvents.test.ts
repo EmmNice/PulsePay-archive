@@ -310,7 +310,7 @@ describe("event key derivation", () => {
     expect(identity.source).toBe("body_hash");
   });
 
-  it("namespaces keys so they cannot collide with the Allawee keys already stored", () => {
+  it("namespaces keys so they cannot collide with another issuer's keys already stored", () => {
     const identity = derive({ event: "card.created", data: { id: "card_1", updated_at: "t" } });
     expect(identity.eventKey.startsWith("swerv:card.created:")).toBe(true);
   });

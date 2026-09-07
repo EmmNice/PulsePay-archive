@@ -8,7 +8,7 @@
  *
  * ## Why these are transcribed rather than guessed
  *
- * `docs/allawee-integration-gap.md` records what happened the last time a card
+ * `docs/card-issuer-integration-gap.md` records what happened the last time a card
  * issuer was integrated against assumed request shapes: every field of
  * `POST /customers` was rejected as unknown, and no card was ever created. The
  * schema names below (`TypesCreateCardInput`, `TypesBusinessVirtualCard`, …) are

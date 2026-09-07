@@ -165,9 +165,9 @@ export function enforceFraudControls(
        *
        * A blocked card transaction means we believe this card may be compromised.
        * Refusing this one request while leaving the card spendable elsewhere is not
-       * protection, so the card is FROZEN at Allawee as well.
+       * protection, so the card is FROZEN at the issuer as well.
        *
-       * Freeze, never terminate. Termination at Allawee is an irreversible DELETE,
+       * Freeze, never terminate. Termination at the issuer is an irreversible DELETE,
        * and a heuristic must not destroy a customer's payment instrument — a false
        * positive would be unrecoverable. Freezing is reversible by a human who has
        * looked at the evidence.

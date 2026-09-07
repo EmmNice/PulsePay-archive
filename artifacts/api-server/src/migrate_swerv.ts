@@ -10,21 +10,21 @@
  *    no `provider`, and the issuer was re-derived from the currency on every call
  *    (`cardProviderNameFor(card.currency)`). That is correct only while a currency
  *    has exactly one issuer for all time. The moment `PROVIDER_CARD_ISSUING_USD`
- *    changes from `allawee` to `swerv`, every USD card ever issued starts being
- *    addressed at Swerv — so freezing an old Allawee card would send
- *    `POST /cards/{allawee-id}/freeze` to Swerv, get a 404, and mark the card
+ *    changes from one vendor to another, every USD card ever issued starts being
+ *    addressed at the new one — so freezing a card held at the old issuer would send
+ *    `POST /cards/{old-issuer-id}/freeze` to the new one, get a 404, and mark the card
  *    FAILED while leaving it spendable at its real issuer. The `provider` column
  *    pins each card to the issuer that actually holds it.
  *
  * 2. **A user's issuer identity had one vendor-named slot.** `users
- *    .allawee_customer_id` / `allawee_status` are read from about ten places
- *    including the Allawee webhook's owner lookup. A Swerv customer id written
- *    there would be found by that handler and treated as an Allawee customer.
+ *    vendor-named customer-id and status columns are read from about ten places
+ *    including that vendor's webhook owner lookup. Another issuer's customer id
+ *    written there would be found by that handler and treated as its own customer.
  *    `provider_customers` gives every (user, provider) pair its own row; the legacy
- *    columns stay authoritative for Allawee so nothing existing has to change.
+ *    columns stayed authoritative for the incumbent so nothing existing had to change.
  *
  * It also extends `card_webhook_events` — already the UNIQUE(event_key) mutex the
- * Allawee handler dedupes against — so the same table can carry the raw event and
+ * the other issuer's handler dedupes against — so the same table can carry the raw event and
  * its processing outcome, which is what makes a webhook auditable after the fact
  * rather than just idempotent in the moment.
  *
@@ -48,7 +48,7 @@ export const WEBHOOK_EVENT_COLUMNS: Array<{ name: string; type: string; comment:
   {
     name: "provider",
     type: "text",
-    comment: "Issuer that sent this event: allawee | swerv. Null on rows predating multi-issuer support.",
+    comment: "Issuer that sent this event, e.g. swerv. Null on rows predating multi-issuer support.",
   },
   {
     name: "raw_payload",
@@ -125,30 +125,29 @@ export async function runSwervMigrations(): Promise<void> {
     await pool.query(`ALTER TABLE virtual_cards ADD COLUMN IF NOT EXISTS provider text`);
     await pool.query(
       `COMMENT ON COLUMN virtual_cards.provider IS ` +
-        `'Issuer holding this card: allawee | swerv | psb. Set at issuance and never changed — ` +
-        `a routing change must not retarget existing cards. Null means legacy; resolve by currency.'`,
+        `'Issuer holding this card: swerv | psb. Set at issuance and never changed — ` +
+        `a routing change must not retarget existing cards. Null means legacy or fabricated; ` +
+        `resolve by currency.'`,
     );
 
     /*
-     * Backfill.
+     * ── The backfill is GONE, and this note is what replaces it ────────────────
      *
-     * Existing rows are attributed by the rule that was in force when they were
-     * created: every card PulsePay has issued so far went to Allawee (9PSB's card
-     * API is unimplemented and every PsbAdapter card method throws), and the
-     * fabricated ones carry a MOCK-/PENDING- prefix and belong to no issuer at all.
+     * It used to attribute every NULL-provider card to the issuer that was in force when the
+     * column was added, excluding the fabricated `MOCK-`/`PENDING-` ones, which were left NULL
+     * deliberately: they were never created at any provider, and `lifecycle
+     * .isProviderBackedCard` already treats those prefixes as non-provider-backed, so
+     * labelling them would assert an issuer relationship that does not exist.
      *
-     * Fabricated cards are deliberately left NULL rather than attributed to
-     * Allawee: they were never created at any provider, and `lifecycle
-     * .isProviderBackedCard` already treats those prefixes as non-provider-backed.
-     * Labelling them would assert an issuer relationship that does not exist.
+     * It has been removed, not just emptied, because that issuer was removed from the codebase
+     * on 2026-09-07 and this statement would now write a provider name that nothing can
+     * resolve. `getCardProvider` REFUSES an unresolvable name rather than re-addressing the
+     * card to a different issuer, so the effect would be a card the customer cannot freeze.
+     *
+     * Removing it loses nothing. Production was audited at the time: every `virtual_cards` row
+     * was either `swerv` or a fabricated `MOCK-` card, so this UPDATE matched no rows and had
+     * nothing left to do. A card issued from now on has its provider written at issuance.
      */
-    await pool.query(`
-      UPDATE virtual_cards
-      SET provider = 'allawee'
-      WHERE provider IS NULL
-        AND card_id NOT LIKE 'MOCK-%'
-        AND card_id NOT LIKE 'PENDING-%'
-    `);
 
     await pool.query(
       `CREATE INDEX IF NOT EXISTS virtual_cards_provider_idx ON virtual_cards (provider)`,
@@ -606,10 +605,10 @@ export async function runSwervMigrations(): Promise<void> {
    * internal ledger are the source of truth for PulsePay-side money movement. Naira-only
    * recovery can never write either column.
    *
-   * Safe to drop rather than leave: they are provably empty. The only writer is a card
-   * withdrawal reversal, and Swerv is not routed for issuance
-   * (`PROVIDER_CARD_ISSUING_USD` defaults to `allawee`), so no reversal has occurred. Kept
-   * as IF EXISTS so this is idempotent for databases created after the change.
+   * Safe to drop rather than leave: they were provably empty when this ran. The only writer
+   * is a card withdrawal reversal, and at the time Swerv was not yet routed for issuance, so
+   * no reversal had occurred. Kept as IF EXISTS so this is idempotent for databases created
+   * after the change.
    */
   await pool.query(
     `ALTER TABLE card_obligation_recoveries DROP COLUMN IF EXISTS amount_usd`,

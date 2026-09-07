@@ -44,16 +44,16 @@ import {
 
 let psbMock: MockPaymentProvider;
 let flwMock: MockPaymentProvider;
-let allaweeMock: MockPaymentProvider;
+let swervMock: MockPaymentProvider;
 
 beforeEach(() => {
   psbMock = new MockPaymentProvider("psb");
   flwMock = new MockPaymentProvider("flutterwave");
-  allaweeMock = new MockPaymentProvider("allawee");
+  swervMock = new MockPaymentProvider("swerv");
 
   PaymentProviderFactory.override("psb", psbMock);
   PaymentProviderFactory.override("flutterwave", flwMock);
-  PaymentProviderFactory.override("allawee", allaweeMock);
+  PaymentProviderFactory.override("swerv", swervMock);
 });
 
 afterEach(() => {
@@ -74,7 +74,7 @@ describe("PaymentService.createVirtualAccount", () => {
     expect(result).toEqual(fixture_virtualAccount);
     expect(psbMock.calls("createVirtualAccount")).toHaveLength(1);
     expect(flwMock.calls("createVirtualAccount")).toHaveLength(0);
-    expect(allaweeMock.calls("createVirtualAccount")).toHaveLength(0);
+    expect(swervMock.calls("createVirtualAccount")).toHaveLength(0);
   });
 
   it("retries on ProviderUnavailableError and eventually succeeds", async () => {
@@ -148,13 +148,13 @@ describe("PaymentService.verifyBvn", () => {
 // card funding and bills only.
 
 describe("PaymentService.verifyNin", () => {
-  it("routes to 9PSB, not Flutterwave or Allawee", async () => {
+  it("routes to 9PSB, not Flutterwave or the card issuer", async () => {
     psbMock.setResponse("verifyNin", fixture_ninVerified);
     const result = await PaymentService.verifyNin("12345678901", { phoneNo: "08030000000" });
     expect(result.verified).toBe(true);
     expect(psbMock.calls("verifyNin")).toHaveLength(1);
     expect(flwMock.calls("verifyNin")).toHaveLength(0);
-    expect(allaweeMock.calls("verifyNin")).toHaveLength(0);
+    expect(swervMock.calls("verifyNin")).toHaveLength(0);
   });
 });
 
@@ -263,17 +263,17 @@ describe("PaymentService.verifyCardPayment", () => {
  *
  * `PaymentService` used to carry sixteen of these methods, and this file tested five of them:
  * createVirtualCard, freezeVirtualCard, unfreezeVirtualCard, createCustomer and
- * listMerchantTokens. Each asserted "routes to Allawee".
+ * listMerchantTokens. Each asserted that it routed to one hardcoded vendor.
  *
  * They were removed rather than repointed, and the tests went with them, because:
  *
  *   · Every one had ZERO callers outside this file. The real card path is
  *     `card_provider_adapter.getCardProvider(currency, issuedBy)`, which resolves from the
- *     CARD'S OWN recorded issuer first — so a legacy Allawee card stays addressable after USD
- *     issuance moved to Swerv. A facade hardcoded to one vendor cannot do that.
+ *     CARD'S OWN recorded issuer first — so a card held at a previous issuer stays addressable
+ *     after issuance moves. A facade hardcoded to one vendor cannot do that.
  *   · Most took only a `cardId`: no currency, no stored issuer, therefore no correct provider
  *     to resolve. The signatures could not express the routing the feature needs.
- *   · They called `getProvider("allawee")` directly, bypassing `providerConfigured` — so they
+ *   · They called `getProvider(<vendor>)` directly, bypassing `providerConfigured` — so they
  *     would have reached a RETIRED provider rather than refusing.
  *
  * A test asserting that dead code routes to a retired vendor is worse than no test: it makes
@@ -323,15 +323,33 @@ describe("PaymentService exposes no card or customer methods", () => {
 
   it("no vendor name is hardcoded against a card operation any more", () => {
     /*
-     * The facade named `"allawee"` thirty times across those sixteen methods. This reads the
+     * The facade named one vendor thirty times across those sixteen methods. This reads the
      * source so the assertion cannot be satisfied by the methods merely being renamed.
+     *
+     * Checked against EVERY known provider rather than the one that used to be there: the
+     * failure mode is "a card operation hardcoded to a vendor", and naming only the vendor that
+     * has since been deleted would let the same mistake return under a different name.
      */
     const src = readFileSync(join(__dirname, "..", "PaymentService.ts"), "utf8")
       .replace(/\/\*[\s\S]*?\*\//g, "")
       .replace(/(^|[^:])\/\/.*$/gm, "$1");
 
-    expect(src).not.toContain('getProvider("allawee")');
-    expect(src).not.toContain('callWithRetry("allawee"');
+    for (const vendor of ["psb", "swerv", "flutterwave", "vtpass"]) {
+      for (const shape of [`getProvider("${vendor}")`, `callWithRetry("${vendor}"`]) {
+        if (src.includes(shape)) {
+          // psb and flutterwave are legitimately hardcoded for BANKING and card FUNDING, which
+          // have one provider each. What must not exist is a hardcoded vendor on a CARD method,
+          // and every card method is gone — so the check is that none came back.
+          const at = src.indexOf(shape);
+          const around = src.slice(Math.max(0, at - 600), at);
+          expect(
+            around,
+            `a card operation is hardcoded to "${vendor}" — card routing must go through`
+              + ` card_provider_adapter, which resolves the CARD'S recorded issuer`,
+          ).not.toMatch(/VirtualCard|MerchantToken|Customer\(|CardTransactions/);
+        }
+      }
+    }
   });
 });
 
@@ -341,25 +359,25 @@ describe("PaymentService.checkAllProviders", () => {
   it("aggregates health from all registered providers", async () => {
     psbMock.setResponse("checkProviderHealth", { ...fixture_healthHealthy, provider: "psb" });
     flwMock.setResponse("checkProviderHealth", { ...fixture_healthHealthy, provider: "flutterwave" });
-    allaweeMock.setResponse("checkProviderHealth", { ...fixture_healthUnhealthy, provider: "allawee" });
+    swervMock.setResponse("checkProviderHealth", { ...fixture_healthUnhealthy, provider: "swerv" });
 
     const results = await PaymentService.checkAllProviders();
-    // psb, flutterwave, allawee, swerv. Swerv joined the registry as the USD card
-    // issuer; it is not mocked here, so it reports itself unconfigured rather than
-    // being absent — which is the correct health answer for a provider with no
-    // credentials set.
-    expect(results).toHaveLength(4);
+    // psb, flutterwave, swerv. The retired card issuer left the registry on 2026-09-07,
+    // so this dropped from four to three — asserted as the registry length rather than a
+    // literal, since an adapter silently failing to register is a real failure mode.
+    expect(results).toHaveLength(PaymentProviderFactory.listProviders().length);
+    expect(results).toHaveLength(3);
 
     const psbHealth = results.find((r) => r.provider === "psb");
-    const allaweeHealth = results.find((r) => r.provider === "allawee");
+    const swervHealth = results.find((r) => r.provider === "swerv");
     expect(psbHealth?.healthy).toBe(true);
-    expect(allaweeHealth?.healthy).toBe(false);
+    expect(swervHealth?.healthy).toBe(false);
   });
 
   it("returns unhealthy entry for a provider that throws during health check", async () => {
     psbMock.setError("checkProviderHealth", new Error("Connection refused"));
     flwMock.setResponse("checkProviderHealth", { ...fixture_healthHealthy, provider: "flutterwave" });
-    allaweeMock.setResponse("checkProviderHealth", { ...fixture_healthHealthy, provider: "allawee" });
+    swervMock.setResponse("checkProviderHealth", { ...fixture_healthHealthy, provider: "swerv" });
 
     // Should not throw — each failure is caught and returned as unhealthy
     const results = await PaymentService.checkAllProviders();
@@ -372,7 +390,7 @@ describe("PaymentService.checkAllProviders", () => {
 // ── Provider isolation ────────────────────────────────────────────────────────
 
 describe("Cross-provider isolation", () => {
-  it("9PSB operations never touch Flutterwave or Allawee adapters", async () => {
+  it("9PSB operations never touch the Flutterwave or card-issuer adapters", async () => {
     psbMock.setResponse("getBanks", fixture_banks);
     psbMock.setResponse("verifyBankAccount", fixture_bankAccount);
     psbMock.setResponse("verifyTransaction", fixture_transactionStatus);
@@ -382,9 +400,9 @@ describe("Cross-provider isolation", () => {
     await PaymentService.verifyTransaction("PP-XFER-1001");
 
     expect(flwMock.calls("getBanks")).toHaveLength(0);
-    expect(allaweeMock.calls("getBanks")).toHaveLength(0);
+    expect(swervMock.calls("getBanks")).toHaveLength(0);
     expect(flwMock.calls("verifyBankAccount")).toHaveLength(0);
-    expect(allaweeMock.calls("verifyBankAccount")).toHaveLength(0);
+    expect(swervMock.calls("verifyBankAccount")).toHaveLength(0);
   });
 
 });

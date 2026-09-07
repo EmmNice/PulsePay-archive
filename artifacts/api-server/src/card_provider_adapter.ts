@@ -1,9 +1,8 @@
 /**
  * PulsePay Card Provider Adapter
  *
- * Backward-compatible shim that delegates to the PaymentAbstraction Layer
- * (server/payment/AllaweeAdapter) while keeping the same exported function
- * signatures that routes.ts depends on.
+ * Backward-compatible shim that delegates to the payment abstraction layer while
+ * keeping the same exported function signatures that routes.ts depends on.
  *
  * FX calculation logic remains here because it is business logic, not provider
  * logic — the adapter layer only receives a pre-calculated USD amount.
@@ -34,14 +33,13 @@ import type {
  *
  * Exported here so callers that need the same answer as the adapter ask one
  * question instead of guessing from a key prefix.
+ *
+ * It reads `paymentConfig.cards`, not a vendor's config block. It used to be
+ * one issuer's config block — a platform-wide fabrication switch
+ * parked inside one issuer's settings, which would have been deleted along with that
+ * issuer and taken the only report of fabrication with it.
  */
-export const CARDS_ARE_FABRICATED = paymentConfig.allawee.mockCardsAllowed;
-
-if (!paymentConfig.allawee.enabled) {
-  console.warn("[CardAdapter] ALLAWEE_API_KEY not set — card issuance will fail rather than fabricate.");
-} else if (CARDS_ARE_FABRICATED) {
-  console.warn("[CardAdapter] ALLOW_MOCK_CARDS=true — cards are FABRICATED locally and cannot transact.");
-}
+export const CARDS_ARE_FABRICATED = paymentConfig.cards.mockCardsAllowed;
 
 // Re-export the MerchantToken type for consumers that import it from here
 export type { MerchantTokenDTO as MerchantToken };
@@ -74,20 +72,17 @@ export interface CardProviderResult {
  * that is the whole point of the column.
  *
  * Currency routing alone was correct only while each currency had one issuer for
- * all time. It does not: USD issuance is moving from Allawee to Swerv. Under pure
- * currency routing, flipping `PROVIDER_CARD_ISSUING_USD` would retroactively
- * re-address every USD card ever issued — so freezing a legacy Allawee card would
- * send its Allawee card id to Swerv, take a 404, and mark the card FAILED while it
- * remained perfectly spendable at Allawee. A customer pressing "freeze" on a card
- * they believe is compromised, and being told it worked, is the exact failure
- * `cards/status.ts` exists to prevent.
+ * all time, and it does not. Under pure currency routing, flipping
+ * `PROVIDER_CARD_ISSUING_USD` would retroactively re-address every USD card ever
+ * issued — so freezing a card held at the previous issuer would send that issuer's
+ * card id to the new one, take a 404, and mark the card FAILED while it remained
+ * perfectly spendable. A customer pressing "freeze" on a card they believe is
+ * compromised, and being told it worked, is the exact failure `cards/status.ts`
+ * exists to prevent.
  *
  * The fallback covers rows written before the column existed. It is the old
  * behaviour, unchanged, so nothing regresses — but a card issued from now on never
  * relies on it.
- *
- * An unrecognised stored value falls back too, loudly, rather than throwing: a
- * typo in the column must not make an existing card unmanageable.
  */
 function getCardProvider(currency: "USD" | "NGN", issuedBy?: string | null) {
   if (issuedBy) {
@@ -98,16 +93,33 @@ function getCardProvider(currency: "USD" | "NGN", issuedBy?: string | null) {
      * `KNOWN_PROVIDER_NAMES` is documented in ProviderCapabilities as "for tests and
      * diagnostics — not for business logic", and it includes `mock`, which the
      * factory does not register. Validating against it would let a row recording
-     * `provider = 'mock'` pass the check and then throw out of `getProvider`,
-     * defeating the loud-fallback behaviour below. The factory's own registry is the
-     * set of names that can actually be resolved.
+     * `provider = 'mock'` pass the check and then throw out of `getProvider` with a
+     * registry error instead of the explanation below.
      */
     if (PaymentProviderFactory.listProviders().includes(name as ProviderName)) {
       return PaymentProviderFactory.getProvider(name as ProviderName);
     }
-    console.warn(
-      `[CardProvider] card records issuer "${issuedBy}", which is not a registered ` +
-        `provider — falling back to ${currency} routing`,
+    /*
+     * REFUSED, not re-addressed.
+     *
+     * This used to `console.warn` and fall through to currency routing, which is the
+     * single most dangerous line this module could contain: a card recording an issuer
+     * PulsePay can no longer resolve would have its id sent to a DIFFERENT issuer.
+     * The best case is a 404 that marks a healthy card FAILED. The worst case is the
+     * id colliding with something real at the other issuer.
+     *
+     * A stored provider name is a fact about where the card lives. If we cannot honour
+     * it, the honest answer is "this card cannot be managed from here" — which the
+     * caller reports as a failed card operation — not "we tried somewhere else".
+     *
+     * Nothing can write an unregistered name today; the column is populated from
+     * `ProviderName`. This is the net under a retired adapter, a hand-edited row, or a
+     * rollback to a build that does not know the name.
+     */
+    throw new Error(
+      `This card is held at "${issuedBy}", which is no longer a provider PulsePay can reach, ` +
+        `so it cannot be managed automatically. It has NOT been re-addressed to another ` +
+        `issuer. Escalate to support with the card reference.`,
     );
   }
   return PaymentProviderFactory.getProvider(cardProviderNameFor(currency));
@@ -274,9 +286,9 @@ export async function fundCardUsdAtIssuer(params: {
    * USD *is* currency-routed, and the issuer for this card is whoever created it.
    *
    * This used to call `getCardProvider("USD")` with a comment asserting that
-   * "Allawee issues every USD card regardless" — true when Allawee was the only
+   * "one issuer serves every USD card regardless" — true when there was only one
    * USD issuer, false now that `PROVIDER_CARD_ISSUING_USD` exists. Left as it was,
-   * flipping that variable would send a legacy Allawee card's id to the new issuer
+   * flipping that variable would send an existing card's id to a different issuer
    * and fund nothing, while the wallet debit was refunded and the failure recorded
    * against the wrong vendor.
    */
@@ -318,10 +330,10 @@ export async function fundCardNgn(params: {
 /**
  * Withdraw from card back to wallet.
  * USD card → converts at the wholesale rate (no markup on the way out), and
- * calls the issuer (Allawee).
+ * calls the issuer.
  * NGN card → 1:1, and — same reasoning as `fundCardNgn` above — does NOT call
  * the issuer. This was true before the 9PSB routing split (NGN withdrawal has
- * never called Allawee either) and stays true after it, pending 9PSB's actual
+ * never called the issuer either) and stays true after it, pending 9PSB's actual
  * card API contract.
  *
  * The rate is passed in rather than read here, because `cards/fx.ts` is the only
@@ -362,7 +374,7 @@ export async function withdrawFromCard(params: {
    * The provider declares when its withdrawals settle; this shim does not guess.
    *
    * An adapter that says nothing means `SYNCHRONOUS`, which is the historical behaviour
-   * and true of Allawee — whose API returns the updated card, so a 200 genuinely does
+   * and true of an issuer whose API returns the updated card, so a 200 genuinely does
    * mean the funds moved. Swerv declares `CONFIRMED_BY_WEBHOOK` because its response
    * cannot carry that meaning.
    */

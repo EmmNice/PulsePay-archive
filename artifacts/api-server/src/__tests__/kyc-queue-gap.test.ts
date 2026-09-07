@@ -48,7 +48,6 @@ beforeAll(async () => {
       identity_status text,
       kyc_rejection_reason text,
       address text,
-      allawee_status text,
       created_at timestamp DEFAULT now(),
       updated_at timestamp DEFAULT now(),
       postal_code                   varchar
@@ -137,7 +136,6 @@ describe("the address step records that it is waiting on the customer", () => {
     await client.exec(`INSERT INTO users (id, kyc_tier) VALUES ('u1', 2)`);
     await client.query(`
       UPDATE users SET address = '1 Test Rd, Lagos, Lagos',
-                       allawee_status = 'PENDING_REVIEW',
                        kyc_status = 'AWAITING_DOCUMENT',
                        updated_at = now()
       WHERE id = 'u1'

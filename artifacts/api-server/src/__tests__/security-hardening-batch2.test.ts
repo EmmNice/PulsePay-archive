@@ -182,73 +182,135 @@ describe("4. dependency vulnerabilities are actually gated", () => {
 });
 
 
-describe("5. Allawee is retired: unusable for new work, still able to service what it holds", () => {
-  /*
-   * Behavioural, not source-matching: these call the real functions, because the property that
-   * matters is what the routing layer ANSWERS, not what the file says.
-   */
-  it("is registered as retired", async () => {
-    const { RETIRED_PROVIDERS, isRetiredProvider } = await import("../payment/config/ProviderCapabilities");
-    expect(RETIRED_PROVIDERS).toContain("allawee");
-    expect(isRetiredProvider("allawee")).toBe(true);
-    expect(isRetiredProvider("psb")).toBe(false);
-    expect(isRetiredProvider("swerv")).toBe(false);
+/**
+ * 5. Provider retirement, and provider DELETION, are different operations.
+ *
+ * ## What this section used to pin, and why it changed
+ *
+ * It pinned that a retired card issuer stayed RESOLVABLE — the name in `ProviderName`, the
+ * adapter registered — on two arguments: customers still held cards at it, and historical rows
+ * named it. `getProvider(<a retired vendor>)` not throwing was asserted here deliberately, so that
+ * deleting the adapter would fail this suite rather than strand a real card.
+ *
+ * That guard did its job. On 2026-09-07 the deletion was proposed, this test forced the
+ * question, and production was audited before anything was removed:
+ *
+ *   - every `virtual_cards` row was `swerv` or NULL, and every NULL one was a fabricated
+ *     `MOCK-` card that had never been at any issuer;
+ *   - no `provider_customers`, `card_webhook_events` or `card_failures` row named it.
+ *
+ * Both arguments had stopped being true, so the adapter went. What the suite pins now is the
+ * property that replaces them, and it is the more important one: a card recording an issuer we
+ * cannot resolve must be REFUSED, never re-addressed to a different issuer.
+ *
+ * Behavioural, not source-matching: these call the real functions, because what matters is what
+ * the routing layer ANSWERS.
+ */
+describe("5. retiring a provider and deleting one are different operations", () => {
+  it("keeps the retirement mechanism, even with nothing retired", async () => {
+    /*
+     * `RETIRED_PROVIDERS` is empty and stays. It is the stage between "stop sending new work"
+     * and "delete the adapter", and the next provider PulsePay retires will need it while real
+     * customer cards are still sitting at a vendor being switched off. Rebuilding it then, under
+     * that pressure, is how cards get stranded.
+     */
+    const caps = await import("../payment/config/ProviderCapabilities");
+    expect(Array.isArray(caps.RETIRED_PROVIDERS)).toBe(true);
+    expect(typeof caps.isRetiredProvider).toBe("function");
+    expect(caps.isRetiredProvider("psb")).toBe(false);
+    expect(caps.isRetiredProvider("swerv")).toBe(false);
   });
 
-  it("can never be selected for new work, even with credentials present", async () => {
+  it("makes retirement outrank configuration, whatever credentials are present", async () => {
     /*
-     * THE enforcement point. `cards/issuer.ts` asks
-     * `providerConfigured(cardProviderNameFor(currency))` before issuing, so a retired
-     * provider makes the capability report itself unavailable through the path that already
-     * exists — fail-closed, and never a late failure inside a payment call.
+     * THE enforcement point, asserted against the real function rather than the list.
+     * `cards/issuer.ts` asks `providerConfigured(cardProviderNameFor(currency))` before issuing,
+     * so a retired provider makes the capability report itself unavailable through the path that
+     * already exists — fail-closed, never a late failure inside a payment call.
      *
-     * Asserted with the API key SET, because the whole point is that retirement outranks
-     * configuration: leaving stale credentials in the environment must not resurrect a vendor
-     * PulsePay no longer does business with.
+     * Driven by retiring a LIVE provider for the duration of the test. That is the only way to
+     * prove the gate still bites now the list is empty: a provider with real credentials, which
+     * `providerConfigured` would otherwise call available, must answer false purely because it
+     * is retired.
      */
-    const prev = process.env.ALLAWEE_API_KEY;
-    process.env.ALLAWEE_API_KEY = "sk_live_pretend_this_is_still_set";
+    const caps = await import("../payment/config/ProviderCapabilities");
+    const retired = caps.RETIRED_PROVIDERS as string[];
+
+    expect(caps.providerConfigured("mock")).toBe(true); // needs no credentials
+    retired.push("mock");
     try {
-      const { providerConfigured } = await import("../payment/config/ProviderCapabilities");
-      expect(providerConfigured("allawee")).toBe(false);
+      expect(caps.providerConfigured("mock")).toBe(false);
     } finally {
-      if (prev === undefined) delete process.env.ALLAWEE_API_KEY;
-      else process.env.ALLAWEE_API_KEY = prev;
+      retired.pop();
+    }
+    expect(caps.providerConfigured("mock")).toBe(true);
+  });
+
+  it("refuses a card whose recorded issuer cannot be resolved, instead of re-addressing it", async () => {
+    /*
+     * The guarantee that replaced "keep the name resolvable".
+     *
+     * `card_provider_adapter.getCardProvider` used to `console.warn` and fall through to
+     * currency routing for an unrecognised `virtual_cards.provider`. After an adapter deletion
+     * that means one issuer's card id being sent to another: best case a 404 that marks a
+     * healthy card FAILED, worst case that id means something at the other issuer.
+     *
+     * This is the test that makes deleting an adapter safe, in the way that
+     * `getProvider(...) not.toThrow()` used to make it unsafe.
+     */
+    const cardAdapter = await import("../card_provider_adapter");
+    await expect(
+      cardAdapter.freezeCard("some-card-id", "USD", "a-provider-we-removed"),
+    ).rejects.toThrow(/no longer a provider PulsePay can reach/i);
+  });
+
+  it("names no deleted provider in the routing tables", async () => {
+    /*
+     * `KNOWN_PROVIDERS` feeding a name the factory cannot resolve is the specific shape of the
+     * old bug: `providersFor` would accept it from an env var, `providerConfigured` would be
+     * asked about it, and the failure would land inside a payment call.
+     */
+    const caps = await import("../payment/config/ProviderCapabilities");
+    const { PaymentProviderFactory } = await import("../payment/PaymentProviderFactory");
+    const registered = PaymentProviderFactory.listProviders();
+
+    for (const name of caps.KNOWN_PROVIDER_NAMES) {
+      // `mock` is registered only by tests, and `vtpass` serves bills through a different path
+      // and is refused for every other capability by BILLS_ONLY_PROVIDERS.
+      if (name === "mock" || caps.isBillsOnlyProvider(name)) continue;
+      expect(
+        registered,
+        `"${name}" is in KNOWN_PROVIDERS but has no registered adapter, so a capability ` +
+          `variable naming it would resolve and then fail inside a payment call.`,
+      ).toContain(name);
     }
   });
 
-  it("keeps the name resolvable, so historical records and legacy cards are not stranded", async () => {
+  it("routes NGN card issuing to a contracted issuer, not to one whose card API throws", async () => {
     /*
-     * Deleting the name would strand two things: customers who still HOLD Allawee-issued cards
-     * (freeze/terminate/lookup route by `virtual_cards.provider`, not by the currency default —
-     * see migrate_swerv.ts and currency-provider-routing.test.ts), and every historical
-     * transaction/card row that names the provider. Retirement must not become deletion.
-     */
-    const { KNOWN_PROVIDER_NAMES } = await import("../payment/config/ProviderCapabilities");
-    expect(KNOWN_PROVIDER_NAMES).toContain("allawee");
-
-    // The adapter is still present and registered, or a legacy card could not be serviced.
-    const { PaymentProviderFactory } = await import("../payment/PaymentProviderFactory");
-    expect(typeof PaymentProviderFactory.getProvider).toBe("function");
-    expect(() => PaymentProviderFactory.getProvider("allawee")).not.toThrow();
-  });
-
-  it("does not silently repoint NGN card issuing at an unverified vendor", async () => {
-    /*
-     * There is no replacement NGN issuer: Swerv is the USD issuer and every card method on
-     * PsbAdapter throws UnsupportedOperationError because 9PSB publishes no card API. Choosing
-     * the next one is a commercial decision, so the honest state is "unavailable" rather than
-     * a quiet reroute to a vendor nobody verified. This pins that we did not guess.
+     * This used to assert that NGN issuing reported itself UNAVAILABLE, because there was no
+     * naira agreement and the honest answer was "you cannot have one" rather than a quiet
+     * reroute to an unverified vendor. It invited its own revision: "if an NGN card issuer was
+     * genuinely chosen and its adapter verified, update this test deliberately."
+     *
+     * That happened — Swerv's Verve product, contracted 2026-09-07 — so the assertion has
+     * moved to the thing that is still dangerous: naira must not resolve to 9PSB, whose every
+     * card method throws `UnsupportedOperationError`, which would turn a card request into an
+     * unclassified 500 instead of "not available".
      */
     const caps = await import("../payment/config/ProviderCapabilities");
     const ngn = caps.providersFor("card_issuing_ngn");
-    // Whatever it resolves to, it must not have become a live provider by accident.
-    const anyLive = ngn.some((p) => caps.providerConfigured(p));
-    expect(
-      anyLive,
-      `card_issuing_ngn resolved to [${ngn.join(", ")}] and reports itself LIVE. If an NGN card ` +
-        `issuer was genuinely chosen and its adapter verified, update this test deliberately.`,
-    ).toBe(false);
+
+    // NGN_CARDS_VIA_9PSB can legitimately redirect here, so the check is conditional on it.
+    if (process.env.NGN_CARDS_VIA_9PSB !== "true") {
+      expect(
+        ngn,
+        `card_issuing_ngn resolved to [${ngn.join(", ")}]. 9PSB publishes no card-issuance API ` +
+          `and every card method on PsbAdapter throws, so routing naira there produces a 500 ` +
+          `rather than an honest "unavailable".`,
+      ).not.toContain("psb");
+    }
+    expect(ngn.length).toBeGreaterThan(0);
   });
 
   it("says so loudly at boot rather than failing quietly later", async () => {

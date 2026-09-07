@@ -222,7 +222,7 @@ describe("CORS does not trust a hosting platform wildcard", () => {
 
 describe("the raw body is captured for every parser a provider might use", () => {
   it("hooks urlencoded as well as json", () => {
-    // Allawee and Resend sign the exact bytes; `verify` is the only hook that sees
+    // The card issuer and Resend sign the exact bytes; `verify` is the only hook that sees
     // them. Without it on urlencoded, a form-encoded delivery left rawBody
     // undefined, which turns HMAC verification into a 500 rather than a 401 — and
     // would fail OPEN for any verifier that read a missing body as "nothing to

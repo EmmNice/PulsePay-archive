@@ -23,12 +23,12 @@
  *    unconfigured, which is the state this deployment has been in. The success
  *    path logged 40 characters, i.e. five of the six digits, for every customer.
  *
- * 4. `POST /api/kyc` returned `e.message` from a 9PSB/Allawee identity call.
+ * 4. `POST /api/kyc` returned `e.message` from a 9PSB/the issuer identity call.
  *    Rejected identity calls echo the request back, so this handed the customer
  *    their own BVN, date of birth, name and phone number back over HTTP — the one
  *    route where all four are present at once.
  *
- * 5. `/api/diag/allawee`, `/api/diag/psb` and `/api/diag/kyc-provider` were
+ * 5. `/api/diag/<issuer>`, `/api/diag/psb` and `/api/diag/kyc-provider` were
  *    unauthenticated. They reported which integrations were live, which were
  *    credentialed but broken, the provider's own error text verbatim, and (for
  *    9PSB) the presence of each individual environment variable. Each request also
@@ -262,8 +262,32 @@ describe("KYC failures do not echo identity documents back", () => {
     expect(routes).not.toContain('res.status(500).json({ message: e.message || "Address verification failed" })');
   });
 
-  it("scrubs the provider message on the pre-registration log too", () => {
-    expect(routes).toContain('scrubProviderMessage(String(err?.message ?? ""))');
+  it("does not hand the customer the issuer's own words when pre-registration fails", () => {
+    /*
+     * Re-anchored, because this assertion was matching the wrong thing.
+     *
+     * It looked for the literal `scrubProviderMessage(String(err?.message ?? ""))` anywhere in
+     * routes.ts, and the only occurrence of that exact string was in a card-issuer WEBHOOK
+     * handler — a different code path entirely. So the test passed for the life of the webhook
+     * and would have gone on passing if the pre-registration path had started echoing raw
+     * provider text. When the webhook was deleted with its issuer on 2026-09-07 the test failed,
+     * which is the first time it said anything about the path it is named after.
+     *
+     * The real property, asserted against the real path: the response carries a FIXED sentence,
+     * and the provider's message goes to `recordProviderFailure`, which scrubs bearer tokens,
+     * key/secret pairs and long digit runs — a rejected card registration routinely echoes the
+     * submitted BVN back.
+     */
+    const at = routes.indexOf('code: "CARD_PREREGISTRATION_FAILED"');
+    expect(at, "the card pre-registration failure branch could not be found").toBeGreaterThan(-1);
+
+    const branch = routes.slice(Math.max(0, at - 1200), at + 400);
+    expect(branch).toContain("recordProviderFailure(");
+    // The fixed sentence, and nothing interpolated into it.
+    expect(branch).toContain(
+      'message: "Card service pre-registration failed. Please try again in a moment."',
+    );
+    expect(branch).not.toMatch(/message:\s*(`|.*\$\{|err\?\.message|e\.message)/);
   });
 });
 
@@ -276,7 +300,7 @@ describe("provider diagnostics are admin-only", () => {
    * `/api/diag/*` and every one of these answered 401 to a signed-in super-admin. The gating property
    * this group exists to check is unchanged; only the shape of the declaration moved.
    */
-  for (const route of ["allawee", "psb", "kyc-provider", "swerv", "vtpass"]) {
+  for (const route of ["psb", "kyc-provider", "swerv", "vtpass"]) {
     it(`/api/diag/${route} requires an admin`, () => {
       const decl = routes
         .split("\n")
@@ -312,7 +336,7 @@ describe("provider diagnostics are admin-only", () => {
     // They are `const` arrow functions; referencing one before its declaration is
     // a temporal-dead-zone error thrown at route-registration time, i.e. at boot.
     const middlewareAt = routes.indexOf("const isAdminMiddleware");
-    for (const route of ["allawee", "psb", "kyc-provider"]) {
+    for (const route of ["psb", "kyc-provider", "swerv"]) {
       expect(routes.indexOf(`"/api/diag/${route}"`), route).toBeGreaterThan(middlewareAt);
     }
   });
@@ -334,22 +358,29 @@ describe("no provider payload or auth body is echoed into a log", () => {
   // line starts — see the note above it about routes.ts's "/api/admin/invites/*".
   const source = read;
 
-  it("the Allawee webhook logs field shapes, not the payload", () => {
+  it("keeps a shape-describer available, so the next webhook has the safe option to hand", () => {
     /*
-     * `console.log(..., JSON.stringify(data).slice(0, 200))` was the only place in the
-     * codebase where a whole provider object reached a log unscrubbed — and the first
-     * 200 characters of a JSON object are exactly its top-level fields, values
-     * included. Allawee's `customer.kyc.*` and `card.*` events carry customer identity
-     * and card fields, so a routine delivery wrote PII into the log, where it inherits
-     * the log's retention rather than the database's.
+     * This used to assert one card-issuer webhook logged `describePayloadShape(data)` rather
+     * than `JSON.stringify(data).slice(0, 200)`. That handler was the only place in the codebase
+     * where a whole provider object reached a log unscrubbed, and the first 200 characters of a
+     * JSON object are exactly its top-level fields, values included — so a routine
+     * `customer.kyc.*` delivery wrote customer identity into the log, where it inherits the
+     * log's retention rather than the database's.
+     *
+     * The handler was deleted with its issuer on 2026-09-07. The general form of the mistake is
+     * covered by the sweep in the next test, which is the assertion that actually protects the
+     * remaining handlers. What is pinned here is narrower and still worth pinning: the safe
+     * alternative must not be deleted as "unused" the next time a webhook is written, because
+     * then the sweep below is a prohibition with nothing to offer instead.
      */
-    const routes = source("routes/routes.ts");
-    const at = routes.indexOf("[Allawee Webhook] event=");
-    expect(at, "the Allawee webhook log line could not be found").toBeGreaterThan(-1);
+    const piiMask = source("piiMask.ts");
+    expect(piiMask).toContain("export function describePayloadShape(");
 
-    const line = routes.slice(at, routes.indexOf("\n", at));
-    expect(line).toContain("describePayloadShape(data)");
-    expect(line).not.toContain("JSON.stringify(data)");
+    /*
+     * And it must describe SHAPE, not content. A version that fell back to printing values
+     * would satisfy the sweep below by name while reintroducing exactly what it forbids.
+     */
+    expect(piiMask).toMatch(/<object>|=\$\{/);
   });
 
   it("no webhook or provider handler stringifies a whole body into a log", () => {

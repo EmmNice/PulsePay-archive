@@ -180,7 +180,7 @@ export const FRAUD_MIGRATION_STATEMENTS: readonly string[] = [
   // ── Card lifecycle / provider synchronisation ─────────────────────────────
   //
   // A card action is not complete when PulsePay's row changes; it is complete
-  // when Allawee agrees. These columns hold the in-between, so a divergence is
+  // when the issuer agrees. These columns hold the in-between, so a divergence is
   // visible instead of being silently presented to the customer as protection.
   `ALTER TABLE virtual_cards ADD COLUMN IF NOT EXISTS sync_status text NOT NULL DEFAULT 'CONFIRMED'`,
   `ALTER TABLE virtual_cards ADD COLUMN IF NOT EXISTS sync_attempts integer NOT NULL DEFAULT 0`,

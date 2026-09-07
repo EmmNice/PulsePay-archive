@@ -46,7 +46,7 @@ const issuer = {
   /**
    * Whether this issuer settles on the call or by a later webhook.
    *
-   * Defaults to `CONFIRMED` — the Allawee-shaped issuer this suite was written against,
+   * Defaults to `CONFIRMED` — the issuer shape this suite was written against,
    * whose response carries the updated card. The Swerv-shaped `PENDING_CONFIRMATION` case
    * has its own describe block below.
    */
@@ -86,7 +86,7 @@ vi.mock("../../card_provider_adapter", () => ({
   async withdrawFromCard(params: { cardId: string; currency: string; amount: number }) {
     providerCalls.push(`withdraw ${params.cardId} ${params.amount}`);
     if (issuer.shouldFail === "timeout") throw new Error("socket hang up");
-    if (issuer.shouldFail) throw new Error("Allawee 503 Service Unavailable");
+    if (issuer.shouldFail) throw new Error("the issuer 503 Service Unavailable");
     return { settlement: issuer.settlement, providerRef: null };
   },
 }));
@@ -98,7 +98,7 @@ vi.mock("../../securityTelemetry", () => ({
 
 const withdrawal = await import("../withdrawal");
 
-const CARD = "allawee-card-1";
+const CARD = "the issuer-card-1";
 const USER = "u1";
 
 beforeAll(async () => {

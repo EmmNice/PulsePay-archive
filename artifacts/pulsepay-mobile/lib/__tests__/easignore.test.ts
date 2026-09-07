@@ -13,7 +13,7 @@
  *   - `uploads/` holds customers' KYC identity documents in development — passports,
  *     driver's licences, utility bills. Omitting it uploads them to a third-party build
  *     server.
- *   - `.env` holds live 9PSB, Allawee, Flutterwave, Resend and AWS credentials, plus
+ *   - `.env` holds live 9PSB, the issuer, Flutterwave, Resend and AWS credentials, plus
  *     SESSION_SECRET and KYC_ENCRYPTION_KEY. The last of those retroactively decrypts
  *     every stored identity document.
  *   - `*.pem`, `*.key`, `service-account*.json` are private keys and provider credentials.

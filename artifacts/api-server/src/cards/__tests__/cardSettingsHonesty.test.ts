@@ -43,9 +43,26 @@ describe("merchant billing access is declared, not attempted", () => {
     expect(swerv).toContain("readonly supportsMerchantTokens = false");
   });
 
-  it("Allawee declares it can, so its cards keep the feature", () => {
-    const allawee = stripComments(read("payment", "adapters", "AllaweeAdapter.ts"));
-    expect(allawee).toContain("readonly supportsMerchantTokens = true");
+  it("every adapter declares the capability explicitly, in either direction", () => {
+    /*
+     * This used to name the one adapter that declared `true`, so that the flag could not be read
+     * as "nobody supports this, delete the feature". That adapter was deleted with its issuer on
+     * 2026-09-07, and replacing it with "the remaining adapter says false" would pin the wrong
+     * thing: the point was never which answer, it was that the answer is DECLARED rather than
+     * discovered by attempting the call and showing the customer the error.
+     *
+     * So the assertion is now over every adapter. A new one that simply omits the field inherits
+     * whatever the interface defaults to, which is exactly how a customer ends up with a
+     * Connected Subscriptions row that 500s.
+     */
+    const adapters = ["SwervAdapter.ts", "PsbAdapter.ts", "FlutterwaveAdapter.ts"];
+    for (const file of adapters) {
+      const src = stripComments(read("payment", "adapters", file));
+      expect(
+        src,
+        `${file} must declare supportsMerchantTokens explicitly — true or false, but stated`,
+      ).toMatch(/readonly supportsMerchantTokens = (true|false)/);
+    }
   });
 
   it("the capability is answered without a network call, like the PIN one", () => {

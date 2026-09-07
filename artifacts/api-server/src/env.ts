@@ -318,7 +318,7 @@ export function providerUrlWarnings(env: NodeJS.ProcessEnv = process.env): strin
     if (looksLikeSandboxUrl(v)) warnings.push(`${name} points at what looks like a sandbox or local host`);
     else if (v.startsWith("http://")) warnings.push(`${name} uses plaintext http://`);
   };
-  for (const name of ["PSB_BASE_URL", "PSB_VAS_BASE_URL", "ALLAWEE_BASE_URL", "FLW_BASE_URL"]) {
+  for (const name of ["PSB_BASE_URL", "PSB_VAS_BASE_URL", "SWERV_BASE_URL", "FLW_BASE_URL"]) {
     check(name);
   }
   return warnings;

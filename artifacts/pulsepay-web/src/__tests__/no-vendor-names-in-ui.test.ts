@@ -6,7 +6,7 @@
  * The customer's relationship is with PulsePay. Screens nonetheless named the
  * companies behind it — "Banking services provided by 9 Payment Service Bank" in
  * the account footer, "Secured by Flutterwave" under the card form, "USD cards are
- * powered by Allawee" on the card pricing note, and "9 Payment Service Bank" as the
+ * powered by <a card vendor>" on the card pricing note, and "9 Payment Service Bank" as the
  * hardcoded fallback wherever a bank name had not loaded yet. None of it is
  * actionable for the customer, and it advertises vendors we may replace.
  *
@@ -19,7 +19,7 @@
  *     keep stating them — a comment saying "9PSB's name enquiry requires the bank
  *     code" is the reason a piece of code exists. Genericising those would destroy
  *     the only record of why the code is shaped the way it is.
- *   - Identifiers and API paths: `allaweeStatus`, `/api/flutterwave/initialize`.
+ *   - Identifiers and API paths: `cardIssuerStatus`, `/api/flutterwave/initialize`.
  *     Renaming those would be a migration, not a copy change, and the customer
  *     never sees them.
  *   - Test files and `docs/`, for the same reason as comments.
@@ -47,6 +47,16 @@ const TREES = [
  * relationship, not about any one vendor: a customer buying airtime is buying it from PulsePay,
  * and which of three providers actually vended it is our operational detail. Naming it on screen
  * also hands the customer somebody else to blame and somebody else to chase.
+ */
+/*
+ * "Allawee" stays on this list even though that vendor was removed from the codebase entirely
+ * on 2026-09-07, and it is the one entry that is deliberately about a provider PulsePay no
+ * longer uses.
+ *
+ * This is a DENYLIST, so an entry is a prohibition rather than a mention: it costs nothing to
+ * keep and it catches a stray reintroduction — a hardcoded string in a support macro, a pricing
+ * note copied from an old design file. A retired vendor's name reaching a customer's screen is
+ * worse than a current one's, not better, because nobody at PulsePay would recognise it as wrong.
  */
 const VENDORS = ["9PSB", "9 Payment Service Bank", "Allawee", "Flutterwave", "VTpass", "Swerv"];
 
@@ -159,7 +169,7 @@ describe.each(TREES)("$app: $root", ({ root }) => {
   });
 
   it.each(VENDORS)("names no provider called %s in rendered copy", (vendor) => {
-    // Word-bounded so `allaweeStatus` (a data field) and `flw_ref` style
+    // Word-bounded so a vendor name inside an identifier (`flw_ref`, `psbBaseUrl`) and
     // identifiers are not mistaken for customer-facing prose.
     const pattern = new RegExp(`\\b${vendor.replace(/\s+/g, "\\s+")}\\b`, "i");
     const offenders = files

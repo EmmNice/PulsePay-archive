@@ -52,7 +52,7 @@ would have re-introduced real defects had they simply been made to pass:
 3. "always mocks NGN cards (even with live key)" — **inverted**. That was true and
    was the bug: no NGN virtual card had ever been real while customers were shown
    a PAN and CVV for it. Now asserts NGN is not mocked without the opt-in.
-4. "falls back to mock when allawee.createCard throws" — **inverted**. Silently
+4. "falls back to mock when the issuer.createCard throws" — **inverted**. Silently
    substituting a fabricated card for a failed issuance shows the customer card
    details belonging to no card at any issuer, and every payment declines with no
    explanation. Now asserts the issuer error is surfaced.

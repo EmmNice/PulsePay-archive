@@ -12,7 +12,7 @@
  *   • BVN / NIN identity verification
  *   • Outbound bank transfers / disbursements
  *   • Wallet statements
- * Virtual cards remain with Allawee.
+ * Virtual cards remain with the card issuer.
  *
  * ── Endpoint provenance ──────────────────────────────────────────────────────
  * Every path below is taken from Flutterwave's published v3 API reference, not

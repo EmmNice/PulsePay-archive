@@ -1267,7 +1267,7 @@ describe("processWebhook", () => {
 
 describe("checkProviderHealth", () => {
   it("proves the whole auth chain with an authenticated read", async () => {
-    // Allawee's diagnostics reported authOk:true while every card creation failed,
+    // the issuer's diagnostics reported authOk:true while every card creation failed,
     // because nothing checked past authentication.
     request.mockResolvedValueOnce({ id: "bus_1", name: "PulsePay" });
     const health = await adapter.checkProviderHealth();

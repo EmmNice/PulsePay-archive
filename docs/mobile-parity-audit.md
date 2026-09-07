@@ -137,7 +137,7 @@ Legend: **✅ present** · **◑ partial** · **❌ absent**
 | Pricing + live FX quote | ✅ | ◑ | must read `GET /api/cards/fx`, never hardcode |
 | Fund (NGN→USD, rate-drift guard) | ✅ | ◑ | `expectedUsd` guard not sent |
 | Withdraw | ✅ | ✅ | currency declared by field name |
-| Freeze / unfreeze | ✅ | ❌ | must synchronise to Allawee server-side |
+| Freeze / unfreeze | ✅ | ❌ | must synchronise to the issuer server-side |
 | Archive / unarchive | ✅ | ❌ | |
 | Terminate (requires PIN) | ✅ | ❌ | 400 `PIN_REQUIRED` |
 | Card ATM PIN set/verify | ✅ | ❌ | distinct from the transaction PIN |
@@ -288,7 +288,7 @@ Rules held throughout, matching the directive:
   `idempotent`, `requireRecentActivity`, `assertSpendWithinLimits` inside the
   debit transaction) already does this and applies identically to mobile
   callers.
-* No provider credentials on the device — no 9PSB, Allawee, Bedrock, AWS or
+* No provider credentials on the device — no 9PSB, the issuer, Bedrock, AWS or
   database credentials, ever.
 * Admin-controlled configuration (FX rate and spread, fees, limits, feature
   flags, KYC settings, fraud controls) is read live from the backend, so an admin

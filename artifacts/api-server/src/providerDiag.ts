@@ -27,7 +27,7 @@ export interface ProviderFailure {
    * Field-level detail from the provider body.
    *
    * Kept separate from `message` because the top-level message is often a
-   * summary with no diagnostic value at all — Allawee answers "Validation
+   * summary with no diagnostic value at all — one issuer answered "Validation
    * failed" and names the offending field only here — and because this is the
    * part most likely to echo request data, so it gets the same scrubbing.
    */

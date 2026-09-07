@@ -53,13 +53,7 @@ export type { HealthCheckDTO };
  *                 for the exact questions blocking implementation, and
  *                 `cards/provider-routing.ts` for how NGN card creation is
  *                 gated on this being ready (NGN_CARDS_VIA_9PSB env var).
- *   allawee     — virtual USD cards ONLY (as of 2026-08-19; previously issued
- *                 both currencies). NGN card issuance is moving to 9PSB — see
- *                 above. Allawee's own integration has separately never worked
- *                 even for USD (docs/allawee-integration-gap.md); that gap is
- *                 unrelated to and unaffected by the currency-provider split.
- *   swerv       — virtual USD cards. Added 2026-08-31 as the intended
- *                 replacement for Allawee on USD, integrated against Swerv's
+ *   swerv       — virtual cards, USD and NGN. Added 2026-08-31 against Swerv's
  *                 published OpenAPI document rather than assumed shapes. Card
  *                 issuance, retrieval, freeze/unfreeze/terminate, transaction
  *                 retrieval and webhooks are implemented; every banking method
@@ -71,7 +65,9 @@ export type { HealthCheckDTO };
  *   flutterwave — FALLBACK, scoped to ATM/debit-card wallet funding and bills.
  *   mock        — tests only.
  *
- * Monnify and Paystack were removed entirely on 2026-08-12.
+ * Monnify and Paystack were removed entirely on 2026-08-12. The card issuer that
+ * preceded Swerv was removed on 2026-09-07: its integration never worked even for
+ * USD, no card was ever issued through it, and production holds no row naming it.
  */
 /**
  * Every provider PulsePay can name.
@@ -86,7 +82,7 @@ export type { HealthCheckDTO };
  * `BILLS_ONLY_PROVIDERS` in ProviderCapabilities.ts stops such a name being selected for a
  * capability it cannot serve, which is what keeps the factory from ever being asked.
  */
-export type ProviderName = "psb" | "allawee" | "swerv" | "flutterwave" | "vtpass" | "mock";
+export type ProviderName = "psb" | "swerv" | "flutterwave" | "vtpass" | "mock";
 
 export interface IPaymentProvider {
   /** Identifies this adapter — must match a ProviderName key. */
@@ -207,10 +203,10 @@ export interface IPaymentProvider {
   verifyCardPayment(reference: string): Promise<CardPaymentVerifyDTO>;
 
   // ── Virtual Cards ──────────────────────────────────────────────────────────
-  // As of 2026-08-19: Allawee issues USD cards, 9PSB is the intended issuer of
-  // NGN cards (pending their card-issuance API docs — see the ProviderName
-  // comment above and cards/provider-routing.ts). Every adapter must still
-  // implement the full set below; an adapter that does not yet support cards
+  // Swerv issues both currencies. 9PSB remains the intended NGN issuer on the
+  // original product decision, pending their card-issuance API docs — see the
+  // ProviderName comment above and cards/provider-routing.ts. Every adapter must
+  // still implement the full set below; an adapter that does not yet support cards
   // (e.g. PsbAdapter today, FlutterwaveAdapter always) throws
   // UnsupportedOperationError rather than omitting the method.
   createVirtualCard(params: {

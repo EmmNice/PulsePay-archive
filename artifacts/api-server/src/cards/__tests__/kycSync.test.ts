@@ -114,8 +114,6 @@ async function resetDb() {
       kyc_id_number_encrypted text,
       identity_status varchar,
       kyc_status varchar,
-      allawee_customer_id varchar,
-      allawee_status varchar,
       updated_at timestamp,
       postal_code                   varchar
     );

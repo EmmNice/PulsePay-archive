@@ -10,7 +10,6 @@
  */
 
 import type { IPaymentProvider, ProviderName } from "./types/IPaymentProvider.js";
-import { AllaweeAdapter } from "./adapters/AllaweeAdapter.js";
 import { PsbAdapter } from "./adapters/PsbAdapter.js";
 import { FlutterwaveAdapter } from "./adapters/FlutterwaveAdapter.js";
 import { SwervAdapter } from "./adapters/SwervAdapter.js";
@@ -29,11 +28,11 @@ class PaymentProviderFactoryImpl {
     // 9PSB is the primary banking provider, and — as of 2026-08-19 — the
     // intended issuer of NGN virtual cards (not yet live; see
     // IPaymentProvider.ts's ProviderName doc and cards/provider-routing.ts).
-    // Allawee and Swerv both issue USD virtual cards; which one is used is a
-    // routing decision (PROVIDER_CARD_ISSUING_USD), not a registration one.
+    // Swerv issues virtual cards in both currencies; which provider serves a
+    // currency is a routing decision (PROVIDER_CARD_ISSUING_USD / _NGN), not a
+    // registration one.
     // Flutterwave is the fallback for card funding + bills only.
     this.register("psb", PsbAdapter);
-    this.register("allawee", AllaweeAdapter);
     this.register("swerv", SwervAdapter);
     this.register("flutterwave", FlutterwaveAdapter);
   }

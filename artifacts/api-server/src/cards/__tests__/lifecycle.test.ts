@@ -1,5 +1,5 @@
 /**
- * Card lifecycle ↔ Allawee synchronisation tests.
+ * Card lifecycle ↔ the issuer synchronisation tests.
  *
  * ## The invariant under test
  *
@@ -8,10 +8,10 @@
  *
  * That invariant was broken in four different ways before this module:
  *
- *  - the maintenance cron wrote `status: 'frozen'` and then called Allawee inside
+ *  - the maintenance cron wrote `status: 'frozen'` and then called the issuer inside
  *    a `try` whose `catch` was a `console.error`, so a provider outage left the
  *    card recorded as frozen while it was still live at the issuer;
- *  - the PIN-lockout path froze the card with NO Allawee call whatsoever, so the
+ *  - the PIN-lockout path froze the card with NO the issuer call whatsoever, so the
  *    card stayed spendable by the person who had just been guessing its PIN;
  *  - `POST /cards/:id/freeze` returned a bare 500 on provider failure, telling the
  *    customer nothing about whether their card was protected;
@@ -20,9 +20,9 @@
  * ## Only real provider operations
  *
  * The provider is stubbed at the adapter boundary, but the operations asserted
- * against are the ones that actually exist in `allawee.ts`:
+ * against are the ones that actually exist in the issuer's client:
  * `POST /cards/{id}/block`, `POST /cards/{id}/unblock`, `DELETE /cards/{id}`,
- * `GET /cards/{id}`. Allawee has no close/cancel/reactivate, which is why
+ * `GET /cards/{id}`. the issuer has no close/cancel/reactivate, which is why
  * termination is absorbing.
  *
  * PGlite is real Postgres, so the conditional updates and the append-only trigger
@@ -58,7 +58,7 @@ const provider = {
 
 function maybeThrow(mode: false | "error" | "timeout", op: string) {
   if (mode === "error") {
-    const e: any = new Error("Allawee 503 Service Unavailable");
+    const e: any = new Error("the issuer 503 Service Unavailable");
     e.status = 503;
     e.operation = op;
     throw e;
@@ -103,7 +103,7 @@ const lifecycle = await import("../lifecycle");
 const { isUsable, customerMayUnfreeze } = await import("../status");
 const { FRAUD_MIGRATION_STATEMENTS } = await import("../../migrate_fraud");
 
-const CARD = "allawee-card-1";
+const CARD = "the issuer-card-1";
 const USER = "u1";
 
 beforeAll(async () => {
@@ -211,7 +211,7 @@ async function events(): Promise<any[]> {
 // ── Happy path ──────────────────────────────────────────────────────────────
 
 describe("freeze, when the issuer agrees", () => {
-  it("blocks the card at Allawee and only then records FROZEN", async () => {
+  it("blocks the card at the issuer and only then records FROZEN", async () => {
     const result = await lifecycle.transition({
       cardId: CARD, action: "FREEZE", actorType: "CUSTOMER", actorId: USER, reason: "CUSTOMER",
     });
@@ -219,7 +219,7 @@ describe("freeze, when the issuer agrees", () => {
     expect(result.ok).toBe(true);
     expect(result.status).toBe("frozen");
     expect(result.syncStatus).toBe("CONFIRMED");
-    // The exact operation that exists in allawee.ts.
+    // The exact operation that exists in the issuer.ts.
     expect(providerCalls).toEqual([`POST /cards/${CARD}/block`]);
 
     const card = await cardRow();
@@ -272,7 +272,7 @@ describe("freeze, when the issuer agrees", () => {
     expect(providerCalls).toEqual([`DELETE /cards/${CARD}`]);
     expect((await cardRow()).status).toBe("terminated");
 
-    // Allawee has no reactivate operation, so nothing may bring it back.
+    // the issuer has no reactivate operation, so nothing may bring it back.
     await expect(
       lifecycle.transition({ cardId: CARD, action: "UNFREEZE", actorType: "ADMIN", actorId: "a1", overridePolicy: true }),
     ).rejects.toThrow(/terminated/i);
@@ -413,7 +413,7 @@ describe("who may lift a freeze", () => {
     const result = await lifecycle.transition({ cardId: CARD, action: "UNFREEZE", actorType: "CUSTOMER", actorId: USER });
     expect(result.ok).toBe(false);
     expect(result.refusal?.code).toBe("UNFREEZE_REQUIRES_REVIEW");
-    // Nothing was asked of Allawee — the request never got that far.
+    // Nothing was asked of the issuer — the request never got that far.
     expect(providerCalls).toEqual([]);
     expect((await cardRow()).status).toBe("frozen");
   });

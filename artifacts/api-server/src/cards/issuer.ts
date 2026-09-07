@@ -5,10 +5,10 @@
  *
  * `card_provider_adapter.ts` already routed card *object* operations (create,
  * freeze, fund, terminate, tokens) through `PaymentProviderFactory`. But the
- * card-issuer CUSTOMER lifecycle did not: `routes.ts` imported the Allawee module
- * directly and called `allawee.createCustomer(...)`,
- * `allawee.verifyCustomerAddress(...)` and `allawee.getCustomer(...)`, gated on
- * `allawee.allaweeEnabled`. So the routes layer knew the issuer's name, and
+ * card-issuer CUSTOMER lifecycle did not: `routes.ts` imported one vendor's module
+ * directly and called its `createCustomer(...)`, `verifyCustomerAddress(...)` and
+ * `getCustomer(...)` functions, gated on that vendor's own `enabled` flag. So the
+ * routes layer knew the issuer's name, and
  * changing issuer meant editing KYC and card-creation routes.
  *
  * Those operations are already on `IPaymentProvider` (`createCustomer`,
@@ -62,7 +62,7 @@ export function cardIssuerName(currency: CardCurrency): ProviderName {
 /**
  * Is the issuer for this currency usable?
  *
- * Replaces the `allawee.allaweeEnabled` checks that used to gate card and KYC
+ * Replaces the vendor-specific `enabled` checks that used to gate card and KYC
  * routes. Core code asks about the ROLE, not the vendor, so pointing a currency at
  * a different issuer needs no edit here or at any call site.
  */
@@ -132,16 +132,16 @@ export function terminateCardCustomerCards(
  *
  * `POST /api/cards/create` used to do this by hand, against one vendor:
  *
- *   if (cardIssuingConfigured() && !CARDS_ARE_FABRICATED && !user.allaweeCustomerId) {
+ *   if (cardIssuingConfigured() && !CARDS_ARE_FABRICATED && !user.vendorCustomerId) {
  *     const customer = await registerCardCustomer(...);
- *     await db.update(users).set({ allaweeCustomerId: customer.customerId, ... });
+ *     await db.update(users).set({ vendorCustomerId: customer.customerId, ... });
  *   }
  *
  * Two problems once a second issuer exists. The obvious one is the column name:
- * a Swerv customer id in `allawee_customer_id` is found by the Allawee webhook's
- * owner lookup and treated as an Allawee customer. The subtler one is the
- * *condition* — `!user.allaweeCustomerId` is false for any user who already has an
- * Allawee id, so a user who has used a card before would never be registered at
+ * one issuer's customer id written into another issuer's column is found by that other
+ * issuer's webhook owner lookup and treated as its own customer. The subtler one is the
+ * *condition* — `!user.vendorCustomerId` is false for any user who already has an id at
+ * the first issuer, so a user who has used a card before would never be registered at
  * the new issuer, and their first Swerv card would fail with "no Swerv customer
  * id" and no obvious cause.
  *

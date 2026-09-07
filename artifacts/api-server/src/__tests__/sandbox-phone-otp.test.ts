@@ -26,7 +26,7 @@ const { computeReadiness } = await import("../readiness.js");
 
 const NO_PROVIDERS = {
   psbWaasEnabled: false, psbVasEnabled: false, psbInboundEnabled: false,
-  allaweeEnabled: false, flutterwaveEnabled: false,
+  cardIssuerEnabled: false, flutterwaveEnabled: false,
 } as any;
 
 /** Readiness is a pure function of the env it is handed, so build one. */

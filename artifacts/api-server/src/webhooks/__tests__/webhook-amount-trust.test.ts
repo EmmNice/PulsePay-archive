@@ -32,7 +32,7 @@
  *   - `FlutterwaveInboundWebhook.enabled` checked FLW_SECRET_KEY while
  *     `authenticate()` needs FLW_SECRET_HASH, so a half-configured deployment
  *     answered 401 to every genuine delivery instead of 503.
- *   - The Allawee webhook skipped replay protection entirely when the payload
+ *   - The card-issuer webhook skipped replay protection entirely when the payload
  *     carried no reference field.
  */
 import fs from "fs";
@@ -207,42 +207,73 @@ describe("Flutterwave reports itself configured only when it can verify", () => 
   });
 });
 
-describe("Allawee state events cannot be replayed", () => {
-  const routes = read("routes/routes.ts");
-  const body = (() => {
-    const at = routes.indexOf('app.post("/api/webhooks/allawee"');
-    return routes.slice(at, at + 6000);
-  })();
+/**
+ * Card-issuer state events cannot be replayed.
+ *
+ * ## Why this block was rewritten
+ *
+ * It read the previous card issuer's inline webhook handler in `routes.ts`, which was deleted
+ * with that issuer on 2026-09-07. Three properties were pinned there and only one of them
+ * belonged to that vendor:
+ *
+ *   1. A state event with no reference still deduplicates. That handler skipped replay
+ *      protection entirely when the payload carried no reference — so a captured
+ *      `customer.kyc.approved` was replayable forever, restoring a tier compliance had revoked.
+ *   2. The fallback identity is a hash of the SIGNED BODY, because that issuer's signature
+ *      covered the body and nothing else — no nonce, no timestamp — making a byte-identical
+ *      replay the exact thing to catch.
+ *   3. A KYC approval claimed by a webhook is confirmed with the ISSUER before any tier rises,
+ *      and a mismatch is recorded as an attempted bypass.
+ *
+ * (1) and (2) are properties of any card webhook and are now asserted against the surviving
+ * one. (3) went with its handler: the current issuer sends no KYC events — card eligibility is
+ * pulled from `provider_customers` by `cards/kycSync.ts`, which asks the issuer directly rather
+ * than believing a delivery — so there is no "trust a webhook's KYC claim" path left to guard.
+ * That is a stronger position than the guard was, and `cards/__tests__/kycSync.test.ts` covers
+ * the pull.
+ */
+describe("card-issuer state events cannot be replayed", () => {
+  const events = read("payment/adapters/swerv/webhookEvents.ts");
 
-  it("no longer skips dedupe when the payload has no reference", () => {
-    expect(body).not.toContain("if (event && !isMoneyEvent && dedupeRef) {");
-    expect(body).toContain("if (event && !isMoneyEvent) {");
-  });
-
-  it("falls back to a hash of the signed body", () => {
-    // Allawee's signature covers the body and nothing else — no nonce, no
-    // timestamp — so a byte-identical replay is exactly what has to be caught.
-    expect(body).toContain('`body:${createHash("sha256")');
-  });
-
-  it("confirms a KYC approval with the card issuer before raising the tier", () => {
+  it("gives a state event an identity even when the payload carries no reference", () => {
     /*
-     * The security invariant is unchanged: a webhook claiming KYC approval is not
-     * trusted on its own — the tier only rises after the ISSUER is asked directly,
-     * and a mismatch is recorded as an attempted bypass.
-     *
-     * What changed is only who is asked and how. This used to pin the literal
-     * `allawee.getCustomer(...)`; the call now goes through the card-issuer
-     * capability (`cards/issuer.ts`), so the confirmation survives a change of
-     * issuer instead of silently disappearing with it. Asserting the abstraction is
-     * a stronger guarantee than asserting one vendor's function name.
+     * The replacement for "no longer skips dedupe when the payload has no reference". The
+     * identity is composed from the card id plus the status and timestamp, so a state event is
+     * deduplicable without a reference field ever being present.
      */
-    expect(body).toContain("cardIssuer.getCardCustomer(String(customerId))");
-    expect(body).toContain("if (!allaweeConfirmedApproved)");
-    expect(body).toContain('logSecurityEvent("kyc_bypass_attempt"');
+    expect(events).toContain('return ["state", event, id, str(data.status), str(data.updated_at)].join("|");');
+
+    // And an event kind nobody anticipated still gets one, rather than defaulting to undeduped.
+    expect(events).toContain('return ["generic", event, id, str(data.status), str(data.updated_at)].join("|");');
   });
 
-  it("cannot demote a Tier 3 customer", () => {
-    expect(body).toContain("kycTier: sql`GREATEST(${users.kycTier}, 2)`");
+  it("falls back to a hash of the signed body when there is no identity at all", () => {
+    // A byte-identical replay is what has to be caught when the signature covers the body and
+    // nothing else — no nonce, no timestamp.
+    expect(events).toMatch(/createHash\("sha256"\)/);
+    expect(events).toMatch(/body/i);
+  });
+
+  it("never lets a redelivery be treated as a new event by returning no key", () => {
+    /*
+     * The dangerous shape is a derivation that can answer "no identity" and a caller that reads
+     * that as "process it". `compose` is unconditional once an identity exists, and the body
+     * hash is the floor — so there is no path that yields an unkeyed event.
+     */
+    const at = events.indexOf("function compose(");
+    expect(at).toBeGreaterThan(-1);
+    expect(events.slice(at, at + 400)).toContain("createHash(");
+  });
+
+  it("raises a tier only from a pulled issuer verdict, never from a webhook's claim", () => {
+    /*
+     * The invariant that outlived the handler. A webhook saying "this customer is approved" is
+     * not evidence; the issuer is asked directly and the answer is recorded in
+     * `provider_customers`. Asserted against the sync module, which is where that now happens.
+     */
+    const kycSync = read("cards/kycSync.ts");
+    expect(kycSync).toContain("cardIssuerFor(");
+    // It reads the issuer's own verdict rather than accepting an inbound assertion.
+    expect(kycSync).toMatch(/getCardCustomer|cardEligible/);
   });
 });

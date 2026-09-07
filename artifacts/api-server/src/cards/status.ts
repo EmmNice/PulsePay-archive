@@ -4,7 +4,7 @@
  * ## Two different questions
  *
  * A card has a *settled* state (active / frozen / terminated) and a *transition*
- * state (we have asked Allawee to change it and do not yet know the outcome).
+ * state (we have asked the issuer to change it and do not yet know the outcome).
  * Collapsing those into one field is what allowed PulsePay to record a card as
  * FROZEN while the card was still unblocked at the issuer — a card the customer
  * had been told was safe, still spendable by whoever had it.
@@ -15,7 +15,7 @@
  * ## The rule that matters
  *
  * `isUsable` returns true for `active` ONLY. Every pending state is unusable,
- * including `unfreeze_pending`: if we asked Allawee to unblock a card and do not
+ * including `unfreeze_pending`: if we asked the issuer to unblock a card and do not
  * yet know whether it worked, the safe answer is to keep treating it as
  * protected. Failing safe here costs a customer a retry; failing open costs them
  * their money.
@@ -61,7 +61,7 @@ export const PROVISIONING_STATUS: ProvisioningCardStatus = "pending";
 
 export type CardStatus = SettledCardStatus | PendingCardStatus | ProvisioningCardStatus;
 
-/** Confidence that PulsePay's status matches Allawee's. */
+/** Confidence that PulsePay's status matches the issuer's. */
 export type CardSyncStatus =
   /** Provider confirmed this exact state. */
   | "CONFIRMED"

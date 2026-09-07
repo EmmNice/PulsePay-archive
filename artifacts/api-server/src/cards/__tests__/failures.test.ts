@@ -492,13 +492,22 @@ describe("promoting an unknown failure once Swerv confirms the charge", () => {
   });
 
   it("does not promote another provider's failure sharing an identifier", async () => {
+    /*
+     * The failure is recorded against `swerv` (see `billableNsf`) and the confirmation arrives
+     * naming a DIFFERENT provider. Provider event keys are only unique within a provider, so
+     * two issuers can legitimately mint the same string — and promoting on the key alone would
+     * charge a customer a fee for a failure that happened somewhere else.
+     *
+     * `psb` is used as the other provider because it is a real registered name; the point is
+     * only that it is not the one that recorded the row.
+     */
     await failures.recordCardFailure({
       ...billableNsf("shared_id"),
       providerReference: "shared_id",
       providerCharges: null,
     });
     const promoted = await failures.confirmFailureBillable({
-      provider: "allawee",
+      provider: "psb",
       providerEventKey: "shared_id",
     });
     expect(promoted.promoted).toBe(false);
