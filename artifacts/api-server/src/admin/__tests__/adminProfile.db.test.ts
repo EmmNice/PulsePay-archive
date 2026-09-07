@@ -72,7 +72,8 @@ beforeAll(async () => {
       is_finance_admin boolean NOT NULL DEFAULT false,
       is_compliance_admin boolean NOT NULL DEFAULT false,
       is_support_admin boolean NOT NULL DEFAULT false,
-      is_card_admin boolean NOT NULL DEFAULT false
+      is_card_admin boolean NOT NULL DEFAULT false,
+      postal_code                   varchar
     );
     CREATE TABLE admin_profiles (
       id serial PRIMARY KEY,

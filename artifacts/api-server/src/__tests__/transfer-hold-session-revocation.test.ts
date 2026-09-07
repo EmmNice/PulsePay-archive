@@ -61,7 +61,8 @@ beforeAll(async () => {
       id varchar PRIMARY KEY,
       transfer_hold_until timestamp,
       transfer_hold_reason varchar,
-      updated_at timestamp
+      updated_at timestamp,
+      postal_code                   varchar
     );
     CREATE TABLE sessions (
       sid varchar PRIMARY KEY,

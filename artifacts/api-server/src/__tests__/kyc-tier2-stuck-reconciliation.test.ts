@@ -379,7 +379,8 @@ beforeAll(async () => {
       kyc_status text,
       identity_status text,
       nin_verified boolean NOT NULL DEFAULT false,
-      updated_at timestamptz DEFAULT now()
+      updated_at timestamptz DEFAULT now(),
+      postal_code                   varchar
     );
     CREATE TABLE virtual_accounts (
       account_number text PRIMARY KEY,

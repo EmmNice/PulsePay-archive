@@ -57,7 +57,9 @@ const BACKFILL = `
 
 beforeAll(async () => {
   await client.exec(`
-    CREATE TABLE users (id text PRIMARY KEY);
+    CREATE TABLE users (id text PRIMARY KEY,
+postal_code                   varchar
+);
     CREATE TABLE wallets (id serial PRIMARY KEY, user_id varchar NOT NULL, balance numeric(12,2) NOT NULL DEFAULT 0);
     CREATE TABLE transactions (
       id serial PRIMARY KEY, from_wallet_id integer, to_wallet_id integer,

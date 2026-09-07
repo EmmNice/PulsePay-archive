@@ -318,7 +318,8 @@ describe("the migration, against real Postgres", () => {
     await pglite.exec(`
       CREATE TABLE users (
         id varchar PRIMARY KEY,
-        date_of_birth varchar
+        date_of_birth varchar,
+        postal_code                   varchar
       );
     `);
   });

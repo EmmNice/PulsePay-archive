@@ -258,6 +258,7 @@ export async function buildVerifiedProfile(
       city: users.city,
       state: users.state,
       lga: users.lga,
+      postalCode: users.postalCode,
     })
     .from(users)
     .where(eq(users.id, userId));
@@ -318,40 +319,6 @@ export async function buildVerifiedProfile(
    * actually intact. Same reasoning, and same `console.error` convention, as
    * `safeDecrypt` below.
    */
-  const addressOf = (u: typeof user): VerifiedKycProfile["address"] => {
-    const street = (u.streetAddress ?? "").trim();
-    const city = (u.city ?? "").trim();
-    const state = (u.state ?? "").trim();
-    // All three or nothing. See the note at the call site.
-    if (!street || !city || !state) return undefined;
-    return {
-      street,
-      city,
-      state,
-      country: "NG",
-      lga: (u.lga ?? "").trim() || undefined,
-      /*
-       * ── The postcode PulsePay does not hold ────────────────────────────────
-       *
-       * There is no postal-code column anywhere in the schema, and onboarding never asks for one —
-       * Nigeria's NIPOST codes are rarely used in practice and nothing in the product needed one.
-       *
-       * Swerv's KYC validator requires the field. It does NOT check the value: `XXXXXX`, `1` and
-       * `not-a-postcode` all pass, which was probed directly. So this is a structural requirement,
-       * not part of the identity check they perform — the identity check is the BVN.
-       *
-       * It is still not something to invent. A value we made up would be stored on a regulated
-       * counterparty's customer record as though PulsePay had collected it, and "they don't validate
-       * it" is a reason it would go unnoticed rather than a reason it is fine.
-       *
-       * So it comes from `SWERV_POSTAL_CODE` and is otherwise absent — which makes it a decision an
-       * operator takes deliberately, with the provider's answer in hand, rather than one buried in a
-       * mapping table by me. Until it is set, `submitCustomerKyc` refuses and says exactly this.
-       */
-      postalCode: (process.env.SWERV_POSTAL_CODE ?? "").trim() || undefined,
-    };
-  };
-
   const dobResolution = resolveDateOfBirth(user);
   if (dobResolution.status !== "resolved" && dobResolution.status !== "absent") {
     console.error(
@@ -370,22 +337,6 @@ export async function buildVerifiedProfile(
     gender: user.gender ?? undefined,
     placeOfBirth: user.placeOfBirth ?? undefined,
     country: "NG",
-    /*
-     * ── The address, which this profile never carried ─────────────────────────
-     *
-     * `VerifiedKycProfile` has declared an optional `address` since it was written and nothing ever
-     * populated it, so `profile.address` was `undefined` for every customer. That was invisible while
-     * the only consumer sent address fields conditionally — it just quietly sent none.
-     *
-     * It stopped being invisible once Swerv's KYC contract was measured: they require `address`,
-     * `city` and `state`, and reject the submission naming one missing field at a time. So an unfilled
-     * optional field was a silent cause of every card KYC failing.
-     *
-     * Only assembled when all three parts are present. A partial address is not a smaller address —
-     * it is one that would be rejected on the missing part, or worse recorded incomplete against the
-     * customer's identity check at the provider.
-     */
-    address: addressOf(user),
   };
 
   // BVN — verified at Tier 1. Decrypted here and nowhere earlier.
@@ -430,9 +381,21 @@ export async function buildVerifiedProfile(
    * simply omitted; at Tier 3, where address verification IS the tier, that is a
    * refusal instead, because a Tier 3 sync with no address has nothing to say.
    */
+  /*
+   * ── ONE address builder ──────────────────────────────────────────────────────
+   *
+   * There were briefly two. A helper added above also assembled `profile.address`, including the
+   * postcode — and this block then overwrote it without one, so the postcode was silently discarded
+   * on every single sync and the issuer refused every submission. The helper is gone; this is the
+   * only place `profile.address` is built.
+   *
+   * That is worth a sentence because the two builders were nine lines apart and agreed on every
+   * field except the one that mattered, which is exactly the shape of bug that survives review.
+   */
   const street = user.streetAddress?.trim();
   const city = user.city?.trim();
   const state = user.state?.trim();
+  const postalCode = user.postalCode?.trim();
   if (street && city && state) {
     profile.address = {
       street,
@@ -440,6 +403,13 @@ export async function buildVerifiedProfile(
       state,
       lga: user.lga?.trim() || undefined,
       country: "NG",
+      /*
+       * Required by the USD issuer, collected on the profile step, and absent for every customer who
+       * onboarded before that field existed. Passed through as `undefined` rather than defaulted:
+       * `SwervAdapter` refuses the submission and names it, which is what surfaces the gap to the
+       * customer as a single missing field instead of a mysterious provider rejection.
+       */
+      postalCode: postalCode || undefined,
     };
   } else if (tier >= 3) {
     return {
@@ -758,13 +728,53 @@ function normaliseRows(result: unknown): Array<Record<string, unknown>> {
 // ── Card eligibility ─────────────────────────────────────────────────────────
 
 /** Why a customer may not yet create a card of this currency. */
+/**
+ * Fields the USD issuer requires that PulsePay can only get from the customer.
+ *
+ * Deliberately narrow. It reports ONLY things a customer can fix on the profile screen — not the BVN
+ * or the identity document, which are gated by the KYC tier check above and have their own flows. A
+ * list that mixed the two would send somebody to a form that cannot collect what is missing.
+ *
+ * The postcode is the whole list today, and the reason it exists at all: Swerv requires it, 9PSB
+ * requires no postcode anywhere, so it was never collected and every customer predating the field has
+ * none. `city` is included because both the profile builder and Swerv require it while onboarding
+ * treats it as optional — a customer who skipped it has no address forwarded at all, which used to
+ * surface as an unexplained provider refusal.
+ */
+export async function missingCardDetails(userId: string): Promise<string[]> {
+  const [u] = await db
+    .select({
+      streetAddress: users.streetAddress,
+      city: users.city,
+      state: users.state,
+      postalCode: users.postalCode,
+    })
+    .from(users)
+    .where(eq(users.id, userId))
+    .limit(1);
+  if (!u) return [];
+  const missing: string[] = [];
+  if (!u.streetAddress?.trim()) missing.push("street");
+  if (!u.city?.trim()) missing.push("city");
+  if (!u.state?.trim()) missing.push("state");
+  if (!u.postalCode?.trim()) missing.push("postalCode");
+  return missing;
+}
+
 export type CardEligibilityCode =
   | "ELIGIBLE"
   | "KYC_TIER_REQUIRED"
   | "ISSUER_CUSTOMER_MISSING"
   | "ISSUER_KYC_PENDING"
   | "ISSUER_KYC_REJECTED"
-  | "ISSUER_NOT_CONFIGURED";
+  | "ISSUER_NOT_CONFIGURED"
+  /*
+   * The customer's own record is missing something the USD issuer requires, and only they can supply
+   * it. Distinct from `ISSUER_KYC_PENDING` for one reason that matters: pending means wait, and this
+   * means act. Reporting a missing postcode as "being processed by our card partner" would tell a
+   * customer to sit and wait for something that will never happen without them.
+   */
+  | "CARD_DETAILS_REQUIRED";
 
 export interface CardEligibility {
   eligible: boolean;
@@ -777,6 +787,14 @@ export interface CardEligibility {
   requiredTier: number;
   /** Highest tier we have successfully delivered to the issuer. */
   syncedKycTier: number | null;
+  /**
+   * Field names the customer still has to provide, for `CARD_DETAILS_REQUIRED`.
+   *
+   * Named so the client can deep-link to the screen that collects them rather than saying "something
+   * is missing" — which is the difference between a customer fixing it in thirty seconds and a support
+   * ticket.
+   */
+  missingDetails?: string[];
 }
 
 /**
@@ -845,6 +863,35 @@ export async function cardEligibilityFor(
       eligible: false,
       code: "ISSUER_NOT_CONFIGURED",
       message: "USD cards are temporarily unavailable. Please try again later.",
+    };
+  }
+
+  /*
+   * ── What only the customer can supply ────────────────────────────────────────
+   *
+   * Checked BEFORE the issuer record, because this is the one blocker on this screen that waiting
+   * cannot resolve. Everything below it is "we are working on it"; this is "we need something from
+   * you", and the two must not be confused — a customer told their verification is "being processed"
+   * when the real answer is a missing postcode will wait indefinitely and then contact support.
+   *
+   * The postcode is required by the USD issuer and by nothing else in PulsePay. 9PSB asks for no
+   * postcode in any payload, so it was never collected, so every customer who onboarded before the
+   * field existed has none. They are sent back to the profile step — the single screen that already
+   * writes their address — to add one field. Not a re-registration.
+   */
+  const details = await missingCardDetails(userId);
+  if (details.length) {
+    return {
+      ...base,
+      eligible: false,
+      code: "CARD_DETAILS_REQUIRED",
+      missingDetails: details,
+      message:
+        details.length === 1 && details[0] === "postalCode"
+          ? "We need your postcode before we can issue a USD card. Our card partner requires it — " +
+            "add it on your profile and you can create your card straight away."
+          : "We need a few more details on your profile before we can issue a USD card. " +
+            "Add them and you can create your card straight away.",
     };
   }
 

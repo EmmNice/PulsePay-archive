@@ -34,7 +34,8 @@ const { financialPosition } = await import("../adminFinance");
 beforeAll(async () => {
   await client.exec(`
     CREATE TABLE users (
-      id text PRIMARY KEY, email text, deletion_state varchar NOT NULL DEFAULT 'ACTIVE'
+      id text PRIMARY KEY, email text, deletion_state varchar NOT NULL DEFAULT 'ACTIVE',
+      postal_code                   varchar
     );
     CREATE TABLE wallets (
       id serial PRIMARY KEY, user_id text NOT NULL,

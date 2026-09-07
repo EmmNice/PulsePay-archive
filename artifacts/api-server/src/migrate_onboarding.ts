@@ -39,6 +39,13 @@ const USER_COLUMNS: Array<{ name: string; type: string }> = [
   { name: "city", type: "varchar" },
   { name: "state", type: "varchar" },
   { name: "lga", type: "varchar" },
+  /*
+   * Postcode, required by the USD card issuer and by nothing else. 9PSB asks for no postcode in any
+   * of its payloads, so naira banking never needed one and this column did not exist — which is why
+   * every Swerv card KYC was refused. Nullable: the overwhelming majority of existing rows will not
+   * have one until the customer next opens the profile step.
+   */
+  { name: "postal_code", type: "varchar" },
   { name: "date_of_birth_source", type: "varchar" },
 ];
 

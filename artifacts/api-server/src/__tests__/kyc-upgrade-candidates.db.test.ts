@@ -66,7 +66,8 @@ beforeAll(async () => {
       -- The dedicated pending clock. updated_at is a generic row-touch column, and
       -- using it as the clock is what let a customer be neither polled nor reported.
       identity_pending_since timestamptz,
-      updated_at timestamptz
+      updated_at timestamptz,
+      postal_code                   varchar
     );
     /*
      * provider defaults to 'psb' HERE ONLY, so the many fixtures below can stay

@@ -168,7 +168,8 @@ beforeAll(async () => {
       -- Post No Debit. Mirrors migrate_pnd.ts. Present because the inbound credit path now
       -- reads it to decide whether to bank the money or hold it in escrow, so its absence
       -- fails the query rather than the behaviour under test.
-      pnd_restricted_at timestamp
+      pnd_restricted_at timestamp,
+      postal_code                   varchar
     );
     CREATE TABLE wallets (
       id serial PRIMARY KEY,

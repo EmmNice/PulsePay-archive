@@ -59,7 +59,8 @@ beforeAll(async () => {
   await client.exec(`
     CREATE TABLE users (
       id varchar PRIMARY KEY,
-      email varchar
+      email varchar,
+      postal_code                   varchar
     );
   `);
   /*

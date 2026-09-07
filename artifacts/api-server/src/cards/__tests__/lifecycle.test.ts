@@ -108,7 +108,9 @@ const USER = "u1";
 
 beforeAll(async () => {
   await client.exec(`
-    CREATE TABLE users (id text PRIMARY KEY, updated_at timestamp);
+    CREATE TABLE users (id text PRIMARY KEY, updated_at timestamp,
+postal_code                   varchar
+);
     -- Every column the drizzle model selects. A partial table here does not
     -- degrade gracefully: drizzle selects all columns explicitly, so a missing one
     -- fails the whole query. The sync_* / freeze_* columns are deliberately absent

@@ -103,7 +103,9 @@ const USER = "u1";
 
 beforeAll(async () => {
   await client.exec(`
-    CREATE TABLE users (id text PRIMARY KEY);
+    CREATE TABLE users (id text PRIMARY KEY,
+postal_code                   varchar
+);
     CREATE TABLE wallets (
       id serial PRIMARY KEY,
       user_id text NOT NULL UNIQUE,

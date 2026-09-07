@@ -44,7 +44,8 @@ const client = new PGlite();
 const PREREQUISITE_DDL = `
   CREATE TABLE users (
     id text PRIMARY KEY,
-    updated_at timestamp
+    updated_at timestamp,
+    postal_code                   varchar
   );
   CREATE TABLE virtual_cards (
     id serial PRIMARY KEY,

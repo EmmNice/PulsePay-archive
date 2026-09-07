@@ -65,7 +65,8 @@ beforeAll(async () => {
       -- enforceKycLimits both name this column in their in-transaction read, so its absence
       -- fails the query rather than the limit check — an error nowhere near the code under test.
       pnd_restricted_at timestamp,
-      forces_pin_reset boolean NOT NULL DEFAULT false
+      forces_pin_reset boolean NOT NULL DEFAULT false,
+      postal_code                   varchar
     );
   `);
 });

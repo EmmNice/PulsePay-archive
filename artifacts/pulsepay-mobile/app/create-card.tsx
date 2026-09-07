@@ -104,6 +104,29 @@ export default function CreateCardScreen() {
   const tierKnown = profileQ.data !== undefined;
   const needsTier = tierKnown && tier < MIN_CARD_TIER;
 
+  /*
+   * ── Details only the customer can supply ─────────────────────────────────────
+   *
+   * Asked BEFORE the customer taps pay, not discovered by the refusal afterwards. Creating a card is a
+   * non-refundable debit, so the server checks eligibility before charging anything and no money is at
+   * risk either way — but "you cannot do this yet, here is the one field we need" belongs on the screen
+   * before the button, not in an error after it.
+   *
+   * The gap is almost always a postcode. Swerv requires one, 9PSB requires a postcode nowhere, so it
+   * was never collected and every customer who onboarded before the field existed has none. Tapping
+   * goes to the profile step — the one screen that already writes their address — to add a single
+   * field, which is why this is not a re-registration.
+   *
+   * USD only: naira cards have no issuer-side requirement of their own.
+   */
+  const detailsQ = useQuery<{ code: string; message: string; missingDetails?: string[] }>({
+    queryKey: ['cards-eligibility', 'USD'],
+    queryFn: () => api.get('/api/cards/eligibility?currency=USD'),
+    enabled: currency === 'USD' && tierKnown && tier >= MIN_CARD_TIER,
+    staleTime: 30_000,
+  });
+  const needsDetails = currency === 'USD' && detailsQ.data?.code === 'CARD_DETAILS_REQUIRED';
+
   const liveCards = (cardsQ.data ?? []).filter((c) => c.status !== 'terminated');
   const heldCurrencies = new Set(liveCards.map((c) => (c.currency ?? '').toUpperCase()));
   const selectedHeld = heldCurrencies.has(currency);
@@ -128,7 +151,7 @@ export default function CreateCardScreen() {
   const issuance = pricing?.issuance?.[currency];
   const maintenance = pricing?.maintenance?.[currency];
 
-  const blocked = needsTier || selectedHeld || !pricing;
+  const blocked = needsTier || needsDetails || selectedHeld || !pricing;
 
   /**
    * Ask before charging. The CTA opens this; only "Confirm & Pay" calls `handleCreate`.
@@ -447,6 +470,22 @@ export default function CreateCardScreen() {
               {tier >= 1
                 ? 'Virtual cards need Tier 2 verification (your NIN). Your BVN is already verified. Tap to continue.'
                 : 'Virtual cards need Tier 2 verification. Start with your BVN, then your NIN.'}
+            </Text>
+            <Feather name="chevron-right" size={16} color={colors.warning} />
+          </TouchableOpacity>
+        )}
+
+        {needsDetails && (
+          <TouchableOpacity
+            style={[styles.notice, { backgroundColor: `${colors.warning}14`, borderRadius: 14 }]}
+            onPress={() => router.push('/onboarding/profile')}
+            accessibilityRole="button"
+            testID="notice-card-details-required"
+          >
+            <Feather name="map-pin" size={16} color={colors.warning} />
+            <Text style={[styles.noticeText, { color: colors.foreground }]}>
+              {detailsQ.data?.message ??
+                'We need a little more detail on your profile before we can issue a USD card. Tap to add it.'}
             </Text>
             <Feather name="chevron-right" size={16} color={colors.warning} />
           </TouchableOpacity>

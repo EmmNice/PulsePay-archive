@@ -72,7 +72,8 @@ beforeAll(async () => {
       requires_facial_verification boolean NOT NULL DEFAULT false,
       facial_verified_at timestamp,
       facial_verification_attempts integer NOT NULL DEFAULT 0,
-      facial_verification_blocked_until timestamp
+      facial_verification_blocked_until timestamp,
+      postal_code                   varchar
     );
     CREATE TABLE security_events (
       id serial PRIMARY KEY,

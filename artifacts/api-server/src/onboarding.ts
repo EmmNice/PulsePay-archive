@@ -126,7 +126,14 @@ export interface OnboardingStatus {
     maskedPhone: string | null;
   };
   personal: { dateOfBirth: string | null; gender: string | null; source: string | null };
-  address: { street: string | null; city: string | null; state: string | null; lga: string | null };
+  address: {
+    street: string | null;
+    city: string | null;
+    state: string | null;
+    lga: string | null;
+    /** Required by the USD card issuer only. Null for everyone who onboarded before it was asked. */
+    postalCode: string | null;
+  };
   /**
    * KYC and account provisioning, so one request answers "what do I have to do
    * next" for the whole journey rather than just the signup part.
@@ -370,6 +377,8 @@ export function buildOnboardingStatus(
       city: user.city ?? null,
       state: user.state ?? null,
       lga: user.lga ?? null,
+      // Read back so the screen can prefill it, and so a client can tell "not asked yet" from "blank".
+      postalCode: user.postalCode ?? null,
     },
     account: {
       kycTier,
@@ -488,6 +497,23 @@ export function registerOnboardingRoutes(app: Express, isAuthenticated: any, get
       const city = String(req.body?.city ?? "").trim();
       const state = String(req.body?.state ?? "").trim();
       const lga = String(req.body?.lga ?? "").trim();
+      /*
+       * Postcode — optional here, and required by the USD card issuer.
+       *
+       * That split is deliberate. Nobody needs a postcode to open a naira account: 9PSB asks for one
+       * in none of its payloads, so making it mandatory on the slowest screen in onboarding would tax
+       * every customer for a feature most of them will never use. The card path asks for it instead,
+       * at the point it becomes necessary, and sends them back to THIS screen to add it — which is why
+       * it is accepted here rather than being collected somewhere new.
+       *
+       * Not validated against a code table. NIPOST codes exist but are rarely used, `@workspace/nigeria`
+       * holds none, and the issuer does not check the value either — so a validator could only reject
+       * correct-but-unusual entries from customers who know their own address better than we do.
+       *
+       * Length-capped because it is stored and forwarded to a provider, and an unbounded string in a
+       * field like this is how a payload gets rejected for a reason nobody can see.
+       */
+      const postalCode = String(req.body?.postalCode ?? req.body?.postal_code ?? "").trim().slice(0, 20);
 
       /*
        * The message comes from the shared validator, so the server and both clients
@@ -544,6 +570,11 @@ export function registerOnboardingRoutes(app: Express, isAuthenticated: any, get
         city: city || null,
         state,
         lga,
+        /*
+         * Only written when supplied, so a customer returning to this screen for an unrelated edit
+         * cannot blank a postcode they gave earlier by submitting the form without it.
+         */
+        ...(postalCode ? { postalCode } : {}),
         address: composed,
         onboardingStep: "COMPLETE",
         updatedAt: new Date(),

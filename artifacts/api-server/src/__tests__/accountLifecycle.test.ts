@@ -57,7 +57,8 @@ beforeAll(async () => {
       deletion_state varchar NOT NULL DEFAULT 'ACTIVE',
       deletion_requested_at timestamp, deletion_effective_at timestamp,
       retention_until timestamp, deletion_reason text, erased_at timestamp,
-      created_at timestamp DEFAULT now(), updated_at timestamp DEFAULT now()
+      created_at timestamp DEFAULT now(), updated_at timestamp DEFAULT now(),
+      postal_code                   varchar
     );
     CREATE TABLE wallets (
       id serial PRIMARY KEY, user_id text NOT NULL,

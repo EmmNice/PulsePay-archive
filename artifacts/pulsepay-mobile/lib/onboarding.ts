@@ -24,6 +24,8 @@ export interface OnboardingStatus {
     city: string | null;
     state: string | null;
     lga: string | null;
+    /** Required by the USD card issuer only. Null for everyone who onboarded before it was asked. */
+    postalCode: string | null;
   };
   account: {
     kycTier: number;
@@ -71,6 +73,8 @@ export const onboardingApi = {
     city?: string;
     state: string;
     lga: string;
+    /** Optional. Required by the USD card issuer only — 9PSB asks for no postcode anywhere. */
+    postalCode?: string;
   }) =>
     api.post<{
       success: boolean;

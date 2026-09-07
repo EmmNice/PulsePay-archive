@@ -84,7 +84,8 @@ beforeAll(async () => {
       premium_vip_per_txn_ngn numeric(14,2),
       premium_vip_balance_uncapped boolean NOT NULL DEFAULT false,
       transfer_hold_until timestamp,
-      transfer_hold_reason text
+      transfer_hold_reason text,
+      postal_code                   varchar
     );
     CREATE TABLE wallets (
       id serial PRIMARY KEY,

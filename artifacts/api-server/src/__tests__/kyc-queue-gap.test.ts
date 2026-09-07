@@ -50,7 +50,8 @@ beforeAll(async () => {
       address text,
       allawee_status text,
       created_at timestamp DEFAULT now(),
-      updated_at timestamp DEFAULT now()
+      updated_at timestamp DEFAULT now(),
+      postal_code                   varchar
     );
   `);
 });

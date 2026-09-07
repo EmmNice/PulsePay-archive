@@ -46,7 +46,9 @@ async function resetDb() {
     DROP TABLE IF EXISTS wallets;
     DROP TABLE IF EXISTS users;
 
-    CREATE TABLE users (id varchar PRIMARY KEY);
+    CREATE TABLE users (id varchar PRIMARY KEY,
+postal_code                   varchar
+);
     CREATE TABLE wallets (
       id serial PRIMARY KEY,
       user_id text NOT NULL UNIQUE,

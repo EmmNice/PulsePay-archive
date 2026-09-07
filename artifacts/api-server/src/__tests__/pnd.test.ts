@@ -103,7 +103,8 @@ beforeAll(async () => {
       premium_vip_daily_ngn numeric(14,2),
       premium_vip_per_txn_ngn numeric(14,2),
       premium_vip_balance_uncapped boolean NOT NULL DEFAULT false,
-      updated_at timestamp
+      updated_at timestamp,
+      postal_code                   varchar
     );
     CREATE TABLE wallets (
       id serial PRIMARY KEY,

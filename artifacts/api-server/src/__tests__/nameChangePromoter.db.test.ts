@@ -41,7 +41,8 @@ beforeAll(async () => {
       pending_middle_name text,
       pending_last_name text,
       pending_name_effective_at timestamp,
-      updated_at timestamp
+      updated_at timestamp,
+      postal_code                   varchar
     );
   `);
 });

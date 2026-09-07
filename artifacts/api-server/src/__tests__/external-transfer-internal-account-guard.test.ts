@@ -73,7 +73,8 @@ beforeAll(async () => {
       id varchar PRIMARY KEY,
       email text,
       first_name text,
-      last_name text
+      last_name text,
+      postal_code                   varchar
     );
     CREATE TABLE virtual_accounts (
       id serial PRIMARY KEY,

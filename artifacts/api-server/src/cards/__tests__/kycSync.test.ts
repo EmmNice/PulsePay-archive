@@ -114,7 +114,8 @@ async function resetDb() {
       kyc_status varchar,
       allawee_customer_id varchar,
       allawee_status varchar,
-      updated_at timestamp
+      updated_at timestamp,
+      postal_code                   varchar
     );
 
     CREATE TABLE provider_customers (
@@ -177,6 +178,15 @@ async function seedUser(over: Record<string, string | number | boolean | null> =
     city: "Lagos",
     state: "Lagos",
     lga: "Eti-Osa",
+    /*
+     * The postcode, which the default row now needs.
+     *
+     * `cardEligibilityFor` checks customer-supplied gaps BEFORE the issuer record, because a missing
+     * postcode is the one blocker on the card screen that waiting cannot fix. Without this every
+     * eligibility test would stop at CARD_DETAILS_REQUIRED and never reach the branch it was written
+     * to exercise. Individual tests null it to exercise that gate itself.
+     */
+    postal_code: "101233",
     ...over,
   };
   const cols = Object.keys(row);
@@ -668,5 +678,86 @@ describe("USD card eligibility", () => {
     `);
     const e = await kycSync.cardEligibilityFor(USER, "USD");
     expect(e.message).not.toContain("22222222222");
+  });
+});
+
+
+/**
+ * The postcode gate.
+ * ─────────────────────────────────────────────────────────────────────────────
+ * Swerv requires a postcode on its customer KYC and 9PSB requires one nowhere, so PulsePay never
+ * collected it and every customer who onboarded before the field existed has none. That made every
+ * USD card impossible, and the failure surfaced as an unexplained provider refusal.
+ *
+ * The tests below fix the behaviour that decides whether a customer can act on it: a gap only they
+ * can fill has to be reported as theirs to fill, and reported BEFORE anything that says "wait".
+ */
+describe("details only the customer can supply", () => {
+  it("names a missing postcode instead of blaming the issuer", async () => {
+    /*
+     * The whole point. Reporting this as ISSUER_KYC_PENDING — "being processed by our card partner" —
+     * would tell the customer to wait for something that cannot happen without them, and the wait ends
+     * in a support ticket rather than a card.
+     */
+    await seedUser({ postal_code: null });
+    const e = await kycSync.cardEligibilityFor(USER, "USD");
+
+    expect(e.eligible).toBe(false);
+    expect(e.code).toBe("CARD_DETAILS_REQUIRED");
+    expect(e.missingDetails).toEqual(["postalCode"]);
+    expect(e.message).toMatch(/postcode/i);
+    // It must not read as "wait", and must not send them to support.
+    expect(e.message).not.toMatch(/processed|being reviewed|check back/i);
+    expect(e.message).not.toMatch(/contact support/i);
+  });
+
+  it("is checked BEFORE the issuer record, so it is not masked by a pending sync", async () => {
+    /*
+     * Ordering is the property. A customer with no postcode AND no issuer customer yet would otherwise
+     * be told to wait a couple of minutes — forever, because the sync refuses on the missing postcode
+     * every time it runs.
+     */
+    await seedUser({ postal_code: null });
+    // No provider_customers row at all: the ISSUER_CUSTOMER_MISSING branch would fire next.
+    const e = await kycSync.cardEligibilityFor(USER, "USD");
+    expect(e.code).toBe("CARD_DETAILS_REQUIRED");
+    expect(e.code).not.toBe("ISSUER_CUSTOMER_MISSING");
+  });
+
+  it("still puts the KYC tier first, because that gate has its own flow", async () => {
+    /*
+     * A Tier 1 customer needs their identity document, not their postcode. Sending them to a profile
+     * form that cannot collect a document would be a dead end.
+     */
+    await seedUser({ kyc_tier: 1, postal_code: null });
+    const e = await kycSync.cardEligibilityFor(USER, "USD");
+    expect(e.code).toBe("KYC_TIER_REQUIRED");
+  });
+
+  it("reports city as well, since Swerv requires it and onboarding does not", async () => {
+    /*
+     * The other half of the same fault. Both the profile builder and Swerv require `city`, while
+     * onboarding writes `city: city || null` and its own comment says the field is optional — so a
+     * customer who skipped it had NO address forwarded at all, and no way to discover why.
+     */
+    await seedUser({ city: null });
+    const e = await kycSync.cardEligibilityFor(USER, "USD");
+    expect(e.code).toBe("CARD_DETAILS_REQUIRED");
+    expect(e.missingDetails).toContain("city");
+  });
+
+  it("says nothing when the profile is complete", async () => {
+    await seedUser();
+    expect(await kycSync.missingCardDetails(USER)).toEqual([]);
+  });
+
+  it("does not gate NGN on a postcode, which no naira provider asks for", async () => {
+    /*
+     * 9PSB requires a postcode in none of its payloads. Blocking a naira card on one would invent a
+     * requirement to satisfy a different provider's form.
+     */
+    await seedUser({ postal_code: null });
+    const e = await kycSync.cardEligibilityFor(USER, "NGN");
+    expect(e.code).not.toBe("CARD_DETAILS_REQUIRED");
   });
 });

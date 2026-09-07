@@ -39,7 +39,8 @@ beforeAll(async () => {
     CREATE TABLE users (
       id text PRIMARY KEY,
       email text,
-      first_name text
+      first_name text,
+      postal_code                   varchar
     );
 
     CREATE TABLE support_tickets (

@@ -75,7 +75,8 @@ beforeAll(async () => {
       req_signing_secret_encrypted text,
       req_signing_secret_device_id text,
       req_signing_secret_issued_at timestamp,
-      updated_at timestamp
+      updated_at timestamp,
+      postal_code                   varchar
     );
   `);
 });
