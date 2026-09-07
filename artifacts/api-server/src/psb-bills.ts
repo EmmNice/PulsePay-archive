@@ -25,6 +25,7 @@ import { storage } from "./storage";
 import { isDuplicateRefund } from "./refundGuard";
 import { isVtpassTaggedPlanId } from "./billers/vtpassPlanTag.js";
 import { RECONCILIATION_REQUIRED } from "./migrate_reconciliation.js";
+import { describeBackoff, isRequeryDue } from "./bills/requeryBackoff.js";
 import {
   psbVasEnabled,
   toPsbNetworkName,
@@ -854,6 +855,21 @@ export async function reconcilePendingBills(): Promise<void> {
   }
 
   for (const tx of stale) {
+    /*
+     * Backoff, shared with the VTpass reconciler so the two cannot drift apart.
+     *
+     * Filtered here rather than in the query above on purpose: the expensive thing being rationed is
+     * the provider HTTP call, not the indexed read, and a pure function over the fetched row is
+     * something a test can assert directly instead of inferring from timing. The row is still
+     * counted in the log line above, so a quiet sweep is visibly "nothing due" rather than looking
+     * like the reconciler stopped seeing the row.
+     */
+    if (!isRequeryDue(tx)) {
+      console.log(
+        `[9PsbBillRecon] tx ${tx.id} not due yet — ${describeBackoff(tx)}`,
+      );
+      continue;
+    }
     try {
       const kind = tx.type as BillKind;
       const reference = billReference(kind, tx.id);

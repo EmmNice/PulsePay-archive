@@ -173,10 +173,28 @@ function toException(
  * Never throws: a detector that can take the admin page down with it is a detector nobody will look
  * at. Each class is caught independently so one broken query cannot hide the other four.
  */
-export async function reconciliationExceptions(limit = 100): Promise<ReconciliationException[]> {
+export async function reconciliationExceptions(
+  limit = 100,
+  /**
+   * Narrow to one transaction, for the admin trace of a single row.
+   *
+   * Deliberately a parameter on THIS function rather than a second set of queries next door. The
+   * trace of one transaction and the queue of all of them must never be able to disagree about
+   * whether a row is an exception — two copies of six predicates would drift, and the first person
+   * to notice would be an operator holding a trace that says "clean" for a row the queue is
+   * flagging.
+   */
+  transactionId?: number,
+): Promise<ReconciliationException[]> {
   const cap = Math.min(Math.max(limit, 1), 500);
   const out: ReconciliationException[] = [];
   const kinds = BILL_TYPES.map((t) => `'${t}'`).join(",");
+  /*
+   * Two fragments because half the queries alias `transactions` as `t` and half do not. Empty when
+   * unscoped, so the queue's SQL is byte-identical to what it was before this parameter existed.
+   */
+  const only = transactionId ? sql` AND id = ${transactionId}` : sql``;
+  const onlyT = transactionId ? sql` AND t.id = ${transactionId}` : sql``;
 
   /* ── 1. Provider says delivered, we are still unresolved ─────────────────── */
   await rows(sql`
@@ -184,7 +202,7 @@ export async function reconciliationExceptions(limit = 100): Promise<Reconciliat
     FROM transactions
     WHERE type IN (${sql.raw(kinds)})
       AND status = 'processing'
-      AND provider_status IS NOT NULL
+      AND provider_status IS NOT NULL${only}
     ORDER BY created_at DESC LIMIT ${cap}
   `)
     .then((rs) => {
@@ -209,7 +227,7 @@ export async function reconciliationExceptions(limit = 100): Promise<Reconciliat
     FROM transactions
     WHERE type IN (${sql.raw(kinds)})
       AND status = 'completed'
-      AND provider_status IS NOT NULL
+      AND provider_status IS NOT NULL${only}
     ORDER BY created_at DESC LIMIT ${cap}
   `)
     .then((rs) => {
@@ -243,7 +261,7 @@ export async function reconciliationExceptions(limit = 100): Promise<Reconciliat
        * A zero or absent wholesale cost is not evidence our float paid. Only a positive charge
        * means the provider actually took money, and only then is the refund a double loss.
        */
-      AND coalesce(c.wholesale_cost, 0) > 0
+      AND coalesce(c.wholesale_cost, 0) > 0${onlyT}
     ORDER BY t.created_at DESC LIMIT ${cap}
   `)
     .then((rs) => {
@@ -267,7 +285,7 @@ export async function reconciliationExceptions(limit = 100): Promise<Reconciliat
     FROM transactions
     WHERE type IN (${sql.raw(kinds)})
       AND status = 'refunded'
-      AND provider_status IS NOT NULL
+      AND provider_status IS NOT NULL${only}
     ORDER BY created_at DESC LIMIT ${cap}
   `)
     .then((rs) => {
@@ -300,7 +318,7 @@ export async function reconciliationExceptions(limit = 100): Promise<Reconciliat
       GROUP BY gateway_transaction_reference
       HAVING count(*) > 1
     ) d ON d.ref = t.gateway_transaction_reference
-    WHERE t.type IN (${sql.raw(kinds)})
+    WHERE t.type IN (${sql.raw(kinds)})${onlyT}
     ORDER BY t.created_at DESC LIMIT ${cap}
   `)
     .then((rs) => {
@@ -331,7 +349,7 @@ export async function reconciliationExceptions(limit = 100): Promise<Reconciliat
     JOIN platform_revenue c
       ON c.reference_id = t.id::text
      AND c.type = ${BILL_PROVIDER_COST_TYPE}
-    WHERE t.type IN (${sql.raw(kinds)})
+    WHERE t.type IN (${sql.raw(kinds)})${onlyT}
     GROUP BY t.id, t.status, t.provider_status, t.bill_provider,
              t.gateway_transaction_reference, t.amount, t.created_at
     HAVING count(c.id) > 1

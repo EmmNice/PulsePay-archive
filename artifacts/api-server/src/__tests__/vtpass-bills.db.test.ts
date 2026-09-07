@@ -222,6 +222,20 @@ const rowOf = async (txId: number) =>
     }>(`SELECT status, gateway_transaction_reference, bill_provider FROM transactions WHERE id = $1`, [txId])
   ).rows[0]!;
 
+/**
+ * Pretend the requery backoff has elapsed, by backdating the row's own `last_requery_at`.
+ *
+ * Backdating the DATA rather than faking the clock, because that column is the only thing the sweep
+ * consults to decide whether a row is due — so this drives the real predicate. Seven hours clears
+ * every step of the schedule including its six-hour ceiling.
+ */
+async function waitOutBackoff(txId: number): Promise<void> {
+  await client.query(
+    `UPDATE transactions SET last_requery_at = last_requery_at - interval '7 hours' WHERE id = $1`,
+    [txId],
+  );
+}
+
 /** The reconciliation bookkeeping, which `rowOf` deliberately does not select. */
 const reconRowOf = async (txId: number) =>
   (
@@ -912,6 +926,7 @@ describe("the reconciler resolves what delivery could not", () => {
     const first = await reconRowOf(txId);
 
     await age(txId, 90);
+    await waitOutBackoff(txId);
     requeryQueue = [{ body: { code: "015" } }];
     await vtpassBills.reconcilePendingBills();
     const second = await reconRowOf(txId);
@@ -948,7 +963,17 @@ describe("the reconciler resolves what delivery could not", () => {
     expect(one.reconciliation_status).toBeNull();
     expect(await balanceOf(walletId)).toBe("500.00");
 
+    /*
+     * The immediate next sweep must NOT ask again — that is the backoff, and before it existed an
+     * unresolvable row was requeried on every pass for ever.
+     */
     await age(txId, 6);
+    requeryQueue = [{ body: { code: "099" } }];
+    await vtpassBills.reconcilePendingBills();
+    expect(Number((await reconRowOf(txId)).requery_attempts)).toBe(1);
+
+    // Once the interval has passed it does ask again, and the counter moves.
+    await waitOutBackoff(txId);
     requeryQueue = [{ body: { code: "099" } }];
     await vtpassBills.reconcilePendingBills();
     expect(Number((await reconRowOf(txId)).requery_attempts)).toBe(2);

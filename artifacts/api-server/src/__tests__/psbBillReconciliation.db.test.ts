@@ -175,6 +175,23 @@ const refundRows = async (txId: number) =>
     ])
   ).rows;
 
+/**
+ * Pretend the requery backoff has elapsed, by backdating the row's own `last_requery_at`.
+ *
+ * Backdating the DATA rather than faking the clock: the reconciler reads this column and nothing
+ * else to decide whether a row is due, so this exercises the real predicate. Faking timers would
+ * also have to fake `now()` inside PGlite, which the row's other timestamps depend on.
+ *
+ * Seven hours clears every step of the schedule including the six-hour ceiling, so a test does not
+ * have to know which step the row is on.
+ */
+async function waitOutBackoff(txId: number): Promise<void> {
+  await client.query(
+    `UPDATE transactions SET last_requery_at = last_requery_at - interval '7 hours' WHERE id = $1`,
+    [txId],
+  );
+}
+
 // ══════════════════════════════════════════════════════════════════════════════
 
 describe("a stated verdict is acted on", () => {
@@ -309,7 +326,13 @@ describe("requery bookkeeping", () => {
     expect(row.provider_status).toBe("pending");
   });
 
-  it("keeps counting across passes, so 'are we still trying?' has an answer", async () => {
+  it("does NOT requery again on the very next sweep", async () => {
+    /*
+     * The backoff, observed through the reconciler rather than asserted on the pure function
+     * (`requeryBackoff.test.ts` does that). Before it existed, an unresolvable row was requeried on
+     * every sweep for ever — six calls an hour spent on the row least likely to change, and a
+     * `requery_attempts` counter that measured a timer rather than effort.
+     */
     const { txId } = await seedProcessing({ minutesOld: 5 });
     getTopupStatus.mockResolvedValue({ status: "pending" });
 
@@ -317,7 +340,40 @@ describe("requery bookkeeping", () => {
     await reconcilePendingBills();
     await reconcilePendingBills();
 
+    expect(getTopupStatus).toHaveBeenCalledTimes(1);
+    expect(Number((await rowOf(txId)).requery_attempts)).toBe(1);
+  });
+
+  it("keeps counting once the backoff has elapsed, so 'are we still trying?' has an answer", async () => {
+    const { txId } = await seedProcessing({ minutesOld: 5 });
+    getTopupStatus.mockResolvedValue({ status: "pending" });
+
+    await reconcilePendingBills();
+    await waitOutBackoff(txId);
+    await reconcilePendingBills();
+    await waitOutBackoff(txId);
+    await reconcilePendingBills();
+
     expect(Number((await rowOf(txId)).requery_attempts)).toBe(3);
+  });
+
+  it("never stops asking, however long a row has been stuck", async () => {
+    /*
+     * The schedule is capped, not terminal. A row asked about forty times is still asked again once
+     * its (now six-hourly) interval passes — because a provider that corrects its records on the
+     * third day should still be heard, and the alternative is silently deciding we never will.
+     */
+    const { txId } = await seedProcessing({ minutesOld: 90 });
+    await client.query(
+      `UPDATE transactions SET requery_attempts = 40, last_requery_at = now() - interval '7 hours' WHERE id = $1`,
+      [txId],
+    );
+    getTopupStatus.mockResolvedValue({ status: "success" });
+
+    await reconcilePendingBills();
+
+    expect(getTopupStatus).toHaveBeenCalledTimes(1);
+    expect((await rowOf(txId)).status).toBe("completed");
   });
 
   it("does not overwrite the first diagnosis when it re-flags", async () => {
@@ -331,6 +387,7 @@ describe("requery bookkeeping", () => {
     const first = await rowOf(txId);
 
     getTopupStatus.mockResolvedValue({ status: "404" });
+    await waitOutBackoff(txId);
     await reconcilePendingBills();
     const second = await rowOf(txId);
 

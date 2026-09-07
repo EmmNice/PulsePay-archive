@@ -284,6 +284,8 @@ import { classifyUpgradeStatus } from "../webhooks/handleInboundWebhook";
 import type { DualControlAction } from "../fourEyes";
 import { describePayloadShape, maskAdminTransfer, maskAdminUser } from "../piiMask";
 import { traceTransaction, traceToCsv } from "../admin/transactionTrace";
+import { reconciliationExceptions } from "../bills/reconciliationExceptions";
+import { RECONCILIATION_REQUIRED } from "../migrate_reconciliation";
 import {
   ensureAdminProfile,
   issueAdminProfile,
@@ -17345,6 +17347,103 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
     const failures = recentProviderFailures();
     res.json({ count: failures.length, failures });
   });
+
+  /**
+   * GET /api/admin/diag/bill-reconciliation — where our ledger and a bill provider disagree.
+   *
+   * ── WHY THIS SCREEN HAD TO EXIST BEFORE THE AUTO-REFUND COULD BE REMOVED ────
+   *
+   * Both bill reconcilers used to settle an unconfirmed vend by refunding it after thirty minutes.
+   * That was wrong, but it did have one property this platform depended on: it left no unresolved
+   * rows. Removing it means rows now stop in `reconciliation_status = REQUIRED` and WAIT for a
+   * person — so without somewhere to see them, the change would trade a silent wrong answer for a
+   * silent absence of one, which is not obviously better for the customer whose money is held.
+   *
+   * This is that somewhere. It reports the five ways a bill's money can be in the wrong place:
+   * the provider delivered and we do not know it; the provider failed and we said it worked; our
+   * float paid and we refunded anyway; we refunded something that was delivered; and the same
+   * payment vended twice.
+   *
+   * ── READ-ONLY, AND THAT IS THE POINT ────────────────────────────────────────
+   *
+   * A GET that only ever SELECTs. It resolves nothing, refunds nothing and calls no provider. The
+   * fault being recovered from here was an automated process deciding, on no evidence, what a
+   * provider had done; a screen that could also act would be the same mistake with a nicer
+   * interface. Remediation goes through the existing dual-controlled balance adjustment, which
+   * requires a second approver and is audited.
+   *
+   * ── WHY SUPER ADMIN ─────────────────────────────────────────────────────────
+   *
+   * Every row here is, by construction, money that may be owed in one direction or the other, with
+   * the amount and the direction spelled out. That is a list of exploitable discrepancies as much
+   * as it is a work queue. `isAdminMiddleware` alone would put it in front of every support agent.
+   */
+  app.get(
+    "/api/admin/diag/bill-reconciliation",
+    isAuthenticated,
+    isAdminMiddleware,
+    isSuperAdminMiddleware,
+    async (req: any, res) => {
+      try {
+        /*
+         * Clamped inside `reconciliationExceptions` as well; parsed defensively here so a junk
+         * `?limit=` is a default rather than a NaN that silently becomes the minimum.
+         */
+        const raw = Number.parseInt(String(req.query?.limit ?? ""), 10);
+        const limit = Number.isFinite(raw) && raw > 0 ? raw : 100;
+        const exceptions = await reconciliationExceptions(limit);
+
+        /*
+         * The awaiting-reconciliation rows are a SEPARATE list from the exceptions, and both are
+         * needed. An exception is a disagreement we can already see. `REQUIRED` is a row where we
+         * cannot see anything yet — the provider has not answered — and that is the state the
+         * removed auto-refund used to hide. A screen showing only exceptions would report "nothing
+         * wrong" for a customer whose payment has been held for a day.
+         */
+        const awaiting = await db
+          .select({
+            transactionId: transactions.id,
+            type: transactions.type,
+            provider: transactions.billProvider,
+            providerReference: transactions.gatewayTransactionReference,
+            amount: transactions.amount,
+            status: transactions.status,
+            providerStatus: transactions.providerStatus,
+            reconciliationStatus: transactions.reconciliationStatus,
+            reconciliationNote: transactions.reconciliationNote,
+            lastRequeryAt: transactions.lastRequeryAt,
+            requeryAttempts: transactions.requeryAttempts,
+            createdAt: transactions.createdAt,
+          })
+          .from(transactions)
+          .where(eq(transactions.reconciliationStatus, RECONCILIATION_REQUIRED))
+          .orderBy(desc(transactions.createdAt))
+          .limit(200);
+
+        const counts: Record<string, number> = {};
+        for (const e of exceptions) counts[e.kind] = (counts[e.kind] ?? 0) + 1;
+        counts.TOTAL = exceptions.length;
+
+        res.json({
+          awaitingReconciliation: { count: awaiting.length, rows: awaiting },
+          exceptions: { counts, rows: exceptions },
+          /*
+           * Stated in the payload rather than only in the console, so the limitation travels with
+           * the data. An operator reading a clean float report needs to know that two of the five
+           * checks depend on a figure 9PSB never sends.
+           */
+          coverage: {
+            note:
+              "Float-versus-refund checks rely on the provider reporting what a vend cost. VTpass " +
+              "does; 9PSB VAS does not, so no 9PSB vend produces a wholesale figure and those two " +
+              "checks cover VTpass only. The other three checks cover both providers.",
+          },
+        });
+      } catch (e: any) {
+        internalError(res, e, "Could not read bill reconciliation state");
+      }
+    },
+  );
 
   /*
    * GET /api/admin/diag/webhook-failures — inbound credits that were never applied.

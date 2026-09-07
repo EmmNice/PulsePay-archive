@@ -85,6 +85,7 @@ import {
 import { isVtpassOnlyNetwork } from "./billers/vtpassDataPlans.js";
 import { stripVtpassPlanTag } from "./billers/vtpassPlanTag.js";
 import { RECONCILIATION_REQUIRED } from "./migrate_reconciliation.js";
+import { describeBackoff, isRequeryDue } from "./bills/requeryBackoff.js";
 
 /** The value written to `transactions.bill_provider`. Must match the `ProviderName`. */
 export const VTPASS_PROVIDER = "vtpass";
@@ -1020,6 +1021,19 @@ export async function reconcilePendingBills(): Promise<void> {
   }
 
   for (const tx of stale) {
+    /*
+     * The same backoff the 9PSB reconciler applies, from the same module. Two copies of a retry
+     * policy drift, and the drift only shows up as an unexplained difference between the two
+     * providers' requery counts.
+     *
+     * Only the SWEEP is gated. A callback still settles immediately — an unauthenticated nudge is
+     * not allowed to resolve anything, but it is allowed to make us look, and rate-limiting our
+     * response to a provider volunteering an answer would be backwards.
+     */
+    if (!isRequeryDue(tx)) {
+      console.log(`[VtpassBillRecon] tx ${tx.id} not due yet — ${describeBackoff(tx)}`);
+      continue;
+    }
     try {
       await settleVend(tx, { allowTerminalResolution: true, source: "reconciler" });
     } catch (err: any) {
