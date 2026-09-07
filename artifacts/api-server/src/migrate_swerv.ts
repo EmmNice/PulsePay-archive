@@ -37,7 +37,9 @@ import { pool } from "./db.js";
 import { FAILURE_SETTING_SEEDS } from "./cards/failurePolicy.js";
 import {
   CARD_PRICING_SETTING_SEEDS,
+  DEFAULT_CARD_ISSUANCE_FEE_NGN,
   DEFAULT_CARD_MAINTENANCE_FEE_USD,
+  ISSUANCE_FEE_NGN_SUPERSEDED_VALUES,
   MAINTENANCE_FEE_SUPERSEDED_VALUES,
 } from "./cards/fees.js";
 
@@ -410,6 +412,32 @@ export async function runSwervMigrations(): Promise<void> {
       console.log(
         `[Swerv migration] card maintenance fee moved to $${DEFAULT_CARD_MAINTENANCE_FEE_USD} ` +
           `(was a superseded default). Charged in naira at card_settings.fx_base_rate.`,
+      );
+    }
+
+    /*
+     * The NGN issuance fee, ₦2,000 → ₦2,500, now that naira cards have an issuer.
+     *
+     * Same mechanism and same narrow matching as the maintenance move above. The reason it is
+     * needed at all is that the seed cannot overwrite: every environment that has already run
+     * this script holds `'2000'`, so bumping the constant would announce ₦2,500 and keep
+     * charging ₦2,000.
+     *
+     * Idempotent — after it runs the value is `'2500'`, which is not in the superseded list.
+     */
+    const ngnIssuanceMove = await pool.query(
+      `UPDATE card_settings
+          SET value = $1,
+              updated_at = now()
+        WHERE key = 'card_issuance_fee_ngn'
+          AND value = ANY($2::text[])
+        RETURNING value`,
+      [String(DEFAULT_CARD_ISSUANCE_FEE_NGN), ISSUANCE_FEE_NGN_SUPERSEDED_VALUES],
+    );
+    if (ngnIssuanceMove.rows.length > 0) {
+      console.log(
+        `[Swerv migration] NGN card issuance fee moved to ₦${DEFAULT_CARD_ISSUANCE_FEE_NGN} ` +
+          `(was a superseded default, set while naira cards had no issuer).`,
       );
     }
   } else {

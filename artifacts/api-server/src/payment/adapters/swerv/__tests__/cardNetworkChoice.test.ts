@@ -156,13 +156,24 @@ describe("an unrecognised network is refused, never substituted", () => {
 describe("naira is not offered a choice", () => {
   it("ignores a requested network for NGN rather than refusing it", async () => {
     /*
-     * Verve is the only naira scheme the issuer supports, so there is nothing to choose. Ignoring the
-     * field rather than rejecting it keeps a client that always sends one working — but PulsePay has no
-     * naira card agreement with this provider at all, so the currency refusal fires first and that is
-     * the behaviour asserted here.
+     * Verve is the only naira scheme the issuer supports, so there is nothing to choose. Ignoring
+     * the field rather than rejecting it keeps working any client that always sends one — and both
+     * apps do hold a network in state, showing the picker for USD only.
+     *
+     * This asserted a currency refusal until 2026-09-07, when Swerv's Verve product became the
+     * contracted naira card. Now the request goes through and the network is simply not honoured,
+     * which is the behaviour the surrounding describe block was always named for.
      */
-    await expect(
-      adapter.createVirtualCard({ userId: "u-1", currency: "NGN", nameOnCard: "N", network: "VISA" }),
-    ).rejects.toThrow(/USD/i);
+    request
+      .mockResolvedValueOnce({ card_id: "card_ngn" })
+      .mockResolvedValueOnce(card({ id: "card_ngn", currency: "NGN", issuer: "Verve" }));
+
+    await adapter.createVirtualCard({
+      userId: "u-1", currency: "NGN", nameOnCard: "N", network: "VISA",
+    });
+
+    // VISA was asked for and Verve was issued — deliberately, because asking for a naira Visa is
+    // asking for a product that does not exist, and refusing would break a client for no gain.
+    expect(sentBody()).toMatchObject({ issuer: "VERVE", type: "DEFAULT" });
   });
 });

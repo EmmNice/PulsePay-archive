@@ -73,9 +73,8 @@ describe("capability configuration", () => {
      * the undocumented required-variable that makes switching provider feel like a code change.
      *
      * `card_issuing_ngn` still names the retired provider, and that IS deliberate — see the
-     * long note on DEFAULTS. There is no contracted NGN issuer, the list cannot be empty, and
-     * resolving to a provider that reports unconfigured is the honest answer. It is a
-     * fail-closed default, not a routing intention.
+     * long note on DEFAULTS. That reasoning applied to NGN card issuing until 2026-09-07, when
+     * Swerv's Verve product was contracted and the honest answer stopped being "nothing".
      */
     expect(providersFor("bank_credit")).toEqual(["psb"]);
     /*
@@ -87,8 +86,12 @@ describe("capability configuration", () => {
     expect(providersFor("card_funding")).toEqual(["flutterwave"]);
     expect(providersFor("disbursement")).toEqual(["psb"]);
     expect(providersFor("card_issuing_usd")).toEqual(["swerv"]);
-    // Fail-closed: resolves, then reports unconfigured. See the DEFAULTS note.
-    expect(providersFor("card_issuing_ngn")).toEqual(["allawee"]);
+    /*
+     * NGN joined USD at Swerv on 2026-09-07, on their Verve product. This asserted `["allawee"]`
+     * before that — the fail-closed placeholder for "no naira issuer is contracted", which worked
+     * because a retired provider reports itself unconfigured rather than throwing at vend time.
+     */
+    expect(providersFor("card_issuing_ngn")).toEqual(["swerv"]);
   });
 
   it("lets a whole chain be reordered from configuration alone", () => {
@@ -163,8 +166,16 @@ describe("capability configuration", () => {
     // means the operator was unsure, and unsure must not redirect card issuing.
     for (const v of ["TRUE", "1", "yes", "on", " true", ""]) {
       process.env.NGN_CARDS_VIA_9PSB = v;
-      // NGN, so unaffected by the USD default flip — still the fail-closed value.
-      expect(providersFor("card_issuing_ngn"), `value ${JSON.stringify(v)}`).toEqual(["allawee"]);
+      /*
+       * The assertion is about the exact-string rule, not the provider name — a near-miss must
+       * leave the default alone. That default is now `swerv` (Verve, contracted 2026-09-07);
+       * it read `allawee` while naira card issuing had no issuer.
+       *
+       * The rule matters more now than it did then: 9PSB's card methods all throw, so a truthy
+       * value slipping through would move naira issuing from a provider that works to one that
+       * cannot issue at all.
+       */
+      expect(providersFor("card_issuing_ngn"), `value ${JSON.stringify(v)}`).toEqual(["swerv"]);
     }
   });
 

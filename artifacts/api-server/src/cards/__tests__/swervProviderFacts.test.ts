@@ -409,9 +409,11 @@ describe("fact 5 — a withdrawal is confirmed by webhook, not by the call retur
  *    Set Card PIN endpoint applies only to NGN Verve cards… The contactless activation OTP is
  *    separate and should not be treated as the card PIN."
  *
- * This matters more now than when it was first answered, because PulsePay's Swerv integration
- * is **USD-only** — see `CONTRACTED_CURRENCIES` in the adapter. So in practice no card we issue
- * through Swerv can carry an issuer PIN at all, and the UI must not offer one.
+ * When this was first answered PulsePay's Swerv integration was USD-only, so no card we issued
+ * could carry an issuer PIN at all. That changed on 2026-09-07: NGN is contracted on Swerv's
+ * Verve product, which genuinely does have a PIN. So the fact now has real reach — a naira card
+ * may offer one, a dollar card must never — and `cardPinCurrencies = ["NGN"]` is the line that
+ * keeps the two apart.
  */
 describe("fact 6 — no USD card claims an issuer-side PIN", () => {
   const adapter = code("payment/adapters/SwervAdapter.ts");
@@ -421,14 +423,32 @@ describe("fact 6 — no USD card claims an issuer-side PIN", () => {
     expect(adapter).toContain('cardPinCurrencies = ["NGN"]');
   });
 
-  it("USD is absent from that list, so the capability is false for every card we issue", () => {
+  it("USD is absent from the PIN list, whatever else is contracted", () => {
     /*
-     * Asserted as the intersection rather than by eyeballing the literal: PulsePay contracts
-     * USD only, and PIN support is NGN only, so the two sets do not overlap. If either side
-     * changes, this is the test that should be reconsidered.
+     * This used to assert the INTERSECTION — that PulsePay contracted USD only, PIN support was
+     * NGN only, and the two sets therefore did not overlap, so no card we issued could carry an
+     * issuer PIN. Its own note said "if either side changes, this is the test that should be
+     * reconsidered". On 2026-09-07 one side changed: `CONTRACTED_CURRENCIES` gained NGN when
+     * Swerv's Verve product became the contracted naira card.
+     *
+     * So the sets DO overlap now, and that is correct rather than a regression — a Verve card
+     * genuinely has an issuer PIN, and `cardPinSupported` reporting true for naira is the honest
+     * answer. What must never change is the USD half: Swerv have confirmed there is no PIN API
+     * for USD Visa or Mastercard, so offering one would be a promise no terminal can keep.
+     *
+     * Narrowed to that invariant, which is what the fact was ever really about.
      */
-    expect(adapter).toContain('CONTRACTED_CURRENCIES: readonly string[] = ["USD"]');
     expect(adapter).not.toMatch(/cardPinCurrencies\s*=\s*\[[^\]]*"USD"/);
+    expect(adapter).toContain('cardPinCurrencies = ["NGN"]');
+  });
+
+  it("records naira as contracted, so the PIN capability is reachable at all", () => {
+    /*
+     * The other half of the change above. While NGN was uncontracted, `cardPinCurrencies` was
+     * declared but unreachable — no card we issued was naira, so the PIN path was dead code that
+     * looked live. Asserting the contract here keeps that connection visible.
+     */
+    expect(adapter).toContain('CONTRACTED_CURRENCIES: readonly string[] = ["USD", "NGN"]');
   });
 
   it("the capability is read from the adapter, not hardcoded per call site", () => {

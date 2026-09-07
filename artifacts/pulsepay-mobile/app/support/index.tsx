@@ -6,8 +6,9 @@
  * Modelled on the reference the customer asked for — a support *centre*, not a
  * ticket inbox. Top to bottom:
  *
- *   1. a title header ("Support center" / "Here for you, 24/7") with the account
- *      avatar top-right, so the customer can jump to their profile from here;
+ *   1. a title header ("Support center" / "Here for you, 24/7"), and nothing else in it —
+ *      an account avatar used to sit top-right and was removed, because a customer who has
+ *      opened Support has a problem and should not be offered a way out into their profile;
  *   2. the admin-posted notice (`PromoBanner placement="support"`) — a maintenance
  *      or incident banner an operator publishes with no app release, rendering
  *      NOTHING when there is nothing active;
@@ -60,9 +61,7 @@ import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
 import { ScreenHeader } from '@/components/ScreenHeader';
 import { PromoBanner } from '@/components/PromoBanner';
-import { Avatar } from '@/components/Avatar';
-import { useAuth } from '@/context/AuthContext';
-import { initials } from '@/lib/profileLogic';
+
 import { useScreenLayout } from '@/hooks/useScreenLayout';
 import { api, formatDate } from '@/lib/api';
 import {
@@ -94,7 +93,6 @@ const FEEDBACK_PREVIEW = 3;
 export default function SupportHomeScreen() {
   const colors = useColors();
   const { bottomPad } = useScreenLayout();
-  const { user } = useAuth();
   const [helpTab, setHelpTab] = useState<QuickHelpGroup>('hot');
   const [expandedHelp, setExpandedHelp] = useState<string | null>(null);
   const [showAllFeedback, setShowAllFeedback] = useState(false);
@@ -165,20 +163,16 @@ export default function SupportHomeScreen() {
 
   return (
     <View style={[styles.flex, { backgroundColor: colors.background }]}>
-      <ScreenHeader
-        title="Support center"
-        subtitle="Here for you, 24/7"
-        right={
-          <TouchableOpacity
-            onPress={() => router.push('/account')}
-            accessibilityRole="button"
-            accessibilityLabel="My account"
-            testID="support-avatar"
-          >
-            <Avatar url={user?.profileImageUrl} size={38} fallback={initials(user ?? {})} radius={19} />
-          </TouchableOpacity>
-        }
-      />
+      {/*
+        No avatar in this header, deliberately.
+
+        The account picture used to sit top-right as a shortcut to /account. It was removed
+        because it is the wrong offer on this screen: a customer who has opened Support has a
+        problem, and the one thing they should not be invited to do is navigate away into their
+        profile. `ScreenHeader` falls back to a 38x38 spacer, so the title stays where it sits
+        on every other screen.
+      */}
+      <ScreenHeader title="Support center" subtitle="Here for you, 24/7" />
 
       <ScrollView
         contentContainerStyle={[styles.content, { paddingBottom: bottomPad + 100 }]}

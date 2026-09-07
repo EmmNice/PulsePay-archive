@@ -190,7 +190,8 @@ export const SERVICE_ROWS: ServiceRow[] = [
    * It belongs on this list by the same reasoning as the row above. Everything here is something a
    * customer ASKS PulsePay to do and then waits for an answer on: a limit upgrade, a broadband
    * subscription, a support case. A correction to the name on a bank account is exactly that shape.
-   * Personal details still SHOWS the name; this is where you ask for it to be changed.
+   * Personal details SHOWS the name and deliberately does not link here — this is the only
+   * entry point, so a screen customers open to read their details stays read-only.
    */
   { icon: 'edit-3', label: 'Name and date of birth', route: '/name-change' },
   { icon: 'gift', label: 'Referrals', route: '/referrals' },

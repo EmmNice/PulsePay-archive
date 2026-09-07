@@ -388,54 +388,76 @@ describe("createVirtualCard", () => {
 
 describe("currency / issuer / type validation", () => {
   /*
-   * ── Reversed: NGN is now refused, not issued ────────────────────────────────
+   * ── Reversed twice, and the history is the point ─────────────────────────────
    *
-   * This test was:
+   * Originally this asserted NGN was ISSUED as VERVE/DEFAULT. That was then reversed to assert
+   * NGN was REFUSED, because Swerv's API offering a naira product is a different fact from
+   * PulsePay having bought one, and `PROVIDER_CARD_ISSUING_NGN` accepts `swerv` — so one
+   * mistyped env var was the whole distance between "naira cards go elsewhere" and "we just
+   * issued a Verve card we cannot support".
    *
-   *     it("uses VERVE/DEFAULT for NGN, the only legal NGN combination", …)
-   *       await adapter.createVirtualCard({ userId: "u", currency: "NGN", … });
-   *       expect(request.mock.calls[0][2]).toMatchObject({ issuer: "VERVE", type: "DEFAULT" });
-   *
-   * It was correct about Swerv's API — NGN/VERVE/DEFAULT is a real Swerv product, and
-   * `SUPPORTED_COMBINATIONS` still records that. It was wrong about PulsePay: **we have
-   * contracted the USD card programme only.**
-   *
-   * So what the old test asserted was that a misrouted naira request would be issued
-   * successfully, on a product with no agreement behind it. `PROVIDER_CARD_ISSUING_NGN`
-   * accepts any known provider name and `swerv` is one, with credentials already present
-   * once the USD programme is live — so one mistyped env var was the whole distance between
-   * "NGN cards go to their own provider" and "we just issued a Verve card we cannot support".
-   *
-   * The old assertion would have kept passing through exactly that misconfiguration, which
-   * is the opposite of what a test on this path is for.
+   * On 2026-09-07 Swerv became PulsePay's naira card provider on that Verve product, at ₦2,500.
+   * So the assertion returns to VERVE/DEFAULT — but the guard it was protecting is NOT deleted,
+   * because the reasoning never depended on NGN specifically. It is now asserted against a
+   * currency PulsePay has not contracted, which is what `CONTRACTED_CURRENCIES` is actually for.
    */
-  it("refuses NGN, because PulsePay contracted the USD programme only", async () => {
-    await expect(
-      adapter.createVirtualCard({ userId: "u", currency: "NGN", nameOnCard: "N" }),
-    ).rejects.toThrow(/USD cards only/i);
+  it("uses VERVE/DEFAULT for NGN, the only combination Swerv accepts for naira", async () => {
+    request
+      .mockResolvedValueOnce({ card_id: "card_ngn" })
+      .mockResolvedValueOnce(swervCard({ id: "card_ngn", currency: "NGN", issuer: "Verve" }));
+
+    await adapter.createVirtualCard({ userId: "u", currency: "NGN", nameOnCard: "N" });
+
+    // Nothing to choose and nothing to configure: NGN has exactly one legal pair, so
+    // `resolveCardProduct` returns it directly rather than reading the USD settings.
+    expect(request.mock.calls[0][2]).toMatchObject({ issuer: "VERVE", type: "DEFAULT" });
   });
 
-  it("refuses NGN before touching the provider at all", async () => {
+  it("ignores the USD issuer settings when issuing naira", async () => {
+    /*
+     * A naira card must not be reachable by the USD configuration. If `SWERV_USD_CARD_ISSUER`
+     * leaked into the NGN branch, setting Mastercard for dollars would ask Swerv for a
+     * Mastercard naira card — which they reject, and which the customer would see as an outage.
+     */
+    process.env.SWERV_USD_CARD_ISSUER = "MASTERCARD";
+    process.env.SWERV_USD_CARD_TYPE = "LITE";
+    request
+      .mockResolvedValueOnce({ card_id: "card_ngn2" })
+      .mockResolvedValueOnce(swervCard({ id: "card_ngn2", currency: "NGN", issuer: "Verve" }));
+
+    await adapter.createVirtualCard({ userId: "u", currency: "NGN", nameOnCard: "N" });
+
+    expect(request.mock.calls[0][2]).toMatchObject({ issuer: "VERVE", type: "DEFAULT" });
+  });
+
+  it("still refuses a currency PulsePay has not contracted", async () => {
+    // The guard survives the NGN contract. GBP is not in CONTRACTED_CURRENCIES.
+    await expect(
+      adapter.createVirtualCard({ userId: "u", currency: "GBP", nameOnCard: "N" }),
+    ).rejects.toThrow(/USD, NGN cards only/i);
+  });
+
+  it("refuses an uncontracted currency before touching the provider at all", async () => {
     /*
      * The guard sits ahead of the customer lookup on purpose. If it ran later, a misrouted
      * request could leave a Swerv customer record behind for a card that was never issued —
-     * which reads, on their dashboard, like a half-finished naira integration.
+     * which reads, on their dashboard, like a half-finished integration.
      */
     request.mockClear();
     await expect(
-      adapter.createVirtualCard({ userId: "u", currency: "NGN", nameOnCard: "N" }),
+      adapter.createVirtualCard({ userId: "u", currency: "GBP", nameOnCard: "N" }),
     ).rejects.toThrow();
     expect(request).not.toHaveBeenCalled();
   });
 
-  it("says it is a commercial limit and names the variable to check", async () => {
+  it("says it is a commercial limit, not a provider limitation", async () => {
     /*
-     * The failure mode this wording prevents: an operator reads "Swerv does not support NGN",
-     * believes the provider is incapable, and goes looking for another naira issuer when the
-     * real problem is one env var pointing here.
+     * The failure mode this wording prevents: an operator reads "Swerv does not support this",
+     * believes the provider is incapable, and goes looking for another issuer when the real
+     * problem is that nobody has signed for the product.
      */
     const outcome = await adapter
-      .createVirtualCard({ userId: "u", currency: "NGN", nameOnCard: "N" })
+      .createVirtualCard({ userId: "u", currency: "GBP", nameOnCard: "N" })
       .then(
         () => null,
         (e: unknown) => e,
@@ -443,13 +465,13 @@ describe("currency / issuer / type validation", () => {
 
     // Narrowed rather than cast: if the call ever RESOLVES, this fails on the type guard
     // instead of throwing an unhelpful "cannot read property of null" three lines later.
-    expect(outcome, "createVirtualCard resolved for NGN — it must reject").toBeInstanceOf(Error);
+    expect(outcome, "createVirtualCard resolved for GBP — it must reject").toBeInstanceOf(Error);
     const message = (outcome as Error).message;
 
-    expect(message).toMatch(/no agreement/i);
-    expect(message).toContain("PROVIDER_CARD_ISSUING_NGN");
-    // It must NOT claim Swerv is incapable — their API does offer NGN/VERVE.
-    expect(message).toMatch(/Swerv's API does offer/i);
+    expect(message).toMatch(/no commercial agreement/i);
+    expect(message).toContain("CONTRACTED_CURRENCIES");
+    // It must NOT claim Swerv is incapable of the product.
+    expect(message).toMatch(/may well offer it/i);
   });
 
   it("still records NGN/VERVE as something Swerv itself offers", async () => {

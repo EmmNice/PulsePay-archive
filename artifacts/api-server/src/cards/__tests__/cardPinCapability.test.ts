@@ -37,19 +37,26 @@ const cardAdapter = await import("../../card_provider_adapter.js");
 /**
  * Register one mock under every card-issuing name, declaring the given PIN currencies.
  *
- * Registered under BOTH names on purpose. Which provider a bare currency resolves to depends
- * on `cardProviderNameFor` and the `NGN_CARDS_VIA_9PSB` flag — NGN goes to Allawee by default,
- * not PSB — and coupling these assertions to that routing would make them fail the next time
- * routing changed, for a reason that has nothing to do with PINs. Making every route land on
- * the same instance means the capability is the only variable, which is what is under test.
+ * Registered under EVERY name on purpose. Which provider a bare currency resolves to depends on
+ * `cardProviderNameFor`, and coupling these assertions to that routing would make them fail the
+ * next time routing changed, for a reason that has nothing to do with PINs. Making every route
+ * land on the same instance means the capability is the only variable, which is what is
+ * under test.
+ *
+ * That prediction came true on 2026-09-07, which is why `swerv` is in the list. NGN card issuing
+ * moved from the retired Allawee placeholder to Swerv's Verve product, so an NGN currency began
+ * resolving to the real `SwervAdapter` — which declares `cardPinCurrencies = ["NGN"]` — and four
+ * tests about an ABSENT capability started reading the genuine one instead. They were asserting
+ * "no PIN currencies means false" and getting `true` from a provider they never meant to reach.
  *
  * The one test that genuinely cares about issuer resolution passes `issuedBy` explicitly.
  */
 function registerPinCapability(currencies: readonly string[] | undefined): MockPaymentProvider {
   const mock = new MockPaymentProvider("allawee");
   mock.cardPinCurrencies = currencies;
-  PaymentProviderFactory.override("allawee", mock);
-  PaymentProviderFactory.override("psb", mock);
+  for (const name of ["allawee", "psb", "swerv"] as const) {
+    PaymentProviderFactory.override(name, mock);
+  }
   return mock;
 }
 

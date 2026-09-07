@@ -55,21 +55,28 @@ describe("createCard", () => {
     expect(psbMock.calls("createVirtualCard")).toHaveLength(0);
   });
 
-  it("NGN still resolves to the fail-closed default, NOT to the USD issuer", async () => {
+  it("NGN resolves to Swerv, which now holds the Verve contract", async () => {
     /*
-     * The important half of the USD default flip: it must not drag NGN along with it. NGN
-     * resolves to the retired provider by design (see the DEFAULTS note) — the point here is
-     * that a naira request does not land on Swerv, which refuses non-USD outright and would
-     * report a Swerv-branded error for a product PulsePay never contracted.
+     * This asserted the opposite until 2026-09-07: NGN went to the retired Allawee, and the point
+     * of the test was that flipping the USD default to Swerv must not drag naira along with it,
+     * because Swerv refused non-USD outright and would have produced a Swerv-branded error for a
+     * product PulsePay had not contracted.
+     *
+     * The contract now exists. `CONTRACTED_CURRENCIES` includes NGN and `resolveCardProduct`
+     * answers VERVE/DEFAULT — the only combination Swerv's API accepts for naira — so routing
+     * here is no longer routing into a refusal.
+     *
+     * What still matters, and is why this keeps its place: naira must not reach 9PSB, whose card
+     * methods all throw `UnsupportedOperationError`.
      */
     delete process.env.NGN_CARDS_VIA_9PSB;
-    allaweeMock.setResponse("createVirtualCard", {
+    swervMock.setResponse("createVirtualCard", {
       cardId: "NGN-1", maskedNumber: "•••1", expiryMonth: "12", expiryYear: "2030",
       cardType: "VERVE", currency: "NGN", balance: 0, status: "active", nameOnCard: "A B",
     });
     await cardAdapter.createCard({ userId: "u1", currency: "NGN", nameOnCard: "A B" });
-    expect(allaweeMock.calls("createVirtualCard")).toHaveLength(1);
-    expect(swervMock.calls("createVirtualCard")).toHaveLength(0);
+    expect(swervMock.calls("createVirtualCard")).toHaveLength(1);
+    expect(allaweeMock.calls("createVirtualCard")).toHaveLength(0);
     expect(psbMock.calls("createVirtualCard")).toHaveLength(0);
   });
 

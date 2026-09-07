@@ -109,8 +109,15 @@ export function SupportChat() {
           <PulseAssistMark size={16} className="text-primary" />
         </div>
         <div className="min-w-0">
-          {/* PulseAssist is credited once, on the page heading. This is the chat itself. */}
-          <p className="text-sm font-semibold text-foreground">Chat with support</p>
+          {/*
+            Named, not described. This said "Chat with support", which is a label for a feature
+            rather than the name of who is answering — and it was the one place in the web UI
+            that did not call the assistant by its name while its own greeting says "You're
+            chatting with PulsePay Support". Mobile already titles the screen this way.
+
+            PulseAssist stays credited exactly once per surface, on the page heading above.
+          */}
+          <p className="text-sm font-semibold text-foreground">PulsePay Support</p>
           <p className="text-micro text-muted-foreground">Get instant answers or escalate to our team</p>
         </div>
       </div>

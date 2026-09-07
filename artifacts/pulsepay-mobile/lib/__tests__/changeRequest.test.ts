@@ -251,17 +251,31 @@ describe('the personal details screen', () => {
     expect(screen).toContain('accountNumber ?? ');
   });
 
-  it('still offers a way to report a wrong name, now that the form lives elsewhere', () => {
+  it('keeps Personal details read-only, with no route into the correction flow', () => {
     /*
-     * The one thing that could go wrong in moving the form out. Somebody who opens Personal details
-     * BECAUSE their name is wrong is looking at the wrong name right now; leaving them a screen that
-     * displays the problem and offers no way to report it would be worse than the buried card was.
+     * This assertion is the reverse of what it used to be, and the reversal was a decision.
      *
-     * So the row stays and points at the form. Asserted here because a later tidy-up of this screen
-     * would remove a row that looks decorative and is not.
+     * A "Something wrong here?" row used to sit at the bottom of this screen, defended on the
+     * grounds that somebody opening Personal details BECAUSE their name is wrong should be able
+     * to report it from the screen showing the problem.
+     *
+     * That lost. Personal details is where a customer READS their details; a second route into a
+     * three-day review process made the screen read as a place to edit them, and the request now
+     * has one home under Services with the other requests. The invariant that actually matters —
+     * that the form is still reachable — is asserted in the next test, not by this screen.
      */
-    expect(screen).toContain('link-request-correction');
-    expect(screen).toContain("router.push('/name-change')");
+    expect(screen).not.toContain('link-request-correction');
+    expect(screen).not.toContain('/name-change');
+  });
+
+  it('leaves exactly one entry point to the form, under Services', () => {
+    /*
+     * The pair to the test above. Removing the profile row is only safe while Services still
+     * offers the route — otherwise the screen exists and nothing reaches it.
+     */
+    const services = read('artifacts/pulsepay-mobile/lib/homeActions.ts');
+    expect(services).toContain("route: '/name-change'");
+    expect(services).toContain('Name and date of birth');
   });
 
   it('no longer carries the form itself, so there is one place a correction is requested', () => {

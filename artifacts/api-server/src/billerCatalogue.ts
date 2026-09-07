@@ -482,3 +482,66 @@ export async function resolveCataloguePrice(
 
   return { amount: hit.amount, label: hit.label, itemId: hit.itemId };
 }
+
+
+/**
+ * The PROVIDER's biller id for a client biller id — `DSTV` → `CW-DSTV`.
+ *
+ * ## The gap this closes
+ *
+ * Cable could be priced but never vended, and the two halves disagreed about where the biller
+ * id comes from.
+ *
+ * `resolveCataloguePrice` above prices the purchase from this catalogue, which is fetched from
+ * 9PSB itself and already carries `billerId` on every biller. But `psb-bills.resolveBillerId`
+ * read only the admin product map in `bank_controls`, keyed by the FULL product key —
+ * `cable["DSTV:compe36"]`. So an operator had to hand-map every bouquet of every cable biller,
+ * with slugs matching exactly, before a single cable payment could vend. Nobody had, so every
+ * cable purchase priced correctly from 9PSB, debited the customer, then answered `unconfigured`
+ * as though 9PSB did not sell cable at all.
+ *
+ * Measured against the live 9PSB sandbox on 2026-09-07: category `4 = CABLE TV`, billers
+ * `CW-DSTV`, `CW-GOTV`, `CW-STARTIMES`, and 71 priced bouquets under DSTV. The information was
+ * there the whole time; only the vend path could not see it.
+ *
+ * ## Why looking it up here is safe
+ *
+ * A biller id names the BILLER, not the package — it is a pure function of the provider half of
+ * the product key, so there is nothing package-specific to get wrong. The dangerous part of a
+ * cable vend is the bouquet, and that is unaffected: `resolveBillsItemId` still selects it by
+ * matching 9PSB's published price against what the customer was actually debited, and still
+ * answers `unconfigured` when nothing matches within tolerance.
+ *
+ * Deriving it from the same catalogue that set the price is also what makes the two agree by
+ * construction. The admin map keeps priority, so an operator override still wins.
+ */
+export async function catalogueBillerId(
+  kind: CatalogueKind,
+  productKey: string,
+): Promise<string | null> {
+  const catalogue = await getBillerCatalogue(kind);
+  if (!catalogue) return null;
+  return billerIdFromCatalogue(catalogue.billers, productKey);
+}
+
+/**
+ * The selection rule behind `catalogueBillerId`, without the fetch.
+ *
+ * Exported for testing without a network or a database, the same reason
+ * `matchCableItemByAmount` is exported from psb-bills.ts: this decides which biller a
+ * customer's money is sent to, so it is asserted directly rather than through a mocked
+ * HTTP client.
+ */
+export function billerIdFromCatalogue(
+  billers: readonly Pick<CatalogueBiller, "id" | "billerId">[],
+  productKey: string,
+): string | null {
+  // `productKey` is `${biller}:${plan}` for cable and `${disco}:${type}` for electricity.
+  // Only the first half names the biller — a biller id never varies by package.
+  const billerHalf = String(productKey ?? "").split(":")[0]?.trim();
+  if (!billerHalf) return null;
+
+  const biller = billers.find((b) => b.id.toLowerCase() === billerHalf.toLowerCase());
+  const id = biller?.billerId;
+  return id && String(id).trim() ? String(id).trim() : null;
+}

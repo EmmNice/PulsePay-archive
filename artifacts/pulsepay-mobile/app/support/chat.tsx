@@ -15,6 +15,7 @@ import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
 import { ScreenHeader } from '@/components/ScreenHeader';
 import { HandoffForm, type HandoffResult } from '@/components/HandoffForm';
+import { AssistMark } from '@/components/brand/AssistMark';
 import { useScreenLayout } from '@/hooks/useScreenLayout';
 import { api } from '@/lib/api';
 import { wantsHuman } from '@/lib/humanHandoffIntent';
@@ -284,7 +285,8 @@ export default function SupportChatScreen() {
         >
           {!isUser && (
             <View style={[styles.avatar, { backgroundColor: `${colors.primary}18` }]}>
-              <Feather name="message-circle" size={12} color={colors.primary} />
+              {/* The drawn mark, not a stock speech bubble — see components/brand/AssistMark.tsx. */}
+              <AssistMark size={13} color={colors.primary} strokeWidth={2} />
             </View>
           )}
           <View
@@ -389,7 +391,7 @@ export default function SupportChatScreen() {
             sending ? (
               <View style={[styles.messageBubbleWrap, styles.assistantBubbleWrap]}>
                 <View style={[styles.avatar, { backgroundColor: `${colors.primary}18` }]}>
-                  <Feather name="message-circle" size={12} color={colors.primary} />
+                  <AssistMark size={13} color={colors.primary} strokeWidth={2} />
                 </View>
                 <ActivityIndicator size="small" color={colors.primary} />
               </View>

@@ -27,6 +27,7 @@ import { join } from "node:path";
 process.env.DATABASE_URL ??= "postgres://unused:unused@127.0.0.1:5432/unused";
 
 const {
+  billerIdFromCatalogue,
   clientBillerId,
   packagesFromFields,
   resetCatalogueCache,
@@ -316,5 +317,113 @@ describe("the catalogue endpoint", () => {
 
   it("is authenticated", () => {
     expect(handler).toContain("isAuthenticated");
+  });
+});
+
+
+/**
+ * Cable was priced from 9PSB and then declared unsellable by 9PSB.
+ *
+ * `resolveCataloguePrice` prices the debit from this catalogue, which is fetched from 9PSB and
+ * carries `billerId` on every biller. `psb-bills.resolveBillerId` read only the admin product
+ * map in `bank_controls`, keyed by the WHOLE product key — `cable["DSTV:compe36"]` — so it
+ * needed one hand-written entry per bouquet before any cable payment could vend. None existed,
+ * so every cable purchase priced correctly, debited the customer, and then answered
+ * `unconfigured` as though 9PSB did not sell cable.
+ *
+ * Measured against the live 9PSB sandbox, 2026-09-07: category `4 = CABLE TV`, billers
+ * `CW-DSTV` / `CW-GOTV` / `CW-STARTIMES`, 71 priced bouquets under DSTV. The vend path simply
+ * could not see what the pricing path already had.
+ *
+ * Two cable purchases that day both ended `bill_provider = null, status = refunded` — null
+ * because no provider ever wrote a reference, which is the signature of every provider
+ * answering `unconfigured` rather than of a failed vend.
+ */
+describe("the provider biller id comes from the catalogue that priced the purchase", () => {
+  /** The billers as 9PSB actually returns them, mapped to the ids the clients use. */
+  const CABLE_BILLERS = [
+    { id: "DSTV", billerId: "CW-DSTV" },
+    { id: "GOTV", billerId: "CW-GOTV" },
+    { id: "Startimes", billerId: "CW-STARTIMES" },
+  ];
+
+  it("resolves the biller from the provider half, ignoring the bouquet", () => {
+    /*
+     * The whole point. A biller id names the BILLER, so every DStv bouquet resolves to the same
+     * `CW-DSTV` and there is nothing per-package to hand-map.
+     */
+    expect(billerIdFromCatalogue(CABLE_BILLERS, "DSTV:compe36")).toBe("CW-DSTV");
+    expect(billerIdFromCatalogue(CABLE_BILLERS, "DSTV:comple36")).toBe("CW-DSTV");
+    expect(billerIdFromCatalogue(CABLE_BILLERS, "DSTV:padi")).toBe("CW-DSTV");
+  });
+
+  it("matches the biller case-insensitively, because the clients disagree about case", () => {
+    // The catalogue holds "Startimes"; a client may send "STARTIMES" or "startimes".
+    expect(billerIdFromCatalogue(CABLE_BILLERS, "STARTIMES:classic")).toBe("CW-STARTIMES");
+    expect(billerIdFromCatalogue(CABLE_BILLERS, "startimes:classic")).toBe("CW-STARTIMES");
+    expect(billerIdFromCatalogue(CABLE_BILLERS, "gotv:GOTVMAX")).toBe("CW-GOTV");
+  });
+
+  it("works for electricity, where the second half is the meter type", () => {
+    const discos = [{ id: "IKEJA", billerId: "BP-IKEJA" }];
+    expect(billerIdFromCatalogue(discos, "IKEJA:prepaid")).toBe("BP-IKEJA");
+    expect(billerIdFromCatalogue(discos, "IKEJA:postpaid")).toBe("BP-IKEJA");
+  });
+
+  it("resolves a bare biller with no second half", () => {
+    expect(billerIdFromCatalogue(CABLE_BILLERS, "DSTV")).toBe("CW-DSTV");
+  });
+
+  it("is null for a biller the catalogue does not list", () => {
+    // Not an error — it reports `unconfigured`, so the chain moves on with no vend attempted.
+    expect(billerIdFromCatalogue(CABLE_BILLERS, "TSTV:basic")).toBeNull();
+  });
+
+  it("is null for an empty or whitespace product key rather than matching something", () => {
+    expect(billerIdFromCatalogue(CABLE_BILLERS, "")).toBeNull();
+    expect(billerIdFromCatalogue(CABLE_BILLERS, "   ")).toBeNull();
+    expect(billerIdFromCatalogue(CABLE_BILLERS, ":compe36")).toBeNull();
+  });
+
+  it("treats a blank billerId in the catalogue as absent", () => {
+    // A provider row with no id is not a biller we can send money to.
+    expect(billerIdFromCatalogue([{ id: "DSTV", billerId: "  " }], "DSTV:compe36")).toBeNull();
+  });
+
+  it("is null against an empty catalogue", () => {
+    expect(billerIdFromCatalogue([], "DSTV:compe36")).toBeNull();
+  });
+});
+
+describe("the admin product map still wins over the catalogue", () => {
+  const psbBills = readFileSync(join(SRC, "psb-bills.ts"), "utf8");
+  const resolver = psbBills.slice(
+    psbBills.indexOf("async function resolveBillerId"),
+    psbBills.indexOf("async function resolveBillerId") + 1200,
+  );
+
+  it("reads the map first and returns early when it has an entry", () => {
+    /*
+     * Order matters and is asserted on order, not just presence: an operator who has mapped a
+     * biller deliberately — to a different 9PSB id, or to work around a catalogue error — must
+     * not be silently overridden by the fallback.
+     */
+    expect(resolver).toContain("const mapped = map[kind]?.[productKey];");
+    expect(resolver.indexOf("mapped")).toBeLessThan(resolver.indexOf("catalogueBillerId"));
+    expect(resolver).toMatch(/if \(mapped && String\(mapped\)\.trim\(\)\) return/);
+  });
+
+  it("falls back to the catalogue rather than reporting the biller unsellable", () => {
+    expect(resolver).toContain("catalogueBillerId(kind, productKey)");
+  });
+
+  it("treats a catalogue read failure as unconfigured, not as a definitive refusal", () => {
+    /*
+     * The catalogue is a network read. Throwing here would surface as a vend error; returning
+     * null reports `unconfigured`, so nothing is sent and the chain moves on — which is the
+     * direction that cannot double-spend.
+     */
+    expect(resolver).toContain("catch");
+    expect(resolver).toMatch(/return null;/);
   });
 });

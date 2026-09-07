@@ -67,11 +67,20 @@ const BILL_PROVIDERS: Partial<Record<ProviderName, BillProviderImpl>> = {
     get enabled() { return psbVas.psbVasEnabled; },
   },
   /*
-   * VTpass — airtime and data only. It answers `unconfigured` for electricity and cable, so the
-   * chain falls straight through to Flutterwave for those. See vtpass-bills.ts for why its
-   * reference is written BEFORE the call rather than after: a VTpass request id embeds its
-   * send-time date and cannot be recomputed, so it is the one provider whose reference the
-   * reconciler must read rather than rebuild.
+   * VTpass — all four kinds. This comment used to say "airtime and data only", which stopped
+   * being true when `SERVED_KINDS` in vtpass-bills.ts gained electricity and cable; the stale
+   * version was actively misleading, because it reads as an explanation for why a cable
+   * purchase never reached VTpass when the real reason was elsewhere.
+   *
+   * Cable here is guarded by price: PulsePay debits from the PRIMARY provider's catalogue, so
+   * before vending, VTpass's own price for the bouquet is compared against what the customer
+   * paid and a mismatch answers `unconfigured` rather than buying a different package. The two
+   * catalogues genuinely disagree — measured 2026-09-07, 9PSB prices DStv Compact at ₦19,000
+   * and VTpass at ₦7,900 — so that guard fires often, and it is doing its job when it does.
+   *
+   * See vtpass-bills.ts for why its reference is written BEFORE the call rather than after: a
+   * VTpass request id embeds its send-time date and cannot be recomputed, so it is the one
+   * provider whose reference the reconciler must read rather than rebuild.
    */
   vtpass: {
     deliverBill: (opts) => vtpass.deliverBill(opts),

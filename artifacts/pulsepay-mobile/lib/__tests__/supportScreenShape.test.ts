@@ -31,10 +31,17 @@ describe('the header names the centre', () => {
     expect(SCREEN_CODE).toContain('subtitle="Here for you, 24/7"');
   });
 
-  it('carries the account avatar top-right', () => {
-    // Tapping it goes to the account hub, as the reference's avatar does.
-    expect(SCREEN_CODE).toContain('testID="support-avatar"');
-    expect(SCREEN_CODE).toContain("router.push('/account')");
+  it('carries no avatar, so the header offers nothing but support', () => {
+    /*
+     * This previously asserted the opposite — an account avatar top-right linking to /account.
+     *
+     * It was removed on purpose: a customer who has opened Support has a problem, and the one
+     * offer that should not be on this screen is "go and look at your profile instead".
+     * ScreenHeader falls back to a 38x38 spacer, so the title sits exactly where it does
+     * elsewhere and there is no layout compensation to maintain.
+     */
+    expect(SCREEN_CODE).not.toContain('testID="support-avatar"');
+    expect(SCREEN_CODE).not.toContain("router.push('/account')");
   });
 });
 
