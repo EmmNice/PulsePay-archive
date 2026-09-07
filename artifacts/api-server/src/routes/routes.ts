@@ -1847,7 +1847,7 @@ export async function registerRoutes(
       if (u?.email && providerStatus === "delivered") {
         sendEmail({
           to: u.email,
-          subject: `⚡ Airtime Top-up of ${formatAmount(discountedAmount)} Successful`,
+          subject: `Airtime Top-up of ${formatAmount(discountedAmount)} Successful`,
           html: billPaidEmailHtml({ firstName: u.firstName || "there", icon: "⚡", type: "Airtime", amount: discountedAmount, description: `${input.network} airtime for ${input.phoneNumber}`, newBalance: parseFloat(updatedWallet.balance) }),
         }).catch(() => {});
       }
@@ -2211,7 +2211,7 @@ export async function registerRoutes(
            * "undefined data for undefined", which is the single most visible way a new product can
            * announce that it was bolted onto an existing route without reading it.
            */
-          subject: `📶 ${isBroadband ? "Broadband" : "Data"} Purchase of ${formatAmount(dataChargeAmount)} Successful`,
+          subject: `${isBroadband ? "Broadband" : "Data"} Purchase of ${formatAmount(dataChargeAmount)} Successful`,
           html: billPaidEmailHtml({ firstName: u.firstName || "there", icon: "📶", type: isBroadband ? "Broadband" : "Data", amount: dataChargeAmount, description: `${productLabel} ${isBroadband ? "broadband" : "data"} for ${destination}`, newBalance: parseFloat(updatedWallet.balance) }),
         }).catch(() => {});
       }
@@ -2280,7 +2280,7 @@ export async function registerRoutes(
       if (u?.email && providerStatus === "delivered") {
         sendEmail({
           to: u.email,
-          subject: `💡 Electricity Payment of ${formatAmount(amount)} Successful`,
+          subject: `Electricity Payment of ${formatAmount(amount)} Successful`,
           html: billPaidEmailHtml({ firstName: u.firstName || "there", icon: "💡", type: "Electricity", amount, description: delivery.token ? `${desc}. Token: ${delivery.token}` : desc, newBalance: parseFloat(updatedWallet.balance) }),
         }).catch(() => {});
       }
@@ -4204,7 +4204,7 @@ export async function registerRoutes(
       if (u?.email && providerStatus === "delivered") {
         sendEmail({
           to: u.email,
-          subject: `📺 Cable TV Payment of ${formatAmount(amount)} Successful`,
+          subject: `Cable TV Payment of ${formatAmount(amount)} Successful`,
           html: billPaidEmailHtml({ firstName: u.firstName || "there", icon: "📺", type: "Cable TV", amount, description: desc, newBalance: parseFloat(updatedWallet.balance) }),
         }).catch(() => {});
       }
@@ -7107,7 +7107,7 @@ export async function registerRoutes(
           to: user.email,
           userId,
           category: "kyc_bvn_verified",
-          subject: "BVN Verified — Tier 1 Unlocked ✅",
+          subject: "BVN Verified — Tier 1 Unlocked",
           html: bvnVerifiedEmailHtml(user.firstName || "there"),
         });
       }
@@ -7918,7 +7918,7 @@ export async function registerRoutes(
       console.log(`[KYC] NIN verified → Tier 2 for user ${userId}`);
       // Send NIN verified email (non-blocking)
       if (user.email) {
-        sendEmail({ to: user.email, subject: "NIN Verified — Tier 2 Unlocked 🏆", html: ninVerifiedEmailHtml(user.firstName || "there") }).catch(() => {});
+        sendEmail({ to: user.email, subject: "NIN Verified — Tier 2 Unlocked", html: ninVerifiedEmailHtml(user.firstName || "there") }).catch(() => {});
       }
 
       /*
@@ -8417,7 +8417,7 @@ export async function registerRoutes(
         console.log(`[KYC] Admin ${adminId} approved Tier 3 for user ${userId}`);
         // Send approval email (non-blocking)
         if (user.email) {
-          sendEmail({ to: user.email, subject: "Account Upgraded to Premium (Tier 3) 🌟", html: kycApprovedEmailHtml(user.firstName || "there") }).catch(() => {});
+          sendEmail({ to: user.email, subject: "Account Upgraded to Premium (Tier 3)", html: kycApprovedEmailHtml(user.firstName || "there") }).catch(() => {});
         }
         if (user.phone) {
           sendSms(user.phone, smsKycApproved(3)).catch(() => {});
@@ -10420,15 +10420,22 @@ export async function registerRoutes(
       if (senderUser?.email) {
         sendEmail({
           to: senderUser.email,
-          subject: `💸 Transfer of ${formatAmount(parsed)} Sent to ${recipientName}`,
-          html: transferSentEmailHtml({ firstName: senderName, amount: parsed, recipientName, note: note || "", newBalance: senderNewBalance }),
+          subject: `Transfer of ${formatAmount(parsed)} Sent to ${recipientName}`,
+          /*
+           * `persistedRef` is the reference the LEDGER stored, which is what "Report a problem"
+           * resolves and what support searches on. Passing it means the string on the receipt is
+           * the string in the database — the whole point of `customerReference` preferring a real
+           * reference over its own derived format.
+           */
+          html: transferSentEmailHtml({ firstName: senderName, amount: parsed, recipientName, note: note || "", newBalance: senderNewBalance, reference: persistedRef }),
         }).catch(() => {});
       }
       if (recipientUser?.email) {
         sendEmail({
           to: recipientUser.email,
-          subject: `🎉 You received ${formatAmount(parsed)} from ${senderName}`,
-          html: transferReceivedEmailHtml({ firstName: recipientName, amount: parsed, senderName, note: note || "", newBalance: recipientNewBalance }),
+          subject: `You received ${formatAmount(parsed)} from ${senderName}`,
+          // The same ledger reference both sides quote, so sender and recipient can match receipts.
+          html: transferReceivedEmailHtml({ firstName: recipientName, amount: parsed, senderName, note: note || "", newBalance: recipientNewBalance, reference: persistedRef }),
         }).catch(() => {});
       }
 
@@ -11052,7 +11059,7 @@ export async function registerRoutes(
       if (user?.email) {
         sendEmail({
           to: user.email,
-          subject: `🏦 Bank Transfer of ${formatAmount(parsed)} to ${accountName} Initiated`,
+          subject: `Bank Transfer of ${formatAmount(parsed)} to ${accountName} Initiated`,
           html: bankTransferEmailHtml({
             firstName: user.firstName || "there",
             amount: parsed,
@@ -11062,6 +11069,13 @@ export async function registerRoutes(
             accountNumber,
             narration: narration || "PulsePay Transfer",
             newBalance,
+            /*
+             * The ledger row, so the receipt's reference and its "download" link both point at the
+             * transaction a customer can actually be shown. Null when the ledger write did not
+             * happen, in which case `customerReference` derives a date-based reference rather than
+             * leaving the receipt with none.
+             */
+            transactionId: ledgerTxId,
           }),
         }).catch(() => {});
       }
@@ -13172,7 +13186,7 @@ export async function registerRoutes(
          */
         void notifyUser({
           userId,
-          title: "Wallet Funded ✓",
+          title: "Wallet Funded",
           body: `₦${netCredit.toLocaleString("en-NG")} added to your wallet via card payment.`,
           type: "success",
           channelId: "transactions",
@@ -14410,7 +14424,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
           to: u.email,
           // The subject leads with the cancellation, not the amount: the whole value of the hold
           // depends on this being opened by somebody who did not authorise it.
-          subject: `🔒 Vault withdrawal of ${formatAmount(payout)} — cancel within ${VAULT_PAYOUT_HOLD_MINUTES} minutes if this wasn't you`,
+          subject: `Vault withdrawal of ${formatAmount(payout)} — cancel within ${VAULT_PAYOUT_HOLD_MINUTES} minutes if this wasn't you`,
           html: vaultWithdrawalScheduledEmailHtml({
             firstName: u.firstName || "there",
             vaultName: updated.name,
@@ -14482,7 +14496,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
       if (u?.email) {
         sendEmail({
           to: u.email,
-          subject: `↩️ Vault withdrawal cancelled — ${formatAmount(Number(payout.grossAmount))} is back in your vault`,
+          subject: `Vault withdrawal cancelled — ${formatAmount(Number(payout.grossAmount))} is back in your vault`,
           html: vaultWithdrawalCancelledEmailHtml({
             firstName: u.firstName || "there",
             vaultName: payout.vaultName ?? vault.name,
@@ -15630,7 +15644,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
             const [w] = await db.select().from(wallets).where(eq(wallets.id, payout.walletId)).limit(1);
             await sendEmail({
               to: u.email,
-              subject: `✅ ${formatAmount(Number(payout.netAmount))} from your vault has landed`,
+              subject: `${formatAmount(Number(payout.netAmount))} from your vault has landed`,
               html: vaultWithdrawalSettledEmailHtml({
                 firstName: u.firstName || "there",
                 vaultName: payout.vaultName ?? `#${payout.vaultId}`,
@@ -21852,7 +21866,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
             type: "warning",
           },
           RESOLVED: {
-            title: "Dispute Resolved ✓",
+            title: "Dispute Resolved",
             body: `Your dispute for transaction ${updated.transactionRef} has been resolved. Please check your wallet balance or contact support if you need further assistance.`,
             type: "success",
           },
@@ -22428,7 +22442,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
             if (admin.email) {
               sendEmail({
                 to: admin.email,
-                subject: `🚨 LOW PROVIDER FLOAT — $${totalUsd.toFixed(2)} (below $${thresholdUsd.toFixed(2)})`,
+                subject: `LOW PROVIDER FLOAT — $${totalUsd.toFixed(2)} (below $${thresholdUsd.toFixed(2)})`,
                 html: lowFloatAlertEmailHtml({ adminName: admin.firstName || "Admin", currentBalance: totalUsd, threshold: thresholdUsd }),
               }).catch(() => {});
             }
@@ -22439,7 +22453,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
             if (adminUser?.id) {
               await db.insert(notifications).values({
                 userId: adminUser.id,
-                title: "⚠️ Provider Float Low",
+                title: "Provider Float Low",
                 body: `Card provider balance $${totalUsd.toFixed(2)} is below alert threshold $${thresholdUsd.toFixed(2)}. Top up immediately.`,
                 type: "alert",
               }).catch(() => {});
@@ -22518,7 +22532,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
             if (admin.email) {
               sendEmail({
                 to: admin.email,
-                subject: `⚠️ Ledger Discrepancy Detected — ${periodStart.toISOString().slice(0, 10)}`,
+                subject: `Ledger Discrepancy Detected — ${periodStart.toISOString().slice(0, 10)}`,
                 html: reconciliationAlertEmailHtml({
                   adminName: admin.firstName || "Admin",
                   date: periodStart.toISOString().slice(0, 10),
@@ -23123,7 +23137,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
       if (u?.email) {
         sendEmail({
           to: u.email,
-          subject: `💳 Card Funding of ₦${formatAmount(creditAmount)} Successful`,
+          subject: `Card Funding of ₦${formatAmount(creditAmount)} Successful`,
           html: billPaidEmailHtml({ firstName: u.firstName || "there", icon: "💳", type: "Card Funding", amount: creditAmount, description: "Funded via ATM/Debit Card", newBalance: parseFloat(result.wallet.balance) }),
         }).catch(() => {});
       }
@@ -23279,7 +23293,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
         if (u.email) {
           sendEmail({
             to: u.email,
-            subject: `💳 Card Funding of ₦${formatAmount(creditAmount)} Successful`,
+            subject: `Card Funding of ₦${formatAmount(creditAmount)} Successful`,
             html: billPaidEmailHtml({ firstName: u.firstName || "there", icon: "💳", type: "Card Funding", amount: creditAmount, description: `Funded with your saved card ending ${saved.last4 ?? "••••"}`, newBalance: parseFloat(credited.wallet.balance) }),
           }).catch(() => {});
         }
@@ -26195,7 +26209,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
           if (ALERT_EMAIL) {
             sendEmail({
               to: ALERT_EMAIL,
-              subject: "✅ PulsePay is back online",
+              subject: "PulsePay is back online",
               html: `<p>PulsePay recovered at ${new Date().toISOString()}. Database is responding normally.</p>`,
             }).catch(() => {});
           }
@@ -26206,7 +26220,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
         if (failCount >= 3 && ALERT_EMAIL) {
           sendEmail({
             to: ALERT_EMAIL,
-            subject: "🚨 PulsePay is DOWN — database unreachable",
+            subject: "PulsePay is DOWN — database unreachable",
             html: `
               <h2 style="color:#dc2626">🚨 PulsePay Alert</h2>
               <p><strong>Time:</strong> ${new Date().toISOString()}</p>

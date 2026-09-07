@@ -1088,7 +1088,7 @@ async function sendCriticalAlert(type: SecurityEventType, severity: Severity, op
     const { sendEmail } = await import("./email");
     await sendEmail({
       to: adminEmail,
-      subject: `[PulsePay 🚨 ${severity.toUpperCase()}] Security event: ${type}`,
+      subject: `[PulsePay ${severity.toUpperCase()}] Security event: ${type}`,
       html: `
         <div style="font-family:sans-serif;max-width:560px;margin:0 auto">
           <h2 style="color:${severity === "critical" ? "#dc2626" : "#ea580c"}">

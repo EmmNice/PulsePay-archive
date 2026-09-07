@@ -17,6 +17,15 @@
  * provider-specific any more.
  */
 
+/*
+ * The masking helper, imported rather than reimplemented.
+ *
+ * It already existed in `piiMask.ts` and these templates were not using it — two of them printed a
+ * recipient's full NUBAN into an email body. One definition means the last-four rule is the same
+ * here as it is in the admin console.
+ */
+import { maskAccountNumber } from "./piiMask.js";
+
 export {
   sendEmail,
   sendEmailAsync,
@@ -88,20 +97,52 @@ export const EMAIL_BRAND = {
 const BRAND = EMAIL_BRAND;
 
 /**
- * The masthead lock-up.
+ * Where the brand mark is served from.
  *
- * Text, not an image: every image in email is either blocked by default or
- * arrives after the words do, and a logo that renders as a broken-image icon in
- * Outlook is worse than a well-set wordmark. SVG is not an option either — Gmail
- * strips it.
+ * A raster PNG at a stable public URL, because that is the only image format email can rely on:
+ * Gmail strips SVG entirely, and a data URI is dropped by Gmail and Outlook both. The file is
+ * rendered from `public/brand/pulsepay-mark.svg` — the official symbol — so the raster cannot
+ * drift from the vector it came from, and it is served by the WEB app rather than the API, so an
+ * already-delivered email still renders if the API is down.
  *
- * SOLID WHITE, both halves. The in-app wordmark is two-tone (ink "Pulse" + coral
- * "Pay"), but this sits on a coral masthead, and coral-on-coral would delete the
- * word "Pay" from the logo. This is the contrasting variant, not a different
- * logo.
+ * 192px for a 36px slot: 4x keeps it sharp on every phone, at 7 KB.
+ */
+const BRAND_MARK_URL = "https://pulsepay.com.ng/brand/pulsepay-mark-192.png";
+
+/**
+ * The masthead lock-up: the brand mark, then the wordmark.
+ * ─────────────────────────────────────────────────────────────────────────────
+ * ## The mark is an image; the wordmark is live text
+ *
+ * That split is the whole design, and each half is deliberate.
+ *
+ * The mark is a SHAPE. There is no way to draw the geometric P in email-safe HTML, so it has to be
+ * an image, and it carries `alt=""` — empty, not the brand name. With images blocked, a populated
+ * alt would render beside the wordmark and the header would read the name twice. Empty alt marks
+ * it decorative, which is also right for a screen reader: the wordmark next to it already says it.
+ *
+ * The wordmark is TEXT. A customer with images off still sees a properly set two-tone lock-up, it
+ * is crisp at every pixel density with no asset to ship, and it can never become a broken-image
+ * icon. Setting a wordmark in type is what most institutional senders do, for exactly that reason.
+ *
+ * ## Two-tone, on white
+ *
+ * This is the real in-app lock-up — ink Pulse, coral Pay — not a contrast variant. It used to be
+ * solid white on a coral-to-ink gradient slab, and the slab was the problem: a saturated rectangle
+ * across the top of every message is the house style of a marketing blast, not of a bank. A white
+ * masthead with the actual logo and a hairline rule under it is what a statement from a financial
+ * institution looks like, and it frees the coral to do its real job — one accent, on the one thing
+ * the customer is meant to press.
  */
 function emailLockup(): string {
-  return `<span style="color:#ffffff;font-size:24px;font-weight:700;letter-spacing:-0.5px;">PulsePay</span>`;
+  return `<table cellpadding="0" cellspacing="0" border="0" role="presentation"><tr>
+    <td style="padding-right:11px;vertical-align:middle;line-height:0;font-size:0;">
+      <img src="${BRAND_MARK_URL}" width="36" height="36" alt="" style="display:block;border:0;outline:none;text-decoration:none;width:36px;height:36px;">
+    </td>
+    <td style="vertical-align:middle;">
+      <span style="font-family:'Inter','Segoe UI',Arial,sans-serif;font-size:21px;font-weight:700;letter-spacing:-0.4px;color:${BRAND.ink};">Pulse</span><span style="font-family:'Inter','Segoe UI',Arial,sans-serif;font-size:21px;font-weight:700;letter-spacing:-0.4px;color:${BRAND.coral};">Pay</span>
+    </td>
+  </tr></table>`;
 }
 
 // ─── Shared layout helpers ────────────────────────────────────────────────────
@@ -135,22 +176,21 @@ function emailWrapper(content: string, preheader?: string): string {
   return `<!DOCTYPE html>
 <html>
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>
-<body style="margin:0;padding:0;background:${BRAND.canvas};font-family:'Inter','Segoe UI',Arial,sans-serif;">
-  ${preheaderBlock(preheader ?? "")}
+<body style="margin:0;padding:0;background:${BRAND.canvas};font-family:'Inter','Segoe UI',Arial,sans-serif;">${preheaderBlock(preheader ?? "")}
   <table width="100%" cellpadding="0" cellspacing="0" style="background:${BRAND.canvas};padding:40px 0;">
     <tr><td align="center">
-      <table width="540" cellpadding="0" cellspacing="0" style="background:#ffffff;border-radius:16px;overflow:hidden;box-shadow:0 4px 24px rgba(0,0,0,0.07);">
+      <table width="540" cellpadding="0" cellspacing="0" style="background:#ffffff;border-radius:16px;overflow:hidden;border:1px solid ${BRAND.line};box-shadow:0 1px 3px rgba(21,26,33,0.05);">
         <tr>
-          <td style="background:${BRAND.coral};background-image:linear-gradient(135deg,${BRAND.coral} 0%,${BRAND.ink} 140%);padding:32px 48px;text-align:center;">
-            ${emailLockup()}
+          <td style="background:#ffffff;padding:26px 40px 22px;border-bottom:1px solid ${BRAND.line};">${emailLockup()}
           </td>
-        </tr>
-        ${content}
+        </tr>${content}
         <tr>
-          <td style="background:#f9fafb;padding:24px 48px;border-top:1px solid #f3f4f6;text-align:center;">
-            <p style="margin:0;font-size:12px;color:#9ca3af;line-height:1.6;">
-              Questions? <a href="mailto:support@pulsepay.com.ng" style="color:${BRAND.coralInk};text-decoration:none;">Email us</a> or visit <a href="https://pulsepay.com.ng/support" style="color:${BRAND.coralInk};text-decoration:none;">Support</a>.<br>
-              This is an automated notification from PulsePay.
+          <td style="background:#ffffff;padding:22px 40px 26px;border-top:1px solid ${BRAND.line};">
+            <p style="margin:0 0 10px;font-size:12px;color:#6b7280;line-height:1.7;">Questions? <a href="mailto:support@pulsepay.com.ng" style="color:${BRAND.coralInk};text-decoration:none;font-weight:600;">support@pulsepay.com.ng</a>
+              &nbsp;&middot;&nbsp; <a href="https://pulsepay.com.ng/support" style="color:${BRAND.coralInk};text-decoration:none;font-weight:600;">Help centre</a>
+            </p>
+            <p style="margin:0;font-size:11px;color:#9ca3af;line-height:1.7;">Automated notification from PulsePay, operated by ENICE Group. We will never ask you
+              for your PIN, password or a one-time code by email.
             </p>
           </td>
         </tr>
@@ -176,19 +216,196 @@ function emailWrapper(content: string, preheader?: string): string {
  * masthead already had this right — solid first, `background-image` second — and this
  * now matches it.
  */
-function amountBadge(label: string, amount: string, solid: string, gradient?: string): string {
-  const background = gradient ? `background:${solid};background-image:${gradient};` : `background:${solid};`;
-  return `<div style="${background}border-radius:12px;padding:20px 24px;text-align:center;margin:24px 0;">
-    <div style="font-size:13px;color:rgba(255,255,255,0.85);margin-bottom:4px;">${label}</div>
-    <div style="font-size:32px;font-weight:800;color:#ffffff;">${amount}</div>
-  </div>`;
+function amountBadge(label: string, amount: string, _solid?: string, _gradient?: string): string {
+  return `<table width="100%" cellpadding="0" cellspacing="0" border="0" role="presentation" style="margin:24px 0;border:1px solid ${BRAND.line};border-radius:12px;background:#FFFBFA;">
+    <tr><td style="padding:22px 24px;text-align:center;">
+      <div style="font-size:11px;font-weight:700;letter-spacing:0.09em;text-transform:uppercase;color:#6b7280;">${label}</div>
+      <div style="font-size:31px;font-weight:800;color:${BRAND.ink};margin-top:7px;line-height:1.15;">${amount}</div>
+    </td></tr>
+  </table>`;
 }
 
-function detailRow(label: string, value: string): string {
+/**
+ * One row of a details table. Label left, value right, hairline under.
+ *
+ * `mono` sets the value in a monospace face, for the strings a customer reads out or types back: a
+ * reference, an account number, a token. Proportional digits make 1 and 7, and 0 and O, close
+ * enough to misread down a phone line, and a reference read back wrongly is a support call that
+ * goes nowhere.
+ */
+function detailRow(label: string, value: string, mono = false): string {
+  const face = mono
+    ? "font-family:'SFMono-Regular',Consolas,'Liberation Mono',Menlo,monospace;letter-spacing:0.02em;"
+    : "";
   return `<tr>
-    <td style="padding:10px 0;border-bottom:1px solid #f3f4f6;font-size:13px;color:#6b7280;">${label}</td>
-    <td style="padding:10px 0;border-bottom:1px solid #f3f4f6;font-size:13px;font-weight:600;color:#111827;text-align:right;">${value}</td>
+    <td style="padding:11px 0;border-bottom:1px solid ${BRAND.line};font-size:13px;color:#6b7280;">${label}</td>
+    <td style="padding:11px 0;border-bottom:1px solid ${BRAND.line};font-size:13px;font-weight:600;color:${BRAND.ink};text-align:right;${face}">${value}</td>
   </tr>`;
+}
+
+/**
+ * The single primary action button.
+ *
+ * One per email, and the only place the brand colour appears as a fill. That restriction IS the
+ * design: when every panel is coloured nothing reads as the thing to press, which is what made the
+ * old templates feel like marketing rather than banking. Coral on the button, ink on the type,
+ * hairlines everywhere else.
+ *
+ * Built as a table with a `bgcolor` ATTRIBUTE rather than a styled anchor, because Outlook renders
+ * through Word, which drops `background` on an inline element — the button would arrive as white
+ * text on white. The attribute is the part Word honours.
+ */
+function actionButton(label: string, href: string): string {
+  return `<table cellpadding="0" cellspacing="0" border="0" role="presentation" style="margin:26px auto 6px;">
+    <tr><td bgcolor="${BRAND.coral}" style="border-radius:10px;">
+      <a href="${href}" style="display:inline-block;padding:13px 30px;font-family:'Inter','Segoe UI',Arial,sans-serif;font-size:14px;font-weight:700;color:#ffffff;text-decoration:none;border-radius:10px;">${label}</a>
+    </td></tr>
+  </table>`;
+}
+
+/**
+ * A small status pill: the one place a semantic colour is allowed.
+ *
+ * Green for money in, ink for money out, amber for pending, red for failed — as a 1px-bordered
+ * tint, never a full-bleed slab. The distinction matters: a coloured PILL labels a fact, while a
+ * coloured PANEL sets the mood of the whole message, and the panels were why fourteen different
+ * emails looked like fourteen different products.
+ */
+type PillTone = "credit" | "debit" | "pending" | "failed";
+function statusPill(label: string, tone: PillTone): string {
+  const tones: Record<PillTone, { fg: string; bg: string; line: string }> = {
+    credit: { fg: "#047857", bg: "#ECFDF5", line: "#A7F3D0" },
+    debit: { fg: BRAND.ink, bg: "#F3F4F6", line: "#E5E7EB" },
+    pending: { fg: "#92400E", bg: "#FFFBEB", line: "#FDE68A" },
+    failed: { fg: "#B91C1C", bg: "#FEF2F2", line: "#FECACA" },
+  };
+  const t = tones[tone];
+  return `<span style="display:inline-block;padding:4px 11px;border:1px solid ${t.line};background:${t.bg};color:${t.fg};border-radius:999px;font-size:11px;font-weight:700;letter-spacing:0.05em;text-transform:uppercase;">${label}</span>`;
+}
+
+/**
+ * The reference a customer quotes back to support.
+ * ─────────────────────────────────────────────────────────────────────────────
+ * ## Why receipts needed one
+ *
+ * Almost none of these emails carried a reference. A customer ringing about "the transfer I sent on
+ * Saturday" and an agent searching for it are doing two different jobs, and the only thing that
+ * closes the gap is one short string on both sides.
+ *
+ * ## It is a FORMAT, not a new identifier
+ *
+ * The real reference wins whenever there is one — the wallet transaction reference, or the
+ * provider's own — because that is the string already in the ledger, in the provider's logs and on
+ * every reconciliation report. Minting a prettier parallel identifier would give support something
+ * a customer can read out and nothing can be looked up by, which is worse than no reference at all.
+ *
+ * The `TXN-YYYYMMDD-NNNN` form is the FALLBACK for a row with no provider reference: internal
+ * wallet-to-wallet transfers, fee lines, adjustments. It is derived from the transaction's own id,
+ * so it is deterministic — the same transaction always produces the same reference, on the email,
+ * in the app and on the receipt — and the id is recoverable from it, so support can find the row.
+ * A random suffix would satisfy the format and be useless.
+ */
+export function customerReference(opts: {
+  /** The ledger or provider reference, if the row has one. Always preferred. */
+  reference?: string | null;
+  /** `transactions.id`. The fallback's payload. */
+  transactionId?: number | string | null;
+  /** Defaults to now. The date the customer will look for. */
+  at?: Date;
+}): string {
+  const real = String(opts.reference ?? "").trim();
+  if (real) return real;
+
+  const at = opts.at ?? new Date();
+  const day = `${at.getFullYear()}${String(at.getMonth() + 1).padStart(2, "0")}${String(
+    at.getDate(),
+  ).padStart(2, "0")}`;
+
+  /*
+   * Four digits, zero-padded, from the id itself — not a hash and not a random.
+   *
+   * An id under 10,000 appears in full, so the reference is trivially reversible for the rows this
+   * fallback actually covers. Beyond that the last four are kept: the date narrows it, and a
+   * collision means an agent checks two rows rather than none. A hash would remove even that.
+   */
+  const digits = String(opts.transactionId ?? "").replace(/\D/g, "");
+  const tail = digits ? digits.slice(-4).padStart(4, "0") : "0000";
+  return `TXN-${day}-${tail}`;
+}
+
+/**
+ * The details every receipt shows, in one place.
+ * ─────────────────────────────────────────────────────────────────────────────
+ * Debits, credits and bill purchases were three unrelated tables. They listed different fields in
+ * different orders, two printed a full account number, none carried a reference, and none offered
+ * the receipt itself. A customer comparing a transfer receipt against a bill receipt could not tell
+ * they came from the same company.
+ *
+ * This is the one shape. Rows a given receipt has no value for are dropped rather than shown empty,
+ * so the order stays stable without every receipt having to carry every field.
+ *
+ * ## The account number is masked, always
+ *
+ * `maskAccountNumber` from piiMask.ts, which existed and was not being used here: two templates
+ * printed the recipient's full NUBAN. An email sits in a mailbox for years, gets forwarded, and is
+ * read on a screen in a public place — a full account number in one is a disclosure with no expiry.
+ * The last four are what a customer needs to recognise which account they paid.
+ */
+function receiptDetails(opts: {
+  reference: string;
+  when: string;
+  /** Beneficiary's full name, as the receiving institution holds it. */
+  recipientName?: string | null;
+  /**
+   * "Recipient" for money out, "From" for money in.
+   *
+   * The row is the same row — the counterparty — and one neutral name would read wrongly in one
+   * direction. A credit receipt saying "Recipient: Ada" tells the customer they paid Ada when Ada
+   * paid them.
+   */
+  recipientLabel?: string;
+  recipientBank?: string | null;
+  /** Raw. Masked here, so no caller can forget to. */
+  recipientAccountNumber?: string | null;
+  /** e.g. "Airtime — MTN", "Electricity — Ikeja Disco". */
+  item?: string | null;
+  note?: string | null;
+  fee?: string | null;
+  status: { label: string; tone: PillTone };
+  balanceLabel?: string;
+  balance?: string | null;
+}): string {
+  const masked = maskAccountNumber(opts.recipientAccountNumber ?? null);
+  return `<table width="100%" cellpadding="0" cellspacing="0" border="0" role="presentation">${detailRow("Reference", escapeHtml(opts.reference), true)}
+    ${detailRow("Date &amp; time", escapeHtml(opts.when))}
+    ${opts.recipientName ? detailRow(opts.recipientLabel ?? "Recipient", escapeHtml(opts.recipientName)) : ""}
+    ${opts.recipientBank ? detailRow("Recipient bank", escapeHtml(opts.recipientBank)) : ""}
+    ${masked ? detailRow("Account number", masked, true) : ""}
+    ${opts.item ? detailRow("Paid for", escapeHtml(opts.item)) : ""}
+    ${opts.note ? detailRow("Note", escapeHtml(opts.note)) : ""}
+    ${opts.fee ? detailRow("Fee", opts.fee) : ""}
+    ${detailRow("Status", statusPill(opts.status.label, opts.status.tone))}
+    ${opts.balance ? detailRow(opts.balanceLabel ?? "Wallet balance", opts.balance) : ""}
+  </table>`;
+}
+
+/**
+ * Where a customer goes to get the receipt itself.
+ *
+ * A deep link into the transaction, NOT a document URL. The receipt names a beneficiary and an
+ * account, so a link that renders it without a session is a standing disclosure sitting in an inbox
+ * — the same reasoning that makes admin document links 60-second tokens. Behind the app's own
+ * authentication it costs the customer one tap and discloses nothing.
+ *
+ * `https://` and not the custom scheme: the app claims these paths as App Links and Universal
+ * Links, so this opens the app when it is installed and the web app when it is not. A
+ * `pulsepay://` URL in an email body is a dead link on every desktop client.
+ */
+function receiptLink(transactionId: number | string | null | undefined): string {
+  const id = String(transactionId ?? "").trim();
+  return id
+    ? `https://pulsepay.com.ng/transaction/${encodeURIComponent(id)}`
+    : "https://pulsepay.com.ng/transactions";
 }
 
 /**
@@ -233,12 +450,10 @@ export function guestTicketAlertEmailHtml(opts: {
   return emailWrapper(`
   <tr><td style="padding:40px 48px 32px;">
     <div style="display:inline-flex;align-items:center;gap:8px;background:#fef2f2;border:1px solid #fecaca;border-radius:8px;padding:6px 14px;margin-bottom:20px;">
-      <span style="font-size:13px;">🔔</span>
       <span style="font-size:12px;font-weight:700;color:#991b1b;text-transform:uppercase;letter-spacing:0.05em;">New External Support Ticket</span>
     </div>
     <h1 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#111827;">Landing Page Contact Received</h1>
-    <p style="margin:0 0 24px;font-size:15px;color:#6b7280;line-height:1.6;">
-      A visitor submitted a message from the PulsePay landing page. This user may not have a registered account.
+    <p style="margin:0 0 24px;font-size:15px;color:#6b7280;line-height:1.6;">A visitor submitted a message from the PulsePay landing page. This user may not have a registered account.
       Just hit <strong>Reply</strong> to respond to them directly.
     </p>
     <table width="100%" cellpadding="0" cellspacing="0" style="margin-bottom:24px;">
@@ -264,8 +479,7 @@ export function guestTicketAlertEmailHtml(opts: {
       <p style="margin:0;font-size:14px;color:#334155;line-height:1.7;white-space:pre-wrap;">${message}</p>
     </div>
     <div style="text-align:center;">
-      <a href="mailto:${fromEmail}?subject=Re:%20Your%20message%20to%20PulsePay" style="display:inline-block;padding:13px 32px;background:${BRAND.coral};color:#ffffff;border-radius:10px;text-decoration:none;font-size:14px;font-weight:600;">
-        Reply to ${fromEmail}
+      <a href="mailto:${fromEmail}?subject=Re:%20Your%20message%20to%20PulsePay" style="display:inline-block;padding:13px 32px;background:${BRAND.coral};color:#ffffff;border-radius:10px;text-decoration:none;font-size:14px;font-weight:600;">Reply to ${fromEmail}
       </a>
     </div>
   </td></tr>`);
@@ -275,8 +489,7 @@ export function otpEmailHtml(firstName: string, code: string): string {
   return emailWrapper(`
   <tr><td style="padding:48px 48px 32px;">
     <h1 style="margin:0 0 8px;font-size:24px;font-weight:700;color:#111827;">Verify your email address</h1>
-    <p style="margin:0 0 28px;font-size:15px;color:#6b7280;line-height:1.6;">
-      Hi ${firstName}, enter the code below to confirm your PulsePay account. This code expires in <strong>5 minutes</strong>.
+    <p style="margin:0 0 28px;font-size:15px;color:#6b7280;line-height:1.6;">Hi ${firstName}, enter the code below to confirm your PulsePay account. This code expires in <strong>5 minutes</strong>.
     </p>
 
     <div style="text-align:center;margin:0 0 32px;">
@@ -286,11 +499,9 @@ export function otpEmailHtml(firstName: string, code: string): string {
       </div>
     </div>
 
-    <p style="margin:0 0 8px;font-size:13px;color:#9ca3af;text-align:center;">
-      Do not share this code with anyone — PulsePay will never ask for it.
+    <p style="margin:0 0 8px;font-size:13px;color:#9ca3af;text-align:center;">Do not share this code with anyone — PulsePay will never ask for it.
     </p>
-    <p style="margin:0;font-size:13px;color:#9ca3af;text-align:center;">
-      If you didn't create a PulsePay account, please ignore this email.
+    <p style="margin:0;font-size:13px;color:#9ca3af;text-align:center;">If you didn't create a PulsePay account, please ignore this email.
     </p>
   </td></tr>`);
 }
@@ -306,16 +517,14 @@ export const WELCOME_EMAIL_SUBJECT = "Welcome to PulsePay";
 export function welcomeEmailHtml(firstName: string): string {
   return emailWrapper(`
   <tr><td style="padding:48px 48px 32px;">
-    <h1 style="margin:0 0 8px;font-size:26px;font-weight:700;color:#111827;">Welcome aboard, ${firstName}! 🎉</h1>
-    <p style="margin:0 0 24px;font-size:15px;color:#6b7280;line-height:1.6;">
-      Your PulsePay account is ready. You now have access to Nigeria's smartest digital wallet — pay bills, buy airtime, send money, and save towards your goals.
+    <h1 style="margin:0 0 8px;font-size:26px;font-weight:700;color:#111827;">Welcome aboard, ${firstName}!</h1>
+    <p style="margin:0 0 24px;font-size:15px;color:#6b7280;line-height:1.6;">Your PulsePay account is ready. You now have access to Nigeria's smartest digital wallet — pay bills, buy airtime, send money, and save towards your goals.
     </p>
-    <table width="100%" cellpadding="0" cellspacing="0" style="margin:0 0 32px;">
-      ${[
-        ["⚡", "Airtime & Data", "Instant top-up with up to 5% discount"],
-        ["💡", "Pay Utility Bills", "Electricity, cable TV and more"],
-        ["💸", "Send Money", "Free transfers to other PulsePay users"],
-        ["🐷", "Pulse Vault", "Save towards goals and earn 7% p.a."],
+    <table width="100%" cellpadding="0" cellspacing="0" style="margin:0 0 32px;">${[
+        ["", "Airtime & Data", "Instant top-up with up to 5% discount"],
+        ["", "Pay Utility Bills", "Electricity, cable TV and more"],
+        ["", "Send Money", "Free transfers to other PulsePay users"],
+        ["", "Pulse Vault", "Save towards goals and earn 7% p.a."],
       ].map(([icon, title, desc]) => `
       <tr><td style="padding:10px 0;border-bottom:1px solid #f3f4f6;">
         <table cellpadding="0" cellspacing="0"><tr>
@@ -328,13 +537,12 @@ export function welcomeEmailHtml(firstName: string): string {
       </td></tr>`).join("")}
     </table>
     <div style="text-align:center;margin-bottom:32px;">
-      <a href="https://pulsepay.com.ng/dashboard" style="display:inline-block;padding:14px 36px;background:${BRAND.coral};color:#ffffff;border-radius:10px;text-decoration:none;font-size:15px;font-weight:600;">
-        Go to my Dashboard →
+      <a href="https://pulsepay.com.ng/dashboard" style="display:inline-block;padding:14px 36px;background:${BRAND.coral};color:#ffffff;border-radius:10px;text-decoration:none;font-size:15px;font-weight:600;">Go to my Dashboard →
       </a>
     </div>
     <div style="background:#fef9ec;border:1px solid #fde68a;border-radius:10px;padding:16px 20px;">
       <p style="margin:0;font-size:13px;color:#92400e;line-height:1.5;">
-        🔐 <strong>Verify your BVN</strong> to unlock transfers, bank withdrawals, and virtual USD cards. It only takes 2 minutes.
+        <strong>Verify your BVN</strong> to unlock transfers, bank withdrawals, and virtual USD cards. It only takes 2 minutes.
       </p>
     </div>
   </td></tr>`);
@@ -344,16 +552,13 @@ export function passwordResetEmailHtml(firstName: string, resetLink: string): st
   return emailWrapper(`
   <tr><td style="padding:48px 48px 40px;">
     <h1 style="margin:0 0 8px;font-size:24px;font-weight:700;color:#111827;">Reset your password</h1>
-    <p style="margin:0 0 24px;font-size:15px;color:#6b7280;line-height:1.6;">
-      Hi ${firstName || "there"}, we received a request to reset your PulsePay password. Click the button below — this link expires in <strong>1 hour</strong>.
+    <p style="margin:0 0 24px;font-size:15px;color:#6b7280;line-height:1.6;">Hi ${firstName || "there"}, we received a request to reset your PulsePay password. Click the button below — this link expires in <strong>1 hour</strong>.
     </p>
     <div style="text-align:center;margin:32px 0;">
-      <a href="${resetLink}" style="display:inline-block;padding:14px 36px;background:${BRAND.coral};color:#ffffff;border-radius:10px;text-decoration:none;font-size:15px;font-weight:600;">
-        Reset Password →
+      <a href="${resetLink}" style="display:inline-block;padding:14px 36px;background:${BRAND.coral};color:#ffffff;border-radius:10px;text-decoration:none;font-size:15px;font-weight:600;">Reset Password →
       </a>
     </div>
-    <p style="margin:0;font-size:13px;color:#9ca3af;line-height:1.6;">
-      If you didn't request this, you can safely ignore this email. Your password won't change.
+    <p style="margin:0;font-size:13px;color:#9ca3af;line-height:1.6;">If you didn't request this, you can safely ignore this email. Your password won't change.
     </p>
   </td></tr>`);
 }
@@ -370,20 +575,17 @@ export function billPaidEmailHtml(opts: {
   return emailWrapper(`
   <tr><td style="padding:40px 48px 32px;">
     <p style="margin:0 0 4px;font-size:15px;color:#6b7280;">Hi ${firstName},</p>
-    <h1 style="margin:0 0 24px;font-size:22px;font-weight:700;color:#111827;">${icon} ${type} Payment Successful</h1>
-    ${/* Brand-coloured, unlike its neighbours: a successful bill payment has no
+    <h1 style="margin:0 0 24px;font-size:22px;font-weight:700;color:#111827;">${icon} ${type} Payment Successful</h1>${/* Brand-coloured, unlike its neighbours: a successful bill payment has no
           money-in/money-out polarity to signal, so this badge is PulsePay's own
           accent rather than a semantic red or green. The red/green/purple badges
           on the surrounding templates ARE semantic and are deliberately left. */
       amountBadge("Amount Paid", formatNaira(amount), BRAND.coral)}
-    <table width="100%" cellpadding="0" cellspacing="0">
-      ${detailRow("Description", description)}
+    <table width="100%" cellpadding="0" cellspacing="0">${detailRow("Description", description)}
       ${detailRow("Date & Time", formatDate())}
-      ${detailRow("Status", "✅ Successful")}
+      ${detailRow("Status", "Successful")}
       ${detailRow("Wallet Balance", formatNaira(newBalance))}
     </table>
-    <p style="margin:24px 0 0;font-size:13px;color:#9ca3af;line-height:1.6;">
-      If you did not authorise this transaction, please contact support immediately.
+    <p style="margin:24px 0 0;font-size:13px;color:#9ca3af;line-height:1.6;">If you did not authorise this transaction, please contact support immediately.
     </p>
   </td></tr>`);
 }
@@ -424,24 +626,20 @@ export function subscriptionTopUpEmailHtml(opts: {
   return emailWrapper(`
   <tr><td style="padding:40px 48px 32px;">
     <p style="margin:0 0 4px;font-size:15px;color:#6b7280;">Hi ${firstName},</p>
-    <h1 style="margin:0 0 24px;font-size:22px;font-weight:700;color:#111827;">⏰ Top up for ${name}</h1>
-    ${/* Amber, not red: nothing has failed yet, and this is entirely avoidable. A red badge
+    <h1 style="margin:0 0 24px;font-size:22px;font-weight:700;color:#111827;">Top up for ${name}</h1>${/* Amber, not red: nothing has failed yet, and this is entirely avoidable. A red badge
           for an upcoming charge reads as a decline that already happened. */
       amountBadge("Top up at least", formatNaira(shortfall), "#d97706")}
-    <table width="100%" cellpadding="0" cellspacing="0">
-      ${detailRow("Subscription", name)}
+    <table width="100%" cellpadding="0" cellspacing="0">${detailRow("Subscription", name)}
       ${detailRow("Amount due", formatNaira(amount))}
       ${detailRow("Your balance", formatNaira(balance))}
       ${detailRow("Renews", formatDate(dueAt))}
     </table>
-    <p style="margin:24px 0 0;font-size:14px;color:#374151;line-height:1.7;">
-      We will try to charge this automatically. If your wallet is short at that moment we will keep
+    <p style="margin:24px 0 0;font-size:14px;color:#374151;line-height:1.7;">We will try to charge this automatically. If your wallet is short at that moment we will keep
       trying for up to ${retryWindowHours} hours, then pause the subscription so it stops asking.
       <strong>Nothing is locked or frozen</strong> if a payment cannot go through, and you can
       restart a paused subscription at any time.
     </p>
-    <p style="margin:16px 0 0;font-size:13px;color:#9ca3af;line-height:1.6;">
-      If you no longer want this subscription, you can pause or cancel it in the PulsePay app under
+    <p style="margin:16px 0 0;font-size:13px;color:#9ca3af;line-height:1.6;">If you no longer want this subscription, you can pause or cancel it in the PulsePay app under
       Scheduled payments — you will not be charged again.
     </p>
   </td></tr>`);
@@ -472,22 +670,19 @@ export function subscriptionPausedEmailHtml(opts: {
   return emailWrapper(`
   <tr><td style="padding:40px 48px 32px;">
     <p style="margin:0 0 4px;font-size:15px;color:#6b7280;">Hi ${firstName},</p>
-    <h1 style="margin:0 0 24px;font-size:22px;font-weight:700;color:#111827;">⏸️ ${name} is paused</h1>
-    ${/* Muted grey, not red. Nothing has gone wrong with the account — a scheduled payment simply
+    <h1 style="margin:0 0 24px;font-size:22px;font-weight:700;color:#111827;">${name} is paused</h1>${/* Muted grey, not red. Nothing has gone wrong with the account — a scheduled payment simply
           stopped, and a red badge here would read as a decline or a penalty. */
       amountBadge("Could not collect", formatNaira(amount), "#6b7280")}
-    <table width="100%" cellpadding="0" cellspacing="0">
-      ${detailRow("Subscription", name)}
+    <table width="100%" cellpadding="0" cellspacing="0">${detailRow("Subscription", name)}
       ${detailRow("Attempts made", String(attempts))}
       ${detailRow("Tried over", `${windowHours} hours`)}
-      ${detailRow("Status", "⏸️ Paused — not cancelled")}
+      ${detailRow("Status", "Paused — not cancelled")}
     </table>
     <p style="margin:24px 0 0;font-size:14px;color:#374151;line-height:1.7;">
       <strong>Your account is not locked or restricted</strong>, no fee has been charged, and you do
       not owe anything. We simply stopped retrying so we were not asking repeatedly.
     </p>
-    <p style="margin:16px 0 0;font-size:14px;color:#374151;line-height:1.7;">
-      To start it again: open PulsePay, go to <strong>Scheduled payments</strong>, and tap
+    <p style="margin:16px 0 0;font-size:14px;color:#374151;line-height:1.7;">To start it again: open PulsePay, go to <strong>Scheduled payments</strong>, and tap
       <strong>Resume</strong>. Your amount and schedule are exactly as you left them — you will not
       need to set it up again.
     </p>
@@ -510,21 +705,17 @@ export function limitUpgradeApprovedEmailHtml(opts: {
   return emailWrapper(`
   <tr><td style="padding:40px 48px 32px;">
     <p style="margin:0 0 4px;font-size:15px;color:#6b7280;">Hi ${firstName},</p>
-    <h1 style="margin:0 0 24px;font-size:22px;font-weight:700;color:#111827;">⭐ You are now Ultimate</h1>
-    ${amountBadge("New daily limit", formatNaira(dailyNgn), BRAND.coral)}
-    <table width="100%" cellpadding="0" cellspacing="0">
-      ${detailRow("Daily transfer limit", formatNaira(dailyNgn))}
+    <h1 style="margin:0 0 24px;font-size:22px;font-weight:700;color:#111827;">You are now Ultimate</h1>${amountBadge("New daily limit", formatNaira(dailyNgn), BRAND.coral)}
+    <table width="100%" cellpadding="0" cellspacing="0">${detailRow("Daily transfer limit", formatNaira(dailyNgn))}
       ${detailRow("Per transaction", formatNaira(perTxnNgn))}
       ${detailRow("Maximum balance", "No limit")}
       ${detailRow("Effective", "Immediately")}
     </table>
-    <p style="margin:24px 0 0;font-size:14px;color:#374151;line-height:1.7;">
-      Your new limits are active now — there is nothing further to do and no need to sign in
+    <p style="margin:24px 0 0;font-size:14px;color:#374151;line-height:1.7;">Your new limits are active now — there is nothing further to do and no need to sign in
       again. Larger payments may still be reviewed individually, which is normal for accounts
       at this level and is usually resolved the same day.
     </p>
-    <p style="margin:16px 0 0;font-size:13px;color:#9ca3af;line-height:1.6;">
-      Keep your contact details current. We may need to reach you quickly about a large payment.
+    <p style="margin:16px 0 0;font-size:13px;color:#9ca3af;line-height:1.6;">Keep your contact details current. We may need to reach you quickly about a large payment.
     </p>
   </td></tr>`);
 }
@@ -543,44 +734,64 @@ export function limitUpgradeRejectedEmailHtml(opts: { firstName: string; reason:
   <tr><td style="padding:40px 48px 32px;">
     <p style="margin:0 0 4px;font-size:15px;color:#6b7280;">Hi ${firstName},</p>
     <h1 style="margin:0 0 24px;font-size:22px;font-weight:700;color:#111827;">About your limit upgrade request</h1>
-    <p style="margin:0 0 20px;font-size:14px;color:#374151;line-height:1.7;">
-      We were not able to approve a high-volume limit upgrade on this occasion.
+    <p style="margin:0 0 20px;font-size:14px;color:#374151;line-height:1.7;">We were not able to approve a high-volume limit upgrade on this occasion.
     </p>
-    <table width="100%" cellpadding="0" cellspacing="0">
-      ${detailRow("Reason", reason || "Additional verification required")}
+    <table width="100%" cellpadding="0" cellspacing="0">${detailRow("Reason", reason || "Additional verification required")}
     </table>
     <p style="margin:24px 0 0;font-size:14px;color:#374151;line-height:1.7;">
-      <strong>Your account and your current limits are unchanged.</strong> You can keep using
+      <strong>Your account and your current limits are unchanged.</strong>You can keep using
       PulsePay exactly as before, and you are welcome to apply again once the point above has
       been addressed.
     </p>
   </td></tr>`);
 }
 
+/**
+ * ── The three receipt families ───────────────────────────────────────────────
+ *
+ * Money out, money in, and a bill paid. All three now render the same block in the same order,
+ * carry a reference, and offer the receipt — see `receiptDetails`. Before this they were three
+ * unrelated tables with different fields, different orders and no reference on any of them.
+ *
+ * `transactionId` and `reference` are optional on every signature. Not every call site holds a
+ * ledger row — several of these fire from a webhook that knows the amount and the counterparty and
+ * nothing else — and refusing to send a receipt because the id was not to hand is a worse outcome
+ * than a receipt whose reference is derived. `customerReference` handles both.
+ */
 export function transferSentEmailHtml(opts: {
   firstName: string;
   amount: number;
   recipientName: string;
   note: string;
   newBalance: number;
+  transactionId?: number | string | null;
+  reference?: string | null;
 }): string {
-  const { firstName, amount, recipientName, note, newBalance } = opts;
-  return emailWrapper(`
-  <tr><td style="padding:40px 48px 32px;">
-    <p style="margin:0 0 4px;font-size:15px;color:#6b7280;">Hi ${firstName},</p>
-    <h1 style="margin:0 0 24px;font-size:22px;font-weight:700;color:#111827;">💸 Transfer Sent</h1>
-    ${amountBadge("Amount Sent", formatNaira(amount), "#dc2626")}
-    <table width="100%" cellpadding="0" cellspacing="0">
-      ${detailRow("Recipient", recipientName)}
-      ${note ? detailRow("Note", note) : ""}
-      ${detailRow("Date & Time", formatDate())}
-      ${detailRow("Status", "✅ Completed")}
-      ${detailRow("Wallet Balance", formatNaira(newBalance))}
-    </table>
-    <p style="margin:24px 0 0;font-size:13px;color:#9ca3af;line-height:1.6;">
-      If you did not authorise this transaction, please contact support immediately.
+  const { firstName, amount, recipientName, note, newBalance, transactionId, reference } = opts;
+  return emailWrapper(
+    `
+  <tr><td style="padding:36px 40px 32px;">
+    <p style="margin:0 0 4px;font-size:15px;color:#6b7280;">Hi ${escapeHtml(firstName)},</p>
+    <h1 style="margin:0 0 22px;font-size:21px;font-weight:700;color:${BRAND.ink};">Transfer sent</h1>${amountBadge("Amount sent", formatNaira(amount))}
+    ${receiptDetails({
+      reference: customerReference({ reference, transactionId }),
+      when: formatDate(),
+      recipientName,
+      note,
+      status: { label: "Completed", tone: "debit" },
+      balance: formatNaira(newBalance),
+    })}
+    ${actionButton("Download PDF receipt", receiptLink(transactionId))}
+    <p style="margin:16px 0 0;font-size:13px;color:#9ca3af;line-height:1.6;text-align:center;">If you did not authorise this transfer, contact support immediately.
     </p>
-  </td></tr>`);
+  </td></tr>`,
+    /*
+     * Escaped, like the body. The preheader is rendered HTML too — a hidden `<div>` in the same
+     * document — so a counterparty name containing a tag becomes markup there just as it would in
+     * the visible body. Easy to miss precisely because it is invisible.
+     */
+    `${formatNaira(amount)} sent to ${escapeHtml(recipientName)}`,
+  );
 }
 
 export function transferReceivedEmailHtml(opts: {
@@ -589,21 +800,30 @@ export function transferReceivedEmailHtml(opts: {
   senderName: string;
   note: string;
   newBalance: number;
+  transactionId?: number | string | null;
+  reference?: string | null;
 }): string {
-  const { firstName, amount, senderName, note, newBalance } = opts;
-  return emailWrapper(`
-  <tr><td style="padding:40px 48px 32px;">
-    <p style="margin:0 0 4px;font-size:15px;color:#6b7280;">Hi ${firstName},</p>
-    <h1 style="margin:0 0 24px;font-size:22px;font-weight:700;color:#111827;">🎉 You received money!</h1>
-    ${amountBadge("Amount Received", formatNaira(amount), "#16a34a")}
-    <table width="100%" cellpadding="0" cellspacing="0">
-      ${detailRow("From", senderName)}
-      ${note ? detailRow("Note", note) : ""}
-      ${detailRow("Date & Time", formatDate())}
-      ${detailRow("Status", "✅ Credited")}
-      ${detailRow("New Wallet Balance", formatNaira(newBalance))}
-    </table>
-  </td></tr>`);
+  const { firstName, amount, senderName, note, newBalance, transactionId, reference } = opts;
+  return emailWrapper(
+    `
+  <tr><td style="padding:36px 40px 32px;">
+    <p style="margin:0 0 4px;font-size:15px;color:#6b7280;">Hi ${escapeHtml(firstName)},</p>
+    <h1 style="margin:0 0 22px;font-size:21px;font-weight:700;color:${BRAND.ink};">Money received</h1>${amountBadge("Amount received", formatNaira(amount))}
+    ${receiptDetails({
+      reference: customerReference({ reference, transactionId }),
+      when: formatDate(),
+      recipientName: senderName,
+      recipientLabel: "From",
+      note,
+      status: { label: "Credited", tone: "credit" },
+      balanceLabel: "New wallet balance",
+      balance: formatNaira(newBalance),
+    })}
+    ${actionButton("Download PDF receipt", receiptLink(transactionId))}
+  </td></tr>`,
+    // Escaped: the preheader is rendered HTML, just hidden. See transferSentEmailHtml.
+    `${formatNaira(amount)} received from ${escapeHtml(senderName)}`,
+  );
 }
 
 export function bankTransferEmailHtml(opts: {
@@ -615,29 +835,41 @@ export function bankTransferEmailHtml(opts: {
   accountNumber: string;
   narration: string;
   newBalance: number;
+  transactionId?: number | string | null;
+  reference?: string | null;
 }): string {
   const { firstName, amount, fee, accountName, bankName, accountNumber, narration, newBalance } = opts;
-  return emailWrapper(`
-  <tr><td style="padding:40px 48px 32px;">
-    <p style="margin:0 0 4px;font-size:15px;color:#6b7280;">Hi ${firstName},</p>
-    <h1 style="margin:0 0 24px;font-size:22px;font-weight:700;color:#111827;">🏦 Bank Transfer Initiated</h1>
-    ${amountBadge("Amount Sent", formatNaira(amount), "#7c3aed")}
-    <table width="100%" cellpadding="0" cellspacing="0">
-      ${detailRow("Recipient Name", accountName)}
-      ${detailRow("Bank", bankName)}
-      ${detailRow("Account Number", accountNumber)}
-      ${narration ? detailRow("Narration", narration) : ""}
-      ${detailRow("Transfer Fee", formatNaira(fee))}
-      ${detailRow("Total Debited", formatNaira(amount + fee))}
-      ${detailRow("Date & Time", formatDate())}
-      ${detailRow("Wallet Balance", formatNaira(newBalance))}
-    </table>
-    <div style="background:#fef9ec;border:1px solid #fde68a;border-radius:10px;padding:14px 18px;margin-top:24px;">
-      <p style="margin:0;font-size:13px;color:#92400e;">
-        ⏳ Bank transfers typically arrive within <strong>5–10 minutes</strong>. Contact support if funds haven't arrived after 24 hours.
-      </p>
-    </div>
-  </td></tr>`);
+  const { transactionId, reference } = opts;
+  return emailWrapper(
+    `
+  <tr><td style="padding:36px 40px 32px;">
+    <p style="margin:0 0 4px;font-size:15px;color:#6b7280;">Hi ${escapeHtml(firstName)},</p>
+    <h1 style="margin:0 0 22px;font-size:21px;font-weight:700;color:${BRAND.ink};">Bank transfer sent</h1>${amountBadge("Amount sent", formatNaira(amount))}
+    ${receiptDetails({
+      reference: customerReference({ reference, transactionId }),
+      when: formatDate(),
+      recipientName: accountName,
+      recipientBank: bankName,
+      // Passed RAW and masked inside receiptDetails. This template used to print the full NUBAN,
+      // which is a permanent disclosure in a mailbox that gets forwarded and read over shoulders.
+      recipientAccountNumber: accountNumber,
+      note: narration,
+      fee: formatNaira(fee),
+      status: { label: "Sent", tone: "debit" },
+      balance: formatNaira(newBalance),
+    })}
+    <table width="100%" cellpadding="0" cellspacing="0" border="0" role="presentation">
+      <tr>
+        <td style="padding:13px 0 0;font-size:14px;font-weight:700;color:${BRAND.ink};">Total debited</td>
+        <td style="padding:13px 0 0;font-size:14px;font-weight:800;color:${BRAND.ink};text-align:right;">${formatNaira(amount + fee)}</td>
+      </tr>
+    </table>${actionButton("Download PDF receipt", receiptLink(transactionId))}
+    <p style="margin:16px 0 0;font-size:13px;color:#6b7280;line-height:1.6;text-align:center;">Transfers usually arrive within 5&ndash;10 minutes. Contact support if it has not arrived after 24 hours.
+    </p>
+  </td></tr>`,
+    // Escaped: the preheader is rendered HTML, just hidden. See transferSentEmailHtml.
+    `${formatNaira(amount)} sent to ${escapeHtml(accountName)} &middot; ${escapeHtml(bankName)}`,
+  );
 }
 
 // ─── KYC Email Templates ──────────────────────────────────────────────────────
@@ -645,17 +877,11 @@ export function bankTransferEmailHtml(opts: {
 export function bvnVerifiedEmailHtml(firstName: string): string {
   return emailWrapper(`
   <tr><td style="padding:40px 48px 32px;">
-    <div style="text-align:center;margin-bottom:24px;">
-      <div style="display:inline-flex;align-items:center;justify-content:center;width:64px;height:64px;background:#dcfce7;border-radius:50%;">
-        <span style="font-size:32px;">✅</span>
-      </div>
-    </div>
     <h1 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#111827;text-align:center;">BVN Verified Successfully</h1>
-    <p style="margin:0 0 24px;font-size:15px;color:#6b7280;line-height:1.6;text-align:center;">
-      Hi ${firstName}, your Bank Verification Number (BVN) has been confirmed. Your account is now upgraded to <strong>Tier 1</strong>.
+    <p style="margin:0 0 24px;font-size:15px;color:#6b7280;line-height:1.6;text-align:center;">Hi ${firstName}, your Bank Verification Number (BVN) has been confirmed. Your account is now upgraded to <strong>Tier 1</strong>.
     </p>
     <div style="background:#f0fdf4;border:1px solid #bbf7d0;border-radius:12px;padding:20px 24px;margin-bottom:24px;">
-      <p style="margin:0 0 10px;font-size:14px;font-weight:700;color:#166534;">🎉 Your new capabilities:</p>
+      <p style="margin:0 0 10px;font-size:14px;font-weight:700;color:#166534;">Your new capabilities:</p>
       <ul style="margin:0;padding-left:20px;font-size:14px;color:#166534;line-height:1.8;">
         <li>Dedicated NUBAN bank account numbers generated</li>
         <li>Receive unlimited inbound bank transfers</li>
@@ -663,8 +889,7 @@ export function bvnVerifiedEmailHtml(firstName: string): string {
       </ul>
     </div>
     <div style="text-align:center;">
-      <a href="https://pulsepay.com.ng/dashboard" style="display:inline-block;padding:14px 36px;background:${BRAND.coral};color:#ffffff;border-radius:10px;text-decoration:none;font-size:15px;font-weight:600;">
-        View My Account Numbers →
+      <a href="https://pulsepay.com.ng/dashboard" style="display:inline-block;padding:14px 36px;background:${BRAND.coral};color:#ffffff;border-radius:10px;text-decoration:none;font-size:15px;font-weight:600;">View My Account Numbers →
       </a>
     </div>
   </td></tr>`);
@@ -673,22 +898,13 @@ export function bvnVerifiedEmailHtml(firstName: string): string {
 export function bvnFailedEmailHtml(firstName: string, reason?: string): string {
   return emailWrapper(`
   <tr><td style="padding:40px 48px 32px;">
-    <div style="text-align:center;margin-bottom:24px;">
-      <div style="display:inline-flex;align-items:center;justify-content:center;width:64px;height:64px;background:#fef2f2;border-radius:50%;">
-        <span style="font-size:32px;">❌</span>
-      </div>
-    </div>
     <h1 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#111827;text-align:center;">BVN Verification Failed</h1>
-    <p style="margin:0 0 24px;font-size:15px;color:#6b7280;line-height:1.6;text-align:center;">
-      Hi ${firstName}, we were unable to verify your BVN at this time.
-    </p>
-    ${reason ? `<div style="background:#fef2f2;border:1px solid #fecaca;border-radius:10px;padding:14px 18px;margin-bottom:24px;"><p style="margin:0;font-size:13px;color:#991b1b;">Reason: ${reason}</p></div>` : ""}
-    <p style="margin:0 0 24px;font-size:14px;color:#6b7280;line-height:1.6;">
-      Please double-check that your BVN matches the details on your PulsePay profile (full name and date of birth). You can try again from the <strong>Profile → KYC Verification</strong> section.
+    <p style="margin:0 0 24px;font-size:15px;color:#6b7280;line-height:1.6;text-align:center;">Hi ${firstName}, we were unable to verify your BVN at this time.
+    </p>${reason ? `<div style="background:#fef2f2;border:1px solid #fecaca;border-radius:10px;padding:14px 18px;margin-bottom:24px;"><p style="margin:0;font-size:13px;color:#991b1b;">Reason: ${reason}</p></div>` : ""}
+    <p style="margin:0 0 24px;font-size:14px;color:#6b7280;line-height:1.6;">Please double-check that your BVN matches the details on your PulsePay profile (full name and date of birth). You can try again from the <strong>Profile → KYC Verification</strong> section.
     </p>
     <div style="text-align:center;">
-      <a href="https://pulsepay.com.ng/settings" style="display:inline-block;padding:14px 36px;background:#dc2626;color:#ffffff;border-radius:10px;text-decoration:none;font-size:15px;font-weight:600;">
-        Try Again →
+      <a href="https://pulsepay.com.ng/settings" style="display:inline-block;padding:14px 36px;background:${BRAND.coral};color:#ffffff;border-radius:10px;text-decoration:none;font-size:15px;font-weight:600;">Try Again →
       </a>
     </div>
   </td></tr>`);
@@ -697,17 +913,11 @@ export function bvnFailedEmailHtml(firstName: string, reason?: string): string {
 export function ninVerifiedEmailHtml(firstName: string): string {
   return emailWrapper(`
   <tr><td style="padding:40px 48px 32px;">
-    <div style="text-align:center;margin-bottom:24px;">
-      <div style="display:inline-flex;align-items:center;justify-content:center;width:64px;height:64px;background:#dcfce7;border-radius:50%;">
-        <span style="font-size:32px;">🏆</span>
-      </div>
-    </div>
     <h1 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#111827;text-align:center;">NIN Verified — Tier 2 Unlocked!</h1>
-    <p style="margin:0 0 24px;font-size:15px;color:#6b7280;line-height:1.6;text-align:center;">
-      Hi ${firstName}, your National Identification Number (NIN) has been verified. You're now a <strong>Tier 2</strong> account holder.
+    <p style="margin:0 0 24px;font-size:15px;color:#6b7280;line-height:1.6;text-align:center;">Hi ${firstName}, your National Identification Number (NIN) has been verified. You're now a <strong>Tier 2</strong> account holder.
     </p>
     <div style="background:#f0fdf4;border:1px solid #bbf7d0;border-radius:12px;padding:20px 24px;margin-bottom:24px;">
-      <p style="margin:0 0 10px;font-size:14px;font-weight:700;color:#166534;">🎉 Tier 2 benefits:</p>
+      <p style="margin:0 0 10px;font-size:14px;font-weight:700;color:#166534;">Tier 2 benefits:</p>
       <ul style="margin:0;padding-left:20px;font-size:14px;color:#166534;line-height:1.8;">
         <li>Create virtual USD cards</li>
         <li>Daily transfer limit increased to ₦500,000</li>
@@ -716,8 +926,7 @@ export function ninVerifiedEmailHtml(firstName: string): string {
       </ul>
     </div>
     <div style="text-align:center;">
-      <a href="https://pulsepay.com.ng/cards" style="display:inline-block;padding:14px 36px;background:${BRAND.coral};color:#ffffff;border-radius:10px;text-decoration:none;font-size:15px;font-weight:600;">
-        Create My USD Card →
+      <a href="https://pulsepay.com.ng/cards" style="display:inline-block;padding:14px 36px;background:${BRAND.coral};color:#ffffff;border-radius:10px;text-decoration:none;font-size:15px;font-weight:600;">Create My USD Card →
       </a>
     </div>
   </td></tr>`);
@@ -727,12 +936,10 @@ export function ninFailedEmailHtml(firstName: string, reason?: string): string {
   return emailWrapper(`
   <tr><td style="padding:40px 48px 32px;">
     <h1 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#111827;">NIN Verification Failed</h1>
-    <p style="margin:0 0 24px;font-size:15px;color:#6b7280;line-height:1.6;">
-      Hi ${firstName}, we could not verify your NIN. ${reason ? `Reason: ${reason}.` : ""} Please ensure the NIN you provided exactly matches your NIMC records, then try again.
+    <p style="margin:0 0 24px;font-size:15px;color:#6b7280;line-height:1.6;">Hi ${firstName}, we could not verify your NIN. ${reason ? `Reason: ${reason}.` : ""} Please ensure the NIN you provided exactly matches your NIMC records, then try again.
     </p>
     <div style="text-align:center;">
-      <a href="https://pulsepay.com.ng/settings" style="display:inline-block;padding:14px 36px;background:#dc2626;color:#ffffff;border-radius:10px;text-decoration:none;font-size:15px;font-weight:600;">
-        Try Again →
+      <a href="https://pulsepay.com.ng/settings" style="display:inline-block;padding:14px 36px;background:${BRAND.coral};color:#ffffff;border-radius:10px;text-decoration:none;font-size:15px;font-weight:600;">Try Again →
       </a>
     </div>
   </td></tr>`);
@@ -741,19 +948,12 @@ export function ninFailedEmailHtml(firstName: string, reason?: string): string {
 export function kycDocReceivedEmailHtml(firstName: string): string {
   return emailWrapper(`
   <tr><td style="padding:40px 48px 32px;">
-    <div style="text-align:center;margin-bottom:24px;">
-      <div style="display:inline-flex;align-items:center;justify-content:center;width:64px;height:64px;background:#eff6ff;border-radius:50%;">
-        <span style="font-size:32px;">📋</span>
-      </div>
-    </div>
     <h1 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#111827;text-align:center;">Documents Received — Under Review</h1>
-    <p style="margin:0 0 24px;font-size:15px;color:#6b7280;line-height:1.6;text-align:center;">
-      Hi ${firstName}, we've received your identity documents for <strong>Tier 3 verification</strong>. Our compliance team will review them within <strong>1–3 business days</strong>.
+    <p style="margin:0 0 24px;font-size:15px;color:#6b7280;line-height:1.6;text-align:center;">Hi ${firstName}, we've received your identity documents for <strong>Tier 3 verification</strong>. Our compliance team will review them within <strong>1–3 business days</strong>.
     </p>
     <div style="background:#eff6ff;border:1px solid #bfdbfe;border-radius:12px;padding:20px 24px;margin-bottom:24px;">
       <p style="margin:0;font-size:14px;color:#1e40af;line-height:1.6;">
-        📌 <strong>What happens next?</strong><br>
-        You'll receive an email as soon as our team completes the review — usually within 1 business day. No action is required from you right now.
+        <strong>What happens next?</strong><br>You'll receive an email as soon as our team completes the review — usually within 1 business day. No action is required from you right now.
       </p>
     </div>
   </td></tr>`);
@@ -762,17 +962,11 @@ export function kycDocReceivedEmailHtml(firstName: string): string {
 export function kycApprovedEmailHtml(firstName: string): string {
   return emailWrapper(`
   <tr><td style="padding:40px 48px 32px;">
-    <div style="text-align:center;margin-bottom:24px;">
-      <div style="display:inline-flex;align-items:center;justify-content:center;width:64px;height:64px;background:#dcfce7;border-radius:50%;">
-        <span style="font-size:32px;">🌟</span>
-      </div>
-    </div>
     <h1 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#111827;text-align:center;">Account Upgraded to Pro Tier (Tier 3)</h1>
-    <p style="margin:0 0 24px;font-size:15px;color:#6b7280;line-height:1.6;text-align:center;">
-      Hi ${firstName}, your identity documents have been reviewed and approved. Your account is now a <strong>Premium Tier 3</strong> account!
+    <p style="margin:0 0 24px;font-size:15px;color:#6b7280;line-height:1.6;text-align:center;">Hi ${firstName}, your identity documents have been reviewed and approved. Your account is now a <strong>Premium Tier 3</strong> account!
     </p>
     <div style="background:#f0fdf4;border:1px solid #bbf7d0;border-radius:12px;padding:20px 24px;margin-bottom:24px;">
-      <p style="margin:0 0 10px;font-size:14px;font-weight:700;color:#166534;">🎉 Pro Tier benefits:</p>
+      <p style="margin:0 0 10px;font-size:14px;font-weight:700;color:#166534;">Pro Tier benefits:</p>
       <ul style="margin:0;padding-left:20px;font-size:14px;color:#166534;line-height:1.8;">
         <li>Daily transfer limit up to ₦2,000,000</li>
         <li>Unlimited wallet balance</li>
@@ -781,8 +975,7 @@ export function kycApprovedEmailHtml(firstName: string): string {
       </ul>
     </div>
     <div style="text-align:center;">
-      <a href="https://pulsepay.com.ng/dashboard" style="display:inline-block;padding:14px 36px;background:#16a34a;color:#ffffff;border-radius:10px;text-decoration:none;font-size:15px;font-weight:600;">
-        Explore Pro Tier Features →
+      <a href="https://pulsepay.com.ng/dashboard" style="display:inline-block;padding:14px 36px;background:${BRAND.coral};color:#ffffff;border-radius:10px;text-decoration:none;font-size:15px;font-weight:600;">Explore Pro Tier Features →
       </a>
     </div>
   </td></tr>`);
@@ -799,24 +992,16 @@ export function kycApprovedEmailHtml(firstName: string): string {
 export function profileChangeApprovedEmailHtml(firstName: string, summary: string): string {
   return emailWrapper(`
   <tr><td style="padding:40px 48px 32px;">
-    <div style="text-align:center;margin-bottom:24px;">
-      <div style="display:inline-flex;align-items:center;justify-content:center;width:64px;height:64px;background:#dcfce7;border-radius:50%;">
-        <span style="font-size:32px;">&#10004;&#65039;</span>
-      </div>
-    </div>
     <h1 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#111827;text-align:center;">Your details have been updated</h1>
-    <p style="margin:0 0 24px;font-size:15px;color:#6b7280;line-height:1.6;text-align:center;">
-      Hi ${firstName}, we have reviewed and applied the change you asked for.
+    <p style="margin:0 0 24px;font-size:15px;color:#6b7280;line-height:1.6;text-align:center;">Hi ${firstName}, we have reviewed and applied the change you asked for.
     </p>
     <div style="background:#f0fdf4;border:1px solid #bbf7d0;border-radius:12px;padding:20px 24px;margin-bottom:24px;">
       <p style="margin:0 0 8px;font-size:13px;font-weight:700;color:#166534;">What changed</p>
       <p style="margin:0;font-size:14px;color:#166534;line-height:1.7;">${summary}</p>
     </div>
-    <p style="margin:0 0 8px;font-size:13px;color:#6b7280;line-height:1.6;">
-      If you hold a PulsePay card, it will be updated with your new name automatically.
+    <p style="margin:0 0 8px;font-size:13px;color:#6b7280;line-height:1.6;">If you hold a PulsePay card, it will be updated with your new name automatically.
     </p>
-    <p style="margin:0;font-size:13px;color:#6b7280;line-height:1.6;">
-      If you did not request this, <a href="https://pulsepay.com.ng/support" style="color:${BRAND.coralInk};">contact support immediately</a>.
+    <p style="margin:0;font-size:13px;color:#6b7280;line-height:1.6;">If you did not request this, <a href="https://pulsepay.com.ng/support" style="color:${BRAND.coralInk};">contact support immediately</a>.
     </p>
   </td></tr>`);
 }
@@ -830,8 +1015,7 @@ export function profileChangeRejectedEmailHtml(
   return emailWrapper(`
   <tr><td style="padding:40px 48px 32px;">
     <h1 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#111827;">We could not make that change</h1>
-    <p style="margin:0 0 16px;font-size:15px;color:#6b7280;line-height:1.6;">
-      Hi ${firstName}, we reviewed your request to change the following and were not able to approve it:
+    <p style="margin:0 0 16px;font-size:15px;color:#6b7280;line-height:1.6;">Hi ${firstName}, we reviewed your request to change the following and were not able to approve it:
     </p>
     <div style="background:#f9fafb;border:1px solid #e5e7eb;border-radius:12px;padding:16px 20px;margin-bottom:16px;">
       <p style="margin:0;font-size:14px;color:#374151;line-height:1.7;">${summary}</p>
@@ -840,8 +1024,7 @@ export function profileChangeRejectedEmailHtml(
       <p style="margin:0 0 6px;font-size:13px;font-weight:700;color:#92400E;">Why</p>
       <p style="margin:0;font-size:14px;color:#92400E;line-height:1.7;">${reason}</p>
     </div>
-    <p style="margin:0;font-size:13px;color:#6b7280;line-height:1.6;">
-      Nothing on your account has changed. You can submit a new request once you have what is
+    <p style="margin:0;font-size:13px;color:#6b7280;line-height:1.6;">Nothing on your account has changed. You can submit a new request once you have what is
       needed, or <a href="https://pulsepay.com.ng/support" style="color:${BRAND.coralInk};">talk to support</a>.
     </p>
   </td></tr>`);
@@ -851,20 +1034,17 @@ export function kycRejectedEmailHtml(firstName: string, reason: string): string 
   return emailWrapper(`
   <tr><td style="padding:40px 48px 32px;">
     <h1 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#111827;">Document Review — Additional Action Required</h1>
-    <p style="margin:0 0 16px;font-size:15px;color:#6b7280;line-height:1.6;">
-      Hi ${firstName}, unfortunately we were unable to approve your Tier 3 document submission. Here's the feedback from our compliance team:
+    <p style="margin:0 0 16px;font-size:15px;color:#6b7280;line-height:1.6;">Hi ${firstName}, unfortunately we were unable to approve your Tier 3 document submission. Here's the feedback from our compliance team:
     </p>
     <div style="background:#fef2f2;border:1px solid #fecaca;border-radius:10px;padding:16px 20px;margin-bottom:24px;">
       <p style="margin:0;font-size:14px;color:#991b1b;line-height:1.6;">
-        <strong>Reason:</strong> ${reason}
+        <strong>Reason:</strong>${reason}
       </p>
     </div>
-    <p style="margin:0 0 24px;font-size:14px;color:#6b7280;line-height:1.6;">
-      You can re-submit your documents with the corrected information from the <strong>Settings → KYC Verification</strong> page.
+    <p style="margin:0 0 24px;font-size:14px;color:#6b7280;line-height:1.6;">You can re-submit your documents with the corrected information from the <strong>Settings → KYC Verification</strong> page.
     </p>
     <div style="text-align:center;">
-      <a href="https://pulsepay.com.ng/settings" style="display:inline-block;padding:14px 36px;background:${BRAND.coral};color:#ffffff;border-radius:10px;text-decoration:none;font-size:15px;font-weight:600;">
-        Re-submit Documents →
+      <a href="https://pulsepay.com.ng/settings" style="display:inline-block;padding:14px 36px;background:${BRAND.coral};color:#ffffff;border-radius:10px;text-decoration:none;font-size:15px;font-weight:600;">Re-submit Documents →
       </a>
     </div>
   </td></tr>`);
@@ -884,18 +1064,15 @@ export function depositReceivedEmailHtml(opts: {
   return emailWrapper(`
   <tr><td style="padding:40px 48px 32px;">
     <p style="margin:0 0 4px;font-size:15px;color:#6b7280;">Hi ${firstName},</p>
-    <h1 style="margin:0 0 24px;font-size:22px;font-weight:700;color:#111827;">🏦 Bank Deposit Received</h1>
-    ${amountBadge("Amount Credited", formatNaira(amount), "#16a34a")}
-    <table width="100%" cellpadding="0" cellspacing="0">
-      ${detailRow("Source Bank", bankName)}
+    <h1 style="margin:0 0 24px;font-size:22px;font-weight:700;color:#111827;">Bank Deposit Received</h1>${amountBadge("Amount Credited", formatNaira(amount), "#16a34a")}
+    <table width="100%" cellpadding="0" cellspacing="0">${detailRow("Source Bank", bankName)}
       ${detailRow("Account Number", accountNumber)}
       ${detailRow("Reference", reference)}
       ${detailRow("Date & Time", formatDate())}
-      ${detailRow("Status", "✅ Credited")}
+      ${detailRow("Status", "Credited")}
       ${detailRow("New Wallet Balance", formatNaira(newBalance))}
     </table>
-    <p style="margin:24px 0 0;font-size:13px;color:#9ca3af;line-height:1.6;">
-      If you did not initiate this deposit, please contact support immediately.
+    <p style="margin:24px 0 0;font-size:13px;color:#9ca3af;line-height:1.6;">If you did not initiate this deposit, please contact support immediately.
     </p>
   </td></tr>`);
 }
@@ -910,16 +1087,13 @@ export function cardFundedEmailHtml(opts: {
   return emailWrapper(`
   <tr><td style="padding:40px 48px 32px;">
     <p style="margin:0 0 4px;font-size:15px;color:#6b7280;">Hi ${firstName},</p>
-    <h1 style="margin:0 0 24px;font-size:22px;font-weight:700;color:#111827;">💳 Virtual Card Funded</h1>
-    ${amountBadge("Amount Loaded", `$${parseFloat(String(amount)).toFixed(2)}`, "#7c3aed")}
-    <table width="100%" cellpadding="0" cellspacing="0">
-      ${detailRow("Card", `•••• •••• •••• ${cardLast4}`)}
+    <h1 style="margin:0 0 24px;font-size:22px;font-weight:700;color:#111827;">Virtual Card Funded</h1>${amountBadge("Amount Loaded", `$${parseFloat(String(amount)).toFixed(2)}`, "#7c3aed")}
+    <table width="100%" cellpadding="0" cellspacing="0">${detailRow("Card", `•••• •••• •••• ${cardLast4}`)}
       ${detailRow("Date & Time", formatDate())}
-      ${detailRow("Status", "✅ Funded")}
+      ${detailRow("Status", "Funded")}
       ${detailRow("New Card Balance", `$${parseFloat(String(newCardBalance)).toFixed(2)}`)}
     </table>
-    <p style="margin:24px 0 0;font-size:13px;color:#9ca3af;line-height:1.6;">
-      Your card is ready to use for online purchases worldwide.
+    <p style="margin:24px 0 0;font-size:13px;color:#9ca3af;line-height:1.6;">Your card is ready to use for online purchases worldwide.
     </p>
   </td></tr>`);
 }
@@ -935,18 +1109,15 @@ export function cardSpendEmailHtml(opts: {
   return emailWrapper(`
   <tr><td style="padding:40px 48px 32px;">
     <p style="margin:0 0 4px;font-size:15px;color:#6b7280;">Hi ${firstName},</p>
-    <h1 style="margin:0 0 24px;font-size:22px;font-weight:700;color:#111827;">💳 Card Transaction Alert</h1>
-    ${amountBadge("Amount Charged", `$${parseFloat(String(amount)).toFixed(2)}`, "#dc2626")}
-    <table width="100%" cellpadding="0" cellspacing="0">
-      ${detailRow("Merchant", merchant)}
+    <h1 style="margin:0 0 24px;font-size:22px;font-weight:700;color:#111827;">Card Transaction Alert</h1>${amountBadge("Amount Charged", `$${parseFloat(String(amount)).toFixed(2)}`, "#dc2626")}
+    <table width="100%" cellpadding="0" cellspacing="0">${detailRow("Merchant", merchant)}
       ${detailRow("Card", `•••• •••• •••• ${cardLast4}`)}
       ${detailRow("Reference", reference)}
       ${detailRow("Date & Time", formatDate())}
-      ${detailRow("Status", "✅ Approved")}
+      ${detailRow("Status", "Approved")}
     </table>
     <div style="background:#fef9ec;border:1px solid #fde68a;border-radius:10px;padding:14px 18px;margin-top:24px;">
-      <p style="margin:0;font-size:13px;color:#92400e;">
-        ⚠️ Not you? Contact support immediately to freeze your card.
+      <p style="margin:0;font-size:13px;color:#92400e;">Not you? Contact support immediately to freeze your card.
       </p>
     </div>
   </td></tr>`);
@@ -979,31 +1150,26 @@ export function cardCreatedEmailHtml(opts: {
   <tr><td style="padding:40px 48px 32px;">
     <p style="margin:0 0 4px;font-size:15px;color:#6b7280;">Hi ${firstName},</p>
     <h1 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#111827;">Your virtual card is ready</h1>
-    <p style="margin:0 0 24px;font-size:15px;color:#6b7280;line-height:1.6;">
-      Your ${currency} card has been created and is active. You can use it for online payments
+    <p style="margin:0 0 24px;font-size:15px;color:#6b7280;line-height:1.6;">Your ${currency} card has been created and is active. You can use it for online payments
       anywhere ${currency} cards are accepted.
-    </p>
-    ${amountBadge("Starting Balance", `$${parseFloat(String(initialBalance)).toFixed(2)}`, "#7c3aed", "linear-gradient(135deg,#7c3aed 0%,#a855f7 100%)")}
-    <table width="100%" cellpadding="0" cellspacing="0">
-      ${detailRow("Card", `•••• •••• •••• ${cardLast4}`)}
+    </p>${amountBadge("Starting Balance", `$${parseFloat(String(initialBalance)).toFixed(2)}`, "#7c3aed", "linear-gradient(135deg,#7c3aed 0%,#a855f7 100%)")}
+    <table width="100%" cellpadding="0" cellspacing="0">${detailRow("Card", `•••• •••• •••• ${cardLast4}`)}
       ${detailRow("Currency", currency)}
       ${detailRow("Issuance Fee", formatNaira(feeNgn))}
       ${detailRow("Created", formatDate())}
-      ${detailRow("Status", "✅ Active")}
+      ${detailRow("Status", "Active")}
     </table>
     <div style="background:${BRAND.surface};border:1px solid ${BRAND.line};border-radius:10px;padding:16px 20px;margin-top:24px;">
       <p style="margin:0;font-size:13px;color:${BRAND.coralInk};line-height:1.6;">
-        <strong>Keep a balance on it.</strong> A payment attempted against an empty card is
+        <strong>Keep a balance on it.</strong>A payment attempted against an empty card is
         declined by the network and attracts a fee, so top it up before a subscription is due.
       </p>
     </div>
     <div style="text-align:center;margin-top:24px;">
-      <a href="https://pulsepay.com.ng/cards" style="display:inline-block;padding:14px 36px;background:${BRAND.coral};color:#ffffff;border-radius:10px;text-decoration:none;font-size:15px;font-weight:600;">
-        View card details →
+      <a href="https://pulsepay.com.ng/cards" style="display:inline-block;padding:14px 36px;background:${BRAND.coral};color:#ffffff;border-radius:10px;text-decoration:none;font-size:15px;font-weight:600;">View card details →
       </a>
     </div>
-    <p style="margin:20px 0 0;font-size:12px;color:#9ca3af;line-height:1.6;text-align:center;">
-      Your full card number, expiry and CVV are shown in the app only, behind your transaction PIN.
+    <p style="margin:20px 0 0;font-size:12px;color:#9ca3af;line-height:1.6;text-align:center;">Your full card number, expiry and CVV are shown in the app only, behind your transaction PIN.
       We never send them by email.
     </p>
   </td></tr>`,
@@ -1031,25 +1197,20 @@ export function cardCreationFailedEmailHtml(opts: {
   <tr><td style="padding:40px 48px 32px;">
     <p style="margin:0 0 4px;font-size:15px;color:#6b7280;">Hi ${firstName},</p>
     <h1 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#111827;">We couldn't create your card — you've been refunded</h1>
-    <p style="margin:0 0 24px;font-size:15px;color:#6b7280;line-height:1.6;">
-      Your virtual card could not be created, so we have returned the full amount to your
+    <p style="margin:0 0 24px;font-size:15px;color:#6b7280;line-height:1.6;">Your virtual card could not be created, so we have returned the full amount to your
       PulsePay wallet. You have not been charged anything.
-    </p>
-    ${amountBadge("Refunded to Your Wallet", formatNaira(refundedNgn), "#16a34a", "linear-gradient(135deg,#16a34a 0%,#22c55e 100%)")}
-    <table width="100%" cellpadding="0" cellspacing="0">
-      ${detailRow("Wallet Balance", formatNaira(newBalance))}
+    </p>${amountBadge("Refunded to Your Wallet", formatNaira(refundedNgn), "#16a34a", "linear-gradient(135deg,#16a34a 0%,#22c55e 100%)")}
+    <table width="100%" cellpadding="0" cellspacing="0">${detailRow("Wallet Balance", formatNaira(newBalance))}
       ${detailRow("Date & Time", formatDate())}
-      ${detailRow("Status", "✅ Refunded in full")}
-    </table>
-    ${
+      ${detailRow("Status", "Refunded in full")}
+    </table>${
       reason
         ? `<div style="background:#fef2f2;border:1px solid #fecaca;border-radius:10px;padding:16px 20px;margin-top:24px;">
-      <p style="margin:0;font-size:14px;color:#991b1b;line-height:1.6;"><strong>What went wrong:</strong> ${escapeHtml(reason)}</p>
+      <p style="margin:0;font-size:14px;color:#991b1b;line-height:1.6;"><strong>What went wrong:</strong>${escapeHtml(reason)}</p>
     </div>`
         : ""
     }
-    <p style="margin:24px 0 0;font-size:14px;color:#6b7280;line-height:1.6;">
-      You are welcome to try again from the Cards tab. If it fails a second time, reply to this
+    <p style="margin:24px 0 0;font-size:14px;color:#6b7280;line-height:1.6;">You are welcome to try again from the Cards tab. If it fails a second time, reply to this
       email and we will look into it for you.
     </p>
   </td></tr>`,
@@ -1080,20 +1241,18 @@ export function cardFrozenEmailHtml(opts: {
     </div>
     <p style="margin:0 0 4px;font-size:15px;color:#6b7280;">Hi ${firstName},</p>
     <h1 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#111827;">We've paused your card to stop further fees</h1>
-    <p style="margin:0 0 24px;font-size:15px;color:#6b7280;line-height:1.6;">
-      A payment on your card ending <strong>${cardLast4}</strong> was declined because the card
+    <p style="margin:0 0 24px;font-size:15px;color:#6b7280;line-height:1.6;">A payment on your card ending <strong>${cardLast4}</strong> was declined because the card
       balance was too low. Each declined attempt carries a fee, and a merchant will usually keep
       retrying — so we paused the card to stop that happening again.
     </p>
     <div style="background:#f0fdf4;border:1px solid #bbf7d0;border-radius:10px;padding:16px 20px;margin-bottom:24px;">
       <p style="margin:0;font-size:14px;color:#166534;line-height:1.6;">
-        <strong>Your money is safe.</strong> Nothing has been taken from your PulsePay wallet or
+        <strong>Your money is safe.</strong>Nothing has been taken from your PulsePay wallet or
         your card balance${cardBalanceUsd === undefined ? "" : ` of $${parseFloat(String(cardBalanceUsd)).toFixed(2)}`},
         and your account is working normally.
       </p>
     </div>
-    <table width="100%" cellpadding="0" cellspacing="0" style="margin-bottom:24px;">
-      ${detailRow("Card", `•••• •••• •••• ${cardLast4}`)}
+    <table width="100%" cellpadding="0" cellspacing="0" style="margin-bottom:24px;">${detailRow("Card", `•••• •••• •••• ${cardLast4}`)}
       ${detailRow("Paused", formatDate())}
       ${detailRow("Reason", "Declined payment — low card balance")}
     </table>
@@ -1102,8 +1261,7 @@ export function cardFrozenEmailHtml(opts: {
       as soon as the card is funded.
     </p>
     <div style="text-align:center;">
-      <a href="https://pulsepay.com.ng/cards" style="display:inline-block;padding:14px 36px;background:${BRAND.coral};color:#ffffff;border-radius:10px;text-decoration:none;font-size:15px;font-weight:600;">
-        Top up my card →
+      <a href="https://pulsepay.com.ng/cards" style="display:inline-block;padding:14px 36px;background:${BRAND.coral};color:#ffffff;border-radius:10px;text-decoration:none;font-size:15px;font-weight:600;">Top up my card →
       </a>
     </div>
   </td></tr>`,
@@ -1123,22 +1281,19 @@ export function cardUnfrozenEmailHtml(opts: {
   <tr><td style="padding:40px 48px 32px;">
     <p style="margin:0 0 4px;font-size:15px;color:#6b7280;">Hi ${firstName},</p>
     <h1 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#111827;">Your card is active again</h1>
-    <p style="margin:0 0 24px;font-size:15px;color:#6b7280;line-height:1.6;">
-      ${
+    <p style="margin:0 0 24px;font-size:15px;color:#6b7280;line-height:1.6;">${
         automatic
           ? `Your card ending <strong>${cardLast4}</strong> has been reactivated automatically now that it is funded. Online payments will go through as normal.`
           : `Your card ending <strong>${cardLast4}</strong> has been unfrozen and can be used for online payments again.`
       }
     </p>
-    <table width="100%" cellpadding="0" cellspacing="0">
-      ${detailRow("Card", `•••• •••• •••• ${cardLast4}`)}
+    <table width="100%" cellpadding="0" cellspacing="0">${detailRow("Card", `•••• •••• •••• ${cardLast4}`)}
       ${cardBalanceUsd === undefined ? "" : detailRow("Card Balance", `$${parseFloat(String(cardBalanceUsd)).toFixed(2)}`)}
       ${detailRow("Reactivated", formatDate())}
-      ${detailRow("Status", "✅ Active")}
+      ${detailRow("Status", "Active")}
     </table>
     <div style="background:${BRAND.surface};border:1px solid ${BRAND.line};border-radius:10px;padding:16px 20px;margin-top:24px;">
-      <p style="margin:0;font-size:13px;color:${BRAND.coralInk};line-height:1.6;">
-        If a subscription failed while the card was paused, the merchant may need to retry it —
+      <p style="margin:0;font-size:13px;color:${BRAND.coralInk};line-height:1.6;">If a subscription failed while the card was paused, the merchant may need to retry it —
         most do so automatically within a day.
       </p>
     </div>
@@ -1178,15 +1333,12 @@ export function cardDeclineFeeEmailHtml(opts: {
     </div>
     <p style="margin:0 0 4px;font-size:15px;color:#6b7280;">Hi ${firstName},</p>
     <h1 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#111827;">A payment on your card was declined</h1>
-    <p style="margin:0 0 24px;font-size:15px;color:#6b7280;line-height:1.6;">
-      ${merchant ? `<strong>${escapeHtml(merchant)}</strong> tried to charge` : "A payment was attempted on"}
+    <p style="margin:0 0 24px;font-size:15px;color:#6b7280;line-height:1.6;">${merchant ? `<strong>${escapeHtml(merchant)}</strong> tried to charge` : "A payment was attempted on"}
       your card ending <strong>${cardLast4}</strong> and it was declined because the card balance
       was too low. The card network charges a fee for a declined attempt, which has been
       ${charged ? "taken from your wallet" : "added to your account"}.
-    </p>
-    ${amountBadge(charged ? "Decline Fee Charged" : "Decline Fee Owed", formatNaira(feeNgn), "#dc2626", "linear-gradient(135deg,#dc2626 0%,#ef4444 100%)")}
-    <table width="100%" cellpadding="0" cellspacing="0">
-      ${merchant ? detailRow("Merchant", escapeHtml(merchant)) : ""}
+    </p>${amountBadge(charged ? "Decline Fee Charged" : "Decline Fee Owed", formatNaira(feeNgn), "#dc2626", "linear-gradient(135deg,#dc2626 0%,#ef4444 100%)")}
+    <table width="100%" cellpadding="0" cellspacing="0">${merchant ? detailRow("Merchant", escapeHtml(merchant)) : ""}
       ${
         attemptedAmount === null || attemptedAmount === undefined
           ? ""
@@ -1196,13 +1348,11 @@ export function cardDeclineFeeEmailHtml(opts: {
       ${detailRow("Fee", `$${feeUsd.toFixed(2)} (${formatNaira(feeNgn)})`)}
       ${detailRow("Date & Time", formatDate())}
       ${detailRow("Status", charged ? "Fee charged to wallet" : "Fee outstanding")}
-    </table>
-    ${
+    </table>${
       charged
         ? ""
         : `<div style="background:#fffbeb;border:1px solid #fde68a;border-radius:10px;padding:16px 20px;margin-top:24px;">
-      <p style="margin:0;font-size:14px;color:#92400e;line-height:1.6;">
-        Your wallet balance could not cover this fee, so it is recorded as outstanding. It will be
+      <p style="margin:0;font-size:14px;color:#92400e;line-height:1.6;">Your wallet balance could not cover this fee, so it is recorded as outstanding. It will be
         collected automatically the next time you top up — your balance will not go negative.
       </p>
     </div>`
@@ -1248,8 +1398,7 @@ export function brandedNoticeEmailHtml(opts: {
     `
   <tr><td style="padding:40px 48px 32px;">
     <h1 style="margin:0 0 20px;font-size:22px;font-weight:700;color:#111827;line-height:1.35;">${heading}</h1>
-    <div style="font-size:15px;color:#374151;line-height:1.7;">
-      ${bodyHtml}
+    <div style="font-size:15px;color:#374151;line-height:1.7;">${bodyHtml}
     </div>
   </td></tr>`,
     preheader ?? stripTags(bodyHtml).slice(0, 140),
@@ -1279,29 +1428,20 @@ export function lowFloatAlertEmailHtml(opts: {
   const { adminName, currentBalance, threshold } = opts;
   return emailWrapper(`
   <tr><td style="padding:40px 48px 32px;">
-    <div style="text-align:center;margin-bottom:24px;">
-      <div style="display:inline-flex;align-items:center;justify-content:center;width:64px;height:64px;background:#fef2f2;border-radius:50%;">
-        <span style="font-size:32px;">🚨</span>
-      </div>
-    </div>
     <h1 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#dc2626;text-align:center;">LOW PROVIDER FLOAT — ACTION REQUIRED</h1>
-    <p style="margin:0 0 24px;font-size:15px;color:#6b7280;line-height:1.6;text-align:center;">
-      Hi ${adminName}, the corporate card provider float balance has dropped below your alert threshold.
+    <p style="margin:0 0 24px;font-size:15px;color:#6b7280;line-height:1.6;text-align:center;">Hi ${adminName}, the corporate card provider float balance has dropped below your alert threshold.
     </p>
     <div style="background:#fef2f2;border:2px solid #fca5a5;border-radius:12px;padding:20px 24px;margin-bottom:24px;">
-      <table width="100%" cellpadding="0" cellspacing="0">
-        ${detailRow("Current Balance", `$${currentBalance.toFixed(2)}`)}
+      <table width="100%" cellpadding="0" cellspacing="0">${detailRow("Current Balance", `$${currentBalance.toFixed(2)}`)}
         ${detailRow("Alert Threshold", `$${threshold.toFixed(2)}`)}
         ${detailRow("Shortfall", `$${(threshold - currentBalance).toFixed(2)}`)}
         ${detailRow("Time Detected", formatDate())}
       </table>
     </div>
-    <p style="margin:0 0 24px;font-size:14px;color:#dc2626;font-weight:600;text-align:center;">
-      ⚡ Top up the provider float immediately to prevent user card transactions from failing!
+    <p style="margin:0 0 24px;font-size:14px;color:#dc2626;font-weight:600;text-align:center;">Top up the provider float immediately to prevent user card transactions from failing!
     </p>
     <div style="text-align:center;">
-      <a href="https://pulsepay.com.ng/admin" style="display:inline-block;padding:14px 36px;background:#dc2626;color:#ffffff;border-radius:10px;text-decoration:none;font-size:15px;font-weight:600;">
-        Go to Admin Dashboard →
+      <a href="https://pulsepay.com.ng/admin" style="display:inline-block;padding:14px 36px;background:${BRAND.coral};color:#ffffff;border-radius:10px;text-decoration:none;font-size:15px;font-weight:600;">Go to Admin Dashboard →
       </a>
     </div>
   </td></tr>`);
@@ -1316,25 +1456,17 @@ export function reconciliationAlertEmailHtml(opts: {
   const { adminName, date, discrepancyCount, discrepancyAmountNgn } = opts;
   return emailWrapper(`
   <tr><td style="padding:40px 48px 32px;">
-    <div style="text-align:center;margin-bottom:24px;">
-      <div style="display:inline-flex;align-items:center;justify-content:center;width:64px;height:64px;background:#fef9ec;border-radius:50%;">
-        <span style="font-size:32px;">⚠️</span>
-      </div>
-    </div>
     <h1 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#92400e;text-align:center;">Ledger Discrepancy Detected</h1>
-    <p style="margin:0 0 24px;font-size:15px;color:#6b7280;line-height:1.6;text-align:center;">
-      Hi ${adminName}, the nightly reconciliation engine for <strong>${date}</strong> has detected mismatches between gateway settlements and wallet records.
+    <p style="margin:0 0 24px;font-size:15px;color:#6b7280;line-height:1.6;text-align:center;">Hi ${adminName}, the nightly reconciliation engine for <strong>${date}</strong> has detected mismatches between gateway settlements and wallet records.
     </p>
     <div style="background:#fef9ec;border:2px solid #fde68a;border-radius:12px;padding:20px 24px;margin-bottom:24px;">
-      <table width="100%" cellpadding="0" cellspacing="0">
-        ${detailRow("Discrepancies Found", discrepancyCount.toString())}
+      <table width="100%" cellpadding="0" cellspacing="0">${detailRow("Discrepancies Found", discrepancyCount.toString())}
         ${detailRow("Total Mismatch Amount", formatNaira(discrepancyAmountNgn))}
         ${detailRow("Date Detected", date)}
       </table>
     </div>
     <div style="text-align:center;">
-      <a href="https://pulsepay.com.ng/admin" style="display:inline-block;padding:14px 36px;background:#d97706;color:#ffffff;border-radius:10px;text-decoration:none;font-size:15px;font-weight:600;">
-        View Reconciliation Report →
+      <a href="https://pulsepay.com.ng/admin" style="display:inline-block;padding:14px 36px;background:${BRAND.coral};color:#ffffff;border-radius:10px;text-decoration:none;font-size:15px;font-weight:600;">View Reconciliation Report →
       </a>
     </div>
   </td></tr>`);
@@ -1360,7 +1492,7 @@ export function adminInviteEmailHtml(opts: { inviterName: string; email: string;
     .ftr{padding:20px 32px;background:#f8fafc;border-top:1px solid #e2e8f0;font-size:12px;color:#94a3b8;text-align:center;}
   </style></head><body>
     <div class="wrap">
-      <div class="hdr"><div class="hdr-logo">⚡ Pulse<span>Pay</span></div></div>
+      <div class="hdr"><div class="hdr-logo">Pulse<span>Pay</span></div></div>
       <div class="body">
         <div class="badge">${roleBadge} Invitation</div>
         <h2>You've been invited to the Admin Console</h2>
@@ -1385,16 +1517,14 @@ export function loginAlertEmailHtml(firstName: string, userAgent: string, ip: st
     <h2 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#111827;">New Login Detected</h2>
     <p style="margin:0 0 24px;color:#6b7280;font-size:15px;">Hi ${firstName}, we noticed a new sign-in to your PulsePay account.</p>
     <div style="background:#fef3c7;border:2px solid #fde68a;border-radius:12px;padding:20px 24px;margin-bottom:24px;">
-      <table width="100%" cellpadding="0" cellspacing="0">
-        ${detailRow("Time", time)}
+      <table width="100%" cellpadding="0" cellspacing="0">${detailRow("Time", time)}
         ${detailRow("Device / Browser", userAgent.slice(0, 80))}
         ${detailRow("IP Address", ip)}
       </table>
     </div>
     <p style="margin:0 0 16px;color:#6b7280;font-size:14px;line-height:1.6;">If this was you, no action is needed. If you don't recognise this activity, please change your password immediately and contact support.</p>
     <div style="text-align:center;">
-      <a href="https://pulsepay.com.ng/support" style="display:inline-block;padding:14px 36px;background:#dc2626;color:#ffffff;border-radius:10px;text-decoration:none;font-size:14px;font-weight:600;">
-        Report Suspicious Activity &rarr;
+      <a href="https://pulsepay.com.ng/support" style="display:inline-block;padding:14px 36px;background:${BRAND.coral};color:#ffffff;border-radius:10px;text-decoration:none;font-size:14px;font-weight:600;">Report Suspicious Activity &rarr;
       </a>
     </div>
   </td></tr>`);
@@ -1410,15 +1540,13 @@ export function passwordChangedEmailHtml(firstName: string, time: string, method
     <h2 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#111827;">Password Changed Successfully</h2>
     <p style="margin:0 0 24px;color:#6b7280;font-size:15px;">Hi ${firstName}, your PulsePay password was successfully changed.</p>
     <div style="background:#f0fdf4;border:2px solid #bbf7d0;border-radius:12px;padding:20px 24px;margin-bottom:24px;">
-      <table width="100%" cellpadding="0" cellspacing="0">
-        ${detailRow("Changed At", time)}
+      <table width="100%" cellpadding="0" cellspacing="0">${detailRow("Changed At", time)}
         ${detailRow("Method", method)}
       </table>
     </div>
     <p style="margin:0 0 16px;color:#6b7280;font-size:14px;line-height:1.6;">If you did not make this change, please contact our support team immediately to secure your account. We recommend enabling two-factor authentication for added security.</p>
     <div style="text-align:center;">
-      <a href="https://pulsepay.com.ng/support" style="display:inline-block;padding:14px 36px;background:#dc2626;color:#ffffff;border-radius:10px;text-decoration:none;font-size:14px;font-weight:600;">
-        Contact Support &rarr;
+      <a href="https://pulsepay.com.ng/support" style="display:inline-block;padding:14px 36px;background:${BRAND.coral};color:#ffffff;border-radius:10px;text-decoration:none;font-size:14px;font-weight:600;">Contact Support &rarr;
       </a>
     </div>
   </td></tr>`);
@@ -1434,15 +1562,13 @@ export function accountLockedEmailHtml(firstName: string, reason: string, until:
     <h2 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#dc2626;">Account Temporarily Locked</h2>
     <p style="margin:0 0 24px;color:#6b7280;font-size:15px;">Hi ${firstName}, your PulsePay account has been temporarily locked for your security.</p>
     <div style="background:#fef2f2;border:2px solid #fecaca;border-radius:12px;padding:20px 24px;margin-bottom:24px;">
-      <table width="100%" cellpadding="0" cellspacing="0">
-        ${detailRow("Reason", reason)}
+      <table width="100%" cellpadding="0" cellspacing="0">${detailRow("Reason", reason)}
         ${detailRow("Locked Until", until)}
       </table>
     </div>
     <p style="margin:0 0 16px;color:#6b7280;font-size:14px;line-height:1.6;">If you believe this is an error or need immediate assistance, please contact our support team. Your account will be automatically unlocked after the specified duration.</p>
     <div style="text-align:center;">
-      <a href="https://pulsepay.com.ng/support" style="display:inline-block;padding:14px 36px;background:${BRAND.coral};color:#ffffff;border-radius:10px;text-decoration:none;font-size:14px;font-weight:600;">
-        Contact Support &rarr;
+      <a href="https://pulsepay.com.ng/support" style="display:inline-block;padding:14px 36px;background:${BRAND.coral};color:#ffffff;border-radius:10px;text-decoration:none;font-size:14px;font-weight:600;">Contact Support &rarr;
       </a>
     </div>
   </td></tr>`);
@@ -1457,16 +1583,14 @@ export function debitAlertEmailHtml(opts: { firstName: string; amount: number; d
       <span style="font-size:12px;font-weight:700;color:#991b1b;text-transform:uppercase;letter-spacing:0.05em;">Debit Alert</span>
     </div>
     <h2 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#111827;">Debit Alert</h2>
-    <p style="margin:0 0 24px;color:#6b7280;font-size:15px;">Hi ${firstName}, a debit has been made on your PulsePay wallet.</p>
-    ${amountBadge("Amount Debited", formatNaira(amount), "#dc2626", "linear-gradient(135deg,#dc2626 0%,#ef4444 100%)")}
-    <table width="100%" cellpadding="0" cellspacing="0" style="margin:0 0 24px;">
-      ${detailRow("Description", description)}
+    <p style="margin:0 0 24px;color:#6b7280;font-size:15px;">Hi ${firstName}, a debit has been made on your PulsePay wallet.</p>${amountBadge("Amount Debited", formatNaira(amount), "#dc2626", "linear-gradient(135deg,#dc2626 0%,#ef4444 100%)")}
+    <table width="100%" cellpadding="0" cellspacing="0" style="margin:0 0 24px;">${detailRow("Description", description)}
       ${detailRow("New Balance", formatNaira(newBalance))}
       ${detailRow("Time", time || formatDate())}
     </table>
     <div style="background:#fffbeb;border:1px solid #fde68a;border-radius:8px;padding:14px 18px;margin-bottom:16px;">
       <p style="margin:0;font-size:13px;color:#92400e;line-height:1.5;">
-        <strong>Didn't authorise this?</strong> If you did not make this transaction, please contact our support team immediately or freeze your account from the app.
+        <strong>Didn't authorise this?</strong>If you did not make this transaction, please contact our support team immediately or freeze your account from the app.
       </p>
     </div>
   </td></tr>`);
@@ -1481,16 +1605,14 @@ export function creditAlertEmailHtml(opts: { firstName: string; amount: number; 
       <span style="font-size:12px;font-weight:700;color:#166534;text-transform:uppercase;letter-spacing:0.05em;">Credit Alert</span>
     </div>
     <h2 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#111827;">Credit Alert</h2>
-    <p style="margin:0 0 24px;color:#6b7280;font-size:15px;">Hi ${firstName}, your PulsePay wallet has been credited.</p>
-    ${amountBadge("Amount Credited", formatNaira(amount), "#16a34a", "linear-gradient(135deg,#16a34a 0%,#22c55e 100%)")}
-    <table width="100%" cellpadding="0" cellspacing="0" style="margin:0 0 24px;">
-      ${detailRow("Description", description)}
+    <p style="margin:0 0 24px;color:#6b7280;font-size:15px;">Hi ${firstName}, your PulsePay wallet has been credited.</p>${amountBadge("Amount Credited", formatNaira(amount), "#16a34a", "linear-gradient(135deg,#16a34a 0%,#22c55e 100%)")}
+    <table width="100%" cellpadding="0" cellspacing="0" style="margin:0 0 24px;">${detailRow("Description", description)}
       ${detailRow("New Balance", formatNaira(newBalance))}
       ${detailRow("Time", time || formatDate())}
     </table>
     <div style="background:#f0fdf4;border:1px solid #bbf7d0;border-radius:8px;padding:14px 18px;margin-bottom:16px;">
       <p style="margin:0;font-size:13px;color:#166534;line-height:1.5;">
-        <strong>Not expecting this credit?</strong> If you are unsure about this transaction, please contact our support team for clarification.
+        <strong>Not expecting this credit?</strong>If you are unsure about this transaction, please contact our support team for clarification.
       </p>
     </div>
   </td></tr>`);
@@ -1511,21 +1633,18 @@ export function largeTxAlertEmailHtml(opts: { firstName: string; amount: number;
       <span style="font-size:12px;font-weight:700;color:#9a3412;text-transform:uppercase;letter-spacing:0.05em;">Large Transaction</span>
     </div>
     <h2 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#111827;">&#9888;&#65039; Large Transaction Alert</h2>
-    <p style="margin:0 0 24px;color:#6b7280;font-size:15px;">Hi ${firstName}, a large transaction occurred on your account. Please verify this was authorised by you.</p>
-    ${amountBadge(label, formatNaira(amount), solid, gradient)}
-    <table width="100%" cellpadding="0" cellspacing="0" style="margin:0 0 24px;">
-      ${detailRow("Description", description)}
+    <p style="margin:0 0 24px;color:#6b7280;font-size:15px;">Hi ${firstName}, a large transaction occurred on your account. Please verify this was authorised by you.</p>${amountBadge(label, formatNaira(amount), solid, gradient)}
+    <table width="100%" cellpadding="0" cellspacing="0" style="margin:0 0 24px;">${detailRow("Description", description)}
       ${detailRow("New Balance", formatNaira(newBalance))}
       ${detailRow("Time", formatDate())}
     </table>
     <div style="background:#fef2f2;border:1px solid #fecaca;border-radius:8px;padding:14px 18px;margin-bottom:20px;">
       <p style="margin:0;font-size:13px;color:#991b1b;line-height:1.5;">
-        <strong>Important:</strong> If you did not authorise this transaction, report it immediately using the button below.
+        <strong>Important:</strong>If you did not authorise this transaction, report it immediately using the button below.
       </p>
     </div>
     <div style="text-align:center;">
-      <a href="https://pulsepay.com.ng/support" style="display:inline-block;padding:14px 36px;background:#dc2626;color:#ffffff;border-radius:10px;text-decoration:none;font-size:14px;font-weight:600;">
-        Report Suspicious Activity &rarr;
+      <a href="https://pulsepay.com.ng/support" style="display:inline-block;padding:14px 36px;background:${BRAND.coral};color:#ffffff;border-radius:10px;text-decoration:none;font-size:14px;font-weight:600;">Report Suspicious Activity &rarr;
       </a>
     </div>
   </td></tr>`);
@@ -1605,12 +1724,10 @@ export function accountStatementEmailHtml(opts: {
   const content = `
   <tr><td style="padding:40px 48px 24px;">
     <div style="display:inline-flex;align-items:center;gap:8px;background:#eff6ff;border:1px solid #bfdbfe;border-radius:8px;padding:6px 14px;margin-bottom:20px;">
-      <span style="font-size:13px;">📊</span>
       <span style="font-size:12px;font-weight:700;color:#1e40af;text-transform:uppercase;letter-spacing:0.05em;">Account Statement</span>
     </div>
     <h1 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#111827;">Statement for ${monthName} ${year}</h1>
-    <p style="margin:0 0 24px;font-size:15px;color:#6b7280;line-height:1.6;">
-      Hi ${firstName}, here is your account statement for the requested period.
+    <p style="margin:0 0 24px;font-size:15px;color:#6b7280;line-height:1.6;">Hi ${firstName}, here is your account statement for the requested period.
     </p>
 
     <!-- Account details -->
@@ -1670,15 +1787,13 @@ export function accountStatementEmailHtml(opts: {
             <th style="padding:12px 8px;text-align:center;font-size:11px;color:#6b7280;font-weight:600;border-bottom:1px solid #e5e7eb;">Status</th>
           </tr>
         </thead>
-        <tbody>
-          ${txns.length === 0 ? emptyState : rows}
+        <tbody>${txns.length === 0 ? emptyState : rows}
         </tbody>
       </table>
     </div>
 
     <!-- Transaction count -->
-    <p style="margin:16px 0 0;font-size:12px;color:#9ca3af;text-align:right;">
-      Total transactions: <strong>${txns.length}</strong>
+    <p style="margin:16px 0 0;font-size:12px;color:#9ca3af;text-align:right;">Total transactions: <strong>${txns.length}</strong>
     </p>
   </td></tr>`;
 
@@ -1703,23 +1818,19 @@ export function accountClosureRequestedEmailHtml(firstName: string, effectiveDat
       <span style="font-size:12px;font-weight:700;color:#92400e;text-transform:uppercase;letter-spacing:0.05em;">Closure Scheduled</span>
     </div>
     <h2 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#111827;">Your account is scheduled to close</h2>
-    <p style="margin:0 0 20px;color:#6b7280;font-size:15px;">
-      Hi ${firstName}, we received a request to close your PulsePay account.
+    <p style="margin:0 0 20px;color:#6b7280;font-size:15px;">Hi ${firstName}, we received a request to close your PulsePay account.
       It will remain open until <strong style="color:#111827;">${effectiveDate}</strong>.
     </p>
     <div style="background:#fef2f2;border:2px solid #fecaca;border-radius:12px;padding:20px 24px;margin-bottom:24px;">
       <p style="margin:0 0 8px;font-size:15px;font-weight:700;color:#991b1b;">Didn't ask for this?</p>
-      <p style="margin:0;color:#7f1d1d;font-size:14px;line-height:1.6;">
-        Sign in and choose <strong>Keep my account</strong> to cancel immediately, then
+      <p style="margin:0;color:#7f1d1d;font-size:14px;line-height:1.6;">Sign in and choose <strong>Keep my account</strong> to cancel immediately, then
         change your password. If you cannot sign in, contact support straight away.
       </p>
     </div>
-    <p style="margin:0 0 8px;color:#6b7280;font-size:14px;line-height:1.6;">
-      After that date you will no longer be able to sign in, and we will erase your
+    <p style="margin:0 0 8px;color:#6b7280;font-size:14px;line-height:1.6;">After that date you will no longer be able to sign in, and we will erase your
       contact details and profile.
     </p>
-    <p style="margin:0;color:#6b7280;font-size:14px;line-height:1.6;">
-      We are required to keep records of your past transactions and identity checks
+    <p style="margin:0;color:#6b7280;font-size:14px;line-height:1.6;">We are required to keep records of your past transactions and identity checks
       for a period set by financial regulation, even after your account closes.
       Those records are kept secure, are not used to contact you, and are erased
       once that period expires.
@@ -1760,14 +1871,11 @@ export function vaultWithdrawalScheduledEmailHtml(opts: {
   return emailWrapper(`
   <tr><td style="padding:40px 48px 32px;">
     <p style="margin:0 0 4px;font-size:15px;color:#6b7280;">Hi ${escapeHtml(firstName) || "there"},</p>
-    <h1 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#111827;">🔒 Vault withdrawal on its way</h1>
-    <p style="margin:0 0 4px;font-size:15px;color:#6b7280;line-height:1.6;">
-      We've started a withdrawal from your <strong style="color:#111827;">${escapeHtml(vaultName)}</strong> vault.
+    <h1 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#111827;">Vault withdrawal on its way</h1>
+    <p style="margin:0 0 4px;font-size:15px;color:#6b7280;line-height:1.6;">We've started a withdrawal from your <strong style="color:#111827;">${escapeHtml(vaultName)}</strong> vault.
       It will reach your wallet in about <strong style="color:#111827;">${holdMinutes} minutes</strong> — around ${escapeHtml(arrivesAt)}.
-    </p>
-    ${amountBadge("Arriving in your wallet", formatNaira(net), BRAND.coral)}
-    <table width="100%" cellpadding="0" cellspacing="0">
-      ${detailRow("Vault", escapeHtml(vaultName))}
+    </p>${amountBadge("Arriving in your wallet", formatNaira(net), BRAND.coral)}
+    <table width="100%" cellpadding="0" cellspacing="0">${detailRow("Vault", escapeHtml(vaultName))}
       ${detailRow("Amount taken from vault", formatNaira(gross))}
       ${penalty > 0 ? detailRow("Early-break penalty", `− ${formatNaira(penalty)}`) : ""}
       ${detailRow("You'll receive", formatNaira(net))}
@@ -1776,14 +1884,12 @@ export function vaultWithdrawalScheduledEmailHtml(opts: {
     </table>
     <div style="background:#fef2f2;border:2px solid #fecaca;border-radius:12px;padding:20px 24px;margin:24px 0 0;">
       <p style="margin:0 0 8px;font-size:15px;font-weight:700;color:#991b1b;">Didn't do this? You can still stop it.</p>
-      <p style="margin:0;color:#7f1d1d;font-size:14px;line-height:1.6;">
-        The money has left the vault but has <strong>not</strong> been paid out yet. Open PulsePay,
+      <p style="margin:0;color:#7f1d1d;font-size:14px;line-height:1.6;">The money has left the vault but has <strong>not</strong> been paid out yet. Open PulsePay,
         go to <strong>Vault</strong> and tap <strong>Cancel withdrawal</strong> — the full
         ${formatNaira(gross)} goes straight back into your vault and no penalty is charged.
         After ${escapeHtml(arrivesAt)} the payment completes and cannot be undone.
       </p>
-      <p style="margin:12px 0 0;color:#7f1d1d;font-size:14px;line-height:1.6;">
-        If you cannot sign in, contact support immediately and change your password.
+      <p style="margin:12px 0 0;color:#7f1d1d;font-size:14px;line-height:1.6;">If you cannot sign in, contact support immediately and change your password.
       </p>
     </div>
   </td></tr>`);
@@ -1802,22 +1908,17 @@ export function vaultWithdrawalSettledEmailHtml(opts: {
   return emailWrapper(`
   <tr><td style="padding:40px 48px 32px;">
     <p style="margin:0 0 4px;font-size:15px;color:#6b7280;">Hi ${escapeHtml(firstName) || "there"},</p>
-    <h1 style="margin:0 0 24px;font-size:22px;font-weight:700;color:#111827;">✅ Your vault money has arrived</h1>
-    ${amountBadge("Credited to your wallet", formatNaira(net), "#16a34a")}
-    <table width="100%" cellpadding="0" cellspacing="0">
-      ${detailRow("Vault", escapeHtml(vaultName))}
+    <h1 style="margin:0 0 24px;font-size:22px;font-weight:700;color:#111827;">Your vault money has arrived</h1>${amountBadge("Credited to your wallet", formatNaira(net), "#16a34a")}
+    <table width="100%" cellpadding="0" cellspacing="0">${detailRow("Vault", escapeHtml(vaultName))}
       ${detailRow("Amount from vault", formatNaira(gross))}
       ${penalty > 0 ? detailRow("Early-break penalty", `− ${formatNaira(penalty)}`) : ""}
       ${detailRow("Date & Time", formatDate())}
-      ${detailRow("Status", "✅ Completed")}
+      ${detailRow("Status", "Completed")}
       ${detailRow("Wallet Balance", formatNaira(newBalance))}
-    </table>
-    ${penalty > 0 ? `<p style="margin:20px 0 0;font-size:13px;color:#6b7280;line-height:1.6;">
-      Your statement shows this as two lines — the full ${formatNaira(gross)} coming back from your
+    </table>${penalty > 0 ? `<p style="margin:20px 0 0;font-size:13px;color:#6b7280;line-height:1.6;">Your statement shows this as two lines — the full ${formatNaira(gross)} coming back from your
       vault, and the ${formatNaira(penalty)} early-break penalty — so the figures add up.
     </p>` : ""}
-    <p style="margin:24px 0 0;font-size:13px;color:#9ca3af;line-height:1.6;">
-      If you did not authorise this withdrawal, please contact support immediately.
+    <p style="margin:24px 0 0;font-size:13px;color:#9ca3af;line-height:1.6;">If you did not authorise this withdrawal, please contact support immediately.
     </p>
   </td></tr>`);
 }
@@ -1834,24 +1935,19 @@ export function vaultWithdrawalCancelledEmailHtml(opts: {
   return emailWrapper(`
   <tr><td style="padding:40px 48px 32px;">
     <p style="margin:0 0 4px;font-size:15px;color:#6b7280;">Hi ${escapeHtml(firstName) || "there"},</p>
-    <h1 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#111827;">↩️ Vault withdrawal cancelled</h1>
-    <p style="margin:0 0 4px;font-size:15px;color:#6b7280;line-height:1.6;">
-      ${bySupport
+    <h1 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#111827;">Vault withdrawal cancelled</h1>
+    <p style="margin:0 0 4px;font-size:15px;color:#6b7280;line-height:1.6;">${bySupport
         ? "Our support team stopped this withdrawal before it was paid out."
         : "You stopped this withdrawal before it was paid out."}
       Nothing left your vault and no penalty was charged.
-    </p>
-    ${amountBadge("Back in your vault", formatNaira(gross), BRAND.coral)}
-    <table width="100%" cellpadding="0" cellspacing="0">
-      ${detailRow("Vault", escapeHtml(vaultName))}
+    </p>${amountBadge("Back in your vault", formatNaira(gross), BRAND.coral)}
+    <table width="100%" cellpadding="0" cellspacing="0">${detailRow("Vault", escapeHtml(vaultName))}
       ${detailRow("Amount restored", formatNaira(gross))}
       ${detailRow("Cancelled", formatDate())}
       ${detailRow("Penalty charged", "None")}
-    </table>
-    ${bySupport ? `<div style="background:#fef2f2;border:2px solid #fecaca;border-radius:12px;padding:20px 24px;margin:24px 0 0;">
+    </table>${bySupport ? `<div style="background:#fef2f2;border:2px solid #fecaca;border-radius:12px;padding:20px 24px;margin:24px 0 0;">
       <p style="margin:0 0 8px;font-size:15px;font-weight:700;color:#991b1b;">Why did support stop it?</p>
-      <p style="margin:0;color:#7f1d1d;font-size:14px;line-height:1.6;">
-        Usually because the withdrawal looked like it might not have come from you. If you
+      <p style="margin:0;color:#7f1d1d;font-size:14px;line-height:1.6;">Usually because the withdrawal looked like it might not have come from you. If you
         <strong>did</strong> mean to withdraw, sign in and try again. If you did not, change your
         password now and contact us.
       </p>
@@ -1921,25 +2017,20 @@ export function statementDeliveryEmailHtml(opts: {
 
     <div style="padding:28px 30px">
       <p style="margin:0 0 6px;color:#111827;font-size:15px">Hi ${escapeHtml(opts.customerName)},</p>
-      <p style="margin:0 0 20px;color:#374151;font-size:14px;line-height:1.6">
-        Your statement of account for <strong>${escapeHtml(opts.periodLabel)}</strong> is attached
+      <p style="margin:0 0 20px;color:#374151;font-size:14px;line-height:1.6">Your statement of account for <strong>${escapeHtml(opts.periodLabel)}</strong> is attached
         as a PDF.${opts.accountNumber ? ` It covers account ${escapeHtml(opts.accountNumber)}.` : ""}
       </p>
-      <p style="margin:0 0 20px;color:#374151;font-size:14px;line-height:1.6">
-        It lists every transaction for the period, your opening and closing balances,
+      <p style="margin:0 0 20px;color:#374151;font-size:14px;line-height:1.6">It lists every transaction for the period, your opening and closing balances,
         and a verification code anyone you give it to can check against our records.
       </p>
 
-      <p style="margin:0;color:#6B7280;font-size:12px;line-height:1.6">
-        You requested this statement in the PulsePay app, and we sent it only to the
+      <p style="margin:0;color:#6B7280;font-size:12px;line-height:1.6">You requested this statement in the PulsePay app, and we sent it only to the
         email address registered on your account. If anything on it looks wrong,
         contact us through Support in the app.
       </p>
     </div>
 
-    <div style="padding:16px 30px;background:#F9FAFB;border-top:1px solid #E5E7EB;color:#6B7280;font-size:11px;line-height:1.6">
-      PulsePay NG &middot; RC: 9753253<br/>
-      ENICEHQ, Abuja, Nigeria &middot; info@pulsepay.com.ng &middot; pulsepay.com.ng
+    <div style="padding:16px 30px;background:#F9FAFB;border-top:1px solid #E5E7EB;color:#6B7280;font-size:11px;line-height:1.6">PulsePay NG &middot; RC: 9753253<br/>ENICEHQ, Abuja, Nigeria &middot; info@pulsepay.com.ng &middot; pulsepay.com.ng
     </div>
   </div>`;
 }
