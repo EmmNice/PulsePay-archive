@@ -672,9 +672,22 @@ describe('the correction form on the mobile screen', () => {
     expect(withdrawBody).toContain('setRequestDoc(null)');
   });
 
+  it('clears the LETTER too, so the next request cannot reuse an old instruction', () => {
+    /*
+     * Stricter than the proof for a reason. A retained proof would be the wrong evidence; a retained
+     * letter would be the previous request's INSTRUCTION, authorising a spelling the customer is no
+     * longer asking for.
+     */
+    const submitBody = screen.slice(
+      screen.indexOf('const submitRequest = useMutation'),
+      screen.indexOf('const withdrawRequest = useMutation'),
+    );
+    expect(submitBody).toContain('setRequestLetter(null)');
+  });
+
   it('validates a picked file before accepting it into state', () => {
     const picker = screen.slice(
-      screen.indexOf('const attachProof = async'),
+      screen.indexOf('const attachDocument = async'),
       screen.indexOf('const pickPhoto = async'),
     );
     expect(picker.length).toBeGreaterThan(0);
@@ -684,14 +697,44 @@ describe('the correction form on the mobile screen', () => {
     expect(picker.indexOf('validateDocument(picked')).toBeLessThan(picker.indexOf('setRequestDoc(picked)'));
   });
 
+  it('validates the letter with the letter rule, not the proof rule', () => {
+    /*
+     * One picker serves both attachments, so the branch that chooses the validator is what stops a
+     * letter being checked against `requestDocType` — which would demand a document TYPE the letter
+     * does not have and refuse every letter.
+     */
+    const picker = screen.slice(
+      screen.indexOf('const attachDocument = async'),
+      screen.indexOf('const pickPhoto = async'),
+    );
+    expect(picker).toContain('validateAuthorisationLetter(picked)');
+    expect(picker).toContain('setRequestLetter(picked)');
+    expect(picker.indexOf('validateAuthorisationLetter(picked)')).toBeLessThan(
+      picker.indexOf('setRequestLetter(picked)'),
+    );
+  });
+
   it('asks for camera and library permission before opening either', () => {
     const picker = screen.slice(
-      screen.indexOf('const attachProof = async'),
+      screen.indexOf('const attachDocument = async'),
       screen.indexOf('const pickPhoto = async'),
     );
     expect(picker).toContain('requestCameraPermissionsAsync');
     expect(picker).toContain('requestMediaLibraryPermissionsAsync');
     expect(picker.indexOf('permission.granted')).toBeLessThan(picker.indexOf('launchCameraAsync'));
+  });
+
+  it('refuses to submit without the letter, on the client as well as the server', () => {
+    /*
+     * The button is disabled by `firstProblem`, but the mutation guards too: a disabled button is a
+     * render-time promise and this is the code that actually builds the request.
+     */
+    const submitBody = screen.slice(
+      screen.indexOf('const submitRequest = useMutation'),
+      screen.indexOf('const withdrawRequest = useMutation'),
+    );
+    expect(submitBody).toContain('if (!requestLetter)');
+    expect(screen).toContain('validateAuthorisationLetter(requestLetter)');
   });
 
   it('never hardcodes the accepted formats', () => {

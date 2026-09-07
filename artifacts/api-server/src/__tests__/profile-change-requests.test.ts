@@ -296,8 +296,18 @@ describe("a BVN-owned date of birth", () => {
     expect(result.ok).toBe(false);
     if (!result.ok) {
       expect(result.field).toBe("dateOfBirth");
-      // Names the actual remedy rather than just refusing.
-      expect(result.message).toContain("bank");
+      /*
+       * Names the actual remedy rather than just refusing — and names it PRECISELY.
+       *
+       * This used to assert the word "bank", which the message satisfied with "correct it with your
+       * bank first". That reads as PulsePay relaying a message on behalf of one, which is the
+       * framing removed throughout this flow. A BVN date of birth genuinely is corrected elsewhere
+       * — at the enrolment — and pretending otherwise would leave the customer stuck, so the
+       * assertion moved to the specific instruction instead of the vague noun.
+       */
+      expect(result.message).toMatch(/BVN/);
+      expect(result.message).toMatch(/where you enrolled/i);
+      expect(result.message).not.toMatch(/your bank\b/i);
     }
   });
 
@@ -445,14 +455,30 @@ describe("the endpoints", () => {
     const handler = submitHandler();
     expect(handler, "the submit route could not be located").not.toBe("");
 
-    expect(handler).toContain('kycUpload.single("document")');
+    /*
+     * `.fields([...])`, not `.single("document")`.
+     *
+     * A second file arrived — the customer's signed letter of authorisation — and multer can only
+     * parse the body once, so the two cannot be two `.single` calls. The field NAMES are the
+     * contract with both clients and are asserted here because getting one wrong means the file
+     * arrives as `undefined` and the customer is told they forgot to attach it.
+     */
+    expect(handler).toContain('{ name: "document", maxCount: 1 }');
+    expect(handler).toContain('{ name: "authorisationLetter", maxCount: 1 }');
+    expect(handler).not.toContain('kycUpload.single("document")');
+
     expect(handler).toContain("SUPPORTING_DOCUMENT_REQUIRED_CODE");
+    expect(handler).toContain("AUTHORISATION_LETTER_REQUIRED_CODE");
     expect(handler).toContain("StorageService.putKycDocument");
     expect(handler).toContain("documentKey");
     expect(handler).toContain("documentType");
+    expect(handler).toContain("authorisationLetterKey");
 
-    // Stored BEFORE the insert, not after.
+    // Both stored BEFORE the insert, not after.
     expect(handler.indexOf("StorageService.putKycDocument")).toBeLessThan(
+      handler.indexOf(".insert(profileChangeRequests)"),
+    );
+    expect(handler.lastIndexOf("StorageService.putKycDocument")).toBeLessThan(
       handler.indexOf(".insert(profileChangeRequests)"),
     );
   });

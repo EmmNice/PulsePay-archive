@@ -85,8 +85,6 @@ export default function NameChange() {
             lastName: user?.lastName ?? null,
             dateOfBirth: (user as any)?.dateOfBirth ?? null,
           }}
-          /* The default for the consent — the address the bank will use to confirm the request. */
-          accountEmail={user?.email ?? null}
           /*
            * The pending-name columns, passed in rather than re-queried: this page already holds the
            * auth user, and a second source for "what is this customer's name" is how the header and

@@ -300,8 +300,18 @@ export function validateChangeRequest(input: {
           ok: false,
           field,
           message:
+            /*
+             * Names WHERE the BVN record is corrected, not "your bank".
+             *
+             * This is one place a customer genuinely does have to go elsewhere: a BVN date of birth
+             * is the national record, corrected at the branch where it was enrolled, and PulsePay
+             * cannot change it at all. Pretending otherwise would leave them stuck. What it must not
+             * do is say "your bank" as though PulsePay were relaying a message on behalf of one —
+             * so it names the enrolment, which is both accurate and actionable.
+             */
             "Your date of birth comes from your BVN record and cannot be changed here. " +
-            "Please correct it with your bank first — it will update automatically afterwards.",
+            "Please have it corrected where you enrolled your BVN — it will update automatically " +
+            "afterwards.",
         };
       }
       // The same validator onboarding uses, rather than a second copy of "is this a plausible
@@ -561,47 +571,45 @@ export function waitingDays(createdAt: Date | string | null | undefined, now: Da
 
 
 /**
- * The consent the bank asks for, and the code that says it is missing.
+ * The customer's signed instruction, and the code that says it is missing.
  * ─────────────────────────────────────────────────────────────────────────────
- * 9PSB expose no rename API. A name correction on the account they hold is done by their operations
- * team, from an e-mail carrying the customer's evidence AND the customer's own authority for the
- * change. PulsePay collected the evidence and never collected the authority, so anything forwarded
- * was PulsePay asserting a change on somebody's behalf — which is exactly what a bank will not
- * accept for a change of name, and the reason these requests could not be progressed.
+ * ## Why a letter, and not a tick-box
+ *
+ * A name correction changes the name on a real bank account. The authority for that has to come
+ * from the customer in their own words, signed — not from a checkbox, and never from PulsePay.
+ *
+ * The first version of this asked the customer to tick a consent box and give an e-mail address.
+ * That was the wrong instrument twice over. A tick-box records that a screen was passed, not that
+ * a person instructed anything; and the wording it asked them to agree to had PulsePay acting as a
+ * go-between, describing what would be done with their documents elsewhere. PulsePay is the
+ * customer's account provider. It reviews and applies this change itself, and the customer's
+ * signed letter is the instruction it acts on.
+ *
+ * So the authority is now a DOCUMENT the customer writes and uploads: a letter of authorisation
+ * for change of name. It is signed, it is in their words, it is dated, and it can be produced
+ * years later exactly as they wrote it — none of which is true of a boolean column.
  */
-export const CONSENT_REQUIRED_CODE = "NAME_CHANGE_CONSENT_REQUIRED";
+export const AUTHORISATION_LETTER_REQUIRED_CODE = "NAME_CHANGE_AUTHORISATION_REQUIRED";
 
 /**
- * The wording the customer agrees to.
+ * What the letter has to contain, published so both clients render one list.
  *
- * Written to be read, not to be scrolled past: it says who will receive the documents, what they
- * will do with them, and that the customer is the one asking. A consent statement a customer cannot
- * understand is not consent, and this one has to stand up months later when somebody asks what was
- * authorised.
+ * Kept short and concrete. A customer writing this by hand needs to know exactly what to put in it
+ * — a vague instruction produces a letter that has to be rejected, which costs them a second trip
+ * and costs a reviewer a decision they would rather not make.
  *
- * Stored VERBATIM on the request (`consent_statement`) rather than as a version number, so a row
- * from six months ago can still show what that customer saw.
+ * Served from `GET /api/profile/change-requests` alongside the document contract, so the guidance
+ * on the screen and the rule the server enforces cannot drift.
  */
-export const CONSENT_STATEMENT =
-  "I confirm that the name details I have given are mine and correct, and that the document " +
-  "I have attached is genuine. I authorise PulsePay to send this request and my supporting " +
-  "document to the bank that holds my account number, so they can correct the name on it. " +
-  "I understand the bank may contact me at my email address to confirm this request.";
+export const AUTHORISATION_LETTER_POINTS: readonly string[] = [
+  "Your full name as it appears on your account today",
+  "The corrected name you are asking for, spelled exactly",
+  "One sentence saying you are asking PulsePay to correct it",
+  "Today's date",
+  "Your signature",
+] as const;
 
-/**
- * Is this a usable e-mail for the bank to write to?
- *
- * Deliberately shallow. The address is not being verified here — it is being recorded as the one the
- * customer stood behind — and a strict pattern rejects real addresses while proving nothing about
- * deliverability. What must be caught is an empty box, a missing `@`, and whitespace, because those
- * make the forwarded packet unusable at the other end.
- */
-export function isUsableConsentEmail(value: unknown): boolean {
-  const email = String(value ?? "").trim();
-  if (email.length < 5 || email.length > 254) return false;
-  if (/\s/.test(email)) return false;
-  const at = email.indexOf("@");
-  if (at < 1 || at !== email.lastIndexOf("@")) return false;
-  const domain = email.slice(at + 1);
-  return domain.includes(".") && !domain.startsWith(".") && !domain.endsWith(".");
-}
+/** One sentence describing the letter, for a screen heading or a refusal message. */
+export const AUTHORISATION_LETTER_SUMMARY =
+  "A short letter, in your own words, signed and dated by you, asking us to correct the name on " +
+  "your account.";

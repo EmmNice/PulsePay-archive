@@ -17,7 +17,17 @@ import { queryClient, apiRequest, API_BASE } from "@/lib/queryClient";
 import { formatDate } from "@/lib/formatDate";
 import { describeNameChangeTime } from "@/features/profile/changeRequestLogic";
 import { useToast } from "@/hooks/use-toast";
-import { UserCog, CheckCircle2, XCircle, Loader2, Inbox, ShieldCheck, FileText, Mail } from "lucide-react";
+import {
+  UserCog,
+  CheckCircle2,
+  XCircle,
+  Loader2,
+  Inbox,
+  ShieldCheck,
+  FileText,
+  FolderOpen,
+  PenLine,
+} from "lucide-react";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Button } from "@/components/ui/button";
 
@@ -66,13 +76,17 @@ export function ProfileChangeQueue({ active }: { active: boolean }) {
   const [notes, setNotes] = useState<Record<number, string>>({});
   const [busyId, setBusyId] = useState<number | null>(null);
   /*
-   * ── The packet the bank is sent ──────────────────────────────────────────────
+   * ── The full review file for one request ─────────────────────────────────────
    *
-   * 9PSB have no rename API: the correction is made by their operations team from an e-mail carrying
-   * the customer's evidence AND the customer's consent. Fetched on demand rather than with the
-   * listing, because loading it mints a document token and writes an audit entry — doing that for
-   * every row every time the queue opens would fill the trail with views nobody performed and hand
-   * out links nobody asked for.
+   * Everything needed to decide a name correction: the account it applies to, the proof, and the
+   * customer's signed letter of authorisation. Fetched on demand rather than with the listing,
+   * because loading it mints document tokens and writes an audit entry — doing that for every row
+   * every time the queue opens would fill the trail with views nobody performed and hand out links
+   * nobody asked for.
+   *
+   * It also works AFTER the decision, which the listing's own tokens do not: those last sixty
+   * seconds, cannot be renewed, and vanish with the row once it leaves the pending filter — so a
+   * question about a correction already made had no answer.
    */
   const [packetFor, setPacketFor] = useState<number | null>(null);
   const [packet, setPacket] = useState<{
@@ -80,7 +94,7 @@ export function ProfileChangeQueue({ active }: { active: boolean }) {
     status: string;
     documentUrl: string | null;
     documentType: string | null;
-    consent: { email: string | null; givenAt: string; statement: string | null } | null;
+    authorisationLetterUrl: string | null;
     account: { accountNumber: string; bankName: string; accountName: string } | null;
   } | null>(null);
 
@@ -91,7 +105,11 @@ export function ProfileChangeQueue({ active }: { active: boolean }) {
       const res = await apiRequest("GET", `/api/admin/profile-change-requests/${id}/packet`);
       setPacket(await res.json());
     } catch {
-      toast({ title: "Could not load the packet", description: "Please try again.", variant: "destructive" });
+      toast({
+        title: "Could not load the review file",
+        description: "Please try again.",
+        variant: "destructive",
+      });
     } finally {
       setPacketFor(null);
     }
@@ -243,7 +261,7 @@ export function ProfileChangeQueue({ active }: { active: boolean }) {
                        * decision in a diff". Widening a branding allowlist for a tooltip is not
                        * worth it when the sentence works without the names.
                        */
-                      title="This customer's name is already held by the bank and the card issuer. Approving will re-sync it."
+                      title="This customer's name is verified against their BVN record. Approving will re-sync it everywhere it is held."
                     >
                       <ShieldCheck className="w-3 h-3" />
                       BVN verified
@@ -321,27 +339,27 @@ export function ProfileChangeQueue({ active }: { active: boolean }) {
                   </span>
                 )}
                 {/*
-                  ── The packet the bank is sent ──────────────────────────────────
-                  The listing's own document token lasts sixty seconds and cannot be renewed, so one
-                  that expired while the operator was writing the e-mail meant starting the review
-                  again. This mints a fresh one, adds the consent and the account the change applies
-                  to, and works after the decision — which is when forwarding usually happens.
+                  ── The full review file ─────────────────────────────────────────
+                  The listing's own document token lasts sixty seconds, cannot be renewed, and
+                  disappears with the row once it leaves the pending filter. This mints fresh links
+                  for both documents, names the account the change applies to, and works after the
+                  decision — which is when a question about a correction usually arrives.
                 */}
                 <button
                   type="button"
                   onClick={() => void loadPacket(request.id)}
                   className="text-xs font-semibold text-primary inline-flex items-center gap-1 hover:underline"
-                  data-testid={`button-bank-packet-${request.id}`}
+                  data-testid={`button-review-file-${request.id}`}
                 >
-                  <Mail className="w-3.5 h-3.5" />
-                  {packetFor === request.id ? "Loading…" : "Bank packet"}
+                  <FolderOpen className="w-3.5 h-3.5" />
+                  {packetFor === request.id ? "Loading…" : "Review file"}
                 </button>
                 {packet?.id === request.id && (
                   <div
                     className="mt-2 w-full rounded-lg border border-border/60 bg-muted/40 p-3 space-y-2 text-xs"
                     data-testid={`packet-${request.id}`}
                   >
-                    <p className="font-semibold">To forward to the bank</p>
+                    <p className="font-semibold">Everything on this request</p>
                     {packet.account ? (
                       <p>
                         Account {packet.account.accountNumber} ({packet.account.bankName}) — currently
@@ -351,24 +369,25 @@ export function ProfileChangeQueue({ active }: { active: boolean }) {
                       <p className="text-muted-foreground">No account number on this customer yet.</p>
                     )}
                     {/*
-                      The consent, or its absence, said plainly. A request submitted before consent was
-                      captured cannot be forwarded at all — the customer has to submit it again — and an
-                      operator must see that here rather than discover it from the bank.
+                      The customer's signed instruction, or its absence, said plainly. A request with
+                      no letter has no authority behind it: the honest action is to ask the customer to
+                      submit again, not to approve a name change nobody signed for.
                     */}
-                    {packet.consent ? (
-                      <>
-                        <p>
-                          Consent given {formatDate(packet.consent.givenAt, "MMM d HH:mm")} · reply to{" "}
-                          <span className="font-semibold">{packet.consent.email}</span>
-                        </p>
-                        <p className="text-muted-foreground italic leading-relaxed">
-                          &ldquo;{packet.consent.statement}&rdquo;
-                        </p>
-                      </>
+                    {packet.authorisationLetterUrl ? (
+                      <a
+                        href={`${API_BASE}${packet.authorisationLetterUrl}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="font-semibold text-primary inline-flex items-center gap-1 hover:underline"
+                        data-testid={`packet-letter-${request.id}`}
+                      >
+                        <PenLine className="w-3.5 h-3.5" />
+                        Open signed letter of authorisation (link valid 60 seconds)
+                      </a>
                     ) : (
                       <p className="text-destructive font-semibold">
-                        No consent recorded — this request cannot be forwarded. Ask the customer to
-                        submit it again so they can authorise it.
+                        No letter of authorisation on file — nobody has signed for this change. Ask the
+                        customer to submit again with a signed letter.
                       </p>
                     )}
                     {packet.documentUrl && (
@@ -380,7 +399,7 @@ export function ProfileChangeQueue({ active }: { active: boolean }) {
                         data-testid={`packet-document-${request.id}`}
                       >
                         <FileText className="w-3.5 h-3.5" />
-                        Download {packet.documentType ?? "document"} (link valid 60 seconds)
+                        Open {packet.documentType ?? "document"} (link valid 60 seconds)
                       </a>
                     )}
                   </div>

@@ -123,9 +123,9 @@ import {
   IN_FLIGHT_STATUSES,
   // documentBytes is imported separately below — it is not change-request specific.
   SUPPORTING_DOCUMENT_REQUIRED_CODE,
-  CONSENT_REQUIRED_CODE,
-  CONSENT_STATEMENT,
-  isUsableConsentEmail,
+  AUTHORISATION_LETTER_REQUIRED_CODE,
+  AUTHORISATION_LETTER_POINTS,
+  AUTHORISATION_LETTER_SUMMARY,
   VERIFICATION_FAILED_CUSTOMER_MESSAGE,
   VERIFICATION_SUCCEEDED_CUSTOMER_MESSAGE,
   type FieldChange,
@@ -5602,20 +5602,28 @@ export async function registerRoutes(
          * server rather than from a second copy in each client that could drift from what
          * multer actually accepts.
          */
-        /*
-         * The consent block, described by the server for the same reason the document rules are:
-         * the wording is evidence, and a client carrying its own copy would eventually show a
-         * customer one statement while the row recorded another.
-         */
-        consent: {
-          required: true,
-          statement: CONSENT_STATEMENT,
-        },
         supportingDocument: {
           required: true,
           maxBytes: 5 * 1024 * 1024,
           acceptedExtensions: [".png", ".jpg", ".jpeg", ".pdf"],
           types: DOCUMENT_TYPES.map((value) => ({ value, label: DOCUMENT_TYPE_LABELS[value] })),
+        },
+        /*
+         * The letter of authorisation, described by the server for the same reason the document
+         * rules are: a client carrying its own copy of "what the letter must contain" would
+         * eventually tell a customer one thing while the reviewer expected another, and the
+         * customer only finds out after writing it by hand.
+         *
+         * This replaced a consent block that published a statement for the customer to tick. The
+         * authority is now a document they write and sign — so what the server publishes is
+         * guidance on writing it, not wording to agree to.
+         */
+        authorisationLetter: {
+          required: true,
+          maxBytes: 5 * 1024 * 1024,
+          acceptedExtensions: [".png", ".jpg", ".jpeg", ".pdf"],
+          summary: AUTHORISATION_LETTER_SUMMARY,
+          mustInclude: AUTHORISATION_LETTER_POINTS,
         },
       });
     } catch (e: any) { internalError(res, e, "Failed to load change requests"); }
@@ -5624,12 +5632,21 @@ export async function registerRoutes(
   /**
    * POST /api/profile/change-requests — ask for a correction. Grants nothing.
    *
-   * ## Multipart, with a mandatory supporting document
+   * ## Multipart, with two mandatory documents
    *
-   * A reviewer is being asked to change the name on a bank account, and until now the only
+   * A reviewer is being asked to change the name on a real account, and until now the only
    * evidence was a sentence the customer typed. `changes` and `reason` still arrive as
-   * fields; the document arrives as `document`, and `documentType` names what it claims to
-   * be.
+   * fields. Two files arrive alongside them:
+   *
+   *   `document`            — proof of the correct spelling. `documentType` names what it
+   *                           claims to be (NIN slip, voter's card, passport, affidavit).
+   *   `authorisationLetter` — the customer's own signed letter asking PulsePay to make the
+   *                           correction. This is the AUTHORITY; the other is the evidence.
+   *
+   * The letter replaced a consent tick-box plus an e-mail address. A tick-box records that a
+   * screen was passed, not that anybody instructed anything, and the wording it asked
+   * customers to agree to described PulsePay handing their documents to a third party — which
+   * is not what happens. PulsePay holds the account and applies the correction itself.
    *
    * `kycUpload` is the same multer instance the Tier-3 address upload uses, so the accepted
    * formats and the 5 MB ceiling are already the platform's contract rather than a second
@@ -5645,7 +5662,18 @@ export async function registerRoutes(
     isAuthenticated,
     checkSuspension,
     (req: any, res: any, next: any) => {
-      kycUpload.single("document")(req, res, (err: any) => {
+      /*
+       * TWO files, not one: the evidence and the customer's signed instruction.
+       *
+       * `.fields` rather than two `.single` calls — multer can only parse the body once, and a
+       * second pass would find it already consumed. Each is capped at one file so a client cannot
+       * send five letters and have the handler silently read the first.
+       */
+      const parse = kycUpload.fields([
+        { name: "document", maxCount: 1 },
+        { name: "authorisationLetter", maxCount: 1 },
+      ]);
+      parse(req, res, (err: any) => {
         /*
          * Multer's own refusals — over 5 MB, or an extension the filter rejects — are the
          * customer's mistake and must say so. Left to the terminal handler they would become
@@ -5706,7 +5734,14 @@ export async function registerRoutes(
        * about the fields first — the document is the harder thing to go and fetch, and
        * asking for it before the request is even well-formed wastes that trip.
        */
-      if (!req.file) {
+      /*
+       * `.fields` gives arrays, so each is unwrapped once here rather than at every use.
+       */
+      const uploaded = (req.files ?? {}) as Record<string, Express.Multer.File[] | undefined>;
+      const proofFile = uploaded.document?.[0];
+      const letterFile = uploaded.authorisationLetter?.[0];
+
+      if (!proofFile) {
         res.status(400).json({
           code: SUPPORTING_DOCUMENT_REQUIRED_CODE,
           message:
@@ -5717,28 +5752,25 @@ export async function registerRoutes(
       }
 
       /*
-       * ── The customer's own authority, which the bank asks for by e-mail ──────
+       * ── The customer's signed instruction ────────────────────────────────────
        *
-       * Checked here, alongside the document, because both are required before anything is stored:
-       * 9PSB have no rename API, so this request is progressed by their operations team from an
-       * e-mail carrying the evidence AND the customer's consent. Without the consent, PulsePay would
-       * be asserting a name change on somebody's behalf, which is the one thing a bank cannot take
-       * on trust for a change of name — and it is why these requests could not move.
+       * Checked alongside the evidence, because the two are different things and a reviewer needs
+       * both: the proof shows what the correct spelling is, the letter is the customer asking us to
+       * apply it.
        *
-       * The address is taken from the request rather than read from `users` at forwarding time, so
-       * an e-mail changed afterwards cannot silently rewrite what was consented to.
+       * This replaced a consent tick-box and an e-mail field. A tick-box records that a screen was
+       * passed, not that anybody instructed anything — and the wording it asked customers to agree
+       * to described PulsePay passing their documents to somebody else, which is not what happens.
+       * PulsePay holds the account and applies the correction itself, so the authority it needs is
+       * the customer's own signed letter, addressed to PulsePay.
        */
-      const consentGiven =
-        req.body?.consent === true || String(req.body?.consent ?? "").toLowerCase() === "true";
-      const consentEmail = String(req.body?.consentEmail ?? "").trim();
-      if (!consentGiven || !isUsableConsentEmail(consentEmail)) {
+      if (!letterFile) {
         res.status(400).json({
-          code: CONSENT_REQUIRED_CODE,
-          message: !consentGiven
-            ? "Please confirm you authorise us to send this request and your document to the bank " +
-              "that holds your account."
-            : "Please give the email address the bank should use to confirm this request with you.",
-          consentStatement: CONSENT_STATEMENT,
+          code: AUTHORISATION_LETTER_REQUIRED_CODE,
+          message:
+            "Please attach a signed letter of authorisation for change of name. " +
+            AUTHORISATION_LETTER_SUMMARY,
+          letterMustInclude: AUTHORISATION_LETTER_POINTS,
         });
         return;
       }
@@ -5746,7 +5778,7 @@ export async function registerRoutes(
       const documentType = isDocumentType(req.body?.documentType) ? req.body.documentType : "OTHER";
 
       /*
-       * Is the file the document it claims to be?
+       * Is each file the document it claims to be?
        *
        * `kycUpload` validated the EXTENSION, which is not evidence. A `.pdf` holding a
        * truncated upload, a renamed JPEG, or a password-protected document all pass that
@@ -5754,31 +5786,49 @@ export async function registerRoutes(
        * and declines a correction from somebody whose only mistake was a dropped connection.
        * Checked before storage so a bad upload leaves nothing behind.
        *
+       * Both files go through it. The letter is the one a reviewer cannot work around: an
+       * unopenable proof can be re-requested, an unopenable authority means there is no
+       * instruction on file at all.
+       *
        * See documentBytes.ts: this is an integrity check, NOT a malware boundary, and the
        * headers on the document-serving route remain the containment.
        */
-      const byteProblem = validateDocumentBytes(
-        req.file.buffer,
-        req.file.originalname ?? "correction-document",
-      );
-      if (byteProblem) {
-        res.status(400).json({ code: byteProblem.code, message: byteProblem.message });
-        return;
+      for (const [file, fallbackName] of [
+        [proofFile, "correction-document"],
+        [letterFile, "authorisation-letter"],
+      ] as const) {
+        const byteProblem = validateDocumentBytes(file.buffer, file.originalname ?? fallbackName);
+        if (byteProblem) {
+          res.status(400).json({ code: byteProblem.code, message: byteProblem.message });
+          return;
+        }
       }
 
       /*
-       * Store the document BEFORE the row exists, for the same reason the Tier-3 upload
+       * Store both documents BEFORE the row exists, for the same reason the Tier-3 upload
        * does: a request in the review queue whose evidence was never stored can only be
        * resolved by rejecting a customer who did nothing wrong. If storage fails, nothing is
        * recorded and they are told to retry.
+       *
+       * Sequential, and the letter second. If the second write fails the first is an orphaned
+       * object in the bucket, which costs storage and nothing else — whereas a row referencing a
+       * key that was never written is a request nobody can review. Orphans are the cheaper
+       * failure, so they are the one this ordering accepts.
        */
       let documentKey: string;
+      let authorisationLetterKey: string;
       try {
         documentKey = await StorageService.putKycDocument(
           userId,
-          req.file.buffer,
-          req.file.originalname ?? "correction-document",
-          req.file.mimetype,
+          proofFile.buffer,
+          proofFile.originalname ?? "correction-document",
+          proofFile.mimetype,
+        );
+        authorisationLetterKey = await StorageService.putKycDocument(
+          userId,
+          letterFile.buffer,
+          letterFile.originalname ?? "authorisation-letter",
+          letterFile.mimetype,
         );
       } catch (storageErr: any) {
         console.error(
@@ -5788,7 +5838,7 @@ export async function registerRoutes(
         );
         res.status(503).json({
           message:
-            "We could not store your document just now. Please try again in a moment — " +
+            "We could not store your documents just now. Please try again in a moment — " +
             "nothing has been submitted.",
         });
         return;
@@ -5804,11 +5854,7 @@ export async function registerRoutes(
             status: "PENDING",
             documentKey,
             documentType,
-            consentEmail,
-            consentGivenAt: new Date(),
-            // Verbatim, not a version number: a row must always be able to show what THIS customer
-            // saw, because that is the only form of the question worth answering later.
-            consentStatement: CONSENT_STATEMENT,
+            authorisationLetterKey,
           })
           .returning();
 
@@ -6376,7 +6422,7 @@ export async function registerRoutes(
       err instanceof VirtualAccountConflictError;
     const detail = customerReadable
       ? String(err.message)
-      : "We could not finish opening your account with our banking partner. " +
+      : "We could not finish opening your account just now. " +
         "Our team has been notified — please try again shortly.";
     console.error(
       `[Provisioning] open_wallet failed for ${userId}: ${err?.message}`,
@@ -7917,7 +7963,7 @@ export async function registerRoutes(
         res.status(502).json({
           code: "TIER2_PROVIDER_REJECTED",
           message:
-            "Our banking partner could not complete your Tier 2 upgrade with the details provided. " +
+            "We could not complete your Tier 2 upgrade with the details provided. " +
             "Please check your document details and try again, or contact support.",
         });
         return;
@@ -8052,24 +8098,59 @@ export async function registerRoutes(
        * re-signing — which is not possible, but the check is what makes that true rather
        * than incidental.
        */
+      /*
+       * Either of the two documents a request carries: the proof, or the customer's signed letter
+       * of authorisation.
+       *
+       * Still ONE lookup and still narrow, because both columns are on the same table with the
+       * same owner rule — `userId` and the key must both match a row that customer owns. What the
+       * two-narrow-routes note above warns against is a handler that resolves a claim against a
+       * DIFFERENT store (`users.kycDocPath`), where a token minted for one purpose could be
+       * redeemed against the other. Matching a second column of the same table cannot cross that
+       * boundary: the token still only reaches a document on this customer's own request.
+       */
       const ownedRows = await db
-        .select({ documentKey: profileChangeRequests.documentKey })
+        .select({
+          documentKey: profileChangeRequests.documentKey,
+          authorisationLetterKey: profileChangeRequests.authorisationLetterKey,
+        })
         .from(profileChangeRequests)
         .where(
           and(
             eq(profileChangeRequests.userId, claim.userId),
-            eq(profileChangeRequests.documentKey, claim.docPath),
+            or(
+              eq(profileChangeRequests.documentKey, claim.docPath),
+              eq(profileChangeRequests.authorisationLetterKey, claim.docPath),
+            ),
           ),
         )
         .limit(1);
-      const owned = ownedRows[0];
+      /*
+       * Resolved to the column the token actually named.
+       *
+       * Taking `documentKey` unconditionally would serve the PROOF for a letter token — the same
+       * customer, so not a disclosure, but the reviewer would be shown the wrong document and told
+       * it was the authority. Which is worse than an error.
+       */
+      const matched = ownedRows[0];
+      const owned = matched
+        ? {
+            documentKey:
+              matched.documentKey === claim.docPath
+                ? matched.documentKey
+                : matched.authorisationLetterKey === claim.docPath
+                  ? matched.authorisationLetterKey
+                  : null,
+          }
+        : undefined;
       if (!owned?.documentKey) {
         logSecurityEvent("idor_attempt", {
           userId: claim.userId,
           ipAddress: getClientIp(req),
           endpoint: "/api/profile-change-requests/docs/:token",
           details:
-            "Change-request document token did not match any document stored against this customer's requests",
+            "Change-request document token did not match the proof or the authorisation letter " +
+            "stored against this customer's requests",
         }).catch(() => {});
         res.status(403).json({ message: "This document token is not valid for that document" });
         return;
@@ -8903,27 +8984,21 @@ export async function registerRoutes(
   );
 
   /**
-   * GET /api/admin/profile-change-requests/:id/packet — everything needed to forward it to the bank.
+   * GET /api/admin/profile-change-requests/:id/packet — the full review file for one request.
    *
    * ## Why this exists
    *
-   * 9PSB expose no rename API. A name correction on the account they hold is progressed by their
-   * operations team from an e-mail carrying the customer's evidence and the customer's consent — so
-   * an operator has to be able to RETRIEVE both and send them on.
+   * Everything a reviewer needs to decide a name correction, in one place: what is being changed,
+   * why, the proof, the customer's signed letter of authorisation, and which account it applies to.
    *
-   * They could not. The only way to reach a document was a 60-second token minted inside the pending
-   * queue listing, which meant:
-   *   · after the decision, the request left that listing and the document became unreachable;
-   *   · a token that expired while the operator was writing the e-mail could not be renewed;
-   *   · and there was nowhere to read the consent from, because it was never captured.
+   * The queue listing could not do this. The only way to reach a document was a 60-second token
+   * minted inside the PENDING listing, which meant that after the decision the request left that
+   * listing and its documents became unreachable — so nobody could answer a question about a
+   * correction once it had been made, which is exactly when the questions arrive.
    *
-   * So this returns the packet: the change, the reason, the consent (address, timestamp and the exact
-   * words agreed to) and a freshly minted document link. Available for a request in ANY state,
-   * because forwarding usually happens after approval.
-   *
-   * The document is still a 60-second token and never the storage key — the reason that rule exists
-   * does not weaken because the request is older. Renewing is a new call to this endpoint, which is
-   * audited each time.
+   * Available for a request in ANY state for that reason. Both documents are still 60-second tokens
+   * and never storage keys; the reason that rule exists does not weaken because the request is
+   * older. Renewing is a new call to this endpoint, which is audited every time.
    */
   app.get(
     "/api/admin/profile-change-requests/:id/packet",
@@ -8990,26 +9065,28 @@ export async function registerRoutes(
             ? `/api/profile-change-requests/docs/${generateDocToken(row.userId, row.documentKey)}`
             : null,
           /*
-           * The consent, as recorded. Null for a request submitted before it was captured — and an
-           * operator must be able to see that plainly, because such a request cannot be forwarded and
-           * the customer has to be asked to resubmit rather than chased at the bank.
+           * The customer's signed instruction. Null for a request submitted before the letter was
+           * required — and a reviewer must be able to see that plainly, because there is then no
+           * authority on file and the honest action is to ask the customer to submit again rather
+           * than to approve a name change nobody signed for.
+           *
+           * This replaced a `consent` block carrying a tick-box, an e-mail address and the wording
+           * agreed to. Those columns still exist and are still readable in the database; they are
+           * not surfaced here because a reviewer acting on a name change should be looking at the
+           * letter, not at the record of a checkbox.
            */
-          consent: row.consentGivenAt
-            ? {
-                email: row.consentEmail,
-                givenAt: row.consentGivenAt,
-                statement: row.consentStatement,
-              }
+          authorisationLetterUrl: row.authorisationLetterKey
+            ? `/api/profile-change-requests/docs/${generateDocToken(row.userId, row.authorisationLetterKey)}`
             : null,
-          /** The account the correction applies to, which the bank identifies the customer by. */
+          /** The account the correction applies to. */
           account: account
             ? {
                 accountNumber: account.accountNumber,
                 bankName: account.bankName,
                 /*
-                 * The name currently ON the account, which is what the bank will be asked to change.
-                 * Worth sending explicitly: it is the value their own record holds, and quoting it
-                 * saves a round trip asking which account is meant.
+                 * The name currently ON the account — the value being corrected. Worth stating
+                 * explicitly rather than leaving the reviewer to infer it from the diff, because
+                 * this is the string that has to match the letter.
                  */
                 accountName: account.accountName,
               }
@@ -9025,7 +9102,7 @@ export async function registerRoutes(
             : null,
         });
       } catch (e: any) {
-        internalError(res, e, "Failed to load the request packet");
+        internalError(res, e, "Failed to load the review file");
       }
     },
   );
@@ -9660,8 +9737,8 @@ export async function registerRoutes(
       );
       res.status(503).json({
         message:
-          "Account provisioning is temporarily unavailable. Our banking partner is not reachable " +
-          "right now — please try again shortly. No account was created.",
+          "Account provisioning is temporarily unavailable — please try again shortly. " +
+          "No account was created.",
         code: "PROVIDER_UNAVAILABLE",
       });
     } catch (e: any) {
@@ -10153,8 +10230,8 @@ export async function registerRoutes(
               ? "Your business account is open"
               : "Update on your business verification",
             finalStatus === "APPROVED"
-              ? `<p><strong>${application.businessName}</strong> has been opened with our banking partner${org.accountNumber ? ` (account ${org.accountNumber})` : ""}.</p><p>PulsePay Team</p>`
-              : `<p>Our banking partner needs more information for <strong>${application.businessName}</strong>. Our team will contact you with the details.</p><p>PulsePay Team</p>`,
+              ? `<p><strong>${application.businessName}</strong> is now open${org.accountNumber ? ` (account ${org.accountNumber})` : ""}.</p><p>PulsePay Team</p>`
+              : `<p>We need more information for <strong>${application.businessName}</strong>. Our team will contact you with the details.</p><p>PulsePay Team</p>`,
           );
         }
 
@@ -10528,8 +10605,8 @@ export async function registerRoutes(
         res.status(503).json({
           code: "PROVIDER_UNAVAILABLE",
           message:
-            "We could not verify this account right now. Our banking partner is unreachable — " +
-            "please try again shortly. Do not proceed until the account name is confirmed.",
+            "We could not verify this account right now — please try again shortly. " +
+            "Do not proceed until the account name is confirmed.",
         });
         return;
       }
@@ -10599,8 +10676,8 @@ export async function registerRoutes(
       console.error("[NameEnquiry] Transfer provider not configured — refusing to return a placeholder name.");
       res.status(503).json({
         message:
-          "We could not verify this account right now. Our banking partner is unreachable — " +
-          "please try again shortly. Do not proceed until the account name is confirmed.",
+          "We could not verify this account right now — please try again shortly. " +
+          "Do not proceed until the account name is confirmed.",
         code: "PROVIDER_UNAVAILABLE",
       });
     } catch (e: any) {
@@ -10621,7 +10698,7 @@ export async function registerRoutes(
         res.status(504).json({
           code: "PROVIDER_TIMEOUT",
           message:
-            "Our banking partner did not respond in time. Please try again — " +
+            "That took too long to confirm. Please try again — " +
             "do not proceed until the account name is confirmed.",
         });
         return;

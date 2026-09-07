@@ -552,6 +552,25 @@ export function validateDocument(
     };
   }
 
+  const problem = attachedFileProblem(file);
+  if (problem) return problem;
+
+  if (!DOCUMENT_TYPE_OPTIONS.some((o) => o.value === documentType)) {
+    return { message: "Choose what kind of document you are attaching." };
+  }
+
+  return null;
+}
+
+/**
+ * The format and size rules, shared by both attachments.
+ *
+ * Extracted when the letter of authorisation became a second upload. Two copies of "is this a PNG
+ * under 5 MB" would drift the first time the ceiling moved, and they would drift silently — the
+ * server would refuse one attachment and accept the other, with the customer told only after the
+ * upload finished.
+ */
+function attachedFileProblem(file: { name: string; size: number }): { message: string } | null {
   const lowered = file.name.toLowerCase();
   const extension = lowered.slice(lowered.lastIndexOf("."));
   if (!lowered.includes(".") || !DOCUMENT_ACCEPTED_EXTENSIONS.includes(extension as any)) {
@@ -566,11 +585,56 @@ export function validateDocument(
     return { message: "That file is larger than 5 MB. Try a smaller photo, or a PDF." };
   }
 
-  if (!DOCUMENT_TYPE_OPTIONS.some((o) => o.value === documentType)) {
-    return { message: "Choose what kind of document you are attaching." };
-  }
-
   return null;
+}
+
+/* ────────────────────────────────────────────────────────────────────────────
+ * The letter of authorisation
+ *
+ * The customer's own signed instruction to correct the name on their account. Mirrors the
+ * server's `AUTHORISATION_LETTER_*` exports so the form can render guidance before the contract
+ * has loaded; `GET /api/profile/change-requests` sends the authoritative copy under
+ * `authorisationLetter`, and a parity test pins these equal to the server's and to mobile's.
+ *
+ * This replaced a consent tick-box and an e-mail field. A tick-box records that a screen was
+ * passed, not that anybody instructed anything — and the statement it asked customers to agree
+ * to described PulsePay sending their documents to a third party, which is not what happens.
+ * PulsePay holds the account and makes the correction itself, so the authority it needs is a
+ * letter addressed to PulsePay.
+ * ──────────────────────────────────────────────────────────────────────────── */
+
+/** One sentence describing the letter. */
+export const AUTHORISATION_LETTER_SUMMARY =
+  "A short letter, in your own words, signed and dated by you, asking us to correct the name on " +
+  "your account.";
+
+/** What the letter has to contain. Rendered as a checklist next to the file input. */
+export const AUTHORISATION_LETTER_POINTS = [
+  "Your full name as it appears on your account today",
+  "The corrected name you are asking for, spelled exactly",
+  "One sentence saying you are asking PulsePay to correct it",
+  "Today's date",
+  "Your signature",
+] as const;
+
+/**
+ * Is the attached letter acceptable, or why not?
+ *
+ * Only its format and size are checked. Whether the letter SAYS what it needs to say is a human
+ * judgement a reviewer makes — attempting it here would mean either OCR or a form that pretends to
+ * have read a scan, and refusing a valid letter because a check misread it is worse than passing an
+ * incomplete one to somebody who will notice.
+ */
+export function validateAuthorisationLetter(
+  file: { name: string; size: number } | null,
+): { message: string } | null {
+  if (!file) {
+    return {
+      message:
+        "Attach your signed letter of authorisation — a photo or scan of the letter asking us to correct your name.",
+    };
+  }
+  return attachedFileProblem(file);
 }
 
 /**
@@ -586,60 +650,21 @@ export function requestFormData(
   document: File,
   documentType: string,
   /**
-   * The customer's authority for the change, which the bank asks for by e-mail.
+   * The customer's signed letter of authorisation. Required by the server.
    *
-   * Required by the server. 9PSB have no rename API — a correction on the account they hold is done by
-   * their operations team from an e-mail carrying the evidence AND the customer's consent — so a
-   * request without it is one PulsePay cannot progress, whatever the document shows.
+   * Optional in the SIGNATURE only, so the parameter can be added without breaking a caller
+   * mid-edit; a request without it is refused with `NAME_CHANGE_AUTHORISATION_REQUIRED`, and
+   * `validateAuthorisationLetter` is what stops the form reaching that point.
    */
-  consent?: { email: string; agreed: boolean },
+  authorisationLetter?: File | null,
 ): FormData {
   const { changes, reason } = requestPayload(draft, current);
   const form = new FormData();
   form.append("changes", JSON.stringify(changes));
   form.append("reason", reason);
   form.append("documentType", documentType);
-  if (consent) {
-    form.append("consent", consent.agreed ? "true" : "false");
-    form.append("consentEmail", consent.email.trim());
-  }
-  // Last, and named `document`, matching `kycUpload.single("document")` on the server.
+  // Named `document`, matching the `document` field on the server's multer `.fields([...])`.
   form.append("document", document);
+  if (authorisationLetter) form.append("authorisationLetter", authorisationLetter);
   return form;
-}
-
-/**
- * Is the consent complete enough to submit?
- *
- * Mirrors the server's rule rather than replacing it: a customer who has just scanned a court
- * affidavit should be told about a missing tick BEFORE the upload, not after it. The address is
- * checked shallowly for the same reason the server does — it is being recorded as the one the
- * customer stood behind, not verified.
- */
-export function validateConsent(consent: {
-  email: string;
-  agreed: boolean;
-}): { message: string } | null {
-  if (!consent.agreed) {
-    return {
-      message:
-        "Please confirm you authorise us to send this request and your document to the bank that holds your account.",
-    };
-  }
-  const email = consent.email.trim();
-  const at = email.indexOf("@");
-  const domain = email.slice(at + 1);
-  const usable =
-    email.length >= 5 &&
-    email.length <= 254 &&
-    !/\s/.test(email) &&
-    at > 0 &&
-    at === email.lastIndexOf("@") &&
-    domain.includes(".") &&
-    !domain.startsWith(".") &&
-    !domain.endsWith(".");
-  if (!usable) {
-    return { message: "Enter the email address the bank should use to reach you." };
-  }
-  return null;
 }
