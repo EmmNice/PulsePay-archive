@@ -225,6 +225,19 @@ beforeEach(async () => {
     cardEligible: true,
     providerTier: "2",
   });
+  /*
+   * The issuer's default answer to a re-read: it holds the customer and has not said anything about
+   * cards yet. Stubbed here rather than per-test because `cardEligibilityFor` re-reads the customer
+   * whenever the stored verdict contradicts itself — a test that left this unstubbed would silently
+   * exercise the "issuer could not be reached" path while appearing to test the pending one.
+   */
+  issuer.getCustomer.mockResolvedValue({
+    customerId: "cus_1",
+    firstName: "Jane",
+    lastName: "Doe",
+    email: "jane@example.com",
+    status: "PENDING",
+  });
   vi.spyOn(console, "log").mockImplementation(() => {});
   vi.spyOn(console, "warn").mockImplementation(() => {});
   vi.spyOn(console, "error").mockImplementation(() => {});
@@ -771,6 +784,219 @@ describe("USD card eligibility", () => {
     `);
     const e = await kycSync.cardEligibilityFor(USER, "USD");
     expect(e.message).not.toContain("22222222222");
+  });
+});
+
+
+/**
+ * A stored verdict that contradicts itself.
+ * ─────────────────────────────────────────────────────────────────────────────
+ * `card_eligible` is written only when a KYC sync SUCCEEDS, and nothing revisits a row once its sync
+ * is `synced`. So a verdict computed by older or buggier code is permanent — with no failure anywhere
+ * to attract attention, because every call involved succeeded.
+ *
+ * That is what happened to a real customer. `isCardEligible` matched digits, Swerv reports its tier as
+ * the WORD "TWO", so the verdict came out unknown and was stored as null. Fixing the parser did
+ * nothing for the customers already affected: their tier was synced, so the sync never ran again, and
+ * the card screen went on saying "we're still verifying your details" to somebody Swerv had already
+ * APPROVED. Nothing they could do would ever change it.
+ *
+ * The rule these tests fix: if the record says the required tier WAS delivered and eligibility is
+ * still not `true`, the stored answer contradicts itself — the issuer has an opinion — so ask the
+ * issuer again rather than repeating our own stale one.
+ */
+describe("re-reading a verdict that cannot be right", () => {
+  const CUSTOMER = "cus_1";
+
+  /** The stored state of the customer this was written for: tier delivered, verdict never recorded. */
+  async function seedTierDeliveredButUnknown(): Promise<void> {
+    await seedUser();
+    await client.exec(`
+      INSERT INTO provider_customers (user_id, provider, provider_customer_id, synced_kyc_tier, card_eligible, status)
+      VALUES ('${USER}', 'swerv', '${CUSTOMER}', 2, NULL, 'APPROVED');
+    `);
+  }
+
+  it("asks the issuer again, and opens the gate when the answer is yes", async () => {
+    await seedTierDeliveredButUnknown();
+    issuer.getCustomer.mockResolvedValue({
+      customerId: CUSTOMER,
+      firstName: "Jane",
+      lastName: "Doe",
+      email: "jane@example.com",
+      status: "APPROVED",
+      cardEligible: true,
+      providerTier: "TWO",
+    });
+
+    const e = await kycSync.cardEligibilityFor(USER, "USD");
+
+    expect(issuer.getCustomer).toHaveBeenCalledWith(CUSTOMER);
+    expect(e.eligible).toBe(true);
+    expect(e.code).toBe("ELIGIBLE");
+  });
+
+  it("records the answer, so the next read costs nothing", async () => {
+    // Otherwise every visit to the card screen re-reads the provider for a verdict already given.
+    await seedTierDeliveredButUnknown();
+    issuer.getCustomer.mockResolvedValue({
+      customerId: CUSTOMER,
+      firstName: "Jane",
+      lastName: "Doe",
+      email: "jane@example.com",
+      status: "APPROVED",
+      cardEligible: true,
+    });
+
+    await kycSync.cardEligibilityFor(USER, "USD");
+
+    const [row] = await rows(`SELECT card_eligible, status FROM provider_customers WHERE user_id = '${USER}';`);
+    expect(row.card_eligible).toBe(true);
+    expect(row.status).toBe("APPROVED");
+  });
+
+  it("never claims a tier was delivered by a re-read", async () => {
+    /*
+     * `synced_kyc_tier` means "we successfully sent this tier". A read submits nothing, so however
+     * high a tier the issuer reports back, this must not start asserting we delivered it — that
+     * column is what decides whether a KYC sync still has work to do.
+     */
+    await seedTierDeliveredButUnknown();
+    issuer.getCustomer.mockResolvedValue({
+      customerId: CUSTOMER,
+      firstName: "Jane",
+      lastName: "Doe",
+      email: "jane@example.com",
+      status: "APPROVED",
+      cardEligible: true,
+      providerTier: "THREE",
+    });
+
+    await kycSync.cardEligibilityFor(USER, "USD");
+
+    const [row] = await rows(`SELECT synced_kyc_tier FROM provider_customers WHERE user_id = '${USER}';`);
+    expect(Number(row.synced_kyc_tier)).toBe(2);
+  });
+
+  it("reports the refusal when the fresh answer is a decided no", async () => {
+    await seedTierDeliveredButUnknown();
+    issuer.getCustomer.mockResolvedValue({
+      customerId: CUSTOMER,
+      firstName: "Jane",
+      lastName: "Doe",
+      email: "jane@example.com",
+      status: "REJECTED",
+      cardEligible: false,
+    });
+
+    const e = await kycSync.cardEligibilityFor(USER, "USD");
+
+    expect(e.eligible).toBe(false);
+    expect(e.code).toBe("ISSUER_KYC_REJECTED");
+  });
+
+  it("does NOT read a still-pending answer as a refusal", async () => {
+    /*
+     * The trap in re-reading at all. Swerv answers `PENDING` with no card permission while it is
+     * still looking, and treating that as "rejected — contact support" would hand the dead end back
+     * to a customer who has done nothing wrong, out of the very code written to take it away. A fresh
+     * `false` is held to the same rule as a stored one: it counts only once the issuer has decided.
+     */
+    await seedTierDeliveredButUnknown();
+    issuer.getCustomer.mockResolvedValue({
+      customerId: CUSTOMER,
+      firstName: "Jane",
+      lastName: "Doe",
+      email: "jane@example.com",
+      status: "PENDING",
+      cardEligible: false,
+    });
+
+    const e = await kycSync.cardEligibilityFor(USER, "USD");
+
+    expect(e.code).toBe("ISSUER_KYC_PENDING");
+    expect(e.message).not.toMatch(/contact support/i);
+  });
+
+  it("keeps waiting when the issuer still has no answer", async () => {
+    await seedTierDeliveredButUnknown();
+    // The default stub: customer exists, nothing said about cards.
+    const e = await kycSync.cardEligibilityFor(USER, "USD");
+
+    expect(issuer.getCustomer).toHaveBeenCalled();
+    expect(e.code).toBe("ISSUER_KYC_PENDING");
+  });
+
+  it("does not ask when the tier is genuinely not delivered yet", async () => {
+    /*
+     * The boundary that keeps this narrow. Somebody mid-verification has no self-contradiction to
+     * resolve — the issuer has not been sent their tier — so re-reading would be asking the provider
+     * a question we already know the answer to, on every visit to the card screen.
+     */
+    await seedUser();
+    await client.exec(`
+      INSERT INTO provider_customers (user_id, provider, provider_customer_id, synced_kyc_tier, card_eligible)
+      VALUES ('${USER}', 'swerv', '${CUSTOMER}', 1, NULL);
+    `);
+
+    const e = await kycSync.cardEligibilityFor(USER, "USD");
+
+    expect(issuer.getCustomer).not.toHaveBeenCalled();
+    expect(e.code).toBe("ISSUER_KYC_PENDING");
+  });
+
+  it("does not ask when the stored verdict is already yes", async () => {
+    await seedUser();
+    await client.exec(`
+      INSERT INTO provider_customers (user_id, provider, provider_customer_id, synced_kyc_tier, card_eligible, status)
+      VALUES ('${USER}', 'swerv', '${CUSTOMER}', 2, true, 'APPROVED');
+    `);
+
+    const e = await kycSync.cardEligibilityFor(USER, "USD");
+
+    expect(issuer.getCustomer).not.toHaveBeenCalled();
+    expect(e.eligible).toBe(true);
+  });
+
+  it("degrades to waiting when the issuer cannot be reached", async () => {
+    // A provider outage must not break the card screen; it must make it say "still verifying".
+    await seedTierDeliveredButUnknown();
+    issuer.getCustomer.mockRejectedValue(new Error("504 Gateway Timeout"));
+
+    const e = await kycSync.cardEligibilityFor(USER, "USD");
+
+    expect(e.code).toBe("ISSUER_KYC_PENDING");
+    expect(e.message).not.toMatch(/error|timeout|gateway/i);
+  });
+
+  it("degrades to waiting for an issuer with no customer-read concept", async () => {
+    // `getCustomer` is optional on the issuer seam, and calling it blindly would throw a TypeError.
+    await seedTierDeliveredButUnknown();
+    const stub = issuer as unknown as Record<string, unknown>;
+    const saved = stub.getCustomer;
+    stub.getCustomer = undefined;
+    try {
+      const e = await kycSync.cardEligibilityFor(USER, "USD");
+      expect(e.code).toBe("ISSUER_KYC_PENDING");
+    } finally {
+      stub.getCustomer = saved;
+    }
+  });
+
+  it("applies to naira cards too, since they share the Swerv customer", async () => {
+    await seedTierDeliveredButUnknown();
+    issuer.getCustomer.mockResolvedValue({
+      customerId: CUSTOMER,
+      firstName: "Jane",
+      lastName: "Doe",
+      email: "jane@example.com",
+      status: "APPROVED",
+      cardEligible: true,
+    });
+
+    const e = await kycSync.cardEligibilityFor(USER, "NGN");
+
+    expect(e.eligible).toBe(true);
   });
 });
 

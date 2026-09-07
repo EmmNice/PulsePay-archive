@@ -196,6 +196,66 @@ export async function enqueueAllApprovedTiers(userId: string, reason?: string): 
   }
 }
 
+/** What the issuer says about a customer right now, as far as card eligibility is concerned. */
+type IssuerVerdict = {
+  /** `undefined` when the issuer gave no answer to the card question. */
+  cardEligible?: boolean;
+  status?: string | null;
+};
+
+/**
+ * Ask the issuer again what it thinks of this customer, and record the answer.
+ *
+ * Used when the stored verdict contradicts itself — the required tier was delivered, so the issuer
+ * has an opinion, yet `card_eligible` is not `true`. See the long note at the call site.
+ *
+ * Returns what the issuer now says, or `undefined` when it could not be asked. Never throws: it runs
+ * inside an eligibility read whose job is to answer a screen, and a provider outage has to degrade to
+ * "still verifying" rather than break the screen.
+ *
+ * The status is returned alongside the verdict rather than folded into a bare boolean, because a
+ * `false` only means a refusal when the issuer has actually reached one — the caller applies the same
+ * `issuerHasReachedVerdict` rule to a fresh answer as to a stored one.
+ *
+ * Only `card_eligible`, `status` and the provider's own tier string are written. `syncedKycTier` is
+ * deliberately left alone: this submits nothing, so it must not claim a tier was delivered by it.
+ */
+async function refreshIssuerVerdict(
+  userId: string,
+  provider: ProviderName,
+  customerId: string,
+  currency: CardCurrency,
+): Promise<IssuerVerdict | undefined> {
+  try {
+    const issuer = cardIssuerFor(currency);
+    if (typeof issuer.getCustomer !== "function") return undefined;
+
+    const customer = await issuer.getCustomer(customerId);
+    const verdict = customer.cardEligible;
+
+    await saveProviderCustomer({
+      userId,
+      provider,
+      customerId,
+      status: customer.status,
+      tier: customer.providerTier ?? null,
+      cardEligible: verdict ?? null,
+    });
+
+    console.log(
+      `[CardKycSync] re-read ${provider} customer ${customerId} for user ${userId}: ` +
+        `status ${customer.status}, cardEligible ${verdict ?? "unknown"}`,
+    );
+    return { cardEligible: verdict, status: customer.status };
+  } catch (err) {
+    console.warn(
+      `[CardKycSync] could not re-read the issuer verdict for user ${userId}: ` +
+        `${err instanceof Error ? err.message : String(err)}`,
+    );
+    return undefined;
+  }
+}
+
 /**
  * Bring forward any waiting KYC sync for this customer, so the next pass picks it up.
  *
@@ -834,6 +894,37 @@ export async function missingCardDetails(userId: string): Promise<string[]> {
   return missing;
 }
 
+/**
+ * Has the issuer actually looked at this customer and made up its mind?
+ *
+ * `card_eligible = false` is only a refusal if it is. The column is nullable so it can say three
+ * things, and `false` is supposed to mean the issuer looked and said no — but rows written by an older
+ * adapter hold `false` for customers it had merely just created, and a stored value is not something a
+ * customer can be asked to fix. `PENDING`, an empty status and no status at all all mean the issuer is
+ * still looking, whatever the boolean says.
+ *
+ * Applied to a freshly read verdict as well as a stored one, so re-reading the issuer cannot
+ * reintroduce the dead end this rule exists to prevent.
+ */
+function issuerHasReachedVerdict(status: string | null | undefined): boolean {
+  const trimmed = (status ?? "").trim();
+  return trimmed !== "" && !/^pending$/i.test(trimmed);
+}
+
+/**
+ * The refusal, in the customer's words rather than the issuer's.
+ *
+ * One definition, because it is returned from two places — the stored verdict and a freshly read one —
+ * and two customers hitting the same wall must not be told two different things about it.
+ */
+const ISSUER_REJECTED = {
+  eligible: false as const,
+  code: "ISSUER_KYC_REJECTED" as const,
+  message:
+    "Your card verification could not be completed. Please contact support@pulsepay.com.ng " +
+    "and we'll help you sort it out.",
+};
+
 export type CardEligibilityCode =
   | "ELIGIBLE"
   | "KYC_TIER_REQUIRED"
@@ -1043,23 +1134,56 @@ export async function cardEligibilityFor(
    * both mean it has not, whatever `card_eligible` happens to say, and both fall through to the
    * pending branch below — which self-heals by re-enqueueing the sync.
    */
-  const issuerStatus = (record.status ?? "").trim();
-  const issuerHasDecided = issuerStatus !== "" && !/^pending$/i.test(issuerStatus);
-
-  if (record.cardEligible === false && issuerHasDecided) {
-    return {
-      ...withSynced,
-      eligible: false,
-      code: "ISSUER_KYC_REJECTED",
-      message:
-        "Your card verification could not be completed. Please contact support@pulsepay.com.ng " +
-        "and we'll help you sort it out.",
-    };
+  if (record.cardEligible === false && issuerHasReachedVerdict(record.status)) {
+    return { ...withSynced, ...ISSUER_REJECTED };
   }
 
   // Both "not yet reported" (null) and "submitted but below the issuer's full-KYC
   // bar" land here as pending, because in neither case has the issuer refused.
   if (record.cardEligible !== true || (record.syncedKycTier ?? 0) < requiredTier) {
+    /*
+     * ── A STORED "unknown" can outlive the reason for it ─────────────────────────
+     *
+     * `card_eligible` is written only when a sync SUCCEEDS. Nothing revisits a row once its status is
+     * `synced`, so a verdict computed by older or buggier logic is permanent — and there is no
+     * failure anywhere to attract attention, because every call involved succeeded.
+     *
+     * That is exactly what happened. `isCardEligible` could not read Swerv's `tier: "TWO"` (it
+     * matched digits only), so it returned `undefined` and stored null. Fixing the parser did not
+     * help the customers already affected: their tier was synced, so the sync never ran again, and
+     * `cardEligibilityFor` went on reporting "we're still verifying your details" to somebody the
+     * issuer had already APPROVED. Re-arming the sync row by hand is not a fix for that; it is a fix
+     * for one row.
+     *
+     * So when the record says the required tier WAS delivered and eligibility is still not `true`,
+     * the stored verdict is treated as suspect and the customer is re-read from the issuer. That is
+     * the narrow case — it cannot fire for someone genuinely mid-verification, whose synced tier is
+     * below the bar — and it is the only case where the stored answer contradicts itself: the tier
+     * arrived, so the issuer has an opinion, so "unknown" is our failure to record it rather than
+     * theirs to give it.
+     *
+     * Inline rather than fire-and-forget, because the customer is looking at the screen now. A
+     * background refresh would mean opening it twice to see the truth, which is the behaviour this
+     * whole branch exists to avoid.
+     */
+    const tierDelivered = (record.syncedKycTier ?? 0) >= requiredTier;
+    if (tierDelivered) {
+      const refreshed = await refreshIssuerVerdict(userId, provider, record.customerId, currency);
+      if (refreshed?.cardEligible === true) {
+        return { ...withSynced, eligible: true, code: "ELIGIBLE", message: "Eligible." };
+      }
+      /*
+       * A fresh `false` is held to the same rule as a stored one: it is a refusal only if the issuer
+       * has reached a verdict. Swerv answers `PENDING` with no card permission while it is still
+       * looking, and reading that as "rejected — contact support" would hand the dead end back to a
+       * customer who has done nothing wrong, from the very code written to take it away.
+       */
+      if (refreshed?.cardEligible === false && issuerHasReachedVerdict(refreshed.status)) {
+        return { ...withSynced, ...ISSUER_REJECTED };
+      }
+      // Still unknown, still looking, or the issuer could not be reached. Fall through to pending.
+    }
+
     /*
      * Self-heal, for the same reason the ISSUER_CUSTOMER_MISSING branch above does it: the customer
      * is looking at a screen that says "being processed", and if nothing is actually processing then
