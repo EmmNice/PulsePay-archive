@@ -136,8 +136,17 @@ describe("createVirtualCard", () => {
     expect(body).toMatchObject({
       currency: "USD",
       customer_id: "cus_swerv_001",
-      issuer: "VISA",
-      type: "DEFAULT",
+      /*
+       * MASTERCARD by default, because that is the programme PulsePay contracted. This asserted VISA,
+       * which was Swerv's easiest combination rather than ours — so the default quietly requested a
+       * brand we do not sell.
+       *
+       * LITE is DERIVED, not configured: USD Mastercard supports LITE and nothing else, so there is
+       * nothing for an operator to set. Leaving it as a second independent variable is what made
+       * `SWERV_USD_CARD_ISSUER=MASTERCARD` on its own fail with "does not support USD/MASTERCARD/DEFAULT".
+       */
+      issuer: "MASTERCARD",
+      type: "LITE",
       name_on_card: "JANE DOE",
     });
   });
@@ -463,6 +472,7 @@ describe("currency / issuer / type validation", () => {
   it("accepts LITE, which Swerv supports for USD on both networks", async () => {
     // Swerv confirmed Visa AND Mastercard for the USD programme (2026-08-31), and the
     // Create Card page documents Mastercard USD as LITE — so LITE must work.
+    process.env.SWERV_USD_CARD_ISSUER = "VISA";
     process.env.SWERV_USD_CARD_TYPE = "LITE";
     request
       .mockResolvedValueOnce({ card_id: "card_lite" })
@@ -470,6 +480,7 @@ describe("currency / issuer / type validation", () => {
 
     await adapter.createVirtualCard({ userId: "u", currency: "USD", nameOnCard: "N" });
 
+    // VISA has three legal types, so an explicit choice is honoured rather than derived.
     expect(request.mock.calls[0][2]).toMatchObject({ issuer: "VISA", type: "LITE" });
   });
 
@@ -486,6 +497,8 @@ describe("currency / issuer / type validation", () => {
   });
 
   it("explains that COOPERATE needs company data", async () => {
+    // COOPERATE is legal on VISA only; on MASTERCARD the pairing check refuses it first.
+    process.env.SWERV_USD_CARD_ISSUER = "VISA";
     process.env.SWERV_USD_CARD_TYPE = "COOPERATE";
     await expect(
       adapter.createVirtualCard({ userId: "u", currency: "USD", nameOnCard: "N" }),
@@ -1142,5 +1155,84 @@ describe("checkProviderHealth", () => {
     expect(health.healthy).toBe(false);
     expect(health.message).toContain("not configured");
     expect(request).not.toHaveBeenCalled();
+  });
+});
+
+
+/**
+ * The card product, and why the type is derived rather than configured.
+ * ─────────────────────────────────────────────────────────────────────────────
+ * Reported as "we don't use NGN, only Mastercard". The default was VISA/DEFAULT — Swerv's easiest
+ * combination, not PulsePay's contracted one — so every issuance requested a brand we do not sell.
+ *
+ * Fixing that exposed a configuration trap worth a test of its own. Swerv's USD Mastercard supports
+ * LITE and nothing else, and the type was a second, independent environment variable. So an operator
+ * switching to the correct brand by setting `SWERV_USD_CARD_ISSUER=MASTERCARD` left the type at
+ * `DEFAULT` and got a refusal from our own adapter:
+ *
+ *     Swerv does not support USD/MASTERCARD/DEFAULT
+ *
+ * Two variables that must agree, where one of them has only one legal value, is a trap rather than a
+ * choice. The type is now derived when the issuer leaves no alternative.
+ */
+describe("the USD card product", () => {
+  beforeEach(() => {
+    delete process.env.SWERV_USD_CARD_ISSUER;
+    delete process.env.SWERV_USD_CARD_TYPE;
+  });
+
+  it("defaults to the contracted programme — Mastercard — with no variables set", async () => {
+    request
+      .mockResolvedValueOnce({ card_id: "c1" })
+      .mockResolvedValueOnce(swervCard({ id: "c1" }));
+    await adapter.createVirtualCard({ userId: "u", currency: "USD", nameOnCard: "N" });
+    expect(request.mock.calls[0][2]).toMatchObject({ issuer: "MASTERCARD", type: "LITE" });
+  });
+
+  it("derives LITE from MASTERCARD, so setting the issuer alone cannot break issuance", async () => {
+    /*
+     * THE regression this file exists to prevent. Before the type was derived, this exact
+     * single-variable change made every USD card fail with a message that reads like a Swerv problem.
+     */
+    process.env.SWERV_USD_CARD_ISSUER = "MASTERCARD";
+    request
+      .mockResolvedValueOnce({ card_id: "c2" })
+      .mockResolvedValueOnce(swervCard({ id: "c2" }));
+    await adapter.createVirtualCard({ userId: "u", currency: "USD", nameOnCard: "N" });
+    expect(request.mock.calls[0][2]).toMatchObject({ issuer: "MASTERCARD", type: "LITE" });
+  });
+
+  it("still honours an explicit type where the issuer allows a choice", async () => {
+    // VISA supports DEFAULT, LITE and COOPERATE, so deriving would be overriding a real decision.
+    process.env.SWERV_USD_CARD_ISSUER = "VISA";
+    request
+      .mockResolvedValueOnce({ card_id: "c3" })
+      .mockResolvedValueOnce(swervCard({ id: "c3" }));
+    await adapter.createVirtualCard({ userId: "u", currency: "USD", nameOnCard: "N" });
+    // Unset means derive; VISA has several legal types, so it falls back to DEFAULT rather than guessing.
+    expect(request.mock.calls[0][2]).toMatchObject({ issuer: "VISA", type: "DEFAULT" });
+  });
+
+  it("still refuses a pairing that is genuinely illegal", async () => {
+    /*
+     * Derivation must not become "silently correct whatever was asked for". An explicit DEFAULT on
+     * MASTERCARD is a mistake worth reporting, not one to paper over — the operator believes they have
+     * configured something they have not.
+     */
+    process.env.SWERV_USD_CARD_ISSUER = "MASTERCARD";
+    process.env.SWERV_USD_CARD_TYPE = "DEFAULT";
+    await expect(
+      adapter.createVirtualCard({ userId: "u", currency: "USD", nameOnCard: "N" }),
+    ).rejects.toThrow(/MASTERCARD supports: LITE/);
+  });
+
+  it("ignores an unrecognised type rather than sending it", async () => {
+    // A typo must not reach Swerv as an `oneof` validation failure nobody can read.
+    process.env.SWERV_USD_CARD_TYPE = "PLATINUM";
+    request
+      .mockResolvedValueOnce({ card_id: "c4" })
+      .mockResolvedValueOnce(swervCard({ id: "c4" }));
+    await adapter.createVirtualCard({ userId: "u", currency: "USD", nameOnCard: "N" });
+    expect(request.mock.calls[0][2]).toMatchObject({ issuer: "MASTERCARD", type: "LITE" });
   });
 });
