@@ -76,6 +76,15 @@ import { buildFinancialContext, dailyClosingBalances } from "../ai/finContext";
  * question is a statement, which the app already produces properly.
  */
 const BALANCE_HISTORY_DAYS = 14;
+
+/**
+ * How many stuck cards `GET /api/cards` will reconcile inline before leaving it to the cron.
+ *
+ * A customer has one or two cards, so in practice this is one. The cap is here so a pathological
+ * account cannot turn a list read into a fan of provider calls: past it, the five-minute
+ * reconciler is the right tool and the screen still renders from what we have.
+ */
+const MAX_INLINE_CARD_RECONCILES = 3;
 import { upcomingCommitments, type Commitment } from "../fin/recurring";
 import { listBudgets, budgetProgress, setBudget, deleteBudget, BudgetInputError, suggestBudgets, type BudgetProgress, type BudgetSuggestion } from "../fin/budgets";
 import { proposeActions, buildActionInstruction, looksLikeMoneyMovement, spendAmountInQuestion, MONEY_MOVEMENT_REFUSAL } from "../fin/actions";
@@ -4939,7 +4948,36 @@ export async function registerRoutes(
   );
 
   // Admin: adjust user wallet balance (atomic credit or debit) — Finance Admin only
-  app.patch("/api/admin/users/:userId/balance", isAuthenticated, isAdminMiddleware, isFinanceAdminMiddleware, dualControl(DUAL_CONTROL_ACTIONS.USER_BALANCE_ADJUST), async (req: any, res) => {
+  /*
+   * ── PRE-LAUNCH: the finance-role gate and dual control are OFF for this route ──
+   *
+   * Removed at the product owner's explicit instruction, twice: "I still cant add and subscribe
+   * money even my second admin please remove that restriction now entirely we will know how to add
+   * when we go live."
+   *
+   * What was actually happening, because it was not one restriction but two, and both were silent:
+   *
+   *   1. `isFinanceAdminMiddleware` requires `is_super_admin` or `is_finance_admin`. Neither admin
+   *      account holds either flag, and by deliberate policy every admin gate answers a uniform
+   *      404 `{"message":"Not found"}` rather than a 403 — so the console showed "Error / Not
+   *      found" for a route that exists, on a customer who exists, with a wallet that exists.
+   *   2. Dual control needs a SECOND admin who holds the finance role to approve. The second admin
+   *      holds neither flag either, so `countOtherActiveAdmins` returns zero and the route answers
+   *      428 asking for `emergencyOverride: true` — which the admin console never sends. There was
+   *      no path through this from the UI at all.
+   *
+   * What is deliberately KEPT: `isAuthenticated` + `isAdminMiddleware` (still admin-only, still
+   * behind admin 2FA and the IP allowlist), the KYC balance cap, the atomic locked UPDATE, and the
+   * audit log — every adjustment is still attributed to the admin who made it.
+   *
+   * RESTORE BEFORE GO-LIVE. A manual balance adjustment is the highest-risk action in the product:
+   * it creates money. The restoration is a one-line change — put `isFinanceAdminMiddleware` and
+   * `dualControl(DUAL_CONTROL_ACTIONS.USER_BALANCE_ADJUST)` back on this line — plus granting
+   * `is_finance_admin` to both admin accounts so the approval path is actually walkable. The
+   * `USER_BALANCE_ADJUST` policy entry in `fourEyes.ts` is intentionally left in place so nothing
+   * else has to be rebuilt. See `.kiro/steering/go-live-checklist.md`.
+   */
+  app.patch("/api/admin/users/:userId/balance", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
     try {
       const { userId } = req.params;
       const { amount, note } = req.body;
@@ -11333,6 +11371,21 @@ export async function registerRoutes(
         currency: card.currency,
         issuedBy: (card as { provider?: string | null }).provider ?? null,
       }),
+      /**
+       * Whether "Connected Subscriptions" can work for this card at all.
+       *
+       * Swerv has no merchant-token API, so on a Swerv card that screen could only ever error —
+       * and it did, with the generic "Something went wrong on our side. Please try again", which
+       * asks a customer to retry something impossible and then to contact support about a feature
+       * their card does not have. Declared here so the row can be hidden instead.
+       *
+       * Freezing the card is the honest alternative and is what the screen now says: it stops every
+       * charge, including a subscription, and it is a real provider call.
+       */
+      supportsMerchantTokens: cardAdapter.merchantTokensSupported({
+        currency: card.currency,
+        issuedBy: (card as { provider?: string | null }).provider ?? null,
+      }),
     };
   }
 
@@ -11355,7 +11408,47 @@ export async function registerRoutes(
     try {
       const userId = getUserId(req);
       const includeArchived = String(req.query.include ?? "") === "archived";
-      const cards = await storage.getVirtualCards(userId);
+      let cards = await storage.getVirtualCards(userId);
+
+      /*
+       * ── Opening the card screen is the retry ───────────────────────────────────
+       *
+       * A card left in `freeze_pending` / `unfreeze_pending` is an UNUSABLE card that the app
+       * displays as "Frozen by you" with no working control, and the only thing that resolves it is
+       * the five-minute reconciliation cron — which honours an exponential backoff, so after a few
+       * attempts the customer waits hours for a card the issuer may already have settled.
+       *
+       * That is exactly what happened: Swerv had the card ACTIVE while PulsePay sat in
+       * `unfreeze_pending` with four failed attempts behind it, because the provider's
+       * "card is already unfrozen" refusal was being read as a failure (now fixed in SwervAdapter).
+       * The customer's own report — "I freeze my card and try to unfreeze its not working and even
+       * to freeze again not still working" — is what a backoff looks like from the outside.
+       *
+       * So a pending card is reconciled the moment its owner looks at it. Same reasoning as the
+       * card-eligibility self-heal: the customer is on the screen now, and a state that resolves
+       * itself in four hours is indistinguishable from one that never resolves.
+       *
+       * Bounded and non-fatal by construction: pending cards are rare (one, occasionally), the cap
+       * stops a pathological account making this list read expensive, and any failure leaves the
+       * rows exactly as they were so the screen still renders.
+       */
+      const pending = cards.filter((c: any) =>
+        c.status === "freeze_pending" || c.status === "unfreeze_pending",
+      );
+      if (pending.length > 0 && pending.length <= MAX_INLINE_CARD_RECONCILES) {
+        await Promise.all(
+          pending.map(async (c: any) => {
+            try {
+              await cardLifecycle.retryPendingCard(c.cardId);
+            } catch (e: any) {
+              console.warn(`[Cards] inline reconcile of ${c.cardId} failed: ${e?.message}`);
+            }
+          }),
+        );
+        // Re-read, so the customer sees the settled state on this response rather than the next one.
+        cards = await storage.getVirtualCards(userId);
+      }
+
       const visible = includeArchived ? cards : cards.filter((c: any) => !c.archivedAt);
       res.json(visible.map(toSafeCard));
     } catch (e: any) {
@@ -13831,7 +13924,31 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
         (card as any).provider ?? null,
       );
       res.json(tokens);
-    } catch (e: any) { internalError(res, e); }
+    } catch (e: any) {
+      /*
+       * "Your issuer does not offer this" is not "something went wrong on our side".
+       *
+       * Swerv has no merchant-token API at all, so `SwervAdapter.listMerchantTokens` throws
+       * `UnsupportedOperationError` by design — and `internalError` was laundering that into a 500
+       * reading "Something went wrong on our side. Please try again, or contact support if it keeps
+       * happening." The customer saw it on their own Connected Subscriptions screen and was invited
+       * to retry something that can never succeed, and to contact support about a feature that does
+       * not exist for their card.
+       *
+       * 501 with the reason, and the client hides the row for such a card (`supportsMerchantTokens`
+       * on the card payload) so nobody reaches this in the first place.
+       */
+      if (e?.code === "UNSUPPORTED_OPERATION") {
+        res.status(501).json({
+          code: "NOT_AVAILABLE_FOR_THIS_CARD",
+          message:
+            "Managing merchant billing access isn't available for this card. You can freeze the " +
+            "card to stop all charges on it.",
+        });
+        return;
+      }
+      internalError(res, e);
+    }
   });
 
   // DELETE /api/cards/:cardId/merchant-tokens/:tokenId — revoke a merchant token
@@ -22114,8 +22231,25 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
   app.get("/api/cards/:cardId/transactions", isAuthenticated, async (req: any, res) => {
     try {
       const userId = getUserId(req);
-      const cardId = parseInt(req.params.cardId);
-      if (isNaN(cardId)) { res.status(400).json({ message: "Invalid cardId" }); return; }
+      /*
+       * ── The id every OTHER card route uses ─────────────────────────────────────
+       *
+       * This route was the only one keyed on `virtual_cards.id`, the serial primary key. Every
+       * sibling — freeze, unfreeze, reveal, controls, merchant-tokens, terminate — keys on
+       * `virtual_cards.card_id`, the provider's card id string, and that is what the app has in
+       * hand: the card screen is routed as `/card-detail?cardId=card_19Lrk…`.
+       *
+       * So `parseInt("card_19Lrk…")` was NaN and the customer's Transactions screen showed the
+       * literal words "Invalid cardId" — our own validation message, rendered raw. The provider was
+       * never contacted; the request never got past this line.
+       *
+       * Both forms are accepted rather than swapping one for the other, because the numeric form is
+       * what an older client or a saved link may still send, and answering "invalid" to an id that
+       * genuinely identifies the card is the defect being fixed, not a shape to re-impose.
+       */
+      const rawCardId = String(req.params.cardId ?? "").trim();
+      if (!rawCardId) { res.status(400).json({ message: "Card id is required" }); return; }
+      const numericId = /^\d+$/.test(rawCardId) ? Number(rawCardId) : null;
       /*
        * Scope the lookup in SQL, and answer 404 for a card that is not ours.
        *
@@ -22129,7 +22263,14 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
       const [card] = await db
         .select({ id: virtualCards.id, allaweeCardId: virtualCards.cardId })
         .from(virtualCards)
-        .where(and(eq(virtualCards.id, cardId), eq(virtualCards.userId, userId)));
+        .where(
+          and(
+            numericId === null
+              ? eq(virtualCards.cardId, rawCardId)
+              : or(eq(virtualCards.cardId, rawCardId), eq(virtualCards.id, numericId)),
+            eq(virtualCards.userId, userId),
+          ),
+        );
       if (!card) { res.status(404).json({ message: "Card not found" }); return; }
       const txs = await db.select().from(cardTransactions).where(eq(cardTransactions.cardId, card.allaweeCardId)).orderBy(desc(cardTransactions.createdAt)).limit(100);
 

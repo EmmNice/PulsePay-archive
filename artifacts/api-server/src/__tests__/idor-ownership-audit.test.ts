@@ -108,12 +108,26 @@ describe("card routes: the cardId in the URL is not enough on its own", () => {
   for (const { route, anchor } of CARD_ROUTES) {
     it(`${route} filters virtualCards by BOTH cardId/id AND userId in the same query`, () => {
       const win = handlerWindow(anchor);
-      // Either shape appears across these routes: `eq(virtualCards.cardId, cardId)`
-      // (the Allawee-facing string id) or `eq(virtualCards.id, cardId)` (the
-      // internal numeric id, used by the transactions route). Both must be
-      // paired with the owner check in the same `and(...)`.
-      const hasCompoundFilter =
-        /and\(\s*eq\(virtualCards\.(cardId|id),\s*\w+\),\s*eq\(virtualCards\.userId,\s*userId\)\s*\)/.test(win);
+      /*
+       * The property under test is "the id alone is not enough": an id predicate and the owner
+       * check must live in the SAME `and(...)`, so no lookup can resolve a card by id without also
+       * matching the caller.
+       *
+       * Checked structurally rather than as one regex over the whole expression. The previous
+       * version required the id to be a single `eq(...)` immediately followed by the owner check,
+       * and the transactions route now accepts EITHER id column — the provider card-id string the
+       * app actually holds, or the legacy numeric primary key — so its predicate is an `or(...)` of
+       * two `eq`s. That widens which id identifies the card; it must not, and does not, widen whose
+       * card it can be, and this assertion has to be able to tell those two apart.
+       */
+      const andBlocks = [...win.matchAll(/and\(/g)].map((m) =>
+        win.slice(m.index ?? 0, (m.index ?? 0) + 500),
+      );
+      const hasCompoundFilter = andBlocks.some(
+        (block) =>
+          /eq\(virtualCards\.(cardId|id),\s*\w+\)/.test(block) &&
+          /eq\(virtualCards\.userId,\s*userId\)/.test(block),
+      );
       expect(hasCompoundFilter, `${route}\n${win.slice(0, 400)}`).toBe(true);
     });
   }

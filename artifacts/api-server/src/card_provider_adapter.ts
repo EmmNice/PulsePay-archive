@@ -455,6 +455,32 @@ export function cardPinSupported(params: {
   }
 }
 
+/**
+ * Can the issuer of this card tell us which merchants hold billing access to it?
+ *
+ * Same shape and the same reasoning as `cardPinSupported`: declared by the adapter, answered without
+ * a network call so it can be attached to every card in a list, and false whenever the issuer cannot
+ * be resolved.
+ *
+ * The row it controls is "Connected Subscriptions". Swerv has no merchant-token API, so on a Swerv
+ * card that screen could only ever show an error — and it showed the generic "Something went wrong
+ * on our side. Please try again", which invites a customer to retry forever and then contact support
+ * about a feature that does not exist for their card. Better not to offer it.
+ */
+export function merchantTokensSupported(params: {
+  currency: string | null | undefined;
+  /** `virtual_cards.provider` — the issuer that holds this card. */
+  issuedBy?: string | null;
+}): boolean {
+  const currency = (params.currency ?? "NGN").toUpperCase();
+  try {
+    return !!getCardProvider(currency === "USD" ? "USD" : "NGN", params.issuedBy)
+      .supportsMerchantTokens;
+  } catch {
+    return false;
+  }
+}
+
 /** What a withdrawal instruction actually achieved at the issuer. */
 export interface CardWithdrawalOutcome {
   /**

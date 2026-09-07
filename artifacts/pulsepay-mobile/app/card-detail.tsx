@@ -482,20 +482,78 @@ export default function CardDetailScreen() {
    */
   const toggleFreeze = async () => {
     if (!card) return;
-    const freezing = card.status === 'active';
+    /*
+     * ── The direction comes from the SAME signal as the label ──────────────────
+     *
+     * This read `card.status === 'active'`, while every label on the screen is derived from
+     * `isFrozen` (which reads the server's `state`). For any status that is neither `active` nor
+     * `frozen` — `freeze_pending`, `unfreeze_pending` — the two disagreed, and the disagreement was
+     * the reported bug: the settings row said "Freeze Card" on a card the face called FROZEN BY YOU,
+     * and tapping it POSTed /unfreeze. Then the optimistic write set `status: 'active'` without
+     * touching `state`, so a second tap computed `freezing === true` and re-froze the card the
+     * customer was trying to release.
+     *
+     * One signal, so the button, the label and the request can no longer mean different things.
+     */
+    const freezing = !isFrozen;
     const previous = card.status;
     const optimistic = freezing ? 'frozen' : 'active';
 
     setBusy(true);
-    // Paint the new state now, before the network is involved.
+    /*
+     * Paint the new state now — including `state` and `stateLabel`, not just `status`.
+     *
+     * Writing only `status` left the pill reading FROZEN BY YOU over a card the screen otherwise
+     * treated as active, because the pill renders `stateLabel`. An optimistic update that updates
+     * half of a derived pair produces a screen contradicting itself.
+     */
     queryClient.setQueryData<Card[]>(['cards'], (list) =>
-      (list ?? []).map((c) => (c.cardId === cardId ? { ...c, status: optimistic } : c)),
+      (list ?? []).map((c) =>
+        c.cardId === cardId
+          ? {
+              ...c,
+              status: optimistic,
+              state: freezing ? 'FROZEN_BY_CUSTOMER' : 'ACTIVE',
+              stateLabel: freezing ? 'Frozen by you' : 'Active',
+              canUnfreeze: true,
+            }
+          : c,
+      ),
     );
     void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
 
     try {
-      await api.post(`/api/cards/${cardId}/${freezing ? 'freeze' : 'unfreeze'}`, {});
+      const result = await api.post<Card & { syncStatus?: string }>(
+        `/api/cards/${cardId}/${freezing ? 'freeze' : 'unfreeze'}`,
+        {},
+      );
       await refreshCard();
+
+      /*
+       * ── A 202 is not a yes ─────────────────────────────────────────────────
+       *
+       * The server answers 202 when it has recorded the intent but the ISSUER has not confirmed —
+       * the card stays `freeze_pending` / `unfreeze_pending`. `api.post` resolves on any `ok`
+       * response, so this landed as a silent success: no dialog, no rollback, and a refresh straight
+       * back into the state the customer had just tried to leave. Tapping again did the same thing.
+       *
+       * Now it is said out loud. The card is genuinely in an in-between state and the honest thing
+       * is to name it, rather than to claim the action worked or to claim it failed.
+       */
+      const unconfirmed =
+        result?.status === 'freeze_pending' || result?.status === 'unfreeze_pending';
+      if (unconfirmed) {
+        setDialog({
+          tone: 'info',
+          title: freezing ? 'Freezing your card' : 'Unfreezing your card',
+          message: freezing
+            ? "We've blocked this card inside PulsePay straight away. Confirming it with the card " +
+              'issuer is still in progress — reopen this screen in a moment and it will be settled.'
+            : "We've asked the card issuer to release this card. It is not confirmed yet — reopen " +
+              'this screen in a moment and it will be settled.',
+        });
+        return;
+      }
       setMode('detail');
     } catch (err: any) {
       // Roll back — a card that only LOOKS frozen is a false sense of safety.
@@ -1012,11 +1070,41 @@ export default function CardDetailScreen() {
                       instead. A card mid-transition is left alone rather than being asked
                       to change state again.
                     */}
-                    {cardTransitioning ? null : isFrozen && !(card.canUnfreeze ?? true) ? null : (
+                    {/*
+                      ── A card mid-transition still gets a control ──────────────────
+
+                      This was `cardTransitioning ? null : …`, which removed BOTH buttons for a card
+                      in `freeze_pending` / `unfreeze_pending` — and `cardStateOf` reports both of
+                      those as FROZEN_BY_CUSTOMER, so the customer was looking at a card labelled
+                      "Frozen by you" with nothing on the screen to unfreeze it. That is the reported
+                      dead end, and it lasted as long as the issuer retry backoff, which grows into
+                      hours.
+
+                      Leaving them alone was the right instinct for a transition that resolves in
+                      seconds. It is the wrong answer for one that has been stuck since yesterday, so
+                      the button stays, labelled for the direction that is still wanted, and says
+                      what it is doing. Re-issuing is safe: the operation is idempotent at the
+                      issuer, and the server now recognises "already frozen"/"already unfrozen" as
+                      settled rather than failed.
+                    */}
+                    {isFrozen && !(card.canUnfreeze ?? true) ? null : (
                       <Button
-                        title={isFrozen ? 'Unfreeze Card' : 'Freeze Card'}
+                        title={
+                          cardTransitioning
+                            ? card.status === 'unfreeze_pending'
+                              ? 'Retry unfreeze'
+                              : card.status === 'freeze_pending'
+                                ? 'Retry freeze'
+                                : isFrozen
+                                  ? 'Unfreeze Card'
+                                  : 'Freeze Card'
+                            : isFrozen
+                              ? 'Unfreeze Card'
+                              : 'Freeze Card'
+                        }
                         variant="secondary"
                         loading={busy}
+                        disabled={card.status === 'termination_pending' || card.status === 'pending'}
                         icon={<Feather name="pause-circle" size={15} color={colors.foreground} />}
                         onPress={toggleFreeze}
                       />
@@ -1342,13 +1430,24 @@ export default function CardDetailScreen() {
                 </Text>
 
                 <View style={[styles.rows, { backgroundColor: colors.card, borderColor: colors.border, borderRadius: 16 }]}>
+                  {/*
+                    Labelled off `isFrozen` — the same signal as the card face and the detail button.
+
+                    It read `card.status === 'frozen'`, which is FALSE for `freeze_pending` and
+                    `unfreeze_pending`, both of which the server reports as "Frozen by you". So on a
+                    card stuck mid-transition this row said "Freeze Card · Temporarily block all
+                    transactions" while the card above it said FROZEN BY YOU — and tapping it sent an
+                    UNFREEZE. Three descriptions of one card, two of them wrong.
+                  */}
                   <SettingsRow
                     icon="pause-circle"
-                    label={card.status === 'frozen' ? 'Unfreeze Card' : 'Freeze Card'}
+                    label={isFrozen ? 'Unfreeze Card' : 'Freeze Card'}
                     hint={
-                      card.status === 'frozen'
-                        ? 'Re-enable your card for transactions'
-                        : 'Temporarily block all transactions on this card'
+                      cardTransitioning
+                        ? 'Waiting on your card issuer — tap to try again'
+                        : isFrozen
+                          ? 'Re-enable your card for transactions'
+                          : 'Temporarily block all transactions on this card'
                     }
                     onPress={toggleFreeze}
                     disabled={busy}
@@ -1366,32 +1465,62 @@ export default function CardDetailScreen() {
                     onPress={toggleAlerts}
                     disabled={busy}
                   />
-                  <SettingsRow
-                    icon="key"
-                    label="Card PIN"
-                    hint={
+                  {/*
+                    ── Not offered at all when the issuer holds no PIN for this card ────
+
+                    Swerv have confirmed there is no PIN-management API for USD Visa or Mastercard
+                    virtual cards; `PATCH /cards/{id}/pin` is NGN Verve only. The capability was
+                    already known here (`issuerHoldsPin === false`) and was spent on WORDING — the
+                    row still opened a PIN pad, still said "Choose your card PIN", and then explained
+                    that no card machine would ever ask for it.
+
+                    A four-digit code a customer is asked to choose, remember and confirm, which
+                    nothing they will ever touch can validate, is not a feature with careful copy. It
+                    is a dead control, and the product owner asked for it gone from the dollar card.
+                    PulsePay's own money movement is gated by the transaction PIN, which is
+                    unaffected.
+
+                    `=== false` and not `!card.issuerHoldsPin`: a response from a server mid-deploy
+                    omits the field, and a missing field must not silently hide a working feature on
+                    a naira card.
+                  */}
+                  {card.issuerHoldsPin === false ? null : (
+                    <SettingsRow
+                      icon="key"
+                      label="Card PIN"
                       /*
-                        "for POS & ATM" is only true when the issuer holds the PIN. On a USD
-                        card that advertised a capability the product does not have.
+                        No `issuerHoldsPin` branch left in the copy: the row only exists now when the
+                        issuer DOES hold the PIN, so "for POS & ATM" is true wherever it is read.
+                        Previously this line was the entire accommodation for a card whose PIN no
+                        terminal would ever validate.
                       */
-                      card.hasCardPin
-                        ? card.issuerHoldsPin === false
-                          ? 'Change your PulsePay card PIN'
-                          : 'Change your card PIN for POS & ATM'
-                        : 'Set a PIN to authorise card payments'
-                    }
-                    onPress={() => {
-                      setNewCardPin('');
-                      setCardPinStep('enter');
-                      setCardPinError('');
-                      resetPinState();
-                      setMode('card-pin');
-                    }}
-                  />
+                      hint={
+                        card.hasCardPin
+                          ? 'Change your card PIN for POS & ATM'
+                          : 'Set a PIN for POS & ATM payments'
+                      }
+                      onPress={() => {
+                        setNewCardPin('');
+                        setCardPinStep('enter');
+                        setCardPinError('');
+                        resetPinState();
+                        setMode('card-pin');
+                      }}
+                    />
+                  )}
                   <SettingsRow
                     icon="sliders"
                     label="Card Controls"
-                    hint="Online payments, contactless & spending limits"
+                    /*
+                      The hint names where these are enforced, because it is not the issuer.
+
+                      Swerv exposes no per-card controls API, so these three are PulsePay's own
+                      checks on PulsePay's own paths — real, and narrower than the row implied. A
+                      customer switching "online payments" off and believing their card had been
+                      disabled at the network would be relying on something we cannot do; freezing
+                      the card is the control that reaches the issuer, and it is one row above.
+                    */
+                    hint="Limits and switches PulsePay applies to this card"
                     onPress={() => {
                       // Seed the input from the card's current limit, so opening the
                       // screen and saving cannot silently clear a limit already set.
@@ -1404,12 +1533,29 @@ export default function CardDetailScreen() {
                       setMode('card-controls');
                     }}
                   />
-                  <SettingsRow
-                    icon="link-2"
-                    label="Connected Subscriptions"
-                    hint="Manage & revoke merchant billing access"
-                    onPress={() => { setActionError(''); setMode('merchants'); }}
-                  />
+                  {/*
+                    ── Only where the issuer can actually answer ───────────────────────
+
+                    Swerv has no merchant-token API. Tapping this on a Swerv-issued card produced
+                    "Something went wrong on our side. Please try again, or contact support if it
+                    keeps happening" — a retry prompt for a request that can never succeed, and an
+                    invitation to raise a support ticket about a feature the card does not have.
+
+                    The server now declares the capability per card (`supportsMerchantTokens`) so the
+                    row is simply absent. Freezing the card is the honest way to stop a recurring
+                    charge on a card whose issuer will not enumerate them, and it is two rows up.
+
+                    `=== false` for the same reason as the PIN row above: an older response omitting
+                    the field must not hide a row that works for Allawee-issued cards.
+                  */}
+                  {card.supportsMerchantTokens === false ? null : (
+                    <SettingsRow
+                      icon="link-2"
+                      label="Connected Subscriptions"
+                      hint="Manage & revoke merchant billing access"
+                      onPress={() => { setActionError(''); setMode('merchants'); }}
+                    />
+                  )}
                   <SettingsRow
                     icon="help-circle"
                     label="Card Support"

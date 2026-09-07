@@ -229,6 +229,19 @@ export interface Card {
    * PulsePay-only because a field is missing.
    */
   issuerHoldsPin?: boolean;
+  /**
+   * Whether this card's issuer can list and revoke the merchants holding billing access to it.
+   *
+   * Derived by the server in `toSafeCard` from the adapter's own declaration. False for a
+   * Swerv-issued card: Swerv has no merchant-token API, so the Connected Subscriptions screen
+   * could only ever show an error — and it showed the generic "Something went wrong on our side.
+   * Please try again", which asks a customer to retry the impossible and then to contact support
+   * about a feature their card does not have.
+   *
+   * Read as `=== false`, never as a truthy check, for the same reason as `issuerHoldsPin`: an
+   * older server omits the field, and the previous behaviour is the safer default there.
+   */
+  supportsMerchantTokens?: boolean;
   onlinePaymentsEnabled?: boolean;
   contactlessEnabled?: boolean;
   spendingLimitUsd?: number | string | null;

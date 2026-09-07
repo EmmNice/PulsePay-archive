@@ -750,6 +750,40 @@ async function syncOne(args: {
           `the duplicate registration before this customer can be verified.`,
       };
     }
+    /*
+     * The issuer requires a field PulsePay cannot honestly supply.
+     *
+     * Observed every five minutes in production, indefinitely:
+     *
+     *     [Swerv] submitCustomerKyc failed [PROVIDER_UNAVAILABLE]: Key:
+     *     'CustomerKycInput.Tier2.Document' Error:Field validation for 'Document' failed on the
+     *     'required' tag
+     *     [CardKycSync] considered=1 synced=0 retried=1 abandoned=0 skipped=0
+     *
+     * Swerv requires an identity document for tier 2. `buildVerifiedProfile` attaches one only when
+     * PulsePay has actually VERIFIED it — the verified-data rule this whole module is built on — so
+     * for a customer whose document was never verified, the payload will never carry one however
+     * many times it is sent. That is not a transient failure and it is not an error to be fixed by
+     * waiting: it is a missing verification.
+     *
+     * `PROVIDER_UNAVAILABLE` is why it looked retryable. The classifier reads a validation refusal
+     * as an availability problem, so the row retried on backoff forever, taking the provider with
+     * it, and nothing ever surfaced the actual cause.
+     *
+     * Skipped, with the reason recorded. The tier above may still succeed on its own terms — as it
+     * did here, tier 3 syncing while tier 2 spun — and card eligibility keys on the delivered tier,
+     * so stopping this row does not block the customer's card. What it needs is the document
+     * verified, which is a customer or operator action, not a retry.
+     */
+    if (/field validation for '?Document'?/i.test(message) || /Tier\d+\.Document/i.test(message)) {
+      return {
+        kind: "skipped",
+        detail:
+          `${message} — ${provider} requires a verified identity document for this tier and ` +
+          `PulsePay has none recorded for this customer. Retrying cannot add one: the document has ` +
+          `to be verified first, and only then will this tier be re-queued.`,
+      };
+    }
     return { kind: "failed", detail: message };
   }
 
