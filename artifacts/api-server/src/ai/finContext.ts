@@ -89,7 +89,8 @@ export function sanitiseCounterparty(raw: string | null | undefined): string {
 import {
   categorise,
   humaniseType,
-  isCredit as isCreditRow,
+  moneyDirection,
+  netMoneyFlow,
   spendByCategory,
   spendByMerchant,
   extractMerchant,
@@ -102,8 +103,14 @@ import type { BudgetProgress } from "../fin/budgets.js";
 import type { GoalProgress } from "../fin/goals.js";
 import { statedMonthlyIncome, type MemoryEntry } from "../fin/memoryKinds.js";
 
-function isCredit(tx: TransactionLike): boolean {
-  return isCreditRow(tx);
+/**
+ * Which way the money went, for the sign Fin prints.
+ *
+ * Was `isCredit`, i.e. `flow === "in"`, which put refunds on the wrong side: a refund is not
+ * income, but it is certainly not money leaving, and the list showed it as a debit.
+ */
+function direction(tx: TransactionLike): "in" | "out" {
+  return moneyDirection(tx);
 }
 
 function isInternalMovement(tx: TransactionLike): boolean {
@@ -129,6 +136,49 @@ function formatDate(value: Date | string | null | undefined): string {
   const date = value instanceof Date ? value : new Date(value);
   if (Number.isNaN(date.getTime())) return "unknown date";
   return date.toISOString().slice(0, 10);
+}
+
+/**
+ * The closing balance of each recent CLOSED day, newest first.
+ *
+ * Derived from the per-transaction `available_balance_after` snapshots — the same mechanism
+ * `statements.ts` uses to reconstruct an opening and closing balance for a statement period, so
+ * this is not a new source of truth, only an existing one Fin was never handed.
+ *
+ * Rows must arrive newest-first, which makes the first snapshot seen for a date the LAST one of
+ * that day. Unsettled rows are deliberately included: a pending debit has already moved the
+ * available balance, and the question being answered — "what did I have yesterday" — is about
+ * what the customer could see, not about what eventually settled.
+ *
+ * Today is excluded: a closing balance for a day still running is not one, and the live balance
+ * is already in the context.
+ */
+export function dailyClosingBalances(
+  rows: ReadonlyArray<{ createdAt?: Date | string | null; availableBalanceAfter?: unknown }>,
+  now: Date,
+  maxDays = 14,
+): Array<{ date: string; closing: number }> {
+  const today = lagosDateString(now);
+  const seen = new Map<string, number>();
+
+  for (const row of rows) {
+    if (row.availableBalanceAfter === null || row.availableBalanceAfter === undefined) continue;
+    const at = row.createdAt instanceof Date ? row.createdAt : new Date(String(row.createdAt ?? ""));
+    if (Number.isNaN(at.getTime())) continue;
+
+    const date = lagosDateString(at);
+    if (date === today) continue;
+    if (seen.has(date)) continue;
+
+    const closing = Number(row.availableBalanceAfter);
+    if (!Number.isFinite(closing)) continue;
+    seen.set(date, Math.round(closing * 100) / 100);
+  }
+
+  return [...seen.entries()]
+    .sort((a, b) => (a[0] < b[0] ? 1 : -1))
+    .slice(0, maxDays)
+    .map(([date, closing]) => ({ date, closing }));
 }
 
 export function buildFinancialContext(params: {
@@ -182,29 +232,46 @@ export function buildFinancialContext(params: {
    * These rows deliberately include unsettled statuses and are never added to any total.
    */
   noteSearch?: { term: string; rows: TransactionLike[]; truncated: boolean };
+  /**
+   * Closing balances for recent days, newest first, from `dailyClosingBalances`.
+   *
+   * Passed in rather than derived from `transactions`, because the rows this needs are not the
+   * rows the totals need: it wants unsettled movements too (a pending debit has already changed
+   * what the customer can see) and only two columns of them. Omitted entirely when the read
+   * fails, which renders as no block at all rather than as an empty one.
+   */
+  dailyBalances?: Array<{ date: string; closing: number }>;
 }): FinancialContext {
   const currency = params.currency ?? "NGN";
   const balance = Number(params.balance) || 0;
   const now = params.now ?? new Date();
 
-  let totalIncome = 0;
-  let totalExpenses = 0;
+  /*
+   * ── The figure Fin quotes, and why it used to be too big ─────────────────────
+   *
+   * This was a loop reading `if (isCredit(tx)) income else expenses`. A refund's flow is
+   * neither — it is `refund` — so every refund credit fell into the `else` and was added to
+   * EXPENSES. On a day of failed purchases that were all refunded, that counted the money
+   * twice: once as the charge and once as the money coming back.
+   *
+   * The customer asked "how much left my account today", was told ₦27,621.00, and the header
+   * of the very same screen said ₦13,866.00. Both came from these same rows. `/api/money/summary`
+   * behind that header had the netting right; this had it wrong, so the customer was left
+   * choosing which of PulsePay's two answers about their own money to believe.
+   *
+   * `netMoneyFlow` is now the single definition, shared with that endpoint. See its docblock
+   * for what each rule is for.
+   */
+  const totals = netMoneyFlow(params.transactions);
+  const totalIncome = totals.moneyIn;
+  const totalExpenses = totals.moneyOut;
+
   let largest: FinancialContext["largestTransaction"];
 
   for (const tx of params.transactions) {
     const amount = Math.abs(Number(tx.amount) || 0);
     if (amount === 0) continue;
-
-    // Internal movements are excluded from income and expenses: counting a
-    // wallet-to-card funding as spending tells the customer they spent money
-    // that is still theirs.
     if (isInternalMovement(tx)) continue;
-
-    if (isCredit(tx)) {
-      totalIncome += amount;
-    } else {
-      totalExpenses += amount;
-    }
 
     if (!largest || amount > largest.amount) {
       largest = {
@@ -213,12 +280,18 @@ export function buildFinancialContext(params: {
         label: humaniseType(tx.type),
         description: safeNote(tx),
         counterparty: sanitiseCounterparty(tx.counterparty) || extractMerchant(tx) || "",
-        direction: isCredit(tx) ? "in" : "out",
+        direction: direction(tx),
       };
     }
   }
 
-  const spendingByCategory = spendByCategory(params.transactions).map((row) => ({
+  /*
+   * The category rows come from the same netting as the total above, so the breakdown adds up
+   * to the headline. Previously the total included refunds and `spendByCategory` excluded them,
+   * so a customer who added the rows up got a different answer from the one printed above them
+   * — and asking Fin to explain the difference produced an invention.
+   */
+  const spendingByCategory = totals.categories.map((row) => ({
     category: row.key,
     label: row.label,
     total: row.total,
@@ -247,7 +320,7 @@ export function buildFinancialContext(params: {
       // pending statuses and internal movements are written against the raw values.
       label: humaniseType(tx.type),
       amount: Math.abs(Number(tx.amount) || 0),
-      direction: isCredit(tx) ? ("in" as const) : ("out" as const),
+      direction: direction(tx),
       note: safeNote(tx),
       status: String(tx.status ?? "unknown"),
       date: formatDate(tx.createdAt),
@@ -288,7 +361,7 @@ export function buildFinancialContext(params: {
           truncated: params.noteSearch.truncated,
           matches: params.noteSearch.rows.map((tx) => ({
             amount: Math.abs(Number(tx.amount) || 0),
-            direction: isCredit(tx) ? ("in" as const) : ("out" as const),
+            direction: direction(tx),
             label: humaniseType(tx.type),
             /*
              * The status as recorded, lowercased for consistency with `recentTransactions`.
@@ -365,6 +438,7 @@ export function buildFinancialContext(params: {
     spendingByMerchant,
     largestTransaction: largest,
     recentTransactions,
+    ...(params.dailyBalances?.length ? { dailyBalances: params.dailyBalances } : {}),
     asOf: {
       iso: now.toISOString(),
       date: lagosDateString(now),
@@ -604,38 +678,34 @@ function buildPeriodTotals(transactions: TransactionLike[], now: Date): PeriodTo
   ];
 
   return windows.map(({ window, complete }) => {
-    let income = 0;
-    let expenses = 0;
-    let count = 0;
     const inWindow: TransactionLike[] = [];
 
     for (const tx of transactions) {
       const at = tx.createdAt instanceof Date ? tx.createdAt : new Date(String(tx.createdAt ?? ""));
       if (Number.isNaN(at.getTime())) continue;
       if (at < window.from || at >= window.to) continue;
-
-      const amount = Math.abs(Number(tx.amount) || 0);
-      if (amount === 0) continue;
-      // Same exclusion as the headline totals: moving money between the
-      // customer's own pockets is not spending.
-      if (isInternalMovement(tx)) continue;
-
-      count += 1;
       inWindow.push(tx);
-      if (isCredit(tx)) {
-        income += amount;
-      } else {
-        expenses += amount;
-      }
     }
+
+    /*
+     * Netted by the same shared rule as the headline and as `/api/money/summary`.
+     *
+     * This loop had its own copy of the totals arithmetic — including the same refund defect —
+     * so "how much left my account today" was overstated by every refund of the day. These are
+     * the figures the prompt tells Fin to read directly and never re-derive, which is exactly
+     * why they have to be right: there is nothing downstream to catch them.
+     */
+    const totals = netMoneyFlow(inWindow);
 
     return {
       label: window.label,
       from: lagosDateString(window.from),
       to: lagosDateString(new Date(window.to.getTime() - 1)),
-      income,
-      expenses,
-      transactionCount: count,
+      income: totals.moneyIn,
+      expenses: totals.moneyOut,
+      // Internal movements and unsettled rows are not events the customer "did" with money
+      // that left, so the count follows the totals rather than the window.
+      transactionCount: totals.counted,
       complete,
       /*
        * Per-period categories, computed here for the same reason the totals are.
@@ -647,7 +717,7 @@ function buildPeriodTotals(transactions: TransactionLike[], now: Date): PeriodTo
        * should never have been asked to do. Given the breakdown, there is nothing to
        * derive.
        */
-      categories: spendByCategory(inWindow)
+      categories: totals.categories
         .map((row) => ({ category: row.key, label: row.label, total: row.total }))
         // Five, matching the list cap in the voice standard: a breakdown is a
         // summary, and handing over twenty categories invites a transcript.

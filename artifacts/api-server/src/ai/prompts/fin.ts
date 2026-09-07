@@ -64,6 +64,26 @@ export interface FinancialContext {
    * and is not one.
    */
   spendingByMerchant: Array<{ name: string; total: number; count: number }>;
+  /**
+   * What the balance was at the end of each recent day.
+   *
+   * ## Why this had to exist
+   *
+   * A customer said "as of yesterday I don't even have up to 20k" and Fin replied that it could
+   * not see yesterday's closing balance and they should ask Support. That answer was true of the
+   * context it had been given and false about PulsePay: every ledger row carries
+   * `available_balance_after`, the statement already reconstructs opening and closing balances
+   * from it, and the figure was one query away. Fin was made to look blind by an omission here,
+   * and sending somebody to Support for a number we hold is the worst version of that.
+   *
+   * Closed days only — today is deliberately absent, because a "closing balance" for a day still
+   * in progress is not a closing balance, and `balance` above already says what it is now.
+   *
+   * A day on which nothing moved has no row of its own. That is honest rather than lossy: the
+   * balance did not change, so the most recent earlier day still describes it, and the prompt
+   * says so.
+   */
+  dailyBalances?: Array<{ date: string; closing: number }>;
   largestTransaction?: {
     amount: number;
     type: string;
@@ -384,6 +404,20 @@ export function formatFinancialContext(ctx: FinancialContext): string {
     `Net Flow: ${formatMoney(ctx.totalIncome - ctx.totalExpenses, ctx.currency)}`,
     `Spending by Category:\n${categories}`,
   ];
+
+  if (ctx.dailyBalances?.length) {
+    /*
+     * Newest first, matching the transaction list, so "yesterday" is the first line rather than
+     * something to count down to. The explanatory clause is inside the block because the block
+     * is also shown to the customer verbatim in the no-model fallback.
+     */
+    lines.push(
+      `Balance at the end of each day (most recent first; a day with no movement is not ` +
+        `listed, because the balance did not change):\n${ctx.dailyBalances
+          .map((d) => `  ${d.date}: ${formatMoney(d.closing, ctx.currency)}`)
+          .join("\n")}`,
+    );
+  }
 
   if (ctx.spendingByMerchant.length) {
     lines.push(
@@ -874,6 +908,8 @@ When comparing two periods, give both figures. If either is marked STILL IN PROG
 
 Transaction statuses in the list are the real statuses. A row marked pending is pending.
 
+MONEY THAT CAME BACK IS NOT MONEY SPENT. Every spending figure above is already net of refunds: where a charge was refunded, the pair has been cancelled out for you. So when the customer asks how much left their account, quote the figure as given — do not add up the transaction list yourself, and never count a refund as an outgoing. If the netted figure is much smaller than the raw debits they can see in their history, that difference is worth one sentence: charges that were refunded appear twice in a transaction list, once going out and once coming back, and only the ones that stayed out are spending.
+
 If the customer asks about something outside ${ctx.periodLabel.toLowerCase()}, say so in one clause and give what you can see.
 
 Use the category and counterparty names exactly as written above. Say Cable TV, not cable. Say Fees and charges, not utility_convenience_fee. Those underscored names are internal and must never appear in a reply.
@@ -888,6 +924,17 @@ Card spending is not in this data. Money moved from the wallet onto a card appea
 You have no income figure other than money that actually arrived in this wallet. If a plan needs to know what the customer earns and nothing here shows it, ask for that one figure rather than assuming one.
 
 You cannot see anything older than the records above. Say so plainly if asked.${
+    ctx.dailyBalances?.length
+      ? `\n\nBUT YOU CAN SEE PAST BALANCES. The end-of-day balances above are real, and they are` +
+        ` the answer to "what did I have yesterday", "how much was left on Friday" and anything` +
+        ` like it. Read the figure for the date they asked about. Never tell this customer you` +
+        ` cannot see a past balance, and never send them to Support for one — the answer is in` +
+        ` front of you. A date with no line of its own had no movement, so the balance is the one` +
+        ` shown for the most recent earlier date; say the figure, not the absence of a row. Today` +
+        ` is not in that list on purpose: the day is not over, and Current Balance is what they` +
+        ` have now.`
+      : ""
+  }${
     ctx.noteSearch
       ? `\n\nONE EXCEPTION, THIS TURN: the NARRATION SEARCH block above did reach the whole` +
         ` account, every date and every status. Its rows are the one thing here that may be` +

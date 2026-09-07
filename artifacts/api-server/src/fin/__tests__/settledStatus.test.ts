@@ -64,6 +64,7 @@ function stripComments(text: string): string {
 
 const routesSource = stripComments(read("routes/routes.ts"));
 const watchSource = stripComments(read("fin/watch.ts"));
+const finContextSource = stripComments(read("ai/finContext.ts"));
 
 /**
  * Slice from an anchor to the next top-level `app.` registration.
@@ -343,8 +344,40 @@ describe("the three /api/money handlers use the shared classification", () => {
   it.each(handlers)("%s no longer hand-rolls isInternal", (anchor) => {
     const body = windowFrom(routesSource, anchor);
     expect(body).not.toContain('"card_funding", "card_withdrawal"');
-    expect(body).toContain("categorise(tx)");
-    expect(body).toContain("isSettled(tx)");
+    /*
+     * Either shape counts, because `/summary` went one step further than this test was
+     * written to describe.
+     *
+     * It used to classify row by row here — `isSettled(tx)`, `categorise(tx)`, and ~50 lines
+     * of netting rules — which was the correct behaviour and the ONLY correct copy of it.
+     * Fin's own context had a second copy that booked refund credits as expenses, so the two
+     * disagreed on the same screen: the header said ₦13,866.00 and Fin said ₦27,621.00.
+     *
+     * Those rules now live in `netMoneyFlow`, which both callers use, so `/summary` no longer
+     * mentions `categorise` at all. That satisfies what this test is actually protecting —
+     * no handler carries its own idea of what a category or a settled row is — more strongly
+     * than the original wording did.
+     */
+    const usesSharedClassifier =
+      body.includes("netMoneyFlow(") ||
+      (body.includes("categorise(tx)") && body.includes("isSettled(tx)"));
+    expect(usesSharedClassifier).toBe(true);
+  });
+
+  it("/summary and Fin cannot disagree about what 'spent' means", () => {
+    /*
+     * The defect the customer actually reported: two figures for the same day, six millimetres
+     * apart on one screen, both computed from the same rows.
+     *
+     * Asserted as a shared CALL rather than as matching arithmetic, because matching
+     * arithmetic is what failed. Two correct-looking loops in two files is the shape of the
+     * bug; one function with two callers is the fix, and this test fails if either caller
+     * grows its own loop again.
+     */
+    expect(windowFrom(routesSource, 'app.get("/api/money/summary"')).toContain("netMoneyFlow(");
+    expect(finContextSource).toContain("netMoneyFlow(");
+    // And the totals must not be re-derived beside the shared call.
+    expect(finContextSource).not.toMatch(/totalExpenses \+=/);
   });
 
   it("no handler groups spending by the raw transactions.type any more", () => {
@@ -362,8 +395,11 @@ describe("the three /api/money handlers use the shared classification", () => {
   });
 
   it("/summary labels categories through categoryLabel", () => {
-    expect(windowFrom(routesSource, 'app.get("/api/money/summary"')).toContain(
-      "label: categoryLabel(category)",
+    // The argument moved from a loop variable to the shared row's key when the netting was
+    // extracted; what matters is that the label comes from the shared table and never from a
+    // `replace(/_/g, " ")` on a column value.
+    expect(windowFrom(routesSource, 'app.get("/api/money/summary"')).toMatch(
+      /label: categoryLabel\(/,
     );
   });
 
