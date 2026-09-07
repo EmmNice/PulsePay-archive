@@ -297,17 +297,43 @@ export const getFlutterwaveElectricityBillers = () => flw.getElectricityBillers(
  * The order is deliberately identical to `providersFor("bills")`. A verification that consulted a
  * different provider from the one that will vend would be worse than none: it would confirm a name
  * against a biller nobody is about to pay.
+ *
+ * ── WHY BROADBAND IS HERE TOO ────────────────────────────────────────────────
+ *
+ * A Smile account number is the same shape of hazard as a meter number — a long digit string with
+ * no checksum, where paying the wrong one is unrecoverable — but broadband shipped with no lookup at
+ * all. Two account numbers a customer typed were both rejected by VTpass AFTER the debit, so the
+ * flow was: charge, vend, refuse, refund, show a 502. The refund worked, but the customer was told
+ * nothing useful and their money round-tripped for a typo VTpass could have caught for free.
+ *
+ * VTpass answers `merchant-verify` for `smile-direct`, and answers it with `content.error` and no
+ * `Customer_Name` for a number that does not exist — which is precisely `not_found`. So broadband
+ * gets the same treatment as electricity and cable, and 9PSB is not asked: it does not sell Smile or
+ * Spectranet, so its answer would be `unsupported` at best and a lookup against the wrong biller's
+ * catalogue at worst.
  */
 export type VerifyCustomerResult = psb.VerifyCustomerResult;
 
+export type VerifiableBillKind = "electricity" | "cable" | "broadband";
+
 export async function verifyBillerCustomer(opts: {
-  kind: "electricity" | "cable";
+  kind: VerifiableBillKind;
   productKey: string;
   customerId: string;
   itemId?: string;
 }): Promise<VerifyCustomerResult> {
   const verifiers: Partial<Record<ProviderName, () => Promise<VerifyCustomerResult>>> = {
-    psb: () => psb.verifyBillerCustomer(opts),
+    /*
+     * 9PSB is not asked about broadband. Its VAS catalogue carries neither Smile nor Spectranet —
+     * the same fact that made the broadband screen necessary in the first place (see
+     * app/broadband.tsx) — so there is no biller id to resolve and nothing it could confirm.
+     * Stated here rather than left to `resolveBillerId` returning null, so the reason is visible
+     * at the point the decision is made.
+     */
+    psb: () =>
+      opts.kind === "broadband"
+        ? Promise.resolve<VerifyCustomerResult>({ status: "unsupported" })
+        : psb.verifyBillerCustomer({ ...opts, kind: opts.kind }),
     vtpass: async () => {
       const r = await verifyVtpassCustomer({
         kind: opts.kind,

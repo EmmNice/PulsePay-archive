@@ -138,8 +138,152 @@ describe("the route", () => {
     expect(route).toMatch(/status: "unavailable"/);
   });
 
-  it("restricts the kind to the two products that have a lookup", () => {
-    expect(route).toMatch(/z\.enum\(\["electricity", "cable"\]\)/);
+  it("restricts the kind to the products that have a lookup", () => {
+    /*
+     * Broadband joined the list. It is the same hazard as a meter — an identifier with no
+     * checksum where paying the wrong one is unrecoverable — and it was the one bill
+     * destination shipping without a lookup, which is why the only broadband failures ever
+     * reported were nonexistent Smile account numbers rejected AFTER the debit.
+     *
+     * Asserted as an exact enum rather than "contains broadband": the point is that airtime
+     * and data are still absent. For those the phone number IS the destination, so a lookup
+     * would spend a billable provider call to learn nothing.
+     */
+    expect(route).toMatch(/z\.enum\(\["electricity", "cable", "broadband"\]\)/);
+  });
+});
+
+describe("broadband is verified before the debit, not after", () => {
+  const bills = stripComments(read("bills.ts"));
+
+  it("accepts broadband in the facade's own signature", () => {
+    /*
+     * The facade is where this has to be widened. `psb-bills.ts` having a function is not the
+     * property that matters — see the note above about `undefined(...)`.
+     */
+    expect(bills).toMatch(/kind: VerifiableBillKind/);
+    expect(bills).toMatch(/VerifiableBillKind = "electricity" \| "cable" \| "broadband"/);
+  });
+
+  it("does not ask 9PSB about broadband", () => {
+    /*
+     * 9PSB's VAS catalogue carries neither Smile nor Spectranet — the same fact that made a
+     * separate broadband screen necessary, because the data screen infers the network from a
+     * phone number via 9PSB and there is no number that produces "Smile".
+     *
+     * So asking it would either resolve no biller id or, worse, resolve the wrong biller's and
+     * confirm a name against a provider nobody is about to pay.
+     */
+    const fn = bills.slice(bills.indexOf("export async function verifyBillerCustomer"));
+    const psbBranch = fn.slice(fn.indexOf("psb: ()"), fn.indexOf("vtpass: async"));
+    expect(psbBranch).toContain('kind === "broadband"');
+    expect(psbBranch).toContain('status: "unsupported"');
+  });
+
+  it("checks the account BEFORE the wallet is debited", () => {
+    /*
+     * The whole point. `needsValidation` is honoured inside `deliverBill`, which runs after the
+     * debit — it would make this a cheaper failure, not a prevented one. The customer's money
+     * must not move for a typo the provider would have caught for free.
+     *
+     * Asserted as an ORDERING, because "the call exists" would pass just as happily with the
+     * check sitting uselessly after the debit.
+     */
+    const route = ROUTES_CODE.slice(ROUTES_CODE.indexOf("const isBroadband = !!input.provider"));
+    const handler = route.slice(0, route.indexOf("delivery.status === \"refunded\""));
+    const check = handler.indexOf("BROADBAND_ACCOUNT_NOT_FOUND");
+    const debit = handler.indexOf("storage.debitWallet");
+    expect(check).toBeGreaterThan(-1);
+    expect(debit).toBeGreaterThan(-1);
+    expect(check).toBeLessThan(debit);
+  });
+
+  it("refuses only on not_found, never on an outage", () => {
+    /*
+     * `unavailable` and `unsupported` mean WE could not check. Refusing on those turns a
+     * verification outage into a broadband outage and blocks customers whose account numbers are
+     * correct — and VTpass really does answer "BILLER NOT REACHEABLE AT THIS POINT" for
+     * Spectranet in sandbox, so this is not hypothetical.
+     */
+    const route = ROUTES_CODE.slice(ROUTES_CODE.indexOf("const isBroadband = !!input.provider"));
+    const guard = route.slice(route.indexOf("if (isBroadband) {"), route.indexOf("getOrCreateWallet"));
+    expect(guard).toContain('check.status === "not_found"');
+    expect(guard).not.toContain('check.status === "unavailable"');
+    expect(guard).not.toContain('check.status === "unsupported"');
+  });
+
+  it("cannot throw its way past the guard into a debit", () => {
+    /*
+     * A lookup that rejects must degrade to "could not check" and let the purchase proceed. Left
+     * unhandled it would escape into `respondToDebitFailure` and read as a failed payment — an
+     * outage in a read-only check reported to the customer as their transfer failing.
+     */
+    const route = ROUTES_CODE.slice(ROUTES_CODE.indexOf("const isBroadband = !!input.provider"));
+    const guard = route.slice(route.indexOf("if (isBroadband) {"), route.indexOf("getOrCreateWallet"));
+    expect(guard).toMatch(/\.catch\(/);
+    expect(guard).toMatch(/status: "unavailable"/);
+  });
+
+  it("tells the customer they were not charged", () => {
+    /*
+     * The message this replaces was "Request failed (502)". A customer who saw that learned
+     * neither what was wrong nor whether their money was gone, so they retried — with the same
+     * wrong number.
+     */
+    const route = ROUTES_CODE.slice(ROUTES_CODE.indexOf("const isBroadband = !!input.provider"));
+    const guard = route.slice(route.indexOf("if (isBroadband) {"), route.indexOf("getOrCreateWallet"));
+    expect(guard).toMatch(/not been charged/);
+    expect(guard).toContain("422");
+  });
+});
+
+describe("the broadband screen", () => {
+  const MOBILE = join(SRC, "..", "..", "pulsepay-mobile");
+  const screen = stripComments(readFileSync(join(MOBILE, "app", "broadband.tsx"), "utf8"));
+  const bar = stripComments(readFileSync(join(MOBILE, "components", "CustomerVerifyBar.tsx"), "utf8"));
+
+  it("verifies the account and shows the holder's name at checkout", () => {
+    expect(screen).toContain("<CustomerVerifyBar");
+    expect(screen).toMatch(/kind="broadband"/);
+    expect(screen).toMatch(/label: 'Account name'/);
+  });
+
+  it("keeps letters in the identifier", () => {
+    /*
+     * Spectranet issues alphanumeric customer IDs. The bar's digits-only default would strip the
+     * letters, send a truncated identifier, and then report the customer's CORRECT ID as not
+     * found — the component causing the exact error it exists to prevent.
+     */
+    expect(screen).toMatch(/identifier="alphanumeric"/);
+    expect(bar).toMatch(/\[\^A-Za-z0-9\]/);
+  });
+
+  it("keys the lookup on the provider alone, not the chosen bundle", () => {
+    /*
+     * `serviceIdFor` reads only the half before the colon, so including the plan id would
+     * re-spend a billable provider call every time the customer changed bundle — for an answer
+     * that cannot differ.
+     */
+    expect(screen).toMatch(/productKey=\{provider\}/);
+  });
+
+  it("blocks the pay button on not_found and says why on the button itself", () => {
+    /*
+     * A disabled commit control that still reads "Pay ₦1,000" is the state that makes a customer
+     * conclude the screen is broken. The rejection is named, not merely enforced.
+     */
+    expect(screen).toContain("accountRejected");
+    expect(screen).toMatch(/verifyState === 'not_found'/);
+    expect(screen).toMatch(/Check your account number/);
+    // And the reason is reached BEFORE the price, or the button would still offer to pay.
+    expect(screen.indexOf("Check your account number")).toBeLessThan(
+      screen.indexOf("`Pay ₦${chargeAmount.toLocaleString()}`"),
+    );
+  });
+
+  it("does not block on an outage", () => {
+    // Only `not_found` gates. `unavailable` had no opinion about the number.
+    expect(screen).not.toMatch(/verifyState === 'unavailable'/);
   });
 });
 

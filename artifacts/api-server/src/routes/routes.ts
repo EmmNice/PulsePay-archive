@@ -2032,6 +2032,68 @@ export async function registerRoutes(
       const dataCommissionKobo = toKobo(dataQuote.discount);
       const dataChargeAmount = dataQuote.payable;
 
+      /*
+       * ── BROADBAND: ASK WHOSE ACCOUNT THIS IS, BEFORE DEBITING ────────────
+       *
+       * Every broadband failure reported so far was the same one: a Smile account number that does
+       * not exist. Both numbers a customer sent were rejected by VTpass — `code: "016"` — which the
+       * chain correctly treats as terminal and refunds. So the money came back. But the sequence was
+       * debit → vend → refuse → refund → HTTP 502, and a 502 tells a customer nothing they can act
+       * on. They see a failed payment, a debit, a credit, and no idea their account number is wrong.
+       *
+       * VTpass will answer the question for free before any of that happens, so it is asked here.
+       *
+       * ## Why only `not_found` stops the purchase
+       *
+       * The same three-outcome rule the meter and smartcard lookups follow, and for the same reason.
+       * `unavailable` and `unsupported` mean WE could not check — a provider timeout, a biller that
+       * is briefly unreachable (`spectranet` answers "BILLER NOT REACHEABLE AT THIS POINT" in
+       * sandbox), a deployment with VTpass unconfigured. Refusing on those would make a verification
+       * outage into a broadband outage, and would block customers whose account numbers are perfectly
+       * correct. Only a provider that answered and named nobody is grounds for stopping.
+       *
+       * ## Why here and not `needsValidation`
+       *
+       * `needsValidation` is honoured inside `deliverBill`, which runs AFTER the debit. It would turn
+       * this into a cheaper failure, not a prevented one. The point is that no money moves at all.
+       *
+       * Mobile data is deliberately NOT verified: the phone number IS the destination, so there is
+       * nothing to look up, and a lookup per data purchase would spend a billable provider call to
+       * learn nothing.
+       */
+      if (isBroadband) {
+        const check = await bills
+          .verifyBillerCustomer({
+            kind: "broadband",
+            productKey: `${productLabel.toLowerCase()}:${input.planId}`,
+            customerId: destination,
+          })
+          .catch(
+            (): { status: "unavailable"; reason: string } => ({
+              status: "unavailable",
+              reason: "lookup failed",
+            }),
+          );
+        if (check.status === "not_found") {
+          console.log(
+            `[Broadband] refusing to debit user ${userId}: ${productLabel} has no account ` +
+              `"${destination}" — rejected before any money moved`,
+          );
+          res.status(422).json({
+            code: "BROADBAND_ACCOUNT_NOT_FOUND",
+            /*
+             * Names the provider and the number back to the customer. "Invalid account" sends them
+             * to support; "Smile has no account 53477336633" sends them to their bill, which is
+             * where the right number is.
+             */
+            message:
+              `${productLabel} has no account "${destination}". Check the number on your ` +
+              `${productLabel} bill and try again — you have not been charged.`,
+          });
+          return;
+        }
+      }
+
       const wallet = await getOrCreateWallet(userId);
       const { transaction, wallet: updatedWallet } = await storage.debitWallet(
         wallet.id,
@@ -14850,8 +14912,17 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
   app.post("/api/bills/verify-customer", isAuthenticated, checkSuspension, financialLimiter, async (req: any, res) => {
     try {
       const schema = z.object({
-        kind: z.enum(["electricity", "cable"]),
+        /*
+         * `broadband` too. A Smile account number is the same unrecoverable-if-wrong identifier a
+         * meter number is, and it was the ONE bill destination with no lookup — see the note on
+         * `verifyBillerCustomer` in bills.ts.
+         */
+        kind: z.enum(["electricity", "cable", "broadband"]),
         productKey: z.string().trim().min(1).max(120),
+        /*
+         * Not digits-only. Spectranet issues alphanumeric customer IDs, so this accepts whatever
+         * `isPlausibleBroadbandAccount` accepts and lets the provider be the judge of the contents.
+         */
         customerId: z.string().trim().min(4).max(40),
         itemId: z.string().trim().max(120).optional(),
       });
