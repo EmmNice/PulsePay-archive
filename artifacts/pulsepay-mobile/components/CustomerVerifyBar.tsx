@@ -51,8 +51,8 @@ export type VerifyState =
  * Long enough to be worth asking about. Below this it is still being typed.
  *
  * Ten, because that is the shortest identifier any biller on the platform actually
- * issues: DStv and GOtv IUC numbers are 10 digits, and prepaid meter numbers are 11 to
- * 13. It was 8, which fired the lookup two keystrokes into a number nobody has finished
+ * issues: DStv and GOtv IUC numbers are 10 digits, prepaid meter numbers are 11 to
+ * 13, and a Smile account number is 11. It was 8, which fired the lookup two keystrokes into a number nobody has finished
  * typing — and each attempt is a billable provider call against a rate-limited endpoint,
  * spent on a prefix whose answer is discarded a moment later.
  *
@@ -75,14 +75,28 @@ export function CustomerVerifyBar({
   onVerified,
   onStateChange,
   leftIcon,
+  identifier = 'digits',
+  noun,
 }: {
   label: string;
   placeholder: string;
   value: string;
   onChangeText: (text: string) => void;
-  kind: 'electricity' | 'cable';
+  kind: 'electricity' | 'cable' | 'broadband';
   /** The `${provider}:${type}` key the payment will use. Verification needs the same one. */
   productKey: string | null;
+  /**
+   * What the identifier is made of.
+   *
+   * Meter and IUC numbers are digits, so `'digits'` is the default and the two bill screens that
+   * already use this bar are untouched. Spectranet issues ALPHANUMERIC customer IDs, and stripping
+   * non-digits from one of those would send a truncated identifier to the provider and then report
+   * the customer's correct ID as not found — a false accusation produced entirely by this component.
+   *
+   * It also decides the keyboard: a number pad in front of a field that needs letters is a dead end
+   * with no visible cause.
+   */
+  identifier?: 'digits' | 'alphanumeric';
   itemId?: string;
   /**
    * The confirmed name, or null. Passed up so the screen can carry it onto the checkout
@@ -98,6 +112,13 @@ export function CustomerVerifyBar({
    * app/cable.tsx.
    */
   onStateChange?: (state: VerifyState['kind']) => void;
+  /**
+   * What to call the thing in the "we could not find this ___" warning.
+   *
+   * Derived from `kind` when omitted, which covered two kinds and would have called a Smile account
+   * number a "meter" the moment a third was added.
+   */
+  noun?: string;
   /**
    * An optional glyph inside the input. There is deliberately no default: it used to be
    * `'hash'`, which drew a `#` against every meter and smartcard number as if the field
@@ -125,7 +146,14 @@ export function CustomerVerifyBar({
    * lands after a fast one for the new number and names the wrong account holder.
    */
   const token = useRef(0);
-  const digits = value.replace(/\D/g, '');
+  /*
+   * What actually gets sent. Digits-only for meters and smartcards; letters and digits kept for a
+   * broadband customer ID, which can contain both.
+   */
+  const digits =
+    identifier === 'alphanumeric'
+      ? value.replace(/[^A-Za-z0-9]/g, '').toUpperCase()
+      : value.replace(/\D/g, '');
 
   useEffect(() => {
     const current = ++token.current;
@@ -187,7 +215,9 @@ export function CustomerVerifyBar({
           onChangeText={onChangeText}
           placeholder={placeholder}
           placeholderTextColor={colors.mutedForeground}
-          keyboardType="number-pad"
+          keyboardType={identifier === 'alphanumeric' ? 'default' : 'number-pad'}
+          autoCapitalize={identifier === 'alphanumeric' ? 'characters' : 'none'}
+          autoCorrect={false}
           style={[styles.input, { color: colors.foreground }]}
           maxLength={20}
           accessibilityLabel={label}
@@ -245,8 +275,8 @@ export function CustomerVerifyBar({
         >
           <Feather name="alert-triangle" size={15} color={colors.warning} />
           <Text style={[styles.warn, { color: colors.foreground }]}>
-            We could not find this {kind === 'cable' ? 'smartcard' : 'meter'} number. Check the digits
-            before paying — money sent to the wrong one cannot be recovered.
+            We could not find this {noun ?? (kind === 'cable' ? 'smartcard' : 'meter')} number. Check
+            it before paying — money sent to the wrong one cannot be recovered.
           </Text>
         </View>
       ) : null}

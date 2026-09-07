@@ -36,7 +36,6 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useColors } from '@/hooks/useColors';
 import { KeyboardAwareScrollViewCompat } from '@/components/KeyboardAwareScrollViewCompat';
 import { api } from '@/lib/api';
-import { FormInput } from '@/components/FormInput';
 import { Button } from '@/components/Button';
 import { CheckoutSheet } from '@/components/CheckoutSheet';
 import { DataBundleSheet, planPricing, type SheetBucket, type SheetPlan } from '@/components/DataBundleSheet';
@@ -51,6 +50,7 @@ import {
   type PurchaseOutcome,
   type PurchaseResponse,
 } from '@/lib/purchaseOutcome';
+import { CustomerVerifyBar, type VerifyState } from '@/components/CustomerVerifyBar';
 import { isPlausibleBroadbandAccount } from '@workspace/nigeria';
 
 interface ProviderSummary {
@@ -122,7 +122,41 @@ export default function BroadbandScreen() {
     'Account number';
 
   const accountOk = isPlausibleBroadbandAccount(account);
-  const canReview = !!provider && accountOk && !!chosenPlan;
+
+  /*
+   * ── WHY THIS SCREEN NOW VERIFIES THE ACCOUNT ────────────────────────────────
+   *
+   * Every broadband failure reported was the same one, and it was not a bug in the vend: the account
+   * number did not exist. VTpass rejected it, the chain refunded correctly, and the customer was
+   * shown "Request failed (502)" — which names neither the cause nor the fix. Their money left and
+   * came back for a typo.
+   *
+   * Cable and electricity have asked "whose account is this?" before debiting since the meter
+   * verification shipped. Broadband was the one destination that did not, even though a Smile
+   * account number is exactly the same hazard: eleven digits, no checksum, unrecoverable if wrong.
+   *
+   * The server refuses the debit on `not_found` regardless of what this screen does — that is the
+   * guarantee. This is the part that lets the customer FIX it, by naming the account holder while
+   * they can still change the digits.
+   */
+  const [verifyState, setVerifyState] = useState<VerifyState['kind']>('idle');
+  /**
+   * The confirmed account holder, carried onto the checkout sheet.
+   *
+   * The name is the one fact worth restating at the moment of payment — a customer re-reading eleven
+   * digits will read them the same wrong way twice, but they will notice a stranger's name.
+   */
+  const [accountName, setAccountName] = useState<string | null>(null);
+
+  /*
+   * Blocked only on a definite `not_found`, matching the server and the two other bill screens.
+   *
+   * `unavailable` must not gate the button. VTpass answers "BILLER NOT REACHEABLE AT THIS POINT" for
+   * Spectranet in sandbox, and a customer whose ID is perfectly correct would be locked out of a
+   * purchase by a lookup that never had an opinion about it.
+   */
+  const accountRejected = verifyState === 'not_found';
+  const canReview = !!provider && accountOk && !!chosenPlan && !accountRejected;
 
   const chargeAmount = chosenPlan ? planPricing(chosenPlan).payable : 0;
 
@@ -284,14 +318,27 @@ export default function BroadbandScreen() {
         {/* ── Account number ───────────────────────────────────────────── */}
         {provider && (
           <>
-            <Text style={[styles.label, { color: colors.mutedForeground }]}>{accountLabel}</Text>
-            <FormInput
-              testID="broadband-account"
+            <CustomerVerifyBar
+              label={accountLabel}
+              placeholder={accountLabel}
               value={account}
               onChangeText={setAccount}
-              placeholder={accountLabel}
-              autoCapitalize="characters"
-              autoCorrect={false}
+              kind="broadband"
+              /*
+               * The provider alone, not `provider:planId`. `serviceIdFor` only reads the half before
+               * the colon, and keying the lookup on the plan as well would re-spend a billable
+               * provider call every time the customer changed their mind about the bundle — for an
+               * answer that cannot differ.
+               */
+              productKey={provider}
+              /*
+               * Spectranet customer IDs contain letters. The digits-only default would send a
+               * truncated identifier and then report a correct ID as not found.
+               */
+              identifier="alphanumeric"
+              noun="account"
+              onVerified={setAccountName}
+              onStateChange={setVerifyState}
             />
             {/*
               The wording names what is on the customer's bill. Spectranet calls it a customer ID and
@@ -354,13 +401,21 @@ export default function BroadbandScreen() {
         <Button
           testID="broadband-review"
           title={
-            chosenPlan && accountOk
-              ? `Pay ₦${chargeAmount.toLocaleString()}`
-              : !provider
-                ? 'Choose a provider'
-                : !accountOk
-                  ? `Enter your ${accountLabel.toLowerCase()}`
-                  : 'Choose a bundle'
+            !provider
+              ? 'Choose a provider'
+              : !accountOk
+                ? `Enter your ${accountLabel.toLowerCase()}`
+                : /*
+                   * The rejection is named on the button, not just enforced by it. `accountRejected`
+                   * is checked BEFORE the "Pay ₦X" branch — putting it after would have left the
+                   * button reading "Pay ₦1,000" while refusing to do so, which is the disabled-with-
+                   * no-reason state the rest of this screen's copy exists to avoid.
+                   */
+                  accountRejected
+                  ? 'Check your account number'
+                  : !chosenPlan
+                    ? 'Choose a bundle'
+                    : `Pay ₦${chargeAmount.toLocaleString()}`
           }
           onPress={() => setCheckout(true)}
           disabled={!canReview}
@@ -411,6 +466,12 @@ export default function BroadbandScreen() {
            */
           rows={[
             { label: accountLabel, value: account.trim() },
+            /*
+             * The account holder, when the provider named one. Conditional rather than a row reading
+             * "—": an empty row where a name belongs looks like a failed check, and the lookup being
+             * unavailable is not a fact worth putting in front of somebody about to pay.
+             */
+            ...(accountName ? [{ label: 'Account name', value: accountName }] : []),
             { label: 'Bundle', value: `${chosenPlan.headline} · ${chosenPlan.validity}` },
             { label: 'Amount', value: `₦${chargeAmount.toLocaleString()}`, strong: true },
           ]}
