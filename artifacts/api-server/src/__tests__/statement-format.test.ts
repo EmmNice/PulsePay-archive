@@ -327,38 +327,59 @@ describe("the table fits on the page", () => {
     expect(col.w - 10).toBeGreaterThanOrEqual(fee);
   });
 
-  it("leaves the Date & time column wide enough for a full timestamp", async () => {
+  it("fits the date on two lines in its own column, at body size", async () => {
+    /*
+     * Re-pointed for the 10pt layout.
+     *
+     * This used to demand the full "13 Aug 2026, 14:32" on ONE line at 7pt, which needed 63pt of
+     * column. At 10pt the same string needs 90pt, and there is not 90pt to give — the four money
+     * columns and the description have prior claim.
+     *
+     * So the row timestamp is now the short form and it WRAPS, deliberately: date on the first
+     * line, time on the second, which is what a bank statement prints. What has to be true is that
+     * each of the two lines fits, because a line that does not fit is clipped rather than wrapped
+     * again.
+     */
     const PDFDocument = (await import("pdfkit")).default;
     const path = await import("node:path");
     const { COLS } = await import("../statements.js");
     const { fontDir } = await import("../statement-format.js");
     const doc = new PDFDocument({ size: "A4" });
     doc.registerFont("body", path.join(fontDir(), "Inter-Regular.ttf"));
-    doc.font("body").fontSize(7);
-    // Date and time are drawn with lineBreak:false, so a value that does not fit is
-    // silently clipped rather than wrapped.
-    const stamp = doc.widthOfString("13 Aug 2026, 14:32");
+    doc.font("body").fontSize(10);
+
     const col = COLS.find((c) => c.key === "date")!;
-    expect(col.w - 10).toBeGreaterThanOrEqual(stamp);
+    const box = col.w - 10;
+    // "13 Aug 26," and "14:32" — the two pieces the string breaks into.
+    for (const piece of ["13 Aug 26,", "14:32"]) {
+      const needs = doc.widthOfString(piece);
+      expect(box, `"${piece}" needs ${needs.toFixed(1)}pt`).toBeGreaterThanOrEqual(needs);
+    }
   });
 
-  it("leaves the Channel column wide enough for its longest label", async () => {
+  it("fits the widest amount in every money column at body size", async () => {
+    /*
+     * The columns carry no currency symbol — see `columnAmount` — which is exactly what made 10pt
+     * affordable. This asserts the four of them against the widest figure a wallet can hold, in the
+     * BOLD face the cells are drawn in.
+     */
     const PDFDocument = (await import("pdfkit")).default;
     const path = await import("node:path");
     const { COLS } = await import("../statements.js");
-    const { fontDir, channelOf } = await import("../statement-format.js");
+    const { fontDir } = await import("../statement-format.js");
     const doc = new PDFDocument({ size: "A4" });
-    doc.registerFont("body", path.join(fontDir(), "Inter-Regular.ttf"));
-    doc.font("body").fontSize(6.5);
+    doc.registerFont("bold", path.join(fontDir(), "Inter-SemiBold.ttf"));
+    doc.font("bold").fontSize(10);
 
-    const labels = [
-      "bank_transfer", "transfer_out", "funding", "card_funding", "card_maintenance_fee",
-      "airtime", "data", "electricity", "cable", "bill_refund", "subscription",
-      "vault_deposit", "vault_break_penalty", "kyc_lookup_fee",
-    ].map(channelOf);
-    const widest = Math.max(...labels.map((l) => doc.widthOfString(l)));
-    const col = COLS.find((c) => c.key === "channel")!;
-    expect(col.w - 10, `widest channel label needs ${widest.toFixed(1)}pt`).toBeGreaterThanOrEqual(widest);
+    const widest = doc.widthOfString("9,999,999.99");
+    for (const key of ["debit", "credit", "balance"]) {
+      const col = COLS.find((c) => c.key === key)!;
+      expect(col.w - 10, `${key} needs ${widest.toFixed(1)}pt`).toBeGreaterThanOrEqual(widest);
+    }
+    // Fees are smaller by nature; a four-figure fee is the realistic ceiling.
+    const fee = doc.widthOfString("1,234.56");
+    const feeCol = COLS.find((c) => c.key === "fee")!;
+    expect(feeCol.w - 10, `fee needs ${fee.toFixed(1)}pt`).toBeGreaterThanOrEqual(fee);
   });
 });
 
