@@ -437,7 +437,7 @@ export default function Onboarding() {
 
             <div className="space-y-1.5">
               <Label htmlFor="postalCode">
-                Postcode <span className="font-normal text-muted-foreground">(optional)</span>
+                Postcode <span className="font-normal text-muted-foreground">(needed for a card)</span>
               </Label>
               <Input
                 id="postalCode"

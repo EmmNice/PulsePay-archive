@@ -91,34 +91,87 @@ describe('the topic grid opens a classified case', () => {
   });
 });
 
-describe('My feedback shows the customer their own cases', () => {
-  it('renders a case row that opens the case', () => {
-    expect(SCREEN_CODE).toContain('support-feedback-');
-    expect(SCREEN_CODE).toContain('openCase(t.reference)');
+/**
+ * "My feedback" is now ONE row on this screen and a list on its own.
+ *
+ * It used to be an inline preview of three cases with a More/Less toggle that expanded in place.
+ * That grew the hub without bound for anyone who had raised a few things, pushing "Help you may
+ * need" and the live-chat button off the bottom — and it put a list nobody came looking for in the
+ * middle of a screen people open in order to DO something.
+ *
+ * The rows themselves were not the problem and are not gone: they moved to
+ * `app/support/tickets.tsx` and are rendered by `components/SupportTicketRow.tsx`, so the reference,
+ * the toned badge and the composition are all still asserted below — just against the files that own
+ * them now.
+ */
+describe('My feedback is a single row into the full list', () => {
+  it('is one tappable row, not a list of cases', () => {
+    expect(SCREEN_CODE).toContain('testID="support-feedback-open-list"');
+    expect(SCREEN_CODE).toContain("router.push('/support/tickets')");
   });
 
-  it('marks a case status with a colour-coded badge, not a dot in a grey line', () => {
+  it('no longer previews rows or carries a More toggle', () => {
+    expect(SCREEN_CODE).not.toContain('testID="support-feedback-more"');
+    expect(SCREEN_CODE).not.toContain('showAllFeedback');
+    expect(SCREEN_CODE).not.toContain('FEEDBACK_PREVIEW');
+  });
+
+  it('tells the customer how many cases, and how many are still open', () => {
     /*
-     * Was a 9px dot — coral for open, border-grey for closed — with `statusLabel` buried
-     * in the grey meta line, so "Resolved" and "Under review" looked identical at a
-     * glance. It now drives a filled badge from `ticketStatusTone`, which already existed
-     * in lib/supportLogic.ts and was never used by this screen.
+     * The open count is the actionable half: somebody scanning this wants to know whether anything
+     * is still with us, not their lifetime total.
      */
-    expect(SCREEN_CODE).toContain('ticketStatusTone(t.status)');
-    expect(SCREEN_CODE).toContain('support-status-');
-    // The tone maps to palette tokens, not fixed hexes, so it stays legible on both themes.
-    expect(SCREEN_CODE).toMatch(/tone === 'success'/);
-    expect(SCREEN_CODE).toMatch(/tone === 'warning'/);
+    expect(SCREEN_CODE).toContain('open.length');
+    expect(SCREEN_CODE).toContain('feedback.length');
   });
 
-  it('shows the reference, which is what a customer quotes to an agent', () => {
-    // Not rendered at all before: two cases about the same thing were indistinguishable.
-    expect(SCREEN_CODE).toContain('{t.reference}');
+  it('keeps the empty and error states here, so the row is never a dead end', () => {
+    // A row reading "0 cases" that opens an empty screen is worse than saying so in place.
+    expect(SCREEN_CODE).toContain("You haven't raised anything yet");
+    expect(SCREEN_CODE).toContain("Couldn't load your cases.");
+  });
+});
+
+describe('the full list screen owns the case rows', () => {
+  const LIST = codeOnly(read('app/support/tickets.tsx'));
+  const ROW = codeOnly(read('components/SupportTicketRow.tsx'));
+
+  it('reads the SAME cache entry as the hub, so the count and the list cannot disagree', () => {
+    expect(LIST).toContain("queryKey: ['support', 'tickets']");
+    expect(SCREEN_CODE).toContain("queryKey: ['support', 'tickets']");
   });
 
-  it('previews a few and reveals the rest, rather than a second full list', () => {
-    expect(SCREEN_CODE).toContain('testID="support-feedback-more"');
-    expect(SCREEN_CODE).toContain('showAllFeedback');
+  it('groups open cases above closed ones, and labels both', () => {
+    /*
+     * An open case is something the customer is waiting on; a closed one is a record. "Closed"
+     * arriving unannounced halfway down a list reads as the end of the list.
+     */
+    expect(LIST).toContain("group('Open', open)");
+    expect(LIST).toContain("group('Closed', past)");
+    expect(LIST.indexOf("group('Open'")).toBeLessThan(LIST.indexOf("group('Closed'"));
+  });
+
+  it('opens a case from the list', () => {
+    expect(LIST).toContain("pathname: '/support/[reference]'");
+    expect(LIST).toContain('<SupportTicketRow');
+  });
+
+  it('still shows the reference, which is what a customer quotes to an agent', () => {
+    // Once not rendered at all: two cases about the same thing were indistinguishable.
+    expect(ROW).toContain('{ticket.reference}');
+  });
+
+  it('still marks status with a colour-toned badge rather than a dot in a grey line', () => {
+    expect(ROW).toContain('ticketStatusTone(ticket.status)');
+    expect(ROW).toContain('support-status-');
+    // Palette tokens, not fixed hexes, so it stays legible on both themes.
+    expect(ROW).toMatch(/tone === 'success'/);
+    expect(ROW).toMatch(/tone === 'warning'/);
+  });
+
+  it('is registered in the support stack, or the route does not exist', () => {
+    const layout = read('app/support/_layout.tsx');
+    expect(layout).toContain('name="tickets"');
   });
 });
 

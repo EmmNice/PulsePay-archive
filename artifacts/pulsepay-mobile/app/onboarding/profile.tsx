@@ -50,7 +50,17 @@ export default function OnboardingProfileScreen() {
   const [street, setStreet] = useState('');
   const [city, setCity] = useState('');
   /*
-   * Postcode. Optional here, required by the USD card issuer.
+   * Postcode. Not enforced by this form, but required by the card issuer — for BOTH currencies,
+   * since naira cards became Swerv Verve cards on the same customer record.
+   *
+   * The label used to read "(optional)" with the hint "Only needed for a USD card". Both were
+   * misleading: it is not optional to anyone who wants a card, and it is no longer USD-only. A
+   * customer who read "optional" and skipped it got as far as paying before anything told them
+   * otherwise.
+   *
+   * It stays un-enforced at the field level on purpose — onboarding must not be blocked for someone
+   * who does not want a card, and plenty of Nigerian addresses have no postcode in daily use. The
+   * honest framing is "needed for a card", which is exactly what it is.
    *
    * Collected on THIS screen because it is the one place the address is written — asking anywhere else
    * would make a customer enter their address twice. Optional because no naira service needs it: 9PSB
@@ -279,8 +289,8 @@ export default function OnboardingProfileScreen() {
         />
 
         <FormInput
-          label="Postcode (optional)"
-          placeholder="Only needed for a USD card"
+          label="Postcode (needed for a card)"
+          placeholder="Required to create a card"
           value={postalCode}
           onChangeText={setPostalCode}
           keyboardType="number-pad"

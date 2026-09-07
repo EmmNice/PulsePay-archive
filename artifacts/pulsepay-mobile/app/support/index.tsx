@@ -68,7 +68,6 @@ import { useScreenLayout } from '@/hooks/useScreenLayout';
 import { api, formatDate } from '@/lib/api';
 import {
   partitionTickets,
-  ticketStatusTone,
   type SupportCategory,
   type SupportTicket,
 } from '@/lib/supportLogic';
@@ -89,16 +88,12 @@ import {
  * across gives ~93px and the same labels fit on one or two comfortable lines.
  */
 const TOPIC_LIMIT = 8;
-/** How many cases show before the "More" toggle reveals the rest. */
-const FEEDBACK_PREVIEW = 3;
-
 export default function SupportHomeScreen() {
   const colors = useColors();
   const { bottomPad } = useScreenLayout();
   const { user } = useAuth();
   const [helpTab, setHelpTab] = useState<QuickHelpGroup>('hot');
   const [expandedHelp, setExpandedHelp] = useState<string | null>(null);
-  const [showAllFeedback, setShowAllFeedback] = useState(false);
 
   const { data, isLoading, isError, refetch, isRefetching } = useQuery({
     queryKey: ['support', 'tickets'],
@@ -148,7 +143,6 @@ export default function SupportHomeScreen() {
   const { open, past } = useMemo(() => partitionTickets(tickets), [tickets]);
   // Open cases first — those are the ones a customer came here to check on.
   const feedback = useMemo(() => [...open, ...past], [open, past]);
-  const shownFeedback = showAllFeedback ? feedback : feedback.slice(0, FEEDBACK_PREVIEW);
 
   const categories = useMemo(() => taxonomyQ.data?.categories ?? [], [taxonomyQ.data]);
   const topics = categories.slice(0, TOPIC_LIMIT);
@@ -161,8 +155,6 @@ export default function SupportHomeScreen() {
       params: categoryId ? { category: categoryId } : {},
     });
 
-  const openCase = (reference: string) =>
-    router.push({ pathname: '/support/[reference]', params: { reference } });
 
   return (
     <View style={[styles.flex, { backgroundColor: colors.background }]}>
@@ -275,22 +267,22 @@ export default function SupportHomeScreen() {
           </View>
         )}
 
-        {/* ── My feedback: the customer's own cases ───────────────────────── */}
+        {/*
+          ── My feedback: ONE row, opening the full list ────────────────────
+          This was an inline list of three cases with a More/Less toggle that expanded in place. Two
+          problems with that on a screen customers open in order to DO something:
+
+            · it grew without bound, pushing "Help you may need" and the live-chat button off the
+              bottom for anyone who had raised a few things;
+            · it put a list nobody came looking for in the middle of the screen.
+
+          Now: a row with a count, and `support/tickets.tsx` holds the list, grouped open-then-closed.
+          The same number of taps to read a case, and this screen is a fixed height again.
+
+          The count comes from the same cache entry the list screen reads, so the two cannot disagree.
+        */}
         <View style={styles.section}>
-          <View style={styles.sectionHead}>
-            <Text style={[styles.sectionTitle, { color: colors.foreground }]}>My feedback</Text>
-            {feedback.length > FEEDBACK_PREVIEW && (
-              <TouchableOpacity
-                onPress={() => setShowAllFeedback((v) => !v)}
-                accessibilityRole="button"
-                testID="support-feedback-more"
-              >
-                <Text style={[styles.moreLink, { color: colors.primary }]}>
-                  {showAllFeedback ? 'Less' : 'More'}
-                </Text>
-              </TouchableOpacity>
-            )}
-          </View>
+          <Text style={[styles.sectionTitle, { color: colors.foreground }]}>My feedback</Text>
 
           {isError && feedback.length === 0 ? (
             <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
@@ -310,75 +302,32 @@ export default function SupportHomeScreen() {
               </Text>
             </View>
           ) : (
-            <View style={[styles.group, { backgroundColor: colors.card, borderColor: colors.border }]}>
-              {shownFeedback.map((t, i) => (
-                <View key={t.reference}>
-                  {i > 0 ? <View style={[styles.divider, { backgroundColor: colors.border }]} /> : null}
-                  <TouchableOpacity
-                    style={styles.feedbackRow}
-                    onPress={() => openCase(t.reference)}
-                    accessibilityRole="button"
-                    testID={`support-feedback-${t.reference}`}
-                  >
-                    <View style={{ flex: 1, gap: 5 }}>
-                      {/*
-                        Reference first, subject bold under it.
-
-                        The reference is what a customer quotes to an agent and what they
-                        scan the list for, and it was not rendered at all — the row showed
-                        a subject and a date, so two cases about the same thing were
-                        indistinguishable.
-                      */}
-                      <View style={styles.feedbackTop}>
-                        <Text style={[styles.feedbackRef, { color: colors.mutedForeground }]} numberOfLines={1}>
-                          {t.reference}
-                        </Text>
-                        {/*
-                          A colour-coded badge, not a dot plus a word.
-
-                          `ticketStatusTone` already existed in lib/supportLogic.ts and was
-                          never used by this screen — the status was a 9px coral dot (open)
-                          or grey dot (closed) plus `statusLabel` buried in the grey meta
-                          line, so "Resolved" and "Under review" looked identical at a
-                          glance. The tone now drives a filled badge.
-
-                          Built from the palette's own `warning` / `success` / `primary`
-                          rather than fixed hexes so it stays legible on both themes: a soft
-                          tinted ground at 1A with the full-strength colour as the text,
-                          which is the same construction as the discount pills.
-                        */}
-                        {(() => {
-                          const tone = ticketStatusTone(t.status);
-                          const hue =
-                            tone === 'success'
-                              ? colors.success
-                              : tone === 'warning'
-                                ? colors.warning
-                                : colors.primary;
-                          return (
-                            <View
-                              style={[styles.badge, { backgroundColor: `${hue}1F`, borderColor: `${hue}47` }]}
-                              testID={`support-status-${t.reference}`}
-                            >
-                              <Text style={[styles.badgeText, { color: hue }]} numberOfLines={1}>
-                                {t.statusLabel}
-                              </Text>
-                            </View>
-                          );
-                        })()}
-                      </View>
-                      <Text style={[styles.feedbackSubject, { color: colors.foreground }]} numberOfLines={2}>
-                        {t.subject}
-                      </Text>
-                      <Text style={[styles.feedbackMeta, { color: colors.mutedForeground }]} numberOfLines={1}>
-                        Updated {formatDate(t.updatedAt)}
-                      </Text>
-                    </View>
-                    <Feather name="chevron-right" size={17} color={colors.mutedForeground} />
-                  </TouchableOpacity>
-                </View>
-              ))}
-            </View>
+            <TouchableOpacity
+              style={[styles.group, styles.summaryRow, { backgroundColor: colors.card, borderColor: colors.border }]}
+              onPress={() => router.push('/support/tickets')}
+              accessibilityRole="button"
+              accessibilityLabel={`My feedback, ${feedback.length} case${feedback.length === 1 ? '' : 's'}`}
+              testID="support-feedback-open-list"
+            >
+              <View style={[styles.summaryIcon, { backgroundColor: `${colors.primary}18` }]}>
+                <Feather name="message-square" size={17} color={colors.primary} />
+              </View>
+              <View style={{ flex: 1, gap: 3 }}>
+                <Text style={[styles.summaryTitle, { color: colors.foreground }]}>
+                  {feedback.length} {feedback.length === 1 ? 'case' : 'cases'}
+                </Text>
+                {/*
+                  The open count is the actionable half — a customer scanning this wants to know
+                  whether anything is still with us, not the lifetime total.
+                */}
+                <Text style={[styles.summaryMeta, { color: colors.mutedForeground }]} numberOfLines={1}>
+                  {open.length > 0
+                    ? `${open.length} still open — tap to see all`
+                    : 'All resolved — tap to see them'}
+                </Text>
+              </View>
+              <Feather name="chevron-right" size={18} color={colors.mutedForeground} />
+            </TouchableOpacity>
           )}
         </View>
 
@@ -599,6 +548,10 @@ const styles = StyleSheet.create({
 
   card: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 16, padding: 16, gap: 6 },
   group: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 16, overflow: 'hidden' },
+  summaryRow: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 16, paddingVertical: 15 },
+  summaryIcon: { width: 34, height: 34, borderRadius: 17, alignItems: 'center', justifyContent: 'center' },
+  summaryTitle: { fontSize: 15, fontWeight: '700' },
+  summaryMeta: { fontSize: 12 },
   emptyText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13.5, lineHeight: 20 },
   retry: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 14, marginTop: 2 },
 

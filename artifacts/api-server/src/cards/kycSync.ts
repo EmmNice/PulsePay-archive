@@ -196,6 +196,53 @@ export async function enqueueAllApprovedTiers(userId: string, reason?: string): 
   }
 }
 
+/**
+ * Bring forward any waiting KYC sync for this customer, so the next pass picks it up.
+ *
+ * ## The gap this closes
+ *
+ * The retry schedule tops out at four-hour intervals, which is right for a provider outage and
+ * wrong for the one case that is not an outage: a submission that failed because PulsePay was
+ * MISSING SOMETHING THE CUSTOMER HAS NOW SUPPLIED.
+ *
+ * Observed exactly: a customer's tier-2 sync failed five times for want of a postcode, its next
+ * attempt was set four hours out, the customer then added the postcode — and the card screen went on
+ * saying their verification could not be completed. Their fix had landed and nothing was going to
+ * look at it for hours. From the outside that is indistinguishable from the fix not working, which
+ * is how a customer ends up entering the same field over and over.
+ *
+ * So supplying a missing detail resets the clock. Only `nextAttemptAt` moves: `attempts` is left
+ * alone so `MAX_ATTEMPTS` still bounds a genuinely broken profile and it still reaches an operator
+ * rather than retrying forever.
+ *
+ * Never throws. It is called from response paths whose real job is something else, and a failure to
+ * reschedule must not fail a profile save.
+ */
+export async function retryCardKycNow(userId: string, reason?: string): Promise<void> {
+  try {
+    const result = await db.execute(sql`
+      UPDATE card_kyc_sync
+         SET next_attempt_at = now(),
+             updated_at = now()
+       WHERE user_id = ${userId}
+         AND status IN ('pending', 'failed')
+         AND next_attempt_at > now()
+    `);
+    const moved = (result as unknown as { rowCount?: number }).rowCount ?? 0;
+    if (moved > 0) {
+      console.log(
+        `[CardKycSync] brought forward ${moved} waiting sync row(s) for user ${userId}` +
+          `${reason ? ` (${reason})` : ""}`,
+      );
+    }
+  } catch (err) {
+    console.error(
+      `[CardKycSync] could not bring forward syncs for user ${userId}: ` +
+        `${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+}
+
 // ── Profile construction ─────────────────────────────────────────────────────
 
 /** Why a profile could not be built, or could not be sent as verified. */
@@ -952,7 +999,28 @@ export async function cardEligibilityFor(
 
   const withSynced = { ...base, syncedKycTier: record.syncedKycTier };
 
-  if (record.cardEligible === false) {
+  /*
+   * A refusal, and only a refusal.
+   *
+   * This read `record.cardEligible === false` alone, which is not the same question. `card_eligible`
+   * is nullable so it can say three things, and `false` is supposed to mean the issuer looked and
+   * said no — but `SwervAdapter.createCustomer` was writing `false` for a customer it had only just
+   * created, before any KYC had been submitted. Those customers were told:
+   *
+   *     "Your card verification could not be completed. Please contact support…"
+   *
+   * That is a dead end offered to somebody who had done nothing wrong and needed only to wait, or
+   * to add one missing field. The adapter is fixed to leave it null, but rows written before that
+   * fix still hold `false`, and a stored value is not something a customer can be asked to fix.
+   *
+   * So the verdict now needs the issuer to have actually reached one. `PENDING` and an empty status
+   * both mean it has not, whatever `card_eligible` happens to say, and both fall through to the
+   * pending branch below — which self-heals by re-enqueueing the sync.
+   */
+  const issuerStatus = (record.status ?? "").trim();
+  const issuerHasDecided = issuerStatus !== "" && !/^pending$/i.test(issuerStatus);
+
+  if (record.cardEligible === false && issuerHasDecided) {
     return {
       ...withSynced,
       eligible: false,
@@ -966,13 +1034,23 @@ export async function cardEligibilityFor(
   // Both "not yet reported" (null) and "submitted but below the issuer's full-KYC
   // bar" land here as pending, because in neither case has the issuer refused.
   if (record.cardEligible !== true || (record.syncedKycTier ?? 0) < requiredTier) {
+    /*
+     * Self-heal, for the same reason the ISSUER_CUSTOMER_MISSING branch above does it: the customer
+     * is looking at a screen that says "being processed", and if nothing is actually processing then
+     * that sentence is a lie that never resolves. Opening this screen is the retry.
+     *
+     * This matters most right after the customer supplies a missing field: the sync that failed for
+     * want of a postcode is on a backoff of up to four hours, so without this they would add the
+     * postcode and still be told to wait, with no way to tell that their fix had landed.
+     */
+    void retryCardKycNow(userId).catch(() => {});
     return {
       ...withSynced,
       eligible: false,
       code: "ISSUER_KYC_PENDING",
       message:
-        "Your verification is being processed by our card partner. " +
-        "You'll be able to create your USD card as soon as it's confirmed.",
+        `Your verification is being processed by our card partner. ` +
+        `You'll be able to create your ${currency} card as soon as it's confirmed.`,
     };
   }
 

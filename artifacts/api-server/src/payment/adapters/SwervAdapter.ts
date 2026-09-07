@@ -719,9 +719,28 @@ export class SwervAdapter implements IPaymentProvider {
         lastName: created.last_name ?? params.lastName,
         email: created.email ?? params.email,
         status: kycOk ? this.toCustomerStatus(created) : "PENDING",
-        // A freshly created customer is never card-eligible: Swerv requires full KYC
-        // for a USD card, and this call has submitted tier-1 identity at most.
-        cardEligible: false,
+        /*
+         * UNDECIDED, not refused — and the difference is the whole bug this replaced.
+         *
+         * This returned `false`, reasoned as "a freshly created customer is never card-eligible:
+         * Swerv requires full KYC and this call has submitted tier-1 identity at most". True as a
+         * statement about eligibility *right now*, and the wrong value for this field.
+         *
+         * `provider_customers.card_eligible` is nullable precisely so it can say three things, and
+         * its own schema comment is explicit: "Null means not yet known". `false` means the provider
+         * looked and said no. Writing `false` here collapsed "we have not asked yet" into "you were
+         * refused" — and `cardEligibilityFor` reads `false` as `ISSUER_KYC_REJECTED`, whose message
+         * is "Your card verification could not be completed. Please contact support."
+         *
+         * So every customer who reached the card screen between creation and full KYC was told
+         * their verification had FAILED and to email support, when nothing had failed and nothing
+         * was wrong with them. There is no way out of that message by doing anything correctly.
+         *
+         * "Not eligible yet" is already carried, twice, by `status: "PENDING"` and by
+         * `syncedKycTier < FULL_KYC_TIER` — both of which the pending branch reads. This field adds
+         * nothing by guessing.
+         */
+        cardEligible: undefined,
         providerTier: created.tier,
       };
     } catch (err) {
