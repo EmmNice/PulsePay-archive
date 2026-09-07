@@ -35,7 +35,7 @@ import { Feather } from '@expo/vector-icons';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useColors } from '@/hooks/useColors';
 import { KeyboardAwareScrollViewCompat } from '@/components/KeyboardAwareScrollViewCompat';
-import { api } from '@/lib/api';
+import { api, BILL_REQUEST_TIMEOUT_MS } from '@/lib/api';
 import { Button } from '@/components/Button';
 import { CheckoutSheet } from '@/components/CheckoutSheet';
 import { DataBundleSheet, planPricing, type SheetBucket, type SheetPlan } from '@/components/DataBundleSheet';
@@ -202,7 +202,8 @@ export default function BroadbandScreen() {
         planId,
         ...(pin ? { pin } : {}),
         ...(biometricAuthorization ? { biometricAuthorization } : {}),
-      });
+      // A 9PSB data vend runs ~18s; VTpass is faster. The default read budget is too tight.
+      }, { timeoutMs: BILL_REQUEST_TIMEOUT_MS });
       /*
        * The provider's verdict decides the claim, never the 2xx. A vend VTpass has merely
        * ACCEPTED renders as "in progress", because a broadband bundle that is later refunded

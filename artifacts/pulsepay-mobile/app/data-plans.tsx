@@ -15,7 +15,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import * as Haptics from 'expo-haptics';
 import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
-import { api, newIdempotencyKey } from '@/lib/api';
+import { api, newIdempotencyKey, BILL_REQUEST_TIMEOUT_MS } from '@/lib/api';
 import { describePinOutcome } from '@/lib/pinOutcome';
 import { FormInput } from '@/components/FormInput';
 import { Button } from '@/components/Button';
@@ -335,7 +335,8 @@ export default function DataPlansScreen() {
         planId,
         ...(pin ? { pin } : {}),
         ...(biometricAuthorization ? { biometricAuthorization } : {}),
-      });
+      // A 9PSB data vend runs ~18s; VTpass is faster. The default read budget is too tight.
+      }, { timeoutMs: BILL_REQUEST_TIMEOUT_MS });
       /*
        * The provider's verdict decides the claim. This was an unconditional
        * `setSuccess(true)`, so "accepted, outcome unknown" rendered a green "Data

@@ -33,6 +33,14 @@ import {
 import { API_BASE } from '@/lib/apiBase';
 export { API_BASE };
 
+/*
+ * Re-exported from `apiTimeouts.ts`, which holds no imports — same reason as `apiBase` above. These
+ * two numbers must stay ordered against a deadline in the api-server, and a module that drags in
+ * `react-native` cannot be unit-tested, so the ordering could not be asserted from here.
+ */
+import { BILL_REQUEST_TIMEOUT_MS, DEFAULT_REQUEST_TIMEOUT_MS } from '@/lib/apiTimeouts';
+export { BILL_REQUEST_TIMEOUT_MS, DEFAULT_REQUEST_TIMEOUT_MS };
+
 const COOKIE_KEY = 'pulsepay_session';
 const DEVICE_ID_KEY = 'pulsepay_device_id';
 
@@ -509,7 +517,7 @@ interface RequestOptions extends RequestInit {
  * trip — because a ceiling that cuts off work about to succeed creates ambiguity rather
  * than removing it.
  */
-export const DEFAULT_REQUEST_TIMEOUT_MS = 45_000;
+
 
 export async function apiFetch(
   path: string,
@@ -793,11 +801,21 @@ async function apiRequest<T>(
 
 export const api = {
   get: <T>(path: string) => apiRequest<T>(path),
-  post: <T>(path: string, body?: unknown, opts?: { idempotencyKey?: string }) =>
+  /**
+   * `timeoutMs` is accepted here as well as `idempotencyKey`.
+   *
+   * `apiRequest` has always supported it; this wrapper simply did not pass it through, so the only
+   * way to give one call a different budget was to bypass `api.post` entirely. The bill purchases
+   * need it: a 9PSB vend runs 20-45s against the sandbox while every other call answers in under a
+   * second, and the alternative to a per-call budget is raising the global default and making a hung
+   * READ hold the customer for a minute and a half.
+   */
+  post: <T>(path: string, body?: unknown, opts?: { idempotencyKey?: string; timeoutMs?: number }) =>
     apiRequest<T>(path, {
       method: 'POST',
       body: body !== undefined ? JSON.stringify(body) : undefined,
       idempotencyKey: opts?.idempotencyKey,
+      ...(opts?.timeoutMs !== undefined ? { timeoutMs: opts.timeoutMs } : {}),
     }),
   patch: <T>(path: string, body?: unknown, opts?: { idempotencyKey?: string }) =>
     apiRequest<T>(path, {

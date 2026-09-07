@@ -14,7 +14,7 @@ import * as Haptics from 'expo-haptics';
 import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { api, newIdempotencyKey } from '@/lib/api';
+import { api, newIdempotencyKey, BILL_REQUEST_TIMEOUT_MS } from '@/lib/api';
 import { describePinOutcome } from '@/lib/pinOutcome';
 import { INDETERMINATE_DEBIT_MESSAGE, isIndeterminateOutcome, pinErrorText } from '@/lib/errors';
 import { CurrencyInput } from '@/components/CurrencyInput';
@@ -260,8 +260,12 @@ export default function AirtimeScreen() {
           ...(pin ? { pin } : {}),
           ...(biometricAuthorization ? { biometricAuthorization } : {}),
         },
-        // Carried so a retry of THIS intent replays the receipt instead of debiting again.
-        purchaseKey ? { idempotencyKey: purchaseKey } : undefined,
+        /*
+         * The longer bill budget, plus the idempotency key so a retry of THIS intent replays the
+         * receipt instead of debiting again. A 9PSB vend can take 45s; the default 45s read budget
+         * would abort a purchase the server goes on to complete.
+         */
+        { timeoutMs: BILL_REQUEST_TIMEOUT_MS, ...(purchaseKey ? { idempotencyKey: purchaseKey } : {}) },
       );
       /*
        * The response decides what we claim — not the fact that it was a 2xx.

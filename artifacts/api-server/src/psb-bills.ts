@@ -188,6 +188,145 @@ async function resolveBillerId(kind: "electricity" | "cable", productKey: string
   return id && String(id).trim() ? String(id).trim() : null;
 }
 
+/**
+ * The `itemId` 9PSB requires for a bills payment, which we were never sending.
+ * ─────────────────────────────────────────────────────────────────────────────
+ * ## Why electricity and cable could never succeed at 9PSB
+ *
+ * `GET /vas/api/v1/billspayment/fields/<biller>` declares `itemId` with `validation: "Y"` and
+ * `isSelectData: "Y"` for both. Probed live against the sandbox:
+ *
+ *     fields/BP-IKEJA  -> itemId  required, items: VT01 = PREPAID, VT02 = POSTPAID
+ *     fields/CW-DSTV   -> itemId  required, items: ng_dstv_compe36 = "DStv Compact - N19,000", …
+ *
+ * Neither the electricity route nor the cable route passes one, so `opts.itemId` was always
+ * undefined and validation answered:
+ *
+ *     POST /billspayment/validate -> 400 "itemId is required"
+ *
+ * `400` is in `DEFINITIVE_FAILURE_CODES`, so every attempt refunded immediately. Electricity and
+ * cable through 9PSB were not slow or flaky — they were impossible.
+ *
+ * ## Electricity: a fixed two-value map
+ *
+ * `productKey` is `${disco}:${type}` and `type` is already `prepaid` or `postpaid`, which is exactly
+ * what 9PSB's two items mean. So this is a direct translation with nothing to look up and nothing to
+ * get wrong — no catalogue call, no admin mapping, no price to reconcile.
+ *
+ * ## Cable: resolved from the biller's own catalogue, BY PRICE
+ *
+ * `itemId` for cable is the BOUQUET, and 9PSB publishes its own price with each one. Guessing it
+ * would mean charging for one package and buying another, which is unrecoverable — the decoder gets
+ * what it gets. So the bouquet is chosen by matching the amount the customer was actually debited
+ * against 9PSB's published price, and when nothing matches within tolerance this returns null and the
+ * caller reports `unconfigured` WITHOUT sending anything. That is the safe direction: the chain moves
+ * on with no vend attempted, rather than buying a package nobody agreed to.
+ *
+ * Deliberately the same rule `resolveVtpassPackage` already applies for the same reason — see the
+ * price-guard note in billers/vtpassCatalogue.ts. Matching on the human name would be worse than
+ * useless: "Compact" is a prefix of "Compact Plus", so a ₦19,000 bouquet would satisfy a ₦12,400
+ * purchase.
+ */
+
+/** How far the debited amount may differ from 9PSB's published bouquet price. */
+const PSB_CABLE_PRICE_TOLERANCE_NGN = Number.parseFloat(
+  process.env.PSB_CABLE_PRICE_TOLERANCE_NGN ?? "1",
+);
+
+/** `prepaid` / `postpaid` → 9PSB's vend-type items. Fixed, and confirmed against every disco probed. */
+const PSB_METER_ITEM_IDS: Readonly<Record<string, string>> = {
+  prepaid: "VT01",
+  postpaid: "VT02",
+};
+
+export function psbMeterItemId(productKey: string): string | null {
+  const type = String(productKey ?? "").split(":")[1]?.trim().toLowerCase();
+  if (!type) return null;
+  return PSB_METER_ITEM_IDS[type] ?? null;
+}
+
+/**
+ * The bouquet whose 9PSB price matches what the customer was charged, or null.
+ *
+ * Exported for testing without a network: the selection rule is the part that protects the customer's
+ * money, so it is asserted directly rather than through a mocked HTTP client.
+ */
+export function matchCableItemByAmount(
+  items: readonly { itemId: string; itemName: string; amount?: string }[],
+  debited: number,
+): { itemId: string; itemName: string; amount: number } | null {
+  let best: { itemId: string; itemName: string; amount: number } | null = null;
+  let bestDelta = Number.POSITIVE_INFINITY;
+  for (const it of items) {
+    const price = Number.parseFloat(String(it.amount ?? ""));
+    if (!Number.isFinite(price) || price <= 0) continue;
+    const delta = Math.abs(price - debited);
+    if (delta <= PSB_CABLE_PRICE_TOLERANCE_NGN && delta < bestDelta) {
+      best = { itemId: it.itemId, itemName: it.itemName, amount: price };
+      bestDelta = delta;
+    }
+  }
+  return best;
+}
+
+/**
+ * Resolve the `itemId` for a bills payment, or null when it cannot be established safely.
+ *
+ * Null must be treated as `unconfigured` by the caller — reported BEFORE any request, so no vend is
+ * attempted and the chain may safely try the next provider.
+ */
+async function resolveBillsItemId(
+  kind: "electricity" | "cable",
+  billerId: string,
+  opts: DeliverBillOpts,
+): Promise<string | null> {
+  // An explicit itemId from the caller always wins: it came from the biller's own field list.
+  if (opts.itemId && String(opts.itemId).trim()) return String(opts.itemId).trim();
+
+  if (kind === "electricity") {
+    const item = psbMeterItemId(opts.productKey);
+    if (!item) {
+      console.error(
+        `[9PsbBills] electricity "${opts.productKey}" has no prepaid/postpaid half, so 9PSB's ` +
+          `required vend type cannot be derived — reporting unconfigured rather than guessing.`,
+      );
+    }
+    return item;
+  }
+
+  // ── Cable: the bouquet, chosen by the price the customer actually paid ─────
+  const fields = await getBillerFields(billerId).catch((err: any) => {
+    console.warn(`[9PsbBills] could not read ${billerId} bouquets: ${err?.message}`);
+    return [] as Awaited<ReturnType<typeof getBillerFields>>;
+  });
+  const items = fields.find((f) => f.fieldName === "itemId")?.items ?? [];
+  if (!items.length) {
+    console.error(`[9PsbBills] ${billerId} published no bouquets — cannot select one.`);
+    return null;
+  }
+
+  const match = matchCableItemByAmount(items, opts.amount);
+  if (!match) {
+    /*
+     * Loud, and refused. The customer was priced from one catalogue and this is another, so a
+     * mismatch means the two disagree about a live product. Vending anything here would charge for
+     * one bouquet and buy another.
+     */
+    console.error(
+      `[9PsbBills] PRICE MISMATCH for ${opts.productKey} (tx ${opts.transactionId}): customer was ` +
+        `debited ₦${opts.amount} but 9PSB publishes no ${billerId} bouquet at that price ` +
+        `(±₦${PSB_CABLE_PRICE_TOLERANCE_NGN}). Refusing to vend a package the customer did not pay ` +
+        `for — leaving it to the next provider.`,
+    );
+    return null;
+  }
+  console.log(
+    `[9PsbBills] ${billerId} bouquet "${match.itemName}" (${match.itemId}) matches the ` +
+      `₦${opts.amount} debited for tx ${opts.transactionId}`,
+  );
+  return match.itemId;
+}
+
 // ── Transaction state helpers (identical semantics to flutterwave-bills.ts) ───
 
 async function markTx(txId: number, status: string, providerRef?: string) {
@@ -499,18 +638,70 @@ export async function deliverBill(opts: DeliverBillOpts): Promise<DeliverBillRes
   const billerId = await resolveBillerId(opts.kind, opts.productKey);
   if (!billerId) return { status: "unconfigured" };
 
+  /*
+   * ── THE itemId 9PSB REQUIRES, RESOLVED BEFORE ANY REQUEST ────────────────
+   *
+   * Both electricity and cable declare `itemId` as required, and we never sent one — so validation
+   * answered `400 "itemId is required"`, which is a definitive failure, so every attempt refunded.
+   * Neither product could ever succeed at 9PSB. See `resolveBillsItemId`.
+   *
+   * Resolved HERE, before `validateBillerInputs`, so a failure to establish it is reported as
+   * `unconfigured` with nothing sent. That is what makes falling through to the next provider safe:
+   * no vend was attempted, so there is nothing to double. Returning anything else — or worse,
+   * proceeding with an empty itemId — is what produced the refund loop.
+   */
+  const itemId = await resolveBillsItemId(opts.kind, billerId, opts);
+  if (!itemId) return { status: "unconfigured" };
+
+  /*
+   * ── VALIDATION IS NOT A VEND, SO ITS FAILURE IS `unconfigured` ────────────
+   *
+   * This call was inside the try block below, so a validation rejection was caught by the
+   * definitive-failure branch and REFUNDED — which is terminal, so the chain stopped and no other
+   * provider was ever asked.
+   *
+   * That reasoning was half right. The old comment correctly observed that "validation happens BEFORE
+   * the payment is initiated, so a rejection there means nothing was ever charged at the biller" —
+   * and then drew the wrong conclusion from it. If nothing was charged, refunding is not the safe
+   * answer, it is merely a safe answer for the money while being the wrong one for the customer:
+   * they get their funds back and their bill unpaid, when a provider that CAN serve it is sitting
+   * next in the chain.
+   *
+   * Proved live. 9PSB's sandbox has no test meter data at all — every disco and every meter number
+   * probed answers `400 "Invalid Account number"` — while VTpass validates the same meter
+   * (`ikeja-electric` + `1111111111113` returns TESTMETER1) and vends it with a real token. Under the
+   * old code electricity refunded every time and VTpass was never reached.
+   *
+   * `/billspayment/validate` does not move money — it is a lookup. So ANY failure of it, definitive
+   * or a timeout, is safe to report as `unconfigured`: nothing was sent to `/pay`, so there is
+   * nothing to double. That is exactly the rule this chain is built on, and it is why this is a
+   * fallthrough rather than a widening of `canFallBack`.
+   *
+   * The vend itself keeps its own try block below, unchanged: once `initiateBillsPayment` has been
+   * called, a definitive failure still refunds and silence still parks as indeterminate.
+   */
+  let validated: Awaited<ReturnType<typeof validateBillerInputs>>;
   try {
-    const validated = await validateBillerInputs({
+    validated = await validateBillerInputs({
       billerId,
       customerId: opts.customerId,
-      itemId: opts.itemId,
+      itemId,
       amount: opts.amount,
     });
+  } catch (err: any) {
+    console.warn(
+      `[9PsbBills] ${opts.kind} validation refused by 9PSB for ${billerId}/${opts.customerId} ` +
+        `(responseCode ${vasResponseCode(err) ?? "none"}: ${err?.message}) — nothing was sent to the ` +
+        `payment endpoint, so reporting unconfigured and letting the chain try the next provider.`,
+    );
+    return { status: "unconfigured", message: err?.message };
+  }
 
+  try {
     const vr = await initiateBillsPayment({
       customerId: opts.customerId,
       billerId,
-      itemId: opts.itemId || "",
+      itemId,
       customerPhone: opts.phoneNumber || opts.customerId,
       customerName: validated.customerName,
       otherField: validated.otherField,
@@ -535,12 +726,13 @@ export async function deliverBill(opts: DeliverBillOpts): Promise<DeliverBillRes
     return { status: "pending", providerRef: reference };
   } catch (err: any) {
     /*
-     * Same rule as the topup branch: a stated verdict is refunded now, silence is
-     * requeried. See the long note there.
+     * Same rule as the topup branch: a stated verdict is refunded now, silence is requeried. See the
+     * long note there.
      *
-     * This branch also covers `validateBillerInputs` failing, which is emphatically a
-     * definitive failure — validation happens BEFORE the payment is initiated, so a
-     * rejection there means nothing was ever charged at the biller.
+     * This no longer covers `validateBillerInputs` — that call moved out to its own try block above,
+     * because a validation rejection means nothing was sent to `/pay`, which makes `unconfigured` the
+     * correct answer rather than a refund. Refunding it was what stopped the chain and left
+     * electricity unservable on a deployment where VTpass could vend the same meter.
      */
     if (isVasDefinitiveFailure(err)) {
       console.warn(

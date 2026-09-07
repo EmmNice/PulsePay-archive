@@ -329,6 +329,14 @@ export const READINESS_IMPACT: Record<ReadinessCheck, CheckImpact> = {
  * re-derived here so this module cannot drift from the real checks.
  */
 export interface ProviderFlags {
+  /**
+   * Which provider served each of the last few bills, newest first.
+   *
+   * Passed IN rather than read here, because `computeReadiness` is synchronous and must stay
+   * importable with no database — the same constraint that put `setBillsRoutingProvider` behind an
+   * injected getter. The route does the query and hands over the rows.
+   */
+  recentBillVends?: { at: string | null; kind: string; provider: string | null; status: string }[];
   psbWaasEnabled: boolean;
   psbVasEnabled: boolean;
   psbVasDebitAccountConfigured: boolean;
@@ -504,6 +512,20 @@ export interface ReadinessReport {
     >;
     /** The first provider a bill would actually be offered to, or null if none is usable. */
     wouldRouteTo: string | null;
+    /**
+     * Which provider served each of the last few bills, newest first.
+     *
+     * Read from `transactions.bill_provider`, so it survives a restart. The breaker's `health` map
+     * above does not — it is in-memory, and a deploy wipes it, which is exactly what happens between
+     * shipping a fix and testing it. Twice a test purchase was made and the routing question was
+     * unanswerable minutes afterwards.
+     *
+     * Carries no amount, customer id, phone number, meter or smartcard number, transaction id or
+     * provider reference. This endpoint is public, so it holds only what a status page may hold. A
+     * `null` provider means no provider ever claimed the row — which is itself the answer to "why did
+     * nothing happen?".
+     */
+    recentVends: { at: string | null; kind: string; provider: string | null; status: string }[];
   };
   /** Which email provider is active and what it can do. Diagnostic only. */
   email: {
@@ -754,7 +776,7 @@ export function computeReadiness(env: NodeJS.ProcessEnv, flags: ProviderFlags): 
      * both providers were configured, which they were, and said nothing about the fact that every
      * bill was being offered to the one that could not complete a vend and stopping there.
      */
-    bills: readBillsRouting(),
+    bills: { ...readBillsRouting(), recentVends: flags.recentBillVends ?? [] },
 
     // WHICH BUILD IS ACTUALLY RUNNING.
     //

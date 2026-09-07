@@ -13,7 +13,7 @@ import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
 import { KeyboardAwareScrollViewCompat } from '@/components/KeyboardAwareScrollViewCompat';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { api, newIdempotencyKey } from '@/lib/api';
+import { api, newIdempotencyKey, BILL_REQUEST_TIMEOUT_MS } from '@/lib/api';
 import { describePinOutcome } from '@/lib/pinOutcome';
 import { FormInput } from '@/components/FormInput';
 import { Button } from '@/components/Button';
@@ -212,7 +212,8 @@ export default function CableScreen() {
         amount: String(planAmount),
         ...(pin ? { pin } : {}),
         ...(biometricAuthorization ? { biometricAuthorization } : {}),
-      });
+      // A 9PSB DStv vend was measured at 44.72s. The default read budget would abort it.
+      }, { timeoutMs: BILL_REQUEST_TIMEOUT_MS });
       const purchaseOutcome = describePurchaseOutcome(
         res,
         `${providerLabel} ${planLabel} for smartcard ${smartcardNumber.trim()}`,

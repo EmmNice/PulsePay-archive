@@ -172,3 +172,36 @@ describe('a development build', () => {
     expect(r.text).not.toMatch(/up to date/i);
   });
 });
+
+/**
+ * The bill request budget must exceed the SERVER's vend deadline.
+ * ─────────────────────────────────────────────────────────────────────────────
+ * Three numbers have to stay in order, and they live in two different codebases:
+ *
+ *     44.7s   slowest 9PSB sandbox vend actually observed (DStv billspayment/pay)
+ *     60s     PSB_VAS_SANDBOX_VEND_TIMEOUT_MS - the server's deadline for a vend
+ *     90s     BILL_REQUEST_TIMEOUT_MS - this client's budget for a bill purchase
+ *
+ * Get the last two the wrong way round and the app abandons a request the server goes on to complete,
+ * which is exactly the "unresolved payment" bug this whole sequence began with — just moved to the
+ * client end. The api-server suite asserts the same relationship from its side; this is the half that
+ * can be checked without importing the server.
+ */
+describe('the bill request budget', () => {
+  it('leaves room above the server vend deadline', async () => {
+    const { BILL_REQUEST_TIMEOUT_MS, DEFAULT_REQUEST_TIMEOUT_MS } = await import('../apiTimeouts');
+    const SERVER_VEND_DEADLINE_MS = 60_000;
+    expect(BILL_REQUEST_TIMEOUT_MS).toBeGreaterThan(SERVER_VEND_DEADLINE_MS);
+    // And it must be longer than the ordinary budget, or it would not be worth having.
+    expect(BILL_REQUEST_TIMEOUT_MS).toBeGreaterThan(DEFAULT_REQUEST_TIMEOUT_MS);
+  });
+
+  it('does not raise the DEFAULT budget, which would slow every failed read', async () => {
+    /*
+     * A hung read must still fail fast. Every call other than a vend answers in under a second, so
+     * making the global default 90s would hold a customer for a minute and a half on any dead request.
+     */
+    const { DEFAULT_REQUEST_TIMEOUT_MS } = await import('../apiTimeouts');
+    expect(DEFAULT_REQUEST_TIMEOUT_MS).toBeLessThanOrEqual(45_000);
+  });
+});

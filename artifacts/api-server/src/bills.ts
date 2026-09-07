@@ -511,3 +511,58 @@ export const activeBillProviders = (): ProviderName[] => providersFor("bills");
  */
 export const billsRoutingSnapshot = () =>
   buildBillsRoutingSnapshot(providersFor("bills"), billProviderEligible);
+
+/**
+ * The last few bill vends and WHICH PROVIDER served each.
+ * ─────────────────────────────────────────────────────────────────────────────
+ * ## Why this exists
+ *
+ * "Now that this works, how will I know if it's 9PSB or VTpass?" — and there was no answer. The
+ * breaker's health map is in-memory, so a deploy wipes it, and a deploy is exactly what happens
+ * between shipping a fix and testing it. Twice now a test purchase has been made and the routing
+ * question was unanswerable minutes later.
+ *
+ * `transactions.bill_provider` has recorded it durably all along — it is written next to the provider
+ * reference by whichever provider claimed the row, and it is what scopes each reconciler to its own
+ * rows. It simply was not surfaced anywhere.
+ *
+ * ## What is deliberately NOT in here
+ *
+ * No amount, no customer id, no phone number, no meter or smartcard number, no transaction id, and no
+ * provider reference. `/api/diag/readiness` is public, so this carries only what a status page may
+ * carry: when, what kind, who served it, and how it ended. That is enough to answer the routing
+ * question and not enough to identify a customer or a payment.
+ *
+ * A `null` provider means the row was never claimed — no provider attempted a vend — which is itself
+ * the answer to "why did nothing happen?".
+ */
+export async function recentBillVends(limit = 10): Promise<
+  { at: string | null; kind: string; provider: string | null; status: string }[]
+> {
+  const { transactions } = await import("@workspace/db");
+  const { db } = await import("./db.js");
+  const { desc, inArray } = await import("drizzle-orm");
+
+  const rows = await db
+    .select({
+      at: transactions.createdAt,
+      kind: transactions.type,
+      provider: transactions.billProvider,
+      status: transactions.status,
+    })
+    .from(transactions)
+    .where(inArray(transactions.type, ["airtime", "data", "electricity", "cable"]))
+    .orderBy(desc(transactions.createdAt))
+    .limit(Math.min(Math.max(limit, 1), 25))
+    .catch((err: any) => {
+      console.warn(`[Bills] could not read recent vends: ${err?.message}`);
+      return [] as { at: Date | null; kind: string; provider: string | null; status: string }[];
+    });
+
+  return rows.map((r) => ({
+    at: r.at ? new Date(r.at).toISOString() : null,
+    kind: r.kind,
+    provider: r.provider,
+    status: r.status,
+  }));
+}
