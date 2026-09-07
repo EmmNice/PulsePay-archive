@@ -60,6 +60,26 @@ const KIND_PREFIX: Record<BillKind, string> = {
  * satisfies both readings, so the ambiguity cannot bite us: an 18-char value is
  * valid under a max-18 rule too.
  *
+ * ── MEASURED: 9PSB REQUIRES 18-25, NOT "MAX 18" ──────────────────────────────
+ *
+ * The rule this constant was written against was recorded as a MAXIMUM of 18. It is actually a
+ * RANGE, and 18 is its floor. Probed against the sandbox with the production credentials: a
+ * 16-character reference is rejected outright with
+ *
+ *     {"status":"failed","responseCode":"400",
+ *      "message":"transaction reference should be between 18 - 25 characters"}
+ *
+ * Exactly 18 is accepted and vends normally, so this code has always been correct — only the comment
+ * was wrong, and wrong in the dangerous direction: anybody reading "max 18" and shortening the prefix
+ * to save room would have produced references 9PSB silently refuses.
+ *
+ * ── AND 9PSB PREFIXES OUR REFERENCE ON THEIR SIDE ────────────────────────────
+ *
+ * A status requery for `9PA9065627000001` answers
+ * "Transaction with reference 'PPY-9PA9065627000001' not found" — so they store ours with a `PPY-`
+ * prefix. We send and requery the bare form and that works, but it matters when reading their
+ * dashboard or reconciling against a statement: the reference there will not string-match ours.
+ *
  * Layout: "9P" + kind letter + zero-padded transaction id = 2 + 1 + 15 = 18.
  * The `9P` prefix keeps these distinct from Flutterwave's `FW<KIND><txId>`, so
  * the two providers' references can never collide during a mixed-mode window.

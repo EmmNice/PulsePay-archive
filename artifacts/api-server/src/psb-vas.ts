@@ -352,10 +352,18 @@ async function authenticate(): Promise<string> {
   if (!token) throw new Error(`9PSB VAS: no accessToken in response: ${text.slice(0, 300)}`);
 
   // ── Token lifetime ────────────────────────────────────────────────────────
-  // The doc labels `expiresIn` as "Token expiry time in seconds", but the live
-  // response sends 7200000 alongside a JWT whose own claims span exactly 7200
-  // seconds (iat 1680010622 → exp 1680017822). So the value is MILLISECONDS and
-  // the doc is wrong.
+  // The UNIT OF `expiresIn` IS NOT STABLE, WHICH IS WHY THE JWT IS PREFERRED.
+  //
+  // This comment used to state flatly that `expiresIn` is milliseconds and the doc was wrong: the
+  // response once sent 7200000 alongside a JWT whose claims spanned exactly 7200 seconds.
+  //
+  // Re-measured against the sandbox with the production credentials, the response now sends
+  // `expiresIn: 7200` — SECONDS — with a JWT whose iat→exp is still exactly 7200s. So the field has
+  // changed unit at least once, and neither the doc nor any single observation can be trusted for it.
+  //
+  // That is precisely why the JWT's own `exp` claim is read first: it is unambiguous by
+  // specification. `expiresIn` is only a fallback, and `EXPIRES_IN_SECONDS_CEILING` below exists to
+  // tell the two units apart rather than to encode a belief about which one is in use.
   //
   // Treating it as seconds and multiplying by 1000 cached the token for ~83 days
   // when it actually lived 2 hours: VAS worked for two hours after every restart
