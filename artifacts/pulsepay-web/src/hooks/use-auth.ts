@@ -115,6 +115,25 @@ async function localLogout(): Promise<void> {
   await apiRequest("POST", "/api/auth/logout");
 }
 
+/**
+ * Where signing out should land, in whichever app this bundle is.
+ * ─────────────────────────────────────────────────────────────────────────────
+ * This was a hardcoded `/login`, and the admin console is a SEPARATE ORIGIN with its own router:
+ * `/`, `/admin-login`, `/admin/accept-invite`, `/admin`, and Not Found for everything else. Its own
+ * comment says it plainly — "There is no customer app on this origin to fall through to."
+ *
+ * So an administrator who signed out was redirected to `/login`, which does not exist there, and got
+ * a 404 page. Not merely ugly: the 404 offers "Go to Dashboard" and "Back to Home", neither of which
+ * is the admin sign-in, so the way back in is a URL you have to already know. Somebody signing out at
+ * the end of a shift would reasonably conclude the console was broken.
+ *
+ * Decided from the current path rather than a build flag, so it is correct in both bundles without
+ * either of them having to be configured — and so it cannot drift if the alias setup changes.
+ */
+function signInPathForThisApp(): string {
+  return window.location.pathname.startsWith("/admin") ? "/admin-login" : "/login";
+}
+
 export function useAuth() {
   const queryClient = useQueryClient();
   const { data: user, isLoading, error, refetch } = useQuery<User | null>({
@@ -145,7 +164,7 @@ export function useAuth() {
       queryClient.clear();
       purgeClientSession();
       // replace() removes this URL from history — back-button cannot return to protected pages
-      window.location.replace("/login");
+      window.location.replace(signInPathForThisApp());
     },
     onError: () => {
       /*
