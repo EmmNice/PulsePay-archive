@@ -9,6 +9,7 @@ import {
   Home,
   LayoutGrid,
   type LucideIcon,
+  MapPin,
   Pencil,
   PiggyBank,
   Receipt,
@@ -178,6 +179,18 @@ export const SERVICE_GROUPS: NavGroup[] = [
         description: "Request a correction to your name or date of birth",
         icon: Pencil,
       },
+      /*
+       * Address and postcode. A SETTING rather than a request — it saves immediately with no
+       * review — and here anyway, because the address form is the onboarding page and there was
+       * no route back into it once onboarding was done. A customer who had finished had no way to
+       * reach their own address, which blocked the postcode a USD card requires.
+       */
+      {
+        href: "/onboarding",
+        label: "Address and postcode",
+        description: "Update your address, or add the postcode a card issuer needs",
+        icon: MapPin,
+      },
     ],
   },
   {
@@ -317,6 +330,7 @@ const PAGE_TITLES: Record<string, string> = {
   "/contact": "Contact us",
   "/profile": "Personal details",
   "/name-change": "Name and date of birth",
+  "/onboarding": "Address and postcode",
   "/settings": "App preferences",
   "/security-center": "Security centre",
   "/notifications": "Notifications",

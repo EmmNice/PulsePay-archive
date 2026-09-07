@@ -194,6 +194,20 @@ export const SERVICE_ROWS: ServiceRow[] = [
    * entry point, so a screen customers open to read their details stays read-only.
    */
   { icon: 'edit-3', label: 'Name and date of birth', route: '/name-change' },
+  /*
+   * Address and postcode.
+   *
+   * Unlike the row above this is a SETTING, not a request — it saves immediately with no review.
+   * It is here anyway, and the reason is worth recording: the address form is an onboarding screen,
+   * and until now the only way back into it was to be mid-onboarding. A customer who had finished
+   * had no route to their own address at all.
+   *
+   * That mattered once a postcode became required for a USD card: the notice on New Card sent
+   * customers to the form and the form bounced them Home, so the one field they needed was
+   * unreachable. Fixing the bounce made the screen usable; this makes it findable without having
+   * to start creating a card first.
+   */
+  { icon: 'map-pin', label: 'Address and postcode', route: '/onboarding/profile' },
   { icon: 'gift', label: 'Referrals', route: '/referrals' },
   /*
    * Subscriptions — deliberately in BOTH places, and the only row that is.

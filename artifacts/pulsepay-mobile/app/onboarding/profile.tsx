@@ -65,15 +65,33 @@ export default function OnboardingProfileScreen() {
 
   const dobFromBvn = statusQ.data?.personal.source === 'BVN' && !!statusQ.data.personal.dateOfBirth;
 
+  /*
+   * Whether this is a customer EDITING a finished profile rather than working through onboarding.
+   *
+   * ## The bug this replaced
+   *
+   * This screen used to bounce anyone whose onboarding was complete:
+   *
+   *     if (status.complete) { router.replace('/(tabs)'); return; }
+   *
+   * The intent was right — a finished customer must not be dropped back into the funnel — but it
+   * was implemented as "you may not open this screen at all", and this is the ONLY screen that
+   * writes the customer's address.
+   *
+   * So when the postcode became required for a USD card, the notice on New Card correctly sent
+   * customers here to add one, and every customer who had already onboarded was thrown straight
+   * back to Home before the form rendered. The field existed and could not be reached by exactly
+   * the people who needed it.
+   *
+   * Editing is not the funnel. A completed customer now gets the same form, prefilled, and is
+   * returned where they came from on save instead of being pushed on to the next onboarding step.
+   */
+  const editing = statusQ.data?.complete === true;
+
   // Prefill once, so it cannot clobber what the customer is typing on a refetch.
   useEffect(() => {
     const status = statusQ.data;
     if (!status || prefilled) return;
-
-    if (status.complete) {
-      router.replace('/(tabs)');
-      return;
-    }
 
     setDateOfBirth(status.personal.dateOfBirth ?? '');
     setGender(status.personal.gender ?? '');
@@ -121,6 +139,16 @@ export default function OnboardingProfileScreen() {
     onSuccess: (data) => {
       queryClient.invalidateQueries({ queryKey: ['onboarding-status'] });
       queryClient.invalidateQueries({ queryKey: ['auth-user'] });
+      /*
+       * Card eligibility is derived from these fields, so it has to be refetched or the customer
+       * saves a postcode and still sees "we need your postcode" on the screen they came from.
+       */
+      queryClient.invalidateQueries({ queryKey: ['cards-eligibility'] });
+      if (editing) {
+        // Back where they came from — New Card, or Services. Never onward into onboarding.
+        router.back();
+        return;
+      }
       router.replace({
         pathname: '/onboarding/account',
         params: data.dateOfBirthFromBvn ? { dobFromBvn: '1' } : {},
@@ -176,9 +204,17 @@ export default function OnboardingProfileScreen() {
 
   return (
     <View style={[styles.flex, { backgroundColor: colors.background }]}>
+      {/*
+        "Step 3 of 4" is a lie once onboarding is finished, and this screen is now reachable from
+        New Card and from Services for exactly that case.
+      */}
       <ScreenHeader
-        title="About you"
-        subtitle="Step 3 of 4 — required by Nigerian banking rules"
+        title={editing ? 'Address and postcode' : 'About you'}
+        subtitle={
+          editing
+            ? 'Used for your card. Your postcode is what a card issuer checks.'
+            : 'Step 3 of 4 — required by Nigerian banking rules'
+        }
       />
 
       <KeyboardAwareScrollViewCompat
@@ -280,7 +316,8 @@ export default function OnboardingProfileScreen() {
         {error ? <Banner tone="error" message={error} /> : null}
 
         <Button
-          title="Save and continue"
+          // "and continue" promises an onward step that does not exist when editing.
+          title={editing ? 'Save changes' : 'Save and continue'}
           onPress={handleSubmit}
           disabled={!canSubmit}
           loading={submit.isPending}
