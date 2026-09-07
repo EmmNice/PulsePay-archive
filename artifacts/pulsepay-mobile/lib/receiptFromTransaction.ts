@@ -1,0 +1,201 @@
+/**
+ * One receipt, wherever it is shared from.
+ *
+ * ## Why this is its own module
+ *
+ * This description was built inline inside `app/transaction-detail.tsx`, which was fine while
+ * that was the only screen in the product that could produce a receipt — and it was. A customer
+ * who had just paid a bill or sent a transfer got a tick, a sentence, and a "Done" button: no
+ * amount, no reference, no date, nothing to keep and no way to send it. To get a receipt for the
+ * payment they had made ten seconds earlier they had to leave the screen, open Transactions, find
+ * the row and tap into it.
+ *
+ * The obvious fix — a share button on each success screen — is also how a product ends up with
+ * five receipts that disagree. A transfer receipt with the recipient's name in one place and a
+ * bill receipt with it in another is worse than one receipt, because a customer comparing two
+ * PulsePay documents cannot tell which is authoritative.
+ *
+ * So the description lives here, every surface builds it from the same transaction row, and the
+ * PDF is identical no matter which screen produced it. Pure — no `react-native`, no `lib/api` —
+ * so the fields on a document customers use as evidence are unit-testable.
+ */
+
+import { formatNaira } from './formatMoney';
+import { receiptFieldsFromNote } from './receiptFields';
+import {
+  classifyTransaction,
+  parseAmount,
+  statusPresentation,
+  txTitle,
+} from './transactionsLogic';
+import type { ReceiptData } from './receipt';
+
+/**
+ * Everything a receipt needs that is not on the transaction row.
+ *
+ * The customer's own name and account number are the document's "from". They come from the
+ * session rather than the ledger, which is why they are passed in rather than looked up: this
+ * module must stay pure, and a receipt built without them is still a valid receipt.
+ */
+export interface ReceiptOwner {
+  accountName?: string | null;
+  accountNumber?: string | null;
+}
+
+/** The transaction fields a receipt reads. Structural, so a schema change cannot widen it. */
+export interface ReceiptSource {
+  amount?: string | number | null;
+  status?: string | null;
+  type?: string | null;
+  direction?: string | null;
+  note?: string | null;
+  transferNote?: string | null;
+  createdAt?: string | null;
+  walletTransactionReference?: string | null;
+  gatewayTransactionReference?: string | null;
+  availableBalanceAfter?: string | number | null;
+  counterpartyName?: string | null;
+  counterpartyBank?: string | null;
+  counterpartyAccountNumber?: string | null;
+}
+
+export function buildTransactionReceipt(
+  tx: ReceiptSource,
+  owner: ReceiptOwner = {},
+): ReceiptData {
+  const meta = classifyTransaction(tx as Parameters<typeof classifyTransaction>[0]);
+  const status = statusPresentation(tx.status);
+
+  return {
+    /*
+     * The counterparty, matching the list row and the detail header.
+     *
+     * Was `meta.label` once, so an exported receipt read "Transfer sent" with the recipient's
+     * name nowhere on a document whose entire purpose is to prove who was paid.
+     */
+    title: txTitle(tx as Parameters<typeof txTitle>[0]),
+    amount: formatNaira(parseAmount(tx.amount)),
+    incoming: meta.direction === 'in',
+    statusLabel: status.label,
+    statusTone: status.tone,
+    reference: tx.walletTransactionReference ?? null,
+    createdAt: tx.createdAt ?? null,
+    accountName: owner.accountName ?? null,
+    accountNumber: owner.accountNumber ?? null,
+    /*
+     * The resulting balance, when the row records one. Omitted rather than guessed: a balance we
+     * are not certain of, printed on a document used as evidence, is worse than no balance.
+     */
+    balanceAfter: tx.availableBalanceAfter
+      ? formatNaira(parseAmount(tx.availableBalanceAfter))
+      : null,
+    /*
+     * ONLY what the document's header cannot already say.
+     *
+     * These rows used to repeat Type, Date, Time, Status and Amount — five of eight rows
+     * restating what the receipt prints at the top in larger type, which pushed the details
+     * actually unique to this transaction below the fold.
+     */
+    rows: [
+      /*
+       * The counterparty's account, when the row has one. `accountName`/`accountNumber` above are
+       * the customer's own — the receipt's "from". These are the "to", which a bank receipt is not
+       * a bank receipt without.
+       */
+      ...(tx.counterpartyBank ? [{ label: 'Destination bank', value: tx.counterpartyBank }] : []),
+      ...(tx.counterpartyAccountNumber
+        ? [{ label: 'Destination account', value: tx.counterpartyAccountNumber }]
+        : []),
+      /*
+       * The note, broken into real fields. A data receipt used to carry one row reading
+       * `Note: Data bundle (GLO 1GB · 30 days) for 08012345678` — every fact present, none of it
+       * usable, and the number that was topped up the least prominent thing on the page.
+       */
+      ...receiptFieldsFromNote(tx.note),
+      ...(tx.transferNote ? [{ label: 'Transfer note', value: tx.transferNote }] : []),
+      ...(tx.gatewayTransactionReference
+        ? [{ label: 'Gateway reference', value: tx.gatewayTransactionReference }]
+        : []),
+    ],
+  };
+}
+
+
+/**
+ * The receipt block the transfer routes already return.
+ *
+ * `POST /api/transfers/internal` and `/external` both answer with a `receipt` object — reference,
+ * amount, fee, recipient, destination, timestamp — and both screens were discarding it entirely:
+ * `await api.post(...)`, no capture, then a tick and "₦5,000.00 sent to ADAEZE OKONKWO". The
+ * reference for the transfer the customer had just made was in the response they never read.
+ */
+export interface TransferReceiptPayload {
+  reference?: string | null;
+  /** "Bank Transfer" | "PulsePay Transfer" — the server's own wording. */
+  type?: string | null;
+  amount?: number | string | null;
+  fee?: number | string | null;
+  total?: number | string | null;
+  status?: string | null;
+  recipient?: string | null;
+  /** The bank name, or "PulsePay Wallet" for an internal transfer. */
+  destination?: string | null;
+  timestamp?: string | null;
+}
+
+export function buildTransferReceipt(
+  payload: TransferReceiptPayload,
+  owner: ReceiptOwner = {},
+  /** What the customer wrote on it, which the response does not echo back. */
+  note?: string | null,
+): ReceiptData {
+  const recipient = String(payload.recipient ?? '').trim();
+  const fee = payload.fee == null ? 0 : parseAmount(payload.fee);
+
+  /*
+   * `completed` when the route did not say.
+   *
+   * Only the internal route omits it, and it omits it because there is nothing to wait for: an
+   * internal transfer is a double entry that has already settled by the time the response is
+   * written. The external route always sends its own status, and `processing` there must survive —
+   * defaulting the other way would tell a customer their money had arrived at another bank when
+   * PulsePay is still confirming it.
+   */
+  const status = statusPresentation(payload.status ?? 'completed');
+
+  return {
+    title: recipient ? `Transfer to ${recipient}` : (payload.type ?? 'Transfer'),
+    amount: formatNaira(parseAmount(payload.amount)),
+    incoming: false,
+    statusLabel: status.label,
+    statusTone: status.tone,
+    reference: payload.reference ?? null,
+    createdAt: payload.timestamp ?? null,
+    accountName: owner.accountName ?? null,
+    accountNumber: owner.accountNumber ?? null,
+    balanceAfter: null,
+    rows: [
+      ...(payload.destination ? [{ label: 'Destination', value: payload.destination }] : []),
+      /*
+       * The fee, and the total it makes.
+       *
+       * Shown only when there IS one — an internal transfer is free and a "Fee: ₦0.00" row invites
+       * the question of why it is there. Where a fee was charged, the total is the figure that left
+       * the wallet, and a receipt that shows the amount without it understates what the transfer
+       * actually cost.
+       */
+      ...(fee > 0
+        ? [
+            { label: 'Fee', value: formatNaira(fee) },
+            {
+              label: 'Total debited',
+              value: formatNaira(
+                payload.total == null ? parseAmount(payload.amount) + fee : parseAmount(payload.total),
+              ),
+            },
+          ]
+        : []),
+      ...(note?.trim() ? [{ label: 'Transfer note', value: note.trim() }] : []),
+    ],
+  };
+}

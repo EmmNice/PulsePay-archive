@@ -1,9 +1,11 @@
 import { describe, it, expect } from 'vitest';
 import {
   bankShortCode,
+  beneficiaryDestination,
   filterBanks,
   matchBeneficiaries,
   maskAccountForDisplay,
+  recentBeneficiaries,
   recipientInitials,
   recipientShortName,
   validateTransferAmount,
@@ -226,5 +228,153 @@ describe('recipientShortName', () => {
   it('names something rather than nothing when there is no name', () => {
     expect(recipientShortName('')).toBe('Recipient');
     expect(recipientShortName(null)).toBe('Recipient');
+  });
+});
+
+
+/**
+ * Recent recipients.
+ * ─────────────────────────────────────────────────────────────────────────────
+ * `saved_beneficiaries` has been written on every successful transfer since the table was created,
+ * and read by two things: a typeahead that only appears once the customer has started typing an
+ * account number, and the fraud engine. So somebody paying the same landlord every month chose a
+ * bank, typed ten digits and waited for a name lookup — every month — while PulsePay held that
+ * person's details the whole time.
+ *
+ * Internal recipients were the worst of it: the internal transfer route writes them with
+ * `transferType: "internal"`, and nothing in the app had ever displayed one.
+ */
+describe('recent recipients', () => {
+  const external = (over: Partial<Beneficiary> = {}): Beneficiary => ({
+    recipientAccountNumber: '0123456789',
+    recipientAccountName: 'ADAEZE OKONKWO',
+    recipientBankCode: '999992',
+    recipientBankName: 'OPay',
+    transferType: 'external',
+    useCount: 1,
+    ...over,
+  });
+
+  it('keeps the order the server gave — most recently paid first', () => {
+    /*
+     * `ORDER BY last_used_at DESC`, and deliberately NOT re-sorted by `useCount`. "Who did I pay
+     * last" predicts the next transfer better than "who have I paid most", and a landlord paid
+     * monthly must not sit permanently below a friend paid twice in one week two years ago.
+     */
+    const list = [
+      external({ recipientAccountNumber: '1111111111', recipientAccountName: 'Recent Person', useCount: 1 }),
+      external({ recipientAccountNumber: '2222222222', recipientAccountName: 'Frequent Person', useCount: 40 }),
+    ];
+    expect(recentBeneficiaries(list).map((b) => b.recipientAccountNumber)).toEqual([
+      '1111111111',
+      '2222222222',
+    ]);
+  });
+
+  it('INCLUDES internal recipients, unlike the typeahead', () => {
+    /*
+     * `matchBeneficiaries` excludes them because a PulsePay wallet is not reachable through the
+     * bank-transfer form. Here they are the best entries in the list: sending to them is instant
+     * and free.
+     */
+    const internal = external({
+      recipientAccountNumber: '1100090640',
+      recipientAccountName: 'Ada Obi',
+      recipientBankCode: 'pulsepay',
+      recipientBankName: 'PulsePay',
+      transferType: 'internal',
+    });
+    expect(recentBeneficiaries([internal])).toHaveLength(1);
+  });
+
+  it('de-duplicates by account number, keeping the most recent', () => {
+    const list = [
+      external({ recipientAccountName: 'NEW NAME' }),
+      external({ recipientAccountName: 'OLD NAME' }),
+    ];
+    const result = recentBeneficiaries(list);
+    expect(result).toHaveLength(1);
+    expect(result[0]!.recipientAccountName).toBe('NEW NAME');
+  });
+
+  it('drops a row with no name, because digits are not recognisable', () => {
+    expect(recentBeneficiaries([external({ recipientAccountName: '   ' })])).toEqual([]);
+  });
+
+  it('drops a row with no account number, which cannot be sent to', () => {
+    expect(recentBeneficiaries([external({ recipientAccountNumber: '' })])).toEqual([]);
+  });
+
+  it('caps the list', () => {
+    const many = Array.from({ length: 20 }, (_, i) =>
+      external({ recipientAccountNumber: `01234567${String(i).padStart(2, '0')}` }),
+    );
+    expect(recentBeneficiaries(many)).toHaveLength(6);
+    expect(recentBeneficiaries(many, 3)).toHaveLength(3);
+  });
+
+  it('returns nothing for an account that has never sent money', () => {
+    // The screen renders no heading at all in this case: an empty "Recent recipients" is a promise
+    // about a feature the customer cannot use yet.
+    expect(recentBeneficiaries([])).toEqual([]);
+  });
+});
+
+describe('where tapping a recipient goes', () => {
+  it('sends an external recipient to the bank form, prefilled', () => {
+    const destination = beneficiaryDestination({
+      recipientAccountNumber: '0123456789',
+      recipientAccountName: 'ADAEZE OKONKWO',
+      recipientBankCode: '999992',
+      recipientBankName: 'OPay',
+      transferType: 'external',
+    });
+
+    expect(destination.pathname).toBe('/send-external');
+    expect(destination.params).toEqual({
+      account: '0123456789',
+      bank: '999992',
+      bankName: 'OPay',
+      name: 'ADAEZE OKONKWO',
+    });
+  });
+
+  it('carries the bank NAME as well as the code', () => {
+    /*
+     * The code is what the transfer is sent with; the name is what the field displays. The screen
+     * cannot derive one from the other until the bank list has loaded, so sending only the code
+     * would leave the field reading as empty on exactly the path that exists to avoid filling
+     * fields in.
+     */
+    const { params } = beneficiaryDestination({
+      recipientAccountNumber: '0123456789',
+      recipientAccountName: 'A B',
+      recipientBankCode: '058',
+      recipientBankName: 'GTBank',
+    });
+    expect(params.bank).toBe('058');
+    expect(params.bankName).toBe('GTBank');
+  });
+
+  it.each([
+    ['transferType', { transferType: 'internal', recipientBankCode: '' }],
+    ['the route-written bank code', { recipientBankCode: 'pulsepay' }],
+    ['the schema default', { recipientBankCode: 'internal' }],
+  ])('recognises a PulsePay recipient from %s', (_label, over) => {
+    /*
+     * Checked three ways because three writers fill this column, and getting it wrong sends somebody
+     * to the bank-transfer form for a PulsePay wallet — where the account lookup would offer to
+     * redirect them back, a loop with a name resolution in the middle of it.
+     */
+    const base: Beneficiary = {
+      recipientAccountNumber: '1100090640',
+      recipientAccountName: 'Ada Obi',
+      recipientBankName: 'PulsePay',
+      recipientBankCode: '',
+    };
+    const destination = beneficiaryDestination({ ...base, ...over });
+
+    expect(destination.pathname).toBe('/send-internal');
+    expect(destination.params).toEqual({ account: '1100090640' });
   });
 });

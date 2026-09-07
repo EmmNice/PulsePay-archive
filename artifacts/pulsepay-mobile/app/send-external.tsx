@@ -12,7 +12,7 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
-import { router } from 'expo-router';
+import { router, useLocalSearchParams } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Haptics from 'expo-haptics';
 import { Feather } from '@expo/vector-icons';
@@ -38,6 +38,11 @@ import {
   validateTransferAmount,
   type Beneficiary,
 } from '@/lib/transferLogic';
+import { ReceiptCard } from '@/components/ReceiptCard';
+import { ShareReceipt } from '@/components/ShareReceipt';
+import { useReceiptOwner } from '@/hooks/useReceiptOwner';
+import { buildTransferReceipt, type TransferReceiptPayload } from '@/lib/receiptFromTransaction';
+import type { ReceiptData } from '@/lib/receipt';
 import type { Bank, Wallet } from '@/lib/types';
 
 /*
@@ -64,12 +69,45 @@ export default function SendExternalScreen() {
   const colors = useColors();
   const insets = useSafeAreaInsets();
   const { verifyPin } = useAuth();
+  /*
+   * ── Arriving from a saved recipient ────────────────────────────────────────
+   *
+   * The Send money screen now lists the people this customer actually pays, and a chip that dropped
+   * them on an empty form would be a shortcut to nothing. These four params are what a tap carries.
+   *
+   * The name is shown immediately and is NOT treated as settled: the moment the account number is
+   * ten digits the screen's own lookup runs and the review sheet shows whatever the bank returns.
+   * An account can be closed or reassigned, and a saved name is a memory, not a confirmation.
+   */
+  const prefill = useLocalSearchParams<{
+    account?: string;
+    bank?: string;
+    bankName?: string;
+    name?: string;
+  }>();
 
   const [step, setStep] = useState<Step>('form');
-  const [bankCode, setBankCode] = useState('');
-  const [bankName, setBankName] = useState('');
-  const [accountNumber, setAccountNumber] = useState('');
-  const [accountName, setAccountName] = useState('');
+  /*
+   * The receipt for the transfer just made, built from the route's own receipt block.
+   *
+   * Held in state rather than derived from the form: the reference and the settlement status come
+   * from the server, and a receipt assembled out of what we asked for would be a claim about a
+   * payment rather than a record of one.
+   */
+  const [transferReceipt, setTransferReceipt] = useState<ReceiptData | null>(null);
+  /** The view the image receipt is captured from. */
+  const receiptRef = useRef<View>(null);
+  const receiptOwner = useReceiptOwner();
+  const [bankCode, setBankCode] = useState(prefill.bank ?? '');
+  const [bankName, setBankName] = useState(prefill.bankName ?? '');
+  const [accountNumber, setAccountNumber] = useState((prefill.account ?? '').replace(/\D/g, '').slice(0, 10));
+  /*
+   * Seeded from the saved recipient so the form does not read as empty for the second it takes the
+   * lookup to answer. Overwritten by that lookup either way — including with '' if the number no
+   * longer resolves, which is the honest outcome and stops the review sheet showing a name the bank
+   * did not give us.
+   */
+  const [accountName, setAccountName] = useState(prefill.name ?? '');
   const [amount, setAmount] = useState('');
   const [narration, setNarration] = useState('');
   const [verifyLoading, setVerifyLoading] = useState(false);
@@ -447,7 +485,15 @@ export default function SendExternalScreen() {
           return;
         }
       }
-      await api.post(
+      /*
+       * The response is read now, rather than discarded.
+       *
+       * It carries the receipt block — reference, amount, fee, total, status, destination — which is
+       * everything the success screen needs to be a receipt instead of a tick. Typed loosely and
+       * guarded below: an older build that answers without it must degrade to the plain confirmation,
+       * not to a card with holes in it.
+       */
+      const sent = await api.post<{ receipt?: TransferReceiptPayload }>(
         '/api/transfers/external',
         {
           bankCode,
@@ -462,6 +508,9 @@ export default function SendExternalScreen() {
       );
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       setReviewOpen(false);
+      if (sent?.receipt) {
+        setTransferReceipt(buildTransferReceipt(sent.receipt, receiptOwner, narration));
+      }
       setStep('success');
     } catch (err: unknown) {
       const view = describeError(err);
@@ -1166,13 +1215,32 @@ export default function SendExternalScreen() {
 
         {step === 'success' && (
           <View style={styles.successContainer}>
-            <View style={[styles.successIcon, { backgroundColor: `${colors.success}18` }]}>
-              <Feather name="check-circle" size={48} color={colors.success} />
-            </View>
-            <Text style={[styles.successTitle, { color: colors.foreground }]}>Transfer Sent!</Text>
-            <Text style={[styles.successSub, { color: colors.mutedForeground }]}>
-              {formatNaira(parseFloat(amount))} sent to {accountName}
-            </Text>
+            {/*
+              ── A receipt, not a dead end ──────────────────────────────────────
+              This was a tick, "Transfer Sent!", one line of amount-and-name, and Done. No
+              reference, no date, nothing to keep, and no way to send anybody proof — for the one
+              screen in the product where a customer most wants exactly that. The reference was in
+              the response all along; `await api.post(...)` was discarding it.
+
+              `transferReceipt` is null only if the route answered without its receipt block, in
+              which case the old summary is still shown rather than an empty card.
+            */}
+            {transferReceipt ? (
+              <>
+                <ReceiptCard ref={receiptRef} data={transferReceipt} />
+                <ShareReceipt receipt={transferReceipt} captureRef={receiptRef} variant="link" />
+              </>
+            ) : (
+              <>
+                <View style={[styles.successIcon, { backgroundColor: `${colors.success}18` }]}>
+                  <Feather name="check-circle" size={48} color={colors.success} />
+                </View>
+                <Text style={[styles.successTitle, { color: colors.foreground }]}>Transfer sent</Text>
+                <Text style={[styles.successSub, { color: colors.mutedForeground }]}>
+                  {formatNaira(parseFloat(amount))} sent to {accountName}
+                </Text>
+              </>
+            )}
             <Button title="Done" onPress={() => router.replace('/(tabs)')} style={{ marginTop: 16 }} />
           </View>
         )}

@@ -131,6 +131,15 @@ export default function CableScreen() {
   const [error, setError] = useState('');
   const [outcome, setOutcome] = useState<PurchaseOutcome | null>(null);
   /*
+   * The ledger row the purchase produced, kept for the receipt.
+   *
+   * The response has always carried it — every bill route answers with the freshly re-read
+   * transaction — and the screen was discarding everything but the delivery status. Held in state
+   * rather than rebuilt from the form, so the receipt shows what the server recorded rather than
+   * what we asked for.
+   */
+  const [receiptTx, setReceiptTx] = useState<PurchaseResponse | null>(null);
+  /*
    * The PIN step. This screen had none, so every purchase was refused: the route
    * sits behind `requirePinForDebit` and the server's "Your transaction PIN is
    * required." was rendered as if it were a form validation error. See
@@ -229,6 +238,7 @@ export default function CableScreen() {
         await createAutoRenew();
       }
 
+      setReceiptTx(res);
       setOutcome(purchaseOutcome);
     } catch (err: unknown) {
       /*
@@ -264,7 +274,7 @@ export default function CableScreen() {
   const providerLabel = PROVIDERS.find((p) => p.id === provider)?.label ?? provider;
 
   if (outcome) {
-    return <PurchaseResult outcome={outcome} />;
+    return <PurchaseResult outcome={outcome} transaction={receiptTx} />;
   }
 
   const packages = catalogue.packagesFor(provider);

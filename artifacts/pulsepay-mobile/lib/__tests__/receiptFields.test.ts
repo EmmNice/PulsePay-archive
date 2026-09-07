@@ -131,16 +131,42 @@ describe('nothing is ever silently dropped', () => {
   });
 });
 
-describe('the screen uses it', () => {
-  it('transaction-detail builds its receipt rows from the parser', async () => {
+describe('the receipt builder uses it', () => {
+  it('builds its rows from the parser', async () => {
+    /*
+     * Asserted against `lib/receiptFromTransaction.ts`, not `app/transaction-detail.tsx`.
+     *
+     * The description used to be composed inside that screen, because it was the only screen in the
+     * product that could produce a receipt. It is not any more — the bill and transfer success
+     * screens produce one too — so the composition moved into a shared builder they all call, and
+     * this parser is wired in there. Pointing this test at the screen would now pass or fail on
+     * where the code lives rather than on whether the narration is still broken into real fields.
+     */
     const fs = await import('node:fs');
     const path = await import('node:path');
     const src = fs.readFileSync(
-      path.join(__dirname, '..', '..', 'app', 'transaction-detail.tsx'),
+      path.join(__dirname, '..', 'receiptFromTransaction.ts'),
       'utf8',
     );
     expect(src).toMatch(/receiptFieldsFromNote\(tx\.note\)/);
     // And the old buried single row is gone.
     expect(src).not.toMatch(/label: 'Note', value: tx\.note/);
   });
+
+  it('and no screen composes receipt rows of its own any more', () => {
+    // One receipt, wherever it is shared from. A screen building its own rows is how two PulsePay
+    // documents for one payment end up disagreeing about which field holds the recipient.
+    for (const screen of ['transaction-detail.tsx', 'send-external.tsx', 'send-internal.tsx']) {
+      const src = readScreen(screen);
+      expect(src, screen).not.toMatch(/receiptFieldsFromNote/);
+    }
+  });
 });
+
+function readScreen(name: string): string {
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  const fs = require('node:fs') as typeof import('node:fs');
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  const path = require('node:path') as typeof import('node:path');
+  return fs.readFileSync(path.join(__dirname, '..', '..', 'app', name), 'utf8');
+}

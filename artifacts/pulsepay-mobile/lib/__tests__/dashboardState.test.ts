@@ -17,8 +17,11 @@
 import { describe, it, expect } from 'vitest';
 
 import {
+  combineAccountFacts,
   describeCacheAge,
   resolveBalance,
+  REVEAL_BUDGET_MS,
+  shouldReserveBannerSlot,
   shouldShowDashboardSkeleton,
 } from '../dashboardState';
 
@@ -27,38 +30,149 @@ const loaded = { hasData: true, isPending: false, isError: false };
 const failed = { hasData: false, isPending: false, isError: true };
 
 describe('when to draw the skeleton', () => {
+  const cold = { wallet: pending, transactions: pending, account: pending };
+
   it('draws it on a genuinely cold start', () => {
-    expect(shouldShowDashboardSkeleton({ wallet: pending, transactions: pending })).toBe(true);
+    expect(shouldShowDashboardSkeleton(cold)).toBe(true);
   });
 
-  it('does NOT draw it once anything real is available', () => {
+  it('KEEPS it up until every piece has answered', () => {
     /*
-     * The hydration case, and the whole point of persisting the cache: a returning customer
-     * should essentially never see this skeleton, because the disk snapshot already put a
-     * balance on screen.
+     * ── The behaviour this test used to assert the opposite of ─────────────────
+     *
+     * It read "does NOT draw it once anything real is available", and passed a loaded wallet with
+     * pending transactions expecting `false`. That is precisely the reported defect: the wallet
+     * lands, the gate opens, and the customer watches a balance card appear above an empty
+     * "Recent activity" heading while the rest fills in behind it.
+     *
+     * "I want everything to come up at once" is not satisfied by removing three skeletons and
+     * keeping three reveals. The gate now holds for the slowest piece, so there is one.
+     *
+     * The case the old rule was protecting — a returning customer whose figures are already on
+     * disk — is now handled explicitly by `hydrated`, asserted below. That is a better place for
+     * it: it distinguishes "we have yesterday's real data" from "one of three requests happens
+     * to have won the race".
      */
-    expect(shouldShowDashboardSkeleton({ wallet: loaded, transactions: pending })).toBe(false);
-    expect(shouldShowDashboardSkeleton({ wallet: pending, transactions: loaded })).toBe(false);
+    expect(shouldShowDashboardSkeleton({ ...cold, wallet: loaded })).toBe(true);
+    expect(shouldShowDashboardSkeleton({ ...cold, transactions: loaded })).toBe(true);
+    expect(shouldShowDashboardSkeleton({ ...cold, account: loaded })).toBe(true);
+    expect(
+      shouldShowDashboardSkeleton({ wallet: loaded, transactions: loaded, account: pending }),
+    ).toBe(true);
+  });
+
+  it('lifts it the moment the last piece answers', () => {
+    expect(
+      shouldShowDashboardSkeleton({ wallet: loaded, transactions: loaded, account: loaded }),
+    ).toBe(false);
+  });
+
+  it('waits for the account number, because the card must not change its mind', () => {
+    /*
+     * The account pair was outside the gate entirely, and its reveal was the ugliest of the
+     * four: not an empty box filling in, but a balance card that had already been drawn
+     * replacing a "Verify" pill with a NUBAN a round trip later.
+     */
+    expect(
+      shouldShowDashboardSkeleton({ wallet: loaded, transactions: loaded, account: pending }),
+    ).toBe(true);
+  });
+
+  it('never covers figures restored from disk', () => {
+    /*
+     * The whole point of persisting the cache. A returning customer has real figures in hand;
+     * putting a skeleton over them to wait for one straggling request would make the cache
+     * actively harmful. Partial hydration is the case that needs this — a complete snapshot
+     * leaves nothing pending anyway.
+     */
+    expect(shouldShowDashboardSkeleton({ ...cold, hydrated: true })).toBe(false);
+    expect(
+      shouldShowDashboardSkeleton({ wallet: loaded, transactions: pending, account: pending, hydrated: true }),
+    ).toBe(false);
+  });
+
+  it('stops waiting once the reveal budget is spent', () => {
+    /*
+     * The cost of "everything at once", bounded.
+     *
+     * Waiting for the slowest piece is right when they are all a moment away and wrong when one
+     * request has stalled — a single slow endpoint would otherwise hold a balance we already have
+     * behind a grey box indefinitely, on exactly the connections where that hurts most. Every
+     * piece that has not answered by then has an honest state of its own to draw, so revealing
+     * early is degradation rather than a lie.
+     */
+    expect(shouldShowDashboardSkeleton({ ...cold, waitedPastBudget: true })).toBe(false);
+    expect(REVEAL_BUDGET_MS).toBeLessThanOrEqual(3000);
+    // And it is a ceiling, not a delay: nothing waits for the budget once the data is in.
+    expect(
+      shouldShowDashboardSkeleton({ wallet: loaded, transactions: loaded, account: loaded }),
+    ).toBe(false);
   });
 
   it('does not flash back during a refresh', () => {
     /*
-     * Pull-to-refresh sets `isFetching`, not `isPending`, and data is still held — so a rule
-     * written against "is a request in flight" would blank the whole screen every time the
-     * customer pulled down. That is the four-branch bug in one expression.
+     * Pull-to-refresh and the five-second wallet poll set `isFetching`, not `isPending`, and the
+     * data is still held. A rule written against "is a request in flight" would blank the whole
+     * screen every time the customer pulled down.
      */
     const refetching = { hasData: true, isPending: false, isError: false };
-    expect(shouldShowDashboardSkeleton({ wallet: refetching, transactions: refetching })).toBe(false);
+    expect(
+      shouldShowDashboardSkeleton({ wallet: refetching, transactions: refetching, account: refetching }),
+    ).toBe(false);
   });
 
   it('stops drawing it once the requests have failed', () => {
     /*
-     * A failed wallet with nothing cached must reach the CARD, which can say "unavailable"
-     * and offer a retry. A skeleton cannot say anything, so leaving it up would be a
-     * permanent fake-loading screen — the "empty black boxes for several seconds" made
-     * infinite.
+     * A failed wallet with nothing cached must reach the CARD, which can say "unavailable" and
+     * offer a retry. A skeleton cannot say anything, so leaving it up would be a permanent
+     * fake-loading screen — the "empty black boxes for several seconds" made infinite.
+     *
+     * This is why the gate waits for an ANSWER rather than for success. A 404 from
+     * `/api/virtual-account` — a customer with no account number yet — is an answer.
      */
-    expect(shouldShowDashboardSkeleton({ wallet: failed, transactions: failed })).toBe(false);
+    expect(shouldShowDashboardSkeleton({ wallet: failed, transactions: failed, account: failed })).toBe(false);
+    expect(shouldShowDashboardSkeleton({ wallet: loaded, transactions: loaded, account: failed })).toBe(false);
+  });
+});
+
+describe('the account number is one answer, not two', () => {
+  it('is only settled when both halves have spoken', () => {
+    // One says whether there IS an account number, the other says what it is. The card cannot
+    // be drawn honestly on half of that.
+    expect(combineAccountFacts(loaded, pending).isPending).toBe(true);
+    expect(combineAccountFacts(pending, loaded).isPending).toBe(true);
+    expect(combineAccountFacts(loaded, loaded)).toEqual({
+      hasData: true,
+      isPending: false,
+      isError: false,
+    });
+  });
+
+  it('treats a missing account number as an answer, not as a wait', () => {
+    // `/api/virtual-account` 404s for a customer with no NUBAN, with `retry: false`. Waiting
+    // longer cannot produce one, and the card has a pill to render for exactly this.
+    expect(combineAccountFacts(loaded, failed).isPending).toBe(false);
+  });
+});
+
+describe('holding the promo banner slot', () => {
+  it('reserves it while the answer is outstanding', () => {
+    // What `PromoBanner` itself does. If the skeleton did not match, the fix would trade one
+    // shift for another: no banner block in the skeleton, then 150px reserved a frame later.
+    expect(shouldReserveBannerSlot({ isPending: true, bannerCount: 0 })).toBe(true);
+  });
+
+  it('reserves it when a campaign really is about to be drawn', () => {
+    expect(shouldReserveBannerSlot({ isPending: false, bannerCount: 1 })).toBe(true);
+  });
+
+  it('reserves NOTHING when there is no campaign — the common case, and the one that shifted', () => {
+    /*
+     * Most accounts have no active banner. Previously they got the full sequence anyway: no
+     * space, then 150px held open, then collapsed — shoving the quick actions and the whole
+     * recent-activity list down and back up again after the balance had settled.
+     */
+    expect(shouldReserveBannerSlot({ isPending: false, bannerCount: 0 })).toBe(false);
   });
 });
 

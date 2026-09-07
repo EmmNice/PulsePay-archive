@@ -42,6 +42,27 @@ export interface PurchaseResponse {
   /** What the telco said about delivery. */
   providerStatus?: ProviderDeliveryStatus;
   token?: string | null;
+  /*
+   * ── The receipt fields, which were always in the response ──────────────────
+   *
+   * Every bill route answers with the freshly re-read ledger row spread whole (see
+   * `billPurchaseResponse` on the server), so all of this has been arriving at the success screen
+   * since that route was written. The type stopped at three fields, so the screens could not see
+   * it, and a customer who wanted a receipt for the payment they had just made had to go and find
+   * it in their history.
+   *
+   * Declared as optional because an older server build, or a route that has not been re-read, must
+   * degrade to no receipt rather than to a receipt with holes in it.
+   */
+  id?: number;
+  amount?: string | number | null;
+  type?: string | null;
+  direction?: string | null;
+  note?: string | null;
+  createdAt?: string | null;
+  walletTransactionReference?: string | null;
+  gatewayTransactionReference?: string | null;
+  availableBalanceAfter?: string | number | null;
 }
 
 export interface PurchaseOutcome {
