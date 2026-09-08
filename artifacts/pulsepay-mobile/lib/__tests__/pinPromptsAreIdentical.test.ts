@@ -35,6 +35,7 @@
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { computeScreenLayout } from '../layout';
 
 const read = (relative: string) => readFileSync(join(__dirname, '..', '..', relative), 'utf8');
 
@@ -221,5 +222,68 @@ describe('the gate prompt sits in the same sheet chrome as a transfer', () => {
     const code = codeOnly(STEP_UP);
     expect(code).not.toMatch(/<Modal/);
     expect(code).not.toMatch(/scrim/);
+  });
+
+  /**
+   * ── THE FOURTH REPORT ────────────────────────────────────────────────────────
+   *
+   * #445 moved the prompt into a bottom sheet, which was the right diagnosis, and then anchored it
+   * to the wrong floor. The panel carried `paddingBottom: 16` on the stated reasoning that "the tab
+   * bar — not the window — is the floor". The tab bar is `position: 'absolute'`: it floats OVER this
+   * panel. So the panel drew to the bottom of the window and the bar covered its last row, which is
+   * `['', '0', 'del']`.
+   *
+   * The consequence was a lockout, not a cosmetic clip. A transaction PIN containing a 0 could not
+   * be typed, and a mistyped digit could not be deleted, so the Cards tab was unopenable for anyone
+   * in either case.
+   *
+   * Because this panel is NOT a modal, it cannot borrow `CheckoutSheet`'s `insets.bottom + 16` — the
+   * one number that must differ between the two prompts, which is why it is asserted here rather
+   * than compared for parity.
+   */
+  describe('the panel clears the floating tab bar', () => {
+    it('reserves tabBarClearance, not a bare constant', () => {
+      const code = codeOnly(STEP_UP);
+      expect(
+        code,
+        'the sheet panel must reserve tabBarClearance — the tab bar is absolutely positioned and ' +
+          'overlays it, so a fixed paddingBottom hides the 0 and delete keys',
+      ).toMatch(/paddingBottom:\s*tabBarClearance/);
+      expect(code, 'tabBarClearance must come from useScreenLayout').toMatch(
+        /useScreenLayout\(\)/,
+      );
+    });
+
+    it('does not copy CheckoutSheet\u2019s modal-only bottom padding', () => {
+      const code = codeOnly(STEP_UP);
+      /*
+       * `insets.bottom + 16` is correct in a Modal, which covers the tab bar. Reintroducing it here
+       * would restore the lockout, so its absence is the assertion.
+       */
+      expect(code).not.toMatch(/paddingBottom:\s*insets\.bottom/);
+      expect(code).not.toMatch(/paddingBottom:\s*\d+\s*,/);
+    });
+
+    it('tabBarClearance genuinely exceeds the tab bar on both platforms', () => {
+      /*
+       * Guards the arithmetic this fix depends on rather than trusting the name. If `tabBarClearance`
+       * ever stopped including the bottom inset, the padding above would compile, read correctly and
+       * still hide the last row on a device with a home indicator.
+       */
+      for (const platform of ['ios', 'android'] as const) {
+        const withIndicator = computeScreenLayout(platform, { top: 47, bottom: 34 });
+        expect(withIndicator.tabBarClearance).toBeGreaterThan(withIndicator.tabBarHeight);
+        expect(withIndicator.tabBarHeight).toBeGreaterThanOrEqual(34);
+      }
+    });
+
+    it('the spacer yields before the panel does, so the keypad is never the thing squeezed', () => {
+      /*
+       * `flexShrink: 1` on the spacer. Without it the spacer keeps its content height and the panel
+       * is what gets compressed on a short screen — the same class of failure as the padding bug,
+       * arriving from the opposite direction.
+       */
+      expect(styleNumber(STEP_UP, 'sheetSpacer', 'flexShrink')).toBe(1);
+    });
   });
 });

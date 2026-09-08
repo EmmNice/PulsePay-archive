@@ -1,8 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import { ActivityIndicator, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { Feather } from '@expo/vector-icons';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useColors } from '@/hooks/useColors';
+import { useScreenLayout } from '@/hooks/useScreenLayout';
 import { PinKeypad } from '@/components/PinKeypad';
 import { ProcessingOverlay } from '@/components/ProcessingOverlay';
 import { useTxnBiometricStepUp, type TxnBiometricScope } from '@/hooks/useTxnBiometricStepUp';
@@ -131,7 +131,12 @@ export function PinStepUp({
   presentation?: 'inline' | 'sheet';
 }) {
   const colors = useColors();
-  const insets = useSafeAreaInsets();
+  /*
+   * `tabBarClearance`, for the `sheet` presentation. The tab bar is absolutely positioned and
+   * overlays this panel, so the panel has to reserve the space itself — see the paddingBottom
+   * comment below for the lockout that resulted from not doing so.
+   */
+  const { tabBarClearance } = useScreenLayout();
 
   /*
    * The digits live here now, because `PinKeypad` is controlled where `PinPad` was not.
@@ -355,16 +360,59 @@ export function PinStepUp({
   if (presentation === 'sheet') {
     return (
       <View style={styles.sheetFill}>
-        <View style={styles.sheetSpacer} />
+        {/*
+          ── The space above the panel ────────────────────────────────────────────
+          
+          A bottom sheet normally sits over the screen it interrupted, so the area above it shows
+          dimmed content. This gate has nothing behind it by design — it is hiding the cards — so
+          that area was plain background, and it read as a screen that had failed to load rather
+          than as a section that is locked.
+          
+          One quiet lock mark fixes that. Deliberately WITHOUT words: the panel directly below
+          already carries the title and the summary, and repeating them here would be the same copy
+          twice on one screen. The mark says "locked", the panel says what is locked and asks for the
+          PIN.
+        */}
+        <View style={styles.sheetSpacer}>
+          <View style={[styles.lockMark, { backgroundColor: `${colors.mutedForeground}14` }]}>
+            <Feather name="lock" size={22} color={colors.mutedForeground} />
+          </View>
+        </View>
         <View
           style={[
             styles.sheetPanel,
             {
               backgroundColor: colors.background,
               borderColor: colors.border,
-              // The panel is inside the tab navigator, so the tab bar — not the window — is the
-              // floor. A safe-area inset here would double the clearance the tab bar already has.
-              paddingBottom: 16,
+              /*
+               * ── `tabBarClearance`, and why `16` was a LOCKOUT ──────────────────────────
+               *
+               * This read `paddingBottom: 16`, with a comment reasoning that "the tab bar — not the
+               * window — is the floor, so a safe-area inset here would double the clearance". Both
+               * halves of that are wrong, and the second follows from the first.
+               *
+               * The tab bar is `position: 'absolute'` (see `app/(tabs)/_layout.tsx`). It is not the
+               * floor under this panel — it FLOATS OVER IT. So the panel drew to the bottom of the
+               * window and the bar covered its last ~80pt, which is exactly the row
+               * `['', '0', 'del']`.
+               *
+               * That is not cosmetic. A customer whose transaction PIN contains a 0 could not enter
+               * it at all, and nobody could correct a mistyped digit, because delete is on the same
+               * hidden row — so the Cards tab was unopenable for anybody in either case. It read as
+               * "the sheet is cut off", which is why it came back a fourth time after #445 correctly
+               * moved the prompt into a bottom sheet and then anchored it to the wrong floor.
+               *
+               * `tabBarClearance` is `tabBarHeight + TAB_CONTENT_BREATHING_ROOM`, and its docblock in
+               * `lib/layout.ts` states this exact rule: "the tab bar is absolutely positioned, so it
+               * overlays content and the scroll view has to reserve the space itself or the last row
+               * is unreachable." It already includes the bottom inset, so there is nothing to add.
+               *
+               * `CheckoutSheet` uses `insets.bottom + 16` and is right to: it is a Modal, so it
+               * covers the tab bar and only the home indicator sits below it. Copying its number into
+               * a non-modal panel is what produced this. `fin.tsx` learned the same lesson in the
+               * same words — "`tabBarHeight`, not `bottomPad`".
+               */
+              paddingBottom: tabBarClearance,
             },
           ]}
         >
@@ -408,8 +456,21 @@ const styles = StyleSheet.create({
    * tappable. See the `presentation` docblock.
    */
   sheetFill: { flex: 1 },
-  /* Pushes the panel to the bottom. The panel itself is content-sized. */
-  sheetSpacer: { flexGrow: 1 },
+  /*
+   * Pushes the panel to the bottom, and centres the lock mark in whatever is left.
+   *
+   * `flexShrink: 1` matters: without it this keeps its content height and the PANEL is what gets
+   * squeezed on a short screen — which is the class of bug that hid the last keypad row in the first
+   * place. The keypad must never be the thing that gives way, so the spacer yields instead.
+   */
+  sheetSpacer: { flexGrow: 1, flexShrink: 1, alignItems: 'center', justifyContent: 'center' },
+  lockMark: {
+    width: 56,
+    height: 56,
+    borderRadius: 28,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   sheetPanel: {
     borderTopLeftRadius: 26,
     borderTopRightRadius: 26,
