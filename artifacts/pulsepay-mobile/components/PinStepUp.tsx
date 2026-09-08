@@ -201,6 +201,13 @@ export function PinStepUp({
         
         Four reasons the trade goes the other way for a TRANSACTION PIN:
         
+        CORRECTION to the sentence above: Bank Transfer goes through `CheckoutSheet`, which
+        carries its OWN private copy of the keypad — not `PinKeypad`. The two were identical in
+        behaviour but drew different PIN indicators (circles here, filled boxes there), so this
+        change delivered the argument's reasoning and not its conclusion: the flows still did not
+        match, and it was reported as the card PIN looking "static" next to the normal one.
+        `PinKeypad` now draws `CheckoutSheet`'s boxes, which is what actually closes the gap.
+        
          1. **No password manager fills a 4-digit transaction PIN.** The accessibility argument
             was about text entry in general; this is four digits with a fixed length, and
             `PinKeypad` carries `accessibilityRole="button"` and a label on every key.
