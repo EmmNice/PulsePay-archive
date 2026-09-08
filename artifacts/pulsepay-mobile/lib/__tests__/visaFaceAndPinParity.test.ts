@@ -69,13 +69,53 @@ describe('a Visa card has its own face', () => {
   it('gives Verve a dark face, not the grey one that was rejected', () => {
     /*
      * The brushed steel (#525A64 → #7C8A99) was rejected for reading as grey plastic — a
-     * mid-grey has no depth to catch. Obsidian with a blue-violet lift is dark enough to read as
-     * black metal while still having a highlight, which is what the steel was reaching for.
+     * mid-grey has no depth to catch.
      */
     const line = CARD.split('\n').find((l) => l.includes('const VERVE_STOPS'));
     expect(line).toBeTruthy();
     expect(line, 'the rejected steel is back').not.toContain('#525A64');
     expect(line, 'the rejected steel is back').not.toContain('#7C8A99');
+  });
+
+  /**
+   * ── VERVE IS BLACK, NOT A DARK COLOUR ────────────────────────────────────────
+   *
+   * The second rejection of this face. "Obsidian with a blue-violet lift" was `#2B3245` at the
+   * top-left and `#3D4A6B` in the corner — both plainly blue — and it was reported as
+   * *"I think this verve card should be black colour"*.
+   *
+   * The lesson is why this test reads EVERY stop rather than the mid one. The existing lightness
+   * assertion samples `stops[len/2]`, and at that index the ramp genuinely was near-black
+   * (`#10131C`, luma 0.07). It passed while the face a customer actually saw was navy, because a
+   * gradient does not spend its area at its middle stop: the first stop covers the top-left where
+   * the PAN and holder name are read, and the last lights the whole bottom-right corner.
+   *
+   * So the property is neutrality across the whole ramp, expressed as the blue channel not being
+   * allowed to run away from the red one. That is what separates "black metal catching light" from
+   * "a dark blue card".
+   */
+  it('keeps every Verve stop neutral, so the face reads black rather than navy', () => {
+    const line = CARD.split('\n').find((l) => l.includes('const VERVE_STOPS'))!;
+    const stops = [...line.matchAll(/#([0-9A-Fa-f]{6})/g)].map((m) => m[1]!.toUpperCase());
+    expect(stops.length, 'VERVE_STOPS should still be a five-stop ramp').toBe(5);
+
+    for (const hex of stops) {
+      const r = parseInt(hex.slice(0, 2), 16);
+      const g = parseInt(hex.slice(2, 4), 16);
+      const b = parseInt(hex.slice(4, 6), 16);
+
+      /*
+       * 14 of headroom. Enough for the slight cool cast that makes it the "cool face" the silver
+       * chip plate is keyed to, and far short of the 46 that made the rejected corner stop blue.
+       */
+      expect(
+        b - r,
+        `${hex} is a blue, not a black — its blue channel runs ${b - r} above red`,
+      ).toBeLessThanOrEqual(14);
+
+      // Genuinely dark: the lightest stop still has to read as black metal, not charcoal grey.
+      expect(Math.max(r, g, b), `${hex} is too light for an obsidian face`).toBeLessThanOrEqual(64);
+    }
   });
 
   it('holds the bright corner light to the corner rather than across the face', () => {

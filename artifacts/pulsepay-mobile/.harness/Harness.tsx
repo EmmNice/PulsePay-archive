@@ -121,22 +121,35 @@ export function Harness() {
 
   return (
     <ThemeProvider>
+      {/*
+        ── LABELLED BY SCHEME, NOT CURRENCY ──────────────────────────────────────
+        
+        These read "USD · graphite" and "NGN · coral" and were wrong: the face stopped being
+        currency-derived when each scheme got its own, so both of those fixtures are Mastercard and
+        both render coral. A label that names a colour the scene does not show is worse than none —
+        it was read as evidence the Verve face had been checked when no scene rendered one visibly.
+        
+        The three scheme faces are now adjacent and first, because the argument for them is a
+        LIGHTNESS LADDER (coral bright, oxblood mid, obsidian dark) and a ladder can only be judged
+        side by side.
+      */}
       <View style={{ paddingBottom: 40 }}>
-        <Label>USD · graphite · masked</Label>
+        <Label>Mastercard · coral — the dashboard ramp</Label>
         <Row>
-          <CardItem card={base} />
+          <CardItem card={{ ...base, cardType: "MASTERCARD" }} />
         </Row>
 
-        <Label>USD · graphite · revealed · long holder name</Label>
+        <Label>Visa · oxblood into a corner light</Label>
         <Row>
-          <CardItem card={base} reveal={revealed} />
+          <CardItem card={{ ...base, cardType: "VISA" }} />
         </Row>
 
-        <Label>NGN · coral · masked</Label>
+        <Label>Verve · obsidian — must read BLACK, not navy</Label>
         <Row>
           <CardItem
             card={{
               ...base,
+              cardType: "VERVE",
               currency: "NGN",
               balance: "45200.00",
               maskedNumber: "•••• •••• •••• 1204",
@@ -144,17 +157,30 @@ export function Harness() {
           />
         </Row>
 
-        <Label>NGN · coral · frozen overlay</Label>
+        <Label>Verve · revealed — white type on obsidian</Label>
+        <Row>
+          <CardItem
+            card={{ ...base, cardType: "VERVE", currency: "NGN" }}
+            reveal={revealed}
+          />
+        </Row>
+
+        <Label>Mastercard · revealed · long holder name</Label>
+        <Row>
+          <CardItem card={base} reveal={revealed} />
+        </Row>
+
+        <Label>Frozen overlay — state beats scheme</Label>
         <Row>
           <CardItem card={{ ...base, currency: "NGN", status: "frozen" }} />
         </Row>
 
-        <Label>USD · terminated — no chip, no contactless</Label>
+        <Label>Terminated — no chip, no contactless</Label>
         <Row>
           <CardItem card={{ ...base, status: "terminated" }} />
         </Row>
 
-        <Label>Short holder name · non-Mastercard network</Label>
+        <Label>Short holder name · Verve</Label>
         <Row>
           <CardItem card={{ ...base, nameOnCard: "ADA O", cardType: "VERVE" }} reveal={revealed} />
         </Row>
