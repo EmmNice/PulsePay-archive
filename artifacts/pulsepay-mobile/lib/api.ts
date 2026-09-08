@@ -6,6 +6,8 @@ import { secureStore } from '@/lib/secureStorage';
 import { computeSignatureHeaders, getStoredSigningSecret } from '@/lib/requestSigning';
 import { extractSessionCookie, isKnownSessionCookie } from '@/lib/sessionCookie';
 import { isReplayable } from '@/lib/replayPolicy';
+import { isSessionRejected } from '@/lib/authFailure';
+import { notifySessionExpired } from '@/lib/sessionExpiry';
 import { type PlatformConstantsLike, pickDeviceModel } from '@/lib/deviceModelSource';
 import { sanitiseDeviceModel } from '@/lib/securityLogic';
 import {
@@ -793,7 +795,27 @@ async function apiRequest<T>(
       }
     }
 
-    throw errorFrom(response.status, body);
+    const failure = errorFrom(response.status, body);
+
+    /*
+     * ── ANNOUNCE A DEAD SESSION, ONCE ────────────────────────────────────────────
+     *
+     * Reached only after the refresh-and-retry above has failed or been skipped, so by
+     * here a 401 that is not a step-up really does mean the session is gone.
+     *
+     * `isSessionRejected` rather than a bare `status === 401`: the step-up 401 means
+     * "confirm your PIN", and treating that as an expiry would sign a customer out in
+     * the middle of paying for something.
+     *
+     * This does NOT swallow the error. The request still throws, so the screen that made
+     * it still shows whatever it shows; the announcement is a separate side effect that
+     * ends with a sign-in prompt instead of a screen the customer can no longer use.
+     */
+    if (response.status === 401 && isSessionRejected(failure)) {
+      notifySessionExpired();
+    }
+
+    throw failure;
   }
 
   return body as T;
