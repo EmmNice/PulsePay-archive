@@ -3,7 +3,7 @@ import { StyleSheet, Text, View } from 'react-native';
 import { Feather } from '@expo/vector-icons';
 
 import { useColors } from '@/hooks/useColors';
-import { formatReceiptTimestamp, type ReceiptData } from '@/lib/receipt';
+import { formatReceiptTimestamp, shortReference, type ReceiptData } from '@/lib/receipt';
 
 /**
  * The receipt, on screen, immediately after the thing it is a receipt for.
@@ -85,10 +85,36 @@ export const ReceiptCard = forwardRef<View, { data: ReceiptData }>(function Rece
           The amount, with the sign the direction implies. Money leaving is not written as a bare
           figure on a receipt — a customer scanning a stack of them reads the sign first.
         */}
-        <Text style={[styles.amount, { color: colors.foreground }]}>
-          {data.incoming ? '' : '-'}
-          {data.amount}
-        </Text>
+        {/*
+          ── THE SIGN IS ITS OWN ELEMENT, AND THAT IS THE BUG FIX ──────────────────────
+          This was one string, `-₦97.00`, and it rendered looking struck through. Reported
+          three times, and I twice went looking for a `textDecorationLine` that was never
+          there.
+
+          It is the minus sign welding onto the naira sign. Measured in
+          PlusJakartaSans_700Bold at this size:
+
+            the hyphen's bar occupies y 214..329 — 3.4px tall at 30pt
+            the naira glyph spans y 0..745, so the hyphen sits INSIDE its vertical range
+            the painted gap between them is 3.69px, which `letterSpacing: -0.6` closes to 3.1px
+            the naira's own crossbars then run the full 21px width of its glyph
+
+          A 3.4px bar, a 3px gap, then a 21px bar at the same height is one continuous
+          stroke as far as the eye is concerned — running through `-₦` and stopping at the
+          `9`, which is exactly what the screenshots show. The naira sign was rendering
+          correctly the whole time; it genuinely has two crossbars. The minus was the
+          problem.
+
+          So the sign gets its own Text and a deliberate 7px gap, and the negative tracking
+          that was pulling them together applies only to the digits. `alignItems: 'baseline'`
+          keeps the two on one line.
+        */}
+        <View style={styles.amountRow}>
+          {data.incoming ? null : (
+            <Text style={[styles.amountSign, { color: colors.foreground }]}>-</Text>
+          )}
+          <Text style={[styles.amount, { color: colors.foreground }]}>{data.amount}</Text>
+        </View>
         <Text style={[styles.title, { color: colors.mutedForeground }]}>{data.title}</Text>
 
         <View style={[styles.status, { backgroundColor: ground, borderColor: `${ink}33` }]}>
@@ -119,20 +145,31 @@ export const ReceiptCard = forwardRef<View, { data: ReceiptData }>(function Rece
         ) : null}
 
         {/*
-          The reference, set apart and monospaced.
+          ── THE REFERENCE IS A ROW NOW, NOT A BLOCK OF HEX ────────────────────────────
+          It was a centred, full-width 36-character UUID sitting under four short
+          label/value rows, and it was reported as spoiling the card. It did: it was the one
+          element with no shape, and it pulled the eye off the amount.
 
-          It is the one string on the page a customer will be asked to read back to somebody, and
-          it is unreadable in a proportional face — `1`, `l` and `I` are the same glyph in most of
-          them. Omitted entirely rather than printed empty when the row carries none: an invented
-          or blank reference on a document used as proof is worse than no reference.
+          Two changes. It is the first group only, uppercased — see `shortReference`, which
+          is the same form the statement PDF already prints and for the same reason: support
+          resolves on a prefix, and nobody reads thirty-six characters of hex down a phone
+          line. And it is a `Row` like everything above it, so the card has one rhythm
+          instead of four rows and then something else.
+
+          Still monospaced and still `selectable`. `1`, `l` and `I` are the same glyph in most
+          proportional faces, and this is the one string on the card somebody will be asked to
+          read back or copy.
+
+          Omitted entirely rather than printed empty when the row carries none: an invented or
+          blank reference on a document used as proof is worse than no reference.
         */}
-        {data.reference ? (
-          <View style={styles.reference}>
-            <Text style={[styles.referenceLabel, { color: colors.mutedForeground }]}>Reference</Text>
-            <Text style={[styles.referenceValue, { color: colors.foreground }]} selectable>
-              {data.reference}
-            </Text>
-          </View>
+        {shortReference(data.reference) ? (
+          <Row
+            label="Reference"
+            value={shortReference(data.reference)!}
+            colors={colors}
+            mono
+          />
         ) : null}
       </View>
     </View>
@@ -143,15 +180,22 @@ function Row({
   label,
   value,
   colors,
+  /** Monospaced value, for a string somebody has to read back or copy. */
+  mono = false,
 }: {
   label: string;
   value: string;
   colors: ReturnType<typeof useColors>;
+  mono?: boolean;
 }) {
   return (
     <View style={styles.row}>
       <Text style={[styles.rowLabel, { color: colors.mutedForeground }]}>{label}</Text>
-      <Text style={[styles.rowValue, { color: colors.foreground }]} numberOfLines={2}>
+      <Text
+        style={[styles.rowValue, mono && styles.rowValueMono, { color: colors.foreground }]}
+        numberOfLines={2}
+        selectable={mono}
+      >
         {value}
       </Text>
     </View>
@@ -180,6 +224,13 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 4,
   },
+  amountRow: { flexDirection: 'row', alignItems: 'baseline' },
+  /*
+   * No negative tracking on the sign, and 7px of clearance after it. The tightening is what
+   * closed the gap to the naira's crossbars in the first place; it stays on the digits, where
+   * it is doing something useful and where there is nothing to collide with.
+   */
+  amountSign: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 30, marginRight: 7 },
   amount: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 30, letterSpacing: -0.6 },
   title: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13.5, textAlign: 'center' },
   /*
@@ -213,7 +264,10 @@ const styles = StyleSheet.create({
     flexShrink: 1,
     textAlign: 'right',
   },
-  reference: { alignItems: 'center', marginTop: 10, gap: 1 },
-  referenceLabel: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 11.5, letterSpacing: 0.4 },
-  referenceValue: { fontFamily: 'monospace', fontSize: 12 },
+  /*
+   * The old centred reference block is gone — it is a `Row` now. `letterSpacing: 0.6` because
+   * a short all-caps hex string is read character by character, and monospace at this size is
+   * tight enough that 8 characters run together without it.
+   */
+  rowValueMono: { fontFamily: 'monospace', letterSpacing: 0.6 },
 });
