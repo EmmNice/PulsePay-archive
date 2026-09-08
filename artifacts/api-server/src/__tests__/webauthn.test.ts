@@ -39,8 +39,10 @@ function stripComments(text: string): string {
 }
 
 describe("scope", () => {
-  it("matches the mobile scope set — transfer, card_fund, card_withdraw, card_reveal, card_terminate", () => {
-    expect(WEBAUTHN_SCOPES).toEqual(["transfer", "card_fund", "card_withdraw", "card_reveal", "card_terminate"]);
+  it("matches the mobile scope set — transfer, card_fund, card_withdraw, card_create, card_reveal, card_terminate", () => {
+    // `card_create` joined when card issuance gained a PIN gate. Web needs it too, or the passkey
+    // step-up on the create dialog mints a grant the server refuses to recognise.
+    expect(WEBAUTHN_SCOPES).toEqual(["transfer", "card_fund", "card_withdraw", "card_create", "card_reveal", "card_terminate"]);
   });
 
   it("rejects anything not on the list", () => {

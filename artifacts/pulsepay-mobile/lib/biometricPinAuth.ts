@@ -58,6 +58,11 @@ export type TxnBiometricScope =
   | "transfer"
   | "card_fund"
   | "card_withdraw"
+  /*
+   * Issuing a card. Separate from `card_fund` because funding moves the customer's own money
+   * onto a card they hold, whereas this buys one and starts a recurring maintenance charge.
+   */
+  | "card_create"
   | "card_reveal"
   | "card_terminate";
 

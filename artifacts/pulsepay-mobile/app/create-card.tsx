@@ -8,7 +8,8 @@ import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
 import { api, ApiError } from '@/lib/api';
 import { Button } from '@/components/Button';
-import { AppDialog } from '@/components/AppDialog';
+import { CheckoutSheet } from '@/components/CheckoutSheet';
+import { describePinOutcome } from '@/lib/pinOutcome';
 import { FormInput } from '@/components/FormInput';
 // Via the local re-export, matching every other screen — see `lib/kycTier2.ts`.
 import { isValidNigerianPostcode } from '@/lib/kycTier2';
@@ -95,6 +96,13 @@ export default function CreateCardScreen() {
    * looks confirmed is worse than a blank one, so the customer types it. See
    * `isValidNigerianPostcode` for the full reasoning.
    */
+  /*
+   * The review-and-authorise sheet. Replaces a confirmation dialog that took no PIN — see
+   * `priceRows` for why this flow now looks like every other money flow in the app.
+   */
+  const [reviewOpen, setReviewOpen] = useState(false);
+  const [pinError, setPinError] = useState('');
+
   const [postcodeOpen, setPostcodeOpen] = useState(false);
   const [postcode, setPostcode] = useState('');
   const [postcodeError, setPostcodeError] = useState('');
@@ -127,12 +135,6 @@ export default function CreateCardScreen() {
       setPostcodeSaving(false);
     }
   };
-  /** The pre-payment confirmation. Null when closed. */
-  const [confirm, setConfirm] = useState<{
-    title: string;
-    message: string;
-    confirmLabel: string;
-  } | null>(null);
 
   const profileQ = useQuery<{ kycTier?: number | null }>({
     queryKey: ['auth', 'user'],
@@ -307,53 +309,70 @@ export default function CreateCardScreen() {
     needsTier || needsDetails || issuerPending || issuerRefused || selectedHeld || !pricing;
 
   /**
-   * Ask before charging. The CTA opens this; only "Confirm & Pay" calls `handleCreate`.
+   * Review and authorise, in the sheet every other money flow uses.
    *
-   * Creating a card is an immediate, non-refundable wallet debit AND it starts a recurring
-   * charge. The maintenance fee used to be disclosed in a grey paragraph above the button,
-   * where it competed with four other sentences; a recurring commitment belongs next to the
-   * tap that begins it. This is also the last point at which cancelling costs nothing.
+   * ## Why this replaced a confirmation dialog
+   *
+   * Creating a card is an immediate, non-refundable wallet debit that also starts a recurring
+   * charge, and it was the last such action in the app that took no transaction PIN — a text
+   * dialog with a "Confirm & Pay" button and nothing to prove who was tapping it. The server
+   * now requires the PIN, so the client has to collect one; `CheckoutSheet` is what the bank
+   * transfer, the PulsePay-to-PulsePay transfer and all four bill flows already use, and a
+   * sixth bespoke way of asking for the same four digits is how customers stop being able to
+   * tell a real prompt from a fake one.
+   *
+   * The disclosure that lived in the dialog's message body survives as `rows`, which is a
+   * better home for it: a labelled list of amounts rather than three sentences of prose, with
+   * the recurring commitment stated next to the tap that begins it.
    */
-  const confirmAndCreate = () => {
-    setError('');
+  const priceRows = () => {
     const priced = issuance?.priced ?? '';
-    const recurring =
-      currency === 'USD' && maintenance?.priced && maintenance.everyDays
-        ? `USD Virtual Cards incur a ${maintenance.priced} monthly maintenance fee charged every ${maintenance.everyDays} days starting from creation.`
-        : null;
     /*
-     * The naira figure, because naira is what leaves the wallet.
+     * The applied rate, as a row rather than the sentence it used to be.
      *
-     * "$3 will be debited" was true about the price and silent about the amount: the customer
-     * confirmed a dollar figure and a different-looking number left their account. Both are named
-     * now — the dollars because that is what they are buying, the naira because that is what they
-     * pay. For an NGN card there is no conversion, so `priced` is already naira and the quote adds
-     * nothing.
+     * Shown only when the server actually quoted one — `baseRate` is nullable, and "Rate
+     * applied: ₦0 = $1" is worse than saying nothing.
      */
-    const debitLine =
-      currency === 'USD' && quote
-        ? `${naira(quote.amountNgn)} will be debited from your wallet now (${priced}).`
-        : priced
-          ? `${priced} will be debited from your wallet now.`
-          : null;
-    const rateLine =
-      currency === 'USD' && quote?.baseRate !== null && quote?.baseRate !== undefined
-        ? `Rate applied: ${naira(quote.baseRate)} = $1.`
+    const showRate =
+      currency === 'USD' && quote?.baseRate !== null && quote?.baseRate !== undefined;
+    /*
+     * The recurring charge is disclosed as a ROW carrying both the amount and the cadence.
+     *
+     * `CheckoutSheet` has no free-text note, and an early draft of this change computed the
+     * old dialog's sentence and then passed it nowhere — so the monthly maintenance fee was
+     * silently dropped from the last screen before payment. Putting the cadence in the row
+     * value keeps the whole commitment ("$1 every 30 days") next to the button that starts
+     * it, which is where the sentence was trying to be.
+     */
+    const maintenanceRow =
+      currency === 'USD' && maintenance?.priced
+        ? maintenance.everyDays
+          ? `${maintenance.priced} every ${maintenance.everyDays} days`
+          : maintenance.priced
         : null;
-    setConfirm({
-      title: currency === 'USD' ? 'Create your USD card?' : 'Create your NGN card?',
-      message: [debitLine, rateLine, recurring].filter(Boolean).join('\n\n'),
-      confirmLabel:
-        currency === 'USD' && quote
-          ? `Confirm & Pay ${naira(quote.amountNgn)}`
-          : priced
-            ? `Confirm & Pay ${priced}`
-            : 'Confirm',
-    });
+
+    return {
+      rows: [
+        { label: 'Card', value: currency === 'USD' ? 'USD virtual card' : 'Naira virtual card' },
+        ...(currency === 'USD' && network ? [{ label: 'Network', value: network }] : []),
+        ...(priced ? [{ label: 'Issuance fee', value: priced }] : []),
+        ...(showRate ? [{ label: 'Rate applied', value: `${naira(quote!.baseRate!)} = $1` }] : []),
+        ...(maintenanceRow
+          ? [{ label: 'Monthly maintenance', value: maintenanceRow, muted: true }]
+          : []),
+      ],
+      /*
+       * The naira figure, because naira is what leaves the wallet. "$3 will be debited" was
+       * true about the price and silent about the amount: the customer confirmed a dollar
+       * figure and a different-looking number left their account.
+       */
+      amountNgn: currency === 'USD' && quote ? quote.amountNgn : (issuance?.amountNgn ?? 0),
+    };
   };
 
-  const handleCreate = async () => {
+  const handleCreate = async (pin?: string, biometricAuthorization?: string) => {
     setError('');
+    setPinError('');
     setLoading(true);
     try {
       await api.post('/api/cards/create', {
@@ -366,7 +385,14 @@ export default function CreateCardScreen() {
          * confirmation cannot charge a price nobody saw. A check, not an instruction.
          */
         ...(quote ? { expectedNgn: quote.amountNgn } : {}),
+        /*
+         * The authorisation, sent WITH the request and never verified client-side first. The
+         * server checks it once, as part of performing the debit.
+         */
+        ...(pin ? { pin } : {}),
+        ...(biometricAuthorization ? { biometricAuthorization } : {}),
       });
+      setReviewOpen(false);
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       // The list and the wallet both changed — the issuance fee was just debited.
       await queryClient.invalidateQueries({ queryKey: ['cards'] });
@@ -387,7 +413,32 @@ export default function CreateCardScreen() {
         setError('The price changed. Please check the new amount and confirm again.');
         return;
       }
-      setError(toUserMessage(err, 'card'));
+      /*
+       * A PIN problem stays on the keypad; anything else goes back to the form.
+       *
+       * `describePinOutcome` is the shared classifier the bill flows and both transfers use,
+       * rather than a fourth local opinion about which codes mean "retry the PIN". It also
+       * carries `attemptsLeft`, which matters here for the same reason it matters everywhere
+       * else: the account locks money-out for 24 hours after the fourth wrong entry, and a
+       * customer deserves to know they are on their third.
+       *
+       * `sendToPinSetup` is reachable now in a way it was not before. This route previously
+       * took no PIN, so a customer who had never set one could buy a card; the server refuses
+       * that now, and the honest response is to offer them the setup flow rather than an error.
+       */
+      const outcome = describePinOutcome(err, 'card');
+      if (outcome.sendToPinSetup) {
+        setReviewOpen(false);
+        setPinError('');
+        setError(outcome.message);
+        return;
+      }
+      if (outcome.keepPinOpen) {
+        setPinError(outcome.message);
+        return;
+      }
+      setReviewOpen(false);
+      setError(outcome.message);
     } finally {
       setLoading(false);
     }
@@ -803,7 +854,16 @@ export default function CreateCardScreen() {
 
         <Button
           title={ctaLabel()}
-          onPress={confirmAndCreate}
+          /*
+           * Opens the review sheet; nothing is charged until the PIN is entered inside it. The
+           * error is cleared here rather than in the sheet so a failure from a previous attempt
+           * is not still on screen behind it.
+           */
+          onPress={() => {
+            setError('');
+            setPinError('');
+            setReviewOpen(true);
+          }}
           loading={loading || pricingQ.isLoading}
           size="lg"
           disabled={blocked}
@@ -821,26 +881,35 @@ export default function CreateCardScreen() {
       </ScrollView>
 
       {/*
-        The confirmation. Two actions only: Cancel is `quiet` so it reads as the safe
-        default, and the paying action carries the amount so nobody confirms a figure they
-        have to scroll up to check.
+        Review and authorise. The same sheet as the bank transfer, the PulsePay-to-PulsePay
+        transfer and every bill flow — one prompt shape for the four digits that move money, so
+        a customer can recognise the real one.
+
+        `amount` is the NAIRA figure, because naira is what leaves the wallet. A dollar card
+        priced "$3" that debits ₦4,800 must be confirmed against the ₦4,800; the dollar price is
+        a row, where it describes what is being bought rather than what is being paid.
       */}
-      <AppDialog
-        visible={confirm !== null}
-        tone="info"
-        title={confirm?.title ?? ''}
-        message={confirm?.message}
-        onDismiss={() => setConfirm(null)}
-        actions={[
-          {
-            label: confirm?.confirmLabel ?? 'Confirm',
-            onPress: () => {
-              setConfirm(null);
-              void handleCreate();
-            },
-          },
-          { label: 'Cancel', quiet: true, onPress: () => setConfirm(null) },
-        ]}
+      <CheckoutSheet
+        visible={reviewOpen}
+        onClose={() => {
+          setReviewOpen(false);
+          setPinError('');
+        }}
+        onAuthorize={(pin) => void handleCreate(pin)}
+        biometricScope="card_create"
+        onBiometricAuthorized={(nonce) => void handleCreate(undefined, nonce)}
+        processing={loading}
+        /*
+         * The server's own message, unmodified. It carries the remaining attempts and, on the
+         * fourth failure, the 24-hour money-out restriction — so there is no separate
+         * `attemptsLeft` to pass, and restating the count locally would risk disagreeing with it.
+         */
+        error={pinError}
+        title={currency === 'USD' ? 'Create your USD card' : 'Create your naira card'}
+        confirmLabel="Confirm & Pay"
+        amount={priceRows().amountNgn}
+        productName={currency === 'USD' ? 'USD virtual card' : 'Naira virtual card'}
+        rows={priceRows().rows}
       />
 
       {/*

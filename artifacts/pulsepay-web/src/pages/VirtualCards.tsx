@@ -1191,10 +1191,26 @@ export default function VirtualCards() {
     refetchInterval: 60_000,
   });
 
+  /*
+   * The transaction PIN for card creation.
+   *
+   * `POST /api/cards/create` now carries `requirePinForDebit`, because issuing a card debits a
+   * non-refundable fee and — for a dollar card — starts a recurring monthly charge. It was the
+   * last money-out route in the product with no PIN on it.
+   *
+   * The field is `pin`, NOT `transferPin`. Termination reads `transferPin` because it calls
+   * `checkPinForDebit` directly; the `requirePinForDebit` middleware reads `req.body.pin`.
+   * Sending the wrong key here would produce `PIN_REQUIRED` on a screen where the customer had
+   * plainly just typed one, which is close to unbisectable from the outside.
+   */
+  const [createPin, setCreatePin] = useState("");
+
   const createMutation = useMutation({
-    mutationFn: () =>
+    mutationFn: ({ pin, webauthnAuthorization }: { pin?: string; webauthnAuthorization?: string } = {}) =>
       apiRequest("POST", "/api/cards/create", {
         currency: newCurrency,
+        ...(pin ? { pin } : {}),
+        ...(webauthnAuthorization ? { webauthnAuthorization } : {}),
         // USD only. The server ignores it for naira rather than refusing, so an older client keeps working.
         ...(newCurrency === "USD" ? { network: newNetwork } : {}),
         /*
@@ -3379,22 +3395,66 @@ export default function VirtualCards() {
                 </div>
               )}
 
+              {/*
+                Authorisation. The server requires the transaction PIN for this debit, so the
+                dialog that takes the money has to collect it — a "Confirm & Pay" button with
+                nothing behind it would simply fail with PIN_REQUIRED.
+
+                `enabled={confirmCreate}` on the passkey chrome for the same reason it is gated on
+                the terminate flow: this dialog's contents mount before the customer has expressed
+                any intent, and an ungated prompt would fire the OS dialog on mount.
+              */}
+              {hasPin && (
+                <>
+                  <WebauthnStepUpChrome
+                    scope="card_create"
+                    enabled={confirmCreate}
+                    onAuthorized={(nonce) => {
+                      setConfirmCreate(false);
+                      createMutation.mutate({ webauthnAuthorization: nonce });
+                    }}
+                  />
+                  <div className="space-y-1.5">
+                    <label className="text-xs font-medium text-foreground">Transaction PIN</label>
+                    <input
+                      type="password"
+                      inputMode="numeric"
+                      maxLength={4}
+                      value={createPin}
+                      onChange={(e) => setCreatePin(e.target.value.replace(/\D/g, "").slice(0, 4))}
+                      placeholder="••••"
+                      className="w-full h-11 rounded-xl border border-border bg-background px-4 text-center tracking-[0.5em] font-mono text-sm focus:outline-none focus:ring-2 focus:ring-primary/40"
+                      data-testid="input-create-pin"
+                    />
+                  </div>
+                </>
+              )}
+
               <div className="flex gap-2">
                 <Button
                   variant="outline"
                   className="flex-1 h-11"
                   disabled={createMutation.isPending}
-                  onClick={() => setConfirmCreate(false)}
+                  onClick={() => {
+                    setConfirmCreate(false);
+                    setCreatePin("");
+                  }}
                   data-testid="button-cancel-create"
                 >
                   Cancel
                 </Button>
                 <Button
                   className="flex-1 h-11"
-                  disabled={createMutation.isPending}
+                  /*
+                   * Held until four digits are in. The server would refuse a short PIN anyway, but
+                   * spending one of only four attempts on a value the client can see is incomplete
+                   * is how a customer gets locked out of money-out for 24 hours by a typo.
+                   */
+                  disabled={createMutation.isPending || (hasPin && createPin.length !== 4)}
                   onClick={() => {
                     setConfirmCreate(false);
-                    createMutation.mutate();
+                    createMutation.mutate({ ...(hasPin ? { pin: createPin } : {}) });
+                    setCreatePin("");
                   }}
                   data-testid="button-pay-create"
                 >

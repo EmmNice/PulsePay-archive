@@ -213,7 +213,23 @@ describe("both clients quote, display and re-check", () => {
   });
 
   it("mobile names the naira figure on the paying action", () => {
-    expect(MOBILE).toContain("Confirm & Pay ${naira(quote.amountNgn)}");
+    /*
+     * The requirement is unchanged; where it is satisfied moved.
+     *
+     * This used to assert the button label read "Confirm & Pay ${naira(quote.amountNgn)}". Mobile
+     * now reviews and authorises in `CheckoutSheet` — the same sheet as the transfers and bill
+     * flows — because card creation gained a transaction-PIN gate and needed somewhere to collect
+     * one. That sheet renders `amount` as its headline figure, above the keypad, so the naira sum
+     * is larger and closer to the confirming action than it ever was on a button.
+     *
+     * What matters is that the figure passed to it is NAIRA, converted from the quote, since naira
+     * is what leaves the wallet. A dollar card priced "$3" that debits ₦4,800 must be confirmed
+     * against the ₦4,800.
+     */
+    expect(MOBILE).toContain("amount={priceRows().amountNgn}");
+    expect(MOBILE).toContain("currency === 'USD' && quote ? quote.amountNgn");
+    // And the dollar price is still shown, as the row describing what is being bought.
+    expect(MOBILE).toContain("label: 'Issuance fee', value: priced");
   });
 
   it("both still fall back to the dollar price when the quote has not loaded", () => {
@@ -224,7 +240,13 @@ describe("both clients quote, display and re-check", () => {
      * rather than comparing against nothing.
      */
     expect(WEB).toContain("Confirm & Pay ${issuancePriced}");
-    expect(MOBILE).toContain("Confirm & Pay ${priced}");
+    /*
+     * Mobile's fallback is now numeric rather than textual, because the sheet takes a number.
+     * `issuance.amountNgn` comes from the cached price list, so it is available immediately when
+     * the live quote has not landed — and `expectedNgn` is still omitted in that state, so the
+     * server skips the drift check rather than comparing against nothing.
+     */
+    expect(MOBILE).toContain("(issuance?.amountNgn ?? 0)");
   });
 
   it("mobile does not silently contradict the comment that removed the naira figure", () => {

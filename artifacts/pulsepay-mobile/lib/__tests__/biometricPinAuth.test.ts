@@ -126,7 +126,20 @@ describe('scope is a named, fixed set — mirroring the server', () => {
   const src = codeOnly(read('lib/biometricPinAuth.ts'));
 
   /** The server's `TXN_BIOMETRIC_SCOPES`, in order. Kept here so the two sets are compared. */
-  const SCOPES = ['transfer', 'card_fund', 'card_withdraw', 'card_reveal', 'card_terminate'];
+  const SCOPES = [
+    'transfer',
+    'card_fund',
+    'card_withdraw',
+    /*
+     * Issuing a card. Added when `POST /api/cards/create` gained a PIN gate — it was the last
+     * money-out route with none, and it both debits an issuance fee and starts a recurring
+     * monthly charge. Its own scope rather than `card_fund`, so a grant minted to top up a card
+     * cannot authorise buying one.
+     */
+    'card_create',
+    'card_reveal',
+    'card_terminate',
+  ];
 
   it('carries exactly the server scope set, and no more', () => {
     /*
