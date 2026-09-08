@@ -186,8 +186,26 @@ function emailWrapper(content: string, preheader?: string): string {
         </tr>${content}
         <tr>
           <td style="background:#ffffff;padding:22px 40px 26px;border-top:1px solid ${BRAND.line};">
-            <p style="margin:0 0 10px;font-size:12px;color:#6b7280;line-height:1.7;">Questions? <a href="mailto:support@pulsepay.com.ng" style="color:${BRAND.coralInk};text-decoration:none;font-weight:600;">support@pulsepay.com.ng</a>
-              &nbsp;&middot;&nbsp; <a href="https://pulsepay.com.ng/support" style="color:${BRAND.coralInk};text-decoration:none;font-weight:600;">Help centre</a>
+            <!--
+              ── The support line is a SENTENCE, not two links either side of a middot ──
+
+              It was: Questions? <email> &nbsp;&middot;&nbsp; <Help centre>. On a phone that
+              is wider than the column, so it wrapped — and because the separator sat at the
+              start of the second source line, what the customer saw was
+
+                  Questions? support@pulsepay.com.ng
+                  · Help centre
+
+              A middot opening a line reads as a bullet point, and the footer looked
+              half-finished. There is no CSS fix that survives every mail client here: a
+              separator between two inline links will always be able to land at a line
+              break, and "white-space:nowrap" on the pair just pushes the whole thing onto
+              its own line instead.
+
+              So the separator is gone. Prose wraps at word boundaries by definition, which
+              is exactly the property the middot did not have, and it reads better besides.
+            -->
+            <p style="margin:0 0 10px;font-size:12px;color:#6b7280;line-height:1.7;">Questions? Email <a href="mailto:support@pulsepay.com.ng" style="color:${BRAND.coralInk};text-decoration:none;font-weight:600;">support@pulsepay.com.ng</a> or visit our <a href="https://pulsepay.com.ng/support" style="color:${BRAND.coralInk};text-decoration:none;font-weight:600;">Help centre</a>.
             </p>
             <p style="margin:0;font-size:11px;color:#9ca3af;line-height:1.7;">Automated notification from PulsePay, operated by ENICE Group. We will never ask you
               for your PIN, password or a one-time code by email.
@@ -520,20 +538,21 @@ export function welcomeEmailHtml(firstName: string): string {
     <h1 style="margin:0 0 8px;font-size:26px;font-weight:700;color:#111827;">Welcome aboard, ${firstName}!</h1>
     <p style="margin:0 0 24px;font-size:15px;color:#6b7280;line-height:1.6;">Your PulsePay account is ready. You now have access to Nigeria's smartest digital wallet — pay bills, buy airtime, send money, and save towards your goals.
     </p>
+    <!--
+      The feature list. Its emoji were emptied to """" when emoji left these templates, but
+      the 40px cell they sat in stayed — so every row was indented past an empty column and
+      the list read as misaligned against the paragraph above it. The icon column is gone
+      with the icons.
+    -->
     <table width="100%" cellpadding="0" cellspacing="0" style="margin:0 0 32px;">${[
-        ["", "Airtime & Data", "Instant top-up with up to 5% discount"],
-        ["", "Pay Utility Bills", "Electricity, cable TV and more"],
-        ["", "Send Money", "Free transfers to other PulsePay users"],
-        ["", "Pulse Vault", "Save towards goals and earn 7% p.a."],
-      ].map(([icon, title, desc]) => `
+        ["Airtime & Data", "Instant top-up with up to 5% discount"],
+        ["Pay Utility Bills", "Electricity, cable TV and more"],
+        ["Send Money", "Free transfers to other PulsePay users"],
+        ["Pulse Vault", "Save towards goals and earn 7% p.a."],
+      ].map(([title, desc]) => `
       <tr><td style="padding:10px 0;border-bottom:1px solid #f3f4f6;">
-        <table cellpadding="0" cellspacing="0"><tr>
-          <td style="width:40px;font-size:20px;vertical-align:middle;">${icon}</td>
-          <td style="vertical-align:middle;">
-            <div style="font-size:14px;font-weight:600;color:#111827;">${title}</div>
-            <div style="font-size:13px;color:#9ca3af;">${desc}</div>
-          </td>
-        </tr></table>
+        <div style="font-size:14px;font-weight:600;color:#111827;">${title}</div>
+        <div style="font-size:13px;color:#9ca3af;">${desc}</div>
       </td></tr>`).join("")}
     </table>
     <div style="text-align:center;margin-bottom:32px;">
@@ -563,19 +582,32 @@ export function passwordResetEmailHtml(firstName: string, resetLink: string): st
   </td></tr>`);
 }
 
+/**
+ * A paid bill: airtime, data, electricity, cable, card funding.
+ *
+ * ## `icon` was removed, not emptied
+ *
+ * The heading used to be `${icon} ${type} Payment Successful`, and every caller passed an
+ * emoji — "⚡" for airtime, "📶" for data, "💡" for electricity, "📺" for cable, "💳" for
+ * card funding. That is why the emoji sweep over these templates missed them: they were
+ * never in this file. They were arguments, six of them, in `routes.ts`.
+ *
+ * The parameter is gone rather than defaulted to an empty string, so the template no
+ * longer HAS a way to accept a glyph. A default would have left six call sites still
+ * passing one and a seventh free to start.
+ */
 export function billPaidEmailHtml(opts: {
   firstName: string;
-  icon: string;
   type: string;
   amount: number;
   description: string;
   newBalance: number;
 }): string {
-  const { firstName, icon, type, amount, description, newBalance } = opts;
+  const { firstName, type, amount, description, newBalance } = opts;
   return emailWrapper(`
   <tr><td style="padding:40px 48px 32px;">
     <p style="margin:0 0 4px;font-size:15px;color:#6b7280;">Hi ${firstName},</p>
-    <h1 style="margin:0 0 24px;font-size:22px;font-weight:700;color:#111827;">${icon} ${type} Payment Successful</h1>${/* Brand-coloured, unlike its neighbours: a successful bill payment has no
+    <h1 style="margin:0 0 24px;font-size:22px;font-weight:700;color:#111827;">${type} Payment Successful</h1>${/* Brand-coloured, unlike its neighbours: a successful bill payment has no
           money-in/money-out polarity to signal, so this badge is PulsePay's own
           accent rather than a semantic red or green. The red/green/purple badges
           on the surrounding templates ARE semantic and are deliberately left. */
@@ -1628,11 +1660,17 @@ export function largeTxAlertEmailHtml(opts: { firstName: string; amount: number;
   const label = type === "debit" ? "Large Debit" : "Large Credit";
   return emailWrapper(`
   <tr><td style="padding:40px 48px;">
+    <!--
+      Two emoji lived here as HTML ENTITIES — "&#x26A0;&#xFE0F;" in the pill and
+      "&#9888;&#65039;" in the heading — which is why the sweep that removed emoji from
+      these templates did not find them: a character-class scan over the source sees
+      ampersands and digits, not a warning sign. The pill's own amber and the word
+      "Large Transaction" already say what the glyph said.
+    -->
     <div style="display:inline-flex;align-items:center;gap:8px;background:#fff7ed;border:1px solid #fed7aa;border-radius:8px;padding:6px 14px;margin-bottom:20px;">
-      <span style="font-size:13px;">&#x26A0;&#xFE0F;</span>
       <span style="font-size:12px;font-weight:700;color:#9a3412;text-transform:uppercase;letter-spacing:0.05em;">Large Transaction</span>
     </div>
-    <h2 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#111827;">&#9888;&#65039; Large Transaction Alert</h2>
+    <h2 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#111827;">Large Transaction Alert</h2>
     <p style="margin:0 0 24px;color:#6b7280;font-size:15px;">Hi ${firstName}, a large transaction occurred on your account. Please verify this was authorised by you.</p>${amountBadge(label, formatNaira(amount), solid, gradient)}
     <table width="100%" cellpadding="0" cellspacing="0" style="margin:0 0 24px;">${detailRow("Description", description)}
       ${detailRow("New Balance", formatNaira(newBalance))}

@@ -410,7 +410,7 @@ const styles = StyleSheet.create({
   badge: { paddingHorizontal: 9, paddingVertical: 4, borderRadius: 12 },
   badgeText: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 11 },
   cardBottom: { flexDirection: 'row', alignItems: 'flex-end', justifyContent: 'space-between' },
-  amount: { fontFamily: 'Outfit_700Bold', fontSize: 20, letterSpacing: -0.3 },
+  amount:{ fontFamily: 'PlusJakartaSans_700Bold', fontSize: 20, letterSpacing: -0.3 },
   next: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12 },
   loader: { marginTop: 60 },
   empty: { alignItems: 'center', gap: 10, paddingTop: 70, paddingHorizontal: 40 },

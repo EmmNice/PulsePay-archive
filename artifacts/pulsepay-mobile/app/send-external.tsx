@@ -31,6 +31,7 @@ import { toUserMessage } from '@/lib/errors';
 import {
   bankBadge,
   filterBanks,
+  isInternalBeneficiary,
   matchBeneficiaries,
   maskAccountForDisplay,
   recipientInitials,
@@ -195,10 +196,27 @@ export default function SendExternalScreen() {
    * TRANSFER, so somebody paid weekly appears weekly and would otherwise fill the
    * strip on their own.
    */
-  const recentRecipients = useMemo(() => {
+  /*
+   * ── OTHER BANKS ONLY ────────────────────────────────────────────────────────────
+   *
+   * This strip was showing PulsePay wallets. Two of them appeared here badged "PULS" in
+   * PulsePay coral — the badge is derived from the row's own bank name, so the screen was
+   * literally labelling them as internal while offering them on the bank-transfer form.
+   *
+   * Tapping one filled the form with `bankCode: "pulsepay"`, which is not a NIP
+   * institution code and no bank rail will accept, so the shortcut led to a dead end on a
+   * screen that exists to save the customer from typing.
+   *
+   * They belong on the PulsePay-to-PulsePay screen and they now appear there — see the
+   * recents strip added to `send-internal.tsx`. Not silently dropped: the whole point of
+   * the feature is that a recipient you have paid before is one tap away, so the fix moves
+   * them rather than hiding them.
+   */
+  const recentRecipients: Beneficiary[] = useMemo(() => {
     const seen = new Set<string>();
     const out: Beneficiary[] = [];
     for (const b of beneficiariesQ.data ?? []) {
+      if (isInternalBeneficiary(b)) continue;
       const key = `${b.recipientAccountNumber}:${b.recipientBankCode}`;
       if (seen.has(key)) continue;
       seen.add(key);
@@ -1628,8 +1646,8 @@ const styles = StyleSheet.create({
     flexShrink: 1,
   },
   amountRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  amountPrefix: { fontFamily: 'Outfit_700Bold', fontSize: 32 },
-  amountInput: { flex: 1, fontFamily: 'Outfit_700Bold', fontSize: 32, letterSpacing: -0.5, padding: 0 },
+  amountPrefix: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 32 },
+  amountInput:{ flex: 1, fontFamily: 'PlusJakartaSans_700Bold', fontSize: 32, letterSpacing: -0.5, padding: 0 },
   amountRule: { height: StyleSheet.hairlineWidth, marginTop: -2 },
   amountWords: {
     fontFamily: 'PlusJakartaSans_500Medium',

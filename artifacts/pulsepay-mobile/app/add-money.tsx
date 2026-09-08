@@ -691,8 +691,8 @@ const styles = StyleSheet.create({
 
   /* ── Amount ──────────────────────────────────────────────────────────────── */
   amountRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  amountPrefix: { fontFamily: 'Outfit_700Bold', fontSize: 32 },
-  amountInput: { flex: 1, fontFamily: 'Outfit_700Bold', fontSize: 32, letterSpacing: -0.5, padding: 0 },
+  amountPrefix: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 32 },
+  amountInput: { flex: 1, fontFamily: 'PlusJakartaSans_700Bold', fontSize: 32, letterSpacing: -0.5, padding: 0 },
   amountRule: { height: StyleSheet.hairlineWidth, marginTop: -2 },
   amountCanonical: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 12.5 },
   pillRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },

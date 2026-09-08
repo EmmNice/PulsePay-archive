@@ -1848,7 +1848,7 @@ export async function registerRoutes(
         sendEmail({
           to: u.email,
           subject: `Airtime Top-up of ${formatAmount(discountedAmount)} Successful`,
-          html: billPaidEmailHtml({ firstName: u.firstName || "there", icon: "⚡", type: "Airtime", amount: discountedAmount, description: `${input.network} airtime for ${input.phoneNumber}`, newBalance: parseFloat(updatedWallet.balance) }),
+          html: billPaidEmailHtml({ firstName: u.firstName || "there", type: "Airtime", amount: discountedAmount, description: `${input.network} airtime for ${input.phoneNumber}`, newBalance: parseFloat(updatedWallet.balance) }),
         }).catch(() => {});
       }
       res.status(201).json(await billPurchaseResponse(transaction.id, providerStatus));
@@ -2212,7 +2212,7 @@ export async function registerRoutes(
            * announce that it was bolted onto an existing route without reading it.
            */
           subject: `${isBroadband ? "Broadband" : "Data"} Purchase of ${formatAmount(dataChargeAmount)} Successful`,
-          html: billPaidEmailHtml({ firstName: u.firstName || "there", icon: "📶", type: isBroadband ? "Broadband" : "Data", amount: dataChargeAmount, description: `${productLabel} ${isBroadband ? "broadband" : "data"} for ${destination}`, newBalance: parseFloat(updatedWallet.balance) }),
+          html: billPaidEmailHtml({ firstName: u.firstName || "there", type: isBroadband ? "Broadband" : "Data", amount: dataChargeAmount, description: `${productLabel} ${isBroadband ? "broadband" : "data"} for ${destination}`, newBalance: parseFloat(updatedWallet.balance) }),
         }).catch(() => {});
       }
       res.status(201).json(await billPurchaseResponse(transaction.id, providerStatus));
@@ -2281,7 +2281,7 @@ export async function registerRoutes(
         sendEmail({
           to: u.email,
           subject: `Electricity Payment of ${formatAmount(amount)} Successful`,
-          html: billPaidEmailHtml({ firstName: u.firstName || "there", icon: "💡", type: "Electricity", amount, description: delivery.token ? `${desc}. Token: ${delivery.token}` : desc, newBalance: parseFloat(updatedWallet.balance) }),
+          html: billPaidEmailHtml({ firstName: u.firstName || "there", type: "Electricity", amount, description: delivery.token ? `${desc}. Token: ${delivery.token}` : desc, newBalance: parseFloat(updatedWallet.balance) }),
         }).catch(() => {});
       }
       // `token` is only ever the provider's. Absent when the vend is still pending.
@@ -4205,7 +4205,7 @@ export async function registerRoutes(
         sendEmail({
           to: u.email,
           subject: `Cable TV Payment of ${formatAmount(amount)} Successful`,
-          html: billPaidEmailHtml({ firstName: u.firstName || "there", icon: "📺", type: "Cable TV", amount, description: desc, newBalance: parseFloat(updatedWallet.balance) }),
+          html: billPaidEmailHtml({ firstName: u.firstName || "there", type: "Cable TV", amount, description: desc, newBalance: parseFloat(updatedWallet.balance) }),
         }).catch(() => {});
       }
       res.status(201).json(await billPurchaseResponse(transaction.id, providerStatus));
@@ -23138,7 +23138,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
         sendEmail({
           to: u.email,
           subject: `Card Funding of ₦${formatAmount(creditAmount)} Successful`,
-          html: billPaidEmailHtml({ firstName: u.firstName || "there", icon: "💳", type: "Card Funding", amount: creditAmount, description: "Funded via ATM/Debit Card", newBalance: parseFloat(result.wallet.balance) }),
+          html: billPaidEmailHtml({ firstName: u.firstName || "there", type: "Card Funding", amount: creditAmount, description: "Funded via ATM/Debit Card", newBalance: parseFloat(result.wallet.balance) }),
         }).catch(() => {});
       }
 
@@ -23294,7 +23294,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
           sendEmail({
             to: u.email,
             subject: `Card Funding of ₦${formatAmount(creditAmount)} Successful`,
-            html: billPaidEmailHtml({ firstName: u.firstName || "there", icon: "💳", type: "Card Funding", amount: creditAmount, description: `Funded with your saved card ending ${saved.last4 ?? "••••"}`, newBalance: parseFloat(credited.wallet.balance) }),
+            html: billPaidEmailHtml({ firstName: u.firstName || "there", type: "Card Funding", amount: creditAmount, description: `Funded with your saved card ending ${saved.last4 ?? "••••"}`, newBalance: parseFloat(credited.wallet.balance) }),
           }).catch(() => {});
         }
 

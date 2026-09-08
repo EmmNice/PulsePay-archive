@@ -456,7 +456,7 @@ const styles = StyleSheet.create({
   statusText: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 12 },
   amountBlock: { alignItems: 'center', paddingVertical: 20, borderBottomWidth: StyleSheet.hairlineWidth, gap: 4 },
   amountCaption: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12 },
-  amount: { fontFamily: 'Outfit_700Bold', fontSize: 28, letterSpacing: -0.5 },
+  amount:{ fontFamily: 'PlusJakartaSans_700Bold', fontSize: 28, letterSpacing: -0.5 },
   timeline: { flexDirection: 'row', justifyContent: 'space-between', paddingHorizontal: 24, paddingVertical: 18 },
   timelineStep: { flex: 1, alignItems: 'center', gap: 6 },
   timelineLine: { position: 'absolute', top: 11, right: '50%', left: '-50%', height: 2 },

@@ -217,8 +217,8 @@ const styles = StyleSheet.create({
   fieldDefault: { paddingHorizontal: 14, height: 54, gap: 8 },
   /* The hero variant is the only thing on its row, so it gets height and no chrome to compete. */
   fieldHero: { paddingHorizontal: 16, height: 68, gap: 10 },
-  symbol: { fontFamily: 'Outfit_700Bold', fontSize: 18 },
-  symbolHero: { fontFamily: 'Outfit_700Bold', fontSize: 30 },
+  symbol:{ fontFamily: 'PlusJakartaSans_700Bold', fontSize: 18 },
+  symbolHero:{ fontFamily: 'PlusJakartaSans_700Bold', fontSize: 30 },
   input: {
     flex: 1,
     fontFamily: 'Outfit_600SemiBold',

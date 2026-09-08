@@ -390,7 +390,7 @@ const styles = StyleSheet.create({
    * size that wraps onto a second line and pushes the rule and the USD row down
    * out of the panel.
    */
-  portfolioNgn: { fontFamily: 'Outfit_700Bold', fontSize: 30, color: '#FFFFFF', letterSpacing: -0.6 },
+  portfolioNgn: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 30, color: '#FFFFFF', letterSpacing: -0.6 },
   portfolioCaption: {
     fontFamily: 'PlusJakartaSans_500Medium',
     // 9.5 → 11, and sentence case rather than letter-spaced caps. At 9.5pt with
@@ -407,7 +407,7 @@ const styles = StyleSheet.create({
     marginBottom: 10,
   },
   portfolioSecondary: { flexDirection: 'row', alignItems: 'baseline', justifyContent: 'space-between' },
-  portfolioUsd: { fontFamily: 'Outfit_600SemiBold', fontSize: 18, color: 'rgba(255,255,255,0.95)' },
+  portfolioUsd: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 18, color: 'rgba(255,255,255,0.95)' },
 
   pillRow: { flexDirection: 'row', gap: 8, flexWrap: 'wrap' },
   pill: {

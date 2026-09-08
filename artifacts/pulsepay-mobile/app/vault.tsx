@@ -212,7 +212,7 @@ const styles = StyleSheet.create({
   centre: { flex: 1, alignItems: 'center', justifyContent: 'center', paddingTop: 60 },
   summary: { padding: 18, borderWidth: StyleSheet.hairlineWidth, gap: 4 },
   summaryLabel: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 13 },
-  summaryValue: { fontFamily: 'Outfit_700Bold', fontSize: 28, letterSpacing: -0.6 },
+  summaryValue:{ fontFamily: 'PlusJakartaSans_700Bold', fontSize: 28, letterSpacing: -0.6 },
   summaryHint: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12 },
   list: { gap: 10 },
   notice: { padding: 18, borderWidth: 1, gap: 10 },

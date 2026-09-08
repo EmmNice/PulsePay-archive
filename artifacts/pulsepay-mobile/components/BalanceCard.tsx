@@ -432,8 +432,8 @@ const styles = StyleSheet.create({
     borderRadius: 17,
     backgroundColor: 'rgba(255,255,255,0.18)',
   },
-  balance: {
-    fontFamily: 'Outfit_700Bold',
+  balance:{
+    fontFamily: 'PlusJakartaSans_700Bold',
     fontSize: 36,
     color: '#FFFFFF',
     letterSpacing: -0.5,
@@ -451,8 +451,8 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(255,255,255,0.18)',
   },
   balanceUnavailable: { height: 43, justifyContent: 'center', gap: 2 },
-  balanceUnavailableText: {
-    fontFamily: 'Outfit_600SemiBold',
+  balanceUnavailableText:{
+    fontFamily: 'PlusJakartaSans_600SemiBold',
     fontSize: 19,
     color: 'rgba(255,255,255,0.92)',
   },

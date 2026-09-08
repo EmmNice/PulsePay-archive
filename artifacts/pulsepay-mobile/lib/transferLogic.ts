@@ -54,6 +54,46 @@ export function filterBanks(banks: BankOption[], query: string): BankOption[] {
  *  - De-duplicates by account+bank, keeping the most-used, so the same person saved
  *    twice does not appear twice.
  */
+/**
+ * Is this saved recipient a PulsePay wallet rather than an account at another bank?
+ *
+ * ## Why this is one exported function and not three inline checks
+ *
+ * It used to be three, and they did not agree. `beneficiaryDestination` got it right —
+ * `transferType === "internal"`, or a bank code of `"pulsepay"` or `"internal"`.
+ * `matchBeneficiaries` got it wrong in a way no test could see, and the Bank Transfer
+ * screen's recents strip did not check at all.
+ *
+ * `matchBeneficiaries` said, in full: `if (!b.recipientBankCode) continue; // external only`.
+ * That tests for an EMPTY bank code. The internal transfer route writes
+ * `bankCode: "pulsepay"` (routes.ts) and the column's schema default is `"internal"` —
+ * both truthy — so every internal recipient sailed through a filter whose comment said it
+ * excluded them. Its unit test passed because the fixture used
+ * `recipientBankCode: ''`, a shape the server has never written. The test was checking
+ * invented data, so the filter was verified against a case that cannot occur and untested
+ * against the only case that does.
+ *
+ * Three signals rather than one, because three different writers fill these columns and a
+ * row saved by an older build may carry only some of them:
+ *
+ *   transferType === "internal"   set explicitly by the internal transfer route
+ *   bankCode === "pulsepay"       what that route writes into bank_code
+ *   bankCode === "internal"       the schema default, for rows written before either
+ *
+ * Deliberately NOT the account-number prefix. PulsePay's own accounts are 9PSB-issued and
+ * start 1100, which is tempting and wrong twice over: one of the reported rows was
+ * 1003•••691 and is internal, and any other bank's NUBAN beginning 1100 would be
+ * misclassified into a wallet transfer that would fail.
+ */
+export function isInternalBeneficiary(b: Beneficiary): boolean {
+  const code = String(b.recipientBankCode ?? "").trim().toLowerCase();
+  return (
+    String(b.transferType ?? "").toLowerCase() === "internal" ||
+    code === "pulsepay" ||
+    code === "internal"
+  );
+}
+
 export function matchBeneficiaries(
   beneficiaries: Beneficiary[],
   typed: string,
@@ -71,7 +111,15 @@ export function matchBeneficiaries(
   const ranked = [...beneficiaries].sort((a, b) => (b.useCount ?? 0) - (a.useCount ?? 0));
 
   for (const b of ranked) {
-    if (!b.recipientBankCode) continue; // external only
+    /*
+     * External only, and now actually so. This was `if (!b.recipientBankCode) continue`,
+     * which tested for an empty bank code while the server writes "pulsepay" — see
+     * `isInternalBeneficiary`. A PulsePay wallet is not reachable through the
+     * bank-transfer form, so offering one here fills the form with a bank code no NIP
+     * rail will accept.
+     */
+    if (isInternalBeneficiary(b)) continue;
+    if (!b.recipientBankCode) continue;
     if (!b.recipientAccountNumber.startsWith(digits)) continue;
     const key = `${b.recipientAccountNumber}:${b.recipientBankCode}`;
     if (seen.has(key)) continue;
@@ -141,13 +189,7 @@ export function beneficiaryDestination(b: Beneficiary): {
   pathname: "/send-internal" | "/send-external";
   params: Record<string, string>;
 } {
-  const code = String(b.recipientBankCode ?? "").trim().toLowerCase();
-  const internal =
-    String(b.transferType ?? "").toLowerCase() === "internal" ||
-    code === "pulsepay" ||
-    code === "internal";
-
-  if (internal) {
+  if (isInternalBeneficiary(b)) {
     return { pathname: "/send-internal", params: { account: b.recipientAccountNumber } };
   }
 

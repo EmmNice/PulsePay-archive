@@ -146,8 +146,8 @@ const styles = StyleSheet.create({
     fontFamily: 'PlusJakartaSans_400Regular',
     fontSize: 12,
   },
-  amount: {
-    fontFamily: 'Outfit_600SemiBold',
+  amount:{
+    fontFamily: 'PlusJakartaSans_600SemiBold',
     fontSize: 14,
     flexShrink: 0,
   },

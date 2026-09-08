@@ -309,7 +309,7 @@ const styles = StyleSheet.create({
   rowValidity: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12.5 },
   rowDetail: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 11.5 },
   rowPrice: { alignItems: 'flex-end', gap: 1 },
-  rowAmount: { fontFamily: 'Outfit_700Bold', fontSize: 15 },
+  rowAmount: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 15 },
   rowFace: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 10.5, textDecorationLine: 'line-through' },
   rowBadge: { paddingHorizontal: 7, paddingVertical: 2, borderRadius: 999, marginTop: 2 },
   rowBadgeText: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 10 },
