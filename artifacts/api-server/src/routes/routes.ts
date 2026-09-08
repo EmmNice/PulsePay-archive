@@ -1830,6 +1830,7 @@ export async function registerRoutes(
         needsValidation: false,
         emailAddress: u?.email || undefined,
         phoneNumber: input.phoneNumber,
+        userId,
       });
       if (delivery.status === "refunded") {
         { res.status(502).json({ message: delivery.message || "We could not complete this airtime purchase. Your wallet has been refunded.", refunded: true }); return; }
@@ -2184,6 +2185,7 @@ export async function registerRoutes(
          * where they are the same thing.
          */
         phoneNumber: isBroadband ? (u?.phone || undefined) : destination,
+        userId,
       });
       if (delivery.status === "refunded") {
         { res.status(502).json({ message: delivery.message || "We could not complete this data purchase. Your wallet has been refunded.", refunded: true }); return; }
@@ -2264,6 +2266,7 @@ export async function registerRoutes(
         refundNote: `Refund: electricity (${input.disco}) for meter ${input.meterNumber} failed`,
         needsValidation: true,
         emailAddress: u?.email || undefined,
+        userId,
       });
       if (delivery.status === "refunded") {
         { res.status(502).json({ message: delivery.message || "Electricity payment could not be completed. You have been refunded.", refunded: true }); return; }
@@ -4196,6 +4199,7 @@ export async function registerRoutes(
         refundNote: `Refund: ${input.provider} for IUC ${input.smartcardNumber} failed`,
         needsValidation: true,
         emailAddress: u?.email || undefined,
+        userId,
       });
       if (delivery.status === "refunded") {
         { res.status(502).json({ message: delivery.message || "Cable TV payment could not be completed. You have been refunded.", refunded: true }); return; }

@@ -40,6 +40,8 @@ import {
   isBillProviderUsable,
   recordBillOutcome,
 } from "./bills/providerHealth.js";
+import { markBillRefunded } from "./bills/outcomeRecord.js";
+import { logSecurityEvent } from "./securityTelemetry.js";
 import { runProviderChain } from "./payment/ProviderChain";
 import { isDuplicateRefund } from "./refundGuard";
 
@@ -147,10 +149,23 @@ export type BillKind = psb.BillKind;
  */
 async function refundUnvended(opts: DeliverBillOpts): Promise<boolean> {
   try {
-    await db
-      .update(transactions)
-      .set({ status: "refunded" })
-      .where(eq(transactions.id, opts.transactionId));
+    /*
+     * `provider: null` is the whole point of this call, not an omission.
+     *
+     * Nobody attempted a vend — that is what `unconfigured` means, and it is why refunding here
+     * is safe. Stamping a provider name would claim some provider looked at this and declined it,
+     * which would send whoever reconciles the row to a dashboard that has never heard of it. The
+     * verdict recorded instead is that the CHAIN had nothing to offer, which is a fact about our
+     * configuration rather than about a provider.
+     */
+    await markBillRefunded({
+      transactionId: opts.transactionId,
+      provider: null,
+      evidence: "no eligible provider",
+      note:
+        `No configured or healthy provider serves ${opts.kind}/${opts.productKey}, so no vend was ` +
+        `attempted. Wallet refunded in full.`,
+    });
     await storage.creditWallet(
       opts.walletId,
       opts.refundAmount,
@@ -190,6 +205,51 @@ async function refundUnvended(opts: DeliverBillOpts): Promise<boolean> {
  */
 export { isDuplicateRefund } from "./refundGuard";
 
+/**
+ * Record a refunded bill in the security event log.
+ *
+ * ## Why this is here and not in each provider
+ *
+ * `deliverBill` is the ONE place every refund funnels through — the three provider modules and
+ * `refundUnvended` all resolve to a `refunded` status that this function returns. Emitting from
+ * each provider would be four call sites that have to agree, and the fourth would be forgotten
+ * the way `provider_status` was.
+ *
+ * ## Why an event at all, when the row now carries the reason
+ *
+ * The row is the record of ONE payment; this is the record of a PATTERN. The question the ledger
+ * cannot answer is "are DStv payments failing for everybody since 14:00, or did this customer
+ * mistype a smartcard number?" — and that is only visible when refusals are queryable together,
+ * independently of which customer's wallet they touched. It is also durable in a way the
+ * in-memory circuit breaker is not: `recordBillOutcome` forgets everything on restart, which is
+ * precisely how the original diagnosis was lost.
+ *
+ * Fire-and-forget, like every other call site: a failure to record telemetry must never turn a
+ * successfully refunded bill into an error the customer sees.
+ */
+function reportRefundedBill(
+  opts: DeliverBillOpts,
+  evidence: string,
+  refundSucceeded: boolean,
+): void {
+  logSecurityEvent("bill_auto_refunded", {
+    userId: opts.userId ?? null,
+    /*
+     * `high` only when the REFUND failed, which is the one shape of this event that needs a
+     * human: the customer is out of pocket for something they did not receive and no automated
+     * path will fix it. An ordinary refunded bill stays at the `low` default from SEVERITY_MAP —
+     * it is a complete, self-correcting outcome, and paging somebody for each one would bury the
+     * rare case that matters.
+     */
+    ...(refundSucceeded ? {} : { severity: "high" as const }),
+    details:
+      `${opts.kind}/${opts.productKey} tx ${opts.transactionId} refunded: ${evidence}. ` +
+      (refundSucceeded
+        ? `Wallet ${opts.walletId} credited ₦${opts.refundAmount}.`
+        : `REFUND FAILED — wallet ${opts.walletId} is still short ₦${opts.refundAmount} and needs manual credit.`),
+  }).catch(() => {});
+}
+
 export async function deliverBill(opts: DeliverBillOpts): Promise<DeliverBillResult> {
   const result = await dispatchBill(opts);
 
@@ -202,12 +262,26 @@ export async function deliverBill(opts: DeliverBillOpts): Promise<DeliverBillRes
         `(tx ${opts.transactionId}) — ${refunded ? "wallet refunded" : "REFUND FAILED"}. ` +
         `Map this product under /api/admin/bills/mapping.`,
     );
+    reportRefundedBill(opts, "no eligible provider for this product", refunded);
     return {
       status: "refunded",
       message: refunded
         ? `We cannot process ${opts.kind} payments just yet. Nothing has been charged to your wallet.`
         : `${opts.kind} is not configured and the automatic refund failed. Support has been alerted.`,
     };
+  }
+
+  /*
+   * A provider refused and reversed the wallet itself. The reason is already on the row (see
+   * `markBillRefunded`); this makes it queryable as a pattern too.
+   *
+   * `result.message` is the customer-facing sentence rather than the provider's raw verdict — the
+   * verdict is deliberately not carried back through `DeliverBillResult`, because widening that
+   * type would put a provider's words on a path that ends at a customer's screen. The durable
+   * copy of the verdict is the `provider_status` column.
+   */
+  if (result.status === "refunded") {
+    reportRefundedBill(opts, result.message ?? "provider declined the vend", true);
   }
 
   return result;

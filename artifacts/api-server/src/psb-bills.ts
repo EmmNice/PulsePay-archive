@@ -26,6 +26,7 @@ import { isDuplicateRefund } from "./refundGuard";
 import { isVtpassTaggedPlanId } from "./billers/vtpassPlanTag.js";
 import { RECONCILIATION_REQUIRED } from "./migrate_reconciliation.js";
 import { describeBackoff, isRequeryDue } from "./bills/requeryBackoff.js";
+import { claimBillRefund, markBillRefunded } from "./bills/outcomeRecord.js";
 import { catalogueBillerId } from "./billerCatalogue.js";
 import {
   psbVasEnabled,
@@ -555,6 +556,14 @@ export interface DeliverBillOpts {
   itemId?: string;          // electricity/cable: itemId from GET BILLER INPUT FIELDS, when isSelectData=Y
   emailAddress?: string;
   phoneNumber?: string;
+  /**
+   * Who is paying, for the security event a refund emits (`reportRefundedBill` in bills.ts).
+   *
+   * Optional because no vending decision may ever depend on it — a caller that cannot supply it
+   * must still be able to deliver a bill. The cost of omitting it is a refund event with a null
+   * actor, which is weaker telemetry but never a failed payment.
+   */
+  userId?: string;
 }
 
 export interface DeliverBillResult {
@@ -592,8 +601,24 @@ export async function deliverBill(opts: DeliverBillOpts): Promise<DeliverBillRes
 
   const reference = billReference(opts.kind, opts.transactionId);
 
-  const doRefund = async (message: string): Promise<DeliverBillResult> => {
-    await markTx(opts.transactionId, "refunded");
+  /**
+   * Refund, and record the provider's verdict on the row.
+   *
+   * `message` is what the CUSTOMER reads; `evidence` is what 9PSB actually said. They are
+   * separate arguments because they belong in different columns and conflating them was the
+   * defect: the customer sentence ("This payment did not go through") is an apology, not a
+   * verdict, and storing it in `provider_status` would give whoever reconciles this row against
+   * 9PSB's dashboard nothing to match on. See bills/outcomeRecord.ts.
+   */
+  const doRefund = async (message: string, evidence: string): Promise<DeliverBillResult> => {
+    await markBillRefunded({
+      transactionId: opts.transactionId,
+      provider: "psb",
+      evidence,
+      note:
+        `9PSB declined ${opts.kind}/${opts.productKey} for ${reference} (${evidence}). ` +
+        `Wallet refunded in full.`,
+    });
     await refundOnce(opts.transactionId, opts.walletId, opts.refundAmount, opts.refundNote);
     return { status: "refunded", message };
   };
@@ -666,14 +691,24 @@ export async function deliverBill(opts: DeliverBillOpts): Promise<DeliverBillRes
         await markTx(opts.transactionId, "completed", reference);
         return { status: "delivered", providerRef: reference };
       }
-      if (status === "FAILED") return doRefund("This top-up did not go through. Your wallet has been refunded.");
+      if (status === "FAILED") {
+        return doRefund(
+          "This top-up did not go through. Your wallet has been refunded.",
+          `TOPUP declined: ${String(vr.status)}`,
+        );
+      }
 
       const final = await pollTopupStatus(reference);
       if (final === "SUCCESS") {
         await markTx(opts.transactionId, "completed", reference);
         return { status: "delivered", providerRef: reference };
       }
-      if (final === "FAILED") return doRefund("This top-up did not go through. Your wallet has been refunded.");
+      if (final === "FAILED") {
+        return doRefund(
+          "This top-up did not go through. Your wallet has been refunded.",
+          `TOPUP requery returned ${final}`,
+        );
+      }
       await markTx(opts.transactionId, "processing", reference);
       return { status: "pending", providerRef: reference };
     } catch (err: any) {
@@ -699,7 +734,11 @@ export async function deliverBill(opts: DeliverBillOpts): Promise<DeliverBillRes
           `[9PsbBills] ${opts.kind} ${reference} rejected by provider ` +
             `(responseCode ${vasResponseCode(err)}) — refunding immediately`,
         );
-        return doRefund(err?.message || "We could not complete this top-up. Your wallet has been refunded.");
+        return doRefund(
+          err?.message || "We could not complete this top-up. Your wallet has been refunded.",
+          `TOPUP rejected: responseCode ${vasResponseCode(err)}` +
+            (err?.message ? ` — ${err.message}` : ""),
+        );
       }
 
       /*
@@ -713,7 +752,12 @@ export async function deliverBill(opts: DeliverBillOpts): Promise<DeliverBillRes
         await markTx(opts.transactionId, "completed", reference);
         return { status: "delivered", providerRef: reference };
       }
-      if (final === "FAILED") return doRefund("This top-up did not go through. Your wallet has been refunded.");
+      if (final === "FAILED") {
+        return doRefund(
+          "This top-up did not go through. Your wallet has been refunded.",
+          `TOPUP requery returned ${final} after provider ${silent ? "timeout" : "error"}`,
+        );
+      }
       /*
        * IN_PROGRESS, NOT_FOUND or UNKNOWN after a request we are not sure about. Park
        * it: the reconciler owns it from here, and the reference is deterministic so it
@@ -804,14 +848,24 @@ export async function deliverBill(opts: DeliverBillOpts): Promise<DeliverBillRes
       await markTx(opts.transactionId, "completed", reference);
       return { status: "delivered", providerRef: reference, token: vr.token };
     }
-    if (status === "FAILED") return doRefund("This payment did not go through. Your wallet has been refunded.");
+    if (status === "FAILED") {
+      return doRefund(
+        "This payment did not go through. Your wallet has been refunded.",
+        `PAY declined: ${String(vr.status)}`,
+      );
+    }
 
     const final = await pollBillsStatus(reference);
     if (final === "SUCCESS") {
       await markTx(opts.transactionId, "completed", reference);
       return { status: "delivered", providerRef: reference };
     }
-    if (final === "FAILED") return doRefund("This payment did not go through. Your wallet has been refunded.");
+    if (final === "FAILED") {
+      return doRefund(
+        "This payment did not go through. Your wallet has been refunded.",
+        `PAY requery returned ${final}`,
+      );
+    }
     await markTx(opts.transactionId, "processing", reference);
     return { status: "pending", providerRef: reference };
   } catch (err: any) {
@@ -829,7 +883,11 @@ export async function deliverBill(opts: DeliverBillOpts): Promise<DeliverBillRes
         `[9PsbBills] ${opts.kind} ${reference} rejected by provider ` +
           `(responseCode ${vasResponseCode(err)}) — refunding immediately`,
       );
-      return doRefund("We could not complete this payment. Your wallet has been refunded.");
+      return doRefund(
+        "We could not complete this payment. Your wallet has been refunded.",
+        `PAY rejected: responseCode ${vasResponseCode(err)}` +
+          (err?.message ? ` — ${err.message}` : ""),
+      );
     }
 
     /*
@@ -842,7 +900,12 @@ export async function deliverBill(opts: DeliverBillOpts): Promise<DeliverBillRes
       await markTx(opts.transactionId, "completed", reference);
       return { status: "delivered", providerRef: reference };
     }
-    if (final === "FAILED") return doRefund("This payment did not go through. Your wallet has been refunded.");
+    if (final === "FAILED") {
+      return doRefund(
+        "This payment did not go through. Your wallet has been refunded.",
+        `PAY requery returned ${final} after provider ${silent ? "timeout" : "error"}`,
+      );
+    }
     await markTx(opts.transactionId, "processing", reference);
     return { status: "pending", providerRef: reference, indeterminate: silent };
   }
@@ -989,9 +1052,21 @@ export async function reconcilePendingBills(): Promise<void> {
           .where(and(eq(transactions.id, tx.id), eq(transactions.status, "processing")));
         console.log(`[9PsbBillRecon] Bill tx ${tx.id} confirmed SUCCESS → completed`);
       } else if (status === "FAILED") {
-        const claimed = await db.update(transactions).set({ status: "refunded" })
-          .where(and(eq(transactions.id, tx.id), eq(transactions.status, "processing"))).returning({ id: transactions.id });
-        if (claimed.length && tx.fromWalletId) {
+        /*
+         * The conditional claim is preserved exactly — it is what makes a concurrent sweep and a
+         * late confirmation resolve to one refund. `claimBillRefund` keeps the predicate and adds
+         * the reason to the same statement; the bookkeeping write above already recorded
+         * `provider_status`, but it left no sentence for whoever reads this row later.
+         */
+        const claimed = await claimBillRefund({
+          transactionId: tx.id,
+          provider: "psb",
+          evidence: s.status || status,
+          note:
+            `9PSB reported ${s.status || status} on requery of ${tx.type} #${tx.id}. ` +
+            `Wallet refunded in full by the reconciler.`,
+        });
+        if (claimed && tx.fromWalletId) {
           const did = await refundOnce(tx.id, tx.fromWalletId, Number(tx.amount), `Auto-refund: ${tx.type} #${tx.id} failed at provider`);
           console.log(`[9PsbBillRecon] Bill tx ${tx.id} FAILED → refunded=${did}`);
         }

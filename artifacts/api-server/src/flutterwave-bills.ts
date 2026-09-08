@@ -25,6 +25,7 @@ import { bankControls, transactions } from "@workspace/db";
 import { eq, and, inArray, isNull, lt, or } from "drizzle-orm";
 import { storage } from "./storage";
 import { isDuplicateRefund } from "./refundGuard";
+import { claimBillRefund, markBillRefunded } from "./bills/outcomeRecord.js";
 import {
   flutterwaveEnabled,
   validateBillCustomer,
@@ -181,6 +182,8 @@ export interface DeliverBillOpts {
   itemId?: string;
   emailAddress?: string;
   phoneNumber?: string;
+  /** Who is paying. Kept identical to the canonical copy in psb-bills.ts, which documents it. */
+  userId?: string;
 }
 
 export interface DeliverBillResult {
@@ -198,8 +201,22 @@ export async function deliverBill(opts: DeliverBillOpts): Promise<DeliverBillRes
 
   const reference = billReference(opts.kind, opts.transactionId);
 
-  const doRefund = async (message: string): Promise<DeliverBillResult> => {
-    await markTx(opts.transactionId, "refunded");
+  /**
+   * Refund, and record Flutterwave's verdict on the row.
+   *
+   * `message` is the customer's sentence, `evidence` is Flutterwave's. Kept apart because
+   * `provider_status` is the column somebody reconciling against Flutterwave's dashboard matches
+   * on, and an apology is not a verdict. See bills/outcomeRecord.ts.
+   */
+  const doRefund = async (message: string, evidence: string): Promise<DeliverBillResult> => {
+    await markBillRefunded({
+      transactionId: opts.transactionId,
+      provider: "flutterwave",
+      evidence,
+      note:
+        `Flutterwave declined ${opts.kind}/${opts.productKey} for ${reference} (${evidence}). ` +
+        `Wallet refunded in full.`,
+    });
     await refundOnce(opts.transactionId, opts.walletId, opts.refundAmount, opts.refundNote);
     return { status: "refunded", message };
   };
@@ -214,7 +231,10 @@ export async function deliverBill(opts: DeliverBillOpts): Promise<DeliverBillRes
         customer: opts.customerId,
       });
       if (!v.valid) {
-        return doRefund("We could not verify that number. Your wallet has been refunded.");
+        return doRefund(
+          "We could not verify that number. Your wallet has been refunded.",
+          `customer validation failed for ${mapping.billerCode}/${mapping.itemCode}`,
+        );
       }
     }
 
@@ -235,7 +255,10 @@ export async function deliverBill(opts: DeliverBillOpts): Promise<DeliverBillRes
       };
     }
     if (vr.status === "FAILED") {
-      return doRefund("This payment did not go through. Your wallet has been refunded.");
+      return doRefund(
+        "This payment did not go through. Your wallet has been refunded.",
+        `vend returned ${vr.status}`,
+      );
     }
 
     // PENDING → poll to a terminal state.
@@ -245,7 +268,10 @@ export async function deliverBill(opts: DeliverBillOpts): Promise<DeliverBillRes
       return { status: "delivered", providerRef: reference };
     }
     if (final === "FAILED") {
-      return doRefund("This payment did not go through. Your wallet has been refunded.");
+      return doRefund(
+        "This payment did not go through. Your wallet has been refunded.",
+        `status requery returned ${final}`,
+      );
     }
     // Still unresolved — DO NOT refund. Persist for reconciliation.
     await markTx(opts.transactionId, "processing", reference);
@@ -262,7 +288,10 @@ export async function deliverBill(opts: DeliverBillOpts): Promise<DeliverBillRes
       await markTx(opts.transactionId, "processing", reference);
       return { status: "pending", providerRef: reference };
     }
-    return doRefund(err?.message || "Bill payment could not be completed");
+    return doRefund(
+      err?.message || "Bill payment could not be completed",
+      `vend threw and requery returned ${final}` + (err?.message ? ` — ${err.message}` : ""),
+    );
   }
 }
 
@@ -340,7 +369,29 @@ export async function reconcilePendingBills(): Promise<void> {
         const walletId = (tx as any).fromWalletId;
         const amount = Number((tx as any).amount);
         if (walletId && amount > 0) {
-          await markTx(tx.id, "refunded");
+          /*
+           * This path recorded NOTHING before — a bare `markTx(tx.id, "refunded")`. Unlike the
+           * 9PSB and VTpass reconcilers it had no bookkeeping write either, so a bill refunded by
+           * this sweep left a row with `provider_status` and `reconciliation_note` both null: the
+           * exact shape of the record that could not answer why two DStv payments failed.
+           *
+           * It also gains the conditional claim the other two reconcilers already had. The money
+           * was never at risk — `refundOnce` is guarded by the `uniq_bill_refund_ref` index — but
+           * two concurrent passes could both mark the row and log a refund, and only one of them
+           * was telling the truth.
+           */
+          const claimed = await claimBillRefund({
+            transactionId: tx.id,
+            provider: "flutterwave",
+            evidence: `status requery returned ${s.status}`,
+            note:
+              `Flutterwave reported ${s.status} on requery of reference ${ref}. ` +
+              `Wallet refunded in full by the reconciler.`,
+          });
+          if (!claimed) {
+            console.log(`[FlwBillRecon] tx ${tx.id} was already resolved by another pass — leaving it.`);
+            continue;
+          }
           const credited = await refundOnce(
             tx.id,
             walletId,

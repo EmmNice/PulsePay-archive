@@ -73,6 +73,26 @@ export interface PurchaseOutcome {
   body: string;
   /** Whether to nudge the customer toward their transaction history. */
   showHistoryHint: boolean;
+  /**
+   * The human description of the thing bought — "₦200 Glo airtime", "1.5GB · 30 days".
+   *
+   * Carried on the outcome so the result screen can RE-DESCRIBE the purchase when polling
+   * resolves it, without every screen having to pass `what` twice. `describePurchaseOutcome` is
+   * the only thing that builds a `PurchaseOutcome`, so this is always populated.
+   */
+  what: string;
+}
+
+/**
+ * Ledger statuses that will never change again.
+ *
+ * `processing` is the one that matters by its absence: it is the state a bill sits in while a
+ * provider decides, and the state the result screen has to keep watching.
+ */
+const TERMINAL_LEDGER_STATUSES = ['completed', 'refunded', 'failed'] as const;
+
+export function isTerminalLedgerStatus(status: string | null | undefined): boolean {
+  return TERMINAL_LEDGER_STATUSES.includes(String(status ?? '').toLowerCase() as never);
 }
 
 /**
@@ -100,23 +120,11 @@ export function describePurchaseOutcome(
    * read as success, so it is handled rather than falling through to the default.
    */
   if (ledger === 'refunded' || ledger === 'failed') {
-    return {
-      delivered: false,
-      tone: 'pending',
-      title: 'Transaction not completed',
-      body: `${what} could not be completed. Your wallet has been refunded in full. No further action is required.`,
-      showHistoryHint: true,
-    };
+    return refundedOutcome(what);
   }
 
   if (provider === 'delivered') {
-    return {
-      delivered: true,
-      tone: 'success',
-      title: 'Transaction successful',
-      body: `${what} was delivered successfully. A receipt is available in your transaction history.`,
-      showHistoryHint: false,
-    };
+    return deliveredOutcome(what);
   }
 
   return {
@@ -128,7 +136,67 @@ export function describePurchaseOutcome(
       `is usually completed within a few minutes. If it cannot be completed, your wallet ` +
       `will be refunded automatically.`,
     showHistoryHint: true,
+    what,
   };
+}
+
+function deliveredOutcome(what: string): PurchaseOutcome {
+  return {
+    delivered: true,
+    tone: 'success',
+    title: 'Transaction successful',
+    body: `${what} was delivered successfully. A receipt is available in your transaction history.`,
+    showHistoryHint: false,
+    what,
+  };
+}
+
+function refundedOutcome(what: string): PurchaseOutcome {
+  return {
+    delivered: false,
+    tone: 'pending',
+    title: 'Transaction not completed',
+    body: `${what} could not be completed. Your wallet has been refunded in full. No further action is required.`,
+    showHistoryHint: true,
+    what,
+  };
+}
+
+/**
+ * Re-describe a purchase once the LEDGER has resolved it, or `null` while it has not.
+ *
+ * ## Why this cannot just call `describePurchaseOutcome`
+ *
+ * Because `providerStatus` means two different things depending on which endpoint answered, and
+ * they are not interchangeable:
+ *
+ *   `POST /api/cable/pay`        → `providerStatus` is `"delivered" | "pending"`. The route
+ *                                  SYNTHESISES it and spreads it over the row, so the raw column
+ *                                  value is deliberately overwritten (`billPurchaseResponse`).
+ *   `GET /api/transactions/:id`  → `providerStatus` is the PROVIDER'S OWN WORDS, straight from
+ *                                  the `provider_status` column — "TRANSACTION SUCCESSFUL",
+ *                                  "PAY declined: FAILED", or null.
+ *
+ * Same key, same casing, completely different vocabulary. Handing a polled row to
+ * `describePurchaseOutcome` would compare "TRANSACTION SUCCESSFUL" against `'delivered'`, fail to
+ * match, and report a delivered vend as still in progress — a silent, permanent downgrade that no
+ * type would catch, since both are strings.
+ *
+ * So this reads `status` and nothing else. That is also the more trustworthy signal: the ledger
+ * reaches `completed` only when a provider confirmed delivery, and `refunded` only when the money
+ * is actually back.
+ *
+ * Returning `null` rather than a pending outcome is what lets the caller distinguish "resolved,
+ * here is the answer" from "still waiting, keep the screen as it is".
+ */
+export function describeResolvedOutcome(
+  what: string,
+  ledgerStatus: string | null | undefined,
+): PurchaseOutcome | null {
+  const ledger = String(ledgerStatus ?? '').toLowerCase();
+  if (ledger === 'completed') return deliveredOutcome(what);
+  if (ledger === 'refunded' || ledger === 'failed') return refundedOutcome(what);
+  return null;
 }
 
 /**

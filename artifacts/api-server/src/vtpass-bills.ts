@@ -86,6 +86,7 @@ import { isVtpassOnlyNetwork } from "./billers/vtpassDataPlans.js";
 import { stripVtpassPlanTag } from "./billers/vtpassPlanTag.js";
 import { RECONCILIATION_REQUIRED } from "./migrate_reconciliation.js";
 import { describeBackoff, isRequeryDue } from "./bills/requeryBackoff.js";
+import { claimBillRefund, markBillRefunded } from "./bills/outcomeRecord.js";
 
 /** The value written to `transactions.bill_provider`. Must match the `ProviderName`. */
 export const VTPASS_PROVIDER = "vtpass";
@@ -127,6 +128,8 @@ export interface DeliverBillOpts {
   itemId?: string;
   emailAddress?: string;
   phoneNumber?: string;
+  /** Who is paying. Kept identical to the canonical copy in psb-bills.ts, which documents it. */
+  userId?: string;
 }
 
 export interface DeliverBillResult {
@@ -604,13 +607,38 @@ export async function deliverBill(opts: DeliverBillOpts): Promise<DeliverBillRes
     return { status: "unconfigured" };
   }
 
-  const doRefund = async (message: string): Promise<DeliverBillResult> => {
-    await markTx(opts.transactionId, "refunded");
+  const requestId = vtpassRequestId(kind, opts.transactionId);
+
+  /**
+   * Refund, and record VTpass's own verdict on the row.
+   *
+   * `evidence` is `reply.reason` — the same string `settleVend` writes into `provider_status` when
+   * it resolves a vend later. Writing it here too means a bill that failed synchronously and one
+   * that failed on requery leave the same shape of record behind, so a query for "why did this
+   * fail" does not need to know which path resolved it. See bills/outcomeRecord.ts.
+   *
+   * `provider` is passed even though `claimVend` has already stamped it: `markBillRefunded`
+   * COALESCEs, so the existing claim wins and this is a no-op on the happy path. It matters when
+   * the claim never happened — a refund on a row with `bill_provider` NULL is exactly the record
+   * that could not answer the owner's question about the DStv payments.
+   *
+   * The note names no reference deliberately. `resolveExisting` is handed this same closure while
+   * working on a DIFFERENT reference — the one already stored on the row — so a note built from
+   * `requestId` here would confidently cite an id that was never sent. The row already carries
+   * the authoritative one in `gateway_transaction_reference`.
+   */
+  const doRefund = async (message: string, evidence: string): Promise<DeliverBillResult> => {
+    await markBillRefunded({
+      transactionId: opts.transactionId,
+      provider: VTPASS_PROVIDER,
+      evidence,
+      note:
+        `VTpass declined ${opts.kind}/${opts.productKey} (${evidence}). ` +
+        `Wallet refunded in full.`,
+    });
     await refundOnce(opts.transactionId, opts.walletId, opts.refundAmount, opts.refundNote);
     return { status: "refunded", message };
   };
-
-  const requestId = vtpassRequestId(kind, opts.transactionId);
 
   // ── WRITE-AHEAD. Committed before any HTTP call. See the header. ───────────
   const claim = await claimVend(opts.transactionId, requestId);
@@ -675,11 +703,14 @@ export async function deliverBill(opts: DeliverBillOpts): Promise<DeliverBillRes
       console.warn(
         `[VtpassBills] ${kind} ${requestId} declined by VTpass (${reply.reason}) — refunding.`,
       );
-      return doRefund(reply.reason.includes("code 013")
-        ? "That amount is below the minimum for this product."
-        : reply.reason.includes("code 017")
-          ? "That amount is above the maximum for this product."
-          : "We could not complete this top-up. Your wallet has been refunded.");
+      return doRefund(
+        reply.reason.includes("code 013")
+          ? "That amount is below the minimum for this product."
+          : reply.reason.includes("code 017")
+            ? "That amount is above the maximum for this product."
+            : "We could not complete this top-up. Your wallet has been refunded.",
+        reply.reason,
+      );
 
     case "NO_ATTEMPT":
       /*
@@ -721,7 +752,7 @@ export async function deliverBill(opts: DeliverBillOpts): Promise<DeliverBillRes
 async function resolveExisting(
   opts: DeliverBillOpts,
   existingRef: string,
-  doRefund: (message: string) => Promise<DeliverBillResult>,
+  doRefund: (message: string, evidence: string) => Promise<DeliverBillResult>,
 ): Promise<DeliverBillResult> {
   let reply: VtpassReply;
   try {
@@ -736,7 +767,10 @@ async function resolveExisting(
     return { status: "delivered", providerRef: existingRef };
   }
   if (reply.verdict === "FAILED") {
-    return doRefund("We could not complete this top-up. Your wallet has been refunded.");
+    return doRefund(
+      "We could not complete this top-up. Your wallet has been refunded.",
+      `requery of existing attempt ${existingRef} returned FAILED: ${reply.reason}`,
+    );
   }
   await markTx(opts.transactionId, "processing");
   return { status: "pending", providerRef: existingRef };
@@ -881,13 +915,22 @@ export async function settleVend(
   }
 
   if (reply.verdict === "FAILED") {
-    // Conditional claim, so a concurrent pass or a late confirmation cannot double refund.
-    const claimed = await db
-      .update(transactions)
-      .set({ status: "refunded" })
-      .where(and(eq(transactions.id, tx.id), eq(transactions.status, "processing")))
-      .returning({ id: transactions.id });
-    if (claimed.length && tx.fromWalletId) {
+    /*
+     * Conditional claim, so a concurrent pass or a late confirmation cannot double refund. The
+     * predicate is unchanged; `claimBillRefund` carries it and records the reason in the same
+     * statement. The bookkeeping write above already put `reply.reason` in `provider_status` — what
+     * was missing was a sentence, so a refunded row and a row refunded synchronously now read the
+     * same way.
+     */
+    const claimed = await claimBillRefund({
+      transactionId: tx.id,
+      provider: VTPASS_PROVIDER,
+      evidence: reply.reason,
+      note:
+        `VTpass reported FAILED on requery of ${tx.type} #${tx.id} (${reply.reason}). ` +
+        `Wallet refunded in full by the ${opts.source}.`,
+    });
+    if (claimed && tx.fromWalletId) {
       const did = await refundOnce(
         tx.id,
         tx.fromWalletId,
@@ -896,7 +939,7 @@ export async function settleVend(
       );
       console.log(`${tag} tx ${tx.id} FAILED → refunded=${did}`);
     }
-    return claimed.length ? "refunded" : "not_pending";
+    return claimed ? "refunded" : "not_pending";
   }
 
   /*
