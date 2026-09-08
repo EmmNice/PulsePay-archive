@@ -105,6 +105,22 @@ export const PREFERENCE_KEYS = {
    */
   finFreshThreadPending: "pulsepay_fin_fresh_thread_pending",
   /**
+   * Wall-clock time the app last left the foreground, for measuring how long the customer was
+   * away before deciding whether Fin should start a new conversation.
+   *
+   * ## Why this is separate from `backgroundedAt`
+   *
+   * `backgroundedAt` belongs to the app lock, which CLEARS it as soon as it has decided whether
+   * to lock. Reading it for a second purpose would be a race against that clear, and would tie
+   * the assistant's behaviour to whether the customer happens to have a lock configured at all —
+   * somebody with the lock switched off would silently never get a fresh thread.
+   *
+   * Persisted rather than held in memory for the same reason `backgroundedAt` is: the process
+   * often does not survive the gap. An in-memory timer stops when the OS suspends the app, which
+   * is exactly the case being measured.
+   */
+  finAwaySince: "pulsepay_fin_away_since",
+  /**
    * Wall-clock time the app was last backgrounded, as an epoch millisecond
    * string. Persisted rather than held in memory precisely so that killing the
    * app cannot reset a timed lock.

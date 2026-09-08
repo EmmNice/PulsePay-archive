@@ -2,7 +2,7 @@ import React from 'react';
 import { StyleSheet, Switch, Text, TouchableOpacity, View } from 'react-native';
 import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
-import type { AutoRenewFrequency } from '@/lib/autoRenew';
+import type { AutoRenewFrequency, AutoRenewStartMode } from '@/lib/autoRenew';
 
 /**
  * "Repeat this automatically" — offered on the bill screens, above the pay button.
@@ -32,6 +32,24 @@ export function AutoRenewToggle({
    * right now, which is what the customer is already looking at a Pay button for.
    */
   firstRenewal,
+  /**
+   * Whether the first payment is today or on `firstRenewal`.
+   *
+   * ## Why this choice exists
+   *
+   * Reported as: "if I try to put automatic subscription for next month it doesn't work instead I
+   * pay immediately." That was an accurate description of the only flow there was. Auto-renew rode
+   * on a purchase, so the pay button was the mandatory carrier for the mandate, and a customer who
+   * wanted "start next month" had no way to say so — the Subscriptions screen's own sheet told
+   * them to "switch on auto-renew before you pay".
+   *
+   * `later` sets the mandate up and takes NOTHING today. The server already supported it: the
+   * create route only bills the first cycle when `nextPaymentDate <= now`, so a future-dated
+   * subscription touches no money and waits for the biller. Nothing needed to change there — the
+   * app simply never offered it.
+   */
+  startMode = 'now',
+  onStartModeChange,
   /** What the renewal buys — "1.5GB to 0803 123 4567". */
   summary,
   /**
@@ -47,6 +65,8 @@ export function AutoRenewToggle({
   onFrequencyChange: (f: AutoRenewFrequency) => void;
   amount: number;
   firstRenewal?: string | null;
+  startMode?: AutoRenewStartMode;
+  onStartModeChange?: (next: AutoRenewStartMode) => void;
   summary?: string | null;
   unavailableReason?: string | null;
 }) {
@@ -75,19 +95,20 @@ export function AutoRenewToggle({
         <View style={{ flex: 1, minWidth: 0 }}>
           <Text style={[styles.title, { color: colors.foreground }]}>Repeat automatically</Text>
           <Text style={[styles.hint, { color: colors.mutedForeground }]}>
-            {enabled
-              ? /*
-                 * Names the debit, the cadence AND the date the first automatic one lands.
+            {!enabled
+              ? 'Turn on to buy this again on a schedule.'
+              : /*
+                 * Names the debit, the cadence AND when the first one lands — differently for
+                 * each start mode, because the two are genuinely different commitments.
                  *
-                 * The date is what stops this being read as "pay next month instead of now".
-                 * The payment on this screen still happens today — auto-renew rides on it —
-                 * and a customer who thought they were scheduling INSTEAD of paying is the
-                 * complaint this sentence exists to prevent. See `describeFirstRenewal`.
+                 * Saying only "every month" is what let "I wanted next month" and "I was charged
+                 * now" both be true at once. See `describeFirstRenewal`.
                  */
-                firstRenewal
+                startMode === 'later' && firstRenewal
+                ? `Nothing is charged today. We'll debit ${money} on ${firstRenewal} and ${cadence} after that, and buy this for you.`
+                : firstRenewal
                   ? `You pay ${money} now. After that we'll debit ${money} ${cadence}, starting ${firstRenewal}, and buy this for you.`
-                  : `We'll debit ${money} from your wallet ${cadence} and buy this for you.`
-              : 'Turn on to buy this again on a schedule.'}
+                  : `We'll debit ${money} from your wallet ${cadence} and buy this for you.`}
           </Text>
         </View>
         <Switch
@@ -134,6 +155,59 @@ export function AutoRenewToggle({
             })}
           </View>
 
+          {/*
+            ── FIRST PAYMENT: TODAY, OR THE RENEWAL DATE ─────────────────────────
+            The control that was missing. Offered only when the caller supports scheduling
+            without a purchase (it passes `onStartModeChange`) and a date can actually be
+            named, so a screen that has not adopted it behaves exactly as before.
+          */}
+          {onStartModeChange && firstRenewal ? (
+            <View style={styles.startRow}>
+              <Text style={[styles.startLabel, { color: colors.mutedForeground }]}>
+                First payment
+              </Text>
+              <View style={styles.freqRow}>
+                {([
+                  { mode: 'now' as const, label: 'Today' },
+                  { mode: 'later' as const, label: firstRenewal },
+                ]).map(({ mode, label }) => {
+                  const active = startMode === mode;
+                  return (
+                    <TouchableOpacity
+                      key={mode}
+                      style={[
+                        styles.freqChip,
+                        {
+                          backgroundColor: active ? colors.primary : 'transparent',
+                          borderColor: active ? colors.primary : colors.border,
+                        },
+                      ]}
+                      onPress={() => onStartModeChange(mode)}
+                      activeOpacity={0.8}
+                      accessibilityRole="button"
+                      accessibilityState={{ selected: active }}
+                      accessibilityLabel={
+                        mode === 'now'
+                          ? `Pay ${money} today and repeat ${cadence}`
+                          : `Pay nothing today, first payment on ${label}`
+                      }
+                      testID={`auto-renew-start-${mode}`}
+                    >
+                      <Text
+                        style={[
+                          styles.freqText,
+                          { color: active ? colors.primaryForeground : colors.foreground },
+                        ]}
+                      >
+                        {label}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+            </View>
+          ) : null}
+
           {summary ? (
             <Text style={[styles.summary, { color: colors.mutedForeground }]} numberOfLines={2}>
               {summary}
@@ -160,6 +234,8 @@ const styles = StyleSheet.create({
   title: { fontFamily: 'Outfit_600SemiBold', fontSize: 14.5 },
   hint: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12, lineHeight: 17, marginTop: 2 },
   freqRow: { flexDirection: 'row', gap: 8 },
+  startRow: { gap: 8 },
+  startLabel: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 11.5, letterSpacing: 0.2 },
   freqChip: {
     paddingHorizontal: 14,
     height: 34,

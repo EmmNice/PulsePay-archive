@@ -21,6 +21,14 @@
 export type AutoRenewFrequency = 'weekly' | 'monthly';
 
 /**
+ * Whether the first payment is taken today or on the first renewal date.
+ *
+ * `now` is the original behaviour: buy this bill today and repeat it. `later` creates the standing
+ * instruction and takes nothing today — the thing customers were asking for and could not do.
+ */
+export type AutoRenewStartMode = 'now' | 'later';
+
+/**
  * The kinds the server will actually SCHEDULE.
  *
  * Mirrors `SUBSCRIPTION_CREATABLE_KINDS` in api-server/src/subscriptions/billerTarget.ts, which
@@ -216,17 +224,25 @@ export type AutoRenewSetupResult =
 
 export async function createAutoRenewSubscription(input: {
   payload: AutoRenewPayload;
-  /** The PIN the purchase was authorised with, when it was a PIN rather than a biometric. */
+  /** The PIN the mandate was authorised with. */
   pin?: string;
-  /** Raises a fresh biometric prompt when no PIN is available. Injected for testing. */
+  /**
+   * A biometric grant that has NOT been spent yet.
+   *
+   * Set on the schedule-only path, where the customer authorises the mandate directly and
+   * nothing else has consumed the nonce. Left unset on the purchase path, where the grant went
+   * to the payment and a fresh one has to be minted — see `mintGrant`.
+   */
+  biometricAuthorization?: string;
+  /** Raises a fresh biometric prompt when no credential is available. Injected for testing. */
   mintGrant: (amount: number, prompt: string) => Promise<string | null>;
   post: (body: Record<string, unknown>) => Promise<unknown>;
 }): Promise<AutoRenewSetupResult> {
   const { payload, pin, mintGrant, post } = input;
   const amount = parseFloat(payload.amount);
 
-  let biometricAuthorization: string | null = null;
-  if (!pin) {
+  let biometricAuthorization: string | null = input.biometricAuthorization ?? null;
+  if (!pin && !biometricAuthorization) {
     /*
      * Bound to the SAME amount the request carries, because the server re-checks it: a grant
      * minted for one figure does not authorise another. `payload.amount` is that figure.

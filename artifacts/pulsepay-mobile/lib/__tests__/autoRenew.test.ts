@@ -232,6 +232,64 @@ describe('createAutoRenewSubscription', () => {
     expect(post.mock.calls[0][0].pin).toBeUndefined();
   });
 
+  it('uses a grant that has NOT been spent, without raising a second prompt', async () => {
+    /*
+     * The schedule-only path. Nothing was purchased, so the nonce the customer just produced is
+     * still live and must be passed straight through — minting a second one would raise a
+     * pointless Face ID prompt immediately after the first.
+     *
+     * This is the difference between the two flows: on the purchase path the grant died with the
+     * debit, so it has to be replaced. Here it has not been used at all.
+     */
+    const post = vi.fn().mockResolvedValue({});
+    const mintGrant = vi.fn();
+
+    const r = await createAutoRenewSubscription({
+      payload,
+      biometricAuthorization: 'unspent-nonce',
+      mintGrant,
+      post,
+    });
+    expect(r).toEqual({ ok: true });
+    expect(post.mock.calls[0][0].biometricAuthorization).toBe('unspent-nonce');
+    expect(mintGrant, 'the nonce is live; there is nothing to re-mint').not.toHaveBeenCalled();
+  });
+
+  it('schedules for the future, so the server bills nothing today', async () => {
+    /*
+     * The whole point of the option. The create route computes
+     * `startsNow = nextPaymentDate <= Date.now()` and only bills the first cycle when that holds —
+     * so a future date is what makes "set it up and charge me next month" work, and it is the
+     * client that has to send one.
+     *
+     * Reported as: "if I try to put automatic subscription for next month it doesn't work instead I
+     * pay immediately."
+     */
+    /*
+     * Built from NOW rather than from the shared fixture, because the date is the property under
+     * test: the fixture is anchored to a fixed past instant so its other assertions stay stable.
+     */
+    const live = buildAutoRenewPayload({
+      billerKind: 'electricity',
+      name: 'Eko prepaid',
+      amount: 5000,
+      frequency: 'monthly',
+      params: { provider: 'eko', meterNumber: '04123456789', meterType: 'prepaid' },
+    })!;
+    const post = vi.fn().mockResolvedValue({});
+    await createAutoRenewSubscription({
+      payload: live,
+      pin: '1234',
+      mintGrant: vi.fn(),
+      post,
+    });
+    const sent = new Date(post.mock.calls[0][0].nextPaymentDate as string).getTime();
+    expect(sent).toBeGreaterThan(Date.now());
+    // And it carries no field that could ask for an immediate charge.
+    expect(post.mock.calls[0][0]).not.toHaveProperty('chargeNow');
+    expect(post.mock.calls[0][0]).not.toHaveProperty('immediate');
+  });
+
   it('binds the grant to the amount the request actually carries', async () => {
     /*
      * The server re-checks it: a grant minted for one figure does not authorise another. Asked
