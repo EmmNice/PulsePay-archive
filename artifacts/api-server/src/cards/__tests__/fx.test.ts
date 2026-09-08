@@ -58,6 +58,16 @@ const brokenExec = {
 function config(over: Partial<FxConfig> = {}): FxConfig {
   const baseRate = over.baseRate ?? 1650;
   const markupRate = over.markupRate ?? 0.015;
+  /*
+   * The outbound pair DEFAULTS TO THE INBOUND ONE here, exactly as `getFxConfig` does.
+   *
+   * That is what keeps every pre-existing assertion in this file meaningful: a test written when
+   * one rate served both directions still describes a deployment where they are equal, which is
+   * the shipped default. A helper that defaulted these to some other number would have quietly
+   * rewritten what dozens of existing tests were asserting.
+   */
+  const withdrawalBaseRate = over.withdrawalBaseRate ?? baseRate;
+  const withdrawalMarkupRate = over.withdrawalMarkupRate ?? markupRate;
   return {
     baseRate,
     markupRate,
@@ -68,6 +78,13 @@ function config(over: Partial<FxConfig> = {}): FxConfig {
     source: over.source ?? "operator",
     updatedAt: null,
     updatedBy: null,
+    withdrawalBaseRate,
+    withdrawalMarkupRate,
+    withdrawalRateSource:
+      over.withdrawalRateSource ??
+      (over.withdrawalBaseRate !== undefined || over.withdrawalMarkupRate !== undefined
+        ? "operator"
+        : "inherited"),
   };
 }
 
@@ -508,7 +525,19 @@ describe("USD card funding takes the money before it funds the card", () => {
  * fee at all, so these tests pin a deliberate behaviour change as well as the arithmetic.
  */
 describe("quoteUsdToNgn", () => {
-  const config = (baseRate: number, markupRate: number) => ({
+  /**
+   * A config for the outbound direction.
+   *
+   * The two positional arguments are the INBOUND rate and spread, and the outbound pair inherits
+   * them unless overridden — which is what `getFxConfig` does when the operator has not configured
+   * a withdrawal rate. Every assertion below written before the directions could differ therefore
+   * still describes the shipped default, where they are equal.
+   */
+  const config = (
+    baseRate: number,
+    markupRate: number,
+    withdrawal: { baseRate?: number; markupRate?: number } = {},
+  ) => ({
     baseRate,
     markupRate,
     effectiveRate: baseRate * (1 + markupRate),
@@ -518,6 +547,12 @@ describe("quoteUsdToNgn", () => {
     source: "operator" as const,
     updatedAt: null,
     updatedBy: null,
+    withdrawalBaseRate: withdrawal.baseRate ?? baseRate,
+    withdrawalMarkupRate: withdrawal.markupRate ?? markupRate,
+    withdrawalRateSource:
+      withdrawal.baseRate !== undefined || withdrawal.markupRate !== undefined
+        ? ("operator" as const)
+        : ("inherited" as const),
   });
 
   it("converts at the configured rate, then deducts the configured fee", () => {
@@ -598,8 +633,243 @@ describe("usdToNgnAtBase stays fee-free, for reversals", () => {
       source: "operator" as const,
       updatedAt: null,
       updatedBy: null,
+      withdrawalBaseRate: 1700,
+      withdrawalMarkupRate: 0.015,
+      withdrawalRateSource: "inherited" as const,
     };
     expect(usdToNgnAtBase(config, 10)).toBe(17_000);
     expect(quoteUsdToNgn(config, 10).amountNgn).toBeLessThan(usdToNgnAtBase(config, 10));
+  });
+
+  it("reverses at the FUNDING rate even when withdrawal is priced separately", () => {
+    /*
+     * `usdToNgnAtBase` reads like a USD → NGN conversion, so the outbound rate looks like the
+     * obvious input. It is the wrong one: this function undoes an INBOUND conversion, and a
+     * reversal has to return the naira the customer originally paid.
+     *
+     * Once the two directions can be configured apart, reading the withdrawal rate here would turn
+     * every reversal into a small FX trade of exactly the size an operator had deliberately put
+     * between the two rates. Pinned with a wide, obvious gap so the failure is unmistakable.
+     */
+    const divergent = {
+      baseRate: 1700,
+      markupRate: 0.015,
+      effectiveRate: 1700 * 1.015,
+      isActive: true,
+      minFundNgn: null,
+      maxFundNgn: null,
+      source: "operator" as const,
+      updatedAt: null,
+      updatedBy: null,
+      withdrawalBaseRate: 1400,
+      withdrawalMarkupRate: 0.05,
+      withdrawalRateSource: "operator" as const,
+    };
+    expect(usdToNgnAtBase(divergent, 10)).toBe(17_000);
+    // And emphatically not the withdrawal figure.
+    expect(usdToNgnAtBase(divergent, 10)).not.toBe(14_000);
+  });
+});
+
+
+/**
+ * The two directions, priced independently.
+ * ─────────────────────────────────────────────────────────────────────────────
+ * One wholesale rate and one spread used to serve both directions, so a rate change made to price
+ * funding correctly silently repriced withdrawal in the opposite direction. Funding BUYS dollars at
+ * whatever the market asks; withdrawal SELLS dollars PulsePay already holds. They are different
+ * trades and the owner asked for them to be configurable apart.
+ *
+ * The compatibility rule these tests exist to pin: each outbound key falls back INDEPENDENTLY to
+ * its inbound counterpart, so a deployment that sets neither behaves exactly as it did before.
+ */
+describe("the outbound direction is configured separately", () => {
+  describe("getFxConfig inheritance", () => {
+    it("inherits both from the funding pair when neither is set", async () => {
+      const c = await getFxConfig(exec([
+        { key: "fx_base_rate", value: "1400" },
+        { key: "fx_markup_rate", value: "0.015" },
+      ]));
+      expect(c.withdrawalBaseRate).toBe(1400);
+      expect(c.withdrawalMarkupRate).toBe(0.015);
+      expect(c.withdrawalRateSource).toBe("inherited");
+    });
+
+    it("uses the operator's own pair when both are set", async () => {
+      const c = await getFxConfig(exec([
+        { key: "fx_base_rate", value: "1400" },
+        { key: "fx_markup_rate", value: "0.015" },
+        { key: "fx_withdrawal_base_rate", value: "1380" },
+        { key: "fx_withdrawal_markup_rate", value: "0.02" },
+      ]));
+      expect(c.withdrawalBaseRate).toBe(1380);
+      expect(c.withdrawalMarkupRate).toBe(0.02);
+      expect(c.withdrawalRateSource).toBe("operator");
+      // And the inbound direction is untouched by any of it.
+      expect(c.baseRate).toBe(1400);
+      expect(c.markupRate).toBe(0.015);
+    });
+
+    it("falls back key by key, so setting only the rate is a complete configuration", async () => {
+      /*
+       * Independent fallback rather than all-or-nothing. Treating the pair as a unit would force an
+       * operator who only wants a different withdrawal RATE to restate a spread they were happy
+       * with — and a restated value silently stops tracking the one it was copied from.
+       */
+      const rateOnly = await getFxConfig(exec([
+        { key: "fx_base_rate", value: "1400" },
+        { key: "fx_markup_rate", value: "0.015" },
+        { key: "fx_withdrawal_base_rate", value: "1380" },
+      ]));
+      expect(rateOnly.withdrawalBaseRate).toBe(1380);
+      expect(rateOnly.withdrawalMarkupRate).toBe(0.015);
+      expect(rateOnly.withdrawalRateSource).toBe("operator");
+
+      const spreadOnly = await getFxConfig(exec([
+        { key: "fx_base_rate", value: "1400" },
+        { key: "fx_markup_rate", value: "0.015" },
+        { key: "fx_withdrawal_markup_rate", value: "0.03" },
+      ]));
+      expect(spreadOnly.withdrawalBaseRate).toBe(1400);
+      expect(spreadOnly.withdrawalMarkupRate).toBe(0.03);
+      expect(spreadOnly.withdrawalRateSource).toBe("operator");
+    });
+
+    it("treats a zero withdrawal SPREAD as a real choice, not as unset", async () => {
+      /*
+       * The same distinction the inbound spread already makes: passing the wholesale rate through
+       * is a legitimate policy. A parser that read 0 as "unset" would silently reinstate the
+       * funding spread on an operator who had deliberately removed it.
+       */
+      const c = await getFxConfig(exec([
+        { key: "fx_base_rate", value: "1400" },
+        { key: "fx_markup_rate", value: "0.015" },
+        { key: "fx_withdrawal_markup_rate", value: "0" },
+      ]));
+      expect(c.withdrawalMarkupRate).toBe(0);
+      expect(c.withdrawalRateSource).toBe("operator");
+    });
+
+    it.each(["0", "-1", "abc", ""])(
+      "ignores a withdrawal RATE of %p and inherits instead of quoting nonsense",
+      async (bad) => {
+        const c = await getFxConfig(exec([
+          { key: "fx_base_rate", value: "1400" },
+          { key: "fx_withdrawal_base_rate", value: bad },
+        ]));
+        expect(c.withdrawalBaseRate).toBe(1400);
+      },
+    );
+
+    it("inherits the funding FALLBACK too, when nothing at all is configured", async () => {
+      // A deployment with an empty table must still quote a withdrawal, at the same rate it quotes
+      // a funding. Refusing to answer would take withdrawals down entirely.
+      const c = await getFxConfig(exec([]));
+      expect(c.withdrawalBaseRate).toBe(c.baseRate);
+      expect(c.withdrawalMarkupRate).toBe(c.markupRate);
+      expect(c.withdrawalRateSource).toBe("inherited");
+    });
+  });
+
+  describe("quoteUsdToNgn honours the outbound pair", () => {
+    const cfg = (
+      baseRate: number,
+      markupRate: number,
+      withdrawalBaseRate: number,
+      withdrawalMarkupRate: number,
+    ) => ({
+      baseRate,
+      markupRate,
+      effectiveRate: baseRate * (1 + markupRate),
+      isActive: true,
+      minFundNgn: null,
+      maxFundNgn: null,
+      source: "operator" as const,
+      updatedAt: null,
+      updatedBy: null,
+      withdrawalBaseRate,
+      withdrawalMarkupRate,
+      withdrawalRateSource: "operator" as const,
+    });
+
+    it("converts at the withdrawal rate, not the funding rate", () => {
+      // $10 at the withdrawal rate of ₦1,380 is ₦13,800 — not ₦14,000 at the funding rate.
+      const q = quoteUsdToNgn(cfg(1400, 0.015, 1380, 0.02), 10);
+      expect(q.grossNgn).toBe(13_800);
+      expect(q.feeNgn).toBe(276);
+      expect(q.amountNgn).toBe(13_524);
+    });
+
+    it("reports the OUTBOUND pair, because that is what the ledger row stores", () => {
+      /*
+       * `cards/withdrawal.ts` writes `quote.baseRate` and `quote.markupRate` into the withdrawal's
+       * `card_transactions` row. Reporting the funding pair here would make the row disagree with
+       * the money the customer actually received — and it is the row a reversal later reads.
+       */
+      const q = quoteUsdToNgn(cfg(1400, 0.015, 1380, 0.02), 10);
+      expect(q.baseRate).toBe(1380);
+      expect(q.markupRate).toBe(0.02);
+    });
+
+    it("leaves the funding direction completely unaffected", () => {
+      const config = cfg(1400, 0.015, 1380, 0.05);
+      const funding = quoteNgnToUsd(config, 14_210);
+      // 1400 × 1.015 = 1421, so ₦14,210 buys exactly $10 regardless of any withdrawal setting.
+      expect(funding.amountUsd).toBe(10);
+      expect(funding.baseRate).toBe(1400);
+      expect(funding.markupRate).toBe(0.015);
+    });
+
+    it("still matches the old single-rate behaviour when the pair is inherited", () => {
+      /*
+       * The compatibility claim, asserted rather than argued: with the outbound pair equal to the
+       * inbound one, the numbers are the ones this file already pinned before the split existed.
+       */
+      const q = quoteUsdToNgn(cfg(1700, 0.015, 1700, 0.015), 10);
+      expect(q.grossNgn).toBe(17_000);
+      expect(q.feeNgn).toBe(255);
+      expect(q.amountNgn).toBe(16_745);
+    });
+  });
+
+  describe("validation treats the two directions identically", () => {
+    /*
+     * Compares the two implementations against EACH OTHER over one table of inputs, rather than
+     * testing each separately. A withdrawal rate validated more loosely than a funding rate is a
+     * hole with exactly the shape of the defect `validateFxSetting` was written to close — an
+     * operator's typo accepted, then silently rescued by a reader's fallback at a rate nobody chose.
+     */
+    const RATE_CASES = ["1650", "1400.55", "abc", "", "0", "-100", "16.50", "165000", "99", "100"];
+    const SPREAD_CASES = ["0", "0.015", "0.5", "0.51", "15", "-0.01", "abc", ""];
+
+    it.each(RATE_CASES)("fx_withdrawal_base_rate agrees with fx_base_rate on %p", (value) => {
+      const funding = validateFxSetting("fx_base_rate", value);
+      const withdrawal = validateFxSetting("fx_withdrawal_base_rate", value);
+      expect(withdrawal.ok).toBe(funding.ok);
+    });
+
+    it.each(SPREAD_CASES)("fx_withdrawal_markup_rate agrees with fx_markup_rate on %p", (value) => {
+      const funding = validateFxSetting("fx_markup_rate", value);
+      const withdrawal = validateFxSetting("fx_withdrawal_markup_rate", value);
+      expect(withdrawal.ok).toBe(funding.ok);
+    });
+
+    it("names the key that was actually wrong in the error message", () => {
+      // A message that said "fx_base_rate" while the operator was editing the withdrawal rate would
+      // send them to the wrong field.
+      const err = validateFxSetting("fx_withdrawal_base_rate", "16.5").error ?? "";
+      expect(err).toContain("fx_withdrawal_base_rate");
+      expect(err).not.toContain("fx_base_rate of");
+    });
+
+    it("accepts both new keys as known settings, so the PATCH route will upsert them", () => {
+      /*
+       * `PATCH /api/admin/card-settings/:key` upserts a key when `isFxSettingKey` recognises it and
+       * 404s otherwise. These two are deliberately UNSEEDED — an absent row means "inherit" — so
+       * without this they could never be saved at all.
+       */
+      expect(isFxSettingKey("fx_withdrawal_base_rate")).toBe(true);
+      expect(isFxSettingKey("fx_withdrawal_markup_rate")).toBe(true);
+    });
   });
 });
