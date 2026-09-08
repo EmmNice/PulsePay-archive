@@ -1,5 +1,11 @@
-import { describe, expect, it } from 'vitest';
-import { buildAutoRenewPayload, firstRenewalDate } from '../autoRenew';
+import { describe, expect, it, vi } from 'vitest';
+import {
+  AUTO_RENEW_SCHEDULABLE_KINDS,
+  buildAutoRenewPayload,
+  createAutoRenewSubscription,
+  describeFirstRenewal,
+  firstRenewalDate,
+} from '../autoRenew';
 
 describe('firstRenewalDate', () => {
   it('is one interval after the purchase, not today', () => {
@@ -36,13 +42,35 @@ describe('firstRenewalDate', () => {
   });
 });
 
+describe('describeFirstRenewal', () => {
+  /*
+   * The toggle has to NAME the date, because the report was "if I try to put automatic
+   * subscription for next month it doesn't work instead I pay immediately". The payment on the
+   * bill screen genuinely is taken today; the repeat starts one interval later. Copy that said
+   * only "every month" left those two payments indistinguishable.
+   */
+  it('names the date the first automatic payment lands', () => {
+    expect(describeFirstRenewal(new Date('2026-03-10T09:00:00Z'), 'monthly')).toBe('10 April');
+    expect(describeFirstRenewal(new Date('2026-03-10T09:00:00Z'), 'weekly')).toBe('17 March');
+  });
+
+  it('reads the date in Lagos time, not the runtime default', () => {
+    /*
+     * 23:30 UTC on 9 March is already 00:30 on the 10th in Lagos (UTC+1). Rendered in UTC the
+     * renewal would be shown as 9 April — a date one day off, on the one figure a customer
+     * checks against their own calendar.
+     */
+    expect(describeFirstRenewal(new Date('2026-03-09T23:30:00Z'), 'monthly')).toBe('10 April');
+  });
+});
+
 describe('buildAutoRenewPayload', () => {
   const base = {
-    billerKind: 'airtime' as const,
-    name: 'MTN airtime',
+    billerKind: 'electricity' as const,
+    name: 'Eko prepaid',
     amount: 1000,
     frequency: 'monthly' as const,
-    params: { network: 'MTN', phoneNumber: '08031234567' },
+    params: { provider: 'eko', meterNumber: '04123456789', meterType: 'prepaid' },
     purchasedAt: new Date('2026-03-10T09:00:00Z'),
   };
 
@@ -53,8 +81,12 @@ describe('buildAutoRenewPayload', () => {
     expect(p.amount).toBe('1000.00');
     expect(p.amount).toMatch(/^\d+(\.\d{1,2})?$/);
     expect(p.frequency).toBe('monthly');
-    expect(p.billerKind).toBe('airtime');
-    expect(p.billerParams).toEqual({ network: 'MTN', phoneNumber: '08031234567' });
+    expect(p.billerKind).toBe('electricity');
+    expect(p.billerParams).toEqual({
+      provider: 'eko',
+      meterNumber: '04123456789',
+      meterType: 'prepaid',
+    });
     expect(p.nextPaymentDate.slice(0, 10)).toBe('2026-04-10');
   });
 
@@ -66,7 +98,7 @@ describe('buildAutoRenewPayload', () => {
      */
     const p = buildAutoRenewPayload({
       ...base,
-      params: { network: 'MTN', phoneNumber: '08031234567', planId: '', itemId: '   ' },
+      params: { ...base.params, planId: '', itemId: '   ' },
     })!;
     expect(p.billerParams).not.toHaveProperty('planId');
     expect(p.billerParams).not.toHaveProperty('itemId');
@@ -81,31 +113,34 @@ describe('buildAutoRenewPayload', () => {
     expect(buildAutoRenewPayload({ ...base, name: '   ' })).toBeNull();
   });
 
+  it('offers exactly the kinds the server will SCHEDULE', () => {
+    /*
+     * Mirrors `SUBSCRIPTION_CREATABLE_KINDS` in api-server/src/subscriptions/billerTarget.ts.
+     *
+     * Airtime and data are absent on purpose, and their absence is now load-bearing rather
+     * than advisory: the bill screens offered a "Repeat automatically" switch for both, posted
+     * `billerKind: 'airtime' | 'data'`, and the create route answered 400 KIND_NOT_SCHEDULABLE
+     * into an empty catch. The customer paid, was told nothing, and got no subscription.
+     */
+    expect([...AUTO_RENEW_SCHEDULABLE_KINDS]).toEqual(['cable', 'electricity']);
+  });
+
+  it('refuses a kind the server cannot schedule, instead of posting a doomed request', () => {
+    // Cast: the type already forbids this. The guard is for JS callers and future widening.
+    for (const kind of ['airtime', 'data', 'betting', '']) {
+      expect(
+        buildAutoRenewPayload({ ...base, billerKind: kind as 'cable' }),
+        kind,
+      ).toBeNull();
+    }
+  });
+
   it('requires the parameters each biller genuinely needs', () => {
     /*
      * A subscription accepted with a missing parameter would be created, then suspend itself
      * on its first automated cycle with an error the customer never asked for. Cheaper to
      * refuse here.
      */
-    expect(buildAutoRenewPayload({ ...base, params: { phoneNumber: '08031234567' } })).toBeNull();
-    expect(buildAutoRenewPayload({ ...base, params: { network: 'MTN' } })).toBeNull();
-
-    // Data needs a plan on top of the airtime fields.
-    expect(
-      buildAutoRenewPayload({
-        ...base,
-        billerKind: 'data',
-        params: { network: 'MTN', phoneNumber: '08031234567' },
-      }),
-    ).toBeNull();
-    expect(
-      buildAutoRenewPayload({
-        ...base,
-        billerKind: 'data',
-        params: { network: 'MTN', phoneNumber: '08031234567', planId: 'mtn-1gb' },
-      }),
-    ).toBeTruthy();
-
     // Cable needs provider + bouquet + smartcard.
     expect(
       buildAutoRenewPayload({
@@ -140,5 +175,108 @@ describe('buildAutoRenewPayload', () => {
   it('handles a kobo amount without losing precision', () => {
     expect(buildAutoRenewPayload({ ...base, amount: 1500.5 })!.amount).toBe('1500.50');
     expect(buildAutoRenewPayload({ ...base, amount: 999.99 })!.amount).toBe('999.99');
+  });
+});
+
+/* ── The authorisation the create route was never given ────────────────────────── */
+
+describe('createAutoRenewSubscription', () => {
+  const payload = buildAutoRenewPayload({
+    billerKind: 'electricity',
+    name: 'Eko prepaid',
+    amount: 5000,
+    frequency: 'monthly',
+    params: { provider: 'eko', meterNumber: '04123456789', meterType: 'prepaid' },
+    purchasedAt: new Date('2026-03-10T09:00:00Z'),
+  })!;
+
+  it('sends the PIN, because the create route is behind requirePinForDebit', () => {
+    /*
+     * THE BUG. `POST /api/subscriptions` runs `requirePinForDebit`, and the call was
+     *
+     *     api.post('/api/subscriptions', payload)
+     *
+     * with no `pin` and no `biometricAuthorization`. `checkPinForDebit` reaches step 4 — "a PIN
+     * exists but none was supplied" — and answers 400 PIN_REQUIRED. Every time, on every
+     * screen. The empty `catch {}` at the call site meant a 100% failure rate was invisible,
+     * which is the whole of "subscription is not connected properly".
+     */
+    const post = vi.fn().mockResolvedValue({});
+    const mintGrant = vi.fn();
+
+    return createAutoRenewSubscription({ payload, pin: '1234', mintGrant, post }).then((r) => {
+      expect(r).toEqual({ ok: true });
+      expect(post).toHaveBeenCalledTimes(1);
+      const body = post.mock.calls[0][0];
+      expect(body.pin, 'the create route refuses a request with no PIN').toBe('1234');
+      // The whole payload still goes with it.
+      expect(body.billerKind).toBe('electricity');
+      expect(body.nextPaymentDate).toBe(payload.nextPaymentDate);
+      // No OS prompt when a PIN is available.
+      expect(mintGrant).not.toHaveBeenCalled();
+    });
+  });
+
+  it('mints a FRESH biometric grant, because the purchase burned the first one', async () => {
+    /*
+     * A grant is single-use — `consumeTxnBiometricGrant` destroys it on presentation, correct
+     * or not. So the nonce that authorised the purchase cannot authorise the mandate, and
+     * re-presenting it would fail exactly as sending nothing did.
+     */
+    const post = vi.fn().mockResolvedValue({});
+    const mintGrant = vi.fn().mockResolvedValue('fresh-nonce');
+
+    const r = await createAutoRenewSubscription({ payload, mintGrant, post });
+    expect(r).toEqual({ ok: true });
+    expect(post.mock.calls[0][0].biometricAuthorization).toBe('fresh-nonce');
+    expect(post.mock.calls[0][0].pin).toBeUndefined();
+  });
+
+  it('binds the grant to the amount the request actually carries', async () => {
+    /*
+     * The server re-checks it: a grant minted for one figure does not authorise another. Asked
+     * for with a re-derived or rounded total, the comparison would fail on a perfectly
+     * legitimate mandate.
+     */
+    const mintGrant = vi.fn().mockResolvedValue('n');
+    await createAutoRenewSubscription({
+      payload,
+      mintGrant,
+      post: vi.fn().mockResolvedValue({}),
+    });
+    expect(mintGrant).toHaveBeenCalledWith(5000, expect.any(String));
+    // Named for the standing permission, not for the payment already made.
+    expect(mintGrant.mock.calls[0][1]).toMatch(/repeat/i);
+  });
+
+  it('reports a cancelled biometric prompt instead of failing silently', async () => {
+    const post = vi.fn();
+    const r = await createAutoRenewSubscription({
+      payload,
+      mintGrant: vi.fn().mockResolvedValue(null),
+      post,
+    });
+    expect(r.ok).toBe(false);
+    // Nothing was sent, so nothing can have half-happened.
+    expect(post).not.toHaveBeenCalled();
+    // And the customer is told the purchase stands.
+    expect((r as { reason: string }).reason).toMatch(/payment went through/i);
+  });
+
+  it('never throws, and always says why — the purchase has already succeeded', async () => {
+    /*
+     * Both halves matter. Throwing would report a failed repeat as a failed purchase, which is
+     * why the original `catch {}` was written. Returning nothing was the other extreme: it hid
+     * the defect for as long as it existed. An outcome the caller can SHOW is the fix.
+     */
+    const r = await createAutoRenewSubscription({
+      payload,
+      pin: '1234',
+      mintGrant: vi.fn(),
+      post: vi.fn().mockRejectedValue(new Error('400 PIN_REQUIRED')),
+    });
+    expect(r.ok).toBe(false);
+    expect((r as { reason: string }).reason).toBeTruthy();
+    expect((r as { reason: string }).reason).toMatch(/payment went through/i);
   });
 });

@@ -26,8 +26,6 @@ import { detectNetwork, isCompleteNigerianMsisdn, networkLabel } from '@workspac
 import { ProviderMark } from '@/components/ProviderMark';
 import { useAuth } from '@/context/AuthContext';
 import { recentRecipients, formatNgPhone } from '@/lib/recentRecipients';
-import { AutoRenewToggle } from '@/components/AutoRenewToggle';
-import { buildAutoRenewPayload, type AutoRenewFrequency } from '@/lib/autoRenew';
 import { NETWORK_BRANDS } from '@/lib/providerBrands';
 import { UnconfirmedDebit } from '@/components/UnconfirmedDebit';
 import { PurchaseResult } from '@/components/PurchaseResult';
@@ -164,8 +162,6 @@ export default function AirtimeScreen() {
    * remembered between visits — a recurring debit has to be chosen deliberately each time it
    * is set up, not inherited from a previous purchase.
    */
-  const [autoRenew, setAutoRenew] = useState(false);
-  const [autoRenewFrequency, setAutoRenewFrequency] = useState<AutoRenewFrequency>('monthly');
 
   /*
    * The balance, shown as the funding source on the review sheet.
@@ -219,31 +215,6 @@ export default function AirtimeScreen() {
     // One key for this intent, minted before anything is sent. See `purchaseKey`.
     setPurchaseKey(`airtime-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`);
     setReviewOpen(true);
-  };
-
-  /**
-   * Create the recurring subscription behind an auto-renew toggle.
-   *
-   * Never throws: the purchase it follows has already succeeded, and a failure to set up the
-   * repeat must not be reported as a failure to buy. The customer can always set it up from
-   * Subscriptions, so the cost of a silent miss here is low and the cost of a false error is
-   * a customer who thinks their airtime did not arrive.
-   */
-  const createAutoRenew = async () => {
-    const payload = buildAutoRenewPayload({
-      billerKind: 'airtime',
-      name: `${network ? networkLabel(network as any) : 'Airtime'} airtime`,
-      amount: parseFloat(amount || '0'),
-      frequency: autoRenewFrequency,
-      params: { network: network ?? '', phoneNumber },
-    });
-    if (!payload) return;
-    try {
-      await api.post('/api/subscriptions', payload, { idempotencyKey: newIdempotencyKey() });
-      void queryClient.invalidateQueries({ queryKey: ['subscriptions'] });
-    } catch {
-      // Deliberately silent — see the docblock.
-    }
   };
 
   /**
@@ -304,10 +275,6 @@ export default function AirtimeScreen() {
        * successful airtime purchase into an error, so it surfaces as a note on the result
        * rather than replacing it.
        */
-      if (autoRenew && shouldCelebrate(purchaseOutcome)) {
-        await createAutoRenew();
-      }
-
       setReceiptTx(result as PurchaseResponse);
       setOutcome(purchaseOutcome);
     } catch (err: unknown) {
@@ -502,27 +469,18 @@ export default function AirtimeScreen() {
 
         {error ? <Text style={[styles.errorText, { color: colors.destructive }]}>{error}</Text> : null}
         {/*
-          Offered at the moment the customer is buying, which is when they know they want it
-          monthly — not later, in a screen they have to go looking for.
+          ── NO AUTO-RENEW TOGGLE HERE, DELIBERATELY ───────────────────────────
+          Airtime cannot be scheduled. `POST /api/subscriptions` refuses it with
+          KIND_NOT_SCHEDULABLE (see SUBSCRIPTION_CREATABLE_KINDS) because airtime has no expiry
+          to protect against — there is no consequence for missing a payment, which is the whole
+          point of a standing instruction.
+
+          A toggle WAS offered here. It posted `billerKind: 'airtime'`, took the 400, and
+          discarded it in an empty catch — so the customer flipped the switch, paid for the
+          top-up, was told nothing, and no subscription was ever created. Removing the control
+          is the fix; `AutoRenewKind` in lib/autoRenew.ts now makes re-adding it a compile
+          error rather than a promise broken at runtime.
         */}
-        <AutoRenewToggle
-          enabled={autoRenew}
-          onToggle={setAutoRenew}
-          frequency={autoRenewFrequency}
-          onFrequencyChange={setAutoRenewFrequency}
-          amount={parseFloat(amount || '0')}
-          summary={
-            network && phoneNumber
-              ? `${networkLabel(network as any)} airtime to ${formatNgPhone(phoneNumber) || phoneNumber}`
-              : null
-          }
-          /* Hidden until there is something to repeat. */
-          unavailableReason={
-            !network || phoneNumber.replace(/\D/g, '').length !== 11 || !(parseFloat(amount || '0') > 0)
-              ? 'incomplete'
-              : null
-          }
-        />
 
         <Button title="Continue" onPress={handleBuy} loading={loading} size="lg" />
       </ScrollView>

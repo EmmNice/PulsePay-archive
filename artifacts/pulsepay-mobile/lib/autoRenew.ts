@@ -20,13 +20,31 @@
 
 export type AutoRenewFrequency = 'weekly' | 'monthly';
 
+/**
+ * The kinds the server will actually SCHEDULE.
+ *
+ * Mirrors `SUBSCRIPTION_CREATABLE_KINDS` in api-server/src/subscriptions/billerTarget.ts, which
+ * is deliberately narrower than the kinds it can BILL — existing airtime and data schedules stay
+ * readable and cancellable, but no new one can be created.
+ *
+ * Declared here, and used as the type of `billerKind` below, because the previous arrangement
+ * failed silently in the worst possible way: the airtime and data screens offered a "Repeat
+ * automatically" switch, posted `billerKind: 'airtime'`, and the create route answered
+ * 400 KIND_NOT_SCHEDULABLE — into an empty `catch {}`. The customer flipped the switch, paid,
+ * was told nothing, and no subscription existed. Making the union narrow turns that into a
+ * compile error at the call site instead of a promise broken at runtime.
+ */
+export const AUTO_RENEW_SCHEDULABLE_KINDS = ['cable', 'electricity'] as const;
+
+export type AutoRenewKind = (typeof AUTO_RENEW_SCHEDULABLE_KINDS)[number];
+
 /** What the server's `POST /api/subscriptions` expects for a delivering subscription. */
 export interface AutoRenewPayload {
   name: string;
   amount: string;
   frequency: AutoRenewFrequency;
   nextPaymentDate: string;
-  billerKind: 'airtime' | 'data' | 'cable' | 'electricity';
+  billerKind: AutoRenewKind;
   billerParams: Record<string, string>;
 }
 
@@ -62,7 +80,7 @@ export function firstRenewalDate(from: Date, frequency: AutoRenewFrequency): Dat
  * at all.
  */
 export function buildAutoRenewPayload(input: {
-  billerKind: AutoRenewPayload['billerKind'];
+  billerKind: AutoRenewKind;
   /** Human name for the subscription list. */
   name: string;
   amount: number;
@@ -86,11 +104,21 @@ export function buildAutoRenewPayload(input: {
     if (s) params[k] = s;
   }
 
+  /*
+   * Belt and braces behind the type.
+   *
+   * `AutoRenewKind` already makes an unschedulable kind a compile error, but this module is
+   * also reachable from JS callers and from a future screen written against a widened union.
+   * The server answers KIND_NOT_SCHEDULABLE either way; refusing here keeps a request that
+   * cannot succeed from being sent at all.
+   */
+  if (!(AUTO_RENEW_SCHEDULABLE_KINDS as readonly string[]).includes(input.billerKind)) {
+    return null;
+  }
+
   // The minimum each biller needs to be deliverable at all. Mirrors the server's
   // `resolveBillerTarget`; the server remains the authority.
-  const required: Record<AutoRenewPayload['billerKind'], string[]> = {
-    airtime: ['network', 'phoneNumber'],
-    data: ['network', 'phoneNumber', 'planId'],
+  const required: Record<AutoRenewKind, string[]> = {
     cable: ['provider', 'planName', 'smartcardNumber'],
     electricity: ['provider', 'meterNumber', 'meterType'],
   };
@@ -107,4 +135,126 @@ export function buildAutoRenewPayload(input: {
     billerKind: input.billerKind,
     billerParams: params,
   };
+}
+
+
+/**
+ * The first renewal date, as a date a person can read — "8 October".
+ *
+ * ## Why the toggle has to name it
+ *
+ * The reported complaint was "if I try to put automatic subscription for next month it doesn't
+ * work instead I pay immediately". Both halves of that sentence were true at once, and only one
+ * of them was a bug. The subscription was silently never created (that was the bug), and the
+ * payment on screen really is taken today — because auto-renew rides on a purchase the customer
+ * is already making, and the repeat begins one interval LATER.
+ *
+ * The old copy, "We'll debit ₦X from your wallet every month", never said when the first
+ * automatic one lands, so "every month" read as "instead of now" rather than "again from next
+ * month". Naming the date makes the two payments visibly distinct, which is the difference
+ * between a customer who understands what they agreed to and a customer who believes they were
+ * charged for something they scheduled.
+ *
+ * Formatted in Lagos time. A renewal date shown a day out because the device rendered a UTC
+ * instant in a different zone is the kind of small wrongness that makes people distrust the
+ * whole figure.
+ */
+export function describeFirstRenewal(from: Date, frequency: AutoRenewFrequency): string {
+  const d = firstRenewalDate(from, frequency);
+  return d.toLocaleDateString('en-NG', {
+    day: 'numeric',
+    month: 'long',
+    timeZone: 'Africa/Lagos',
+  });
+}
+
+
+/**
+ * Create the subscription behind the auto-renew toggle, WITH the authorisation the create
+ * route requires.
+ *
+ * ## The bug this function exists to end
+ *
+ * `POST /api/subscriptions` sits behind `requirePinForDebit`, exactly like the bill routes do.
+ * The bill screens learned that the hard way — app/electricity.tsx still carries the note "This
+ * screen had none, so every purchase was refused" — and then the auto-renew call was written
+ * without it and made the identical mistake one layer down:
+ *
+ *   api.post('/api/subscriptions', payload)   // no pin, no grant
+ *
+ * `checkPinForDebit` reaches step 4, "a PIN exists but none was supplied", and answers
+ * 400 PIN_REQUIRED. Every single time. And the call site wrapped it in `catch {}` on the
+ * reasoning that a failed repeat must not be reported as a failed purchase — which was sound,
+ * and which turned a 100% failure rate into something invisible. No customer who ever switched
+ * on "Repeat automatically" got a subscription, on any screen, and none of them were told.
+ * That is the whole of "subscription is not connected properly".
+ *
+ * ## Why the credential is re-presented rather than inherited
+ *
+ * A standing mandate is a second, larger permission than the one-off purchase it follows: it
+ * authorises debits on dates nobody is present for. The server is right to demand proof for it
+ * on its own terms, and there is no session-level "recently proved a PIN" shortcut to lean on —
+ * `requirePinForDebit` always wants a PIN or a live grant.
+ *
+ *   • PIN customers: the same PIN is presented again. It is correct (the purchase just
+ *     succeeded with it) so it costs no attempt from the lockout budget.
+ *   • Biometric customers: a grant is single-use and was destroyed by the purchase, so a fresh
+ *     one is minted. That raises a second OS prompt — named for what it authorises, not for the
+ *     payment already made — which is the honest cost of a separate standing permission. The
+ *     alternative is silently no subscription, which is what we are fixing.
+ *
+ * Never throws. The purchase has already gone through; the caller gets an outcome to SHOW,
+ * which is the other half of the fix — `catch {}` is what made this undiagnosable.
+ */
+export type AutoRenewSetupResult =
+  | { ok: true }
+  /**
+   * `reason` is customer-facing. `notAuthorised` covers a cancelled biometric prompt: the
+   * purchase stands, only the repeat was not set up.
+   */
+  | { ok: false; reason: string };
+
+export async function createAutoRenewSubscription(input: {
+  payload: AutoRenewPayload;
+  /** The PIN the purchase was authorised with, when it was a PIN rather than a biometric. */
+  pin?: string;
+  /** Raises a fresh biometric prompt when no PIN is available. Injected for testing. */
+  mintGrant: (amount: number, prompt: string) => Promise<string | null>;
+  post: (body: Record<string, unknown>) => Promise<unknown>;
+}): Promise<AutoRenewSetupResult> {
+  const { payload, pin, mintGrant, post } = input;
+  const amount = parseFloat(payload.amount);
+
+  let biometricAuthorization: string | null = null;
+  if (!pin) {
+    /*
+     * Bound to the SAME amount the request carries, because the server re-checks it: a grant
+     * minted for one figure does not authorise another. `payload.amount` is that figure.
+     */
+    biometricAuthorization = await mintGrant(
+      amount,
+      'Confirm the repeating payment you just set up',
+    );
+    if (!biometricAuthorization) {
+      return {
+        ok: false,
+        reason:
+          'Your payment went through, but the repeat was not set up because it was not confirmed.',
+      };
+    }
+  }
+
+  try {
+    await post({
+      ...payload,
+      ...(pin ? { pin } : {}),
+      ...(biometricAuthorization ? { biometricAuthorization } : {}),
+    });
+    return { ok: true };
+  } catch {
+    return {
+      ok: false,
+      reason: 'Your payment went through, but we could not set up the repeat.',
+    };
+  }
 }

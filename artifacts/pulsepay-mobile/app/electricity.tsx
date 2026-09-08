@@ -20,7 +20,13 @@ import { FormInput } from '@/components/FormInput';
 import { Button } from '@/components/Button';
 import { CheckoutSheet } from '@/components/CheckoutSheet';
 import { AutoRenewToggle } from '@/components/AutoRenewToggle';
-import { buildAutoRenewPayload, type AutoRenewFrequency } from '@/lib/autoRenew';
+import {
+  buildAutoRenewPayload,
+  createAutoRenewSubscription,
+  describeFirstRenewal,
+  type AutoRenewFrequency,
+} from '@/lib/autoRenew';
+import { attemptTxnBiometricAuthorization } from '@/lib/biometricPinAuth';
 import { CustomerVerifyBar } from '@/components/CustomerVerifyBar';
 import { ProviderMark } from '@/components/ProviderMark';
 import { DISCO_BRANDS } from '@/lib/providerBrands';
@@ -130,6 +136,15 @@ export default function ElectricityScreen() {
   const [autoRenew, setAutoRenew] = useState(false);
   const [autoRenewFrequency, setAutoRenewFrequency] = useState<AutoRenewFrequency>('monthly');
   /*
+   * Why the repeat did not get set up, when it did not.
+   *
+   * Shown on the receipt rather than swallowed. The purchase succeeded, so this cannot be an
+   * error screen — but a customer who switched on "Repeat automatically" and got nothing must
+   * be told, or they find out when the power goes off next month. The previous `catch {}` is
+   * why a 100% failure rate went unnoticed; see `createAutoRenewSubscription`.
+   */
+  const [autoRenewError, setAutoRenewError] = useState('');
+  /*
    * The balance, shown as the funding source on the review sheet. Same ['wallet'] key
    * the dashboard uses, so it is served from cache on a warm app.
    */
@@ -162,10 +177,15 @@ export default function ElectricityScreen() {
    * Create the recurring subscription behind the auto-renew toggle.
    *
    * Never throws: the purchase it follows has already succeeded, and a failure to set up the
-   * repeat must not be reported as a failure to buy. The customer can always set one up from
-   * Subscriptions, so a silent miss costs little and a false error costs trust in the purchase.
+   * repeat must not be reported as a failure to buy. But it is no longer SILENT — the outcome
+   * is recorded and shown on the receipt. A repeat that quietly never existed is the defect
+   * being fixed here, and the empty catch was what hid it.
+   *
+   * Takes the step-up the purchase was authorised with: the create route is behind
+   * `requirePinForDebit` and was being called with neither a PIN nor a grant, so it answered
+   * 400 every time. See `createAutoRenewSubscription`.
    */
-  const createAutoRenew = async () => {
+  const createAutoRenew = async (pin?: string) => {
     const payload = buildAutoRenewPayload({
       billerKind: 'electricity',
       name: `${disco ?? 'Electricity'} ${meterType}`.trim(),
@@ -173,13 +193,22 @@ export default function ElectricityScreen() {
       frequency: autoRenewFrequency,
       params: { provider: disco ?? '', meterNumber, meterType },
     });
-    if (!payload) return;
-    try {
-      await api.post('/api/subscriptions', payload, { idempotencyKey: newIdempotencyKey() });
-      void queryClient.invalidateQueries({ queryKey: ['subscriptions'] });
-    } catch {
-      // Deliberately silent — see the docblock.
+    if (!payload) {
+      setAutoRenewError('Your payment went through, but the repeat could not be set up.');
+      return;
     }
+    const result = await createAutoRenewSubscription({
+      payload,
+      pin,
+      mintGrant: async (amt, prompt) => {
+        const grant = await attemptTxnBiometricAuthorization('transfer', prompt, amt);
+        return grant.ok ? grant.nonce : null;
+      },
+      post: (body) =>
+        api.post('/api/subscriptions', body, { idempotencyKey: newIdempotencyKey() }),
+    });
+    if (result.ok) void queryClient.invalidateQueries({ queryKey: ['subscriptions'] });
+    else setAutoRenewError(result.reason);
   };
 
   const submitPayment = async (pin?: string, biometricAuthorization?: string) => {
@@ -215,7 +244,13 @@ export default function ElectricityScreen() {
        * first would leave a monthly commitment for a payment that never happened.
        */
       if (autoRenew && shouldCelebrate(purchaseOutcome)) {
-        await createAutoRenew();
+        /*
+         * The purchase's own PIN is handed on, because the create route demands its own proof
+         * and a session-level "recently verified" shortcut does not exist for it. When the
+         * purchase was authorised biometrically there is no PIN to pass and the grant is
+         * already spent, so a fresh one is minted inside.
+         */
+        await createAutoRenew(pin);
       }
 
       setReceiptTx(res);
@@ -254,6 +289,24 @@ export default function ElectricityScreen() {
   if (outcome) {
     return (
       <PurchaseResult outcome={outcome} transaction={receiptTx}>
+        {/*
+          Stated on the receipt, not raised as an error.
+          The money moved and the meter was vended — this is the one thing that did NOT
+          happen, and the customer needs to know before they rely on it next month.
+        */}
+        {autoRenewError ? (
+          <View
+            style={[
+              styles.autoRenewNotice,
+              { backgroundColor: colors.card, borderColor: colors.border, borderRadius: colors.radius },
+            ]}
+          >
+            <Feather name="alert-circle" size={15} color={colors.mutedForeground} />
+            <Text style={[styles.autoRenewNoticeText, { color: colors.mutedForeground }]}>
+              {autoRenewError} You can set it up from Subscriptions.
+            </Text>
+          </View>
+        ) : null}
         {token ? (
           <View style={[styles.tokenBox, { backgroundColor: colors.card, borderColor: colors.border, borderRadius: colors.radius }]}>
             <Text style={[styles.tokenLabel, { color: colors.mutedForeground }]}>Your token</Text>
@@ -392,6 +445,7 @@ export default function ElectricityScreen() {
           frequency={autoRenewFrequency}
           onFrequencyChange={setAutoRenewFrequency}
           amount={parseFloat(amount || '0')}
+          firstRenewal={describeFirstRenewal(new Date(), autoRenewFrequency)}
           summary={disco && meterNumber ? `${disco} · meter ${meterNumber}` : null}
           unavailableReason={!disco || !meterNumber || !meterType || !(parseFloat(amount || '0') > 0) ? 'incomplete' : null}
         />
@@ -534,6 +588,21 @@ const styles = StyleSheet.create({
   successIcon: { width: 100, height: 100, borderRadius: 50, alignItems: 'center', justifyContent: 'center', marginBottom: 8 },
   successTitle: { fontFamily: 'Outfit_700Bold', fontSize: 26, letterSpacing: -0.5 },
   tokenBox: { width: '100%', padding: 16, alignItems: 'center', borderWidth: 1 },
+  autoRenewNotice: {
+    width: '100%',
+    padding: 14,
+    borderWidth: 1,
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 10,
+    marginTop: 12,
+  },
+  autoRenewNoticeText: {
+    flex: 1,
+    fontFamily: 'PlusJakartaSans_400Regular',
+    fontSize: 12.5,
+    lineHeight: 18,
+  },
   tokenLabel: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13, marginBottom: 4 },
   token: { fontFamily: 'Outfit_700Bold', fontSize: 20, letterSpacing: 2 },
 });

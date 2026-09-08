@@ -19,7 +19,13 @@ import { FormInput } from '@/components/FormInput';
 import { Button } from '@/components/Button';
 import { CheckoutSheet } from '@/components/CheckoutSheet';
 import { AutoRenewToggle } from '@/components/AutoRenewToggle';
-import { buildAutoRenewPayload, type AutoRenewFrequency } from '@/lib/autoRenew';
+import {
+  buildAutoRenewPayload,
+  createAutoRenewSubscription,
+  describeFirstRenewal,
+  type AutoRenewFrequency,
+} from '@/lib/autoRenew';
+import { attemptTxnBiometricAuthorization } from '@/lib/biometricPinAuth';
 import { CustomerVerifyBar } from '@/components/CustomerVerifyBar';
 import { useUtilityFee } from '@/hooks/useUtilityFee';
 import { useBillerCatalogue, packageName } from '@/hooks/useBillerCatalogue';
@@ -158,6 +164,12 @@ export default function CableScreen() {
   const [autoRenew, setAutoRenew] = useState(false);
   const [autoRenewFrequency, setAutoRenewFrequency] = useState<AutoRenewFrequency>('monthly');
   /*
+   * Why the repeat did not get set up, when it did not. Shown on the receipt rather than
+   * swallowed — see `createAutoRenewSubscription` for why the previous `catch {}` hid a 100%
+   * failure rate.
+   */
+  const [autoRenewError, setAutoRenewError] = useState('');
+  /*
    * The balance, shown as the funding source on the review sheet. Same ['wallet'] key
    * the dashboard uses, so it is served from cache on a warm app.
    */
@@ -187,10 +199,15 @@ export default function CableScreen() {
    * Create the recurring subscription behind the auto-renew toggle.
    *
    * Never throws: the purchase it follows has already succeeded, and a failure to set up the
-   * repeat must not be reported as a failure to buy. The customer can always set one up from
-   * Subscriptions, so a silent miss costs little and a false error costs trust in the purchase.
+   * repeat must not be reported as a failure to buy. But it is no longer SILENT — the outcome
+   * is shown on the receipt. Cable is the case where a missing repeat is felt hardest: the
+   * bouquet simply lapses, and the customer believed it was handled.
+   *
+   * Takes the step-up the purchase was authorised with: the create route is behind
+   * `requirePinForDebit` and was being called with neither a PIN nor a grant, so it answered
+   * 400 every time. See `createAutoRenewSubscription`.
    */
-  const createAutoRenew = async () => {
+  const createAutoRenew = async (pin?: string) => {
     const payload = buildAutoRenewPayload({
       billerKind: 'cable',
       // The subscription's NAME is read by a human in Subscriptions, so it gets the display
@@ -200,13 +217,22 @@ export default function CableScreen() {
       frequency: autoRenewFrequency,
       params: { provider: provider ?? '', planName, smartcardNumber },
     });
-    if (!payload) return;
-    try {
-      await api.post('/api/subscriptions', payload, { idempotencyKey: newIdempotencyKey() });
-      void queryClient.invalidateQueries({ queryKey: ['subscriptions'] });
-    } catch {
-      // Deliberately silent — see the docblock.
+    if (!payload) {
+      setAutoRenewError('Your payment went through, but the repeat could not be set up.');
+      return;
     }
+    const result = await createAutoRenewSubscription({
+      payload,
+      pin,
+      mintGrant: async (amt, prompt) => {
+        const grant = await attemptTxnBiometricAuthorization('transfer', prompt, amt);
+        return grant.ok ? grant.nonce : null;
+      },
+      post: (body) =>
+        api.post('/api/subscriptions', body, { idempotencyKey: newIdempotencyKey() }),
+    });
+    if (result.ok) void queryClient.invalidateQueries({ queryKey: ['subscriptions'] });
+    else setAutoRenewError(result.reason);
   };
 
   const submitPayment = async (pin?: string, biometricAuthorization?: string) => {
@@ -235,7 +261,8 @@ export default function CableScreen() {
        * first would leave a monthly commitment for a payment that never happened.
        */
       if (autoRenew && shouldCelebrate(purchaseOutcome)) {
-        await createAutoRenew();
+        // The purchase's own PIN is handed on; the create route demands its own proof.
+        await createAutoRenew(pin);
       }
 
       setReceiptTx(res);
@@ -274,7 +301,28 @@ export default function CableScreen() {
   const providerLabel = PROVIDERS.find((p) => p.id === provider)?.label ?? provider;
 
   if (outcome) {
-    return <PurchaseResult outcome={outcome} transaction={receiptTx} />;
+    return (
+      <PurchaseResult outcome={outcome} transaction={receiptTx}>
+        {/*
+          Stated on the receipt, not raised as an error. The bouquet was paid for; the repeat
+          is the one thing that did not happen, and silence here is how a customer discovers
+          it when the subscription lapses.
+        */}
+        {autoRenewError ? (
+          <View
+            style={[
+              styles.autoRenewNotice,
+              { backgroundColor: colors.card, borderColor: colors.border, borderRadius: colors.radius },
+            ]}
+          >
+            <Feather name="alert-circle" size={15} color={colors.mutedForeground} />
+            <Text style={[styles.autoRenewNoticeText, { color: colors.mutedForeground }]}>
+              {autoRenewError} You can set it up from Subscriptions.
+            </Text>
+          </View>
+        ) : null}
+      </PurchaseResult>
+    );
   }
 
   const packages = catalogue.packagesFor(provider);
@@ -489,6 +537,7 @@ export default function CableScreen() {
           frequency={autoRenewFrequency}
           onFrequencyChange={setAutoRenewFrequency}
           amount={planAmount}
+          firstRenewal={describeFirstRenewal(new Date(), autoRenewFrequency)}
           summary={planName && smartcardNumber ? `${providerLabel} ${planLabel} on ${smartcardNumber}` : null}
           unavailableReason={!provider || !planName || !smartcardNumber || !(planAmount > 0) ? 'incomplete' : null}
         />
@@ -585,6 +634,21 @@ export default function CableScreen() {
 }
 
 const styles = StyleSheet.create({
+  autoRenewNotice: {
+    width: '100%',
+    padding: 14,
+    borderWidth: 1,
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 10,
+    marginTop: 12,
+  },
+  autoRenewNoticeText: {
+    flex: 1,
+    fontFamily: 'PlusJakartaSans_400Regular',
+    fontSize: 12.5,
+    lineHeight: 18,
+  },
   flex: { flex: 1 },
   header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 20, paddingBottom: 16, borderBottomWidth: StyleSheet.hairlineWidth },
   back: { padding: 4 },

@@ -20,8 +20,6 @@ import { describePinOutcome } from '@/lib/pinOutcome';
 import { FormInput } from '@/components/FormInput';
 import { Button } from '@/components/Button';
 import { CheckoutSheet } from '@/components/CheckoutSheet';
-import { AutoRenewToggle } from '@/components/AutoRenewToggle';
-import { buildAutoRenewPayload, type AutoRenewFrequency } from '@/lib/autoRenew';
 import { PhoneBillerBar } from '@/components/PhoneBillerBar';
 import { DataBundleSheet, describePlan, planPricing } from '@/components/DataBundleSheet';
 import {
@@ -184,8 +182,6 @@ export default function DataPlansScreen() {
    * Standing permission to buy this again on a schedule. Off by default and never remembered
    * between visits — a recurring debit must be chosen deliberately each time it is set up.
    */
-  const [autoRenew, setAutoRenew] = useState(false);
-  const [autoRenewFrequency, setAutoRenewFrequency] = useState<AutoRenewFrequency>('monthly');
   /*
    * The balance, shown as the funding source on the review sheet. Same ['wallet'] key
    * the dashboard uses, so it is served from cache on a warm app.
@@ -307,30 +303,6 @@ export default function DataPlansScreen() {
    * `requirePinForDebit`, so without a PIN it always refused. See lib/pinOutcome.ts.
    */
 
-  /**
-   * Create the recurring subscription behind the auto-renew toggle.
-   *
-   * Never throws: the purchase it follows has already succeeded, and a failure to set up the
-   * repeat must not be reported as a failure to buy. The customer can always set one up from
-   * Subscriptions, so a silent miss costs little and a false error costs trust in the purchase.
-   */
-  const createAutoRenew = async () => {
-    const payload = buildAutoRenewPayload({
-      billerKind: 'data',
-      name: `${network ? networkLabel(network as any) : 'Data'} ${chosenPlan?.size ?? ''} data`.trim(),
-      amount: chosenPlan ? chosenPlan.price : 0,
-      frequency: autoRenewFrequency,
-      params: { network: network ?? '', phoneNumber, planId: chosenPlan?.planId ?? '' },
-    });
-    if (!payload) return;
-    try {
-      await api.post('/api/subscriptions', payload, { idempotencyKey: newIdempotencyKey() });
-      void queryClient.invalidateQueries({ queryKey: ['subscriptions'] });
-    } catch {
-      // Deliberately silent — see the docblock.
-    }
-  };
-
   const submitPurchase = async (pin?: string, biometricAuthorization?: string) => {
     setPinError('');
     setLoading(true);
@@ -367,10 +339,6 @@ export default function DataPlansScreen() {
        * Set up the repeat, now that this purchase has actually gone through. Creating it
        * first would leave a monthly commitment for a payment that never happened.
        */
-      if (autoRenew && shouldCelebrate(purchaseOutcome)) {
-        await createAutoRenew();
-      }
-
       setReceiptTx(result as PurchaseResponse);
       setOutcome(purchaseOutcome);
     } catch (err: unknown) {
@@ -623,15 +591,18 @@ export default function DataPlansScreen() {
           },
         ]}
       >
-          <AutoRenewToggle
-            enabled={autoRenew}
-            onToggle={setAutoRenew}
-            frequency={autoRenewFrequency}
-            onFrequencyChange={setAutoRenewFrequency}
-            amount={chosenPlan ? (chosenPlan.payable ?? chosenPlan.price) : 0}
-            summary={chosenPlan && phoneNumber ? `${chosenPlan.size} to ${formatNgPhone(phoneNumber) || phoneNumber}` : null}
-            unavailableReason={!network || !chosenPlan || phoneNumber.replace(/\D/g, '').length !== 11 ? 'incomplete' : null}
-          />
+          {/*
+            ── NO AUTO-RENEW TOGGLE HERE, DELIBERATELY ─────────────────────────
+            Data cannot be scheduled. `POST /api/subscriptions` refuses it with
+            KIND_NOT_SCHEDULABLE (see SUBSCRIPTION_CREATABLE_KINDS): a plan id is a perishable
+            reference the provider can withdraw from sale between renewals, so a schedule built
+            on one is a standing instruction to buy something that may no longer exist.
+
+            A toggle WAS offered here. It posted `billerKind: 'data'`, took the 400, and
+            discarded it in an empty catch — so the customer paid for the bundle, was told
+            nothing, and no subscription was created. `AutoRenewKind` in lib/autoRenew.ts now
+            makes re-adding it a compile error.
+          */}
 
           {/*
             The button states the charge when there is one, and why it is unavailable when

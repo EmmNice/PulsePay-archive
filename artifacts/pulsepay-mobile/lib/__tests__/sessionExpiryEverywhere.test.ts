@@ -291,6 +291,32 @@ describe('Fin comes back with a new conversation, not the old one', () => {
     );
   });
 
+  it('marks the flag when the session is found dead at COLD START, not only in-app', () => {
+    /*
+     * The hole that kept this bug alive through a fix that looked complete.
+     *
+     * `onSessionExpired` fires on a 401 observed while the app is running. The report is
+     * "after many minutes and hour out from the app" — nobody is collecting 401s then. The
+     * session lapses server-side unobserved, the process is gone, and the expiry surfaces as
+     * a rejected `/api/auth/me` on the next launch. That branch cleared the credential and
+     * marked nothing, so the most common expiry of all was the one that left no flag, and
+     * every sign-in path afterwards correctly consumed a flag that was never set.
+     *
+     * Asserted inside the `shouldClearStoredSession` true-branch specifically. Anywhere else
+     * in `initAuth` would be wrong: the else-branch is "we could not ask" — a deploy, a dead
+     * network — where the session is very likely still alive and resetting Fin would throw
+     * away a conversation the customer is in the middle of.
+     */
+    const at = auth.indexOf('if (shouldClearStoredSession(err))');
+    expect(at).toBeGreaterThan(-1);
+    const trueBranch = auth.slice(at, auth.indexOf('} else {', at));
+    expect(trueBranch).toContain('await clearSession()');
+    expect(
+      trueBranch,
+      'a session found dead at launch is still an expiry: Fin must start fresh',
+    ).toContain('markFinNeedsFreshThread()');
+  });
+
   it('resets the thread on the far side of the next sign-in', () => {
     /*
      * It cannot be done at the moment of expiry: the conversation lives on the server and
@@ -328,11 +354,38 @@ describe('Fin comes back with a new conversation, not the old one', () => {
      */
     expect(auth).toContain('const settleAfterSignIn = useCallback(');
 
+    /*
+     * FOUR, not "at least three".
+     *
+     * The previous bound was `>= 3`, and that is precisely how the next hole shipped: the
+     * helper's own docblock names four sign-in paths — password, biometric, OTP challenge and
+     * device reactivation — and `reactivate` was the one that never called it. A lower bound
+     * that stops one short of the documented number cannot fail on the case it is meant to
+     * catch, so it is now an equality against the paths that actually exist.
+     *
+     * If a fifth way to complete a sign-in is added, this test is supposed to fail. Raising
+     * the number is the reminder to call the helper from it.
+     */
     const calls = [...auth.matchAll(/settleAfterSignIn\(\);/g)];
     expect(
       calls.length,
-      'every sign-in completion must settle up: password, biometric and OTP',
-    ).toBeGreaterThanOrEqual(3);
+      'every sign-in completion must settle up: password, biometric, OTP and reactivation',
+    ).toBe(4);
+
+    // Named individually, so a count that stays right while a call moves to the wrong
+    // function still fails. Each slice is the body from the declaration to the dependency
+    // array that closes its useCallback.
+    for (const fn of [
+      'const login = useCallback(',
+      'const biometricLogin = useCallback(',
+      'const verifyOtp = useCallback(',
+      'const reactivate = useCallback(',
+    ]) {
+      const start = auth.indexOf(fn);
+      expect(start, fn).toBeGreaterThan(-1);
+      const body = auth.slice(start, auth.indexOf('}, [', start));
+      expect(body, `${fn} must settle up on success`).toContain('settleAfterSignIn();');
+    }
 
     // Both halves live inside the helper, so no path can have one without the other.
     const helper = auth.slice(auth.indexOf('const settleAfterSignIn = useCallback('));
