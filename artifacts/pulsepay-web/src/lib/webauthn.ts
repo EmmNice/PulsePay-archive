@@ -30,7 +30,17 @@ import { apiRequest, ApiError } from "./queryClient";
 /** Mirrors the server's `WebauthnScope` — kept as its own literal union for the
  * same reason the server keeps it separate from the mobile `TxnBiometricScope`:
  * the two clients evolve independently even when their values happen to match. */
-export type WebauthnScope = "transfer" | "card_fund" | "card_reveal" | "card_terminate";
+export type WebauthnScope =
+  | "transfer"
+  | "card_fund"
+  /*
+   * Draining a card back to the wallet — its own scope, not part of `card_fund`. A grant
+   * the customer minted to put money ONTO a card must not silently authorise taking it
+   * off again; see the note on `TXN_BIOMETRIC_SCOPES` in the server's `biometricPin.ts`.
+   */
+  | "card_withdraw"
+  | "card_reveal"
+  | "card_terminate";
 
 export function isWebauthnSupported(): boolean {
   try {

@@ -125,10 +125,28 @@ describe('availability checks never touch the secret token', () => {
 describe('scope is a named, fixed set — mirroring the server', () => {
   const src = codeOnly(read('lib/biometricPinAuth.ts'));
 
-  it('matches the server literal for literal', () => {
-    expect(src).toContain(
-      'export type TxnBiometricScope = "transfer" | "card_fund" | "card_reveal" | "card_terminate";',
-    );
+  /** The server's `TXN_BIOMETRIC_SCOPES`, in order. Kept here so the two sets are compared. */
+  const SCOPES = ['transfer', 'card_fund', 'card_withdraw', 'card_reveal', 'card_terminate'];
+
+  it('carries exactly the server scope set, and no more', () => {
+    /*
+     * Was a single-line literal comparison against
+     * `"transfer" | "card_fund" | "card_reveal" | "card_terminate"`. That broke the moment
+     * `card_withdraw` was added and the union was reformatted across lines to carry the
+     * note explaining why it is separate from `card_fund`.
+     *
+     * Asserted per member and with a count instead. The property that matters is that the
+     * two sets are EQUAL — a scope the server does not know is a grant this client can
+     * never redeem, and a scope the server knows that the client omits is an action that
+     * silently loses biometric authorisation. Neither is expressible as one string
+     * comparison that also survives a comment being added.
+     */
+    const union = src.slice(src.indexOf('export type TxnBiometricScope'));
+    const declared = union.slice(0, union.indexOf(';'));
+    for (const scope of SCOPES) {
+      expect(declared, `missing ${scope}`).toContain(`"${scope}"`);
+    }
+    expect([...declared.matchAll(/"[a-z_]+"/g)]).toHaveLength(SCOPES.length);
   });
 });
 

@@ -12990,14 +12990,20 @@ export async function registerRoutes(
    * `enforceFraudControls` DOES get the amount, converted to naira, because the velocity
    * of a card being drained is exactly the signal it exists to see.
    *
-   * Not added here: `requirePinForDebit`. There is no `card_withdraw` scope in
-   * `TXN_BIOMETRIC_SCOPES`/`WEBAUTHN_SCOPES`, and inventing one without the matching
-   * client changes would silently downgrade every customer to typing a PIN. The value
-   * lands in the customer's own wallet and sending it anywhere else is already PIN-gated,
-   * so this is defence in depth rather than the primary control — worth doing as its own
-   * coordinated change.
+   * ── THE COORDINATED CHANGE THIS NOTE ASKED FOR ────────────────────────────────
+   *
+   * The previous note said: no `requirePinForDebit` here, because there is no
+   * `card_withdraw` scope and inventing one without the matching client changes would
+   * silently downgrade every customer to typing a PIN — "worth doing as its own
+   * coordinated change." This is that change. The scope now exists in
+   * `TXN_BIOMETRIC_SCOPES` and `WEBAUTHN_SCOPES`, and both clients collect the PIN.
+   *
+   * `card_withdraw` rather than reusing `transfer`, deliberately. A biometric or WebAuthn
+   * grant is scoped, and a grant the customer minted to fund a card or make a transfer
+   * must not silently authorise DRAINING a card. Those are opposite directions of money
+   * and they get different names.
    */
-  app.post("/api/cards/:cardId/withdraw", isAuthenticated, requireSignedRequestIfEnrolled(getUserId), checkSuspension, financialLimiter, idempotent("card.withdraw", fingerprintOf({ body: ["amountUsd", "amountNgn", "amount"], params: ["cardId"] })), enforceKycLimits, enforceComplianceLimits, enforceRecoveryRestriction(getUserId), enforceFraudControls("card.withdraw", cardWithdrawalAmountNgn), async (req: any, res) => {
+  app.post("/api/cards/:cardId/withdraw", isAuthenticated, requireSignedRequestIfEnrolled(getUserId), checkSuspension, financialLimiter, requirePinForDebit(getUserId, "card_withdraw"), idempotent("card.withdraw", fingerprintOf({ body: ["amountUsd", "amountNgn", "amount"], params: ["cardId"] })), enforceKycLimits, enforceComplianceLimits, enforceRecoveryRestriction(getUserId), enforceFraudControls("card.withdraw", cardWithdrawalAmountNgn), async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const { cardId } = req.params;
@@ -14253,7 +14259,25 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
   // nothing here, while its failure mode (a device whose Keystore never persisted
   // the secret is refused with "could not verify this device") was blocking
   // customers from their own savings. The PIN gate is the real control.
-  app.post("/api/vault/:id/deposit", isAuthenticated, idempotent("vault.deposit", fingerprintOf({ body: ["amount"], params: ["id"] })), checkSuspension, requireService("vault_enabled"), requireKycVerified, requireNoLockout, financialLimiter, enforceRecoveryRestriction(getUserId), async (req: any, res) => {
+  //
+  // ── AND UNTIL NOW THERE WAS NO PIN GATE ─────────────────────────────────────────
+  //
+  // The line above claimed one. There wasn't one. The mobile client has been asking the
+  // customer for their PIN before a vault deposit and sending it in the body as `pin`
+  // (app/vault-detail.tsx) — and this route never read it. So the customer typed a PIN,
+  // believed the deposit was authorised by it, and the server took the money on the
+  // strength of the session cookie alone.
+  //
+  // That is the worst shape this class of bug takes. A missing prompt is visible; a
+  // prompt whose answer is discarded is worse than none, because it buys the customer's
+  // trust without earning it. The same mistake was found and removed on card withdrawal
+  // once already (see the note on that route) — there the fix was to stop asking, because
+  // the action needed no PIN. Here the action does need one, so the fix is to check it.
+  //
+  // No client change: `pin` is already in the body. Scope "transfer" because a deposit
+  // moves money out of the spendable wallet, which is what that scope already covers on
+  // the vault WITHDRAW route directly below.
+  app.post("/api/vault/:id/deposit", isAuthenticated, idempotent("vault.deposit", fingerprintOf({ body: ["amount"], params: ["id"] })), checkSuspension, requireService("vault_enabled"), requireKycVerified, requireNoLockout, financialLimiter, enforceRecoveryRestriction(getUserId), requirePinForDebit(getUserId, "transfer"), async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const vaultId = parseInt(req.params.id);

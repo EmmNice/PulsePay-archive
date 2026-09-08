@@ -117,6 +117,20 @@ const TOKEN_BYTES = 32;
 export const TXN_BIOMETRIC_SCOPES = [
   "transfer",
   "card_fund",
+  /*
+   * Draining a card back to the wallet, and deliberately NOT folded into `card_fund`.
+   *
+   * A grant is what the customer authorised, and these two are opposite directions of
+   * money across the same boundary. A grant minted to put ₦50,000 ONTO a card must not
+   * silently authorise taking it off again — the whole reason scopes exist is that the
+   * customer saw one action described and agreed to that one.
+   *
+   * It is also not `transfer`, even though the note above says `transfer` covers "every
+   * wallet debit that sends value out". A card withdrawal is the opposite: it moves value
+   * INTO the wallet. It needs authorising because it is a money movement with an FX leg
+   * and a fee, not because the wallet is being emptied.
+   */
+  "card_withdraw",
   "card_reveal",
   "card_terminate",
 ] as const;

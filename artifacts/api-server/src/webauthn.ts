@@ -83,7 +83,9 @@ const ORIGIN =
  * into web's, when in practice a new web-only action and a new mobile-only
  * action are exactly as likely as a shared one.
  */
-export const WEBAUTHN_SCOPES = ["transfer", "card_fund", "card_reveal", "card_terminate"] as const;
+// Kept identical to TXN_BIOMETRIC_SCOPES in biometricPin.ts — see the note there on why
+// `card_withdraw` is its own scope rather than part of `card_fund` or `transfer`.
+export const WEBAUTHN_SCOPES = ["transfer", "card_fund", "card_withdraw", "card_reveal", "card_terminate"] as const;
 export type WebauthnScope = (typeof WEBAUTHN_SCOPES)[number];
 
 export function isWebauthnScope(value: unknown): value is WebauthnScope {

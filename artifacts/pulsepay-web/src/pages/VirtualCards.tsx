@@ -892,6 +892,14 @@ export default function VirtualCards() {
      * just chose and confirmed; the sheet collects the transaction PIN.
      */
     | { kind: "set-card-pin"; card: VirtualCard; newPin: string; summary: string }
+    /*
+     * Draining a card back to the wallet. `/api/cards/:id/withdraw` is now gated with
+     * `requirePinForDebit(getUserId, "card_withdraw")`; it used to take the money on the
+     * session cookie alone. A card withdrawal is a money movement with an FX leg and a
+     * fee, and it is the action that produced reversal debt when an issuer clawed one
+     * back — "it only goes to their own wallet" was never the whole story.
+     */
+    | { kind: "withdraw"; card: VirtualCard; amountUsd: number; summary: string }
   >(null);
   const [pinError, setPinError] = useState<string | null>(null);
   const [pinAttemptsLeft, setPinAttemptsLeft] = useState<number | null>(null);
@@ -1390,13 +1398,37 @@ export default function VirtualCards() {
   });
 
   const withdrawMutation = useMutation({
-    mutationFn: ({ cardId, amount }: { cardId: string; amount: number }) =>
-      apiRequest("POST", `/api/cards/${cardId}/withdraw`, { amountUsd: amount }, {
-        idempotencyKey: newIdempotencyKey(),
-      }).then((r) => r.json()),
+    /*
+     * The PIN travels WITH the withdrawal, never verified separately first — the server
+     * checks it once as part of the debit. `pin` and `webauthnAuthorization` are optional
+     * in the signature because exactly one of them is present: a customer who authorised
+     * with a passkey sends a grant instead of digits.
+     */
+    mutationFn: ({
+      cardId,
+      amount,
+      pin,
+      webauthnAuthorization,
+    }: {
+      cardId: string;
+      amount: number;
+      pin?: string;
+      webauthnAuthorization?: string;
+    }) =>
+      apiRequest(
+        "POST",
+        `/api/cards/${cardId}/withdraw`,
+        {
+          amountUsd: amount,
+          ...(pin ? { pin } : {}),
+          ...(webauthnAuthorization ? { webauthnAuthorization } : {}),
+        },
+        { idempotencyKey: newIdempotencyKey() },
+      ).then((r) => r.json()),
     onSuccess: (result) => {
       invalidate();
       setWithdrawAmt("");
+      closePinPrompt();
       /*
        * The withdraw route nests the card under `card` — unlike freeze/unfreeze/fund, which
        * spread it. This previously did `setView({ card: updated })` with the whole envelope,
@@ -1437,6 +1469,14 @@ export default function VirtualCards() {
        * moved the money, so "try again" is the one instruction that could cost them twice.
        */
       const code = e?.code ?? e?.body?.code;
+      /*
+       * A PIN rejection keeps the customer on the keypad with the attempt budget shown,
+       * rather than closing the sheet and reporting it as a failed withdrawal. Same
+       * handling the fund path already had — the route is PIN-gated now, so this path
+       * needs it too.
+       */
+      if (handlePinError(e, code)) return;
+      closePinPrompt();
       toast({
         title:
           code === "WITHDRAWAL_ALREADY_PENDING"
@@ -1568,6 +1608,16 @@ export default function VirtualCards() {
       return;
     }
 
+    if (pinAction.kind === "withdraw") {
+      withdrawMutation.mutate({
+        cardId: pinAction.card.cardId,
+        amount: pinAction.amountUsd,
+        ...(pin ? { pin } : {}),
+        ...(webauthnAuthorization ? { webauthnAuthorization } : {}),
+      });
+      return;
+    }
+
     if (pinAction.kind === "set-card-pin") {
       // `pin` here is the TRANSACTION PIN (authorisation); `newPin` is the card PIN.
       const { card: targetCard, newPin } = pinAction;
@@ -1677,9 +1727,11 @@ export default function VirtualCards() {
       confirming={
         pinAction?.kind === "fund"
           ? fundMutation.isPending
-          : pinAction?.kind === "set-card-pin"
-            ? cardPinLoading
-            : revealLoading
+          : pinAction?.kind === "withdraw"
+            ? withdrawMutation.isPending
+            : pinAction?.kind === "set-card-pin"
+              ? cardPinLoading
+              : revealLoading
       }
       error={pinError}
       attemptsLeft={pinAttemptsLeft}
@@ -1694,9 +1746,11 @@ export default function VirtualCards() {
       webauthnScope={
         pinAction?.kind === "fund"
           ? "card_fund"
-          : pinAction?.kind === "reveal"
-            ? "card_reveal"
-            : undefined
+          : pinAction?.kind === "withdraw"
+            ? "card_withdraw"
+            : pinAction?.kind === "reveal"
+              ? "card_reveal"
+              : undefined
       }
       onWebauthnAuthorized={(nonce) => submitPin(undefined, nonce)}
     />
@@ -2129,11 +2183,23 @@ export default function VirtualCards() {
               className="w-full h-11"
               variant="outline"
               disabled={!withdrawAmt || parseFloat(withdrawAmt) <= 0 || parseFloat(withdrawAmt) > parseFloat(card.balance) || withdrawMutation.isPending}
-              onClick={() => withdrawMutation.mutate({ cardId: card.cardId, amount: parseFloat(withdrawAmt) })}
+              /*
+                Opens the PIN sheet rather than withdrawing. The route is gated with
+                `requirePinForDebit(getUserId, "card_withdraw")`, so the money moves from
+                `submitPin`, not from here — see the `withdraw` variant on `pinAction`.
+              */
+              onClick={() =>
+                setPinAction({
+                  kind: "withdraw",
+                  card,
+                  amountUsd: parseFloat(withdrawAmt),
+                  summary: `Move $${parseFloat(withdrawAmt).toFixed(2)} from your card ending ${card.maskedNumber?.slice(-4) ?? "••••"} to your PulsePay wallet.`,
+                })
+              }
               data-testid="button-confirm-withdraw"
             >
               {withdrawMutation.isPending ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : <ArrowUpRight className="w-4 h-4 mr-2" />}
-              Withdraw to Wallet
+              Continue
             </Button>
           </div>
         </div>
