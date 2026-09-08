@@ -66,6 +66,22 @@ export const FX_SETTING_KEYS = [
   "fx_is_active",
   "fx_min_fund_ngn",
   "fx_max_fund_ngn",
+  /*
+   * ── THE OUTBOUND DIRECTION, CONFIGURED SEPARATELY ──────────────────────────
+   *
+   * Both are OPTIONAL and both default to their inbound counterpart above. That inheritance is
+   * the entire compatibility story: a deployment that never sets these behaves exactly as it did
+   * when one rate and one spread served both directions, so this change moves nobody's money
+   * until an operator decides it should.
+   *
+   * They exist because funding and withdrawal are not the same trade. Funding buys dollars at
+   * whatever the market asks; withdrawal sells dollars PulsePay already holds. Tying them to one
+   * spread meant a rate change made to price one direction correctly silently repriced the other
+   * in the opposite direction — widening the funding spread to cover a costlier purchase also
+   * widened what was deducted from a customer taking their own money out.
+   */
+  "fx_withdrawal_base_rate",
+  "fx_withdrawal_markup_rate",
 ] as const;
 
 export type FxSettingKey = (typeof FX_SETTING_KEYS)[number];
@@ -95,6 +111,29 @@ export interface FxConfig {
   source: "operator" | "env" | "fallback";
   updatedAt: Date | null;
   updatedBy: string | null;
+
+  /**
+   * Wholesale NGN per USD for the OUTBOUND direction — card back to wallet.
+   *
+   * Equal to `baseRate` unless the operator has set `fx_withdrawal_base_rate`. Always a number,
+   * never null, so no caller has to implement the inheritance rule a second time: the one place
+   * that decides "withdrawal falls back to funding" is `getFxConfig`, and everything downstream
+   * just reads a rate. A nullable field here would put that decision in every consumer, which is
+   * how `fx.ts` came to exist in the first place — four readers, four fallback chains, one of
+   * them a hardcoded 1650.
+   */
+  withdrawalBaseRate: number;
+  /** Spread applied to a withdrawal. Equal to `markupRate` unless separately configured. */
+  withdrawalMarkupRate: number;
+  /**
+   * Whether the outbound numbers are the operator's own or inherited from the inbound ones.
+   *
+   * Diagnostic, for the same reason `source` is: "the withdrawal rate I set is not being applied"
+   * has to be answerable without reading the table. `"inherited"` when NEITHER withdrawal key is
+   * set, `"operator"` as soon as either is — a half-configured direction is still a deliberate
+   * choice, and reporting it as inherited would hide the half that is live.
+   */
+  withdrawalRateSource: "operator" | "inherited";
 }
 
 export interface FxQuote {
@@ -147,7 +186,10 @@ export async function getFxConfig(exec: Executor): Promise<FxConfig> {
         updatedBy: cardSettings.updatedBy,
       })
       .from(cardSettings)
-      .where(sql`${cardSettings.key} IN ('fx_base_rate', 'fx_markup_rate', 'fx_is_active', 'fx_min_fund_ngn', 'fx_max_fund_ngn')`);
+      .where(sql`${cardSettings.key} IN (
+        'fx_base_rate', 'fx_markup_rate', 'fx_is_active', 'fx_min_fund_ngn', 'fx_max_fund_ngn',
+        'fx_withdrawal_base_rate', 'fx_withdrawal_markup_rate'
+      )`);
   } catch (e: any) {
     console.error("[CardFX] Could not read FX settings, falling back:", e?.message);
   }
@@ -177,6 +219,27 @@ export async function getFxConfig(exec: Executor): Promise<FxConfig> {
 
   const updatedRow = baseRow ?? get("fx_markup_rate");
 
+  /*
+   * ── THE OUTBOUND DIRECTION ──────────────────────────────────────────────────
+   *
+   * Each key falls back INDEPENDENTLY to its inbound counterpart, so setting only the withdrawal
+   * rate and leaving the withdrawal spread inherited is a valid, complete configuration. The
+   * alternative — treating the pair as all-or-nothing — would force an operator who only wants to
+   * change the rate to restate a spread they were happy with, and a restated value is a value that
+   * silently stops tracking the one it was copied from.
+   *
+   * `parsePositive` for the rate and a `>= 0` check for the spread, mirroring the inbound rules
+   * exactly: a zero rate is a misconfiguration, a zero spread is a legitimate choice to pass the
+   * wholesale rate through.
+   */
+  const withdrawalBaseRow = get("fx_withdrawal_base_rate");
+  const withdrawalMarkupRow = get("fx_withdrawal_markup_rate");
+
+  const operatorWithdrawalBase = parsePositive(withdrawalBaseRow?.value);
+  const rawWithdrawalMarkup = parseFloat(withdrawalMarkupRow?.value ?? "");
+  const operatorWithdrawalMarkup =
+    Number.isFinite(rawWithdrawalMarkup) && rawWithdrawalMarkup >= 0 ? rawWithdrawalMarkup : null;
+
   return {
     baseRate,
     markupRate,
@@ -187,6 +250,10 @@ export async function getFxConfig(exec: Executor): Promise<FxConfig> {
     source,
     updatedAt: updatedRow?.updatedAt ?? null,
     updatedBy: updatedRow?.updatedBy ?? null,
+    withdrawalBaseRate: operatorWithdrawalBase ?? baseRate,
+    withdrawalMarkupRate: operatorWithdrawalMarkup ?? markupRate,
+    withdrawalRateSource:
+      operatorWithdrawalBase !== null || operatorWithdrawalMarkup !== null ? "operator" : "inherited",
   };
 }
 
@@ -211,12 +278,25 @@ export function quoteNgnToUsd(config: FxConfig, amountNgn: number): FxQuote {
 }
 
 /**
- * Convert dollars back to naira at the WHOLESALE rate — no spread.
+ * Convert dollars back to naira at the FUNDING wholesale rate — no spread.
  *
  * Retained for REVERSALS, which must undo a conversion at the rate it originally
  * happened at, and for any caller that genuinely wants the wholesale figure. It is
  * NOT the customer-facing withdrawal calculation — that is `quoteUsdToNgn` below,
  * which applies the configured conversion fee.
+ *
+ * ## Why this deliberately does NOT use `withdrawalBaseRate`
+ *
+ * It reads like a USD → NGN conversion, so the outbound rate looks like the obvious fit. It is
+ * not. This function undoes an INBOUND conversion: a reversal has to return the naira the
+ * customer originally paid, at the rate they paid it. Applying the withdrawal rate would turn
+ * every reversal into a small unintended FX trade in whichever direction the two rates differ —
+ * and now that they can be configured independently, that difference is a number an operator sets
+ * on purpose rather than zero.
+ *
+ * `cards/reversal.ts` prefers the rate recorded on the original row (`fxBaseRate`) and only falls
+ * back to this. That fallback is for rows written before the rate was recorded, so it must remain
+ * the funding rate, which is what those rows were converted at.
  */
 export function usdToNgnAtBase(config: FxConfig, amountUsd: number): number {
   return parseFloat((amountUsd * config.baseRate).toFixed(2));
@@ -242,11 +322,19 @@ export interface UsdToNgnQuote {
  *
  * ## Where the numbers come from
  *
- * Both the rate and the fee come from the same admin-configured `card_settings` rows
- * that `getFxConfig` reads and that `quoteNgnToUsd` uses for the inbound direction —
- * `fx_base_rate` and `fx_markup_rate`. There is deliberately no second rate, no
- * withdrawal-specific rate and no customer-supplied rate: the admin panel is the only
- * place a rate is set, in either direction.
+ * `config.withdrawalBaseRate` and `config.withdrawalMarkupRate` — the OUTBOUND pair, which
+ * `getFxConfig` resolves from `fx_withdrawal_base_rate` / `fx_withdrawal_markup_rate` and falls
+ * back to the inbound `fx_base_rate` / `fx_markup_rate` when the operator has not set them.
+ *
+ * This function used to read the inbound pair directly, and the docblock here used to say there
+ * was "deliberately no second rate, no withdrawal-specific rate". That was true and is no longer:
+ * funding buys dollars and withdrawal sells dollars PulsePay already holds, so one spread priced
+ * one direction correctly and the other by accident. The admin panel is still the ONLY place
+ * either rate is set, and there is still no customer-supplied rate — what changed is that the two
+ * directions can now be priced apart, and default to identical until they are.
+ *
+ * There is still exactly one reader per direction. Nothing outside this module multiplies by a
+ * rate; that discipline is why `fx.ts` exists.
  *
  * ## Why the fee is deducted rather than folded into the rate
  *
@@ -266,8 +354,8 @@ export interface UsdToNgnQuote {
  * pricing decision, recorded here so it is visible rather than discovered.
  */
 export function quoteUsdToNgn(config: FxConfig, amountUsd: number): UsdToNgnQuote {
-  const grossNgn = parseFloat((amountUsd * config.baseRate).toFixed(2));
-  const feeNgn = parseFloat((grossNgn * config.markupRate).toFixed(2));
+  const grossNgn = parseFloat((amountUsd * config.withdrawalBaseRate).toFixed(2));
+  const feeNgn = parseFloat((grossNgn * config.withdrawalMarkupRate).toFixed(2));
   // Never hand back a negative amount: a markup above 100% would be a configuration
   // error, and the safe reading of it is "no proceeds", not "the customer owes us".
   const amountNgn = parseFloat(Math.max(0, grossNgn - feeNgn).toFixed(2));
@@ -276,9 +364,17 @@ export function quoteUsdToNgn(config: FxConfig, amountUsd: number): UsdToNgnQuot
     grossNgn,
     feeNgn,
     amountNgn,
-    baseRate: config.baseRate,
-    markupRate: config.markupRate,
-    effectiveRate: amountUsd > 0 ? parseFloat((amountNgn / amountUsd).toFixed(4)) : config.baseRate,
+    /*
+     * The OUTBOUND pair is reported, not the inbound one, because these two fields are what the
+     * withdrawal's `card_transactions` row stores in `fx_base_rate` / `fx_markup_rate`
+     * (`cards/withdrawal.ts`). A row that recorded the funding rate while the customer was paid at
+     * the withdrawal rate would make the ledger disagree with the money — and it is the row a
+     * reversal later reads to decide what to give back.
+     */
+    baseRate: config.withdrawalBaseRate,
+    markupRate: config.withdrawalMarkupRate,
+    effectiveRate:
+      amountUsd > 0 ? parseFloat((amountNgn / amountUsd).toFixed(4)) : config.withdrawalBaseRate,
   };
 }
 
@@ -368,26 +464,34 @@ export function validateFxSetting(key: string, value: unknown): { ok: boolean; e
   if (raw === "") return { ok: false, error: `${key} cannot be empty` };
 
   switch (key) {
-    case "fx_base_rate": {
+    /*
+     * The inbound and outbound rates share their rules, and share them by falling through rather
+     * than by a second copy of the bounds. A withdrawal rate validated more loosely than a funding
+     * rate is a hole with the same shape as the original defect this function exists to close —
+     * and two copies of "100 to 100,000" would be two things to keep in step.
+     */
+    case "fx_base_rate":
+    case "fx_withdrawal_base_rate": {
       const n = parseFloat(raw);
-      if (!Number.isFinite(n)) return { ok: false, error: "fx_base_rate must be a number" };
-      if (n <= 0) return { ok: false, error: "fx_base_rate must be greater than zero" };
+      if (!Number.isFinite(n)) return { ok: false, error: `${key} must be a number` };
+      if (n <= 0) return { ok: false, error: `${key} must be greater than zero` };
       if (n < 100 || n > 100_000) {
         return {
           ok: false,
-          error: `fx_base_rate of ${n} looks like a slipped decimal point — expected NGN per USD (e.g. 1650). Refusing values outside 100–100,000.`,
+          error: `${key} of ${n} looks like a slipped decimal point — expected NGN per USD (e.g. 1650). Refusing values outside 100–100,000.`,
         };
       }
       return { ok: true };
     }
-    case "fx_markup_rate": {
+    case "fx_markup_rate":
+    case "fx_withdrawal_markup_rate": {
       const n = parseFloat(raw);
-      if (!Number.isFinite(n)) return { ok: false, error: "fx_markup_rate must be a number" };
-      if (n < 0) return { ok: false, error: "fx_markup_rate cannot be negative" };
+      if (!Number.isFinite(n)) return { ok: false, error: `${key} must be a number` };
+      if (n < 0) return { ok: false, error: `${key} cannot be negative` };
       if (n > 0.5) {
         return {
           ok: false,
-          error: `fx_markup_rate is a FRACTION, not a percentage — ${n} means ${(n * 100).toFixed(0)}%. Use 0.015 for 1.5%. Refusing anything above 0.5.`,
+          error: `${key} is a FRACTION, not a percentage — ${n} means ${(n * 100).toFixed(0)}%. Use 0.015 for 1.5%. Refusing anything above 0.5.`,
         };
       }
       return { ok: true };

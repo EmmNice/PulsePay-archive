@@ -2025,6 +2025,33 @@ export default function Admin() {
   const fxBaseNum = parseFloat(fxValue("fx_base_rate")) || 0;
   const fxMarkupNum = parseFloat(fxValue("fx_markup_rate")) || 0;
   const fxEffective = fxBaseNum * (1 + fxMarkupNum);
+  /*
+   * ── THE WITHDRAWAL DIRECTION, WHICH INHERITS WHEN UNSET ─────────────────────
+   *
+   * The inheritance rule is the server's (`getFxConfig` in cards/fx.ts), and this mirrors it so the
+   * panel can state what is IN EFFECT rather than only what is stored. A blank withdrawal field
+   * does not mean "no rate", and an operator who read it that way would either set a redundant
+   * value or believe withdrawals were unpriced.
+   *
+   * Each key falls back independently, matching the server: setting only the rate and inheriting
+   * the spread is a complete configuration.
+   *
+   * `Number.isFinite` rather than `|| 0`, because a withdrawal spread of exactly 0 is a legitimate
+   * setting — it passes the wholesale rate through — and `|| 0` cannot tell that from unset.
+   */
+  const fxWithdrawalBaseRaw = parseFloat(fxValue("fx_withdrawal_base_rate"));
+  const fxWithdrawalMarkupRaw = parseFloat(fxValue("fx_withdrawal_markup_rate"));
+  const fxWithdrawalBaseSet = Number.isFinite(fxWithdrawalBaseRaw) && fxWithdrawalBaseRaw > 0;
+  const fxWithdrawalMarkupSet = Number.isFinite(fxWithdrawalMarkupRaw) && fxWithdrawalMarkupRaw >= 0;
+  const fxWithdrawalInherited = !fxWithdrawalBaseSet && !fxWithdrawalMarkupSet;
+  const fxWithdrawalBaseNum = fxWithdrawalBaseSet ? fxWithdrawalBaseRaw : fxBaseNum;
+  const fxWithdrawalMarkupNum = fxWithdrawalMarkupSet ? fxWithdrawalMarkupRaw : fxMarkupNum;
+  /*
+   * What a customer RECEIVES per dollar: the fee is deducted from the proceeds rather than folded
+   * into the rate, so this is `rate × (1 − spread)` and not `rate × (1 + spread)`. Getting that
+   * sign wrong is the easiest way to make this panel disagree with `quoteUsdToNgn`.
+   */
+  const fxWithdrawalEffective = fxWithdrawalBaseNum * (1 - fxWithdrawalMarkupNum);
 
   const { data: cardSupportCards, isLoading: cardSupportCardsLoading } = useQuery<any[]>({
     queryKey: ["/api/admin/users", cardSupportUserId, "cards"],
@@ -6185,11 +6212,49 @@ export default function Admin() {
                     <p className="text-xs text-muted-foreground mt-0.5">
                       Values are validated server-side. The spread is a fraction — 0.015 means 1.5%.
                     </p>
+                    {/*
+                      Funding and withdrawal are separate trades, so they have separate rates.
+                      Funding BUYS dollars at whatever the market asks; withdrawal SELLS dollars
+                      PulsePay already holds. One spread priced one direction correctly and the
+                      other by accident.
+
+                      Both withdrawal fields are optional and INHERIT the funding values when left
+                      blank, which is why the panel states what is in effect rather than only what
+                      is stored — an operator reading a blank field needs to know it is not "no
+                      rate".
+                    */}
+                    <p className="text-xs text-muted-foreground mt-2 tabular-nums">
+                      In effect now: funding{" "}
+                      <strong>
+                        ₦{fxEffective.toLocaleString("en-NG", { maximumFractionDigits: 2 })}/$
+                      </strong>{" "}
+                      · withdrawal{" "}
+                      <strong>
+                        ₦{fxWithdrawalEffective.toLocaleString("en-NG", { maximumFractionDigits: 2 })}/$
+                      </strong>
+                      {fxWithdrawalInherited ? " (inherited from funding)" : " (set separately)"}
+                    </p>
                   </div>
                   <div className="p-5 grid grid-cols-1 lg:grid-cols-2 gap-4">
                     {[
-                      { key: "fx_base_rate", label: "Wholesale Rate (₦ per $1)", placeholder: "1650", type: "number", step: "0.01" },
-                      { key: "fx_markup_rate", label: "FX Spread (fraction)", placeholder: "0.015", type: "number", step: "0.001" },
+                      { key: "fx_base_rate", label: "Funding Wholesale Rate (₦ per $1)", placeholder: "1650", type: "number", step: "0.01", hint: "Wallet → card. What PulsePay pays for dollars." },
+                      { key: "fx_markup_rate", label: "Funding Spread (fraction)", placeholder: "0.015", type: "number", step: "0.001", hint: "Added to the funding rate. 0.015 means the customer pays 1.5% above wholesale." },
+                      {
+                        key: "fx_withdrawal_base_rate",
+                        label: "Withdrawal Rate (₦ per $1, optional)",
+                        placeholder: "Inherits the funding rate",
+                        type: "number",
+                        step: "0.01",
+                        hint: "Card → wallet. Leave blank to use the funding rate.",
+                      },
+                      {
+                        key: "fx_withdrawal_markup_rate",
+                        label: "Withdrawal Spread (fraction, optional)",
+                        placeholder: "Inherits the funding spread",
+                        type: "number",
+                        step: "0.001",
+                        hint: "Deducted from the proceeds. Leave blank to use the funding spread. 0 passes the rate through.",
+                      },
                       { key: "fx_min_fund_ngn", label: "Minimum Funding (₦, optional)", placeholder: "No minimum", type: "number", step: "1" },
                       { key: "fx_max_fund_ngn", label: "Maximum Funding (₦, optional)", placeholder: "No maximum", type: "number", step: "1" },
                     ].map((f) => {
@@ -6209,7 +6274,7 @@ export default function Admin() {
                               data-testid={`fx-input-${f.key}`}
                             />
                             <button
-                              disabled={!dirty || cardSettingMutation.isPending || !saved}
+                              disabled={!dirty || cardSettingMutation.isPending}
                               onClick={() => cardSettingMutation.mutate({ key: f.key, value: fxValue(f.key) })}
                               className="px-3 h-9 rounded-lg bg-primary-fill text-primary-foreground text-xs font-semibold disabled:opacity-40 hover:opacity-90"
                               data-testid={`fx-save-${f.key}`}
@@ -6217,9 +6282,10 @@ export default function Admin() {
                               Save
                             </button>
                           </div>
+                          {f.hint && <p className="text-micro text-muted-foreground mt-1">{f.hint}</p>}
                           {!saved && (
                             <p className="text-micro text-muted-foreground mt-1">
-                              Not configured — set it in the database or redeploy to seed it.
+                              Not set — the built-in default applies. Saving a value here creates it.
                             </p>
                           )}
                           {saved?.updatedBy && (
@@ -6319,7 +6385,7 @@ export default function Admin() {
                               data-testid={`fx-input-${f.key}`}
                             />
                             <button
-                              disabled={!dirty || cardSettingMutation.isPending || !saved}
+                              disabled={!dirty || cardSettingMutation.isPending}
                               onClick={() => cardSettingMutation.mutate({ key: f.key, value: fxValue(f.key) })}
                               className="px-3 h-9 rounded-lg bg-primary-fill text-primary-foreground text-xs font-semibold disabled:opacity-40 hover:opacity-90"
                               data-testid={`fx-save-${f.key}`}
@@ -6330,7 +6396,7 @@ export default function Admin() {
                           <p className="text-micro text-muted-foreground mt-1">{f.hint}</p>
                           {!saved && (
                             <p className="text-micro text-muted-foreground mt-1">
-                              Not configured — set it in the database or redeploy to seed it.
+                              Not set — the built-in default applies. Saving a value here creates it.
                             </p>
                           )}
                           {saved?.updatedBy && (
@@ -6409,7 +6475,7 @@ export default function Admin() {
                               data-testid={`fx-input-${f.key}`}
                             />
                             <button
-                              disabled={!dirty || cardSettingMutation.isPending || !saved}
+                              disabled={!dirty || cardSettingMutation.isPending}
                               onClick={() => cardSettingMutation.mutate({ key: f.key, value: fxValue(f.key) })}
                               className="px-3 h-9 rounded-lg bg-primary-fill text-primary-foreground text-xs font-semibold disabled:opacity-40 hover:opacity-90"
                               data-testid={`fx-save-${f.key}`}
@@ -6420,7 +6486,7 @@ export default function Admin() {
                           <p className="text-micro text-muted-foreground mt-1">{f.hint}</p>
                           {!saved && (
                             <p className="text-micro text-muted-foreground mt-1">
-                              Not configured — set it in the database or redeploy to seed it.
+                              Not set — the built-in default applies. Saving a value here creates it.
                             </p>
                           )}
                           {saved?.updatedBy && (
