@@ -24,7 +24,10 @@ import {
   createAutoRenewSubscription,
   describeFirstRenewal,
   type AutoRenewFrequency,
+  type AutoRenewStartMode,
 } from '@/lib/autoRenew';
+import { PinStepUp } from '@/components/PinStepUp';
+import { ScheduleResult } from '@/components/ScheduleResult';
 import { attemptTxnBiometricAuthorization } from '@/lib/biometricPinAuth';
 import { CustomerVerifyBar } from '@/components/CustomerVerifyBar';
 import { useUtilityFee } from '@/hooks/useUtilityFee';
@@ -170,6 +173,21 @@ export default function CableScreen() {
    */
   const [autoRenewError, setAutoRenewError] = useState('');
   /*
+   * Whether the first payment is today or next month.
+   *
+   * `later` is what the reported complaint was asking for: set the standing instruction up and
+   * take nothing today. The server always supported it — the create route only bills the first
+   * cycle when `nextPaymentDate <= now` — the app just never offered a way to say it.
+   */
+  const [autoRenewStart, setAutoRenewStart] = useState<AutoRenewStartMode>('now');
+  /** The schedule-only flow: PIN step-up, then the mandate, and no payment at all. */
+  const [scheduleStep, setScheduleStep] = useState<'idle' | 'pin' | 'done'>('idle');
+  const [scheduleError, setScheduleError] = useState('');
+  const [scheduling, setScheduling] = useState(false);
+
+  /** True when the CTA should schedule rather than pay. */
+  const scheduleOnly = autoRenew && autoRenewStart === 'later';
+  /*
    * The balance, shown as the funding source on the review sheet. Same ['wallet'] key
    * the dashboard uses, so it is served from cache on a warm app.
    */
@@ -187,6 +205,18 @@ export default function CableScreen() {
     setError('');
     // Clearing the PIN error also clears the attempt count, which is now part of that sentence.
     setPinError('');
+    /*
+     * Scheduling skips the checkout sheet entirely rather than passing through it. That sheet
+     * itemises a package price, a service fee and a "Total payable", and names the wallet as the
+     * funding source — every line of which describes a payment that is not about to happen. A
+     * customer asked to confirm "Total payable \u20a64,600" and then charged nothing would have no
+     * way to tell which of the two the app actually did.
+     */
+    if (scheduleOnly) {
+      setScheduleError('');
+      setScheduleStep('pin');
+      return;
+    }
     setReviewOpen(true);
   };
 
@@ -233,6 +263,63 @@ export default function CableScreen() {
     });
     if (result.ok) void queryClient.invalidateQueries({ queryKey: ['subscriptions'] });
     else setAutoRenewError(result.reason);
+  };
+
+  /**
+   * Set up the standing instruction and take NOTHING today.
+   *
+   * ## Why this is a separate submit
+   *
+   * `submitPayment` buys the bouquet and then adds the repeat. This buys nothing. It is not a
+   * variation on a purchase and must not reuse one: there is no vend, no provider outcome, no
+   * receipt, and the wallet is untouched. The only request is the mandate itself.
+   *
+   * The grant here is FRESH — nothing has spent it, because there was no payment — so it is passed
+   * straight through rather than re-minted. That is the difference from the purchase path, where
+   * the nonce dies with the debit.
+   */
+  const submitSchedule = async (pin?: string, biometricAuthorization?: string) => {
+    setScheduleError('');
+    setScheduling(true);
+    try {
+      const payload = buildAutoRenewPayload({
+        billerKind: 'cable',
+        // The display name, because a human reads this in Subscriptions. `params.planName` stays
+        // the slug, which is what the purchase route needs.
+        name: `${providerLabel} ${selectedPackage ? packageName(selectedPackage) : planName}`.trim(),
+        amount: planAmount,
+        frequency: autoRenewFrequency,
+        params: { provider: provider ?? '', planName, smartcardNumber },
+      });
+      if (!payload) {
+        setScheduleError('Choose a provider, package and smartcard first.');
+        return;
+      }
+      const result = await createAutoRenewSubscription({
+        payload,
+        pin,
+        biometricAuthorization,
+        mintGrant: async (amt, prompt) => {
+          const grant = await attemptTxnBiometricAuthorization('transfer', prompt, amt);
+          return grant.ok ? grant.nonce : null;
+        },
+        post: (body) =>
+          api.post('/api/subscriptions', body, { idempotencyKey: newIdempotencyKey() }),
+      });
+      if (!result.ok) {
+        /*
+         * Shown ON the PIN step. Nothing was charged, so unlike the purchase path there is no
+         * completed action to protect — the customer can simply try again.
+         */
+        setScheduleError(result.reason);
+        return;
+      }
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      void queryClient.invalidateQueries({ queryKey: ['subscriptions'] });
+      setScheduleStep('done');
+    } finally {
+      setScheduling(false);
+    }
   };
 
   const submitPayment = async (pin?: string, biometricAuthorization?: string) => {
@@ -344,6 +431,43 @@ export default function CableScreen() {
    * "DStv  for smartcard 02589657458" with the product silently missing.
    */
   const planLabel = selectedPackage ? packageName(selectedPackage) : planName;
+
+  /*
+   * Checked before the payment states below: these are mutually exclusive by construction, since
+   * the schedule-only path never makes a purchase and so never produces an outcome.
+   */
+  if (scheduleStep === 'done') {
+    return (
+      <ScheduleResult
+        summary={`${providerLabel} ${planLabel} on ${smartcardNumber}`}
+        amount={planAmount}
+        firstPayment={describeFirstRenewal(new Date(), autoRenewFrequency)}
+        cadence={autoRenewFrequency}
+      />
+    );
+  }
+
+  if (scheduleStep === 'pin') {
+    return (
+      <PinStepUp
+        summary={`Repeat ${providerLabel} ${planLabel} ${
+          autoRenewFrequency === 'weekly' ? 'every week' : 'every month'
+        }`}
+        /*
+         * States the two things that make this different from a payment: when money first moves,
+         * and that none moves now. The PIN prompt is the last point at which the customer can
+         * still stop, so it has to be unambiguous about what is being authorised.
+         */
+        note={`First payment ${describeFirstRenewal(new Date(), autoRenewFrequency)}. Nothing is charged today.`}
+        onComplete={(pin) => void submitSchedule(pin)}
+        biometricScope="transfer"
+        onBiometricAuthorized={(nonce) => void submitSchedule(undefined, nonce)}
+        error={scheduleError}
+        loading={scheduling}
+        presentation="sheet"
+      />
+    );
+  }
 
   if (unconfirmed) {
     return <UnconfirmedDebit what={`${providerLabel} for ${smartcardNumber}`} />;
@@ -538,6 +662,8 @@ export default function CableScreen() {
           onFrequencyChange={setAutoRenewFrequency}
           amount={planAmount}
           firstRenewal={describeFirstRenewal(new Date(), autoRenewFrequency)}
+          startMode={autoRenewStart}
+          onStartModeChange={setAutoRenewStart}
           summary={planName && smartcardNumber ? `${providerLabel} ${planLabel} on ${smartcardNumber}` : null}
           unavailableReason={!provider || !planName || !smartcardNumber || !(planAmount > 0) ? 'incomplete' : null}
         />
@@ -583,7 +709,19 @@ export default function CableScreen() {
           ₦2,150" above a ₦2,350 debit is worse than no figure. See lib/utilityFee.ts.
         */}
         <Button
-          title={payableTotal !== null ? `Pay ₦${payableTotal.toLocaleString()}` : 'Pay'}
+          /*
+            When the customer has chosen to start next month this must not say "Pay". It takes no
+            money, and saying otherwise is the exact confusion the schedule option exists to end.
+          */
+          title={
+            scheduleOnly
+              ? `Schedule ₦${planAmount.toLocaleString()} ${
+                  autoRenewFrequency === 'weekly' ? 'weekly' : 'monthly'
+                }`
+              : payableTotal !== null
+                ? `Pay ₦${payableTotal.toLocaleString()}`
+                : 'Pay'
+          }
           onPress={handlePay}
           loading={loading}
           size="lg"

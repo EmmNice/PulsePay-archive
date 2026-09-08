@@ -122,3 +122,83 @@ describe('the screens the server refuses do not offer the switch', () => {
     });
   }
 });
+
+
+/* ── Scheduling without paying today ──────────────────────────────────────────── */
+
+describe('a subscription can be set up without a payment today', () => {
+  /*
+   * The gap this closes, reported twice:
+   *
+   *   "if I try to put automatic subscription for next month it doesn't work instead I pay
+   *    immediately"
+   *
+   * Both halves were true. Auto-renew rode on a purchase, so the pay button was the mandatory
+   * carrier for the mandate — the Subscriptions sheet even instructed customers to "switch on
+   * auto-renew before you pay". There was no way to express "start next month", and the screenshot
+   * that came back was a checkout sheet whose only action was "Confirm & Pay ₦4,600".
+   *
+   * Nothing on the server had to change: the create route already bills the first cycle only when
+   * `nextPaymentDate <= now`, so a future-dated mandate has always touched no money. The app simply
+   * never offered a way to ask for one.
+   */
+  for (const screen of SCHEDULABLE_SCREENS) {
+    const src = read('app', screen);
+
+    it(`${screen} offers a first-payment choice`, () => {
+      expect(src).toContain('onStartModeChange={setAutoRenewStart}');
+      expect(src).toContain("useState<AutoRenewStartMode>('now')");
+      // Defaults to today, so the existing behaviour is never changed silently underneath anyone.
+      expect(src).toMatch(/useState<AutoRenewStartMode>\('now'\)/);
+    });
+
+    it(`${screen} takes no money on the schedule path`, () => {
+      /*
+       * The decisive assertion. `submitSchedule` must contain exactly one request — the mandate —
+       * and none of the purchase routes. A schedule that also called the bill route would be the
+       * original bug with extra steps.
+       */
+      const at = src.indexOf('const submitSchedule = async');
+      expect(at, 'the schedule submit must exist').toBeGreaterThan(-1);
+      const body = src.slice(at, src.indexOf('const submitPayment = async', at));
+
+      expect(body).toContain("api.post('/api/subscriptions'");
+      expect(body, 'scheduling must not buy anything').not.toMatch(
+        /api\.post<[^>]*>\('\/api\/(cable|electricity|airtime|data)/,
+      );
+      expect(body).not.toContain('/pay');
+      expect(body).not.toContain('describePurchaseOutcome');
+      expect(body).not.toContain('setReceiptTx');
+    });
+
+    it(`${screen} passes the unspent grant through instead of minting a second one`, () => {
+      // Nothing consumed it — there was no debit — so a fresh prompt would be gratuitous.
+      const at = src.indexOf('const submitSchedule = async');
+      const body = src.slice(at, src.indexOf('const submitPayment = async', at));
+      expect(body).toContain('biometricAuthorization,');
+    });
+
+    it(`${screen} confirms with ScheduleResult, not a purchase receipt`, () => {
+      /*
+       * `PurchaseResult` reports what happened to a payment. Here there is no vend, no provider
+       * verdict, no token and no ledger row — every field would be empty or untrue, and the amount
+       * would have to be stated as ₦0, which reads as a failed payment rather than a booked
+       * arrangement.
+       */
+      expect(src).toContain('<ScheduleResult');
+      expect(src).toContain("scheduleStep === 'done'");
+    });
+
+    it(`${screen} shows a failed schedule on the PIN step, since nothing was charged`, () => {
+      /*
+       * Different from the purchase path on purpose. There, a completed payment has to be
+       * protected from being reported as a failure. Here nothing happened, so the honest thing is
+       * to keep the customer where they are and let them retry.
+       */
+      const at = src.indexOf('const submitSchedule = async');
+      const body = src.slice(at, src.indexOf('const submitPayment = async', at));
+      expect(body).toContain('setScheduleError(result.reason)');
+      expect(body).not.toMatch(/catch\s*\{\s*\}/);
+    });
+  }
+});

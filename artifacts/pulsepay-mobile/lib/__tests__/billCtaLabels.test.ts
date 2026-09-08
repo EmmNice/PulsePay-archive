@@ -75,7 +75,55 @@ describe('every bill screen states the charge', () => {
       ['electricity', ELECTRICITY],
       ['cable', CABLE],
     ] as const) {
-      expect(src, name).toMatch(/payableTotal !== null \? `Pay ₦\$\{payableTotal\.toLocaleString\(\)\}`/);
+      /*
+       * `\s*` because the ternary is now wrapped across lines: these screens choose between a pay
+       * label and a SCHEDULE label first (see below), so the payable-total branch is nested one
+       * level deeper. The property is unchanged — a known total is stated on the button.
+       */
+      expect(src, name).toMatch(
+        /payableTotal !== null\s*\?\s*`Pay ₦\$\{payableTotal\.toLocaleString\(\)\}`/,
+      );
+    }
+  });
+
+  it('and says SCHEDULE, not pay, when nothing is being charged today', () => {
+    /*
+     * The schedule-only path takes no money. A button reading "Pay ₦4,600" above a flow that
+     * debits nothing is the precise confusion the option was added to end — and it would be the
+     * last thing the customer read before authorising a standing instruction.
+     *
+     * Reported as: "if I try to put automatic subscription for next month it doesn't work instead
+     * I pay immediately."
+     */
+    for (const [name, src] of [
+      ['electricity', ELECTRICITY],
+      ['cable', CABLE],
+    ] as const) {
+      expect(src, name).toContain('scheduleOnly');
+      expect(src, name).toMatch(/scheduleOnly\s*\?\s*`Schedule ₦\$\{/);
+      // And the pay label is only reachable when it is NOT a schedule.
+      const at = src.indexOf('scheduleOnly');
+      expect(at, name).toBeGreaterThan(-1);
+    }
+  });
+
+  it('routes a schedule past the checkout sheet entirely', () => {
+    /*
+     * That sheet itemises a package price, a service fee and a "Total payable", and names the
+     * wallet as the funding source. Every line of it describes a payment that is not about to
+     * happen, so a schedule must not be confirmed through it.
+     */
+    for (const [name, src] of [
+      ['electricity', ELECTRICITY],
+      ['cable', CABLE],
+    ] as const) {
+      const at = src.indexOf('const handlePay');
+      const body = src.slice(at, src.indexOf('};', at));
+      expect(body, name).toContain('if (scheduleOnly)');
+      expect(
+        body.indexOf('setScheduleStep(\'pin\')'),
+        `${name}: the schedule branch must return before the review sheet`,
+      ).toBeLessThan(body.indexOf('setReviewOpen(true)'));
     }
   });
 

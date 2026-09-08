@@ -2,7 +2,13 @@ import React, { createContext, useCallback, useContext, useEffect, useState } fr
 import { AppState } from 'react-native';
 import { router } from 'expo-router';
 import { onSessionExpired, resetSessionExpiryLatch } from '@/lib/sessionExpiry';
-import { consumeFinFreshThreadFlag, markFinNeedsFreshThread } from '@/lib/finThreadReset';
+import {
+  consumeFinAwaySince,
+  markFinAwaySince,
+  markFinNeedsFreshThread,
+  resetFinThreadIfFlagged,
+  shouldStartFreshThreadAfterAbsence,
+} from '@/lib/finThreadReset';
 import {
   api,
   ApiError,
@@ -292,6 +298,48 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
 
 
+  /**
+   * Spend a pending Fin reset: close the server-side thread and drop the cached copy.
+   *
+   * Declared before its callers because it now has two of them. It used to live inline in
+   * `settleAfterSignIn`, which meant a sign-in was the ONLY thing that could ever spend the
+   * flag — fine for an expiry, and useless for the case customers actually meet. After hours
+   * away with a live session there is no sign-in at all, so a flag set by an absence would have
+   * sat unspent while the old thread rendered on top of it.
+   */
+  const resetFinThread = useCallback(async () => {
+    await resetFinThreadIfFlagged({
+      post: () => api.post('/api/ai/fin/conversation/new', {}),
+      invalidate: () => queryClient.invalidateQueries({ queryKey: ['ai', 'fin', 'conversation'] }),
+    });
+  }, []);
+
+  /**
+   * Start a new conversation when the customer has been away long enough.
+   *
+   * ## Why this exists on top of the expiry path
+   *
+   * The expiry path was correct and did not fix the report, because the report was not about an
+   * expiry. The session is `rolling: true` with a 7-day maxAge, and the app lock is a privacy
+   * gate that leaves the cookie valid — so five hours away ends in a fingerprint prompt with the
+   * session perfectly alive and nothing in the sign-out path ever running.
+   *
+   * The customer cannot tell that apart from being signed out, and should not have to. So the
+   * trigger is the gap itself. `FIN_FRESH_THREAD_AFTER_MS` and the reasoning for its length are
+   * in lib/finThreadReset.ts.
+   *
+   * Marked and then immediately spent, rather than left for a later sign-in: there may not BE a
+   * later sign-in. If the POST fails because the session turned out to be dead after all, the
+   * resulting 401 goes through `onSessionExpired`, which marks the flag again — so the two paths
+   * back each other up instead of both needing to be right.
+   */
+  const resetFinThreadAfterAbsence = useCallback(async () => {
+    const awaySince = await consumeFinAwaySince();
+    if (!shouldStartFreshThreadAfterAbsence(awaySince)) return;
+    await markFinNeedsFreshThread();
+    await resetFinThread();
+  }, [resetFinThread]);
+
   /*
    * Write the cache to disk when the app leaves the foreground.
    *
@@ -308,10 +356,25 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const userId = user?.id;
     if (!userId) return;
     const sub = AppState.addEventListener('change', (next) => {
-      if (next === 'background' || next === 'inactive') void saveQueryCache(userId);
+      if (next === 'background' || next === 'inactive') {
+        void saveQueryCache(userId);
+        /*
+         * Stamp the departure, so the gap can be measured if and when they come back.
+         *
+         * Written on `inactive` as well as `background` because iOS reports `inactive` for a
+         * genuine departure too, and missing the stamp would mean measuring nothing at all. A
+         * spurious `inactive` — the notification shade, a permission dialog — is harmless here:
+         * the threshold is thirty minutes, so a blip cannot cross it, and the stamp is
+         * overwritten by the next real departure.
+         */
+        void markFinAwaySince();
+      } else if (next === 'active') {
+        // Back in the foreground. Long enough away, and Fin starts a new conversation.
+        void resetFinThreadAfterAbsence();
+      }
     });
     return () => sub.remove();
-  }, [user?.id]);
+  }, [user?.id, resetFinThreadAfterAbsence]);
 
   /**
    * Restore the session at cold start.
@@ -372,6 +435,19 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       const age = await hydrateQueryCache(me.id);
       setHydratedCacheAgeMs(age);
       void prefetchDashboard(queryClient);
+
+      /*
+       * A cold start is an absence too — and the longest kind.
+       *
+       * The foreground listener below cannot cover this: the process was killed, so no `active`
+       * transition is coming and nothing is subscribed to hear one. The departure stamp is
+       * persisted precisely so it survives that, and this is where it gets read.
+       *
+       * Note where this sits: the session is ALIVE here (`/api/auth/me` just succeeded). The
+       * dead-session case is handled in the catch below. Between the two, every way of arriving
+       * at the app after a long gap now starts a new conversation.
+       */
+      void resetFinThreadAfterAbsence();
 
       /*
        * Migrate an install that predates bearer auth.
@@ -483,33 +559,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     // Re-arm the expiry announcement for this process.
     resetSessionExpiryLatch();
 
-    void (async () => {
-      if (!(await consumeFinFreshThreadFlag())) return;
-      /*
-       * Best-effort and not awaited for its result. Starting a fresh assistant thread is a
-       * nicety; a sign-in that fails because the AI service is down is not. The flag is
-       * consumed either way, so a failure costs one stale thread rather than a reset that
-       * retries on every future login.
-       */
-      const started = await api
-        .post('/api/ai/fin/conversation/new', {})
-        .then(() => true)
-        .catch(() => false);
-      /*
-       * Drop the cached thread once the server has actually closed it.
-       *
-       * Without this the reset can still lose a race it appears to have won: the Fin screen
-       * fetches `['ai','fin','conversation']` on mount, and a customer who taps the Fin tab
-       * immediately can have that GET in flight while the POST lands — so the old turns render
-       * anyway and the fix looks like it did nothing.
-       */
-      if (started) {
-        await queryClient
-          .invalidateQueries({ queryKey: ['ai', 'fin', 'conversation'] })
-          .catch(() => {});
-      }
-    })();
+    void resetFinThread();
   }, []);
+
 
   const login = useCallback(async (email: string, password: string): Promise<LoginResult> => {
     const deviceId = await getOrCreateDeviceId();

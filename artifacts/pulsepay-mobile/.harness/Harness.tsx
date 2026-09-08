@@ -3,6 +3,8 @@ import { View } from "react-native";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { CardItem } from "@/components/CardItem";
 import { PinStepUp } from "@/components/PinStepUp";
+import { AutoRenewToggle } from "@/components/AutoRenewToggle";
+import { ScheduleResult } from "@/components/ScheduleResult";
 import { ThemeProvider } from "@/context/ThemeContext";
 import { computeScreenLayout } from "@/lib/layout";
 import type { Card, CardReveal } from "@/lib/types";
@@ -112,7 +114,96 @@ function PinGateScene() {
   );
 }
 
+/**
+ * ── SCENE: the auto-renew toggle and the schedule confirmation ────────────────
+ *
+ * These two are what a customer sees when they set up a subscription WITHOUT paying today, which is
+ * the flow the whole "it doesn't work, instead I pay immediately" report was asking for. Both are
+ * pure copy-and-layout surfaces: their entire job is to state, unambiguously, whether money is about
+ * to move. That is precisely the kind of thing a passing test can be blind to — the previous copy
+ * ("We'll debit ₦X every month") was perfectly valid code that misled people.
+ *
+ * Rendered in both start modes side by side, because the point is that they read differently.
+ */
+function ScheduleScene() {
+  const [now, later] = ['now', 'later'] as const;
+
+  return (
+    <SafeAreaProvider initialMetrics={FRAME}>
+      <ThemeProvider>
+        <Label>Auto-renew · first payment TODAY (rides on the purchase)</Label>
+        <Row>
+          <AutoRenewToggle
+            enabled
+            onToggle={() => {}}
+            frequency="monthly"
+            onFrequencyChange={() => {}}
+            amount={4600}
+            firstRenewal="8 October"
+            startMode={now}
+            onStartModeChange={() => {}}
+            summary="DStv · DStv Padi on 12121213333"
+          />
+        </Row>
+
+        <Label>Auto-renew · first payment NEXT MONTH (nothing charged today)</Label>
+        <Row>
+          <AutoRenewToggle
+            enabled
+            onToggle={() => {}}
+            frequency="monthly"
+            onFrequencyChange={() => {}}
+            amount={4600}
+            firstRenewal="8 October"
+            startMode={later}
+            onStartModeChange={() => {}}
+            summary="DStv · DStv Padi on 12121213333"
+          />
+        </Row>
+
+        <Label>Schedule confirmation · the entire receipt for a standing instruction</Label>
+        <View
+          dataSet={{ harness: 'phone-frame' }}
+          style={{ width: PHONE.width, height: 620, position: 'relative', overflow: 'hidden' }}
+        >
+          <ScheduleResult
+            summary="DStv Padi on 12121213333"
+            amount={4600}
+            firstPayment="8 October"
+            cadence="monthly"
+          />
+        </View>
+      </ThemeProvider>
+    </SafeAreaProvider>
+  );
+}
+
 export function Harness() {
+  if (process.env.HARNESS_SCENE === 'schedule') return <ScheduleScene />;
+  /*
+   * The confirmation on its own. Kept separate because the combined scene renders to ~33KB of
+   * markup, and a `data:` URL that long is truncated by the browser — which silently drops
+   * whatever is last on the page. See .harness/README.md.
+   */
+  if (process.env.HARNESS_SCENE === 'schedule-result') {
+    return (
+      <SafeAreaProvider initialMetrics={FRAME}>
+        <ThemeProvider>
+          <View
+            dataSet={{ harness: 'phone-frame' }}
+            style={{ width: PHONE.width, height: PHONE.height, position: 'relative', overflow: 'hidden' }}
+          >
+            <ScheduleResult
+              summary="DStv Padi on 12121213333"
+              amount={4600}
+              firstPayment="8 October"
+              cadence="monthly"
+            />
+          </View>
+        </ThemeProvider>
+      </SafeAreaProvider>
+    );
+  }
   /*
    * Scene selection, so adding this one did not remove the card scenes the harness was built for.
    * Defaults to `cards`, which keeps the existing invocation in the README behaving as documented.

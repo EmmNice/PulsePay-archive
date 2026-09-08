@@ -301,9 +301,16 @@ function SetUpSubscriptionSheet({
             Says what happens next, because tapping a row leaves this screen. Without it the
             navigation reads as the app losing the customer's place.
           */}
+          {/*
+            Says what happens next, and — since the schedule-only option exists — that paying today
+            is a CHOICE rather than the price of setting one up. The previous wording ("switch on
+            auto-renew before you pay") described the only flow there was, and reading it was how a
+            customer concluded that scheduling for next month was impossible. It was.
+          */}
           <Text style={[styles.sheetIntro, { color: colors.mutedForeground }]}>
             Pick what you want paid on repeat. You will choose the package and enter the number on
-            the next screen, then switch on auto-renew before you pay.
+            the next screen, then switch on auto-renew and choose whether the first payment is today
+            or next month.
           </Text>
 
           {SUBSCRIPTION_SETUP_ROUTES.map((option) => (

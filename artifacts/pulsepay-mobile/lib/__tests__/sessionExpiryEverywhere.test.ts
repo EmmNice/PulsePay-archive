@@ -322,7 +322,12 @@ describe('Fin comes back with a new conversation, not the old one', () => {
      * It cannot be done at the moment of expiry: the conversation lives on the server and
      * the session is exactly what has stopped being accepted, so the call would 401.
      */
-    expect(auth).toContain('consumeFinFreshThreadFlag()');
+    /*
+     * The reset now lives in `resetFinThreadIfFlagged` (lib/finThreadReset.ts) rather than inline
+     * here, because a sign-in is no longer the only thing that can spend the flag — a long absence
+     * with a live session has no sign-in at all. See lib/__tests__/finAbsenceReset.test.ts.
+     */
+    expect(auth).toContain('resetFinThreadIfFlagged({');
     expect(auth).toContain("/api/ai/fin/conversation/new");
   });
 
@@ -334,8 +339,13 @@ describe('Fin comes back with a new conversation, not the old one', () => {
      * used: a successful reset also drops the cached thread, and a failed one must not. The
      * property under test is unchanged.
      */
-    const at = auth.indexOf('consumeFinFreshThreadFlag()');
-    expect(auth.slice(at, at + 600)).toMatch(/\.catch\(\(\) => false\)/);
+    /*
+     * Now asserted where the reset lives. `resetFinThreadIfFlagged` owns the catch; its own tests
+     * in finAbsenceReset.test.ts prove the failure is contained and the cache is not dropped.
+     */
+    const reset = code('lib', 'finThreadReset.ts');
+    const at = reset.indexOf('export async function resetFinThreadIfFlagged');
+    expect(reset.slice(at)).toMatch(/\.catch\(\(\) => false\)/);
   });
 
   it('settles up on EVERY sign-in path, not just the password one', () => {
@@ -391,8 +401,8 @@ describe('Fin comes back with a new conversation, not the old one', () => {
     const helper = auth.slice(auth.indexOf('const settleAfterSignIn = useCallback('));
     const body = helper.slice(0, helper.indexOf('const login = useCallback('));
     expect(body).toContain('resetSessionExpiryLatch()');
-    expect(body).toContain('consumeFinFreshThreadFlag()');
-    expect(body).toContain('/api/ai/fin/conversation/new');
+    // The reset itself is one call now — see the note on `resetFinThread`.
+    expect(body).toContain('resetFinThread()');
   });
 
   it('drops the cached thread once the server has closed it', () => {
@@ -404,10 +414,17 @@ describe('Fin comes back with a new conversation, not the old one', () => {
      * Invalidated only on success — after a failed reset it would refetch the thread that is
      * still open and change nothing.
      */
-    const helper = auth.slice(auth.indexOf('const settleAfterSignIn = useCallback('));
-    const body = helper.slice(0, helper.indexOf('const login = useCallback('));
-    expect(body).toContain("queryKey: ['ai', 'fin', 'conversation']");
-    expect(body.indexOf('if (started)')).toBeLessThan(body.indexOf('invalidateQueries'));
+    /*
+     * Asserted in `resetFinThreadIfFlagged`, which both the sign-in path and the absence path go
+     * through, so neither can get this ordering wrong independently.
+     */
+    const reset = code('lib', 'finThreadReset.ts');
+    const at = reset.indexOf('export async function resetFinThreadIfFlagged');
+    const body = reset.slice(at);
+    expect(body.indexOf('input.post()')).toBeLessThan(body.indexOf('input.invalidate()'));
+    expect(body).toContain('if (started) await input.invalidate()');
+    // And the sign-in side still names the cache key it drops.
+    expect(auth).toContain("queryKey: ['ai', 'fin', 'conversation']");
   });
 
   it('biometric sign-in settles up too — the path the bug was on', () => {

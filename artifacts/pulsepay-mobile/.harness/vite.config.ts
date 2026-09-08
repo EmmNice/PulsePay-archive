@@ -123,6 +123,18 @@ export default defineConfig({
        */
       { find: /^@expo\/vector-icons$/, replacement: path.resolve(__dirname, "vector-icons-shim.tsx") },
       /*
+       * `expo-router`, shimmed to inert navigation.
+       *
+       * It is published as CommonJS and defines `exports` at module scope, which in this ESM
+       * bundle throws `exports is not defined in ES module scope` — and because there is ONE
+       * bundle, that failure takes down every scene rather than just the one that imported it.
+       *
+       * Any component with a "View subscriptions" or "Done" button reaches it. Navigation is the
+       * one thing this harness can never exercise anyway: no navigator is mounted and there is
+       * nowhere to go. See the shim for why substituting it verifies nothing less.
+       */
+      { find: /^expo-router$/, replacement: path.resolve(__dirname, "expo-router-shim.ts") },
+      /*
        * `lib/secureStorage`, shimmed to an in-memory Map.
        *
        * It reaches for expo-secure-store (Keychain / Keystore), which lands back on

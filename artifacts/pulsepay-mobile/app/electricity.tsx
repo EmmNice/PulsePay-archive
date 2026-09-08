@@ -25,7 +25,9 @@ import {
   createAutoRenewSubscription,
   describeFirstRenewal,
   type AutoRenewFrequency,
+  type AutoRenewStartMode,
 } from '@/lib/autoRenew';
+import { PinStepUp } from '@/components/PinStepUp';
 import { attemptTxnBiometricAuthorization } from '@/lib/biometricPinAuth';
 import { CustomerVerifyBar } from '@/components/CustomerVerifyBar';
 import { ProviderMark } from '@/components/ProviderMark';
@@ -33,6 +35,7 @@ import { DISCO_BRANDS } from '@/lib/providerBrands';
 import { isIndeterminateOutcome, pinErrorText } from '@/lib/errors';
 import { UnconfirmedDebit } from '@/components/UnconfirmedDebit';
 import { PurchaseResult } from '@/components/PurchaseResult';
+import { ScheduleResult } from '@/components/ScheduleResult';
 import { useUtilityFee } from '@/hooks/useUtilityFee';
 import { canQuoteTotal, utilityCharge } from '@/lib/utilityFee';
 import {
@@ -145,6 +148,21 @@ export default function ElectricityScreen() {
    */
   const [autoRenewError, setAutoRenewError] = useState('');
   /*
+   * Whether the first payment is today or next month.
+   *
+   * `later` is the option the reported complaint was asking for: set the standing instruction up
+   * and take nothing today. The server has always supported it — the create route only bills the
+   * first cycle when `nextPaymentDate <= now` — the app just never offered a way to say it.
+   */
+  const [autoRenewStart, setAutoRenewStart] = useState<AutoRenewStartMode>('now');
+  /** The schedule-only flow: PIN step-up, then the mandate, and no payment at all. */
+  const [scheduleStep, setScheduleStep] = useState<'idle' | 'pin' | 'done'>('idle');
+  const [scheduleError, setScheduleError] = useState('');
+  const [scheduling, setScheduling] = useState(false);
+
+  /** True when the CTA should schedule rather than pay. */
+  const scheduleOnly = autoRenew && autoRenewStart === 'later';
+  /*
    * The balance, shown as the funding source on the review sheet. Same ['wallet'] key
    * the dashboard uses, so it is served from cache on a warm app.
    */
@@ -165,6 +183,20 @@ export default function ElectricityScreen() {
     setError('');
     // Clearing the PIN error also clears the attempt count, which is now part of that sentence.
     setPinError('');
+    /*
+     * Two destinations from one button.
+     *
+     * Scheduling skips the checkout sheet entirely rather than passing through it. That sheet
+     * itemises a package price, a service fee and a total payable, and quotes the wallet as the
+     * funding source — every line of which describes a payment that is not about to happen. A
+     * customer asked to confirm "Total payable ₦4,600" and then charged nothing would have no way
+     * to know which of the two the app actually did.
+     */
+    if (scheduleOnly) {
+      setScheduleError('');
+      setScheduleStep('pin');
+      return;
+    }
     setReviewOpen(true);
   };
 
@@ -209,6 +241,61 @@ export default function ElectricityScreen() {
     });
     if (result.ok) void queryClient.invalidateQueries({ queryKey: ['subscriptions'] });
     else setAutoRenewError(result.reason);
+  };
+
+  /**
+   * Set up the standing instruction and take NOTHING today.
+   *
+   * ## Why this is a separate submit
+   *
+   * `submitPayment` buys the bill and then adds the repeat. This buys nothing. It is not a
+   * variation on a purchase and must not reuse one: there is no vend, no provider outcome, no
+   * meter token and no receipt, and the wallet is untouched. The only request is the mandate.
+   *
+   * The grant here is FRESH — nothing has spent it, because there was no payment — so it is passed
+   * straight through rather than re-minted. That is the difference from the purchase path, where
+   * the nonce died with the debit.
+   */
+  const submitSchedule = async (pin?: string, biometricAuthorization?: string) => {
+    setScheduleError('');
+    setScheduling(true);
+    try {
+      const payload = buildAutoRenewPayload({
+        billerKind: 'electricity',
+        name: `${disco ?? 'Electricity'} ${meterType}`.trim(),
+        amount: parseFloat(amount || '0'),
+        frequency: autoRenewFrequency,
+        params: { provider: disco ?? '', meterNumber, meterType },
+      });
+      if (!payload) {
+        setScheduleError('Choose a disco, meter and amount first.');
+        return;
+      }
+      const result = await createAutoRenewSubscription({
+        payload,
+        pin,
+        biometricAuthorization,
+        mintGrant: async (amt, prompt) => {
+          const grant = await attemptTxnBiometricAuthorization('transfer', prompt, amt);
+          return grant.ok ? grant.nonce : null;
+        },
+        post: (body) =>
+          api.post('/api/subscriptions', body, { idempotencyKey: newIdempotencyKey() }),
+      });
+      if (!result.ok) {
+        /*
+         * Shown ON the PIN step, not swallowed. Nothing was charged, so unlike the purchase path
+         * there is no completed action to protect — the customer can simply try again.
+         */
+        setScheduleError(result.reason);
+        return;
+      }
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      void queryClient.invalidateQueries({ queryKey: ['subscriptions'] });
+      setScheduleStep('done');
+    } finally {
+      setScheduling(false);
+    }
   };
 
   const submitPayment = async (pin?: string, biometricAuthorization?: string) => {
@@ -285,6 +372,43 @@ export default function ElectricityScreen() {
       setLoading(false);
     }
   };
+
+  /*
+   * Checked BEFORE `outcome`, because these are mutually exclusive by construction — the
+   * schedule-only path never sets a purchase outcome, as it never makes a purchase.
+   */
+  if (scheduleStep === 'done') {
+    return (
+      <ScheduleResult
+        summary={`${disco ?? 'electricity'} meter ${meterNumber}`}
+        amount={parseFloat(amount || '0')}
+        firstPayment={describeFirstRenewal(new Date(), autoRenewFrequency)}
+        cadence={autoRenewFrequency}
+      />
+    );
+  }
+
+  if (scheduleStep === 'pin') {
+    return (
+      <PinStepUp
+        summary={`Repeat \u20a6${parseFloat(amount || '0').toLocaleString()} to ${disco ?? 'your meter'} ${
+          autoRenewFrequency === 'weekly' ? 'every week' : 'every month'
+        }`}
+        /*
+         * States the two things that make this different from a payment: when money first moves,
+         * and that none moves now. The PIN prompt is the last point at which a customer can
+         * still stop, so it has to be unambiguous about what they are authorising.
+         */
+        note={`First payment ${describeFirstRenewal(new Date(), autoRenewFrequency)}. Nothing is charged today.`}
+        onComplete={(pin) => void submitSchedule(pin)}
+        biometricScope="transfer"
+        onBiometricAuthorized={(nonce) => void submitSchedule(undefined, nonce)}
+        error={scheduleError}
+        loading={scheduling}
+        presentation="sheet"
+      />
+    );
+  }
 
   if (outcome) {
     return (
@@ -446,6 +570,8 @@ export default function ElectricityScreen() {
           onFrequencyChange={setAutoRenewFrequency}
           amount={parseFloat(amount || '0')}
           firstRenewal={describeFirstRenewal(new Date(), autoRenewFrequency)}
+          startMode={autoRenewStart}
+          onStartModeChange={setAutoRenewStart}
           summary={disco && meterNumber ? `${disco} · meter ${meterNumber}` : null}
           unavailableReason={!disco || !meterNumber || !meterType || !(parseFloat(amount || '0') > 0) ? 'incomplete' : null}
         />
@@ -491,9 +617,20 @@ export default function ElectricityScreen() {
           than naming the base: "Pay ₦5,000" above a ₦5,100 debit is worse than no figure at all.
           See lib/utilityFee.ts for why the fee is fetched and never computed here.
         */}
+        {/*
+          When the customer has chosen to start next month, this button must not say "Pay". It
+          takes no money — saying otherwise is the exact confusion the schedule option was added
+          to end, and it would be the last thing they read before authorising.
+        */}
         <Button
           title={
-            payableTotal !== null ? `Pay ₦${payableTotal.toLocaleString()}` : 'Pay Electricity Bill'
+            scheduleOnly
+              ? `Schedule ₦${parseFloat(amount || '0').toLocaleString()} ${
+                  autoRenewFrequency === 'weekly' ? 'weekly' : 'monthly'
+                }`
+              : payableTotal !== null
+                ? `Pay ₦${payableTotal.toLocaleString()}`
+                : 'Pay Electricity Bill'
           }
           onPress={handlePay}
           loading={loading}
