@@ -294,6 +294,30 @@ const GRAPHITE_STOPS = ['#26262B', '#131316', '#08080A', '#101013', '#1C1C21'] a
 const GRAPHITE_LOCATIONS = [0, 0.28, 0.56, 0.8, 1] as const;
 const BURGUNDY_STOPS = ['#7E1F2A', '#5E1520', '#3D0C15', '#4A1019', '#651822'] as const;
 const BURGUNDY_LOCATIONS = [0, 0.28, 0.56, 0.8, 1] as const;
+/**
+ * Visa: midnight blue into cobalt.
+ *
+ * Five stops on the same recipe as the other two live faces, so the three read as one
+ * product in three metals rather than three unrelated cards. The specified triplet
+ * (#0B132B → #1C2541 → #0052FF) supplies the ends and the midpoint; the two extra stops
+ * are the same shaping the graphite and burgundy ramps use to keep a large flat area from
+ * banding, and they sit between the given values rather than outside them.
+ *
+ * The cobalt is held to the lower-right corner by `VISA_LOCATIONS`, not spread across the
+ * face. #0052FF is a saturated blue and a card that is mostly that colour reads as plastic
+ * rather than metal; as a corner light it reads as depth.
+ */
+const VISA_STOPS = ['#1C2541', '#0B132B', '#0A1024', '#12306B', '#0052FF'] as const;
+/*
+ * Weighted late, unlike the other two faces' even [0, .28, .56, .8, 1].
+ *
+ * The cobalt only arrives in the last 12% of the diagonal, so it lights the bottom-right
+ * corner — under the network mark — and leaves the top two-thirds midnight. An even ramp put
+ * #0052FF across a third of the card and it read as bright plastic, which is the opposite of
+ * what the other two faces achieve.
+ */
+const VISA_LOCATIONS = [0, 0.34, 0.62, 0.88, 1] as const;
+
 const TERMINATED_STOPS = ['#2E2A29', '#262322', '#1F1D1C'] as const;
 const TERMINATED_LOCATIONS = [0, 0.5, 1] as const;
 const FROZEN_STOPS = ['#241A1B', '#2E2124', '#1D1617'] as const;
@@ -306,7 +330,19 @@ const FROZEN_LOCATIONS = [0, 0.5, 1] as const;
  * `coralTheme` flag in web's `CardVisual`. (The fix for the coral-card-on-coral-
  * dashboard clash lives in the Cards page's own hero colour, not here.)
  */
-function getCardTheme(currency: string | undefined, status: Card['status']) {
+function getCardTheme(
+  currency: string | undefined,
+  status: Card['status'],
+  /**
+   * The card's payment SCHEME — "VISA", "MASTERCARD", "VERVE".
+   *
+   * Deliberately named `network`, not `brand`: the distinction matters and is asserted in
+   * `cardVisualBoundaries.test.ts`. A network is what the card itself is, printed on the
+   * plastic and chosen at creation. A brand would be whoever the customer last paid, and
+   * that must never reach the card face.
+   */
+  network?: string | null,
+) {
   /*
    * NGN = graphite (dark metal). USD = burgundy (deep oxblood).
    *
@@ -325,6 +361,24 @@ function getCardTheme(currency: string | undefined, status: Card['status']) {
    */
   const isUsd = (currency ?? 'USD').toUpperCase() === 'USD';
   const tinted = !isUsd;
+  /*
+   * ── VISA GETS ITS OWN FACE ──────────────────────────────────────────────────────
+   *
+   * The first colourway rule in this file was "currency and status, nothing else", and it
+   * was written to stop a card taking its appearance from a MERCHANT the customer had paid
+   * — a Netflix-red debit card. That rule stands, and this does not weaken it: a card's own
+   * payment scheme is not a merchant. It is printed on the plastic, the customer chose it
+   * when they created the card, and it is the one piece of branding a real card always
+   * carries.
+   *
+   * It also fixes a genuine collision. Before this, a Visa USD card and a Mastercard USD
+   * card were the SAME burgundy, distinguishable only by a 38px mark in the corner — so the
+   * two cards in a carousel could look identical while behaving differently at a terminal.
+   *
+   * Midnight blue to cobalt is Visa's own territory and sits well apart from both existing
+   * faces: graphite (NGN) and burgundy (USD Mastercard).
+   */
+  const isVisa = (network ?? '').trim().toUpperCase() === 'VISA';
   const terminated = status === 'terminated';
   const frozen = status === 'frozen';
 
@@ -336,20 +390,42 @@ function getCardTheme(currency: string | undefined, status: Card['status']) {
     coralTheme: isUsd,
     terminated,
     frozen,
+    /*
+     * Visa is checked BEFORE currency, and after the two state faces.
+     *
+     * Order matters and is deliberate: a terminated or frozen card keeps its state face
+     * whatever scheme issued it, because "this card does not work" has to be the loudest
+     * thing about it. Below that, the scheme wins over the currency — a Visa card is blue
+     * whether it holds naira or dollars, which is what makes it recognisable at a glance in
+     * a carousel.
+     */
     stops: terminated
       ? TERMINATED_STOPS
       : frozen
         ? FROZEN_STOPS
-        : isUsd
-          ? BURGUNDY_STOPS
-          : GRAPHITE_STOPS,
+        : isVisa
+          ? VISA_STOPS
+          : isUsd
+            ? BURGUNDY_STOPS
+            : GRAPHITE_STOPS,
     locations: terminated
       ? TERMINATED_LOCATIONS
       : frozen
         ? FROZEN_LOCATIONS
-        : isUsd
-          ? BURGUNDY_LOCATIONS
-          : GRAPHITE_LOCATIONS,
+        : isVisa
+          ? VISA_LOCATIONS
+          : isUsd
+            ? BURGUNDY_LOCATIONS
+            : GRAPHITE_LOCATIONS,
+    /*
+     * The chip: silver on Visa, so it pops against the blue.
+     *
+     * Gold on midnight blue is the one combination that reads as costume jewellery rather
+     * than as a contact plate — the two are close in value and the warm/cool clash is
+     * exactly what cheap card artwork does. Silver is cool, high-contrast against the
+     * midnight, and matches the white Visa mark in the opposite corner.
+     */
+    chipVariant: (isVisa || isUsd ? 'silver' : 'gold') as 'silver' | 'gold',
     /*
      * Label legibility, raised on both faces.
      *
@@ -391,7 +467,7 @@ const PAN_PLACEHOLDER = '••••  ••••  ••••  ••••'
  * overlay.
  */
 export function CardItem({ card, onPress, reveal, showMasked = true }: CardItemProps) {
-  const theme = getCardTheme(card.currency, card.status);
+  const theme = getCardTheme(card.currency, card.status, card.cardType);
   const currency = (card.currency ?? 'USD').toUpperCase();
 
   /*
@@ -508,7 +584,7 @@ export function CardItem({ card, onPress, reveal, showMasked = true }: CardItemP
       </View>
 
       {/* Row 2 — the contact plate. Silver on coral, gold on graphite. */}
-      {!theme.terminated && <EmvChip variant={theme.coralTheme ? 'silver' : 'gold'} />}
+      {!theme.terminated && <EmvChip variant={theme.chipVariant} />}
 
       {/*
         Row 3 — the number, on a four-group grid.

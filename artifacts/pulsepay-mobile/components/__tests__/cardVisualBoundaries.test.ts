@@ -64,17 +64,35 @@ describe('the PulsePay colourways are untouched', () => {
     });
   }
 
-  it('drives the colourway from currency and status only', () => {
+  it('drives the colourway from currency, status and the card SCHEME only', () => {
     /*
-     * The signature is the guarantee. A merchant, a brand or a logo appearing as an
-     * argument here is the change that turns a PulsePay card into a merchant-themed
-     * one.
+     * The signature is the guarantee, and what it guards has been sharpened rather than
+     * loosened.
+     *
+     * It used to require exactly `currency` and `status`. `network` joined them when Visa
+     * got its own midnight-to-cobalt face, and the distinction that makes it safe is worth
+     * stating: a NETWORK is what the card itself is — Visa, Mastercard, Verve — printed on
+     * the plastic and chosen by the customer when they created it. A BRAND would be
+     * whoever they last paid, and that is the thing this test exists to keep off the card
+     * face. Adding the scheme does not open the door to a Netflix-red debit card; the
+     * forbidden words below still are.
+     *
+     * It also fixed a real collision: before it, a Visa USD card and a Mastercard USD card
+     * were the same burgundy, separable only by a 38px mark in the corner.
      */
-    const match = source.match(/function getCardTheme\(([^)]*)\)/);
+    const match = source.match(/function getCardTheme\(([\s\S]*?)\) \{/);
     expect(match).toBeTruthy();
-    const params = match![1];
+
+    /*
+     * Comments stripped before the forbidden-word sweep. The docblock on `network` explains
+     * that it is deliberately not called `brand` — so the word appears in the signature as
+     * prose, and a raw sweep fails on the documentation of the rule it is enforcing. What
+     * is under test is the parameters themselves.
+     */
+    const params = match![1]!.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
     expect(params).toMatch(/currency/);
     expect(params).toMatch(/status/);
+    expect(params).toMatch(/network/);
     expect(params).not.toMatch(/merchant|brand|logo/i);
   });
 });
