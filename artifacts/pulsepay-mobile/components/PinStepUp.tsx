@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { ActivityIndicator, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { Feather } from '@expo/vector-icons';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useColors } from '@/hooks/useColors';
 import { PinKeypad } from '@/components/PinKeypad';
 import { ProcessingOverlay } from '@/components/ProcessingOverlay';
@@ -53,6 +54,7 @@ export function PinStepUp({
   footer,
   biometricScope,
   onBiometricAuthorized,
+  presentation = 'inline',
 }: {
   /**
    * Which PIN is being asked for.
@@ -100,8 +102,36 @@ export function PinStepUp({
    * `checkPinForDebit` accepts either. Required whenever `biometricScope` is set.
    */
   onBiometricAuthorized?: (nonce: string) => void;
+  /**
+   * How the prompt is laid out. `inline` (default) is the in-flow version the money screens
+   * use, where the PIN is one step of a screen the customer is already on.
+   *
+   * ## Why `sheet` exists
+   *
+   * Reported three times, most recently as: *"for the card session pin … I don't [like] that UI,
+   * use the current pin flow that transfers and bill payments uses."*
+   *
+   * The first two attempts read that as a styling problem and fixed styling — `PinStepUp` was
+   * moved onto `PinKeypad`, then `PinKeypad` was changed to draw `CheckoutSheet`'s boxes. Both
+   * were correct and neither was the complaint. By then the boxes, the keys, the pressed state
+   * and the delete glyph were identical; `pinPromptsAreIdentical.test.ts` proves it.
+   *
+   * What was still different was WHERE THE KEYPAD IS. A transfer or a bill asks for the PIN in a
+   * bottom sheet: the keys sit at the bottom of the screen, under the customer's thumb, in a
+   * rounded panel that reads as a distinct surface. The card gate rendered the same parts
+   * top-aligned in a full-screen scroll view, so the keypad finished around 60% down and left a
+   * large empty area beneath it. Same components, different object on screen — which is exactly
+   * the shape of the previous two misses, one level up.
+   *
+   * `sheet` anchors the whole prompt to the bottom in the same chrome `CheckoutSheet` uses. It is
+   * NOT a modal: the gate has to leave the tab bar tappable so a customer can navigate away
+   * instead of being trapped by a PIN they cannot remember. The chrome values are matched to
+   * `CheckoutSheet` deliberately rather than approximately, and the parity test compares them.
+   */
+  presentation?: 'inline' | 'sheet';
 }) {
   const colors = useColors();
+  const insets = useSafeAreaInsets();
 
   /*
    * The digits live here now, because `PinKeypad` is controlled where `PinPad` was not.
@@ -129,12 +159,17 @@ export function PinStepUp({
 
   const showRetry = biometricScope && biometric.state === 'failed';
 
-  return (
-    <ScrollView
-      contentContainerStyle={styles.wrap}
-      keyboardShouldPersistTaps="handled"
-      showsVerticalScrollIndicator={false}
-    >
+  /*
+   * ── ONE SET OF PARTS, TWO LAYOUTS ───────────────────────────────────────────
+   *
+   * Every element below is built once and placed by whichever presentation is asked for. That is
+   * the whole point: the last two attempts at "make the card PIN look like the transfer PIN"
+   * produced a second and then a third near-copy of the same parts, and each time the copies
+   * drifted in the one detail a customer could see. There is nothing to drift here — `sheet` and
+   * `inline` render the identical nodes in a different container.
+   */
+  const reason = (
+    <>
       {/*
         What the PIN is for, before the keypad. Stated as the action itself so the
         customer is authorising something specific rather than answering a prompt.
@@ -156,7 +191,11 @@ export function PinStepUp({
           ) : null}
         </View>
       </View>
+    </>
+  );
 
+  const biometricRow = (
+    <>
       {/*
         Biometric-first. Shown only while there is something happening or worth
         retrying — "unavailable" renders NOTHING here, so an account that never
@@ -187,7 +226,11 @@ export function PinStepUp({
           </Text>
         </TouchableOpacity>
       ) : null}
+    </>
+  );
 
+  const body = (
+    <>
       {/*
         ── A drawn keypad, not the OS keyboard ────────────────────────────────
         
@@ -294,6 +337,55 @@ export function PinStepUp({
       {footer ? (
         <Text style={[styles.footer, { color: colors.mutedForeground }]}>{footer}</Text>
       ) : null}
+    </>
+  );
+
+  /*
+   * ── SHEET: the transfer and bill presentation ───────────────────────────────
+   *
+   * A bottom-anchored panel in `CheckoutSheet`'s chrome. `flexGrow` on the space above it is what
+   * pushes it down — the panel sizes to its content, so the keypad lands under the thumb on any
+   * screen height instead of wherever a top-aligned scroll view happens to end it.
+   *
+   * Deliberately not a `Modal`. `CheckoutSheet` is one because it interrupts a payment the
+   * customer started; this gate is the first thing they meet on entering a tab, and a modal scrim
+   * over the tab bar would leave somebody who cannot remember their PIN with no way out but the
+   * back gesture.
+   */
+  if (presentation === 'sheet') {
+    return (
+      <View style={styles.sheetFill}>
+        <View style={styles.sheetSpacer} />
+        <View
+          style={[
+            styles.sheetPanel,
+            {
+              backgroundColor: colors.background,
+              borderColor: colors.border,
+              // The panel is inside the tab navigator, so the tab bar — not the window — is the
+              // floor. A safe-area inset here would double the clearance the tab bar already has.
+              paddingBottom: 16,
+            },
+          ]}
+        >
+          <View style={[styles.grabber, { backgroundColor: colors.border }]} />
+          {reason}
+          {biometricRow}
+          {body}
+        </View>
+      </View>
+    );
+  }
+
+  return (
+    <ScrollView
+      contentContainerStyle={styles.wrap}
+      keyboardShouldPersistTaps="handled"
+      showsVerticalScrollIndicator={false}
+    >
+      {reason}
+      {biometricRow}
+      {body}
     </ScrollView>
   );
 }
@@ -303,6 +395,30 @@ const styles = StyleSheet.create({
   // clearly separated rather than crowding together at the moment the customer is concentrating
   // on four digits.
   wrap: { gap: 24, paddingBottom: 24 },
+  /*
+   * ── SHEET CHROME, COPIED FROM CheckoutSheet ─────────────────────────────────
+   *
+   * `borderTopLeftRadius`/`Right` 26, `paddingHorizontal` 20, `paddingTop` 10 and the 40×4
+   * grabber are `CheckoutSheet`'s exact values, not similar ones. `pinPromptsAreIdentical.test.ts`
+   * reads both files and compares them, because "similar" is how this ended up needing fixing
+   * three times.
+   *
+   * The one deliberate difference is that there is no scrim and no `position: absolute` — this
+   * panel is a child of the tab screen rather than a modal over the window, so the tab bar stays
+   * tappable. See the `presentation` docblock.
+   */
+  sheetFill: { flex: 1 },
+  /* Pushes the panel to the bottom. The panel itself is content-sized. */
+  sheetSpacer: { flexGrow: 1 },
+  sheetPanel: {
+    borderTopLeftRadius: 26,
+    borderTopRightRadius: 26,
+    paddingHorizontal: 20,
+    paddingTop: 10,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    gap: 18,
+  },
+  grabber: { alignSelf: 'center', width: 40, height: 4, borderRadius: 2, marginBottom: 10 },
   biometricRow: {
     flexDirection: 'row',
     alignItems: 'center',
