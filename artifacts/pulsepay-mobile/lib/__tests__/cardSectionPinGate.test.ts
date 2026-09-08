@@ -142,19 +142,28 @@ describe('the PIN is checked by the server and cannot be bypassed on the device'
 });
 
 describe('the server endpoint it leans on is rate-limited', () => {
-  it('POST /api/pin/verify sits behind financialLimiter', () => {
+  it('POST /api/pin/verify has its OWN limiter, not the money one', () => {
     /*
-     * It calls `verifyTransferPin`, so it SPENDS transfer-PIN attempts — and it had no limiter,
-     * because almost nothing called it. This gate calls it on every entry to the Cards tab,
-     * which turns a dormant endpoint into one of the busiest PIN paths in the product. Without
-     * the limiter that is a denial-of-service against the account's own owner: fire wrong PINs
-     * at a view gate until the victim's transfers are locked for 24 hours.
+     * This asserted `financialLimiter`, and that was a bug shipped with the gate.
+     *
+     * `financialLimiter` is a SINGLE SHARED BUCKET — 10 requests per minute across every money
+     * route. This gate calls verify on every entry to the Cards tab, so a customer moving around
+     * their cards spent the money allowance on view traffic, and the next fund or withdrawal was
+     * refused. It was reported as the PIN screen not responding, which is precisely what a rate
+     * limit looks like from the outside.
+     *
+     * The endpoint still needs A limiter — it spends transfer-PIN attempts, so unlimited it is a
+     * lockout vector against the account's own owner. It needs a SEPARATE one: a view gate and a
+     * wallet debit must not draw on one allowance.
      */
     const routes = readFileSync(
       join(__dirname, '..', '..', '..', 'api-server', 'src', 'routes', 'routes.ts'),
       'utf8',
     );
-    expect(routes).toContain('app.post("/api/pin/verify", financialLimiter,');
+    expect(routes).toContain('app.post("/api/pin/verify", pinVerifyLimiter,');
+    expect(routes, 'must not share the money-route bucket').not.toContain(
+      'app.post("/api/pin/verify", financialLimiter,',
+    );
   });
 });
 

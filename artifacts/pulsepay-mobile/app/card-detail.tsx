@@ -1476,6 +1476,32 @@ export default function CardDetailScreen() {
                 ) : null}
 
                 {/*
+                  The issuer's minimum, stated on the form rather than discovered on submit.
+
+                  Shown as soon as the typed amount is under it, and separately from the balance
+                  check, because they are different problems: a customer holding $0.70 cannot
+                  withdraw at all until they top the card up, and telling them "insufficient
+                  balance" would send them looking for the wrong fix.
+                */}
+                {isUsd &&
+                withdrawPreview.data?.minimumUsd != null &&
+                withdrawPreview.data?.meetsMinimum === false ? (
+                  <View
+                    style={[styles.notice, { backgroundColor: `${colors.warning}14`, borderRadius: 14 }]}
+                    testID="withdraw-below-minimum"
+                  >
+                    <Feather name="info" size={15} color={colors.warning} />
+                    <Text style={[styles.noticeText, { color: colors.warning }]}>
+                      Your card provider won't move less than $
+                      {withdrawPreview.data.minimumUsd.toFixed(2)} off a card
+                      {balance < withdrawPreview.data.minimumUsd
+                        ? `, and this card holds ${formatCardAmount(balance, 'USD')}. Add funds first.`
+                        : '.'}
+                    </Text>
+                  </View>
+                ) : null}
+
+                {/*
                   A withdrawal already settling means this one will be refused with a 409.
                   Saying so up front beats letting the customer fill the form and submit it.
                 */}
@@ -1526,6 +1552,27 @@ export default function CardDetailScreen() {
                     const amount = parseFloat(withdrawAmount);
                     if (!Number.isFinite(amount) || amount <= 0) {
                       setActionError('Enter a valid amount.');
+                      return;
+                    }
+                    /*
+                     * The issuer's floor, checked before the PIN rather than after it.
+                     *
+                     * Swerv refuses anything under $1 off a card. Two live $0.50 attempts came
+                     * back "minimum withdrawal amount is 1 USD" — the reported "withdrawing from
+                     * your card is not working". The form accepted the amount, took the PIN, and
+                     * only then met a relayed provider error.
+                     *
+                     * Stopping here means the customer is not asked to authorise something that
+                     * cannot happen — and does not spend one of four PIN attempts on it. The
+                     * minimum comes from the server's preview, so there is one source for the
+                     * number; the literal is only the fallback for a preview that has not loaded.
+                     */
+                    const minimum = withdrawPreview.data?.minimumUsd ?? null;
+                    if (isUsd && minimum !== null && amount < minimum) {
+                      setActionError(
+                        `The smallest amount you can move off a card is $${minimum.toFixed(2)}. ` +
+                          `This card holds ${formatCardAmount(balance, 'USD')}.`,
+                      );
                       return;
                     }
                     resetPinState();

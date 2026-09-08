@@ -44,6 +44,41 @@ export const financialLimiter = rateLimit({
   },
 });
 
+/**
+ * PIN-verification guard — 30 checks / 5 minutes per user, in its OWN bucket.
+ *
+ * ## Why this exists rather than reusing `financialLimiter`
+ *
+ * `financialLimiter` is **10 requests per minute, shared across every money route**. Putting
+ * `/api/pin/verify` in that bucket was a mistake with a real cost: the card-section PIN gate
+ * calls verify on every entry to the Cards tab, so a customer moving around their cards spent
+ * the shared budget on *view* traffic — and the next thing they did, funding or withdrawing,
+ * was refused. It presented as the PIN screen simply not responding, which is exactly how it
+ * was reported.
+ *
+ * A view gate and a wallet debit have no business drawing on one allowance. Money routes keep
+ * the tight shared budget; opening a screen gets its own, sized for navigation.
+ *
+ * ## Why 30 / 5 minutes is still a real limit
+ *
+ * The control against PIN GUESSING is not this — it is `verifyTransferPin`'s attempt counter,
+ * which locks money-out for 24 hours after four wrong entries, and that lock is per account and
+ * survives any rate window. This limiter is defence in depth against automated hammering, so it
+ * only has to be generous enough for a human navigating an app and mean enough to stop a script.
+ */
+export const pinVerifyLimiter = rateLimit({
+  store: sharedRateLimitStore("pin-verify"),
+  windowMs: 5 * 60_000,
+  max: 30,
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req: any) =>
+    req.session?.userId ?? req.localUser?.id ?? "unauthenticated",
+  message: {
+    message: "Too many PIN checks. Please wait a few minutes and try again.",
+  },
+});
+
 /** Auth endpoint guard — 10 attempts per 15 minutes per IP */
 export const authLimiter = rateLimit({
   store: sharedRateLimitStore("auth"),
