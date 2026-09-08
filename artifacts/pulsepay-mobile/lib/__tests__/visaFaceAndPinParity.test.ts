@@ -23,24 +23,67 @@ const CARD = code('components', 'CardItem.tsx');
 /* ── 1. The Visa face ──────────────────────────────────────────────────────────── */
 
 describe('a Visa card has its own face', () => {
-  it('carries the specified midnight-to-cobalt values', () => {
+  it('carries the oxblood-into-orange values it inherited from Mastercard', () => {
     /*
-     * The three from the brief: #0B132B, #1C2541, #0052FF. The ramp has five stops for the
-     * same reason graphite and burgundy do — three stops band visibly across a card-sized
-     * area — but the extra two sit BETWEEN the given values rather than replacing them.
+     * This asserted the midnight-blue triplet (#0B132B, #1C2541, #0052FF), specified for Visa
+     * and built as specified. It was then measured to be invisible: production held no Visa
+     * cards at all, so the only face designed for a scheme was the one nobody could see.
+     *
+     * The faces were reassigned on instruction — Mastercard takes the dashboard coral, Visa
+     * takes the oxblood-into-orange face Mastercard was wearing, Verve takes a darker face than
+     * the steel that was rejected. So the look that had been approved ships, on a different
+     * scheme, and the blue is gone rather than sitting unused on a scheme nobody holds.
      */
     const line = CARD.split('\n').find((l) => l.includes('const VISA_STOPS'));
     expect(line, 'VISA_STOPS is missing').toBeTruthy();
-    for (const stop of ['#0B132B', '#1C2541', '#0052FF']) {
+    for (const stop of ['#8E2836', '#4A1019', '#FF5F00']) {
       expect(line, `VISA_STOPS lost ${stop}`).toContain(stop);
+    }
+    // And the blue is genuinely gone, not merely unreferenced.
+    expect(CARD, 'the midnight ramp should be deleted, not orphaned').not.toContain('#0052FF');
+  });
+
+  it('gives Mastercard the dashboard colour, exactly', () => {
+    /*
+     * Instructed: "I want the Mastercard UI to look like this dashboard color". The three stops
+     * are lifted verbatim from `BalanceCard`'s Pulse Coral ramp, so the card and the balance it
+     * spends from are the same colour rather than two similar corals.
+     */
+    const line = CARD.split('\n').find((l) => l.includes('const MASTERCARD_STOPS'));
+    expect(line).toBeTruthy();
+    for (const stop of ['#D86552', '#C34430', '#9F3724']) {
+      expect(line, `MASTERCARD_STOPS lost the dashboard's ${stop}`).toContain(stop);
+    }
+
+    /*
+     * Read from the dashboard itself, so this is a comparison rather than a copy of a copy. If
+     * the balance card is ever re-tinted, this fails and the card face is re-tinted with it —
+     * which is the whole point of "look like the dashboard".
+     */
+    const balanceCard = code('components', 'BalanceCard.tsx');
+    for (const stop of ['#D86552', '#C34430', '#9F3724']) {
+      expect(balanceCard, `the dashboard no longer uses ${stop}`).toContain(stop);
     }
   });
 
-  it('holds the cobalt to the corner rather than across the face', () => {
+  it('gives Verve a dark face, not the grey one that was rejected', () => {
     /*
-     * #0052FF is saturated, and a card that is mostly that colour reads as plastic — the
-     * opposite of what the other two faces achieve. The last stop arrives in the final 12%
-     * of the diagonal, under the network mark.
+     * The brushed steel (#525A64 → #7C8A99) was rejected for reading as grey plastic — a
+     * mid-grey has no depth to catch. Obsidian with a blue-violet lift is dark enough to read as
+     * black metal while still having a highlight, which is what the steel was reaching for.
+     */
+    const line = CARD.split('\n').find((l) => l.includes('const VERVE_STOPS'));
+    expect(line).toBeTruthy();
+    expect(line, 'the rejected steel is back').not.toContain('#525A64');
+    expect(line, 'the rejected steel is back').not.toContain('#7C8A99');
+  });
+
+  it('holds the bright corner light to the corner rather than across the face', () => {
+    /*
+     * Now `#FF5F00` rather than `#0052FF`, but the rule is the ramp's and not the colour's: a
+     * saturated stop spread across a card reads as plastic, and held to the last eighth of the
+     * diagonal under the network mark it reads as metal catching light. Visa inherited both the
+     * stops and this weighting from Mastercard.
      */
     const line = CARD.split('\n').find((l) => l.includes('const VISA_LOCATIONS'));
     expect(line).toBeTruthy();
@@ -59,8 +102,17 @@ describe('a Visa card has its own face', () => {
       const line = CARD.split('\n').find((l) => l.includes(`const ${name} =`))!;
       return [...line.matchAll(/#[0-9A-Fa-f]{6}/g)].map((m) => m[0].toUpperCase());
     };
+    /*
+     * Compared against the other two SCHEME faces, which is what a customer sees side by side.
+     *
+     * It used to be compared against `GRAPHITE_STOPS` and `BURGUNDY_STOPS` — the currency
+     * fallbacks — and that now overlaps by design: Visa inherited Mastercard's oxblood, which
+     * shares `#4A1019` with the legacy burgundy fallback. Those fallbacks only ever paint a card
+     * whose scheme was never recorded, and two such cards sharing a face is honest, because we
+     * do not know what they are. The invariant worth holding is that the three real faces differ.
+     */
     const visa = stopsOf('VISA_STOPS');
-    for (const other of ['GRAPHITE_STOPS', 'BURGUNDY_STOPS']) {
+    for (const other of ['MASTERCARD_STOPS', 'VERVE_STOPS']) {
       const overlap = stopsOf(other).filter((s) => visa.includes(s));
       expect(overlap, `${other} shares stops with VISA_STOPS`).toEqual([]);
     }
@@ -113,13 +165,19 @@ describe('a Visa card has its own face', () => {
      * So the assertion is now the property: the chip is silver on every cool face and gold
      * only on the warm one. That is what the rule always meant.
      */
+    /*
+     * Rewritten twice now, and the second rewrite is the lesson. It first pinned the literal
+     * expression, then pinned "gold only via Mastercard" — and that second version broke the
+     * moment Visa stopped being blue, because it had encoded the BRAND rather than the RULE.
+     *
+     * The rule is about temperature: silver on a cool ground, gold on a warm one. Both schemes
+     * are warm now, so Verve's obsidian is the only face that may take silver, and it is the only
+     * one that must never take gold.
+     */
     const chip = CARD.slice(CARD.indexOf('chipVariant:'));
     const expr = chip.slice(0, chip.indexOf('as '));
-    expect(expr, 'gold must be reachable only via the warm (Mastercard) face').toMatch(
-      /isMastercard[\s\S]*'gold'/,
-    );
-    expect(expr, 'Visa must not be able to take gold').not.toMatch(/isVisa[\s\S]{0,40}'gold'/);
-    expect(expr, 'Verve must not be able to take gold').not.toMatch(/isVerve[\s\S]{0,40}'gold'/);
+    expect(expr, 'the cool face must take silver').toMatch(/isVerve[\s\S]{0,40}'silver'/);
+    expect(expr, 'the cool face must never take gold').not.toMatch(/isVerve[\s\S]{0,20}'gold'/);
     expect(CARD).toContain('<EmvChip variant={theme.chipVariant} />');
   });
 
@@ -171,10 +229,27 @@ describe('a Visa card has its own face', () => {
     const mastercard = mid(faces[1]![1]);
     const verve = mid(faces[2]![1]);
 
-    expect(verve, 'Verve must be the light face — that contrast is what makes a carousel readable')
-      .toBeGreaterThan(Math.max(mastercard, visa) + 0.04);
-    // And the old failure mode: three faces all crushed into near-black.
-    expect(Math.max(verve, mastercard, visa)).toBeGreaterThan(0.1);
+    /*
+     * The invariant is the SPREAD, not which face happens to be lightest.
+     *
+     * This first said "Verve must be the lightest", which was true of the brushed steel and
+     * became false the moment that steel was rejected for a dark face. That is the same mistake
+     * as encoding a brand into the chip rule: it pinned one arrangement instead of the property
+     * that makes any arrangement work.
+     *
+     * The property: no two faces may sit at the same lightness, and at least one must be clearly
+     * light. Three ramps crushed into near-black is the original bug, and it does not matter which
+     * of them is the bright one.
+     */
+    const sorted = [verve, mastercard, visa].sort((a, b) => a - b);
+    for (let i = 1; i < sorted.length; i += 1) {
+      expect(
+        sorted[i]! - sorted[i - 1]!,
+        'two faces sit at the same lightness — hue alone does not separate them on a phone',
+      ).toBeGreaterThan(0.03);
+    }
+    // And the original failure mode: everything crushed into near-black.
+    expect(sorted[sorted.length - 1]!, 'no face is light enough to contrast').toBeGreaterThan(0.1);
   });
 
   it('drives the face from the scheme, with currency only as a fallback', () => {

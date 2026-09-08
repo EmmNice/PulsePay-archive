@@ -128,7 +128,7 @@ export async function seedDefaultPricingTiers(): Promise<void> {
   if (existing.length > 0) return; // admin owns this table from here on
 
   await db.insert(adminPricingTiers).values([
-    { label: "Nano (under ₦10,000)",     minAmount: "0.00",     maxAmount: "9999.99",  standardFee: "50.00", tokenFee: "10.00", sortOrder: 1 },
+    { label: "Small transfers (under ₦10,000)",     minAmount: "0.00",     maxAmount: "9999.99",  standardFee: "50.00", tokenFee: "10.00", sortOrder: 1 },
     { label: "Standard (₦10k – ₦49,999)", minAmount: "10000.00", maxAmount: "49999.99", standardFee: "50.00", tokenFee: "20.00", sortOrder: 2 },
     { label: "Large (₦50,000 and above)", minAmount: "50000.00", maxAmount: null,       standardFee: "50.00", tokenFee: "40.00", sortOrder: 3 },
   ]);

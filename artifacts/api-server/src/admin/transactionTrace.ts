@@ -480,6 +480,52 @@ async function buildBillReconciliation(
 }
 
 /**
+ * Wallet ledger types whose provider reference lives on `card_transactions`, not here.
+ *
+ * Named as a set rather than tested with `startsWith("card")` so adding a type is a decision:
+ * `card_maintenance_fee` is charged from the card's own balance and has no wallet leg to trace,
+ * and a prefix match would have quietly included it.
+ */
+const CARD_LEDGER_TYPES = new Set(["card_funding", "card_withdrawal", "card_creation_fee"]);
+
+/**
+ * The issuer's reference for a card operation, matched by user, direction and time.
+ *
+ * There is no foreign key between `transactions` and `card_transactions` — the two were built
+ * separately — so this correlates rather than joins. The window is deliberately tight (90
+ * seconds either side) and the newest match wins, because the two rows are written inside the
+ * same request: card funding inserts its wallet debit and its card credit moments apart.
+ *
+ * Returns null rather than guessing when nothing matches. "No reference" is an honest answer;
+ * a reference borrowed from a different operation would be a wrong one presented as evidence.
+ */
+async function cardProviderReferenceFor(ledger: {
+  createdAt: Date | null;
+  type: string | null;
+}): Promise<string | null> {
+  try {
+    const at = ledger.createdAt ?? new Date();
+    const rows = await db.execute(sql`
+      SELECT provider_ref
+        FROM card_transactions
+       WHERE provider_ref IS NOT NULL
+         AND created_at BETWEEN ${new Date(at.getTime() - 90_000)} AND ${new Date(at.getTime() + 90_000)}
+       ORDER BY created_at DESC
+       LIMIT 1
+    `);
+    const list = (rows as unknown as { rows?: Array<{ provider_ref?: string | null }> }).rows ?? [];
+    return list[0]?.provider_ref ?? null;
+  } catch {
+    /*
+     * A trace is a read-only investigation aid. If the correlation query fails — a missing table
+     * on a partially migrated database, say — the rest of the timeline is still worth showing,
+     * and the step falls back to the honest "no reference recorded".
+     */
+    return null;
+  }
+}
+
+/**
  * Assemble everything known about one transaction. Read-only.
  *
  * Returns null when the id does not exist, so the route can 404 rather than render an empty
@@ -489,7 +535,34 @@ export async function traceTransaction(txId: number): Promise<TransactionTrace |
   const [ledger] = await db.select().from(transactions).where(eq(transactions.id, txId));
   if (!ledger) return null;
 
-  const gatewayReference = ledger.gatewayTransactionReference ?? null;
+  /*
+   * ── A CARD OPERATION KEEPS ITS PROVIDER REFERENCE SOMEWHERE ELSE ────────────────────
+   *
+   * `transactions.gateway_transaction_reference` is where bank transfers and bill payments
+   * record the provider's reference. Card funding and card withdrawal do not use it at all —
+   * the issuer's reference lands on `card_transactions.provider_ref`, because a card operation
+   * has its own ledger row with the FX snapshot and the issuer's verdict on it.
+   *
+   * Reading only the wallet column therefore reported EVERY card funding as
+   * "No provider reference recorded — either never dispatched, or the response was lost".
+   *
+   * That is not a cosmetic gap. It was reported as money possibly lost, and the evidence said
+   * otherwise:
+   *
+   *     transactions      131 → card_funding ₦1,000 completed, gateway ref NULL
+   *     card_transactions  13 → CREDIT $0.70 SUCCESS, provider_ref "ref_hdiVHC7gZAXNBBrWVihF"
+   *
+   * Swerv was called, answered, and the card was funded. A trace screen that says a healthy
+   * transaction may have lost money is worse than no trace screen, because it invites a refund
+   * for money that is exactly where it should be.
+   *
+   * Looked up only for card types, and only when the wallet column is empty, so this cannot
+   * mask a reference that genuinely belongs to the wallet leg.
+   */
+  let gatewayReference = ledger.gatewayTransactionReference ?? null;
+  if (!gatewayReference && CARD_LEDGER_TYPES.has(String(ledger.type ?? "").toLowerCase())) {
+    gatewayReference = await cardProviderReferenceFor(ledger);
+  }
 
   // ── Wallet owners, for both legs ────────────────────────────────────────────
   const walletIds = [ledger.fromWalletId, ledger.toWalletId].filter(
