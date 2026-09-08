@@ -16,6 +16,7 @@ import { useColors } from '@/hooks/useColors';
 import { useScreenLayout } from '@/hooks/useScreenLayout';
 import { api } from '@/lib/api';
 import { CardCarousel } from '@/components/CardCarousel';
+import { SectionPinGate } from '@/components/SectionPinGate';
 import { Banner } from '@/components/StateViews';
 import { formatCardAmount } from '@/lib/cardFx';
 import type { Card, CardRecovery } from '@/lib/types';
@@ -176,6 +177,27 @@ export default function CardsScreen() {
   const hasCards = !isLoading && cards.length > 0;
 
   return (
+    /*
+      ── THE CARD SECTION IS HELD SHUT UNTIL THE TRANSACTION PIN IS ENTERED ──────────
+      
+      Requested directly: entering the card section must ask for the transaction PIN, for
+      customers who have one. Wrapping the tab covers the whole section, not just this
+      screen — `card-detail`, which is where the card number, the CVV and the spend controls
+      live, is reachable ONLY from here (the two `router.push('/card-detail')` call sites
+      above), so nothing behind the gate has an unguarded way in.
+      
+      PIN only, with no biometric option offered. `PinStepUp` supports one and it is
+      deliberately not passed: the instruction was that the transaction PIN is what opens
+      this, and Face ID is the app-lock convenience the PIN is meant to sit above.
+      
+      See `SectionPinGate` for why this is a privacy screen rather than a security boundary,
+      and why the server gates on `/reveal`, `/fund`, `/withdraw` and terminate remain the
+      things actually protecting the data.
+    */
+    <SectionPinGate
+      title="Your cards are protected"
+      summary="Enter your transaction PIN to see your card numbers, balances and spending controls."
+    >
     <View style={[styles.flex, { backgroundColor: colors.background }]}>
       {/*
         A ScrollView, where this was a vertical FlatList whose entire chrome lived
@@ -345,6 +367,7 @@ export default function CardsScreen() {
         ) : null}
       </ScrollView>
     </View>
+    </SectionPinGate>
   );
 }
 

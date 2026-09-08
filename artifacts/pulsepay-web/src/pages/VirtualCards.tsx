@@ -802,6 +802,104 @@ type ViewState =
  * collects it at the moment of the action while naming what it authorises.
  */
 
+/**
+ * The card-section PIN screen.
+ *
+ * Names what it is protecting rather than demanding authorisation for "access" — see the long
+ * note at the call site for why that distinction is the whole design.
+ *
+ * The PIN is checked by the server, so a wrong entry costs one of four attempts. That is why
+ * the server's own message is shown verbatim: it carries the remaining count and, on the
+ * fourth failure, the 24-hour money-out lock.
+ */
+function CardSectionPinGate({ onUnlock }: { onUnlock: () => void }) {
+  const [pin, setPin] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  const submit = async () => {
+    if (pin.length !== 4) return;
+    setBusy(true);
+    setError("");
+    try {
+      const res = await apiRequest("POST", "/api/pin/verify", { pin });
+      const data = await res.json().catch(() => ({}));
+      if (data?.valid) {
+        onUnlock();
+        return;
+      }
+      /*
+       * `noPinSet` means the profile said there was a PIN and the server says there is not —
+       * a stale cache, usually after it was cleared elsewhere. Open the section: there is
+       * nothing to ask for, and this screen is not what protects the card data.
+       */
+      if (data?.noPinSet) {
+        onUnlock();
+        return;
+      }
+      if (data?.locked) {
+        setError(
+          "Too many incorrect attempts. Your PIN is locked for 24 hours — card details stay hidden until then.",
+        );
+      } else if (typeof data?.attemptsLeft === "number") {
+        setError(`Incorrect PIN. ${data.attemptsLeft} attempt${data.attemptsLeft === 1 ? "" : "s"} left.`);
+      } else {
+        setError(data?.error || "Incorrect transaction PIN.");
+      }
+      setPin("");
+    } catch (e) {
+      setError(toUserMessage(e, "card"));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="max-w-sm mx-auto pt-10 space-y-5" data-testid="card-section-pin-gate">
+      <div className="flex flex-col items-center text-center space-y-2">
+        <div className="w-12 h-12 rounded-2xl bg-primary/10 flex items-center justify-center">
+          <Lock className="w-5 h-5 text-primary" />
+        </div>
+        <h2 className="text-lg font-bold">Your cards are protected</h2>
+        <p className="text-sm text-muted-foreground leading-relaxed">
+          Enter your transaction PIN to see your card numbers, balances and spending controls.
+        </p>
+      </div>
+      <input
+        type="password"
+        inputMode="numeric"
+        maxLength={4}
+        autoFocus
+        value={pin}
+        onChange={(e) => {
+          setPin(e.target.value.replace(/\D/g, "").slice(0, 4));
+          setError("");
+        }}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") void submit();
+        }}
+        placeholder="••••"
+        className="w-full h-12 rounded-xl border border-border bg-background px-4 text-center tracking-[0.6em] font-mono focus:outline-none focus:ring-2 focus:ring-primary/40"
+        data-testid="input-card-gate-pin"
+      />
+      {error && (
+        <p className="text-xs text-destructive text-center" data-testid="text-card-gate-error">
+          {error}
+        </p>
+      )}
+      <Button
+        className="w-full h-11"
+        disabled={busy || pin.length !== 4}
+        onClick={() => void submit()}
+        data-testid="button-card-gate-unlock"
+      >
+        {busy && <Loader2 className="w-4 h-4 mr-2 animate-spin" />}
+        Open my cards
+      </Button>
+    </div>
+  );
+}
+
 function CardNotifications({ cardId }: { cardId: number }) {
   const { data: allNotifs = [] } = useQuery<any[]>({ queryKey: ["/api/notifications"], staleTime: 30_000 });
   const cardNotifs = (allNotifs as any[]).filter((n) =>
@@ -1203,6 +1301,14 @@ export default function VirtualCards() {
    * Sending the wrong key here would produce `PIN_REQUIRED` on a screen where the customer had
    * plainly just typed one, which is close to unbisectable from the outside.
    */
+  /*
+   * Whether the card section has been opened with the transaction PIN this visit.
+   *
+   * Component state, not storage, and that is the point: navigating away unmounts the page, so
+   * coming back asks again. Persisting it would turn "on entry" into "once, ever".
+   */
+  const [cardsUnlocked, setCardsUnlocked] = useState(false);
+
   const [createPin, setCreatePin] = useState("");
 
   const createMutation = useMutation({
@@ -1781,6 +1887,36 @@ export default function VirtualCards() {
    * Both endpoints that warrant a PIN now enforce it server-side, and
    * `PinConfirmSheet` collects it at the point of the action. See `pinAction`.
    */
+
+  /*
+   * ── AND IT IS BACK, BY REQUEST, BUILT TO ANSWER BOTH OBJECTIONS ─────────────────
+   *
+   * Asked for twice, explicitly: entering the card section must ask for the transaction PIN,
+   * for customers who already have one. The objections above were fair and are not a reason
+   * to refuse — they are the specification.
+   *
+   *   • "A prompt that names no action teaches people to type their PIN whenever a screen
+   *     asks." Answered by naming what is behind it — card numbers, balances, spending
+   *     controls — rather than asking to authorise "access".
+   *   • "Worth nothing, it is a branch in JavaScript." True as a SECURITY boundary, which is
+   *     why every endpoint that matters stays gated on the server; `/reveal`, `/fund`,
+   *     `/withdraw` and terminate are untouched by this and remain the real controls. But the
+   *     threat this answers is a person holding an unlocked laptop or reading over a
+   *     shoulder, and against them a screen that will not open is the whole defence.
+   *
+   * So it is a privacy screen over sensitive financial information, and it is documented as
+   * one so nobody later mistakes it for the thing protecting the card data.
+   *
+   * Only for customers who have a PIN — otherwise it would lock somebody out of their own
+   * cards with nothing to type.
+   */
+  if (hasPin && !cardsUnlocked) {
+    return (
+      <Layout>
+        <CardSectionPinGate onUnlock={() => setCardsUnlocked(true)} />
+      </Layout>
+    );
+  }
 
   /* ── CONNECTED SUBSCRIPTIONS / MERCHANT CONTROLS SCREEN ── */
   if (view.screen === "merchants") {
