@@ -13735,7 +13735,42 @@ export async function registerRoutes(
   });
 
   // PATCH /api/cards/:cardId/controls — toggle online payments, contactless, spending limit
-  app.patch("/api/cards/:cardId/controls", isAuthenticated, async (req: any, res) => {
+  /*
+   * ── SPEND CONTROLS NEED THE PIN, IN BOTH DIRECTIONS ────────────────────────────────
+   *
+   * No money moves here, and the PIN is still required. The rule the owner set:
+   *
+   *     the transaction PIN is for actions that create financial movement OR materially
+   *     increase financial exposure.
+   *
+   * Raising a per-transaction limit, or switching online payments back on, increases what
+   * can be spent from this card without any further authorisation. An attacker holding a
+   * live session would otherwise raise the ceiling silently now and spend against it later,
+   * and the spending itself would look like ordinary card use.
+   *
+   * And DECREASES are gated too, on instruction. That is not the symmetric-looking choice —
+   * the general principle in this codebase is that protective actions must never be gated,
+   * because a PIN on a protective action traps the one customer who most needs it. The
+   * distinction is that lowering a limit is not the protective action here: FREEZING the
+   * card is, and freeze remains ungated and instant. A limit change is a settings change in
+   * either direction, and an attacker who can quietly set a customer's limits to ₦0 has
+   * denied them their own card — which is harm, just not theft. So the whole endpoint is
+   * gated and the escape hatch stays where it belongs, on freeze.
+   *
+   * ## `financialLimiter` is not optional here
+   *
+   * Adding the PIN gate made this route one that SPENDS transfer-PIN attempts, and every
+   * such route has to be rate-limited AHEAD of the gate. Without it the endpoint becomes a
+   * denial-of-service against the account's own owner: an attacker with a live session can
+   * fire wrong PINs at it until the 24-hour money-out lock trips, which locks the customer
+   * out of transfers entirely — from a settings endpoint. The limiter must come FIRST in the
+   * chain, since a limiter placed after the gate only rejects requests that have already
+   * burnt an attempt. `security-hardening.test.ts` enforces both the presence and the order.
+   *
+   * `checkSuspension` matches freeze, unfreeze and PIN-set: a suspended account raising its
+   * own card ceiling is precisely what suspension exists to stop.
+   */
+  app.patch("/api/cards/:cardId/controls", isAuthenticated, checkSuspension, financialLimiter, requirePinForDebit(getUserId, "card_fund"), async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const { cardId } = req.params;

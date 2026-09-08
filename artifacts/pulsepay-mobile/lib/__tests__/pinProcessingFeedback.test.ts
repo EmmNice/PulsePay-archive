@@ -98,7 +98,15 @@ describe('a processing screen is shown, for every PIN flow', () => {
      * `send-internal` is the last full-screen step and stays here — it is a different
      * shape of screen (no bank, no name lookup) and has not been moved yet.
      */
-    const flows = ['app/send-internal.tsx'];
+    /*
+     * `send-internal` used to be here, with the note "the last full-screen step… has not
+     * been moved yet". It has been moved: the owner reported that the PulsePay-to-PulsePay
+     * PIN screen did not look like the bank transfer's, and it did not — the bank rail
+     * reviewed the payment and took the PIN in one sheet while the internal rail pushed a
+     * bare full-screen keypad. Both use `CheckoutSheet` now, so send-internal is covered by
+     * the in-sheet assertion below and this list is the card flows.
+     */
+    const flows = ['app/card-detail.tsx'];
     for (const flow of flows) {
       const src = read(flow);
       const at = src.indexOf('<PinStepUp');

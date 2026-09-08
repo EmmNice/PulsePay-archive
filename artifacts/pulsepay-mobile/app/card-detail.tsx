@@ -31,6 +31,7 @@ import {
   type WithdrawPreview,
 } from '@/lib/cardFx';
 import { toUserMessage } from '@/lib/errors';
+import { describeControlChange } from '@/lib/cardControlsSummary';
 import { PinPad } from '@/components/PinPad';
 import { MerchantMark } from '@/components/MerchantMark';
 import {
@@ -103,6 +104,8 @@ type Mode =
   | 'fund-pin'
   | 'withdraw'
   | 'withdraw-pin'
+  /** Authorising a change to the card's spend controls. See `updateControls`. */
+  | 'controls-pin'
   | 'reveal-pin'
   | 'settings'
   /** Set or change the CARD PIN — the one used at ATMs, POS and online. */
@@ -365,15 +368,18 @@ export default function CardDetailScreen() {
   };
 
   /**
-   * Withdraw back to the wallet. Deliberately NO PIN.
+   * Withdraw back to the wallet. PIN-gated, server-side.
    *
-   * The server does not gate `/withdraw` with `requirePinForDebit`, and it is right
-   * not to: the money moves from the customer's own card to the customer's own
-   * wallet, so nothing leaves their control. The previous mobile flow asked for a
-   * PIN, verified it client-side, and then sent the request without it — a prompt
-   * that inconvenienced the customer and proved nothing to the server. Asking for a
-   * PIN that nothing checks is the security theatre this codebase rejects
-   * elsewhere; money leaving the wallet is still gated.
+   * This note used to say the opposite — "deliberately NO PIN" — on the reasoning that the
+   * money moves from the customer's own card to their own wallet, so nothing leaves their
+   * control, and that a prompt the server ignored would be theatre. The second half of that
+   * was right and is why the OLD prompt was removed: it verified client-side and then sent
+   * the request without the PIN, proving nothing.
+   *
+   * The first half was too narrow. A card withdrawal has an FX leg and a fee, and on this
+   * codebase it is the action that produced reversal debt when an issuer clawed one back.
+   * The route now carries `requirePinForDebit(getUserId, "card_withdraw")`, so the prompt
+   * is real and the PIN travels with the request.
    */
   const submitWithdraw = async (pin?: string, biometricAuthorization?: string) => {
     const amount = parseFloat(withdrawAmount);
@@ -699,22 +705,58 @@ export default function CardDetailScreen() {
   };
 
   /**
-   * Card controls. No PIN — and that is the server's position too.
+   * Card controls — now PIN-authorised, in both directions.
    *
-   * Every one of these is RESTRICTIVE or trivially reversible: blocking online
-   * payments, blocking contactless, capping a per-transaction amount. Making a card
-   * safer should never be harder than making it riskier, so a customer who has just
-   * spotted something wrong can clamp down immediately.
+   * ## The note that used to be here, and why it was wrong
+   *
+   * It read: "No PIN — and that is the server's position too. Every one of these is
+   * RESTRICTIVE or trivially reversible… Making a card safer should never be harder than
+   * making it riskier."
+   *
+   * The second sentence is a good principle and it is still honoured — by FREEZE, which
+   * stays instant and ungated. But the premise was wrong: these controls are not only
+   * restrictive. Raising a per-transaction limit or switching online payments back ON
+   * increases what can be spent from the card with no further authorisation, which is the
+   * definition of increased financial exposure even though no money moves at the time.
+   *
+   * Decreases are gated too, on instruction. An attacker who can quietly set a customer's
+   * limits to zero has denied them their own card — harm, just not theft — and the customer
+   * who needs to clamp down in a hurry has freeze, which needs nothing.
+   *
+   * The pending change is held while the PIN is collected, then sent WITH it. Never verified
+   * client-side first: the server checks it once, as part of applying the change.
    */
-  const updateControls = async (patch: Record<string, unknown>) => {
+  const [pendingControls, setPendingControls] = useState<Record<string, unknown> | null>(null);
+
+  const updateControls = (patch: Record<string, unknown>) => {
+    setActionError('');
+    resetPinState();
+    setPendingControls(patch);
+    setMode('controls-pin');
+  };
+
+  const submitControls = async (pin?: string, biometricAuthorization?: string) => {
+    if (!pendingControls) return;
     setBusy(true);
     setActionError('');
+    setPinError('');
     try {
-      await api.patch(`/api/cards/${cardId}/controls`, patch);
+      await api.patch(`/api/cards/${cardId}/controls`, {
+        ...pendingControls,
+        ...(pin ? { pin } : {}),
+        ...(biometricAuthorization ? { biometricAuthorization } : {}),
+      });
       void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+      setPendingControls(null);
+      setMode('card-controls');
       await refreshCard();
     } catch (err: any) {
-      setActionError(toUserMessage(err, 'card'));
+      /*
+       * A PIN rejection keeps the customer on the keypad with their attempt budget, rather
+       * than dropping them back to the settings list with a generic failure — the same
+       * handling every other PIN-gated action here already has.
+       */
+      if (!handlePinFailure(err)) setActionError(toUserMessage(err, 'card'));
     } finally {
       setBusy(false);
     }
@@ -844,6 +886,7 @@ export default function CardDetailScreen() {
     'fund-pin': 'Fund Card',
     withdraw: 'Withdraw to Wallet',
     'withdraw-pin': 'Withdraw to Wallet',
+    'controls-pin': 'Card Controls',
     'reveal-pin': 'Card Details',
     settings: 'Card Settings',
     'card-pin': 'Card PIN',
@@ -868,6 +911,8 @@ export default function CardDetailScreen() {
     resetPinState();
     if (mode === 'fund-pin') { setMode('fund'); return; }
     if (mode === 'withdraw-pin') { setMode('withdraw'); return; }
+    // Backing out abandons the pending change, so a half-authorised control cannot linger.
+    if (mode === 'controls-pin') { setPendingControls(null); setMode('card-controls'); return; }
     if (mode === 'detail') { router.back(); return; }
     /*
      * The card-PIN flow steps BACKWARDS through its own stages rather than
@@ -1488,6 +1533,19 @@ export default function CardDetailScreen() {
                   }}
                 />
               </>
+            )}
+
+            {/* ── CARD CONTROLS: PIN ── */}
+            {mode === 'controls-pin' && (
+              <PinStepUp
+                summary={describeControlChange(pendingControls, last4)}
+                onComplete={(pin) => submitControls(pin)}
+                biometricScope="card_fund"
+                onBiometricAuthorized={(nonce) => submitControls(undefined, nonce)}
+                error={pinError}
+                loading={busy}
+                attemptsLeft={attemptsLeft}
+              />
             )}
 
             {/* ── WITHDRAW: PIN ── */}

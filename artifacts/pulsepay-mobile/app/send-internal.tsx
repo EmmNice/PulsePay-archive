@@ -22,7 +22,8 @@ import { checkAffordability } from '@/lib/affordability';
 import { CurrencyInput } from '@/components/CurrencyInput';
 import { FormInput } from '@/components/FormInput';
 import { Button } from '@/components/Button';
-import { PinStepUp } from '@/components/PinStepUp';
+import { CheckoutSheet } from '@/components/CheckoutSheet';
+
 import { Banner } from '@/components/StateViews';
 import { useMoneyError, type MoneyErrorView } from '@/hooks/useMoneyError';
 import { toUserMessage } from '@/lib/errors';
@@ -42,7 +43,14 @@ import {
 } from '@/lib/transferLogic';
 import type { ReceiptData } from '@/lib/receipt';
 
-type Step = 'recipient' | 'amount' | 'pin' | 'success' | 'outcome';
+/*
+ * `'pin'` is gone from this union.
+ *
+ * Authorising a PulsePay-to-PulsePay transfer now happens inside `CheckoutSheet`, the same
+ * sheet the bank transfer and all four bill flows use — so there is no separate full-screen
+ * PIN step to be in. See the note on the sheet below.
+ */
+type Step = 'recipient' | 'amount' | 'success' | 'outcome';
 
 interface RecipientInfo {
   id: string;
@@ -122,6 +130,8 @@ export default function SendInternalScreen() {
   const receiptOwner = useReceiptOwner();
   const [identifier, setIdentifier] = useState(account ?? '');
   const [recipient, setRecipient] = useState<RecipientInfo | null>(null);
+  /** Whether the review-and-authorise sheet is up. Mirrors send-external. */
+  const [reviewOpen, setReviewOpen] = useState(false);
   const [amount, setAmount] = useState('');
   const [narration, setNarration] = useState('');
   const [loading, setLoading] = useState(false);
@@ -291,7 +301,12 @@ export default function SendInternalScreen() {
 
     setError('');
     setIdempotencyKey(newIdempotencyKey());
-    setStep('pin');
+    /*
+     * Open the review-and-authorise sheet, rather than pushing a full-screen PIN step.
+     * `CheckoutSheet` shows what is about to happen and collects the PIN in one place —
+     * see the note at the sheet itself.
+     */
+    setReviewOpen(true);
   };
 
   /**
@@ -377,7 +392,7 @@ export default function SendInternalScreen() {
       behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
     >
       <View style={[styles.header, { paddingTop: insets.top + 16, borderBottomColor: colors.border }]}>
-        <TouchableOpacity onPress={() => (step === 'recipient' ? router.back() : setStep(step === 'amount' ? 'recipient' : step === 'pin' ? 'amount' : 'recipient'))} style={styles.back}>
+        <TouchableOpacity onPress={() => (step === 'recipient' ? router.back() : setStep(step === 'amount' ? 'recipient' : 'recipient'))} style={styles.back}>
           <Feather name="x" size={22} color={colors.foreground} />
         </TouchableOpacity>
         <Text style={[styles.headerTitle, { color: colors.foreground }]}>Send to PulsePay</Text>
@@ -607,17 +622,7 @@ export default function SendInternalScreen() {
           </View>
         )}
 
-        {step === 'pin' && (
-          <PinStepUp
-            title="Confirm with your transaction PIN"
-            summary={`Send ${formatNaira(parseFloat(amount))} to ${recipient?.name}.`}
-            onComplete={(pin) => handlePin(pin)}
-            biometricScope="transfer"
-            onBiometricAuthorized={(nonce) => handlePin(undefined, nonce)}
-            error={pinError}
-            loading={loading}
-          />
-        )}
+
 
         {step === 'outcome' && outcome && (
           <View style={styles.section}>
@@ -694,6 +699,51 @@ export default function SendInternalScreen() {
           </View>
         )}
       </ScrollView>
+
+      {/*
+        ── THE SAME SHEET AS EVERY OTHER MONEY-OUT FLOW ────────────────────────────────
+        Reported plainly: "PulsePay to PulsePay transfer PIN side is not like the normal
+        bank, both should be the same."
+
+        It was not. Sending to another bank opened `CheckoutSheet` — a review of what is
+        about to happen, the amount, the destination, the fee, the balance it comes out of,
+        and the keypad in the same surface. Sending to another PulsePay wallet pushed a
+        bare full-screen PIN step instead. Two different answers to the same question, on
+        the two screens a customer is most likely to compare, and the FREE one looked like
+        the lesser product.
+
+        `pinProcessingFeedback.test.ts` already had this pending in a comment —
+        "send-internal is the last full-screen step and has not been moved yet" — so this
+        is a debt the codebase had already written down.
+
+        The rows are what differs, and only because the facts differ: no bank and no
+        account-name lookup on an internal transfer, so the destination row is the
+        recipient PulsePay resolved. Fee is stated rather than omitted: "Free" is the
+        selling point of this rail, and a missing fee row invites the question.
+      */}
+      <CheckoutSheet
+        visible={reviewOpen}
+        onClose={() => { setReviewOpen(false); setPinError(''); }}
+        onAuthorize={(pin) => void handlePin(pin)}
+        biometricScope="transfer"
+        onBiometricAuthorized={(nonce) => void handlePin(undefined, nonce)}
+        processing={loading}
+        error={pinError}
+        title="Confirm transfer"
+        confirmLabel="Confirm & Send"
+        amount={parseFloat(amount.replace(/,/g, '')) || 0}
+        productName={recipient?.name || 'PulsePay transfer'}
+        rows={[
+          { label: 'To', value: recipient?.name ?? '—' },
+          ...(recipient?.accountNumber
+            ? [{ label: 'Account', value: recipient.accountNumber }]
+            : []),
+          ...(recipient?.tag ? [{ label: 'PulsePay tag', value: `@${recipient.tag}` }] : []),
+          ...(narration.trim() ? [{ label: 'Note', value: narration.trim() }] : []),
+          { label: 'Fee', value: 'Free', muted: true },
+        ]}
+        sourceBalance={availableBalance ?? undefined}
+      />
     </KeyboardAvoidingView>
   );
 }

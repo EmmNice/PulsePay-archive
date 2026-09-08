@@ -160,18 +160,52 @@ describe('the destructive and restrictive actions are gated differently', () => 
     expect(call.slice(0, 200)).toContain('biometricAuthorization');
   });
 
-  it('card controls take no PIN at all', () => {
+  it('card controls take the TRANSACTION PIN, not the card PIN', () => {
     /*
-     * Every control is RESTRICTIVE or trivially reversible — blocking online
-     * payments, blocking contactless, capping a per-transaction amount. Making a
-     * card safer must never be harder than making it riskier, so a customer who has
-     * just spotted something wrong can clamp down immediately. The server agrees:
-     * the route carries no PIN middleware.
+     * This assertion used to read "card controls take no PIN at all", on the premise
+     * that every control is RESTRICTIVE or trivially reversible.
+     *
+     * The premise was wrong. Raising a per-transaction ceiling, or switching online
+     * payments back on, increases what can be spent from the card with no further
+     * authorisation — exposure goes up even though no money moves at that moment. And
+     * lowering a limit is not the protective action it looks like: an attacker who
+     * quietly sets every limit to zero has denied the customer their own card.
+     *
+     * The PRINCIPLE the old test was defending — making a card safer must never be
+     * harder than making it riskier — survives intact, and is carried by FREEZE, which
+     * is still instant and ungated. The test below this one is what holds that.
+     *
+     * What matters *here*, in a file about telling the two secrets apart, is WHICH PIN
+     * the new gate asks for. It is the transaction PIN: the change is a financial
+     * authorisation, not something a POS terminal would ever ask for.
      */
     const controls = cardDetail.slice(cardDetail.indexOf('const updateControls'));
-    const body = controls.slice(0, controls.indexOf('};'));
-    expect(body).toContain('/controls');
-    expect(body).not.toContain('pin');
+
+    // The toggle itself sends nothing. It parks the change and switches to the keypad.
+    const parked = controls.slice(0, controls.indexOf('};'));
+    expect(parked, 'the toggle must not reach the network on its own').not.toContain('api.patch');
+    expect(parked).toContain("setMode('controls-pin')");
+
+    /*
+     * The prompt is `PinStepUp` with NO `title` override, so it inherits that
+     * component's default heading — asserted above as 'Confirm with your transaction
+     * PIN'. A `title` added here would be the exact edit that turns this into a prompt
+     * the customer answers with their card PIN, so its absence is the assertion.
+     */
+    /*
+     * Anchored on the JSX occurrence specifically. `mode === 'controls-pin'` also appears
+     * earlier, in the back-button handler, and anchoring on the bare comparison windows
+     * over that instead and passes for the wrong reason.
+     */
+    const prompt = cardDetail.slice(cardDetail.indexOf("mode === 'controls-pin' && ("));
+    const block = prompt.slice(0, prompt.indexOf('/>'));
+    expect(block).toContain('<PinStepUp');
+    expect(block, 'the controls prompt must not retitle the PIN it asks for').not.toContain(
+      'title=',
+    );
+
+    // And it is scoped to a card-spending grant, not to a card-PIN operation.
+    expect(block).toContain('biometricScope="card_fund"');
   });
 
   it('freeze takes no PIN either', () => {
