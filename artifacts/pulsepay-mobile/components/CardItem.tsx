@@ -375,18 +375,32 @@ const VISA_STOPS = ['#8E2836', '#6B1A26', '#4A1019', '#A83218', '#FF5F00'] as co
 const VISA_LOCATIONS = [0, 0.34, 0.62, 0.88, 1] as const;
 
 /*
- * Verve: obsidian with a blue-violet lift.
+ * Verve: obsidian. Black, with a graphite sheen rather than a blue one.
  *
- * The brushed steel this replaces was rejected, and fairly — it read as grey plastic rather
- * than as a premium card, because a mid-grey has no depth to catch.
+ * ## Two rejections, and what each one taught
  *
- * Dark, but not flat black. `#10131C` at the middle is nearly black while carrying a blue cast,
- * and `#3D4A6B` at the corner gives it something to catch the light with, so it reads as
- * obsidian or a black metal card rather than a switched-off screen. It is the only cool face in
- * the set now that both card schemes are warm, which is what separates the naira card from the
- * other two at a glance.
+ * The brushed steel (`#525A64 → #7C8A99`) was rejected for reading as grey plastic: a mid-grey
+ * has no depth to catch. The reply to that was `#2B3245 → #10131C → #3D4A6B` — "obsidian with a
+ * blue-violet lift" — and that was rejected too, reported simply as *"I think this verve card
+ * should be black colour"*.
+ *
+ * It was right. The intent had been near-black with a highlight, but the ramp does not spend its
+ * area at the middle stop: `#2B3245` occupies the top-left where most of the face is read, and
+ * `#3D4A6B` lights the whole corner. Both are unmistakably blue — B is 46 higher than R in the
+ * corner stop — so the face read as navy and the "obsidian" only existed at one interior stop
+ * nobody looks at. Naming a colour in a comment does not make the gradient that colour.
+ *
+ * ## What black needs in order not to look broken
+ *
+ * Flat `#000000` reads as a switched-off screen, which is the failure the steel was reaching past.
+ * So this keeps the structure that made the previous ramp feel like metal and drops the hue: every
+ * stop is a NEUTRAL graphite, and the corner lift is `#2A2E34`, where blue sits only 10 above red.
+ * Enough to catch light and read as brushed black metal; not enough to read as a colour.
+ *
+ * It is still the coolest face in the set — both scheme faces are warm — so the silver chip plate
+ * keyed to `isVerve` remains correct.
  */
-const VERVE_STOPS = ['#2B3245', '#1B2030', '#10131C', '#232A3D', '#3D4A6B'] as const;
+const VERVE_STOPS = ['#1A1C1F', '#121417', '#0A0B0D', '#15171A', '#2A2E34'] as const;
 const VERVE_LOCATIONS = [0, 0.28, 0.56, 0.8, 1] as const;
 
 const TERMINATED_STOPS = ['#2E2A29', '#262322', '#1F1D1C'] as const;
