@@ -41,6 +41,7 @@ import {
 } from '@/lib/transferLogic';
 import { ReceiptCard } from '@/components/ReceiptCard';
 import { SuccessHeader } from '@/components/SuccessHeader';
+import { ViewFullReceipt } from '@/components/FullReceipt';
 import { ShareReceipt } from '@/components/ShareReceipt';
 import { useReceiptOwner } from '@/hooks/useReceiptOwner';
 import { buildTransferReceipt, type TransferReceiptPayload } from '@/lib/receiptFromTransaction';
@@ -1261,7 +1262,9 @@ export default function SendExternalScreen() {
             {transferReceipt ? (
               <>
                 <ReceiptCard ref={receiptRef} data={transferReceipt} />
-                <ShareReceipt receipt={transferReceipt} captureRef={receiptRef} variant="link" />
+                {/* The document you can hold up at a counter — see PurchaseResult. */}
+                <ViewFullReceipt receipt={transferReceipt} />
+                <ShareReceipt receipt={transferReceipt} variant="link" />
               </>
             ) : null}
             <Button title="Done" onPress={() => router.replace('/(tabs)')} style={{ marginTop: 16 }} />
