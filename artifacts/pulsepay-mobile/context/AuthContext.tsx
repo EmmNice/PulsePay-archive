@@ -1,5 +1,8 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import { AppState } from 'react-native';
+import { router } from 'expo-router';
+import { onSessionExpired, resetSessionExpiryLatch } from '@/lib/sessionExpiry';
+import { consumeFinFreshThreadFlag, markFinNeedsFreshThread } from '@/lib/finThreadReset';
 import {
   api,
   ApiError,
@@ -287,6 +290,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     void initAuth();
   }, []);
 
+
+
   /*
    * Write the cache to disk when the app leaves the foreground.
    *
@@ -567,6 +572,28 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
     if (body?.user) setUser(body.user as User);
     else await refreshUser();
+
+    /*
+     * ── A NEW SESSION, SO RE-ARM AND SETTLE UP ─────────────────────────────────────
+     *
+     * `resetSessionExpiryLatch` matters: expiry is announced at most once per process so
+     * a burst of simultaneous 401s produces one logout rather than five. Without
+     * re-arming here, a customer who signed back in would be immune to the NEXT expiry
+     * for the lifetime of the process — the latch would still be closed from last time,
+     * and they would be back to the stranded-screen behaviour this replaced.
+     *
+     * The Fin reset is deliberately best-effort and not awaited for its result. Starting
+     * a fresh assistant thread is a nicety; a sign-in that fails because the AI service
+     * is down is not. The flag has already been consumed either way, so a failure means
+     * one stale thread rather than a reset that retries on every future login.
+     */
+    resetSessionExpiryLatch();
+    void (async () => {
+      if (await consumeFinFreshThreadFlag()) {
+        await api.post('/api/ai/fin/conversation/new', {}).catch(() => {});
+      }
+    })();
+
     return { type: 'success' };
   }, [refreshUser]);
 
@@ -943,6 +970,51 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
      */
     setUser(null);
   }, []);
+
+  /**
+   * ── THE SESSION DIED WHILE THE APP WAS OPEN ────────────────────────────────────
+   *
+   * The one case nothing used to handle. A cold start with a dead session redirects to
+   * login, and a session that dies while the app lock is up is caught by the unlock — but a
+   * plain mid-session 401 did nothing at all. `lib/api.ts` refreshed once, retried once,
+   * then threw, and the customer was left on a screen where every tap failed, with no
+   * sign-in prompt and no way out but killing the app.
+   *
+   * Subscribed here because this is the only place that owns both `logout()` and the
+   * router, and declared AFTER `logout` because it closes over it. `lib/api.ts` only
+   * reports — see `lib/sessionExpiry.ts` for why the two halves are separate, and why the
+   * report is de-duplicated before it reaches this handler.
+   *
+   * Three things happen, in this order, and the order matters:
+   *
+   *   1. `logout()` — clears the session, the tokens and the query cache. First, so the
+   *      login screen cannot render against a half-signed-in state and no persisted cache
+   *      is left holding the previous customer's balances.
+   *   2. Mark Fin for a fresh thread. AFTER the logout, because `logout` clears
+   *      preferences and would wipe the flag if it were set first.
+   *   3. `router.replace` to login — replace, not push, so the dead screen cannot be
+   *      reached again with a back gesture.
+   *
+   * The customer reaches Home without this doing anything more: signing in goes through
+   * `app/index.tsx`, which redirects to `/(tabs)`.
+   */
+  useEffect(() => {
+    return onSessionExpired(() => {
+      void (async () => {
+        try {
+          await logout();
+          await markFinNeedsFreshThread();
+        } finally {
+          /*
+           * In `finally` so a failure anywhere above still gets the customer to a screen
+           * they can act on. A logout that throws must not strand them on the screen the
+           * expiry was discovered on — that is the defect this handler exists for.
+           */
+          router.replace('/(auth)/login');
+        }
+      })();
+    });
+  }, [logout]);
 
   /**
    * Ask the OS to authenticate the holder of the device.

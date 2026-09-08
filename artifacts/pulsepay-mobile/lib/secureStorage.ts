@@ -95,6 +95,16 @@ export const PREFERENCE_KEYS = {
   /** Lock timing choice: immediately | 1min | 5min | 15min | 30min | never. */
   lockMode: "pulsepay_lock_mode",
   /**
+   * Set when a session expiry signed the customer out, consumed after the next
+   * successful sign-in to start Fin on a fresh conversation.
+   *
+   * Persisted rather than held in memory because the process often does not survive
+   * the gap — a customer whose session expires typically closes the app and comes
+   * back later. See `lib/sessionExpiry.ts` for why the reset cannot happen at the
+   * moment of expiry (the session is the thing that stopped being accepted).
+   */
+  finFreshThreadPending: "pulsepay_fin_fresh_thread_pending",
+  /**
    * Wall-clock time the app was last backgrounded, as an epoch millisecond
    * string. Persisted rather than held in memory precisely so that killing the
    * app cannot reset a timed lock.
