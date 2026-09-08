@@ -52,6 +52,17 @@ function completeDraft(over: Partial<Tier2Draft> = {}): Tier2Draft {
     city: 'Victoria Island',
     state: 'Lagos',
     localGovernment: 'Eti Osa',
+    /*
+     * Added when the residence step began requiring a postcode. Without it this fixture stopped
+     * describing a complete draft, and every test built on it failed on `residence` — including
+     * several that were about the identity step and only used this helper to get a valid
+     * baseline.
+     *
+     * 101241 is Victoria Island, so the fixture stays internally consistent with the city and
+     * state above. It is NOT forwarded to 9PSB — `buildTier2Documents` deliberately omits it,
+     * which the assertion on the exact §6a key set below relies on.
+     */
+    postalCode: '101241',
     pep: 'false',
     images: {
       userPhoto: img(),

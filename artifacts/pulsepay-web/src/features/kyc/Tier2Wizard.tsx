@@ -145,6 +145,9 @@ export function Tier2Wizard({
         ...(requiresExpiry(draft.idType) && draft.idExpiryDate
           ? { idExpiryDate: draft.idExpiryDate.trim() }
           : {}),
+        // Top-level, not inside `documents` — that object is relayed to 9PSB verbatim and
+        // 9PSB has no postcode field. See `buildTier2Documents`.
+        postalCode: draft.postalCode.trim(),
         documents: buildTier2Documents(draft),
       });
       const data = await res.json().catch(() => ({}));
@@ -442,6 +445,33 @@ export function Tier2Wizard({
               </SelectContent>
             </Select>
           </Field>
+          {/*
+            Postcode — required, and asked here rather than later.
+
+            Both clients share `validateTier2Step`, so this field is not optional for web:
+            omitting the input while the shared validator requires the value would block
+            Continue with an error pointing at a field that does not exist on the page.
+
+            The helper line explains itself for the same reason it does on mobile — no
+            Nigerian bank asks for a postcode, so without a reason the field reads as a bug.
+          */}
+          <Field label="Postcode" error={err("postalCode")}>
+            <Input
+              className="h-11"
+              placeholder="e.g. 100001"
+              inputMode="numeric"
+              maxLength={6}
+              value={draft.postalCode}
+              onChange={(e) =>
+                set("postalCode", e.target.value.replace(/[^0-9]/g, "").slice(0, 6))
+              }
+              data-testid="input-postal-code"
+            />
+            <p className="text-xs text-muted-foreground">
+              Six digits, for your area — not your street. Your card provider requires it, so
+              entering it now means you won't be asked again when you create a card.
+            </p>
+          </Field>
           <Field label="Place of birth (optional)">
             <Input
               className="h-11"
@@ -724,6 +754,7 @@ function SubmitSummary({
         />
         <SummaryRow label="Address" value={addressLine || "—"} />
         <SummaryRow label="Local government" value={draft.localGovernment || "—"} />
+        <SummaryRow label="Postcode" value={draft.postalCode || "—"} />
         <SummaryRow label="Utility bill" value={imageSummary(TIER2_STEP_IMAGES.residence)} />
         <SummaryRow
           label="Politically exposed"

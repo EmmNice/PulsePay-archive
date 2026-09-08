@@ -28,6 +28,7 @@ export {
   PEP_OPTIONS,
   emptyTier2Draft,
   requiresExpiry,
+  isValidNigerianPostcode,
   base64Length,
   decodedByteLength,
   totalImageBytes,

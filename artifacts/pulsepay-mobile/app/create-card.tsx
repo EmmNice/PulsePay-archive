@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { ActivityIndicator, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { ActivityIndicator, Modal, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { router } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -9,6 +9,9 @@ import { useColors } from '@/hooks/useColors';
 import { api, ApiError } from '@/lib/api';
 import { Button } from '@/components/Button';
 import { AppDialog } from '@/components/AppDialog';
+import { FormInput } from '@/components/FormInput';
+// Via the local re-export, matching every other screen — see `lib/kycTier2.ts`.
+import { isValidNigerianPostcode } from '@/lib/kycTier2';
 import { toUserMessage } from '@/lib/errors';
 import type { Card, CardPricing, IssuanceQuote } from '@/lib/types';
 import { MastercardMark, VisaMark } from '@/components/CardItem';
@@ -80,6 +83,50 @@ export default function CreateCardScreen() {
   const [network, setNetwork] = useState<'MASTERCARD' | 'VISA'>('MASTERCARD');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+
+  /*
+   * The one-field postcode prompt.
+   *
+   * Starts EMPTY, and that is a decision rather than an omission. It would be easy to prefill
+   * a code derived from the customer's state — Lagos is 100001 — and ask them to confirm it.
+   * That value goes to a licensed card issuer as a statement about where they live, a
+   * prefilled field gets accepted rather than read, and a state holds hundreds of real
+   * postcodes of which the one we guessed is almost certainly not theirs. A wrong code that
+   * looks confirmed is worse than a blank one, so the customer types it. See
+   * `isValidNigerianPostcode` for the full reasoning.
+   */
+  const [postcodeOpen, setPostcodeOpen] = useState(false);
+  const [postcode, setPostcode] = useState('');
+  const [postcodeError, setPostcodeError] = useState('');
+  const [postcodeSaving, setPostcodeSaving] = useState(false);
+
+  const savePostcode = async () => {
+    setPostcodeError('');
+    if (!isValidNigerianPostcode(postcode)) {
+      setPostcodeError('A Nigerian postcode is 6 digits, like 100001');
+      return;
+    }
+    setPostcodeSaving(true);
+    try {
+      await api.post('/api/cards/postal-code', { postalCode: postcode.trim() });
+      void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+      setPostcodeOpen(false);
+      setPostcode('');
+      /*
+       * Re-ask about eligibility rather than assuming the postcode cleared it.
+       *
+       * Saving the postcode satisfies `missingCardDetails`, but the next gate is the issuer's
+       * own verdict, which the server has only just been asked to fetch. Invalidating lets the
+       * screen move to the "setting up your card profile" state on its own — and that state
+       * polls, so the customer sees it resolve without touching anything.
+       */
+      await queryClient.invalidateQueries({ queryKey: ['cards-eligibility'] });
+    } catch (err) {
+      setPostcodeError(toUserMessage(err, 'card'));
+    } finally {
+      setPostcodeSaving(false);
+    }
+  };
   /** The pre-payment confirmation. Null when closed. */
   const [confirm, setConfirm] = useState<{
     title: string;
@@ -148,6 +195,21 @@ export default function CreateCardScreen() {
     queryFn: () => api.get(`/api/cards/eligibility?currency=${currency}`),
     enabled: tierKnown && tier >= MIN_CARD_TIER,
     staleTime: 30_000,
+    /*
+     * Poll while the issuer has not answered.
+     *
+     * The card profile is registered by a background sweep, so "not eligible yet" becomes
+     * "eligible" without anything happening on this screen. Without a poll the customer has
+     * to leave and come back to discover that, which reads as a broken screen rather than a
+     * short wait. Five seconds matches the `['cards']` poll used for a pending card.
+     *
+     * Returns `false` — not `undefined` — once the answer arrives, so a settled screen is not
+     * quietly re-asking the server every five seconds forever.
+     */
+    refetchInterval: (query) => {
+      const code = query.state.data?.code;
+      return code === 'ISSUER_KYC_PENDING' || code === 'ISSUER_CUSTOMER_MISSING' ? 5_000 : false;
+    },
   });
   /*
    * Asked for BOTH currencies, not just USD.
@@ -161,6 +223,42 @@ export default function CreateCardScreen() {
    * whole point of having an eligibility endpoint.
    */
   const needsDetails = detailsQ.data?.code === 'CARD_DETAILS_REQUIRED';
+
+  /*
+   * The postcode alone — one field, asked here, instead of a trip to the profile screen.
+   *
+   * Since Tier 2 started keeping the address it collects, the only detail a newly verified
+   * customer can be missing is the postcode, and only if they verified before that field
+   * existed. Sending somebody to `/onboarding/profile` for it means a screen with seven
+   * inputs, six of them already filled, to change one — and it leaves the card flow, which
+   * is the part people read as "it didn't work".
+   *
+   * Deliberately conditioned on the postcode being the ONLY gap. A customer missing a street
+   * or a state needs the full form; guessing which of several fields to prompt for one at a
+   * time would be worse than the trip.
+   */
+  const missingDetails = detailsQ.data?.missingDetails ?? [];
+  const postcodeIsTheOnlyGap =
+    needsDetails && missingDetails.length === 1 && missingDetails[0] === 'postalCode';
+
+  /*
+   * The issuer is still making up its mind — or has refused.
+   *
+   * These codes were unhandled, and the effect was the worst kind of dead end. `blocked` did
+   * not include them, so the CTA stayed live: the customer read "Create USD Card — ₦2,500",
+   * tapped it, confirmed the charge, and got a generic failure from a route that had already
+   * decided they were not eligible. Nothing was debited — the eligibility gate runs before
+   * the fee — but nothing explained it either, so the reasonable conclusion was that the app
+   * is broken, and the reasonable next action was to try again.
+   *
+   * Split into "waiting" and "refused" because the advice is opposite: one is worth waiting
+   * for, the other never resolves on its own.
+   */
+  const issuerCode = detailsQ.data?.code;
+  const issuerPending =
+    issuerCode === 'ISSUER_KYC_PENDING' || issuerCode === 'ISSUER_CUSTOMER_MISSING';
+  const issuerRefused =
+    issuerCode === 'ISSUER_KYC_REJECTED' || issuerCode === 'ISSUER_NOT_CONFIGURED';
 
   const liveCards = (cardsQ.data ?? []).filter((c) => c.status !== 'terminated');
   const heldCurrencies = new Set(liveCards.map((c) => (c.currency ?? '').toUpperCase()));
@@ -205,7 +303,8 @@ export default function CreateCardScreen() {
   const issuance = pricing?.issuance?.[currency];
   const maintenance = pricing?.maintenance?.[currency];
 
-  const blocked = needsTier || needsDetails || selectedHeld || !pricing;
+  const blocked =
+    needsTier || needsDetails || issuerPending || issuerRefused || selectedHeld || !pricing;
 
   /**
    * Ask before charging. The CTA opens this; only "Confirm & Pay" calls `handleCreate`.
@@ -298,6 +397,10 @@ export default function CreateCardScreen() {
     if (pricingQ.isLoading) return 'Checking price…';
     if (!pricing) return 'Pricing unavailable';
     if (needsTier) return 'Tier 2 verification needed';
+    // Says what is happening rather than what is impossible: this one clears itself.
+    if (issuerPending) return 'Setting up your card profile…';
+    if (issuerRefused) return 'Card profile needs attention';
+    if (postcodeIsTheOnlyGap) return 'Add your postcode to continue';
     // The pending case gets its own label: "you already have one" reads as a refusal, and the
     // customer has in fact just bought this one.
     if (pendingCard) return `Creating your ${currency} card…`;
@@ -593,17 +696,60 @@ export default function CreateCardScreen() {
         {needsDetails && (
           <TouchableOpacity
             style={[styles.notice, { backgroundColor: `${colors.warning}14`, borderRadius: 14 }]}
-            onPress={() => router.push('/onboarding/profile')}
+            /*
+             * One field opens a prompt; anything more opens the form. The destination differs,
+             * so the notice cannot be a single handler that always navigates away.
+             */
+            onPress={() =>
+              postcodeIsTheOnlyGap ? setPostcodeOpen(true) : router.push('/onboarding/profile')
+            }
             accessibilityRole="button"
             testID="notice-card-details-required"
           >
             <Feather name="map-pin" size={16} color={colors.warning} />
             <Text style={[styles.noticeText, { color: colors.foreground }]}>
-              {detailsQ.data?.message ??
-                'We need a little more detail on your profile before we can issue a USD card. Tap to add it.'}
+              {postcodeIsTheOnlyGap
+                ? 'One last thing: your card provider needs your postcode. Tap to add it — it takes a second.'
+                : (detailsQ.data?.message ??
+                  'We need a little more detail on your profile before we can issue a USD card. Tap to add it.')}
             </Text>
             <Feather name="chevron-right" size={16} color={colors.warning} />
           </TouchableOpacity>
+        )}
+
+        {/*
+          Waiting on the issuer. Not tappable — there is nothing for the customer to do, and a
+          chevron on a row that goes nowhere invites the tapping this notice exists to prevent.
+          The screen polls, so this replaces itself.
+        */}
+        {issuerPending && (
+          <View
+            style={[styles.notice, { backgroundColor: `${colors.primary}14`, borderRadius: 14 }]}
+            testID="notice-issuer-pending"
+          >
+            <ActivityIndicator size="small" color={colors.primary} />
+            <Text style={[styles.noticeText, { color: colors.foreground }]}>
+              We're setting up your card profile with our card provider. This usually takes a
+              minute — you don't need to do anything, and this screen will update itself.
+            </Text>
+          </View>
+        )}
+
+        {/*
+          Refused, or not available. The server's message is preferred over anything written
+          here: it is the only text that knows which of the two happened and why.
+        */}
+        {issuerRefused && (
+          <View
+            style={[styles.notice, { backgroundColor: `${colors.destructive}14`, borderRadius: 14 }]}
+            testID="notice-issuer-refused"
+          >
+            <Feather name="alert-circle" size={16} color={colors.destructive} />
+            <Text style={[styles.noticeText, { color: colors.foreground }]}>
+              {detailsQ.data?.message ??
+                'We could not set up a card profile for you. Please contact support and we will look into it.'}
+            </Text>
+          </View>
         )}
 
         {/*
@@ -696,11 +842,89 @@ export default function CreateCardScreen() {
           { label: 'Cancel', quiet: true, onPress: () => setConfirm(null) },
         ]}
       />
+
+      {/*
+        The postcode prompt — one field, in the card flow.
+
+        A modal rather than a screen because it must not lose the customer's place: they came
+        here to create a card, and the postcode is a detour, not a destination. `transparent`
+        with a dimmed backdrop keeps the card screen visible behind it, which is the difference
+        between "one more thing" and "you have been sent somewhere else".
+      */}
+      <Modal
+        visible={postcodeOpen}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setPostcodeOpen(false)}
+      >
+        <View style={styles.postcodeBackdrop}>
+          <View
+            style={[styles.postcodeSheet, { backgroundColor: colors.card, borderRadius: 20 }]}
+            testID="sheet-postcode"
+          >
+            <Text style={[styles.postcodeTitle, { color: colors.foreground }]}>
+              What's your postcode?
+            </Text>
+            <Text style={[styles.postcodeBody, { color: colors.mutedForeground }]}>
+              Our card provider requires a postcode before it can issue your card. Six digits,
+              for your area rather than your street — and we'll only ask once.
+            </Text>
+            <FormInput
+              label="Postcode"
+              placeholder="e.g. 100001"
+              value={postcode}
+              onChangeText={(t) => {
+                setPostcode(t.replace(/[^0-9]/g, '').slice(0, 6));
+                setPostcodeError('');
+              }}
+              keyboardType="number-pad"
+              maxLength={6}
+              autoFocus
+              error={postcodeError || undefined}
+              testID="input-postcode"
+            />
+            <Button
+              title="Save and continue"
+              onPress={() => void savePostcode()}
+              loading={postcodeSaving}
+              disabled={postcodeSaving}
+              testID="button-save-postcode"
+            />
+            {/*
+              An explicit way out. The postcode is required to create a card but not to use the
+              app, and a modal with no dismissal on a screen the customer navigated to
+              deliberately is a trap — the notice stays, so nothing is lost by declining.
+            */}
+            <Button
+              title="Not now"
+              variant="ghost"
+              onPress={() => {
+                setPostcodeOpen(false);
+                setPostcodeError('');
+              }}
+            />
+          </View>
+        </View>
+      </Modal>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
+  /*
+   * The postcode prompt. Centred rather than bottom-anchored: it is one field with a keyboard
+   * about to cover the lower half of the screen, and a bottom sheet would be pushed into the
+   * same space the keyboard wants.
+   */
+  postcodeBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.55)',
+    justifyContent: 'center',
+    paddingHorizontal: 24,
+  },
+  postcodeSheet: { padding: 22, gap: 14 },
+  postcodeTitle: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 19 },
+  postcodeBody: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13.5, lineHeight: 20 },
   flex: { flex: 1 },
   header: {
     flexDirection: 'row',

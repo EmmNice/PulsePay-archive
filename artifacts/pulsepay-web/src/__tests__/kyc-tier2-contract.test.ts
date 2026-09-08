@@ -46,6 +46,15 @@ function completeDraft(): Tier2Draft {
     city: "Victoria Island",
     state: "Lagos",
     localGovernment: "Eti Osa",
+    /*
+     * Required by the residence step since the card issuer's postcode requirement moved into
+     * KYC. 101241 is Victoria Island, so the fixture stays consistent with the city above.
+     *
+     * It is deliberately absent from `buildTier2Documents` output — 9PSB has no postcode field
+     * — which is exactly what the §6a payload assertions in this file check, so a fixture
+     * carrying one does not weaken them.
+     */
+    postalCode: "101241",
     pep: "false",
     images: {
       userPhoto: img(),

@@ -113,6 +113,27 @@ export interface Tier2Draft {
   city: string;
   state: string;
   localGovernment: string;
+  /**
+   * Postcode — asked here, and NOT sent to 9PSB.
+   *
+   * ## Why it lives on the Tier 2 address step
+   *
+   * The USD/naira card issuer refuses a KYC submission without one, and 9PSB requires
+   * one nowhere. So before this field existed, a customer finished Tier 2, was told they
+   * were verified, and then hit "we need a little more detail" on the Create Card screen
+   * — sent to a different screen to type an address they had *just* typed here. The
+   * postcode was the only genuinely new thing that screen collected.
+   *
+   * ## Why it is not in `Tier2Documents`
+   *
+   * `buildTier2Documents` is the 9PSB `wallet_upgrade` payload and it is deliberately
+   * unchanged by this field. 9PSB has no postcode field in §6a; adding an unexpected key
+   * to a provider payload to serve a *different* provider's requirement risks a
+   * validation rejection on the upgrade itself, which would break Tier 2 for everyone to
+   * benefit cards. The postcode travels as a top-level field on our own request instead
+   * and is persisted locally. A test asserts the 9PSB payload still contains no postcode.
+   */
+  postalCode: string;
   /** Optional at the provider (§6a), so it gates nothing. */
   placeOfBirth: string;
   /** 'true' | 'false' — a politically exposed person declaration. */
@@ -133,6 +154,7 @@ export function emptyTier2Draft(idType = '1'): Tier2Draft {
     city: '',
     state: '',
     localGovernment: '',
+    postalCode: '',
     placeOfBirth: '',
     pep: 'false',
     images: {},
@@ -218,6 +240,48 @@ export const PEP_OPTIONS = [
 /** Whether this ID type needs an expiry date. NIN (code 1) does not expire. */
 export function requiresExpiry(idType: string): boolean {
   return String(idType) !== '1';
+}
+
+/**
+ * A Nigerian postcode, as NIPOST actually issues them.
+ *
+ * Six digits. The first is one of nine postal zones, the next two the dispatch district,
+ * the last three the delivery area — so the leading digit is never 0, and the real range
+ * starts at 100001 (Ikeja HO, Lagos). `[1-9]\d{5}` is therefore the honest rule: it
+ * rejects `000000`, `012345` and short input without pretending to know which of the
+ * ~900,000 remaining combinations are assigned.
+ *
+ * ## Why there is no state-to-postcode fallback table here
+ *
+ * The obvious shortcut is to derive a code from the customer's state — Lagos → 100001,
+ * FCT → 900001. Those two values are real (they are the head-office codes for Ikeja and
+ * Garki), so the temptation is understandable, and it was explicitly considered and
+ * rejected.
+ *
+ * Three reasons:
+ *
+ *  1. **It is our assertion, not the customer's.** This value is forwarded to a licensed
+ *     card issuer as part of a KYC submission. Deriving it silently means PulsePay states
+ *     a fact about where somebody lives that nobody checked and the customer never saw.
+ *     Everything else in `buildVerifiedProfile` refuses to do exactly this — an
+ *     unverified date of birth is sent as absent rather than guessed.
+ *  2. **A state-level code is wrong for most people in that state.** NIPOST codes are per
+ *     delivery area; a state has hundreds. Lagos State is not 100001 — Ikeja's head
+ *     office is. Stamping it on a customer in Badagry records a real code for the wrong
+ *     place, which is worse than a blank, because a blank is visibly missing and a wrong
+ *     code looks verified.
+ *  3. **Prefilling a guess is the same problem with an extra tap.** A prefilled field is
+ *     accepted, not read. "Confirm this suggestion" reliably produces confirmations of
+ *     whatever was suggested, so it launders our guess into the customer's assertion
+ *     without adding any accuracy.
+ *
+ * So the postcode is asked for, once, on the step that already asks where the customer
+ * lives — and for customers who verified before this field existed, asked once more in a
+ * single-field prompt at the moment it is actually needed. Nothing is derived. What the
+ * customer typed is recorded as having been typed, via `users.postal_code_source`.
+ */
+export function isValidNigerianPostcode(value: string | null | undefined): boolean {
+  return /^[1-9]\d{5}$/.test(String(value ?? '').trim());
 }
 
 /**
@@ -444,6 +508,21 @@ export function validateTier2Step(
     if (!draft.state) errors.state = 'Select your state';
     if (!draft.localGovernment) errors.localGovernment = 'Select your local government area';
 
+    /*
+     * Required — and it is the one field here that 9PSB does not want.
+     *
+     * Asked now because this is the screen that asks where the customer lives, and
+     * because the alternative is what used to happen: the customer reaches Create Card,
+     * is told their profile is incomplete, and is sent to re-enter an address they
+     * already gave. The error text says what it is for, since a customer who has never
+     * been asked their postcode by a Nigerian bank deserves to know why this one is.
+     */
+    if (!draft.postalCode.trim()) {
+      errors.postalCode = 'Enter your postcode — your card provider requires it';
+    } else if (!isValidNigerianPostcode(draft.postalCode)) {
+      errors.postalCode = 'A Nigerian postcode is 6 digits, like 100001';
+    }
+
     // Was its own `declaration` screen. One radio group does not earn a step, and
     // it is asked for the same reason the address is.
     if (draft.pep !== 'true' && draft.pep !== 'false') {
@@ -531,6 +610,22 @@ export interface Tier2Documents {
  * completeness rather than authority. `idExpiryDate` and `placeOfBirth` are
  * omitted entirely when empty rather than sent blank, because the adapter treats
  * any falsy mandatory field as missing and a blank optional one is noise.
+ *
+ * ## `draft.postalCode` is deliberately NOT in here
+ *
+ * The residence step now collects a postcode, and this payload does not carry it. That
+ * is the point, not an oversight.
+ *
+ * 9PSB's §6a document list has no postcode field. The postcode exists solely because the
+ * card issuer's KYC refuses a submission without one. Adding an unrecognised key to a
+ * provider payload in order to satisfy a *different* provider is how a working
+ * integration breaks: a strict validator rejects the whole upgrade, and Tier 2 — which
+ * gates the naira wallet, not just cards — fails for every customer.
+ *
+ * So this function's output is byte-for-byte what 9PSB received before the postcode
+ * existed. The postcode rides as a top-level field on our own request and is persisted
+ * locally for the card issuer to read. `tier2PostcodeAndAddress.test.ts` asserts both
+ * halves: that the key is absent here, and that the field list is otherwise unchanged.
  */
 export function buildTier2Documents(draft: Tier2Draft): Tier2Documents {
   const img = (key: Tier2ImageField): string => draft.images[key]?.base64 ?? '';

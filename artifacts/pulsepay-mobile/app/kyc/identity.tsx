@@ -197,6 +197,15 @@ export default function IdentityScreen() {
         ...(requiresExpiry(draft.idType) && draft.idExpiryDate
           ? { idExpiryDate: draft.idExpiryDate.trim() }
           : {}),
+        /*
+         * Top-level, and NOT inside `documents`.
+         *
+         * `documents` is forwarded verbatim to 9PSB, which has no postcode field. Putting
+         * it there would send an unrecognised key into the wallet-upgrade payload to
+         * satisfy the card issuer instead — see `buildTier2Documents`. Here it is our own
+         * field on our own request, which the server persists for the card KYC sync.
+         */
+        postalCode: draft.postalCode.trim(),
         documents: buildTier2Documents(draft),
       }),
     onMutate: () => setSubmitError(null),
@@ -500,6 +509,26 @@ export default function IdentityScreen() {
               options={(lgaQ.data?.lgas ?? []).map((l) => ({ value: l, label: l }))}
               disabled={!draft.state || lgaQ.isLoading}
               error={err('localGovernment')}
+            />
+            {/*
+              Postcode.
+              
+              Asked here so it is asked once, on the screen already about where the
+              customer lives, rather than turning up later as a lone blocker on Create
+              Card. The help text explains why a Nigerian bank is asking for something no
+              Nigerian bank has ever asked them for, and says it is the area's code rather
+              than the street's — which is the misunderstanding that otherwise produces a
+              made-up number.
+            */}
+            <FormInput
+              label="Postcode"
+              placeholder="e.g. 100001"
+              value={draft.postalCode}
+              onChangeText={(t) => set('postalCode', t.replace(/[^0-9]/g, '').slice(0, 6))}
+              keyboardType="number-pad"
+              maxLength={6}
+              help="Six digits, for your area — not your street. Your card provider requires it, so entering it now means you won't be asked again when you create a card."
+              error={err('postalCode')}
             />
             <FormInput
               label="Place of birth (optional)"

@@ -46,6 +46,13 @@ const USER_COLUMNS: Array<{ name: string; type: string }> = [
    * have one until the customer next opens the profile step.
    */
   { name: "postal_code", type: "varchar" },
+  /*
+   * How the postcode above was obtained. Nullable, and left null for every existing row on
+   * purpose: those values were typed on the profile screen, but this column did not exist to
+   * record it, and back-filling 'USER_ENTERED' across them would assert an audit fact we
+   * cannot actually evidence. Null means "recorded before we tracked this", which is true.
+   */
+  { name: "postal_code_source", type: "varchar" },
   { name: "date_of_birth_source", type: "varchar" },
 ];
 
