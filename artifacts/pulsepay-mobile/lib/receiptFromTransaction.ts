@@ -85,8 +85,9 @@ export function buildTransactionReceipt(
      * `availableBalanceAfter` is deliberately not read: the balance no longer appears on a
      * receipt at all (see the note in `lib/receipt.ts`).
      */
-    accountName:
-      meta.direction === 'out' && Boolean(tx.counterpartyBank) ? owner.accountName ?? null : null,
+    accountName: receiptShowsSender(tx.type, meta.direction === 'out')
+      ? owner.accountName ?? null
+      : null,
     accountNumber: owner.accountNumber ?? null,
     /*
      * ONLY what the document's header cannot already say.
@@ -145,25 +146,37 @@ export interface TransferReceiptPayload {
 /**
  * Does the sender's own name belong on this receipt?
  *
- * Only for a transfer to another bank. That receipt is a document the customer hands to
- * somebody — a landlord, a supplier, a colleague — as proof of who paid, and it is useless
- * for that without a name on it.
+ * ## The rule: every transfer, no bill
  *
- * Everywhere else it was noise. A ₦97 airtime receipt carried "From: Godson Chukwuemeka",
- * which tells the only person who will ever read it something they already know, and it cost
- * a row on a card that was already taller than the screen. A PulsePay-to-PulsePay transfer
- * does not need it either: the person receiving the money sees the sender in their own app.
+ * A transfer receipt is a document the customer hands to somebody — a landlord, a supplier,
+ * a colleague — as proof of who paid, and it is useless for that without a name on it. That
+ * is true whether the money went to another bank or to another PulsePay wallet: the receipt
+ * leaves PulsePay either way, and the person holding it needs to see who sent it.
  *
- * Decided from the payload rather than from a flag passed in, so the rule holds wherever a
- * receipt is built. `type` is the server's own wording — "Bank Transfer" or "PulsePay
- * Transfer" — and `destination` is the bank name or "PulsePay Wallet"; either is enough on
- * its own, because an older route may not send both.
+ * The first version of this restricted it to bank transfers on the reasoning that a PulsePay
+ * recipient already sees the sender in their own app. That was corrected: what the recipient
+ * sees in the app is not what a forwarded PDF says, and a receipt that names nobody is not
+ * proof of anything.
+ *
+ * A bill is different and keeps the name off. "From: Godson Chukwuemeka" on a ₦97 airtime
+ * receipt tells the only person who will ever read it something they already know, and it
+ * cost a row on a card that was taller than the screen.
+ *
+ * ## Why direction is part of it
+ *
+ * `accountName` is the account HOLDER's own name, printed under a label reading "From". On
+ * money arriving, the holder is the person who received it — so an inbound receipt was
+ * naming the wrong party. Outbound only.
  */
-export function sendersNameBelongsOnReceipt(payload: TransferReceiptPayload): boolean {
-  const type = String(payload.type ?? '').toLowerCase();
-  const destination = String(payload.destination ?? '').toLowerCase();
-  if (type.includes('pulsepay') || destination.includes('pulsepay')) return false;
-  return type.includes('bank') || destination.trim().length > 0;
+export function receiptShowsSender(
+  /** The ledger `type` or the route's own wording — `transfer_out`, "Bank Transfer", … */
+  type: string | null | undefined,
+  outbound: boolean,
+): boolean {
+  if (!outbound) return false;
+  // Catches `transfer_out`, `bank_transfer`, "Bank Transfer" and "PulsePay Transfer" alike,
+  // and not `airtime`, `data`, `electricity`, `cable` or `card_funding`.
+  return /transfer/i.test(String(type ?? ''));
 }
 
 export function buildTransferReceipt(
@@ -194,7 +207,14 @@ export function buildTransferReceipt(
     statusTone: status.tone,
     reference: payload.reference ?? null,
     createdAt: payload.timestamp ?? null,
-    accountName: sendersNameBelongsOnReceipt(payload) ? owner.accountName ?? null : null,
+    /*
+     * Always a transfer, and always outbound — this builder is only ever called from the two
+     * send screens. Routed through the shared predicate anyway so there is one rule rather
+     * than a `true` here and a condition there.
+     */
+    accountName: receiptShowsSender(payload.type ?? 'transfer', true)
+      ? owner.accountName ?? null
+      : null,
     accountNumber: owner.accountNumber ?? null,
     rows: [
       ...(payload.destination ? [{ label: 'Destination', value: payload.destination }] : []),

@@ -7,6 +7,7 @@ import { useColors } from '@/hooks/useColors';
 import { Button } from './Button';
 import { ReceiptCard } from './ReceiptCard';
 import { ShareReceipt } from './ShareReceipt';
+import { SuccessHeader } from './SuccessHeader';
 import { useReceiptOwner } from '@/hooks/useReceiptOwner';
 import { buildTransactionReceipt, type ReceiptSource } from '@/lib/receiptFromTransaction';
 import type { PurchaseOutcome } from '@/lib/purchaseOutcome';
@@ -138,12 +139,11 @@ export function PurchaseResult({
       ]}
       showsVerticalScrollIndicator={false}
     >
-      <View style={[styles.icon, { backgroundColor: ground }]}>
-        <Feather name={succeeded ? 'check-circle' : 'clock'} size={44} color={glyph} />
-      </View>
-
-      <Text style={[styles.title, { color: colors.foreground }]}>{outcome.title}</Text>
-      <Text style={[styles.body, { color: colors.mutedForeground }]}>{outcome.body}</Text>
+      <SuccessHeader
+        tone={outcome.tone === 'success' ? 'success' : 'pending'}
+        title={outcome.title}
+        subtitle={outcome.body}
+      />
 
       {receipt ? (
         <View style={styles.receipt}>
@@ -176,21 +176,11 @@ export function PurchaseResult({
 const styles = StyleSheet.create({
   flex: { flex: 1 },
   content: { flexGrow: 1, alignItems: 'center', paddingHorizontal: 28, gap: 10 },
-  icon: {
-    width: 84,
-    height: 84,
-    borderRadius: 42,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginBottom: 6,
-  },
-  title: { fontFamily: 'Outfit_700Bold', fontSize: 23, letterSpacing: -0.4, textAlign: 'center' },
-  body: {
-    fontFamily: 'PlusJakartaSans_400Regular',
-    fontSize: 14,
-    lineHeight: 21,
-    textAlign: 'center',
-  },
+  /*
+   * The disc, the heading and the body sentence moved to `SuccessHeader`, which the two
+   * transfer screens now share. Their styles went with them rather than being left here as
+   * dead entries for somebody to copy back onto a local copy of the same thing.
+   */
   action: { marginTop: 12, width: '84%' },
   /* Full width, unlike the buttons: a receipt with 16% of the screen cut off each side reads as
      cramped, and the rows have two columns to fit. */

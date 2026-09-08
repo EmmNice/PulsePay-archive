@@ -231,14 +231,18 @@ describe('the confirmation screen and the receipt card are brand coral', () => {
 
   it('gives the success screen a SOLID brand fill with a white glyph', () => {
     /*
-     * The first version of this used `accent` / `accentForeground` here too, and it was
-     * reported as looking poor. It was: in dark mode `accent` is #3B211D, a desaturated
-     * brown, so the app's most important moment was a muddy circle with a pale salmon tick
-     * — a washed-out green rather than a brand colour. A confirmation is one saturated
-     * shape and one high-contrast glyph.
+     * The first version of this used `accent` / `accentForeground`, and it was reported as
+     * looking poor. It was: in dark mode `accent` is #3B211D, a desaturated brown, so the
+     * app's most important moment was a muddy circle with a pale salmon tick — a washed-out
+     * green rather than a brand colour. A confirmation is one saturated shape and one
+     * high-contrast glyph.
+     *
+     * Now lives in `SuccessHeader`, which all three payment screens share.
      */
-    expect(result).toMatch(/succeeded \? colors\.primaryFill/);
-    expect(result).toMatch(/succeeded \? colors\.primaryForeground/);
+    const header = code(MOBILE, 'components', 'SuccessHeader.tsx');
+    expect(header).toMatch(/succeeded \? colors\.primaryFill/);
+    expect(header).toMatch(/succeeded \? colors\.primaryForeground/);
+    expect(result).toContain('<SuccessHeader');
   });
 
   it('keeps the receipt pill tinted, so it does not compete with the amount above it', () => {
