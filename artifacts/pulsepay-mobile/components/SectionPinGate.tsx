@@ -138,6 +138,13 @@ export function SectionPinGate({
 
   return (
     <View style={{ flex: 1 }} testID="section-pin-gate">
+      {/*
+        `presentation="sheet"` — the same bottom-anchored panel a transfer or a bill asks in.
+        Reported three times; the first two fixes changed the boxes and the keys, which were
+        already identical by then. The difference was that this prompt was top-aligned and
+        full-screen, so the keypad sat mid-screen with a void under it while every other PIN in
+        the app sits at the bottom under the thumb. See the `presentation` docblock in PinStepUp.
+      */}
       <PinStepUp
         title={title}
         summary={summary}
@@ -145,6 +152,7 @@ export function SectionPinGate({
         error={error}
         loading={busy}
         attemptsLeft={attemptsLeft}
+        presentation="sheet"
       />
     </View>
   );

@@ -41,6 +41,10 @@ const read = (relative: string) => readFileSync(join(__dirname, '..', '..', rela
 const PAD = read('components/PinKeypad.tsx');
 const SHEET = read('components/CheckoutSheet.tsx');
 
+/** Source with comments removed, so prose about a rule is never mistaken for a breach of it. */
+const codeOnly = (text: string) =>
+  text.replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/\/\/[^\n]*/g, ' ');
+
 /** Pull a numeric style property out of a StyleSheet block, e.g. `box: { width: 54 ... }`. */
 function styleNumber(source: string, block: string, prop: string): number | null {
   const at = source.indexOf(`${block}: {`);
@@ -138,8 +142,12 @@ describe('the card section gate uses the shared prompt, not one of its own', () 
     /*
      * This is what the report was actually looking at. The gate must not grow its own keypad —
      * a third PIN appearance would put us back where we started.
+     *
+     * Compared against CODE, not the file. The first version scanned raw source and failed on a
+     * comment that explains which keypad the gate reuses — a rule that cannot be documented
+     * without breaking it is a rule somebody deletes.
      */
-    const gate = read('components/SectionPinGate.tsx');
+    const gate = codeOnly(read('components/SectionPinGate.tsx'));
     expect(gate).toContain('<PinStepUp');
     expect(gate).not.toMatch(/Pressable|keypad|Keypad/);
   });
@@ -147,5 +155,71 @@ describe('the card section gate uses the shared prompt, not one of its own', () 
   it('and PinStepUp uses the shared keypad', () => {
     const stepUp = read('components/PinStepUp.tsx');
     expect(stepUp).toContain('<PinKeypad');
+  });
+});
+
+/**
+ * The third attempt at this report, and the first one aimed at the right thing.
+ *
+ * The two before it changed the indicator and then the keypad, both of which were already
+ * identical by the time the complaint was repeated. What differed was WHERE the keypad sat: a
+ * transfer asks in a bottom sheet with the keys under the thumb; the card gate asked top-aligned
+ * in a full-screen scroll view, so the keypad finished mid-screen with a void beneath it.
+ *
+ * Same parts, different object on screen — the same mistake as the previous two, one level up. So
+ * these assertions compare the CHROME the way the ones above compare the boxes.
+ */
+describe('the gate prompt sits in the same sheet chrome as a transfer', () => {
+  const STEP_UP = read('components/PinStepUp.tsx');
+
+  it('asks for the sheet presentation', () => {
+    const gate = codeOnly(read('components/SectionPinGate.tsx'));
+    expect(gate).toMatch(/presentation="sheet"/);
+  });
+
+  it('rounds its top corners by the same radius as CheckoutSheet', () => {
+    for (const prop of ['borderTopLeftRadius', 'borderTopRightRadius']) {
+      const panel = styleNumber(STEP_UP, 'sheetPanel', prop);
+      const sheet = styleNumber(SHEET, 'sheet', prop);
+      expect(panel, `PinStepUp sheetPanel has no ${prop}`).not.toBeNull();
+      expect(panel, `${prop} differs from CheckoutSheet`).toBe(sheet);
+    }
+  });
+
+  it('uses the same horizontal padding and top padding', () => {
+    for (const prop of ['paddingHorizontal', 'paddingTop']) {
+      expect(
+        styleNumber(STEP_UP, 'sheetPanel', prop),
+        `sheetPanel.${prop} differs from CheckoutSheet`,
+      ).toBe(styleNumber(SHEET, 'sheet', prop));
+    }
+  });
+
+  it('draws the same grabber', () => {
+    for (const prop of ['width', 'height', 'borderRadius']) {
+      expect(
+        styleNumber(STEP_UP, 'grabber', prop),
+        `grabber.${prop} differs from CheckoutSheet`,
+      ).toBe(styleNumber(SHEET, 'grabber', prop));
+    }
+  });
+
+  it('anchors the panel to the bottom rather than letting it sit where content ends', () => {
+    /*
+     * The actual defect. Without a growing spacer above it the panel renders at the top of the
+     * available space, which is what put the keypad mid-screen.
+     */
+    expect(styleNumber(STEP_UP, 'sheetSpacer', 'flexGrow')).toBe(1);
+  });
+
+  it('is NOT a modal, so the tab bar stays reachable', () => {
+    /*
+     * `CheckoutSheet` is a modal because it interrupts a payment the customer started. This gate
+     * is the first thing they meet on entering a tab, and a scrim over the tab bar would leave
+     * somebody who cannot remember their PIN with no way out but the back gesture.
+     */
+    const code = codeOnly(STEP_UP);
+    expect(code).not.toMatch(/<Modal/);
+    expect(code).not.toMatch(/scrim/);
   });
 });
