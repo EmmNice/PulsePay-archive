@@ -303,8 +303,64 @@ describe('Fin comes back with a new conversation, not the old one', () => {
   it('does not let a failed reset break signing in', () => {
     // A stale assistant thread is a nicety. A sign-in that fails because the AI service is
     // down is not.
+    /*
+     * The catch is `.catch(() => false)` now rather than `.catch(() => {})`, because the result is
+     * used: a successful reset also drops the cached thread, and a failed one must not. The
+     * property under test is unchanged.
+     */
     const at = auth.indexOf('consumeFinFreshThreadFlag()');
-    expect(auth.slice(at, at + 300)).toMatch(/\.catch\(\(\) => \{\}\)/);
+    expect(auth.slice(at, at + 600)).toMatch(/\.catch\(\(\) => false\)/);
+  });
+
+  it('settles up on EVERY sign-in path, not just the password one', () => {
+    /*
+     * The reported bug: "FIN is still showing last conversations… after session expired and I put
+     * new password or biometric I should see new chat session instead of old ones."
+     *
+     * The flag was consumed only inside `login` — the password path. `biometricLogin` had neither
+     * the flag consumption nor the latch reset, so quick sign-in (the path most people use) always
+     * replayed the old thread. It also left the expiry latch closed, which swallowed the NEXT
+     * expiry entirely: no logout, no redirect, and no flag set for the time after that.
+     *
+     * Asserted as "one helper, called from every completion" rather than "the string appears
+     * somewhere", because the previous tests passed throughout — they only ever proved ONE path
+     * did it, which is exactly how this shipped.
+     */
+    expect(auth).toContain('const settleAfterSignIn = useCallback(');
+
+    const calls = [...auth.matchAll(/settleAfterSignIn\(\);/g)];
+    expect(
+      calls.length,
+      'every sign-in completion must settle up: password, biometric and OTP',
+    ).toBeGreaterThanOrEqual(3);
+
+    // Both halves live inside the helper, so no path can have one without the other.
+    const helper = auth.slice(auth.indexOf('const settleAfterSignIn = useCallback('));
+    const body = helper.slice(0, helper.indexOf('const login = useCallback('));
+    expect(body).toContain('resetSessionExpiryLatch()');
+    expect(body).toContain('consumeFinFreshThreadFlag()');
+    expect(body).toContain('/api/ai/fin/conversation/new');
+  });
+
+  it('drops the cached thread once the server has closed it', () => {
+    /*
+     * Without this the reset can lose a race it appears to have won: the Fin screen fetches
+     * `['ai','fin','conversation']` on mount, so a customer who opens Fin immediately can have
+     * that GET in flight when the POST lands, and still see the old turns.
+     *
+     * Invalidated only on success — after a failed reset it would refetch the thread that is
+     * still open and change nothing.
+     */
+    const helper = auth.slice(auth.indexOf('const settleAfterSignIn = useCallback('));
+    const body = helper.slice(0, helper.indexOf('const login = useCallback('));
+    expect(body).toContain("queryKey: ['ai', 'fin', 'conversation']");
+    expect(body.indexOf('if (started)')).toBeLessThan(body.indexOf('invalidateQueries'));
+  });
+
+  it('biometric sign-in settles up too — the path the bug was on', () => {
+    const bio = auth.slice(auth.indexOf('const biometricLogin = useCallback('));
+    const body = bio.slice(0, bio.indexOf('}, [settleAfterSignIn]);') + 40);
+    expect(body).toContain('settleAfterSignIn();');
   });
 
   it('clears the flag before acting on it, so a failure cannot loop', () => {

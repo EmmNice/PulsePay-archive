@@ -295,30 +295,6 @@ const GRAPHITE_LOCATIONS = [0, 0.28, 0.56, 0.8, 1] as const;
 const BURGUNDY_STOPS = ['#7E1F2A', '#5E1520', '#3D0C15', '#4A1019', '#651822'] as const;
 const BURGUNDY_LOCATIONS = [0, 0.28, 0.56, 0.8, 1] as const;
 /**
- * Visa: midnight blue into cobalt.
- *
- * Five stops on the same recipe as the other two live faces, so the three read as one
- * product in three metals rather than three unrelated cards. The specified triplet
- * (#0B132B → #1C2541 → #0052FF) supplies the ends and the midpoint; the two extra stops
- * are the same shaping the graphite and burgundy ramps use to keep a large flat area from
- * banding, and they sit between the given values rather than outside them.
- *
- * The cobalt is held to the lower-right corner by `VISA_LOCATIONS`, not spread across the
- * face. #0052FF is a saturated blue and a card that is mostly that colour reads as plastic
- * rather than metal; as a corner light it reads as depth.
- */
-const VISA_STOPS = ['#1C2541', '#0B132B', '#0A1024', '#12306B', '#0052FF'] as const;
-/*
- * Weighted late, unlike the other two faces' even [0, .28, .56, .8, 1].
- *
- * The cobalt only arrives in the last 12% of the diagonal, so it lights the bottom-right
- * corner — under the network mark — and leaves the top two-thirds midnight. An even ramp put
- * #0052FF across a third of the card and it read as bright plastic, which is the opposite of
- * what the other two faces achieve.
- */
-const VISA_LOCATIONS = [0, 0.34, 0.62, 0.88, 1] as const;
-
-/**
  * ── MASTERCARD AND VERVE GET THEIR OWN FACES TOO ──────────────────────────────────
  *
  * ## Why this was necessary, measured rather than assumed
@@ -350,28 +326,67 @@ const VISA_LOCATIONS = [0, 0.34, 0.62, 0.88, 1] as const;
  */
 
 /*
- * Mastercard: oxblood lifted into the scheme's own red-orange at the corner.
+ * ── THE THREE FACES, ASSIGNED ON INSTRUCTION ───────────────────────────────────────
  *
- * The mid-tones are lighter than the old burgundy (`#6B1A26` against `#3D0C15`) so the card
- * reads red rather than black, and `#FF5F00` — Mastercard's own orange — lights the
- * bottom-right corner under the mark. Weighted late like Visa, for the same reason: as a
- * corner light it reads as metal catching light, spread across the face it reads as plastic.
+ * Reassigned deliberately, and the reasoning is the owner's rather than derived:
+ *
+ *   Mastercard → the dashboard colour (Pulse Coral)
+ *   Visa       → what Mastercard used to be (oxblood into orange)
+ *   Verve      → a better dark than the brushed steel that preceded it
+ *
+ * Two things carried over from the previous pass, because they are what made the faces
+ * legible rather than merely different:
+ *
+ *   1. **The face comes from the SCHEME, not the currency.** Currency-driven meant two cards
+ *      of the same currency were identical by construction.
+ *   2. **They separate in LIGHTNESS as well as hue.** Three ramps can hold entirely different
+ *      hex values and still read as one colour when all three sit near black. Coral is bright,
+ *      oxblood is mid, obsidian is dark — that ladder is what makes a carousel readable at a
+ *      glance, and a test enforces the spread rather than trusting the eye.
  */
-const MASTERCARD_STOPS = ['#8E2836', '#6B1A26', '#4A1019', '#A83218', '#FF5F00'] as const;
-const MASTERCARD_LOCATIONS = [0, 0.34, 0.62, 0.88, 1] as const;
 
 /*
- * Verve: brushed gunmetal into steel.
+ * Mastercard: the dashboard's own Pulse Coral ramp.
  *
- * The naira card is the everyday card, and this is the one deliberately LIGHT face — that
- * contrast is what makes a carousel readable at a glance, which no amount of hue difference
- * between two near-blacks achieves.
+ * `#D86552 → #C34430 → #9F3724` is lifted verbatim from `BalanceCard`, so the card and the
+ * balance it spends from are the same colour. Five stops rather than three because three band
+ * visibly across a card-sized area; the two additions sit BETWEEN the dashboard's values, so
+ * the identity is unchanged and only the banding is fixed.
  *
- * Not green, and not red. Verve's own identity leans red, which would collide with Mastercard
- * and undo the whole point; green was ruled out as a platform colour. Neutral steel is the
- * one family that is unmistakably neither of the other two cards.
+ * Deepens toward the corner rather than brightening, matching the dashboard's note on the same
+ * ramp: the white PAN and holder name keep climbing in contrast across the face.
  */
-const VERVE_STOPS = ['#525A64', '#3A4149', '#272C32', '#454E59', '#7C8A99'] as const;
+const MASTERCARD_STOPS = ['#D86552', '#CE5340', '#C34430', '#B03D2A', '#9F3724'] as const;
+const MASTERCARD_LOCATIONS = [0, 0.28, 0.56, 0.8, 1] as const;
+
+/*
+ * Visa: the oxblood-into-orange face Mastercard used to wear.
+ *
+ * Moved across intact — same stops, same late weighting — so the look that was approved is the
+ * look that ships, just on the other scheme. `#FF5F00` lights the bottom-right corner under the
+ * network mark; held there rather than spread, because as a corner light it reads as metal
+ * catching light and across the face it reads as plastic.
+ *
+ * The midnight-blue-into-cobalt ramp that lived here is gone. It was specified for Visa and then
+ * measured to be invisible: production held no Visa cards at all, so the one face nobody could
+ * see was the only one that had been designed for a scheme.
+ */
+const VISA_STOPS = ['#8E2836', '#6B1A26', '#4A1019', '#A83218', '#FF5F00'] as const;
+const VISA_LOCATIONS = [0, 0.34, 0.62, 0.88, 1] as const;
+
+/*
+ * Verve: obsidian with a blue-violet lift.
+ *
+ * The brushed steel this replaces was rejected, and fairly — it read as grey plastic rather
+ * than as a premium card, because a mid-grey has no depth to catch.
+ *
+ * Dark, but not flat black. `#10131C` at the middle is nearly black while carrying a blue cast,
+ * and `#3D4A6B` at the corner gives it something to catch the light with, so it reads as
+ * obsidian or a black metal card rather than a switched-off screen. It is the only cool face in
+ * the set now that both card schemes are warm, which is what separates the naira card from the
+ * other two at a glance.
+ */
+const VERVE_STOPS = ['#2B3245', '#1B2030', '#10131C', '#232A3D', '#3D4A6B'] as const;
 const VERVE_LOCATIONS = [0, 0.28, 0.56, 0.8, 1] as const;
 
 const TERMINATED_STOPS = ['#2E2A29', '#262322', '#1F1D1C'] as const;
@@ -464,7 +479,7 @@ function getCardTheme(
      * describing. Mastercard is the warm face; Visa and Verve are cool. A card with no
      * recorded scheme falls back to the currency rule, as its face does.
      */
-    coralTheme: schemeKnown ? isMastercard : isUsd,
+    coralTheme: schemeKnown ? isMastercard || isVisa : isUsd,
     terminated,
     frozen,
     /*
@@ -503,31 +518,25 @@ function getCardTheme(
                 ? BURGUNDY_LOCATIONS
                 : GRAPHITE_LOCATIONS,
     /*
-     * The chip: silver on Visa, so it pops against the blue.
+     * The chip plate follows the face's TEMPERATURE, not the currency and not the scheme.
      *
-     * Gold on midnight blue is the one combination that reads as costume jewellery rather
-     * than as a contact plate — the two are close in value and the warm/cool clash is
-     * exactly what cheap card artwork does. Silver is cool, high-contrast against the
-     * midnight, and matches the white Visa mark in the opposite corner.
-     */
-    /*
-     * The chip plate follows the face's temperature, not the currency.
+     * Gold belongs on a warm face and silver on a cool one. The opposite pairing — gold on a
+     * dark cool ground — is the one combination that reads as costume jewellery rather than a
+     * contact plate: the two sit close in value and warm-against-cool is exactly what cheap
+     * card artwork does.
      *
-     * Gold belongs on a warm face and silver on a cool one. Put gold on midnight blue or
-     * brushed steel and you get the one combination that reads as costume jewellery — close
-     * in value, and warm-against-cool is what cheap card artwork does.
+     * Both card schemes are warm now (coral and oxblood), so both take gold; Verve's obsidian
+     * is the only cool face and takes silver. That also matches the reference the coral face
+     * was taken from, which carries a gold chip.
      *
-     * So: silver on Visa (blue) and Verve (steel), gold on Mastercard (oxblood into orange).
-     * This was `isVisa || isUsd ? 'silver' : 'gold'`, which was currency-derived and, once
-     * the naira card became steel, would have put gold on the coolest face in the set.
-     *
-     * The fallback keeps the old currency rule for a card with no recorded scheme, matching
-     * the fallback faces it will be painted with.
+     * Written as a temperature test rather than `isMastercard ? 'gold' : 'silver'`, because the
+     * rule is about the ramp and not about the brand — the previous version was keyed to the
+     * scheme and silently became wrong the moment Visa stopped being blue.
      */
     chipVariant: (schemeKnown
-      ? isMastercard
-        ? 'gold'
-        : 'silver'
+      ? isVerve
+        ? 'silver'
+        : 'gold'
       : isUsd
         ? 'silver'
         : 'gold') as 'silver' | 'gold',

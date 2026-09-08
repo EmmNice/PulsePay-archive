@@ -428,6 +428,67 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     } catch {}
   }, []);
 
+  /**
+   * Everything that must happen on the far side of ANY successful sign-in.
+   *
+   * ## Why this is one function now
+   *
+   * There are four ways to complete a sign-in — password, biometric, OTP challenge, device
+   * reactivation — and this settle-up lived inline in exactly one of them. `biometricLogin`
+   * had neither half of it, which produced the reported bug directly:
+   *
+   * > "FIN is still showing last conversations after many minutes and hour out from the app.
+   * >  After session expired and I put new password or biometric I should see new chat
+   * >  session instead of old ones"
+   *
+   * Fin's thread lives on the SERVER, keyed on `user_id AND closed_at IS NULL` — nothing about
+   * a session is in that predicate, so it survives any number of logouts and every cache
+   * clear. The only reset is `POST /api/ai/fin/conversation/new`, and it cannot be called at
+   * expiry because the session is precisely what has stopped being accepted. So expiry leaves
+   * a flag and the next sign-in spends it. A sign-in path that does not spend it leaves the
+   * customer looking at yesterday's conversation, and quick sign-in is the path most people
+   * use.
+   *
+   * The latch reset matters just as much and was missing from the same path: `sessionExpiry`
+   * latches so a burst of simultaneous 401s produces one announcement, and until it is
+   * re-armed the NEXT expiry is swallowed — no logout, no redirect, and no Fin flag either.
+   * So a customer who signed in with Face ID got no session handling at all on the following
+   * expiry.
+   *
+   * Extracted rather than copied four times because the first copy is how this happened.
+   */
+  const settleAfterSignIn = useCallback(() => {
+    // Re-arm the expiry announcement for this process.
+    resetSessionExpiryLatch();
+
+    void (async () => {
+      if (!(await consumeFinFreshThreadFlag())) return;
+      /*
+       * Best-effort and not awaited for its result. Starting a fresh assistant thread is a
+       * nicety; a sign-in that fails because the AI service is down is not. The flag is
+       * consumed either way, so a failure costs one stale thread rather than a reset that
+       * retries on every future login.
+       */
+      const started = await api
+        .post('/api/ai/fin/conversation/new', {})
+        .then(() => true)
+        .catch(() => false);
+      /*
+       * Drop the cached thread once the server has actually closed it.
+       *
+       * Without this the reset can still lose a race it appears to have won: the Fin screen
+       * fetches `['ai','fin','conversation']` on mount, and a customer who taps the Fin tab
+       * immediately can have that GET in flight while the POST lands — so the old turns render
+       * anyway and the fix looks like it did nothing.
+       */
+      if (started) {
+        await queryClient
+          .invalidateQueries({ queryKey: ['ai', 'fin', 'conversation'] })
+          .catch(() => {});
+      }
+    })();
+  }, []);
+
   const login = useCallback(async (email: string, password: string): Promise<LoginResult> => {
     const deviceId = await getOrCreateDeviceId();
 
@@ -587,15 +648,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
      * is down is not. The flag has already been consumed either way, so a failure means
      * one stale thread rather than a reset that retries on every future login.
      */
-    resetSessionExpiryLatch();
-    void (async () => {
-      if (await consumeFinFreshThreadFlag()) {
-        await api.post('/api/ai/fin/conversation/new', {}).catch(() => {});
-      }
-    })();
+    settleAfterSignIn();
 
     return { type: 'success' };
-  }, [refreshUser]);
+  }, [refreshUser, settleAfterSignIn]);
 
   /**
    * Sign in with the device's biometrics instead of a password.
@@ -690,8 +746,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     void enrolBearerTokens().catch(() => {});
 
     setUser(body as unknown as User);
+    /*
+     * The settle-up, which this path was missing entirely — the bug behind "Fin is still
+     * showing last conversations". See `settleAfterSignIn`.
+     */
+    settleAfterSignIn();
     return { type: 'success' };
-  }, []);
+  }, [settleAfterSignIn]);
 
   /**
    * Turn quick sign-in on for this device.
@@ -795,13 +856,19 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
       // The endpoint creates the session, so the user is now signed in.
       setUser(result as unknown as User);
+      /*
+       * A completed OTP challenge is a sign-in like any other, so it settles up like one. This
+       * is the path a customer takes when logging in from a new device after an expiry, which
+       * is exactly when a fresh Fin thread is wanted.
+       */
+      settleAfterSignIn();
 
       return {
         onboardingStep: normaliseOnboardingStep(result.onboardingStep),
         phoneVerificationRequired: result.phoneVerificationRequired === true,
       };
     },
-    [],
+    [settleAfterSignIn],
   );
 
   /**
