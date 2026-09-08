@@ -26,21 +26,25 @@ import type { Express, RequestHandler } from "express";
 import {
   ALL_EMAIL_CATEGORIES,
   EMAIL_CATEGORY_CONSENT_NOTE,
+  EMAIL_CATEGORY_DESCRIPTIONS,
   EMAIL_CATEGORY_LABELS,
   OPTIONAL_EMAIL_CATEGORIES,
   REQUIRED_EMAIL_CATEGORIES,
   isEmailCategory,
   type EmailCategory,
 } from "./categories.js";
-import { excludedTotal, resolveEmailAudience } from "./audience.js";
+import { excludedTotal, resolveEmailAudience, sampleRecipients } from "./audience.js";
 import {
+  campaignDetail,
   createCampaign,
   listCampaigns,
   previewCampaign,
   renderCampaign,
   validateCampaign,
   CAMPAIGN_CATEGORY,
+  CAMPAIGN_PREHEADER_MAX,
 } from "./campaigns.js";
+import { MERGE_TAGS, MERGE_TAG_FALLBACKS, PREVIEW_MERGE_VALUES } from "./mergeTags.js";
 import { listSuppressions, suppressAddress, suppressionCountsByReason, unsuppressAddress } from "./suppression.js";
 import {
   explicitOptInCountsByCategory,
@@ -97,9 +101,23 @@ export function registerEmailAdminRoutes(app: Express, gates: EmailAdminGates): 
       categories: ALL_EMAIL_CATEGORIES.map((c) => ({
         category: c,
         label: EMAIL_CATEGORY_LABELS[c],
+        description: EMAIL_CATEGORY_DESCRIPTIONS[c],
         consentNote: EMAIL_CATEGORY_CONSENT_NOTE[c],
         optional: (OPTIONAL_EMAIL_CATEGORIES as readonly string[]).includes(c),
       })),
+      /*
+       * Served rather than hard-coded in the client, so the chips the composer offers cannot drift from
+       * the tags the renderer actually resolves. A chip for a tag that does not resolve would insert
+       * literal `{{nickname}}` into a customer's email.
+       */
+      mergeTags: MERGE_TAGS.map((tag) => ({
+        tag: `{{${tag}}}`,
+        fallback: MERGE_TAG_FALLBACKS[tag] || null,
+        sample: (PREVIEW_MERGE_VALUES as any)[
+          tag === "first_name" ? "firstName" : tag === "last_name" ? "lastName" : "email"
+        ],
+      })),
+      limits: { preheaderMax: CAMPAIGN_PREHEADER_MAX },
     });
   });
 
@@ -182,6 +200,7 @@ export function registerEmailAdminRoutes(app: Express, gates: EmailAdminGates): 
           recipientCount: audience.recipientCount,
           matched: audience.matched,
           breakdown: audience.breakdown,
+          description: EMAIL_CATEGORY_DESCRIPTIONS[category],
         });
       }
       res.json(rows);
@@ -202,6 +221,50 @@ export function registerEmailAdminRoutes(app: Express, gates: EmailAdminGates): 
   });
 
   /**
+   * One campaign, with its per-recipient delivery record.
+   *
+   * `email.campaigns.read` rather than send: reading what happened is a different capability from
+   * causing it to happen, and support needs the former to answer "did this customer get it?".
+   */
+  app.get("/api/admin/email/campaigns/:id", ...canRead, async (req, res) => {
+    try {
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id < 1) {
+        res.status(400).json({ message: "A numeric campaign id is required." });
+        return;
+      }
+      const detail = await campaignDetail(id, { limit: Number(req.query.limit ?? 200) });
+      if (!detail) {
+        res.status(404).json({ message: "Campaign not found." });
+        return;
+      }
+      res.json(detail);
+    } catch (e: any) {
+      internalError(res, e);
+    }
+  });
+
+  /**
+   * A few of the people this audience would actually reach.
+   *
+   * A count is abstract; five real addresses is what catches "this is the wrong audience entirely"
+   * before the send. Resolved by `sampleRecipients`, which reads the same predicates as the count and
+   * the sender — so a sample can never name somebody the campaign would not reach.
+   */
+  app.get("/api/admin/email/audiences/:category/sample", ...canRead, async (req, res) => {
+    try {
+      const category = String(req.params.category ?? "");
+      if (!isEmailCategory(category)) {
+        res.status(400).json({ message: `Unknown email category: ${category}` });
+        return;
+      }
+      res.json({ recipients: await sampleRecipients(category as EmailCategory, 5) });
+    } catch (e: any) {
+      internalError(res, e);
+    }
+  });
+
+  /**
    * Preview: the rendered email and the live recipient count.
    *
    * Requires `email.campaigns.send`, not merely read. A preview resolves a real audience and renders
@@ -212,6 +275,7 @@ export function registerEmailAdminRoutes(app: Express, gates: EmailAdminGates): 
       const draft = {
         category: String(req.body?.category ?? ""),
         subject: String(req.body?.subject ?? ""),
+        preheader: req.body?.preheader ? String(req.body.preheader) : null,
         body: String(req.body?.body ?? ""),
         workspaceId: req.body?.workspaceId ?? null,
         scope: req.body?.scope === "tenant" ? ("tenant" as const) : ("platform" as const),
@@ -313,6 +377,7 @@ export function registerEmailAdminRoutes(app: Express, gates: EmailAdminGates): 
       const draft = {
         category: String(req.body?.category ?? ""),
         subject: String(req.body?.subject ?? ""),
+        preheader: req.body?.preheader ? String(req.body.preheader) : null,
         body: String(req.body?.body ?? ""),
         workspaceId: req.body?.workspaceId ?? null,
         scope: req.body?.scope === "tenant" ? ("tenant" as const) : ("platform" as const),

@@ -36,9 +36,10 @@
  * against the whole, and an operator cannot tell whether 300 opted-out and 200 suppressed means 500
  * people or 350.
  *
- * The order is: no usable address → suppressed → opted out. Most fundamental first. Someone with no
- * verified address cannot be mailed whatever their preferences say, so reporting them as "opted out"
- * would send an operator looking for a consent problem that does not exist.
+ * The order is: closed → suspended → no usable address → suppressed → opted out. Most terminal first.
+ * Someone with no verified address cannot be mailed whatever their preferences say, so reporting them
+ * as "opted out" would send an operator looking for a consent problem that does not exist — and a
+ * closed account is not a deliverability problem to investigate at all.
  */
 import { sql } from "drizzle-orm";
 import { db } from "../db.js";
@@ -73,11 +74,20 @@ export interface AudienceExclusionBreakdown {
    * Opted out of THIS category.
    *
    * Always 0 for a required category — not because the query is skipped, but because no
-   * representable row can exclude anybody from one. See `consentExclusionSql`.
+   * representable row can exclude anybody from one. See `exclusionPredicates`.
    */
   optedOut: number;
-  /** Closed or erased accounts. Never mailed, whatever the category. */
-  ineligibleAccount: number;
+  /**
+   * Suspended accounts.
+   *
+   * Reported SEPARATELY from closed, and the distinction is operational rather than cosmetic: a
+   * suspension is a decision somebody made that can be reversed this afternoon, while a closure is
+   * final. An operator looking at "42 excluded" needs to know which of those two it is before
+   * concluding anything about the size of their reachable base.
+   */
+  suspendedAccount: number;
+  /** Closed or erased accounts. Never mailed, whatever the category. Terminal. */
+  closedAccount: number;
 }
 
 export interface ResolvedEmailAudience {
@@ -87,8 +97,13 @@ export interface ResolvedEmailAudience {
   /** The number that will actually be mailed. Equal to `recipients.length` when ids were requested. */
   recipientCount: number;
   breakdown: AudienceExclusionBreakdown;
-  /** Populated only when `withIds` was set. */
-  recipients: { userId: string; email: string }[];
+  /**
+   * Populated only when `withIds` was set.
+   *
+   * Carries the name fields because the fan-out writes them onto `email_sends`, so a merge tag can be
+   * resolved at delivery time without a second lookup per recipient.
+   */
+  recipients: { userId: string; email: string; firstName: string | null; lastName: string | null }[];
 }
 
 /**
@@ -165,14 +180,26 @@ function exclusionPredicates(category: EmailCategory) {
   )`;
 
   /*
-   * ── An eligible account ──────────────────────────────────────────────────────
+   * ── A closed account ─────────────────────────────────────────────────────────
    *
    * An erased account's row survives for retention. Mailing it is at best a bounce and at worst a
    * message to somebody who exercised their right to be forgotten.
    */
-  const ineligible = sql`u.deletion_state IN ('ELIGIBLE_FOR_ERASURE')`;
+  const closed = sql`u.deletion_state IN ('ELIGIBLE_FOR_ERASURE')`;
 
-  return { consent, suppressed, noAddress, ineligible };
+  /*
+   * ── A suspended account ──────────────────────────────────────────────────────
+   *
+   * Excluded from marketing, and reported as its own bucket because it is REVERSIBLE — see the
+   * `suspendedAccount` docblock. Note this also excludes suspended customers from required
+   * categories, which is the conservative reading: a suspension usually accompanies a fraud or
+   * compliance decision, and continuing to send a suspended account product mail is not something to
+   * do by default. If a specific notice must reach a suspended customer, that is a deliberate
+   * one-off rather than a category-wide rule.
+   */
+  const suspended = sql`u.is_suspended = true`;
+
+  return { consent, suppressed, noAddress, closed, suspended };
 }
 
 /**
@@ -202,41 +229,45 @@ export async function resolveEmailAudience(
    * The CASE arms are ordered, and that ordering is the precedence rule from the file header:
    * the first matching arm claims the row, so every excluded account lands in exactly one bucket.
    */
+  /*
+   * `live` is the negation of every non-consent exclusion, spelled once and reused in each arm below.
+   * Repeating the three clauses five times is how one of them ends up missing from one arm, and the
+   * symptom would be a breakdown whose parts no longer sum to the whole.
+   */
+  const live = sql`NOT ${p.closed} AND NOT ${p.suspended} AND NOT ${p.noAddress}`;
+
   const breakdownRows: any = await db.execute(sql`
     SELECT
       count(*)::int AS matched,
-      count(*) FILTER (WHERE ${p.ineligible})::int AS ineligible,
-      count(*) FILTER (WHERE NOT ${p.ineligible} AND ${p.noAddress})::int AS no_address,
+      count(*) FILTER (WHERE ${p.closed})::int AS closed_account,
+      count(*) FILTER (WHERE NOT ${p.closed} AND ${p.suspended})::int AS suspended_account,
       count(*) FILTER (
-        WHERE NOT ${p.ineligible} AND NOT ${p.noAddress} AND ${p.suppressed}
-      )::int AS suppressed_total,
+        WHERE NOT ${p.closed} AND NOT ${p.suspended} AND ${p.noAddress}
+      )::int AS no_address,
+      count(*) FILTER (WHERE ${live} AND ${p.suppressed})::int AS suppressed_total,
       count(*) FILTER (
-        WHERE NOT ${p.ineligible} AND NOT ${p.noAddress} AND ${p.suppressed}
+        WHERE ${live} AND ${p.suppressed}
           AND EXISTS (SELECT 1 FROM email_suppressions s
                        WHERE s.email = lower(trim(u.email)) AND s.reason = 'bounce')
       )::int AS suppressed_bounce,
       count(*) FILTER (
-        WHERE NOT ${p.ineligible} AND NOT ${p.noAddress} AND ${p.suppressed}
+        WHERE ${live} AND ${p.suppressed}
           AND EXISTS (SELECT 1 FROM email_suppressions s
                        WHERE s.email = lower(trim(u.email)) AND s.reason = 'complaint')
       )::int AS suppressed_complaint,
       count(*) FILTER (
-        WHERE NOT ${p.ineligible} AND NOT ${p.noAddress} AND ${p.suppressed}
+        WHERE ${live} AND ${p.suppressed}
           AND EXISTS (SELECT 1 FROM email_suppressions s
                        WHERE s.email = lower(trim(u.email)) AND s.reason = 'unsubscribe')
       )::int AS suppressed_unsubscribe,
       count(*) FILTER (
-        WHERE NOT ${p.ineligible} AND NOT ${p.noAddress} AND ${p.suppressed}
+        WHERE ${live} AND ${p.suppressed}
           AND EXISTS (SELECT 1 FROM email_suppressions s
                        WHERE s.email = lower(trim(u.email)) AND s.reason = 'manual')
       )::int AS suppressed_manual,
+      count(*) FILTER (WHERE ${live} AND NOT ${p.suppressed} AND ${p.consent})::int AS opted_out,
       count(*) FILTER (
-        WHERE NOT ${p.ineligible} AND NOT ${p.noAddress} AND NOT ${p.suppressed}
-          AND ${p.consent}
-      )::int AS opted_out,
-      count(*) FILTER (
-        WHERE NOT ${p.ineligible} AND NOT ${p.noAddress} AND NOT ${p.suppressed}
-          AND NOT ${p.consent}
+        WHERE ${live} AND NOT ${p.suppressed} AND NOT ${p.consent}
       )::int AS will_receive
     FROM users u
   `);
@@ -257,7 +288,8 @@ export async function resolveEmailAudience(
       manual: n(row.suppressed_manual),
     },
     optedOut: n(row.opted_out),
-    ineligibleAccount: n(row.ineligible),
+    suspendedAccount: n(row.suspended_account),
+    closedAccount: n(row.closed_account),
   };
 
   const recipientCount = n(row.will_receive);
@@ -273,10 +305,9 @@ export async function resolveEmailAudience(
    * `LIMIT MAX + 1` so exceeding the ceiling is detectable without counting separately.
    */
   const recipientRows: any = await db.execute(sql`
-    SELECT u.id AS user_id, u.email AS email
+    SELECT u.id AS user_id, u.email AS email, u.first_name AS first_name, u.last_name AS last_name
       FROM users u
-     WHERE NOT ${p.ineligible}
-       AND NOT ${p.noAddress}
+     WHERE ${live}
        AND NOT ${p.suppressed}
        AND NOT ${p.consent}
      ORDER BY u.id
@@ -302,9 +333,54 @@ export async function resolveEmailAudience(
   const recipients = rows.map((r) => ({
     userId: String(r.user_id ?? r.userId),
     email: String(r.email),
+    firstName: r.first_name ?? null,
+    lastName: r.last_name ?? null,
   }));
 
   return { category, matched, recipientCount, breakdown, recipients };
+}
+
+/**
+ * A handful of the people who would actually receive this, for the "Show sample recipients" control.
+ *
+ * ## Why a sample is worth showing at all
+ *
+ * A count is abstract. "10 of 56" is checkable only in the sense that an operator can believe it;
+ * seeing five real addresses is what catches "this is the wrong audience entirely" before the send.
+ * That is the same reason the preview exists.
+ *
+ * Built from the SAME predicates as the count and the send — `exclusionPredicates` again, not a
+ * re-derivation — so a sample can never show somebody the campaign would not reach.
+ *
+ * Capped hard and ordered by id. Deliberately NOT random: a random sample would show different people
+ * on every press, which invites an operator to keep pressing until it looks right rather than reading
+ * what it says.
+ */
+export async function sampleRecipients(
+  category: EmailCategory,
+  limit = 5,
+): Promise<{ userId: string; email: string; firstName: string | null }[]> {
+  if (!isOptionalCategory(category) && !isRequiredCategory(category)) {
+    throw new Error(`Unknown email category: ${category}`);
+  }
+  const p = exclusionPredicates(category);
+  const live = sql`NOT ${p.closed} AND NOT ${p.suspended} AND NOT ${p.noAddress}`;
+
+  const result: any = await db.execute(sql`
+    SELECT u.id AS user_id, u.email AS email, u.first_name AS first_name
+      FROM users u
+     WHERE ${live}
+       AND NOT ${p.suppressed}
+       AND NOT ${p.consent}
+     ORDER BY u.id
+     LIMIT ${Math.min(Math.max(limit, 1), 20)}
+  `);
+  const rows: any[] = Array.isArray(result) ? result : (result?.rows ?? []);
+  return rows.map((r) => ({
+    userId: String(r.user_id),
+    email: String(r.email),
+    firstName: r.first_name ?? null,
+  }));
 }
 
 /**
@@ -319,6 +395,7 @@ export function excludedTotal(breakdown: AudienceExclusionBreakdown): number {
     breakdown.noVerifiedAddress +
     breakdown.suppressed.total +
     breakdown.optedOut +
-    breakdown.ineligibleAccount
+    breakdown.suspendedAccount +
+    breakdown.closedAccount
   );
 }

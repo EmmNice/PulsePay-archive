@@ -26,7 +26,7 @@
  * them at best; `admin-theme-legibility.test.ts` exists because that has already happened here.
  */
 import type { ReactNode } from "react";
-import { AlertTriangle, Inbox, Loader2, RefreshCw } from "lucide-react";
+import { AlertTriangle, Check, Inbox, Loader2, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { toUserMessage } from "@/lib/errors";
@@ -125,6 +125,61 @@ export function EmailListState({
   }
 
   return <>{children}</>;
+}
+
+/**
+ * One numbered step in a sequence.
+ *
+ * ## Why the composer is numbered at all
+ *
+ * The previous version was one long form. That works when you already know the order, and it is
+ * exactly wrong for a screen used rarely and under pressure — an operator sending an announcement
+ * needs to know what remains, and a flat form gives no answer. Numbering makes the sequence the
+ * subject of the layout: pick an audience, write it, check it, send it.
+ *
+ * `complete` drives a tick rather than hiding anything. Collapsing finished steps would stop an
+ * operator re-reading the category they chose, which is the one decision worth re-reading before a
+ * send that cannot be recalled.
+ */
+export function StepCard({
+  step,
+  title,
+  hint,
+  complete = false,
+  children,
+}: {
+  step: number;
+  title: string;
+  hint?: string;
+  complete?: boolean;
+  children: ReactNode;
+}) {
+  return (
+    <section
+      className="rounded-2xl border border-border/60 bg-card p-4 shadow-e1 sm:p-5"
+      data-testid={`email-step-${step}`}
+    >
+      <header className="mb-3 flex items-start gap-3">
+        <span
+          className={`mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[11px] font-semibold ${
+            complete
+              ? "bg-emerald-500/15 text-emerald-500"
+              : "bg-admin-muted text-admin-muted-foreground"
+          }`}
+          aria-hidden
+        >
+          {complete ? <Check className="h-3.5 w-3.5" /> : step}
+        </span>
+        <div className="min-w-0">
+          <h3 className="text-sm font-semibold text-admin-content-foreground">
+            {step} · {title}
+          </h3>
+          {hint && <p className="mt-0.5 text-xs text-admin-muted-foreground">{hint}</p>}
+        </div>
+      </header>
+      <div className="space-y-3">{children}</div>
+    </section>
+  );
 }
 
 /** A small inline spinner for buttons, so a pending action is visible without a layout shift. */

@@ -30,7 +30,7 @@
  */
 import { randomBytes } from "node:crypto";
 import { and, desc, eq, sql } from "drizzle-orm";
-import { emailCampaigns, emailSends, emailEvents } from "@workspace/db";
+import { emailCampaigns, emailSends, emailEvents, users } from "@workspace/db";
 import { db } from "../db.js";
 import { broadcastEmailHtml } from "../email.js";
 import { queueEmail } from "./outbox.js";
@@ -39,6 +39,13 @@ import { isSubscribedToCategory } from "./preferences.js";
 import { suppressionFor } from "./suppression.js";
 import { unsubscribeAddress } from "./broadcast.js";
 import {
+  applyMergeTags,
+  usesMergeTags,
+  PREVIEW_MERGE_VALUES,
+  type MergeTagValues,
+} from "./mergeTags.js";
+import {
+  EMAIL_CATEGORY_DESCRIPTIONS,
   EMAIL_CATEGORY_LABELS,
   isEmailCategory,
   isOptionalCategory,
@@ -57,6 +64,14 @@ export const CAMPAIGN_CATEGORY = "email_campaign";
 
 export const CAMPAIGN_SUBJECT_MAX = 200;
 export const CAMPAIGN_BODY_MAX = 20_000;
+/**
+ * 140 characters for the preheader.
+ *
+ * Mail clients show roughly 90–140 depending on the client and the device, and there is no way to
+ * know which. The cap is set at the generous end so nothing useful is refused, and the composer shows
+ * a counter so an operator can see they are past the point most clients will display.
+ */
+export const CAMPAIGN_PREHEADER_MAX = 140;
 
 /**
  * Pacing, inherited from the broadcast module for the reason documented there: the outbox is one
@@ -70,6 +85,8 @@ export const CAMPAIGN_BATCH_INTERVAL_MS = 30_000;
 export interface CampaignDraft {
   category: string;
   subject: string;
+  /** The grey preview line a mail client shows beside the subject. Optional. */
+  preheader?: string | null;
   body: string;
   /** NULL/undefined for a platform-wide send. Required when `scope` is 'tenant'. */
   workspaceId?: string | null;
@@ -95,6 +112,16 @@ export function validateCampaign(draft: CampaignDraft): string | null {
   }
   // A newline in a subject is a header-injection attempt in every mail system ever written.
   if (/[\r\n]/.test(subject)) return "The subject cannot contain line breaks.";
+
+  const preheader = draft.preheader?.trim() ?? "";
+  if (preheader.length > CAMPAIGN_PREHEADER_MAX) {
+    return `The preview line is ${preheader.length} characters; the maximum is ${CAMPAIGN_PREHEADER_MAX}.`;
+  }
+  /*
+   * Checked even though the preheader is rendered into the BODY rather than a header. It is one line
+   * of text in an inbox list, and a newline in it would break the hidden span it lives in.
+   */
+  if (/[\r\n]/.test(preheader)) return "The preview line cannot contain line breaks.";
   if (!body) return "A message body is required.";
   if (body.length > CAMPAIGN_BODY_MAX) {
     return `The message is ${body.length} characters; the maximum is ${CAMPAIGN_BODY_MAX}.`;
@@ -125,27 +152,168 @@ function newUnsubscribeToken(): string {
   return randomBytes(32).toString("base64url");
 }
 
-export function renderCampaign(draft: { subject: string; body: string }): string {
+/**
+ * Render the campaign for ONE recipient.
+ *
+ * ## Order of operations, and why it is not negotiable
+ *
+ * Merge tags are substituted into the PLAIN TEXT, and only then is the text escaped and wrapped in
+ * HTML. Doing it the other way — rendering first, substituting into the markup afterwards — would
+ * insert an unescaped customer name into HTML, so a customer whose name contains `<` or `&` would
+ * either break the email or inject markup into it. `broadcastBodyToHtml` does the escaping, so the
+ * substitution has to happen upstream of it.
+ *
+ * `values` omitted means "render the template as written", which is what the archive view wants.
+ */
+export function renderCampaign(
+  draft: { subject: string; body: string; preheader?: string | null },
+  values?: MergeTagValues,
+): string {
+  const bodyText = values ? applyMergeTags(draft.body, values) : draft.body;
+  const preheader = draft.preheader
+    ? values
+      ? applyMergeTags(draft.preheader, values)
+      : draft.preheader
+    : undefined;
+
   return broadcastEmailHtml({
-    heading: draft.subject.trim(),
-    bodyText: draft.body,
+    /*
+     * The subject is merged too. An operator writing "A gift for you, {{first_name}}" reasonably
+     * expects it to work in the heading as well as the body, and leaving it literal there would look
+     * like the feature half-working.
+     */
+    heading: values ? applyMergeTags(draft.subject.trim(), values) : draft.subject.trim(),
+    bodyText,
     unsubscribeAddress: unsubscribeAddress(),
+    ...(preheader ? { preheader } : {}),
   });
+}
+
+/** The subject line one recipient sees, with merge tags resolved. */
+export function renderCampaignSubject(subject: string, values?: MergeTagValues): string {
+  const trimmed = subject.trim();
+  return values ? applyMergeTags(trimmed, values) : trimmed;
 }
 
 export interface CampaignPreview {
   html: string;
+  /** The subject as a recipient sees it, with merge tags resolved. */
+  subject: string;
   audience: ResolvedEmailAudience;
   categoryLabel: string;
+  categoryDescription: string;
+  usesMergeTags: boolean;
+  /** The stand-in details the preview was rendered with, or null when no tags are used. */
+  sampleValues: MergeTagValues | null;
 }
 
-/** What this campaign would do, without doing it. Same resolver the sender uses. */
+/**
+ * What this campaign would do, without doing it. Same resolver the sender uses.
+ *
+ * The preview is rendered with SAMPLE merge values rather than left as raw `{{first_name}}`, because
+ * the whole point of previewing is to see what a recipient receives — and "Hi {{first_name}}," is not
+ * what anybody receives. The samples are obviously fake (`Ada Okoro`), never a real customer: a
+ * preview must not disclose someone's name and address to whoever is composing, and a real-looking
+ * name would make an operator think the preview was addressed to that person.
+ */
 export async function previewCampaign(draft: CampaignDraft): Promise<CampaignPreview> {
   const category = draft.category as EmailCategory;
+  const usesTags = usesMergeTags(draft.body) || usesMergeTags(draft.subject);
   return {
-    html: renderCampaign({ subject: draft.subject, body: draft.body }),
+    html: renderCampaign(
+      { subject: draft.subject, body: draft.body, preheader: draft.preheader },
+      PREVIEW_MERGE_VALUES,
+    ),
+    subject: renderCampaignSubject(draft.subject, PREVIEW_MERGE_VALUES),
     audience: await resolveEmailAudience(category),
     categoryLabel: EMAIL_CATEGORY_LABELS[category] ?? category,
+    categoryDescription: EMAIL_CATEGORY_DESCRIPTIONS[category] ?? "",
+    /** So the composer can say the preview used stand-in details rather than a real customer's. */
+    usesMergeTags: usesTags,
+    sampleValues: usesTags ? PREVIEW_MERGE_VALUES : null,
+  };
+}
+
+export interface CampaignDetail {
+  campaign: Record<string, any>;
+  /** Per-recipient rows, straight from the send log. */
+  records: {
+    email: string;
+    firstName: string | null;
+    status: string;
+    skipReason: string | null;
+    providerMessageId: string | null;
+    sentAt: Date | null;
+  }[];
+  /** How many rows the campaign has in total, since `records` is capped. */
+  recordCount: number;
+  /** Counted FROM the send rows, not from the campaign's counters. See below. */
+  observed: { sent: number; failed: number; skipped: number; queued: number };
+}
+
+/**
+ * One campaign, with the delivery record for each recipient.
+ *
+ * ## Why `observed` is counted from the rows rather than read off the campaign
+ *
+ * `email_campaigns.sent_count` is the counter the delivery jobs increment. `observed` is derived by
+ * counting `email_sends` rows. They should agree, and showing both is what makes a disagreement
+ * visible instead of invisible — if a counter ever drifted, the totals would still look plausible
+ * while the per-recipient list told a different story. The screen labels this "straight from the send
+ * log" for that reason.
+ */
+export async function campaignDetail(
+  campaignId: number,
+  opts?: { limit?: number },
+): Promise<CampaignDetail | null> {
+  const [campaign] = await db
+    .select()
+    .from(emailCampaigns)
+    .where(eq(emailCampaigns.id, campaignId));
+  if (!campaign) return null;
+
+  const limit = Math.min(opts?.limit ?? 200, 1_000);
+
+  const records = await db
+    .select({
+      email: emailSends.email,
+      firstName: emailSends.firstName,
+      status: emailSends.status,
+      skipReason: emailSends.skipReason,
+      providerMessageId: emailSends.providerMessageId,
+      sentAt: emailSends.sentAt,
+    })
+    .from(emailSends)
+    .where(eq(emailSends.campaignId, campaignId))
+    .orderBy(emailSends.id)
+    .limit(limit);
+
+  const counts: any = await db.execute(sql`
+    SELECT
+      count(*)::int                                             AS total,
+      count(*) FILTER (WHERE status = 'sent')::int              AS sent,
+      count(*) FILTER (WHERE status = 'failed')::int            AS failed,
+      count(*) FILTER (WHERE status IN ('suppressed','unsubscribed','gone'))::int AS skipped,
+      count(*) FILTER (WHERE status = 'queued')::int            AS queued
+      FROM email_sends
+     WHERE campaign_id = ${campaignId}
+  `);
+  const c: any = Array.isArray(counts) ? counts[0] : (counts?.rows?.[0] ?? {});
+  const n = (v: unknown) => Number(v ?? 0) || 0;
+
+  return {
+    campaign: {
+      ...campaign,
+      categoryLabel: EMAIL_CATEGORY_LABELS[campaign.category as EmailCategory] ?? campaign.category,
+    },
+    records,
+    recordCount: n(c.total),
+    observed: {
+      sent: n(c.sent),
+      failed: n(c.failed),
+      skipped: n(c.skipped),
+      queued: n(c.queued),
+    },
   };
 }
 
@@ -198,6 +366,7 @@ export async function createCampaign(
       scope,
       category,
       subject,
+      preheader: draft.preheader?.trim() || null,
       body: draft.body,
       status: "queued",
       idempotencyKey,
@@ -252,6 +421,8 @@ export async function createCampaign(
         campaignId,
         userId: recipient.userId,
         email: recipient.email,
+        firstName: recipient.firstName,
+        lastName: recipient.lastName,
         unsubscribeToken: newUnsubscribeToken(),
         status: "queued",
       })
@@ -295,6 +466,15 @@ export type CampaignDeliveryDecision =
       to: string;
       /** Headers the worker must attach, including the per-recipient unsubscribe. */
       headers: Record<string, string>;
+      /**
+       * The subject and body with this recipient's merge tags resolved.
+       *
+       * Returned from here rather than substituted by the worker, so the queue row can hold the
+       * TEMPLATE and there is exactly one place that knows how a campaign becomes a message. The
+       * worker overrides the row's stored subject and html with these.
+       */
+      subject: string;
+      html: string;
     }
   | { send: false; reason: string; status: "suppressed" | "unsubscribed" | "gone" };
 
@@ -323,10 +503,15 @@ export async function prepareCampaignDelivery(
       id: emailSends.id,
       email: emailSends.email,
       userId: emailSends.userId,
+      firstName: emailSends.firstName,
+      lastName: emailSends.lastName,
       token: emailSends.unsubscribeToken,
       status: emailSends.status,
       campaignId: emailSends.campaignId,
       category: emailCampaigns.category,
+      subject: emailCampaigns.subject,
+      preheader: emailCampaigns.preheader,
+      body: emailCampaigns.body,
     })
     .from(emailSends)
     .innerJoin(emailCampaigns, eq(emailCampaigns.id, emailSends.campaignId))
@@ -365,7 +550,43 @@ export async function prepareCampaignDelivery(
     }
   }
 
-  return { send: true, to: row.email, headers: unsubscribeHeaders(row.token, row.category) };
+  /*
+   * ── Merge tags, resolved NOW ────────────────────────────────────────────────
+   *
+   * The name is re-read from `users` when the account still exists, falling back to what was captured
+   * at fan-out. A paced campaign can take over an hour, so a customer who corrects the spelling of
+   * their name in that window gets the corrected one — and a customer whose account has since gone
+   * still gets a grammatical greeting from the captured value rather than "Hi ,".
+   */
+  let values: MergeTagValues = {
+    firstName: row.firstName,
+    lastName: row.lastName,
+    email: row.email,
+  };
+  if (row.userId) {
+    const [current] = await db
+      .select({ firstName: users.firstName, lastName: users.lastName })
+      .from(users)
+      .where(eq(users.id, row.userId));
+    if (current) {
+      values = {
+        firstName: current.firstName ?? row.firstName,
+        lastName: current.lastName ?? row.lastName,
+        email: row.email,
+      };
+    }
+  }
+
+  return {
+    send: true,
+    to: row.email,
+    headers: unsubscribeHeaders(row.token, row.category),
+    subject: renderCampaignSubject(row.subject, values),
+    html: renderCampaign(
+      { subject: row.subject, body: row.body, preheader: row.preheader },
+      values,
+    ),
+  };
 }
 
 /**

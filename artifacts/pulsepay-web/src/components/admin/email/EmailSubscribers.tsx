@@ -190,6 +190,14 @@ export function EmailSubscribers() {
 
   return (
     <div className="space-y-6">
+      <div>
+        <h1 className="text-lg font-semibold text-admin-content-foreground">Subscribers</h1>
+        <p className="mt-1 max-w-2xl text-sm text-admin-muted-foreground">
+          Every account and what it receives. Accounts that cannot be reached are listed too, with the
+          reason — this is where to look when someone did not get an email.
+        </p>
+      </div>
+
       {/* ── Consent decisions ─────────────────────────────────────────────── */}
       <div className="overflow-hidden rounded-2xl border border-border/60 bg-card shadow-e1">
         <header className="flex items-center gap-2 border-b border-border/60 px-5 py-4">
