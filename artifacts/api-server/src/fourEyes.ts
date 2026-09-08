@@ -586,60 +586,29 @@ export const DUAL_CONTROL_ACTIONS: Record<string, DualControlAction> = {
   },
 };
 
-/**
- * HIGH-risk actions: explicit confirmation, but no second approver.
+/*
+ * ── `requireExplicitConfirmation` and `riskLevelFor` USED TO LIVE HERE ────────
  *
- * These change production financial configuration or provider routing. They are dangerous
- * enough that a mis-click or a replayed form must not be sufficient, but putting them under
- * dual control would — on a platform with one Super Admin — mean every one of them needed an
- * emergency override, which is how an override stops being exceptional and becomes the way
- * things are done.
+ * Both were exported, neither was ever mounted or called. The only references to them anywhere in
+ * the server were two lines of prose in `routes/routes.ts`, and that prose asserted the control was
+ * active — "What it does carry is the `HIGH_RISK_ACTIONS` confirmation gate" — on a route whose
+ * middleware chain did not include it.
  *
- * So they sit one level down: the request must say `confirm: true`, which cannot happen by
- * accident, and the action is recorded with its grade. Promoting any of these to `critical`
- * later is a one-line move into `DUAL_CONTROL_ACTIONS` — the architecture already supports the
- * second approver, which is the requirement.
+ * The control itself was real: that route checks `req.body.confirm` inline and answers 428
+ * `CONFIRMATION_REQUIRED` itself. So nothing was unprotected. What existed was a documented
+ * mechanism that no longer matched how the codebase actually worked, which is the more dangerous
+ * failure of the two — a reader auditing the confirmation gates would have grepped for the
+ * middleware, found the export, found the comment claiming it was mounted, and stopped.
+ *
+ * Deleted rather than retro-fitted onto the two call sites that hand-roll it. Mounting it would be a
+ * behaviour change to live money routes to satisfy a tidiness argument, and the inline checks are
+ * now pinned by tests instead of by a comment (`__tests__/high-risk-confirmation.test.ts`).
+ *
+ * `HIGH_RISK_ACTIONS` went with them. It read as a policy registry and was consumed by nothing, so
+ * it described intentions rather than behaviour; the actions it listed are enforced where they
+ * happen. Reinstating a shared middleware later is a fine idea, and the right time is when there is
+ * a second caller for it rather than a table waiting for one.
  */
-export const HIGH_RISK_ACTIONS: Record<string, { label: string; risk: AdminRiskLevel }> = {
-  FEE_CONFIG_UPDATE: { label: "Fee configuration change", risk: "high" },
-  PROVIDER_ROUTING_UPDATE: { label: "Payment provider routing change", risk: "high" },
-  SETTLEMENT_CONFIG_UPDATE: { label: "Settlement configuration change", risk: "high" },
-  SECURITY_CONFIG_UPDATE: { label: "Security configuration change", risk: "high" },
-  ADMIN_ROLE_GRANT: { label: "Granting or revoking administrator roles", risk: "high" },
-  CARD_TERMINATE: { label: "Terminating a customer card", risk: "high" },
-  TRANSACTION_STATUS_OVERRIDE: { label: "Manually changing a transaction status", risk: "high" },
-};
-
-/**
- * Express middleware: a HIGH-risk action must be confirmed explicitly.
- *
- * Refuses with 428 Precondition Required and names what to send, so the client can render a
- * confirmation step rather than guessing. Deliberately NOT a typed-phrase challenge: a phrase
- * an operator must retype is copied and pasted within a week, and the value here is that the
- * intent is unambiguous and recorded, not that it was tedious.
- */
-export function requireExplicitConfirmation(actionKey: keyof typeof HIGH_RISK_ACTIONS): RequestHandler {
-  return function confirmationMiddleware(req: Request, res: Response, next: NextFunction) {
-    const spec = HIGH_RISK_ACTIONS[actionKey];
-    const body = (req.body ?? {}) as Record<string, unknown>;
-    if (body_isTrue(body.confirm)) return next();
-    res.status(428).json({
-      code: "CONFIRMATION_REQUIRED",
-      message:
-        `${spec?.label ?? actionKey} is a high-risk change. Resend this request with ` +
-        `"confirm": true to proceed.`,
-      action: actionKey,
-      risk: spec?.risk ?? "high",
-      requires: { confirm: true },
-    });
-  };
-}
-
-/** The grade of any registered action, for audit records and refusal payloads. */
-export function riskLevelFor(actionKey: string): AdminRiskLevel {
-  if (DUAL_CONTROL_ACTIONS[actionKey]) return DUAL_CONTROL_ACTIONS[actionKey].risk ?? "critical";
-  return HIGH_RISK_ACTIONS[actionKey]?.risk ?? "low";
-}
 
 /** The role required to approve a stored draft, resolved from the policy above. */
 export function approverRoleFor(actionKey: string): DualControlAction["approverRole"] {

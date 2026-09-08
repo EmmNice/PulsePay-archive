@@ -469,6 +469,7 @@ import * as feeWaterfall from "../cards/feeWaterfall";
 // The single authority on the NGN/USD rate. Nothing else in this file may read
 // `card_settings.fx_*` or write a rate literal — there were four such readers.
 import * as cardFx from "../cards/fx";
+import { CARD_WITHDRAWAL_MINIMUM_USD } from "../cards/providerConstants.js";
 import { reverseCardTransaction } from "../cards/reversal";
 import * as cardWithdrawal from "../cards/withdrawal";
 import * as cardObligations from "../cards/obligations";
@@ -8804,7 +8805,7 @@ export async function registerRoutes(
   /**
    * POST /api/admin/limit-upgrade-requests/:id/review — approve or refuse.
    *
-   * ## Why `requireExplicitConfirmation` and not dual control
+   * ## Why an explicit confirmation and not dual control
    *
    * Approval grants ₦5,000,000 a day and removes the balance ceiling for one customer, which
    * is the largest single-admin financial action in the product. The consistent precedent is
@@ -8812,11 +8813,18 @@ export async function registerRoutes(
    * permissioned, but not dual-controlled — so requiring two approvers here and not there
    * would be an inconsistency dressed as rigour.
    *
-   * What it does carry is the `HIGH_RISK_ACTIONS` confirmation gate: the caller must send
-   * `confirm: true` or receive 428. That defends against the failure this queue actually
-   * invites — a misclick in a list of rows that all look alike — rather than against a rogue
+   * What it does carry is a confirmation gate: the caller must send `confirm: true` or receive
+   * 428 `CONFIRMATION_REQUIRED`. That defends against the failure this queue actually invites —
+   * a misclick in a list of rows that all look alike — rather than against a rogue
    * administrator, who is what dual control is for and who is already covered by the audit
    * entry below.
+   *
+   * The check is INLINE, a few lines below, and this comment used to say the gate came from a
+   * `HIGH_RISK_ACTIONS` middleware. It did not: that middleware existed, was exported, and was
+   * never mounted anywhere — these two lines of prose were its only references in the whole
+   * server. The dead export is gone and the inline checks are pinned by
+   * `__tests__/high-risk-confirmation.test.ts`, so the description and the behaviour cannot
+   * drift apart again.
    */
   app.post(
     "/api/admin/limit-upgrade-requests/:id/review",
@@ -8845,6 +8853,12 @@ export async function registerRoutes(
               `Granting Ultimate raises this customer's daily limit to ` +
               `₦${PREMIUM_VIP_GRANT.dailyNgn.toLocaleString("en-NG")} and removes their maximum ` +
               `balance. Re-send with confirm: true to proceed.`,
+            /*
+             * The precondition, stated as data as well as prose. A 428 that only says what happened
+             * in a sentence makes the client parse English to know what to resend; the other
+             * confirmation gate already returned this and the two now match.
+             */
+            requires: { confirm: true },
           });
           return;
         }
@@ -13066,19 +13080,15 @@ export async function registerRoutes(
     }
   };
 
-  /**
-   * The issuer's minimum for moving money OFF a card, in dollars.
+  /*
+   * Moved to `cards/providerConstants.ts`, which documents the evidence for the value and the rule
+   * that it must never become admin-editable.
    *
-   * Swerv's own floor, learned from a live refusal rather than a document: two $0.50 attempts
-   * came back "withdrawFromVirtualCard: minimum withdrawal amount is 1 USD". Held here as a
-   * named constant so the preview, the withdrawal route and both clients quote one number.
-   *
-   * Enforced locally as well as by the provider on purpose. A request we know will be refused
-   * should not become a provider call and a FAILED ledger row — the customer gets a clear
-   * sentence instead of a relayed internal error, and the card's transaction history is not
-   * littered with failures that were predictable.
+   * It was a local `const` inside `registerRoutes`, which meant the rule had nowhere to live and
+   * nothing to enforce it: a provider fact and a policy value are indistinguishable in source, and
+   * the next person to be asked "make the withdrawal minimum configurable" would have found a bare
+   * `= 1` with no reason not to.
    */
-  const CARD_WITHDRAWAL_MINIMUM_USD = 1;
 
   /**
    * Show the customer what a withdrawal would pay them, before they commit.
