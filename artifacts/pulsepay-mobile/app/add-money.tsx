@@ -625,9 +625,9 @@ export default function AddMoneyScreen() {
           promised "within 10 seconds" would be the screen's own words used against us on
           the day 9PSB takes a minute.
         */}
-        <View style={[styles.instantPill, { backgroundColor: `${colors.success}14`, borderColor: `${colors.success}33` }]}>
-          <Feather name="zap" size={13} color={colors.success} />
-          <Text style={[styles.instantText, { color: colors.success }]}>
+        <View style={[styles.instantPill, { backgroundColor: `${colors.credit}14`, borderColor: `${colors.credit}33` }]}>
+          <Feather name="zap" size={13} color={colors.credit} />
+          <Text style={[styles.instantText, { color: colors.credit }]}>
             Instant deposit · auto-credited, usually in under 10 seconds
           </Text>
         </View>

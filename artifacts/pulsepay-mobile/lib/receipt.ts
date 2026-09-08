@@ -54,7 +54,17 @@ const BRAND = {
   leader: "#CDD3DB",
   /** The one panel on the page. Barely a tint. */
   surface: "#F7F8FA",
-  success: "#0F7A46",
+  /*
+   * "Completed" — brand coral, not green.
+   *
+   * This was #0F7A46. The exported receipt is the same document as the card on
+   * screen, so when that card stopped being green this had to as well, or a receipt
+   * looked like a different product depending on whether it was read in the app or
+   * out of the share sheet. #B44430 measures 5.51:1 on white paper against the old
+   * green's 5.39:1, so nothing was traded for it. See the rule on `success` in
+   * `constants/colors.ts`.
+   */
+  success: "#B44430",
   danger: "#B3261E",
   warning: "#8A5300",
 } as const;

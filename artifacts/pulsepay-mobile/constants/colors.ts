@@ -53,8 +53,13 @@ const colors = {
     destructiveForeground: '#FFFFFF',
     border: '#E7CAC5',
     input: '#E4C4BE',
-    success: '#187A4E',
+    /* See the rule above the dark values. Deep coral: 5.51:1 on white as a solid
+       fill, 4.67:1 as a glyph on the `accent` surface. */
+    success: '#B44430',
     successForeground: '#FFFFFF',
+    /* Money arrived. The only green in the product. */
+    credit: '#187A4E',
+    creditForeground: '#FFFFFF',
     warning: '#9A5B0F',
     warningForeground: '#FFFFFF',
   },
@@ -80,8 +85,48 @@ const colors = {
     destructiveForeground: '#FFFFFF',
     border: '#2A2A3C',      /* per the brief */
     input: '#3A3A55',
-    success: '#3DD68C',
+    /*
+     * ── GREEN MEANS MONEY ARRIVED. NOTHING ELSE. ────────────────────────────────
+     *
+     * `success` was green — #187A4E light, #3DD68C dark — and it was doing two
+     * unrelated jobs. It coloured the big tick on every confirmation screen ("your
+     * PIN is set", "transfer sent", "airtime delivered") AND it coloured a credit
+     * amount in the transaction list. Those are not the same statement, and only
+     * one of them needs a colour of its own.
+     *
+     * The first job was reported as simply off-brand: a coral product handing the
+     * customer a bright green screen at the most memorable moment it has. Green is
+     * not in the PulsePay palette, and a confirmation is exactly where a brand
+     * should be most itself. Approval is not a hue — it is a tick, a heading and a
+     * button, all of which say "it worked" without borrowing another brand's colour.
+     *
+     * The second job is real information and it keeps its green. In a list of
+     * movements, green-for-in against neutral-for-out is read before any word is,
+     * and there is no coral equivalent: coral is already the colour of every button
+     * on the screen, so using it for a credit would make the amount look tappable
+     * and would collapse the distinction between money in and money out.
+     *
+     * So the token split follows the two meanings:
+     *
+     *   success / successForeground   an operation completed. BRAND CORAL.
+     *   credit  / creditForeground    money came in. GREEN, and only here.
+     *
+     * Splitting it at the token rather than editing ~35 call sites is deliberate:
+     * a convention that lives in 35 places is a convention until the next person
+     * reaches for `colors.success` on a confirmation screen. `successIsBrandCoral`
+     * enforces the split, and `credit` has exactly the handful of call sites listed
+     * there.
+     *
+     * The light coral is #B44430 rather than `primary` #D86552, and this one is
+     * light-mode only: #D86552 measures 3.01:1 against the `accent` surface, under
+     * the 4.5:1 floor, while #B44430 gives 4.67:1. Dark mode takes #F0A091 —
+     * 7.92:1 on the card — because a deep coral on a near-black card is invisible.
+     */
+    success: '#F0A091',
     successForeground: '#0F1115',
+    /* Money arrived. The only green in the product. */
+    credit: '#3DD68C',
+    creditForeground: '#0F1115',
     warning: '#F5B54A',
     warningForeground: '#0F1115',
   },

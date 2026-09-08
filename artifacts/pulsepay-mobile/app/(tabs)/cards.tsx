@@ -163,7 +163,7 @@ export default function CardsScreen() {
   const quickActions: QuickAction[] = [
     // The hero's floating pill said "New Card". It lives here now, and only here.
     { icon: 'plus', label: 'New Card', tint: colors.primary, onPress: () => router.push('/create-card') },
-    { icon: 'arrow-down-left', label: 'Fund', tint: colors.success, onPress: () => openTarget({ intent: 'fund' }) },
+    { icon: 'arrow-down-left', label: 'Fund', tint: colors.credit, onPress: () => openTarget({ intent: 'fund' }) },
     {
       icon: frozenByCustomer ? 'play-circle' : 'pause-circle',
       label: frozenByCustomer ? 'Unfreeze' : 'Freeze',

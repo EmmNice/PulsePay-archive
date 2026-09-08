@@ -37,7 +37,7 @@ import type { Transaction } from '@/lib/types';
 function toneColor(tone: StatusTone, colors: ReturnType<typeof useColors>): string {
   switch (tone) {
     case 'success':
-      return colors.success;
+      return colors.credit;
     case 'pending':
       return colors.warning;
     case 'destructive':
@@ -170,13 +170,13 @@ export default function TransactionDetailScreen() {
               <View
                 style={[
                   styles.typeIcon,
-                  { backgroundColor: incoming ? `${colors.success}18` : `${colors.destructive}18` },
+                  { backgroundColor: incoming ? `${colors.credit}18` : `${colors.destructive}18` },
                 ]}
               >
                 <Feather
                   name={(meta.icon as keyof typeof Feather.glyphMap) ?? 'activity'}
                   size={20}
-                  color={incoming ? colors.success : colors.destructive}
+                  color={incoming ? colors.credit : colors.destructive}
                 />
               </View>
               <View style={styles.typeText}>
@@ -212,7 +212,7 @@ export default function TransactionDetailScreen() {
             <Text style={[styles.amountCaption, { color: colors.mutedForeground }]}>
               {incoming ? 'Amount received' : 'Amount sent'}
             </Text>
-            <Text style={[styles.amount, { color: incoming ? colors.success : colors.foreground }]}>
+            <Text style={[styles.amount, { color: incoming ? colors.credit : colors.foreground }]}>
               {incoming ? '+' : '-'}
               {formatNaira(amount)}
             </Text>

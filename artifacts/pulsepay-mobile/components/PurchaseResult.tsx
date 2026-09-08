@@ -1,4 +1,4 @@
-import { StyleSheet, Text, View } from 'react-native';
+import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useRef } from 'react';
 import { router } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -64,7 +64,23 @@ export function PurchaseResult({
    */
   const receiptRef = useRef<View>(null);
 
-  const accent = outcome.tone === 'success' ? colors.success : colors.warning;
+  /*
+   * ── The tick is brand coral, not green ──────────────────────────────────────
+   *
+   * This screen was a bright green disc and a bright green tick in a coral product.
+   * It is the most memorable screen the app has — the moment a payment lands — and
+   * it was the one place the brand disappeared entirely. Green is not in the
+   * PulsePay palette; see the rule on `success` in `constants/colors.ts`.
+   *
+   * `accent` / `accentForeground` rather than a `${colors.success}18` wash. Now that
+   * `success` is coral, that alpha would paint a faint coral disc on the coral-tinted
+   * background — hue on hue, which is the exact defect `dashboardContrast` exists to
+   * document. `accent` is a real surface token with real ink to go on it: 5.84:1 in
+   * light mode, 7.14:1 in dark.
+   */
+  const succeeded = outcome.tone === 'success';
+  const ground = succeeded ? colors.accent : `${colors.warning}18`;
+  const glyph = succeeded ? colors.accentForeground : colors.warning;
 
   /*
    * Built only when the response actually carried a transaction, and built by the SAME function the
@@ -74,13 +90,37 @@ export function PurchaseResult({
   const receipt = transaction ? buildTransactionReceipt(transaction, owner) : null;
 
   return (
-    <View style={[styles.wrap, { backgroundColor: colors.background, paddingTop: insets.top + 60 }]}>
-      <View style={[styles.icon, { backgroundColor: `${accent}18` }]}>
-        <Feather
-          name={outcome.tone === 'success' ? 'check-circle' : 'clock'}
-          size={44}
-          color={accent}
-        />
+    /*
+     * ── THIS SCROLLS, AND THAT IS NOT A REFINEMENT ──────────────────────────────
+     *
+     * It was a fixed `View` with `flex: 1`, no scroll container, and no bottom
+     * padding of any kind. Once a receipt card was added to this screen the content
+     * became taller than the viewport, and the thing that fell off the bottom was
+     * the Done button. The customer reached the end of a successful payment and had
+     * no way forward — the only exit was the system back gesture, on a screen whose
+     * entire job is to end a flow.
+     *
+     * On a 780dp-tall device the stack measures roughly: 84 top inset and offset,
+     * 84 disc, 28 heading, 63 of body, ~419 of receipt card, ~44 for the share
+     * link, 60 for the button — about 800dp of content. The button was the last
+     * child, so it was the first thing lost.
+     *
+     * `flexGrow: 1` on the content keeps the short case — a pending outcome with no
+     * receipt — filling the screen instead of clustering at the top, and
+     * `Math.max(insets.bottom, 12) + 16` is the house pattern: the inset covers the
+     * Android navigation bar, and the floor covers a device that reports none, where
+     * a button flush to the edge still reads as clipped.
+     */
+    <ScrollView
+      style={[styles.flex, { backgroundColor: colors.background }]}
+      contentContainerStyle={[
+        styles.content,
+        { paddingTop: insets.top + 60, paddingBottom: Math.max(insets.bottom, 12) + 16 },
+      ]}
+      showsVerticalScrollIndicator={false}
+    >
+      <View style={[styles.icon, { backgroundColor: ground }]}>
+        <Feather name={succeeded ? 'check-circle' : 'clock'} size={44} color={glyph} />
       </View>
 
       <Text style={[styles.title, { color: colors.foreground }]}>{outcome.title}</Text>
@@ -110,12 +150,13 @@ export function PurchaseResult({
         onPress={() => router.replace('/(tabs)')}
         style={styles.action}
       />
-    </View>
+    </ScrollView>
   );
 }
 
 const styles = StyleSheet.create({
-  wrap: { flex: 1, alignItems: 'center', paddingHorizontal: 28, gap: 10 },
+  flex: { flex: 1 },
+  content: { flexGrow: 1, alignItems: 'center', paddingHorizontal: 28, gap: 10 },
   icon: {
     width: 84,
     height: 84,

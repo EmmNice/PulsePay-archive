@@ -56,15 +56,48 @@ function strip(source: string): string {
 function screenFiles(dir = APP_DIR): string[] {
   return fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
     const full = path.join(dir, entry.name);
-    if (entry.isDirectory()) return screenFiles(full);
+    // `components/__tests__` holds test files, which position nothing.
+    if (entry.isDirectory()) return entry.name === '__tests__' ? [] : screenFiles(full);
     return entry.isFile() && entry.name.endsWith('.tsx') ? [full] : [];
   });
 }
 
-const screens = screenFiles().map((file) => ({
-  label: path.relative(APP_DIR, file),
-  code: strip(fs.readFileSync(file, 'utf8')),
-}));
+/**
+ * ── AND THE SAME WALK OVER `components/` ─────────────────────────────────────────
+ *
+ * The rule above was right and its reach was not. This suite walked `app/` only, on the
+ * assumption that a screen lives in `app/`. Two components ARE whole screens:
+ * `PurchaseResult` and `UnconfirmedDebit` are each `return`ed as the entire body of five
+ * and four routes respectively, so they own their screen's edges — and neither of them
+ * accounted for the bottom one.
+ *
+ * `PurchaseResult` was the reported defect. It padded its top with `insets.top + 60`,
+ * had no scroll container and no bottom padding at all, and once a receipt card was
+ * added the content grew past the viewport. What fell off the bottom was the **Done
+ * button**: the customer finished a successful payment and had no way forward except
+ * the system back gesture. `UnconfirmedDebit` had the identical shape, and there it is
+ * worse — that screen is shown when a debit's outcome is UNKNOWN, and the control that
+ * could go off the bottom is the only route to finding out whether the money moved.
+ *
+ * This is the second time the same lesson has been paid for in this file: the first
+ * version used a LIST of screens and missed seven, so it was replaced with a walk of
+ * `app/`. The walk was still a list — of directories. So it now walks both, and the
+ * check for "is this a screen?" is the honest one: does it read a safe-area inset at
+ * all? Anything that does is positioning itself against a device edge, wherever the
+ * file happens to live.
+ */
+const COMPONENT_DIR = path.join(__dirname, '..', '..', 'components');
+
+const screens = [
+  ...screenFiles().map((file) => ({
+    label: path.relative(APP_DIR, file),
+    code: strip(fs.readFileSync(file, 'utf8')),
+  })),
+  ...screenFiles(COMPONENT_DIR).map((file) => ({
+    label: `components/${path.relative(COMPONENT_DIR, file)}`,
+    code: strip(fs.readFileSync(file, 'utf8')),
+  })),
+];
 
 describe('both screen edges are accounted for', () => {
   it('finds screens to check at all', () => {

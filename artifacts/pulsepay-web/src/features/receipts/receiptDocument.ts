@@ -37,7 +37,17 @@ const BRAND = {
   muted: "#5F6872",
   hairline: "#E7CAC5",
   surface: "#FFF6F5",
-  success: "#187A4E",
+  /*
+   * "Completed" — brand coral, not green, matching mobile's `lib/receipt.ts`.
+   *
+   * One transaction can be shared from either client and the recipient gets one
+   * document, so these two palettes have to agree. 5.51:1 on white against the old
+   * #187A4E's 4.52:1 on this surface.
+   *
+   * NOTE: web's `--success` CSS token is still green, so web's own SCREENS still
+   * show green confirmation ticks. Only the exported document is retinted here.
+   */
+  success: "#B44430",
   danger: "#C0271F",
   warning: "#9A5B0F",
 } as const;
