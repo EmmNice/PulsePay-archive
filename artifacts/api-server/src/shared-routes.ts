@@ -234,7 +234,26 @@ export const api = {
          */
         amount: z.string().regex(/^\d+(\.\d{1,2})?$/),
         frequency: z.enum(['weekly', 'monthly', 'yearly']),
-        nextPaymentDate: z.any(),
+        /*
+         * The one field that decides whether the customer is charged NOW.
+         *
+         * The handler compares it against the clock — `startsNow = nextPaymentDate <= Date.now()`
+         * — and bills the first cycle on the spot when it is not in the future. So this is a
+         * money-timing input, and it was `z.any()`: `null`, `{}`, `true` and `[]` all parsed,
+         * and `new Date(null)` is the Unix epoch, which is comfortably in the past. A client
+         * that omitted the field or sent a null therefore asked for "schedule this" and got
+         * "charge me immediately" — the shape of the report that this subscription work came
+         * from, reachable without any deliberate misuse.
+         *
+         * `new Date(...)` of a bad string is still caught by the handler's own isNaN check;
+         * this closes the cases that parse to a REAL but unintended instant, which that check
+         * cannot see. A string or a Date, and it must be a date that exists.
+         */
+        nextPaymentDate: z
+          .union([z.string().min(1), z.date()])
+          .refine((v) => !Number.isNaN(new Date(v as string | Date).getTime()), {
+            message: 'nextPaymentDate must be a valid date',
+          }),
         /*
          * What this subscription BUYS. Required.
          *

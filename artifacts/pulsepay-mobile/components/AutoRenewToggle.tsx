@@ -27,6 +27,11 @@ export function AutoRenewToggle({
   frequency,
   onFrequencyChange,
   amount,
+  /**
+   * When the first AUTOMATIC payment lands — "8 October". Distinct from the payment being made
+   * right now, which is what the customer is already looking at a Pay button for.
+   */
+  firstRenewal,
   /** What the renewal buys — "1.5GB to 0803 123 4567". */
   summary,
   /**
@@ -41,6 +46,7 @@ export function AutoRenewToggle({
   frequency: AutoRenewFrequency;
   onFrequencyChange: (f: AutoRenewFrequency) => void;
   amount: number;
+  firstRenewal?: string | null;
   summary?: string | null;
   unavailableReason?: string | null;
 }) {
@@ -70,8 +76,17 @@ export function AutoRenewToggle({
           <Text style={[styles.title, { color: colors.foreground }]}>Repeat automatically</Text>
           <Text style={[styles.hint, { color: colors.mutedForeground }]}>
             {enabled
-              ? /* Names the debit and the cadence, because this is a standing mandate. */
-                `We'll debit ${money} from your wallet ${cadence} and buy this for you.`
+              ? /*
+                 * Names the debit, the cadence AND the date the first automatic one lands.
+                 *
+                 * The date is what stops this being read as "pay next month instead of now".
+                 * The payment on this screen still happens today — auto-renew rides on it —
+                 * and a customer who thought they were scheduling INSTEAD of paying is the
+                 * complaint this sentence exists to prevent. See `describeFirstRenewal`.
+                 */
+                firstRenewal
+                  ? `You pay ${money} now. After that we'll debit ${money} ${cadence}, starting ${firstRenewal}, and buy this for you.`
+                  : `We'll debit ${money} from your wallet ${cadence} and buy this for you.`
               : 'Turn on to buy this again on a schedule.'}
           </Text>
         </View>

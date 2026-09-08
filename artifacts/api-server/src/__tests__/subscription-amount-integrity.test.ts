@@ -187,6 +187,45 @@ describe("the request contract rejects both values", () => {
     ).toBe(false);
   });
 
+  it("refuses a nextPaymentDate that is not a date, because it decides whether to charge NOW", () => {
+    /*
+     * This field was `z.any()`, and it is the ONLY input that decides whether the customer is
+     * billed on the spot: the handler computes `startsNow = nextPaymentDate <= Date.now()` and
+     * calls `billSubscription` immediately when it holds.
+     *
+     * `null` is the case that matters. It parsed, and `new Date(null)` is the Unix epoch —
+     * 1 January 1970, comfortably in the past — so a request that supplied no usable date at
+     * all asked to schedule a subscription and was charged instantly instead. The handler's own
+     * `isNaN` check cannot catch it, because the epoch is a perfectly valid instant.
+     *
+     * That is the reported complaint reachable without any deliberate misuse: "if I try to put
+     * automatic subscription for next month it doesn't work instead I pay immediately."
+     */
+    const withDate = (nextPaymentDate: unknown) =>
+      api.subscriptions.create.input.safeParse({
+        name: "Eko prepaid",
+        amount: "5000",
+        frequency: "monthly",
+        nextPaymentDate,
+        billerKind: "electricity",
+        billerParams: { provider: "eko", meterNumber: "04123456789", meterType: "prepaid" },
+      }).success;
+
+    // The epoch-producing values, every one of which meant "charge me now".
+    expect(withDate(null), "null becomes the Unix epoch").toBe(false);
+    expect(withDate(undefined)).toBe(false);
+    expect(withDate(""), "empty string").toBe(false);
+    expect(withDate({}), "an object").toBe(false);
+    expect(withDate([]), "an empty array is the epoch too").toBe(false);
+    expect(withDate(true)).toBe(false);
+    expect(withDate("not a date")).toBe(false);
+
+    // And what a real client sends still parses.
+    expect(withDate("2026-09-01")).toBe(true);
+    expect(withDate(new Date("2026-09-01T00:00:00Z").toISOString())).toBe(true);
+    expect(withDate(new Date("2026-09-01T00:00:00Z"))).toBe(true);
+  });
+
   it("constrains the billing frequency it switches on", () => {
     // The handler advances the date with if/else on this string and silently did
     // nothing for an unrecognised value, leaving nextPaymentDate in the past —

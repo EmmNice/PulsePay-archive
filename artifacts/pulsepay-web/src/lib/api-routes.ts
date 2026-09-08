@@ -142,7 +142,20 @@ export const api = {
         name: z.string(),
         amount: z.string(),
         frequency: z.string(),
-        nextPaymentDate: z.any(),
+        /*
+         * Kept in step with the api-server contract, where the reasoning lives: this field
+         * decides whether the first cycle is billed immediately, so `z.any()` let a null — the
+         * Unix epoch once through `new Date()` — read as "charge me now".
+         *
+         * The web app does not create subscriptions today (this screen is display-only), but a
+         * client-side mirror that is laxer than the server is how the next caller written
+         * against it inherits the bug.
+         */
+        nextPaymentDate: z
+          .union([z.string().min(1), z.date()])
+          .refine((v) => !Number.isNaN(new Date(v as string | Date).getTime()), {
+            message: 'nextPaymentDate must be a valid date',
+          }),
       }),
       responses: { 201: z.any(), 400: errorSchemas.validation },
     },

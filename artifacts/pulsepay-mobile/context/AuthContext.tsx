@@ -388,6 +388,28 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         // next start does not present a credential that cannot work.
         await clearSession();
         setSessionCheckFailed(false);
+        /*
+         * ── THE EXPIRY NOBODY WAS WATCHING ────────────────────────────────────
+         *
+         * This is where the reported bug actually lived, and why fixing every sign-in path
+         * did not fix it.
+         *
+         * The flag was only ever set by the `onSessionExpired` handler below, which fires on
+         * a 401 observed WHILE THE APP IS OPEN. But the report is "after many minutes and
+         * hour out from the app" — and a customer who is out of the app is not receiving
+         * 401s. The session dies server-side with nothing running to notice, the process is
+         * long gone, and the next thing that happens is this cold start. So the expiry that
+         * matters most was the one expiry that never marked anything, every sign-in
+         * afterwards found no flag to spend, and Fin replayed yesterday's thread no matter
+         * which credential was used. That is the exact shape of "I told him to fix this yet
+         * he hasn't": the sign-in half was correct and the marking half had a hole in it.
+         *
+         * Ordered after `clearSession()` to match the expiry handler, though it matters less
+         * here — `clearSession` drops the cookie and the token pair and does not touch
+         * preferences, so the flag would survive either way. Kept in the same order so the
+         * two sites cannot be read as disagreeing about whether it is safe.
+         */
+        await markFinNeedsFreshThread();
       } else {
         /*
          * The cookie survives — but that was not enough on its own.
@@ -956,7 +978,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
     if (result?.user) setUser(result.user as User);
     else await refreshUser();
-  }, [refreshUser]);
+
+    /*
+     * The fourth sign-in path. `settleAfterSignIn`'s docblock has named four all along —
+     * password, biometric, OTP challenge, device reactivation — and this one was the copy
+     * that never got made, which is the failure mode that docblock warns about.
+     *
+     * It matters more here than anywhere, not less: reactivation is by definition an account
+     * that has been dormant, so its Fin thread is the stalest one in the system and its
+     * expiry latch has been sitting closed for however long the account was away.
+     */
+    settleAfterSignIn();
+  }, [refreshUser, settleAfterSignIn]);
 
   const logout = useCallback(async () => {
     /*
