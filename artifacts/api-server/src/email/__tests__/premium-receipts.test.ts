@@ -80,37 +80,39 @@ function assortedEmails(): Array<[string, string]> {
 }
 
 describe("the logo header", () => {
-  it("shows the brand mark from a stable public https URL", () => {
-    /*
-     * A raster PNG, and https. Gmail strips SVG and both Gmail and Outlook drop data URIs, so those
-     * are not alternatives — they are ways for the header to arrive empty.
-     */
-    const html = email.welcomeEmailHtml("Godson");
-    expect(html).toContain('src="https://pulsepay.com.ng/brand/pulsepay-mark-192.png"');
-    expect(html).not.toMatch(/src="data:/);
-    expect(html).not.toMatch(/src="[^"]*\.svg"/);
+  /*
+   * ── THESE FOUR ASSERTED AN IMAGE MASTHEAD, AND IT WAS REVERSED ────────────────────
+   *
+   * PR #417 replaced a coral banner with an `<img>` of the brand mark beside a two-tone
+   * live-text wordmark, and these tests pinned every detail of it: an https PNG at 4x its
+   * rendered size, `alt=""` so a blocked image would not print "PulsePay" twice, and the
+   * wordmark as text.
+   *
+   * The owner asked for the banner back, and on inspection they were right — the image was
+   * the weak part, and the reason was in the docblock I wrote for it. Remote images are
+   * blocked by default for a first-time sender in Gmail and Outlook, and because the `alt`
+   * was deliberately EMPTY, a blocked mark left the masthead with a gap and no fallback
+   * word at all. That is what a first-time recipient sees.
+   *
+   * Type has no such failure mode: nothing to block, nothing to load, no dependency on a
+   * CDN path surviving a deploy. So the trade — a real logo at the cost of an image
+   * dependency — was the wrong way round for transactional mail, where reliability beats
+   * polish.
+   *
+   * Kept as a record rather than deleted, because the four deleted assertions were not
+   * wrong about their own design; the design was wrong.
+   */
+  it("uses no remote image, so nothing can fail to load", () => {
+    for (const [name, html] of assortedEmails()) {
+      expect(html, `${name} loads a remote image`).not.toMatch(/<img[^>]*src="https?:/);
+      expect(html, `${name} embeds a data URI`).not.toMatch(/src="data:/);
+    }
   });
 
-  it("serves a mark that is 4x its rendered size, so it is not soft on a phone", () => {
+  it("sets the wordmark in the brand coral, as type", () => {
     const html = email.welcomeEmailHtml("Godson");
-    expect(html).toMatch(/pulsepay-mark-192\.png[^>]*width="36"/);
-  });
-
-  it("gives the mark an EMPTY alt, so a blocked image does not print the name twice", () => {
-    /*
-     * The wordmark beside it is live text. `alt="PulsePay"` would render next to it and the header
-     * would read "PulsePay PulsePay" for every customer with images off — which is most of Outlook.
-     */
-    const html = email.welcomeEmailHtml("Godson");
-    const img = html.match(/<img[^>]*pulsepay-mark-192[^>]*>/)?.[0] ?? "";
-    expect(img).toContain('alt=""');
-  });
-
-  it("sets the wordmark as text, in the real two-tone lock-up", () => {
-    // Text survives image blocking, stays crisp at any density, and ships no bytes.
-    const html = email.welcomeEmailHtml("Godson");
-    expect(html).toContain(`color:${email.EMAIL_BRAND.ink};">Pulse`);
-    expect(html).toContain(`color:${email.EMAIL_BRAND.coral};">Pay`);
+    expect(html).toContain(`bgcolor="${email.EMAIL_BRAND.coral}"`);
+    expect(html).toMatch(/color:#ffffff;">PulsePay</);
   });
 
   it("has no gradient slab anywhere", () => {
@@ -267,25 +269,31 @@ describe("every receipt carries the same contract", () => {
     expect(html).toMatch(/[\u2022]{6}6789/);
   });
 
-  it("offers the receipt document", () => {
+  /*
+   * ── AND THESE TWO ASSERTED A RECEIPT LINK, ALSO REVERSED ─────────────────────────
+   *
+   * They required every receipt to carry a "Download PDF receipt" button pointing at
+   * `/transaction/:id` behind authentication — and defended the choice of a deep link over
+   * a bare document URL, which was right as far as it went.
+   *
+   * The instruction now is that transactional mail links nowhere at all. That is a better
+   * rule than the one these tests encoded, for a reason neither of them considered: every
+   * email teaches a habit, and a receipt with a button teaches the customer to click buttons
+   * in messages claiming to be from PulsePay. Nothing is lost — the full receipt, with its
+   * share and download actions, is one tap away inside the app.
+   *
+   * The button was not even honest: it promised a PDF and opened a sign-in screen.
+   *
+   * The full policy, and the two functional links that survive it (password reset and the
+   * admin invitation), are in `emailLinkPolicy.test.ts`.
+   */
+  it("carries no receipt button and no link into the product", () => {
     for (const [name, html] of allReceipts()) {
-      expect(html, `${name} has no receipt action`).toContain("Download PDF receipt");
+      expect(html, `${name} still has a receipt button`).not.toContain("Download PDF receipt");
+      expect(html, `${name} still links to the app`).not.toMatch(/<a href="https:\/\/pulsepay\.com\.ng/);
     }
   });
 
-  it("links the receipt behind authentication, not to a bare document URL", () => {
-    /*
-     * The receipt names a beneficiary and an account. A link that renders it without a session is a
-     * standing disclosure sitting in an inbox — the same reasoning that makes admin document links
-     * 60-second tokens. And `https://`, not the custom scheme, so it opens the app where the app is
-     * installed and the web app everywhere else; `pulsepay://` in an email body is a dead link on
-     * every desktop client.
-     */
-    const html = email.bankTransferEmailHtml(RECEIPT_ARGS.bankTransfer);
-    expect(html).toContain("https://pulsepay.com.ng/transaction/8920");
-    expect(html).not.toMatch(/pulsepay:\/\//);
-    expect(html).not.toMatch(/href="[^"]*\.pdf/);
-  });
 
   it("sets the reference and the account number in a monospace face", () => {
     // Proportional digits make 1 and 7, and 0 and O, close enough to misread down a phone line.

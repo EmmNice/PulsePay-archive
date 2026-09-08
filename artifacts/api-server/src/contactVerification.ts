@@ -16,6 +16,7 @@ import { and, desc, eq, isNull, sql } from "drizzle-orm";
 import { contactVerifications, users } from "@workspace/db";
 import { db } from "./db.js";
 import { sendEmail, otpEmailHtml } from "./email.js";
+import { emailConfig } from "./email/config.js";
 import { sendSms, smsDeliverable, smsOtp } from "./sms.js";
 import { recordProviderFailure } from "./providerDiag.js";
 import { logSecurityEvent } from "./securityTelemetry.js";
@@ -268,6 +269,7 @@ export async function issueCode(opts: {
      */
     const result = await sendEmail({
       to: destination,
+      from: emailConfig.securityFrom,
       subject: EMAIL_SUBJECTS[channel as "EMAIL" | "PIN_RESET"],
       html: otpEmailHtml(opts.firstName?.trim() || "there", code),
     });

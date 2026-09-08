@@ -47,6 +47,15 @@ export type EmailDeliveryMode = (typeof EMAIL_DELIVERY_MODES)[number];
  * exists to end.
  */
 export const DEFAULT_TRANSACTIONAL_FROM = "PulsePay <no-reply@pulsepay.com.ng>";
+
+/**
+ * The sender for anything about the security of an account.
+ *
+ * Named `PulsePay Security` so the display name says it too — most inbox clients show the
+ * display name and hide the address, so a sender that only differs in the local part is
+ * invisible to the customer it is meant to teach.
+ */
+export const DEFAULT_SECURITY_FROM = "PulsePay Security <security@pulsepay.com.ng>";
 export const DEFAULT_SUPPORT_ADDRESS = "support@pulsepay.com.ng";
 
 function env(name: string): string | undefined {
@@ -67,6 +76,11 @@ interface EmailConfigShape {
   readonly providerAnnounced: boolean;
   /** The From header for mail that does not name its own sender. */
   readonly from: string;
+  /**
+   * Sender for anything about the security of an account — password resets, sign-in
+   * alerts, verification codes, closure notices. See the getter for why it is separate.
+   */
+  readonly securityFrom: string;
   /** The From header for system-generated mail. Non-replyable. */
   readonly transactionalFrom: string;
   /** The Reply-To put on system-generated mail, pointing at a mailbox humans read. */
@@ -112,6 +126,35 @@ export const emailConfig: EmailConfigShape = {
 
   get from(): string {
     return env("EMAIL_FROM") ?? "PulsePay <info@pulsepay.com.ng>";
+  },
+
+  /**
+   * Who SECURITY mail comes from.
+   *
+   * ## Why this is not `from` or `transactionalFrom`
+   *
+   * A password reset arrived from `info@pulsepay.com.ng` — the mailbox support staff work
+   * out of, and the address a customer would use to ask a question. That is the wrong
+   * sender for the one class of message an attacker most wants to imitate.
+   *
+   * Every bank uses a dedicated security sender, and the reason is teachable: a customer
+   * who learns that password resets, sign-in alerts and PIN changes always come from
+   * `security@` has a rule they can apply. "It came from the same address as the
+   * newsletter" is not a rule. It also means a compromised marketing or support mailbox
+   * cannot be used to send something that looks like a credential email.
+   *
+   * Falls back to a literal rather than chaining to `from`, for the same reason
+   * `transactionalFrom` does: a deployment that already sets `EMAIL_FROM=…info@…` would
+   * otherwise keep sending password resets from the support mailbox and the change would
+   * appear to have been made while changing nothing.
+   *
+   * NOTE for deployment: this needs no new provider setup — DKIM and SPF are verified for
+   * the DOMAIN, so any mailbox at it is already authorised to send. What it does need is
+   * for replies to `security@pulsepay.com.ng` to reach a human, because a customer whose
+   * account is being attacked will reply to whatever address warned them.
+   */
+  get securityFrom(): string {
+    return env("EMAIL_FROM_SECURITY") ?? DEFAULT_SECURITY_FROM;
   },
 
   /**
