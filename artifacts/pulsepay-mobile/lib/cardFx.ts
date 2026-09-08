@@ -47,6 +47,17 @@ export interface WithdrawPreview {
   sufficientBalance: boolean;
   /** True when a withdrawal is already awaiting issuer confirmation on this card. */
   withdrawalPending: boolean;
+  /**
+   * The issuer's floor for moving money OFF a card, in dollars — `null` for a naira card,
+   * where the dollar figure does not apply.
+   *
+   * Comes from the server so there is one source for the number. Swerv refuses anything under
+   * $1, and before this was published the form accepted $0.50, took the customer's PIN, and
+   * only then relayed "minimum withdrawal amount is 1 USD" from the provider.
+   */
+  minimumUsd?: number | null;
+  /** False when the typed amount is under `minimumUsd`. Server-computed, so it cannot disagree. */
+  meetsMinimum?: boolean;
   conversion: {
     amountUsd?: number;
     /** Naira the amount is worth before the conversion fee. */

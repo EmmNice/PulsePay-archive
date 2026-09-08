@@ -268,6 +268,7 @@ import {
 } from "../sms";
 import {
   financialLimiter,
+  pinVerifyLimiter,
   otpLimiter,
   inactivityCheck,
   requireRecentActivity,
@@ -13062,6 +13063,20 @@ export async function registerRoutes(
   };
 
   /**
+   * The issuer's minimum for moving money OFF a card, in dollars.
+   *
+   * Swerv's own floor, learned from a live refusal rather than a document: two $0.50 attempts
+   * came back "withdrawFromVirtualCard: minimum withdrawal amount is 1 USD". Held here as a
+   * named constant so the preview, the withdrawal route and both clients quote one number.
+   *
+   * Enforced locally as well as by the provider on purpose. A request we know will be refused
+   * should not become a provider call and a FAILED ledger row — the customer gets a clear
+   * sentence instead of a relayed internal error, and the card's transaction history is not
+   * littered with failures that were predictable.
+   */
+  const CARD_WITHDRAWAL_MINIMUM_USD = 1;
+
+  /**
    * Show the customer what a withdrawal would pay them, before they commit.
    *
    * Read-only, and quoted through the same `cards/fx.ts` call the withdrawal itself uses,
@@ -13097,6 +13112,18 @@ export async function registerRoutes(
         amount,
         cardBalance: parseFloat(String(card.balance)),
         sufficientBalance: parseFloat(String(card.balance)) >= amount,
+        /*
+         * The issuer's own floor, published so the client can refuse before we dispatch.
+         *
+         * MEASURED, not assumed. Two withdrawal attempts of $0.50 were recorded as
+         * `card_transactions` 12 and 14, both FAILED, both with the provider's message:
+         * "withdrawFromVirtualCard: minimum withdrawal amount is 1 USD". Swerv enforces it and
+         * we did not, so the form accepted an amount that could never succeed and the customer
+         * met a generic failure — which is the reported "withdrawing from your card is not
+         * working". Nothing was lost: the debit only happens after the issuer agrees.
+         */
+        minimumUsd: currency === "USD" ? CARD_WITHDRAWAL_MINIMUM_USD : null,
+        meetsMinimum: currency !== "USD" || amount >= CARD_WITHDRAWAL_MINIMUM_USD,
         // A withdrawal already in flight is why a valid-looking request may be refused,
         // so the preview says so rather than letting the customer find out on submit.
         withdrawalPending: (await cardWithdrawal.pendingWithdrawalForCard(cardId)) !== null,
@@ -13173,6 +13200,30 @@ export async function registerRoutes(
       if (!rawAmount || parseFloat(rawAmount) <= 0) { res.status(400).json({ message: "Valid amount required" }); return; }
       const amount = parseFloat(rawAmount);
       if (!Number.isFinite(amount)) { res.status(400).json({ message: "Valid amount required" }); return; }
+
+      /*
+       * The issuer's minimum, refused here rather than by the issuer.
+       *
+       * Swerv will not move less than $1 off a card. Two live attempts at $0.50 came back
+       * "withdrawFromVirtualCard: minimum withdrawal amount is 1 USD" and were recorded as
+       * FAILED card transactions — the reported "withdrawing from your card is not working".
+       *
+       * Checked locally for three reasons: the customer gets a sentence that names the number
+       * instead of a relayed internal function name; the card's history stops collecting
+       * predictable failures; and we do not spend a provider call on a request we already know
+       * the answer to.
+       *
+       * Only for dollar cards. The naira card is a different product on the same issuer and
+       * this floor is quoted in dollars, so applying it to naira would invent a ₦1 minimum.
+       */
+      if (declaredCurrency !== "NGN" && amount < CARD_WITHDRAWAL_MINIMUM_USD) {
+        res.status(400).json({
+          code: "CARD_WITHDRAWAL_BELOW_MINIMUM",
+          minimumUsd: CARD_WITHDRAWAL_MINIMUM_USD,
+          message: `The smallest amount you can move off a card is $${CARD_WITHDRAWAL_MINIMUM_USD.toFixed(2)}.`,
+        });
+        return;
+      }
 
       /*
        * The card debit, the issuer call and the wallet credit all happen inside
@@ -20527,12 +20578,20 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
    * to the Cards tab, which turns a dormant endpoint into one of the most-hit PIN paths in
    * the product — so the limiter goes on before the traffic does.
    *
+   * ## Corrected: its OWN bucket, not the shared financial one
+   *
+   * This first shipped with `financialLimiter`, which is 10 requests per minute shared across
+   * every money route. The card gate calls verify on every entry to the Cards tab, so browsing
+   * cards spent the money budget on view traffic and the next fund or withdrawal was refused —
+   * reported, accurately, as the PIN screen not responding. A view gate and a wallet debit must
+   * not draw on one allowance. See `pinVerifyLimiter`.
+   *
    * `isAuthenticated` is deliberately NOT added. The handler resolves the session itself and
    * answers `200 {valid:false, error:"Session expired…"}`, which the clients rely on: the
    * middleware would return 401 and `apiRequest` throws on non-2xx, so the customer would get
    * a generic failure instead of being told to log in again.
    */
-  app.post("/api/pin/verify", financialLimiter, async (req: any, res) => {
+  app.post("/api/pin/verify", pinVerifyLimiter, async (req: any, res) => {
     try {
       // Resolve userId: try session first, then OIDC, then the userId sent from frontend
       // (frontend sends userId as a fallback for cross-origin deployments where cookies may not be sent)

@@ -181,8 +181,18 @@ describe("every limiter uses it", () => {
     const src = fs.readFileSync(path.resolve(__dirname, "../security.ts"), "utf8");
     const prefixes = [...src.matchAll(/sharedRateLimitStore\("([^"]+)"\)/g)].map((m) => m[1]);
     /*
-     * 12 now. The most recent arrival and why the blanket general limiter was
-     * not enough:
+     * 13 now. The most recent arrival, and it is a correction rather than a new endpoint:
+     *
+     *   pinVerifyLimiter ("pin-verify") — `POST /api/pin/verify` shipped inside
+     *   `financialLimiter`, which is ONE SHARED BUCKET of 10 requests per minute across every
+     *   money route. The card-section PIN gate calls verify on every entry to the Cards tab, so
+     *   browsing cards spent the money allowance on view traffic and the next fund or withdrawal
+     *   was refused — reported as the PIN screen not responding. A view gate and a wallet debit
+     *   must not draw on one allowance, hence a bucket of its own, sized for navigation
+     *   (30 / 5 min). The real defence against PIN guessing is unaffected: `verifyTransferPin`
+     *   locks money-out for 24 hours after four wrong entries, per account, outliving any window.
+     *
+     * Previous arrival and why the blanket general limiter was not enough:
      *
      *   clientErrorLimiter ("client-error") — POST /api/client-error accepts browser
      *   crash reports and is unauthenticated by necessity, because the error boundary
@@ -204,8 +214,8 @@ describe("every limiter uses it", () => {
      *   since the person checking a statement is a landlord with no PulsePay
      *   account, and it returns a closing balance.
      */
-    expect(prefixes.length).toBe(12);
-    expect(new Set(prefixes).size).toBe(12);
+    expect(prefixes.length).toBe(13);
+    expect(new Set(prefixes).size).toBe(13);
     expect(prefixes).toContain("client-error");
   });
 });
