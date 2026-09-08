@@ -20515,8 +20515,24 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
   });
 
   // DELETE /api/sessions/:id — revoke a specific session
-  // ── Standalone PIN verify (used by card gate) ────────────────────────────────
-  app.post("/api/pin/verify", async (req: any, res) => {
+  /*
+   * ── Standalone PIN verify (used by the card-section gate) ────────────────────
+   *
+   * `financialLimiter` was missing, and this route calls `verifyTransferPin` — so it SPENDS
+   * transfer-PIN attempts, and four wrong ones lock money-out for 24 hours. Unlimited, that
+   * makes it a denial-of-service against the account's own owner: an attacker with a live
+   * session fires wrong PINs at a *view* gate until the victim can no longer transfer.
+   *
+   * It mattered less while nothing called it. The card-section gate calls it on every entry
+   * to the Cards tab, which turns a dormant endpoint into one of the most-hit PIN paths in
+   * the product — so the limiter goes on before the traffic does.
+   *
+   * `isAuthenticated` is deliberately NOT added. The handler resolves the session itself and
+   * answers `200 {valid:false, error:"Session expired…"}`, which the clients rely on: the
+   * middleware would return 401 and `apiRequest` throws on non-2xx, so the customer would get
+   * a generic failure instead of being told to log in again.
+   */
+  app.post("/api/pin/verify", financialLimiter, async (req: any, res) => {
     try {
       // Resolve userId: try session first, then OIDC, then the userId sent from frontend
       // (frontend sends userId as a fallback for cross-origin deployments where cookies may not be sent)
