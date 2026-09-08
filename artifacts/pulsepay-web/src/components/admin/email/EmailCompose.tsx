@@ -1,32 +1,38 @@
 /**
- * Compose — write one email, choose an audience, preview, test, then send.
+ * Compose — five numbered steps: audience, subject, message, check it, send.
  * ─────────────────────────────────────────────────────────────────────────────
- * ## The three guards, and why each is here
+ * ## Why this is a sequence and not a form
  *
- * 1. **The consent implication is shown INLINE, next to the category.** Not in a tooltip and not in
- *    documentation. The composer is the last point at which somebody can notice they are about to mail
- *    people who opted out of something else, and "this ignores opt-outs" is the sentence that stops
- *    that mistake. The text comes from the SERVER (`consentNote`), so it cannot drift from what the
- *    sender actually does — a UI that promises one rule while the sender applies another is worse than
- *    no warning, because an operator acted on it.
+ * It was one long form, which works only if you already know the order. This screen is used rarely and
+ * usually under some pressure, and the thing an operator needs is to know what is left to do before an
+ * email reaches every customer and cannot be recalled. Numbering makes the order the subject of the
+ * layout.
  *
- * 2. **You must have previewed THIS draft.** `previewedKey` records the draft the preview belongs to,
- *    so changing the category after previewing disables Send. Without it an operator can preview
- *    `newsletter` (6,000 recipients), switch to `service_announcements` (48,000, opt-outs ignored) and
- *    send with the button still lit. This is copied deliberately from `EmailBroadcastPanel`, which
- *    documents the same reasoning.
+ * ## The four guards, and why each one exists
  *
- * 3. **Send is behind an explicit confirmation naming the number and the category.** Email cannot be
- *    recalled and a mistake stays in the inbox permanently.
+ * 1. **The consent implication is shown INLINE, from the server.** `consentNote` and the Optional /
+ *    Always-sent grouping both come from the API, so the warning cannot drift from what the sender
+ *    actually does. A UI promising one rule while the sender applies another is worse than no warning,
+ *    because an operator acted on it.
  *
- * ## Idempotency
+ * 2. **You must have previewed THIS draft.** `previewedKey` fingerprints the draft, so changing the
+ *    category after previewing disables Send. Without it an operator can preview `newsletter` (6,000
+ *    recipients, opt-outs honoured), switch to `service_announcements` (48,000, opt-outs ignored) and
+ *    send with the button still lit.
  *
- * The `idempotencyKey` is derived from the composed content, so a double-clicked Send resubmits the
- * SAME key and the server returns the existing campaign instead of mailing everybody twice. It is
- * computed here rather than server-side because only the client knows that two requests are the same
- * user action rather than two deliberate sends of identical text.
+ * 3. **The starter template cannot be sent as-is.** The body is prefilled to show what a message looks
+ *    like, which means "Write your message here." is one careless click from every inbox. Sending is
+ *    refused while that sentinel is still present.
+ *
+ * 4. **Send is behind a confirmation naming the count and the category.**
+ *
+ * ## Merge tags
+ *
+ * The chips are rendered from the API's `mergeTags` list rather than hard-coded, so a chip can never
+ * offer a tag the renderer does not resolve — that would insert a literal `{{nickname}}` into a
+ * customer's email. The preview is rendered with obviously-fake stand-in values and says so.
  */
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -35,51 +41,70 @@ import { Textarea } from "@/components/ui/textarea";
 import { useToast } from "@/hooks/use-toast";
 import { apiRequest } from "@/lib/queryClient";
 import { toUserMessage } from "@/lib/errors";
-import { AlertTriangle, Eye, Lock, Mail, Send, ShieldCheck, Users } from "lucide-react";
-import { EmailListState, InlineSpinner, StatBlock } from "./ListState";
+import { AlertTriangle, Eye, Lock, Send, ShieldCheck } from "lucide-react";
+import { EmailListState, InlineSpinner, StatBlock, StepCard } from "./ListState";
 
 const SUBJECT_MAX = 200;
 const BODY_MAX = 20_000;
 
+/**
+ * The sentinel that marks an untouched starter template.
+ *
+ * Prefilling the body is worth it — an empty textarea does not show that a blank line separates
+ * paragraphs, or that a greeting can carry a merge tag. But it also means the placeholder is one click
+ * from every customer's inbox, so Send is refused while this exact phrase remains. Matched on the
+ * phrase rather than on the whole template so an operator who edits around it is still stopped.
+ */
+const TEMPLATE_SENTINEL = "Write your message here.";
+
+const STARTER_BODY = `Hi {{first_name}},
+
+${TEMPLATE_SENTINEL}
+
+Thanks,
+The PulsePay team`;
+
 interface CategoryRow {
   category: string;
   label: string;
+  description: string;
   consentNote: string;
   optional: boolean;
+}
+
+interface MergeTagRow {
+  tag: string;
+  fallback: string | null;
+  sample: string;
 }
 
 interface AudienceBreakdown {
   noVerifiedAddress: number;
   suppressed: { total: number; bounce: number; complaint: number; unsubscribe: number; manual: number };
   optedOut: number;
-  ineligibleAccount: number;
+  suspendedAccount: number;
+  closedAccount: number;
 }
 
 interface PreviewResponse {
   html: string;
+  subject: string;
   categoryLabel: string;
-  audience: {
-    category: string;
-    matched: number;
-    recipientCount: number;
-    breakdown: AudienceBreakdown;
-  };
+  categoryDescription: string;
+  usesMergeTags: boolean;
+  sampleValues: { firstName?: string | null; lastName?: string | null; email?: string | null } | null;
+  audience: { category: string; matched: number; recipientCount: number; breakdown: AudienceBreakdown };
 }
 
 interface ProviderStatus {
   configured: boolean;
   problem: string | null;
-  provider: { name: string; canSend: boolean; reportsDeliveryEvents: boolean } | null;
+  provider: { name: string; canSend: boolean } | null;
   sesEventsConfigured: boolean;
 }
 
-/**
- * A stable key for a draft.
- *
- * FNV-1a over the composed content. Not a crypto hash: the only property needed is that the same draft
- * yields the same key, and reaching for SHA-256 would imply this value is security-relevant.
- */
-function draftFingerprint(input: string): string {
+/** FNV-1a. A cache key, not a credential — reaching for SHA-256 would imply otherwise. */
+function fingerprint(input: string): string {
   let hash = 0x811c9dc5;
   for (let i = 0; i < input.length; i++) {
     hash ^= input.charCodeAt(i);
@@ -88,18 +113,33 @@ function draftFingerprint(input: string): string {
   return hash.toString(36);
 }
 
-export function EmailCompose() {
+export function EmailCompose({ initialCategory }: { initialCategory?: string } = {}) {
   const { toast } = useToast();
   const queryClient = useQueryClient();
 
-  const [category, setCategory] = useState("");
+  const [category, setCategory] = useState(initialCategory ?? "");
   const [subject, setSubject] = useState("");
-  const [body, setBody] = useState("");
+  const [preheader, setPreheader] = useState("");
+  const [body, setBody] = useState(STARTER_BODY);
   const [testTo, setTestTo] = useState("");
   const [preview, setPreview] = useState<PreviewResponse | null>(null);
+  const [previewedKey, setPreviewedKey] = useState<string | null>(null);
   const [confirming, setConfirming] = useState(false);
+  const bodyRef = useRef<HTMLTextAreaElement | null>(null);
 
-  const categoriesQuery = useQuery<{ categories: CategoryRow[] }>({
+  /*
+   * Arriving from "Compose to this audience" on the Audiences screen. Applied in an effect rather than
+   * only as initial state so the deep link still works when the component is already mounted.
+   */
+  useEffect(() => {
+    if (initialCategory) setCategory(initialCategory);
+  }, [initialCategory]);
+
+  const metaQuery = useQuery<{
+    categories: CategoryRow[];
+    mergeTags: MergeTagRow[];
+    limits: { preheaderMax: number };
+  }>({
     queryKey: ["/api/admin/email/categories"],
     queryFn: async () => (await apiRequest("GET", "/api/admin/email/categories")).json(),
   });
@@ -109,17 +149,18 @@ export function EmailCompose() {
     queryFn: async () => (await apiRequest("GET", "/api/admin/email/provider")).json(),
   });
 
-  const categories = categoriesQuery.data?.categories ?? [];
+  const categories = metaQuery.data?.categories ?? [];
+  const mergeTags = metaQuery.data?.mergeTags ?? [];
+  const preheaderMax = metaQuery.data?.limits?.preheaderMax ?? 140;
   const selected = categories.find((c) => c.category === category) ?? null;
 
   const draftKey = useMemo(
-    () => draftFingerprint(JSON.stringify({ category, subject: subject.trim(), body })),
-    [category, subject, body],
+    () => fingerprint(JSON.stringify({ category, subject: subject.trim(), preheader, body })),
+    [category, subject, preheader, body],
   );
-  const [previewedKey, setPreviewedKey] = useState<string | null>(null);
   const previewIsCurrent = preview !== null && previewedKey === draftKey;
 
-  const payload = () => ({ category, subject, body });
+  const payload = () => ({ category, subject, preheader: preheader.trim() || null, body });
 
   const previewMutation = useMutation({
     mutationFn: async (): Promise<PreviewResponse> =>
@@ -136,17 +177,11 @@ export function EmailCompose() {
     mutationFn: async () =>
       (await apiRequest("POST", "/api/admin/email/campaigns/test", { ...payload(), to: testTo })).json(),
     onSuccess: (data: any) =>
-      /*
-       * The server distinguishes queued from duplicate and this reports whichever happened. Saying
-       * "sent" for a duplicate would leave an operator waiting for an email that is never coming and
-       * concluding the mailer is broken.
-       */
       toast({
         title: data?.duplicate ? "Already queued" : "Test queued",
         description: data?.message ?? `Test queued to ${testTo}.`,
       }),
-    onError: (e) =>
-      toast({ title: "Test failed", description: toUserMessage(e), variant: "destructive" }),
+    onError: (e) => toast({ title: "Test failed", description: toUserMessage(e), variant: "destructive" }),
   });
 
   const sendMutation = useMutation({
@@ -154,7 +189,6 @@ export function EmailCompose() {
       (
         await apiRequest("POST", "/api/admin/email/campaigns", {
           ...payload(),
-          // Derived from the content: a double-click resubmits the same key and mails nobody twice.
           idempotencyKey: `campaign:${draftKey}`,
         })
       ).json(),
@@ -174,7 +208,8 @@ export function EmailCompose() {
       });
       setCategory("");
       setSubject("");
-      setBody("");
+      setPreheader("");
+      setBody(STARTER_BODY);
       setPreview(null);
       setPreviewedKey(null);
       void queryClient.invalidateQueries({ queryKey: ["/api/admin/email/campaigns"] });
@@ -185,24 +220,50 @@ export function EmailCompose() {
     },
   });
 
-  const draftUsable = !!category && subject.trim().length > 0 && body.trim().length > 0;
+  /** Append a merge tag at the cursor, so a chip inserts where the operator is typing. */
+  const insertTag = (tag: string) => {
+    const el = bodyRef.current;
+    if (!el) {
+      setBody((b) => `${b}${tag}`);
+      return;
+    }
+    const start = el.selectionStart ?? body.length;
+    const end = el.selectionEnd ?? body.length;
+    const next = `${body.slice(0, start)}${tag}${body.slice(end)}`;
+    setBody(next);
+    /*
+     * Restore the caret after the inserted tag. Without this the cursor jumps to the end, so inserting
+     * two tags in a sentence puts the second one in the wrong place.
+     */
+    requestAnimationFrame(() => {
+      el.focus();
+      el.setSelectionRange(start + tag.length, start + tag.length);
+    });
+  };
+
+  const templateUntouched = body.includes(TEMPLATE_SENTINEL);
+  const draftUsable =
+    !!category && subject.trim().length > 0 && body.trim().length > 0 && !templateUntouched;
   const provider = providerQuery.data;
+  const canSend = draftUsable && previewIsCurrent && provider?.provider?.canSend === true;
 
   return (
-    <div className="space-y-6">
-      {/*
-       * The provider banner. Shown BEFORE the form, because composing a campaign against a mailer that
-       * cannot send is wasted work, and the specific gap is named so an operator knows which variable
-       * is missing rather than checking all of them.
-       */}
+    <div className="space-y-4">
+      <div>
+        <h1 className="text-lg font-semibold text-admin-content-foreground">Compose email</h1>
+        <p className="mt-1 max-w-2xl text-sm text-admin-muted-foreground">
+          Write in plain text. Branding, layout, the footer and the unsubscribe link are added
+          automatically — you never need to write HTML.
+        </p>
+      </div>
+
       {provider && (!provider.configured || !provider.provider?.canSend) && (
         <div className="flex items-start gap-3 rounded-xl border border-destructive/40 bg-destructive/5 p-4">
           <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-destructive" aria-hidden />
           <div className="text-sm">
             <p className="font-medium text-admin-content-foreground">Email cannot be sent right now.</p>
             <p className="mt-1 text-xs text-admin-muted-foreground">
-              {provider.problem ??
-                `Provider "${provider.provider?.name}" has no send credentials configured.`}
+              {provider.problem ?? `Provider "${provider.provider?.name}" has no send credentials.`}
             </p>
           </div>
         </div>
@@ -216,76 +277,66 @@ export function EmailCompose() {
               Bounces and complaints are not being recorded.
             </p>
             <p className="mt-1 text-xs text-admin-muted-foreground">
-              SES is sending, but <code>SES_SNS_TOPIC_ARN</code> is not set, so no bounce or complaint
-              reaches the suppression list. Dead addresses will keep being mailed and the sending
-              reputation will degrade — which eventually delays OTPs and debit alerts for everyone.
+              SES is sending, but <code>SES_SNS_TOPIC_ARN</code> is unset, so no bounce reaches the
+              suppression list. Dead addresses keep being mailed and deliverability degrades — which
+              eventually delays OTPs and debit alerts for everyone.
             </p>
           </div>
         </div>
       )}
 
-      <div className="overflow-hidden rounded-2xl border border-border/60 bg-card shadow-e1">
-        <header className="flex items-center gap-2 border-b border-border/60 px-5 py-4">
-          <Mail className="h-4 w-4 text-admin-muted-foreground" aria-hidden />
-          <h2 className="text-sm font-semibold text-admin-content-foreground">Compose</h2>
-        </header>
+      {/* ── 1 · Audience ───────────────────────────────────────────────────── */}
+      <StepCard
+        step={1}
+        title="Audience"
+        hint="The category decides who is eligible, and whether an unsubscribe link is added."
+        complete={!!category}
+      >
+        <EmailListState
+          isLoading={metaQuery.isLoading}
+          error={metaQuery.error}
+          isEmpty={!metaQuery.isLoading && categories.length === 0}
+          noun="categories"
+          emptyHint="The server returned no email categories, which should not happen."
+          skeletonRows={1}
+          onRetry={() => void metaQuery.refetch()}
+        >
+          <select
+            aria-label="Category"
+            value={category}
+            onChange={(e) => {
+              setCategory(e.target.value);
+              // A stale preview beside a new category is how one audience's number gets read for another's.
+              setPreview(null);
+              setPreviewedKey(null);
+            }}
+            className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-admin-content-foreground"
+            data-testid="email-category-select"
+          >
+            <option value="">Choose a category…</option>
+            <optgroup label="Optional — recipients can unsubscribe">
+              {categories
+                .filter((c) => c.optional)
+                .map((c) => (
+                  <option key={c.category} value={c.category}>
+                    {c.label}
+                  </option>
+                ))}
+            </optgroup>
+            <optgroup label="Always sent — no unsubscribe link">
+              {categories
+                .filter((c) => !c.optional)
+                .map((c) => (
+                  <option key={c.category} value={c.category}>
+                    {c.label}
+                  </option>
+                ))}
+            </optgroup>
+          </select>
 
-        <div className="space-y-5 p-5">
-          {/* ── Category ──────────────────────────────────────────────────── */}
-          <div className="space-y-2">
-            <Label htmlFor="email-category">Category</Label>
-            <EmailListState
-              isLoading={categoriesQuery.isLoading}
-              error={categoriesQuery.error}
-              isEmpty={!categoriesQuery.isLoading && categories.length === 0}
-              noun="categories"
-              emptyHint="The server returned no email categories, which should not happen. Check the API."
-              skeletonRows={1}
-              onRetry={() => void categoriesQuery.refetch()}
-            >
-              <select
-                id="email-category"
-                value={category}
-                onChange={(e) => {
-                  setCategory(e.target.value);
-                  /*
-                   * The preview is cleared, not kept. A stale preview beside a new category is how an
-                   * operator reads one audience's number and sends to another's.
-                   */
-                  setPreview(null);
-                  setPreviewedKey(null);
-                }}
-                className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-admin-content-foreground"
-                data-testid="email-category-select"
-              >
-                <option value="">Choose a category…</option>
-                <optgroup label="Optional — customers can unsubscribe">
-                  {categories
-                    .filter((c) => c.optional)
-                    .map((c) => (
-                      <option key={c.category} value={c.category}>
-                        {c.label}
-                      </option>
-                    ))}
-                </optgroup>
-                <optgroup label="Contractual — cannot be unsubscribed from">
-                  {categories
-                    .filter((c) => !c.optional)
-                    .map((c) => (
-                      <option key={c.category} value={c.category}>
-                        {c.label}
-                      </option>
-                    ))}
-                </optgroup>
-              </select>
-            </EmailListState>
-
-            {/*
-             * The consent implication, inline and from the server. A contractual category gets a lock
-             * and a different colour, because "every customer receives this, including people who
-             * unsubscribed" is the single most consequential thing on this screen.
-             */}
-            {selected && (
+          {selected && (
+            <>
+              <p className="text-xs text-admin-muted-foreground">{selected.description}</p>
               <p
                 className={`flex items-start gap-2 rounded-lg px-3 py-2 text-xs ${
                   selected.optional
@@ -301,95 +352,237 @@ export function EmailCompose() {
                 )}
                 <span>{selected.consentNote}</span>
               </p>
-            )}
-          </div>
+            </>
+          )}
+        </EmailListState>
+      </StepCard>
 
-          {/* ── Subject ───────────────────────────────────────────────────── */}
-          <div className="space-y-2">
-            <div className="flex items-baseline justify-between">
-              <Label htmlFor="email-subject">Subject</Label>
-              <span className="text-[11px] tabular-nums text-admin-muted-foreground">
-                {subject.length}/{SUBJECT_MAX}
-              </span>
-            </div>
-            <Input
-              id="email-subject"
-              value={subject}
-              maxLength={SUBJECT_MAX}
-              onChange={(e) => setSubject(e.target.value)}
-              placeholder="What is this email about?"
-              data-testid="email-subject-input"
-            />
+      {/* ── 2 · Subject ────────────────────────────────────────────────────── */}
+      <StepCard step={2} title="Subject" complete={subject.trim().length > 0}>
+        <div className="space-y-1.5">
+          <div className="flex items-baseline justify-between">
+            <Label htmlFor="email-subject" className="text-xs">
+              Subject
+            </Label>
+            <span className="text-[11px] tabular-nums text-admin-muted-foreground">
+              {subject.length}/{SUBJECT_MAX}
+            </span>
           </div>
+          <Input
+            id="email-subject"
+            value={subject}
+            maxLength={SUBJECT_MAX}
+            onChange={(e) => setSubject(e.target.value)}
+            placeholder="What is this email about?"
+            data-testid="email-subject-input"
+          />
+        </div>
 
-          {/* ── Body ──────────────────────────────────────────────────────── */}
+        <div className="space-y-1.5">
+          <div className="flex items-baseline justify-between">
+            <Label htmlFor="email-preheader" className="text-xs">
+              Preview line (optional)
+            </Label>
+            <span className="text-[11px] tabular-nums text-admin-muted-foreground">
+              {preheader.length}/{preheaderMax}
+            </span>
+          </div>
+          <Input
+            id="email-preheader"
+            value={preheader}
+            maxLength={preheaderMax}
+            onChange={(e) => setPreheader(e.target.value)}
+            placeholder="The grey text shown after the subject in an inbox list"
+            data-testid="email-preheader-input"
+          />
+          <p className="text-[11px] text-admin-muted-foreground">
+            Leave it blank and the mail client shows the start of your message instead — which, if your
+            message opens with a greeting, means the preview reads “Hi Ada,”.
+          </p>
+        </div>
+      </StepCard>
+
+      {/* ── 3 · Message ────────────────────────────────────────────────────── */}
+      <StepCard
+        step={3}
+        title="Message"
+        hint="Plain text. Leave a blank line between paragraphs."
+        complete={body.trim().length > 0 && !templateUntouched}
+      >
+        <div className="flex items-baseline justify-between">
+          <Label htmlFor="email-body" className="text-xs">
+            Body
+          </Label>
+          <span className="text-[11px] tabular-nums text-admin-muted-foreground">
+            {body.length}/{BODY_MAX}
+          </span>
+        </div>
+        <Textarea
+          id="email-body"
+          ref={bodyRef}
+          value={body}
+          maxLength={BODY_MAX}
+          onChange={(e) => setBody(e.target.value)}
+          rows={12}
+          className="font-mono text-[13px]"
+          data-testid="email-body-input"
+        />
+
+        {mergeTags.length > 0 && (
           <div className="space-y-2">
-            <div className="flex items-baseline justify-between">
-              <Label htmlFor="email-body">Message</Label>
-              <span className="text-[11px] tabular-nums text-admin-muted-foreground">
-                {body.length}/{BODY_MAX}
-              </span>
+            <p className="text-[11px] text-admin-muted-foreground">
+              Insert a recipient's details — click to append:
+            </p>
+            <div className="flex flex-wrap gap-2">
+              {mergeTags.map((t) => (
+                <button
+                  key={t.tag}
+                  type="button"
+                  onClick={() => insertTag(t.tag)}
+                  className="rounded-lg border border-border/60 bg-admin-muted/50 px-2.5 py-1 font-mono text-[11px] text-admin-content-foreground transition-colors hover:bg-admin-muted"
+                  data-testid={`email-merge-tag-${t.tag.replace(/[^a-z_]/g, "")}`}
+                >
+                  {t.tag}
+                </button>
+              ))}
             </div>
-            <Textarea
-              id="email-body"
-              value={body}
-              maxLength={BODY_MAX}
-              onChange={(e) => setBody(e.target.value)}
-              rows={10}
-              placeholder="Plain text. The server renders it and escapes any markup."
-              data-testid="email-body-input"
-            />
-            <p className="text-xs text-admin-muted-foreground">
-              Plain text only. Write any web address out as text rather than a link — PulsePay emails
-              carry no links into the product, because a customer trained to click one is a customer
-              trained to click a forged one.
+            {/*
+              * The fallback, stated. It is the difference between "Hi there," and "Hi ," — and the
+              * second is the most visible way a mail merge fails.
+              */}
+            <p className="text-[11px] text-admin-muted-foreground">
+              If a recipient has no name, <code className="font-mono">{"{{first_name}}"}</code> becomes
+              “there”, so the greeting still reads properly.
             </p>
           </div>
+        )}
 
-          {/* ── Preview ───────────────────────────────────────────────────── */}
-          <div className="flex flex-wrap items-center gap-2 border-t border-border/60 pt-4">
+        {templateUntouched && (
+          <p className="rounded-lg bg-amber-500/10 px-3 py-2 text-xs text-amber-600 dark:text-amber-400">
+            This is still the starter template. Replace “{TEMPLATE_SENTINEL}” before sending.
+          </p>
+        )}
+
+        <p className="text-[11px] text-admin-muted-foreground">
+          Write any web address as plain text rather than a link — PulsePay emails carry no links into
+          the product, because a customer trained to click one is a customer trained to click a forged
+          one.
+        </p>
+      </StepCard>
+
+      {/* ── 4 · Check it ───────────────────────────────────────────────────── */}
+      <StepCard step={4} title="Check it" complete={previewIsCurrent}>
+        <div className="flex flex-wrap gap-2">
+          <Button
+            onClick={() => previewMutation.mutate()}
+            disabled={!draftUsable || previewMutation.isPending}
+            data-testid="email-preview-button"
+          >
+            {previewMutation.isPending ? (
+              <InlineSpinner label="Resolving audience…" />
+            ) : (
+              <>
+                <Eye className="mr-2 h-3.5 w-3.5" aria-hidden />
+                Preview
+              </>
+            )}
+          </Button>
+          <div className="flex flex-1 flex-wrap items-center gap-2 sm:flex-nowrap">
+            <Input
+              value={testTo}
+              onChange={(e) => setTestTo(e.target.value)}
+              placeholder="you@pulsepay.com.ng"
+              className="min-w-0 flex-1"
+              data-testid="email-test-input"
+            />
             <Button
               variant="outline"
-              onClick={() => previewMutation.mutate()}
-              disabled={!draftUsable || previewMutation.isPending}
-              data-testid="email-preview-button"
+              onClick={() => testMutation.mutate()}
+              disabled={!draftUsable || !testTo.includes("@") || testMutation.isPending}
+              data-testid="email-test-button"
             >
-              {previewMutation.isPending ? (
-                <InlineSpinner label="Resolving audience…" />
-              ) : (
-                <>
-                  <Eye className="mr-2 h-3.5 w-3.5" aria-hidden />
-                  Preview and count
-                </>
-              )}
+              {testMutation.isPending ? <InlineSpinner label="Queueing…" /> : "Send a test to me"}
             </Button>
+          </div>
+        </div>
+        <p className="text-[11px] text-admin-muted-foreground">
+          A test goes through the identical pipeline — same queue, same worker, same provider — so it
+          proves the template, the sending domain and the From address all work.
+        </p>
+      </StepCard>
 
-            <div className="flex items-center gap-2">
-              <Input
-                value={testTo}
-                onChange={(e) => setTestTo(e.target.value)}
-                placeholder="you@pulsepay.com.ng"
-                className="w-56"
-                data-testid="email-test-input"
-              />
+      {/* ── 5 · Send ───────────────────────────────────────────────────────── */}
+      <StepCard step={5} title="Send" hint="Preview it first. Once sent, it cannot be recalled.">
+        {!confirming ? (
+          <div className="space-y-2">
+            <Button
+              onClick={() => setConfirming(true)}
+              disabled={!canSend}
+              className="bg-emerald-600 text-white hover:bg-emerald-600/90"
+              data-testid="email-send-button"
+            >
+              <Send className="mr-2 h-3.5 w-3.5" aria-hidden />
+              {previewIsCurrent && preview
+                ? `Send to ${preview.audience.recipientCount.toLocaleString("en-NG")} recipients`
+                : "Send to … recipients"}
+            </Button>
+            {draftUsable && !previewIsCurrent && (
+              <p className="text-xs text-amber-600 dark:text-amber-400">
+                {preview
+                  ? "The draft has changed since you previewed it. Preview again before sending."
+                  : "Preview the campaign before sending it."}
+              </p>
+            )}
+          </div>
+        ) : (
+          <div className="space-y-3 rounded-xl border border-amber-500/40 bg-amber-500/5 p-4">
+            <div className="flex items-start gap-2">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-500" aria-hidden />
+              <div className="text-sm">
+                <p className="font-medium text-admin-content-foreground">
+                  Send to {preview?.audience.recipientCount.toLocaleString("en-NG")} customers?
+                </p>
+                <p className="mt-1 text-xs text-admin-muted-foreground">
+                  Category: {preview?.categoryLabel}. This cannot be recalled.
+                  {selected && !selected.optional && (
+                    <> Customers who unsubscribed from announcements will still receive it.</>
+                  )}
+                </p>
+              </div>
+            </div>
+            <div className="flex gap-2">
               <Button
-                variant="outline"
-                onClick={() => testMutation.mutate()}
-                disabled={!draftUsable || !testTo.includes("@") || testMutation.isPending}
-                data-testid="email-test-button"
+                onClick={() => sendMutation.mutate()}
+                disabled={sendMutation.isPending}
+                className="bg-emerald-600 text-white hover:bg-emerald-600/90"
+                data-testid="email-send-confirm"
               >
-                {testMutation.isPending ? <InlineSpinner label="Queueing…" /> : "Send test"}
+                {sendMutation.isPending ? <InlineSpinner label="Queueing…" /> : "Yes, send it"}
+              </Button>
+              <Button variant="ghost" onClick={() => setConfirming(false)}>
+                Cancel
               </Button>
             </div>
           </div>
+        )}
+      </StepCard>
 
-          <p className="text-xs text-admin-muted-foreground">
-            A test goes through the identical pipeline — same queue, same worker, same provider — so it
-            proves the template, the sending domain and the From address all work.
-          </p>
-
-          {preview && (
-            <div className="space-y-4 rounded-xl border border-border/60 bg-admin-muted/30 p-4">
+      {/* ── Preview ────────────────────────────────────────────────────────── */}
+      <section className="overflow-hidden rounded-2xl border border-border/60 bg-card shadow-e1">
+        <header className="border-b border-border/60 px-4 py-3 sm:px-5">
+          <h3 className="text-sm font-semibold text-admin-content-foreground">Preview</h3>
+        </header>
+        <div className="p-4 sm:p-5">
+          {!preview ? (
+            <div className="rounded-xl border border-dashed border-border/60 p-8 text-center">
+              <Eye className="mx-auto mb-3 h-6 w-6 text-admin-muted-foreground" aria-hidden />
+              <p className="mx-auto max-w-md text-sm text-admin-muted-foreground">
+                Choose a category, write your message, then press Preview to see exactly what a
+                recipient receives.
+              </p>
+            </div>
+          ) : (
+            <div className="space-y-4">
               <div className="grid gap-3 sm:grid-cols-3">
                 <StatBlock
                   label="Will receive"
@@ -409,104 +602,47 @@ export function EmailCompose() {
                     preview.audience.breakdown.suppressed.total +
                     preview.audience.breakdown.noVerifiedAddress
                   ).toLocaleString("en-NG")}
-                  tone={
-                    preview.audience.breakdown.suppressed.total > 0 ? "bad" : "neutral"
-                  }
+                  tone={preview.audience.breakdown.suppressed.total > 0 ? "bad" : "neutral"}
                   hint="Suppressed, or no verified address"
                 />
               </div>
 
-              <div>
-                <p className="mb-2 text-[11px] uppercase tracking-wide text-admin-muted-foreground">
-                  Preview
+              <div className="rounded-lg bg-admin-muted/40 px-3 py-2">
+                <p className="text-[11px] uppercase tracking-wide text-admin-muted-foreground">
+                  Subject as sent
                 </p>
-                {/*
-                 * The rendered email in an iframe with a sandbox attribute.
-                 *
-                 * `srcDoc` in a sandboxed frame rather than `dangerouslySetInnerHTML`: the body is
-                 * escaped by the server, but rendering it into the admin DOM would mean any future
-                 * escaping bug becomes script execution INSIDE an authenticated admin session. A
-                 * sandboxed frame with no `allow-scripts` cannot execute anything at all, so the
-                 * preview is safe regardless of what the server did.
-                 */}
-                <iframe
-                  title="Email preview"
-                  sandbox=""
-                  srcDoc={preview.html}
-                  className="h-96 w-full rounded-lg border border-border bg-white"
-                  data-testid="email-preview-frame"
-                />
+                <p className="mt-0.5 text-sm text-admin-content-foreground">{preview.subject}</p>
               </div>
+
+              {preview.usesMergeTags && preview.sampleValues && (
+                /*
+                 * Said explicitly. Without it an operator sees "Hi Ada," and reasonably wonders who Ada
+                 * is — or worse, assumes the preview was addressed to a real customer.
+                 */
+                <p className="rounded-lg bg-admin-muted/40 px-3 py-2 text-[11px] text-admin-muted-foreground">
+                  Rendered with stand-in details ({preview.sampleValues.firstName}{" "}
+                  {preview.sampleValues.lastName}, {preview.sampleValues.email}) — not a real customer.
+                  Each recipient sees their own.
+                </p>
+              )}
+
+              {/*
+               * A sandboxed iframe, not `dangerouslySetInnerHTML`. The body is escaped by the server, but
+               * rendering it into the admin DOM would turn any future escaping bug into script execution
+               * inside an authenticated admin session. A frame with no `allow-scripts` cannot execute
+               * anything at all, so the preview is safe regardless.
+               */}
+              <iframe
+                title="Email preview"
+                sandbox=""
+                srcDoc={preview.html}
+                className="h-[28rem] w-full rounded-lg border border-border bg-white"
+                data-testid="email-preview-frame"
+              />
             </div>
           )}
-
-          {/* ── Send ──────────────────────────────────────────────────────── */}
-          <div className="border-t border-border/60 pt-4">
-            {!confirming ? (
-              <div className="space-y-2">
-                <Button
-                  onClick={() => setConfirming(true)}
-                  disabled={!draftUsable || !previewIsCurrent || !provider?.provider?.canSend}
-                  data-testid="email-send-button"
-                >
-                  <Send className="mr-2 h-3.5 w-3.5" aria-hidden />
-                  Send campaign
-                </Button>
-                {draftUsable && !previewIsCurrent && (
-                  <p className="text-xs text-amber-600 dark:text-amber-400">
-                    {preview
-                      ? "The draft has changed since you previewed it. Preview again before sending."
-                      : "Preview the campaign before sending it."}
-                  </p>
-                )}
-              </div>
-            ) : (
-              <div className="space-y-3 rounded-xl border border-amber-500/40 bg-amber-500/5 p-4">
-                <div className="flex items-start gap-2">
-                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-500" aria-hidden />
-                  <div className="text-sm">
-                    <p className="font-medium text-admin-content-foreground">
-                      Send to {preview?.audience.recipientCount.toLocaleString("en-NG")} customers?
-                    </p>
-                    <p className="mt-1 text-xs text-admin-muted-foreground">
-                      Category: {preview?.categoryLabel}. This cannot be recalled — an email that has
-                      arrived stays in the inbox.
-                      {selected && !selected.optional && (
-                        <>
-                          {" "}
-                          This is a contractual category, so customers who unsubscribed from
-                          announcements will still receive it.
-                        </>
-                      )}
-                    </p>
-                  </div>
-                </div>
-                <div className="flex gap-2">
-                  <Button
-                    onClick={() => sendMutation.mutate()}
-                    disabled={sendMutation.isPending}
-                    data-testid="email-send-confirm"
-                  >
-                    {sendMutation.isPending ? <InlineSpinner label="Queueing…" /> : "Yes, send it"}
-                  </Button>
-                  <Button variant="ghost" onClick={() => setConfirming(false)}>
-                    Cancel
-                  </Button>
-                </div>
-              </div>
-            )}
-          </div>
         </div>
-      </div>
-
-      <div className="flex items-start gap-2 text-xs text-admin-muted-foreground">
-        <Users className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden />
-        <span>
-          Consent and suppression are checked again for every recipient at the moment the email is
-          actually sent, not just when the audience was counted. A customer who unsubscribes while the
-          campaign is going out will not receive it.
-        </span>
-      </div>
+      </section>
     </div>
   );
 }

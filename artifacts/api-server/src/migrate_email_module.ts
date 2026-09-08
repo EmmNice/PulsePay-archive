@@ -118,6 +118,7 @@ export const EMAIL_CAMPAIGNS_SQL = [
      scope            varchar(16) NOT NULL DEFAULT 'platform',
      category         varchar(32) NOT NULL,
      subject          text NOT NULL,
+     preheader        text,
      body             text NOT NULL,
      status           varchar(16) NOT NULL DEFAULT 'draft',
      recipient_count  integer NOT NULL DEFAULT 0,
@@ -130,6 +131,11 @@ export const EMAIL_CAMPAIGNS_SQL = [
      created_at       timestamp NOT NULL DEFAULT now(),
      completed_at     timestamp
    )`,
+  /*
+   * Added separately from the CREATE for a database that already has the table from the first deploy
+   * of this module. `IF NOT EXISTS` on both makes the pair safe in either order.
+   */
+  `ALTER TABLE email_campaigns ADD COLUMN IF NOT EXISTS preheader text`,
   `CREATE UNIQUE INDEX IF NOT EXISTS idx_email_campaigns_idempotency
      ON email_campaigns (idempotency_key)`,
   `CREATE INDEX IF NOT EXISTS idx_email_campaigns_created ON email_campaigns (created_at)`,
@@ -163,6 +169,8 @@ export const EMAIL_SENDS_SQL = [
      campaign_id         integer NOT NULL REFERENCES email_campaigns(id) ON DELETE CASCADE,
      user_id             varchar REFERENCES users(id) ON DELETE CASCADE,
      email               text NOT NULL,
+     first_name          varchar,
+     last_name           varchar,
      provider_message_id text,
      unsubscribe_token   text NOT NULL,
      status              varchar(16) NOT NULL DEFAULT 'queued',
@@ -175,6 +183,9 @@ export const EMAIL_SENDS_SQL = [
    * it has to work without a session — so a token shared across a campaign would let anyone holding
    * one unsubscribe anybody.
    */
+  // Additive, for a database that already has the table from the first deploy of this module.
+  `ALTER TABLE email_sends ADD COLUMN IF NOT EXISTS first_name varchar`,
+  `ALTER TABLE email_sends ADD COLUMN IF NOT EXISTS last_name varchar`,
   `CREATE UNIQUE INDEX IF NOT EXISTS idx_email_sends_token
      ON email_sends (unsubscribe_token)`,
   /*

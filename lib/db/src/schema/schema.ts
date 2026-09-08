@@ -2796,7 +2796,22 @@ export const emailCampaigns = pgTable(
      */
     category: varchar("category", { length: 32 }).notNull(),
     subject: text("subject").notNull(),
-    /** Plain text as the operator typed it. Rendered to HTML per send. */
+    /**
+     * The preheader — the grey text a mail client shows after the subject in an inbox list.
+     *
+     * Nullable, and null means "let the client show the start of the body", which is the default
+     * behaviour and is often fine. It exists because when it is NOT set, the first thing a recipient
+     * reads beside the subject is whatever the body opens with — and with a merge tag that is
+     * literally "Hi Ada," which wastes the one line of preview an email gets.
+     */
+    preheader: text("preheader"),
+    /**
+     * Plain text as the operator typed it, INCLUDING any merge tags.
+     *
+     * Stored as the template rather than as rendered output. `{{first_name}}` is resolved per
+     * recipient at delivery time, so this column is the message the operator actually wrote — the
+     * archive would otherwise hold one arbitrary recipient's copy and no record of the template.
+     */
     body: text("body").notNull(),
     /** draft | queued | sending | completed | failed */
     status: varchar("status", { length: 16 }).default("draft").notNull(),
@@ -2889,6 +2904,17 @@ export const emailSends = pgTable(
      * works without a session. Generated from a CSPRNG, never from the user id or a counter.
      */
     unsubscribeToken: text("unsubscribe_token").notNull(),
+    /**
+     * The recipient's name AS AT FAN-OUT, for resolving merge tags.
+     *
+     * Denormalised deliberately. Two reasons: the delivery job would otherwise need a second query per
+     * recipient purely to say "Hi Ada", and — more usefully — this is the name the campaign was
+     * addressed to, which is what a later question about a specific email is actually about. It is
+     * refreshed from `users` at delivery time when the row still exists, so a corrected spelling is
+     * honoured; this is the fallback and the record.
+     */
+    firstName: varchar("first_name"),
+    lastName: varchar("last_name"),
     /** queued | sent | failed | suppressed | unsubscribed */
     status: varchar("status", { length: 16 }).default("queued").notNull(),
     /** Why a send did not happen, for the rows whose status is not `sent`. */

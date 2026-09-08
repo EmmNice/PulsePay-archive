@@ -73,8 +73,9 @@ const { CREATE_EMAIL_OUTBOX_SQL, EMAIL_OUTBOX_ALTER_SQL, EMAIL_OUTBOX_INDEXES_SQ
 const { setEmailPreference, isSubscribedToCategory, getEmailPreferences, searchSubscribers } =
   await import("../preferences.js");
 const { suppressAddress } = await import("../suppression.js");
-const { resolveEmailAudience, excludedTotal } = await import("../audience.js");
+const { resolveEmailAudience, excludedTotal, sampleRecipients } = await import("../audience.js");
 const {
+  campaignDetail,
   createCampaign,
   maybeCompleteCampaign,
   recordCampaignSendResult,
@@ -137,8 +138,16 @@ const USERS_DDL = `
     id                    varchar PRIMARY KEY,
     email                 varchar UNIQUE,
     first_name            varchar,
+    last_name             varchar,
     is_verified           boolean NOT NULL DEFAULT false,
     kyc_tier              integer NOT NULL DEFAULT 0,
+    /*
+     * NOT NULL DEFAULT false, exactly as the model declares it. Suspension is its own exclusion bucket
+     * -- reversible, unlike a closure -- so the audience predicate reads this column, and a nullable
+     * local copy would make every unfiltered query return zero rows for the same reason a nullable
+     * deletion_state once did: NOT (NULL = true) is NULL, which excludes.
+     */
+    is_suspended          boolean NOT NULL DEFAULT false,
     deletion_state        varchar NOT NULL DEFAULT 'ACTIVE',
     broadcast_opt_out_at  timestamp,
     created_at            timestamp NOT NULL DEFAULT now()
@@ -197,11 +206,55 @@ beforeEach(async () => {
 });
 
 /** A mailable customer: verified address, active account, no opt-out. */
-async function makeUser(id: string, email: string, opts?: { verified?: boolean }) {
+async function makeUser(
+  id: string,
+  email: string,
+  opts?: { verified?: boolean; firstName?: string | null; lastName?: string | null; suspended?: boolean },
+) {
   await client.query(
-    `INSERT INTO users (id, email, first_name, is_verified) VALUES ($1, $2, $3, $4)`,
-    [id, email, id, opts?.verified ?? true],
+    `INSERT INTO users (id, email, first_name, last_name, is_verified, is_suspended)
+     VALUES ($1, $2, $3, $4, $5, $6)`,
+    [
+      id,
+      email,
+      opts?.firstName === undefined ? id : opts.firstName,
+      opts?.lastName ?? null,
+      opts?.verified ?? true,
+      opts?.suspended ?? false,
+    ],
   );
+}
+
+/**
+ * The readable body of a captured MIME message.
+ *
+ * `buildRawMessage` base64-encodes both parts, so asserting on the raw string would only ever prove
+ * that base64 is base64. Decoding is what lets a test claim "the recipient sees Hi Ada" — and it
+ * exercises the encoding as a side effect, since a malformed part would fail to decode.
+ */
+function decodedParts(raw: string): { text: string; html: string } {
+  const boundary = raw.match(/boundary="([^"]+)"/)?.[1];
+  if (!boundary) return { text: "", html: "" };
+
+  const out = { text: "", html: "" };
+  for (const section of raw.split(`--${boundary}`)) {
+    const isText = /Content-Type:\s*text\/plain/i.test(section);
+    const isHtml = /Content-Type:\s*text\/html/i.test(section);
+    if (!isText && !isHtml) continue;
+
+    // The payload is everything after the part's own blank line.
+    const payload = section.split(/\r\n\r\n/).slice(1).join("\r\n\r\n").replace(/\s+/g, "");
+    if (!payload) continue;
+    const decoded = Buffer.from(payload, "base64").toString("utf8");
+    if (isText) out.text = decoded;
+    else out.html = decoded;
+  }
+  return out;
+}
+
+/** The HTML part a recipient's client renders. This is the one escaping claims are about. */
+function decodedBody(raw: string): string {
+  return decodedParts(raw).html;
 }
 
 /** Drain the queue regardless of the pacing offset, which stamps the first batch one interval out. */
@@ -979,6 +1032,345 @@ describe("12. suppression outranks everything", () => {
 });
 
 // ═══════════════════════════════════════════════════════════════════════════════
+// Merge tags: resolved per recipient, at delivery time
+// ═══════════════════════════════════════════════════════════════════════════════
+describe("merge tags", () => {
+  it("resolves each recipient's own name in the message that is actually sent", async () => {
+    await makeUser("u1", "ada@example.com", { firstName: "Ada", lastName: "Okoro" });
+    await makeUser("u2", "bola@example.com", { firstName: "Bola", lastName: "Ade" });
+
+    await createCampaign(
+      {
+        category: "newsletter",
+        subject: "A note for you",
+        body: "Hi {{first_name}} {{last_name}},\n\nYour address is {{email}}.",
+        idempotencyKey: "mt1",
+      },
+      ACTOR,
+    );
+    await drainNow();
+
+    expect(sentRaw).toHaveLength(2);
+    const ada = sentRaw.find((r) => r.includes("ada@example.com"))!;
+    const bola = sentRaw.find((r) => r.includes("bola@example.com"))!;
+
+    /*
+     * Read off the assembled MIME, decoded from base64 — so this proves the substitution survived all
+     * the way onto the wire rather than merely that a function returned the right string.
+     */
+    expect(decodedBody(ada)).toContain("Hi Ada Okoro");
+    expect(decodedBody(ada)).toContain("ada@example.com");
+    expect(decodedBody(bola)).toContain("Hi Bola Ade");
+    // Each recipient gets THEIR name, not the first recipient's.
+    expect(decodedBody(bola)).not.toContain("Ada");
+  });
+
+  it("falls back to 'there' when a customer has no first name, so the greeting still reads", async () => {
+    await makeUser("u1", "noname@example.com", { firstName: null, lastName: null });
+    await createCampaign(
+      { category: "newsletter", subject: "Hello", body: "Hi {{first_name}},", idempotencyKey: "mt2" },
+      ACTOR,
+    );
+    await drainNow();
+
+    const body = decodedBody(sentRaw[0]!);
+    expect(body).toContain("Hi there,");
+    /*
+     * The specific failure this prevents. An empty substitution produces "Hi ," which reads as a bug to
+     * the recipient and is the most visible way a mail merge goes wrong.
+     */
+    expect(body).not.toContain("Hi ,");
+  });
+
+  it("leaves last_name empty rather than substituting 'there' into it", async () => {
+    await makeUser("u1", "x@example.com", { firstName: "Ada", lastName: null });
+    await createCampaign(
+      { category: "newsletter", subject: "S", body: "Hi {{first_name}} {{last_name}}!", idempotencyKey: "mt3" },
+      ACTOR,
+    );
+    await drainNow();
+    /*
+     * Asserted on the greeting itself rather than on the whole body. "Ada There!" would be worse than
+     * "Ada !" — only the tag that appears in a greeting gets a fallback word — but a bare
+     * `not.toContain("There")` over the entire message would also match boilerplate in the template
+     * wrapper, which is a different string and not what this claims.
+     */
+    expect(decodedBody(sentRaw[0]!)).toContain("Hi Ada !");
+    expect(decodedBody(sentRaw[0]!)).not.toContain("Ada There");
+  });
+
+  it("resolves the name as at SEND time, not as at fan-out", async () => {
+    await makeUser("u1", "rename@example.com", { firstName: "Olduname" });
+    await createCampaign(
+      { category: "newsletter", subject: "S", body: "Hi {{first_name}},", idempotencyKey: "mt4" },
+      ACTOR,
+    );
+    // The customer corrects their name while the paced campaign is still queued.
+    await client.exec(`UPDATE users SET first_name = 'Correctname' WHERE id = 'u1'`);
+    await drainNow();
+
+    expect(decodedBody(sentRaw[0]!)).toContain("Hi Correctname,");
+    expect(decodedBody(sentRaw[0]!)).not.toContain("Olduname");
+  });
+
+  it("stores the TEMPLATE on the campaign, not one recipient's rendering", async () => {
+    await makeUser("u1", "ada@example.com", { firstName: "Ada" });
+    const created = await createCampaign(
+      { category: "newsletter", subject: "S", body: "Hi {{first_name}},", idempotencyKey: "mt5" },
+      ACTOR,
+    );
+    await drainNow();
+
+    const row = (await client.query(`SELECT body FROM email_campaigns WHERE id = $1`, [
+      created.campaignId,
+    ])).rows[0] as any;
+    /*
+     * The archive must answer "what did we write?", not "what did Ada receive?". Storing a rendering
+     * would leave no record of the template at all.
+     */
+    expect(row.body).toBe("Hi {{first_name}},");
+  });
+
+  it("leaves an UNKNOWN tag verbatim, so a typo is visible instead of silently blank", async () => {
+    await makeUser("u1", "x@example.com", { firstName: "Ada" });
+    await createCampaign(
+      { category: "newsletter", subject: "S", body: "Hi {{firstname}},", idempotencyKey: "mt6" },
+      ACTOR,
+    );
+    await drainNow();
+    // `{{firstname}}` is not a tag. Blanking it would ship a gap in the sentence.
+    expect(decodedBody(sentRaw[0]!)).toContain("{{firstname}}");
+  });
+
+  it("merges the SUBJECT too", async () => {
+    await makeUser("u1", "x@example.com", { firstName: "Ada" });
+    await createCampaign(
+      { category: "newsletter", subject: "A gift for you, {{first_name}}", body: "Body", idempotencyKey: "mt7" },
+      ACTOR,
+    );
+    await drainNow();
+    /*
+     * The Subject header is RFC-2047 encoded when it contains non-ASCII; here it is plain, so it can be
+     * asserted directly off the raw message.
+     */
+    expect(sentRaw[0]!).toMatch(/^Subject: .*A gift for you, Ada/m);
+  });
+
+  it("escapes a name containing markup, because substitution happens BEFORE escaping", async () => {
+    await makeUser("u1", "x@example.com", { firstName: "<script>alert(1)</script>" });
+    await createCampaign(
+      { category: "newsletter", subject: "S", body: "Hi {{first_name}},", idempotencyKey: "mt8" },
+      ACTOR,
+    );
+    await drainNow();
+
+    const { html, text } = decodedParts(sentRaw[0]!);
+    /*
+     * The ordering claim from `renderCampaign`, asserted on the HTML part — the one a mail client
+     * renders as markup. Substituting into already-rendered HTML would put a live <script> into the
+     * email; substituting into the plain text first means the escaper sees it.
+     */
+    expect(html).not.toContain("<script>");
+    expect(html).toContain("&lt;script&gt;");
+
+    /*
+     * The text/plain alternative DOES contain the literal characters, and that is correct rather than a
+     * leak: `buildRawMessage` derives the text part by stripping tags and decoding entities, and a
+     * plain-text part is never parsed as markup by any client. Asserting the opposite here would be
+     * asserting a false property — the escaping requirement is about the HTML part.
+     */
+    expect(text).toContain("<script>");
+  });
+});
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// The preview line (preheader)
+// ═══════════════════════════════════════════════════════════════════════════════
+describe("the preview line", () => {
+  it("appears in the sent message when set", async () => {
+    await makeUser("u1", "x@example.com", { firstName: "Ada" });
+    await createCampaign(
+      {
+        category: "newsletter",
+        subject: "Subject here",
+        preheader: "The grey line beside the subject",
+        body: "Body",
+        idempotencyKey: "ph1",
+      },
+      ACTOR,
+    );
+    await drainNow();
+    expect(decodedBody(sentRaw[0]!)).toContain("The grey line beside the subject");
+  });
+
+  it("is stored on the campaign and is optional", async () => {
+    await makeUser("u1", "x@example.com");
+    const withNone = await createCampaign(
+      { category: "newsletter", subject: "S", body: "B", idempotencyKey: "ph2" },
+      ACTOR,
+    );
+    const row = (await client.query(`SELECT preheader FROM email_campaigns WHERE id = $1`, [
+      withNone.campaignId,
+    ])).rows[0] as any;
+    // Null, not an empty string: "the operator did not set one" is a different fact from "it is blank".
+    expect(row.preheader).toBeNull();
+  });
+
+  it("refuses a line break, which would break the hidden span it lives in", async () => {
+    await makeUser("u1", "x@example.com");
+    await expect(
+      createCampaign(
+        { category: "newsletter", subject: "S", preheader: "one\ntwo", body: "B", idempotencyKey: "ph3" },
+        ACTOR,
+      ),
+    ).rejects.toThrow(/preview line cannot contain line breaks/i);
+  });
+});
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// The four exclusion buckets
+// ═══════════════════════════════════════════════════════════════════════════════
+describe("suspended is its own bucket, separate from closed", () => {
+  it("counts a suspended account separately and excludes it", async () => {
+    await makeUser("ok", "ok@example.com");
+    await makeUser("susp", "susp@example.com", { suspended: true });
+    await makeUser("closed", "closed@example.com");
+    await client.exec(`UPDATE users SET deletion_state = 'ELIGIBLE_FOR_ERASURE' WHERE id = 'closed'`);
+
+    const audience = await resolveEmailAudience("newsletter", { withIds: true });
+    expect(audience.recipientCount).toBe(1);
+    expect(audience.recipients[0]!.userId).toBe("ok");
+    /*
+     * Separate numbers because the two mean different things operationally: a suspension can be
+     * reversed this afternoon, a closure cannot. "42 excluded" is not an answer.
+     */
+    expect(audience.breakdown.suspendedAccount).toBe(1);
+    expect(audience.breakdown.closedAccount).toBe(1);
+  });
+
+  it("a suspended account is excluded from REQUIRED categories too", async () => {
+    await makeUser("susp", "susp@example.com", { suspended: true });
+    const audience = await resolveEmailAudience("account_security");
+    expect(audience.recipientCount).toBe(0);
+    expect(audience.breakdown.suspendedAccount).toBe(1);
+  });
+
+  it("all five buckets still sum to matched", async () => {
+    await makeUser("ok", "ok@example.com");
+    await makeUser("optout", "optout@example.com");
+    await makeUser("bounced", "bounced@example.com");
+    await makeUser("unverified", "unverified@example.com", { verified: false });
+    await makeUser("susp", "susp@example.com", { suspended: true });
+    await makeUser("closed", "closed@example.com");
+    await client.exec(`UPDATE users SET deletion_state = 'ELIGIBLE_FOR_ERASURE' WHERE id = 'closed'`);
+    await setEmailPreference("optout", "newsletter", false);
+    await suppressAddress("bounced@example.com", "bounce", null);
+
+    const audience = await resolveEmailAudience("newsletter");
+    expect(audience.recipientCount + excludedTotal(audience.breakdown)).toBe(audience.matched);
+  });
+});
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// Campaign detail: the per-recipient delivery record
+// ═══════════════════════════════════════════════════════════════════════════════
+describe("campaign detail", () => {
+  it("reports one delivery record per recipient with the provider's message id", async () => {
+    for (let i = 1; i <= 3; i++) await makeUser(`u${i}`, `u${i}@example.com`);
+    const created = await createCampaign(
+      { category: "newsletter", subject: "S", body: "B", idempotencyKey: "cd1" },
+      ACTOR,
+    );
+    await drainNow();
+
+    const detail = (await campaignDetail(created.campaignId))!;
+    expect(detail.recordCount).toBe(3);
+    expect(detail.records).toHaveLength(3);
+    for (const r of detail.records) {
+      expect(r.status).toBe("sent");
+      // The provider's own id, stored per recipient — what a support request is traced with.
+      expect(r.providerMessageId).toMatch(/^ses-/);
+    }
+    expect(detail.observed.sent).toBe(3);
+  });
+
+  it("counts from the send rows, so a drifted counter would be visible rather than hidden", async () => {
+    await makeUser("u1", "u1@example.com");
+    const created = await createCampaign(
+      { category: "newsletter", subject: "S", body: "B", idempotencyKey: "cd2" },
+      ACTOR,
+    );
+    await drainNow();
+
+    // Corrupt the campaign's own counter, leaving the send rows correct.
+    await client.exec(`UPDATE email_campaigns SET sent_count = 999`);
+
+    const detail = (await campaignDetail(created.campaignId))!;
+    /*
+     * `observed` is derived from `email_sends`, so it stays truthful while the stored counter lies. The
+     * screen shows both, which is what makes the disagreement noticeable.
+     */
+    expect(detail.observed.sent).toBe(1);
+    expect(detail.campaign.sentCount).toBe(999);
+  });
+
+  it("records a skipped recipient with its reason", async () => {
+    await makeUser("u1", "u1@example.com");
+    await createCampaign(
+      { category: "newsletter", subject: "S", body: "B", idempotencyKey: "cd3" },
+      ACTOR,
+    );
+    await suppressAddress("u1@example.com", "bounce", "550");
+    await drainNow();
+
+    const rows = (await client.query(`SELECT id FROM email_campaigns`)).rows[0] as any;
+    const detail = (await campaignDetail(rows.id))!;
+    expect(detail.observed.skipped).toBe(1);
+    expect(detail.records[0]!.status).toBe("suppressed");
+    expect(String(detail.records[0]!.skipReason)).toMatch(/bounce/i);
+  });
+
+  it("returns null for a campaign that does not exist", async () => {
+    expect(await campaignDetail(999_999)).toBeNull();
+  });
+});
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// Sample recipients
+// ═══════════════════════════════════════════════════════════════════════════════
+describe("sample recipients", () => {
+  it("only ever names people the campaign would actually reach", async () => {
+    await makeUser("ok1", "ok1@example.com");
+    await makeUser("ok2", "ok2@example.com");
+    await makeUser("optout", "optout@example.com");
+    await makeUser("bounced", "bounced@example.com");
+    await setEmailPreference("optout", "newsletter", false);
+    await suppressAddress("bounced@example.com", "bounce", null);
+
+    const sample = await sampleRecipients("newsletter", 5);
+    const ids = sample.map((s) => s.userId);
+    expect(ids).toContain("ok1");
+    expect(ids).toContain("ok2");
+    /*
+     * The property that matters: a sample showing somebody who will not receive the campaign would be
+     * worse than showing nothing, because an operator would use it to conclude the audience is right.
+     */
+    expect(ids).not.toContain("optout");
+    expect(ids).not.toContain("bounced");
+  });
+
+  it("is a subset of the resolver's recipients, and is capped", async () => {
+    for (let i = 1; i <= 12; i++) await makeUser(`u${i}`, `u${i}@example.com`);
+    const audience = await resolveEmailAudience("newsletter", { withIds: true });
+    const allowed = new Set(audience.recipients.map((r) => r.userId));
+
+    const sample = await sampleRecipients("newsletter", 5);
+    expect(sample).toHaveLength(5);
+    for (const s of sample) expect(allowed.has(s.userId)).toBe(true);
+  });
+});
+
+// ═══════════════════════════════════════════════════════════════════════════════
 // Supporting property: the per-person screen agrees with the sender
 // ═══════════════════════════════════════════════════════════════════════════════
 describe("the Subscribers screen agrees with the audience resolver", () => {
@@ -1115,7 +1507,8 @@ describe("the audience breakdown is complete", () => {
     expect(audience.breakdown.suppressed.total).toBe(1);
     // The unverified customer, plus the admin fixture which is also unverified.
     expect(audience.breakdown.noVerifiedAddress).toBe(1 + ADMIN_ROW);
-    expect(audience.breakdown.ineligibleAccount).toBe(1);
+    expect(audience.breakdown.closedAccount).toBe(1);
+    expect(audience.breakdown.suspendedAccount).toBe(0);
 
     /*
      * The property worth pinning: if a future exclusion is added to the resolver without a bucket in

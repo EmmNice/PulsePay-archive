@@ -1904,6 +1904,14 @@ export default function Admin() {
    * super-admin only. See the gating note on the Email tabs.
    */
   const isSupportAdmin = user?.isSupportAdmin === true;
+  /**
+   * The category Compose should open with, set by "Compose to this audience" on the Audiences screen.
+   *
+   * Held here rather than in a URL parameter because the admin console is a single page with a `tab`
+   * state, and threading one screen's intent through the router would mean a reload could resurrect a
+   * category an operator did not just pick.
+   */
+  const [emailComposeCategory, setEmailComposeCategory] = useState<string | undefined>(undefined);
   const SUPER_ADMIN_ID = "61070832";
 
   // ── In-admin navigation depth tracker ─────────────────────────
@@ -5080,9 +5088,21 @@ export default function Admin() {
          * The Email module. Each is wrapped by the existing TabErrorBoundary via the same mechanism as
          * every other tab body, so a render failure in one screen cannot blank the console.
          */}
-        {tab === "email-compose" && <EmailCompose />}
-        {tab === "email-campaigns" && <EmailCampaigns />}
-        {tab === "email-audiences" && <EmailAudiences />}
+        {/*
+         * `emailComposeCategory` carries the "Compose to this audience" deep link. It is cleared when
+         * Compose is left, so returning to it later does not silently re-apply a category chosen for a
+         * different send — a stale category on a screen that mails every customer is worth this much
+         * care.
+         */}
+        {tab === "email-compose" && <EmailCompose initialCategory={emailComposeCategory} />}
+        {tab === "email-campaigns" && (
+          <EmailCampaigns onCompose={() => { setEmailComposeCategory(undefined); setTab("email-compose"); }} />
+        )}
+        {tab === "email-audiences" && (
+          <EmailAudiences
+            onComposeTo={(category) => { setEmailComposeCategory(category); setTab("email-compose"); }}
+          />
+        )}
         {tab === "email-subscribers" && <EmailSubscribers />}
         {tab === "email-inbound" && <EmailInboundLog />}
 

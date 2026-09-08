@@ -121,6 +121,15 @@ export async function drainEmailOutbox(
      * working correctly. Marking it abandoned would corrupt the one signal `abandoned` carries.
      */
     let campaignHeaders: Record<string, string> | null = null;
+    /**
+     * The per-recipient rendering, when this is a campaign row.
+     *
+     * The queue row holds the TEMPLATE — "Hi {{first_name}}," — because a paced fan-out can take over
+     * an hour and the name should be resolved against the customer as they are at SEND time, not as
+     * they were when the campaign was composed. `prepareCampaignDelivery` does the substitution, so
+     * the worker only has to prefer its output over the stored columns.
+     */
+    let campaignRendered: { subject: string; html: string } | null = null;
     if (row.campaignSendId) {
       const { prepareCampaignDelivery, recordCampaignSendResult } = await import("./campaigns.js");
       const decision = await prepareCampaignDelivery(row.campaignSendId);
@@ -140,6 +149,7 @@ export async function drainEmailOutbox(
         continue;
       }
       campaignHeaders = decision.headers;
+      campaignRendered = { subject: decision.subject, html: decision.html };
     }
 
     /*
@@ -149,9 +159,19 @@ export async function drainEmailOutbox(
      */
     const result = await sendEmail({
       to: row.toAddress,
-      subject: row.subject,
-      html: row.html,
-      ...(row.textBody ? { text: row.textBody } : {}),
+      /*
+       * The campaign rendering wins where present. For every other row these are the stored values
+       * unchanged, so nothing about transactional mail moves.
+       */
+      subject: campaignRendered?.subject ?? row.subject,
+      html: campaignRendered?.html ?? row.html,
+      /*
+       * The stored plain-text alternative is dropped for a campaign row, because it would still carry
+       * unresolved `{{first_name}}` while the HTML part had been merged — and a recipient whose client
+       * prefers plain text would be the only one to see the raw tag. Better to let the provider derive
+       * it from the merged HTML than to send a text part we know is wrong.
+       */
+      ...(row.textBody && !campaignRendered ? { text: row.textBody } : {}),
       from: row.fromAddress ?? emailConfig.transactionalFrom,
       /*
        * Only what the row actually asked for — no fallback to the support mailbox. This

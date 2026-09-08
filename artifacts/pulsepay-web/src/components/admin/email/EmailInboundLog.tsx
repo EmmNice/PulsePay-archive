@@ -3,29 +3,28 @@
  * ─────────────────────────────────────────────────────────────────────────────
  * ## The `unmatched` filter is the point of this screen
  *
- * Before the inbound log existed, an email that could not be threaded onto a case was simply discarded.
- * It looked like nothing had arrived, so "I emailed you last week" was not an answerable question. The
- * unmatched tab is the list of customers who wrote in and got nothing — a work queue, not a curiosity.
+ * Before this log existed, an email that could not be threaded onto a case was discarded. It looked
+ * like nothing had arrived, so "I emailed you last week" was not an answerable question. The unmatched
+ * tab is the list of customers who wrote in and got nothing — a work queue, not a curiosity.
  *
- * ## An empty body is rendered as empty
+ * ## An empty body is shown as empty
  *
- * When `bodyIsEmpty` is true this shows a muted "No body" marker in the CHROME, and never writes
- * placeholder text into the body area. The distinction matters: a row reading "(could not parse)" is
- * indistinguishable from a customer who typed those words, and an operator cannot tell whether they are
- * looking at a parse failure or a real message. The explanation, when there is one, comes from
- * `processingError` — a separate field, so the body stays evidence.
+ * When `bodyIsEmpty` is true this says so in the CHROME and never writes placeholder text into the body
+ * area. A row reading "(could not parse)" is indistinguishable from a customer who typed those words,
+ * and an operator cannot tell a parse failure from a real message. The explanation, where there is one,
+ * comes from `processingError` — a separate field, so the body stays evidence.
  *
  * ## Bodies are rendered as TEXT, never as HTML
  *
  * The stored body is attacker-controlled: anyone can email us. Rendering `htmlBody` into the admin DOM
- * would be stored XSS inside an authenticated admin session — the highest-privilege context in the
- * product. The text body is shown in a `<pre>`, and the presence of HTML is reported as a fact rather
- * than rendered.
+ * would be stored XSS in the highest-privilege context in the product. The text body goes in a `<pre>`,
+ * and the presence of an HTML alternative is reported as a fact rather than rendered.
  */
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
+import { Button } from "@/components/ui/button";
 import { apiRequest } from "@/lib/queryClient";
-import { Inbox, Link2, Unlink } from "lucide-react";
+import { Link2, Paperclip, RefreshCw, Unlink } from "lucide-react";
 import { EmailListState, StatBlock } from "./ListState";
 
 interface InboundRow {
@@ -65,7 +64,20 @@ const THREADED_BY_LABEL: Record<string, string> = {
 
 function formatWhen(iso: string): string {
   const d = new Date(iso);
-  return Number.isNaN(d.getTime()) ? "—" : d.toLocaleString("en-NG", { dateStyle: "medium", timeStyle: "short" });
+  return Number.isNaN(d.getTime())
+    ? "—"
+    : d.toLocaleString("en-NG", { dateStyle: "medium", timeStyle: "short" });
+}
+
+function isToday(iso: string): boolean {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return false;
+  const now = new Date();
+  return (
+    d.getFullYear() === now.getFullYear() &&
+    d.getMonth() === now.getMonth() &&
+    d.getDate() === now.getDate()
+  );
 }
 
 export function EmailInboundLog() {
@@ -75,35 +87,78 @@ export function EmailInboundLog() {
   const query = useQuery<InboundResponse>({
     queryKey: ["/api/admin/email/inbound", filter],
     queryFn: async () => (await apiRequest("GET", `/api/admin/email/inbound?filter=${filter}`)).json(),
+    // Matches the copy below. An inbound log that needs a manual reload is one nobody watches.
+    refetchInterval: 30_000,
   });
 
   const rows = query.data?.rows ?? [];
   const counts = query.data?.counts;
 
+  /*
+   * Derived from the rows on screen rather than asked of the server.
+   *
+   * They describe THIS page, and the labels say so — inventing a second endpoint to count attachments
+   * platform-wide would be a different number under the same word, which is how a dashboard starts
+   * lying. `total`, `unmatched` and `errors` come from the server and are platform-wide.
+   */
+  const withAttachments = rows.filter((r) => r.hasAttachments).length;
+  const todayCount = rows.filter((r) => isToday(r.createdAt)).length;
+
   return (
     <div className="space-y-4">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h1 className="text-lg font-semibold text-admin-content-foreground">Inbound log</h1>
+          <p className="mt-1 max-w-2xl text-sm text-admin-muted-foreground">
+            Every inbound email received, and what it was threaded onto. Refreshes every 30 seconds.
+          </p>
+        </div>
+        <Button
+          variant="outline"
+          onClick={() => void query.refetch()}
+          disabled={query.isFetching}
+          data-testid="email-inbound-refresh"
+        >
+          <RefreshCw
+            className={`mr-2 h-3.5 w-3.5 ${query.isFetching ? "animate-spin" : ""}`}
+            aria-hidden
+          />
+          Refresh
+        </Button>
+      </div>
+
       {counts && (
-        <div className="grid gap-3 sm:grid-cols-3">
-          <StatBlock label="Received" value={counts.total.toLocaleString("en-NG")} />
+        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+          <StatBlock label="Received" value={counts.total.toLocaleString("en-NG")} hint="All time" />
           <StatBlock
             label="Unmatched"
             value={counts.unmatched.toLocaleString("en-NG")}
             tone={counts.unmatched > 0 ? "warn" : "neutral"}
-            hint="Customers who wrote in with no case created"
+            hint="Wrote in, no case created"
           />
           <StatBlock
-            label="Processing errors"
-            value={counts.errors.toLocaleString("en-NG")}
-            tone={counts.errors > 0 ? "bad" : "neutral"}
+            label="With attachments"
+            value={withAttachments.toLocaleString("en-NG")}
+            hint="On this page"
+          />
+          <StatBlock
+            label="Today"
+            value={todayCount.toLocaleString("en-NG")}
+            hint="On this page"
           />
         </div>
       )}
 
+      {counts && counts.errors > 0 && (
+        <p className="rounded-xl border border-destructive/40 bg-destructive/5 px-4 py-3 text-xs text-destructive">
+          {counts.errors.toLocaleString("en-NG")} message(s) failed to process. Use the Errors filter —
+          each one is a customer whose email arrived and went nowhere.
+        </p>
+      )}
+
       <div className="overflow-hidden rounded-2xl border border-border/60 bg-card shadow-e1">
-        <header className="flex flex-wrap items-center gap-2 border-b border-border/60 px-5 py-4">
-          <Inbox className="h-4 w-4 text-admin-muted-foreground" aria-hidden />
-          <h2 className="text-sm font-semibold text-admin-content-foreground">Inbound log</h2>
-          <div className="ml-auto flex gap-1 rounded-lg bg-admin-muted/60 p-1">
+        <header className="flex flex-wrap items-center gap-2 border-b border-border/60 px-4 py-3 sm:px-5">
+          <div className="flex gap-1 rounded-lg bg-admin-muted/60 p-1">
             {(["all", "unmatched", "errors"] as const).map((f) => (
               <button
                 key={f}
@@ -123,7 +178,7 @@ export function EmailInboundLog() {
           </div>
         </header>
 
-        <div className="p-5">
+        <div className="p-4 sm:p-5">
           <EmailListState
             isLoading={query.isLoading}
             error={query.error}
@@ -166,17 +221,36 @@ export function EmailInboundLog() {
                       )}
                       <div className="min-w-0 flex-1">
                         <p className="truncate text-sm font-medium text-admin-content-foreground">
-                          {row.subject || <span className="text-admin-muted-foreground">(no subject)</span>}
+                          {row.subject || (
+                            <span className="text-admin-muted-foreground">(no subject)</span>
+                          )}
                         </p>
                         <p className="truncate text-[11px] text-admin-muted-foreground">
                           {row.fromAddress} · {formatWhen(row.createdAt)}
-                          {row.hasAttachments && " · has attachments"}
-                          {/*
-                           * Reported in the chrome, not written into the body. See the file header: a
-                           * placeholder in the body cannot be distinguished from a customer's own words.
-                           */}
-                          {row.bodyIsEmpty && " · no body"}
                         </p>
+                        {/*
+                          * The Message-ID under the sender, as PulseAssist shows it. It is what a
+                          * provider-side trace is done with, so having it visible without expanding the
+                          * row saves a step in the one workflow this screen exists for.
+                          */}
+                        {row.messageId && (
+                          <p className="truncate font-mono text-[10px] text-admin-muted-foreground/70">
+                            # {row.messageId}
+                          </p>
+                        )}
+                        <div className="mt-1 flex flex-wrap items-center gap-2">
+                          {row.hasAttachments && (
+                            <span className="inline-flex items-center gap-1 text-[11px] text-admin-muted-foreground">
+                              <Paperclip className="h-3 w-3" aria-hidden />
+                              attachments
+                            </span>
+                          )}
+                          {row.bodyIsEmpty && (
+                            <span className="text-[11px] italic text-admin-muted-foreground">
+                              no body
+                            </span>
+                          )}
+                        </div>
                       </div>
                       <div className="shrink-0 text-right">
                         {row.matched ? (
@@ -216,15 +290,15 @@ export function EmailInboundLog() {
                             </dd>
                           </div>
                           <div>
-                            <dt className="text-admin-muted-foreground">Message-ID</dt>
-                            <dd className="break-all font-mono text-[11px] text-admin-content-foreground">
-                              {row.messageId ?? "— (none supplied)"}
-                            </dd>
-                          </div>
-                          <div>
                             <dt className="text-admin-muted-foreground">In-Reply-To</dt>
                             <dd className="break-all font-mono text-[11px] text-admin-content-foreground">
                               {row.inReplyTo ?? "—"}
+                            </dd>
+                          </div>
+                          <div>
+                            <dt className="text-admin-muted-foreground">Received</dt>
+                            <dd className="text-admin-content-foreground">
+                              {formatWhen(row.createdAt)}
                             </dd>
                           </div>
                           <div className="sm:col-span-2">
@@ -238,11 +312,6 @@ export function EmailInboundLog() {
                         <div>
                           <p className="mb-1 text-admin-muted-foreground">Body</p>
                           {row.bodyIsEmpty ? (
-                            /*
-                             * Italic, muted, and in the chrome — not text inside the body area. This says
-                             * "there was nothing here", which is a different statement from showing a
-                             * string that a customer might have typed.
-                             */
                             <p className="italic text-admin-muted-foreground">
                               This message arrived with no body.
                             </p>

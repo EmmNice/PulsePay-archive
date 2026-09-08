@@ -115,16 +115,41 @@ export function refusalForUnsubscribe(category: string): UnsubscribeRefusal | nu
 
 /** Customer-facing copy for each category, used by the preference UI and the composer. */
 export const EMAIL_CATEGORY_LABELS: Record<EmailCategory, string> = {
-  promotions: "Offers and promotions",
-  product_updates: "Product updates",
+  promotions: "Promotions & Offers",
+  product_updates: "Product Updates",
   newsletter: "Newsletter",
-  tips: "Tips and guides",
-  account_security: "Account and security alerts",
-  billing: "Billing and payments",
-  service_announcements: "Service announcements",
-  onboarding: "Getting started",
-  legal: "Legal and policy notices",
-  human_attention: "Replies from our team",
+  tips: "Tips & Educational Content",
+  account_security: "Account & Security",
+  billing: "Payment & Account Notifications",
+  service_announcements: "Important Service Announcements",
+  onboarding: "Welcome & Getting Started",
+  legal: "Legal & Policy Notices",
+  human_attention: "Replies From Our Team",
+};
+
+/**
+ * One line saying what actually goes out under each category.
+ *
+ * ## Why a description and not just a label
+ *
+ * "Product Updates" does not tell an operator whether a price change belongs there or under
+ * "Important Service Announcements" — and picking wrong is not a cosmetic mistake: one of those
+ * honours unsubscribes and the other does not. So the Audiences screen shows this next to every
+ * category, and the composer shows it on selection. It is the difference between naming a bucket and
+ * saying what belongs in it.
+ */
+export const EMAIL_CATEGORY_DESCRIPTIONS: Record<EmailCategory, string> = {
+  promotions: "Discounts, cashback offers and limited-time pricing.",
+  product_updates: "New features and improvements to PulsePay.",
+  newsletter: "The regular round-up customers signed up for.",
+  tips: "How-to guides, and help getting more out of the app.",
+  account_security:
+    "Password resets, sign-in alerts, verification codes and account-closure notices.",
+  billing: "Debit and credit alerts, receipts, card charges and failed payments.",
+  service_announcements: "Downtime, changes to how a service works, and incident notices.",
+  onboarding: "The first few emails after signing up, and getting an account running.",
+  legal: "Changes to terms, privacy policy and regulatory notices.",
+  human_attention: "A reply from a person to something the customer sent us.",
 };
 
 /**
