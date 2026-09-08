@@ -43,9 +43,23 @@ const ROUTES = codeOnly(read("routes/routes.ts"));
 const SECURITY = codeOnly(read("security.ts"));
 
 describe("the withdrawal minimum is enforced before the issuer is called", () => {
-  it("names the issuer's floor once, as a constant", () => {
-    // One number for the preview, the route and both clients. Two copies is how they drift.
-    expect(ROUTES).toMatch(/const CARD_WITHDRAWAL_MINIMUM_USD = 1;/);
+  it("names the issuer's floor once, as a constant, in the provider-facts module", () => {
+    /*
+     * One number for the preview, the route and both clients. Two copies is how they drift.
+     *
+     * It moved out of `registerRoutes` and into `cards/providerConstants.ts`, which documents the
+     * evidence for the value ($0.50 attempts refused with "minimum withdrawal amount is 1 USD") and
+     * the rule that it must never become admin-editable. As a local `const` inside a 26,000-line
+     * function the rule had nowhere to live: a provider fact and a policy value look identical in
+     * source, so the next person asked to make the minimum configurable would have found a bare
+     * `= 1` with no reason not to. `cards/__tests__/providerConstants.test.ts` enforces the rest.
+     */
+    expect(codeOnly(read("cards/providerConstants.ts"))).toMatch(
+      /export const CARD_WITHDRAWAL_MINIMUM_USD = 1;/,
+    );
+    // And the routes read it rather than keeping a second copy.
+    expect(ROUTES).toContain('from "../cards/providerConstants.js"');
+    expect(ROUTES).not.toMatch(/const CARD_WITHDRAWAL_MINIMUM_USD\s*=/);
   });
 
   it("refuses a sub-minimum withdrawal with a code and the figure", () => {
