@@ -102,6 +102,7 @@ type Mode =
   | 'fund'
   | 'fund-pin'
   | 'withdraw'
+  | 'withdraw-pin'
   | 'reveal-pin'
   | 'settings'
   /** Set or change the CARD PIN — the one used at ATMs, POS and online. */
@@ -374,7 +375,7 @@ export default function CardDetailScreen() {
    * PIN that nothing checks is the security theatre this codebase rejects
    * elsewhere; money leaving the wallet is still gated.
    */
-  const submitWithdraw = async () => {
+  const submitWithdraw = async (pin?: string, biometricAuthorization?: string) => {
     const amount = parseFloat(withdrawAmount);
     if (!Number.isFinite(amount) || amount <= 0) {
       setActionError('Enter a valid amount.');
@@ -382,10 +383,21 @@ export default function CardDetailScreen() {
     }
     setBusy(true);
     setActionError('');
+    setPinError('');
     try {
       const result = await api.post<WithdrawResult>(
         `/api/cards/${cardId}/withdraw`,
-        isUsd ? { amountUsd: amount } : { amountNgn: amount },
+        {
+          ...(isUsd ? { amountUsd: amount } : { amountNgn: amount }),
+          /*
+           * The PIN travels WITH the withdrawal, never verified separately first.
+           * The server checks it once, as part of the debit — see `requirePinForDebit`
+           * on the route. A client-side pre-check would be the exact thing that was
+           * wrong here before, in reverse.
+           */
+          ...(pin ? { pin } : {}),
+          ...(biometricAuthorization ? { biometricAuthorization } : {}),
+        },
         /*
          * An idempotency key, which this call did not send.
          * A withdrawal is a debit against a card balance, and a customer who taps twice on
@@ -831,6 +843,7 @@ export default function CardDetailScreen() {
     fund: 'Fund Card',
     'fund-pin': 'Fund Card',
     withdraw: 'Withdraw to Wallet',
+    'withdraw-pin': 'Withdraw to Wallet',
     'reveal-pin': 'Card Details',
     settings: 'Card Settings',
     'card-pin': 'Card PIN',
@@ -854,6 +867,7 @@ export default function CardDetailScreen() {
     setActionError('');
     resetPinState();
     if (mode === 'fund-pin') { setMode('fund'); return; }
+    if (mode === 'withdraw-pin') { setMode('withdraw'); return; }
     if (mode === 'detail') { router.back(); return; }
     /*
      * The card-PIN flow steps BACKWARDS through its own stages rather than
@@ -1430,9 +1444,17 @@ export default function CardDetailScreen() {
                 ) : null}
 
                 {/*
-                  No PIN. The money returns to the customer's own wallet and the
-                  server does not gate this route — a prompt here would be a check
-                  nothing verifies.
+                  ── AND NOW IT DOES ASK FOR A PIN ──────────────────────────────────
+                  The note that used to sit here said the opposite: no PIN, because the
+                  money returns to the customer's own wallet and the server did not gate
+                  the route, so a prompt would have been a check nothing verified. Both
+                  halves of that were true at the time.
+
+                  The server gates it now — `requirePinForDebit(getUserId,
+                  "card_withdraw")` — so the prompt is real. A card withdrawal is a money
+                  movement with an FX leg and a fee, and on this codebase it is the action
+                  that produced reversal debt when an issuer clawed it back; "it only goes
+                  to their own wallet" was never the whole story.
                 */}
                 <Text style={[styles.fxNote, { color: colors.mutedForeground }]}>
                   This moves money from your card back to your PulsePay wallet.
@@ -1445,14 +1467,44 @@ export default function CardDetailScreen() {
                   </View>
                 ) : null}
 
+                {/*
+                  Continue, not Withdraw. The button no longer moves money — it takes the
+                  customer to the PIN, which is what authorises the withdrawal. Naming it
+                  "Withdraw to Wallet" while it opens a PIN step would misstate what the
+                  tap does, on the one screen where that matters.
+                */}
                 <Button
-                  title="Withdraw to Wallet"
+                  title="Continue"
                   variant="outline"
                   size="lg"
-                  loading={busy}
-                  onPress={submitWithdraw}
+                  onPress={() => {
+                    const amount = parseFloat(withdrawAmount);
+                    if (!Number.isFinite(amount) || amount <= 0) {
+                      setActionError('Enter a valid amount.');
+                      return;
+                    }
+                    resetPinState();
+                    setMode('withdraw-pin');
+                  }}
                 />
               </>
+            )}
+
+            {/* ── WITHDRAW: PIN ── */}
+            {mode === 'withdraw-pin' && (
+              <PinStepUp
+                summary={
+                  isUsd && withdrawPreview.data?.conversion
+                    ? `Move ${formatCardAmount(withdrawAmountNum, 'USD')} from your card ending ${last4} to your wallet — ${formatCardAmount(withdrawPreview.data.conversion.amountNgn, 'NGN')}.`
+                    : `Move ${formatCardAmount(withdrawAmountNum, card?.currency ?? 'NGN')} from your card ending ${last4} to your wallet.`
+                }
+                onComplete={(pin) => submitWithdraw(pin)}
+                biometricScope="card_withdraw"
+                onBiometricAuthorized={(nonce) => submitWithdraw(undefined, nonce)}
+                error={pinError}
+                loading={busy}
+                attemptsLeft={attemptsLeft}
+              />
             )}
 
             {/* ── CARD SETTINGS ── */}

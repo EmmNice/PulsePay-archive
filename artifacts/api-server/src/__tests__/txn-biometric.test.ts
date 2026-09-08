@@ -48,8 +48,8 @@ function stripComments(text: string): string {
 }
 
 describe("scope", () => {
-  it("is a fixed, named list — transfer, card_fund, card_reveal, card_terminate", () => {
-    expect(TXN_BIOMETRIC_SCOPES).toEqual(["transfer", "card_fund", "card_reveal", "card_terminate"]);
+  it("is a fixed, named list — transfer, card_fund, card_withdraw, card_reveal, card_terminate", () => {
+    expect(TXN_BIOMETRIC_SCOPES).toEqual(["transfer", "card_fund", "card_withdraw", "card_reveal", "card_terminate"]);
   });
 
   it("rejects anything not on the list, including an empty string and a lookalike", () => {

@@ -39,8 +39,8 @@ function stripComments(text: string): string {
 }
 
 describe("scope", () => {
-  it("matches the mobile scope set — transfer, card_fund, card_reveal, card_terminate", () => {
-    expect(WEBAUTHN_SCOPES).toEqual(["transfer", "card_fund", "card_reveal", "card_terminate"]);
+  it("matches the mobile scope set — transfer, card_fund, card_withdraw, card_reveal, card_terminate", () => {
+    expect(WEBAUTHN_SCOPES).toEqual(["transfer", "card_fund", "card_withdraw", "card_reveal", "card_terminate"]);
   });
 
   it("rejects anything not on the list", () => {

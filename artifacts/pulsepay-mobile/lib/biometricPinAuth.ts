@@ -49,7 +49,17 @@ import { biometricLabel as labelFor, type BiometricKind, type MobileOs } from ".
  * api-server's biometricPin.ts — kept as a literal union rather than imported,
  * since the mobile bundle does not (and must not) depend on server source.
  */
-export type TxnBiometricScope = "transfer" | "card_fund" | "card_reveal" | "card_terminate";
+/*
+ * Kept identical to `TXN_BIOMETRIC_SCOPES` in the server's `biometricPin.ts`, which
+ * explains why `card_withdraw` is its own scope rather than part of `card_fund`: a grant
+ * minted to put money ONTO a card must not authorise taking it off again.
+ */
+export type TxnBiometricScope =
+  | "transfer"
+  | "card_fund"
+  | "card_withdraw"
+  | "card_reveal"
+  | "card_terminate";
 
 const TOKEN_KEY = "pulsepay_txn_biometric_token";
 /** The non-secret "should we offer the button" flag — from the shared key registry. */
