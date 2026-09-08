@@ -13,6 +13,7 @@ import { users } from "@workspace/db";
 import { passwordResetTokens, activeSessions, contactVerifications } from "@workspace/db";
 import { eq, and, gt, lt, sql } from "drizzle-orm";
 import { storage } from "./storage";
+import { emailConfig } from "./email/config.js";
 import { sendEmail, emailDeliverable, otpEmailHtml, passwordResetEmailHtml, loginAlertEmailHtml, passwordChangedEmailHtml, accountClosureRequestedEmailHtml } from "./email";
 import { sendSms, smsOtp, smsLoginAlert, smsPasswordChanged, smsAccountLocked } from "./sms";
 import { authLimiter, registrationLimiter, otpLimiter, requireRecentActivity, describeSessionDevice } from "./security";
@@ -1599,6 +1600,7 @@ export function registerLocalAuthRoutes(app: Express) {
         const time = new Date().toLocaleString("en-NG", { timeZone: "Africa/Lagos" });
         if (user.email) {
           sendEmail({
+            from: emailConfig.securityFrom,
             to: user.email,
             subject: "New Sign-In to Your PulsePay Account",
             html: loginAlertEmailHtml(user.firstName || "there", ua, ip, time),
@@ -2569,6 +2571,7 @@ export function registerLocalAuthRoutes(app: Express) {
       if (emailDeliverable()) {
         await sendEmail({
           to: user.email!,
+          from: emailConfig.securityFrom,
           subject: "Reset your PulsePay password",
           html: passwordResetEmailHtml(user.firstName || "there", resetLink),
         });
@@ -2695,7 +2698,7 @@ export function registerLocalAuthRoutes(app: Express) {
         resetEmail = resetUser?.email ?? null;
         if (resetUser?.email) {
           const time = new Date().toLocaleString("en-NG", { timeZone: "Africa/Lagos" });
-          sendEmail({ to: resetUser.email, subject: "Your PulsePay Password Was Changed", html: passwordChangedEmailHtml(resetUser.firstName || "there", time, "Password Reset Link") }).catch(() => {});
+          sendEmail({ to: resetUser.email, from: emailConfig.securityFrom, subject: "Your PulsePay Password Was Changed", html: passwordChangedEmailHtml(resetUser.firstName || "there", time, "Password Reset Link") }).catch(() => {});
         }
       } catch {}
 
@@ -3092,6 +3095,7 @@ export function registerLocalAuthRoutes(app: Express) {
         const when = effectiveAt.toLocaleString("en-NG", { timeZone: "Africa/Lagos", dateStyle: "long" });
         sendEmail({
           to: user.email,
+          from: emailConfig.securityFrom,
           subject: "Your PulsePay account is scheduled to close",
           html: accountClosureRequestedEmailHtml(user.firstName || "there", when),
         }).catch(() => {});

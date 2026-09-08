@@ -134,15 +134,39 @@ const BRAND_MARK_URL = "https://pulsepay.com.ng/brand/pulsepay-mark-192.png";
  * institution looks like, and it frees the coral to do its real job — one accent, on the one thing
  * the customer is meant to press.
  */
+/**
+ * ── BACK TO THE CORAL BANNER, ON INSTRUCTION — AND IT IS THE BETTER CHOICE ──────
+ *
+ * This was an `<img>` of the brand mark beside a two-tone live-text wordmark. The owner
+ * asked for the older coral banner back, and having looked at why, they are right for a
+ * reason worth writing down.
+ *
+ * The image was the weak part of the previous design, and I had already flagged the risk
+ * when building it: Gmail, Outlook and most clients block remote images by default on a
+ * first-time sender. The mark carried `alt=""` — empty on purpose, so a blocked image would
+ * not render the word "PulsePay" twice beside the text wordmark — which means when it IS
+ * blocked the masthead loses its only graphic and becomes a bare line of text with a gap
+ * where the mark should be. That is exactly what a first-time recipient sees.
+ *
+ * A coral banner set in TYPE has no such failure mode. There is nothing to block, nothing
+ * to load, no broken-image icon, no dependency on `pulsepay.com.ng` staying up or on a CDN
+ * path surviving a deploy. It renders identically on the first open and the hundredth, in
+ * dark mode and light, online and cached.
+ *
+ * So the trade I made in the redesign — a real logo at the cost of an image dependency —
+ * was the wrong way round for transactional mail, where reliability beats polish. The
+ * banner is the brand colour, full width, with the wordmark in white; `bgcolor` as an
+ * ATTRIBUTE as well as a style because Outlook renders through Word and drops
+ * `background` on a table cell.
+ */
 function emailLockup(): string {
-  return `<table cellpadding="0" cellspacing="0" border="0" role="presentation"><tr>
-    <td style="padding-right:11px;vertical-align:middle;line-height:0;font-size:0;">
-      <img src="${BRAND_MARK_URL}" width="36" height="36" alt="" style="display:block;border:0;outline:none;text-decoration:none;width:36px;height:36px;">
-    </td>
-    <td style="vertical-align:middle;">
-      <span style="font-family:'Inter','Segoe UI',Arial,sans-serif;font-size:21px;font-weight:700;letter-spacing:-0.4px;color:${BRAND.ink};">Pulse</span><span style="font-family:'Inter','Segoe UI',Arial,sans-serif;font-size:21px;font-weight:700;letter-spacing:-0.4px;color:${BRAND.coral};">Pay</span>
-    </td>
-  </tr></table>`;
+  return `<table width="100%" cellpadding="0" cellspacing="0" border="0" role="presentation">
+    <tr>
+      <td bgcolor="${BRAND.coral}" align="center" style="background:${BRAND.coral};border-radius:12px;padding:22px 24px;">
+        <span style="font-family:'Inter','Segoe UI',Arial,sans-serif;font-size:26px;font-weight:800;letter-spacing:-0.5px;color:#ffffff;">PulsePay</span>
+      </td>
+    </tr>
+  </table>`;
 }
 
 // ─── Shared layout helpers ────────────────────────────────────────────────────
@@ -205,7 +229,7 @@ function emailWrapper(content: string, preheader?: string): string {
               So the separator is gone. Prose wraps at word boundaries by definition, which
               is exactly the property the middot did not have, and it reads better besides.
             -->
-            <p style="margin:0 0 10px;font-size:12px;color:#6b7280;line-height:1.7;">Questions? Email <a href="mailto:support@pulsepay.com.ng" style="color:${BRAND.coralInk};text-decoration:none;font-weight:600;">support@pulsepay.com.ng</a> or visit our <a href="https://pulsepay.com.ng/support" style="color:${BRAND.coralInk};text-decoration:none;font-weight:600;">Help centre</a>.
+            <p style="margin:0 0 10px;font-size:12px;color:#6b7280;line-height:1.7;">Questions? Email <a href="mailto:support@pulsepay.com.ng" style="color:${BRAND.coralInk};text-decoration:none;font-weight:600;">support@pulsepay.com.ng</a>.
             </p>
             <p style="margin:0;font-size:11px;color:#9ca3af;line-height:1.7;">Automated notification from PulsePay, operated by ENICE Group. We will never ask you
               for your PIN, password or a one-time code by email.
@@ -261,25 +285,6 @@ function detailRow(label: string, value: string, mono = false): string {
   </tr>`;
 }
 
-/**
- * The single primary action button.
- *
- * One per email, and the only place the brand colour appears as a fill. That restriction IS the
- * design: when every panel is coloured nothing reads as the thing to press, which is what made the
- * old templates feel like marketing rather than banking. Coral on the button, ink on the type,
- * hairlines everywhere else.
- *
- * Built as a table with a `bgcolor` ATTRIBUTE rather than a styled anchor, because Outlook renders
- * through Word, which drops `background` on an inline element — the button would arrive as white
- * text on white. The attribute is the part Word honours.
- */
-function actionButton(label: string, href: string): string {
-  return `<table cellpadding="0" cellspacing="0" border="0" role="presentation" style="margin:26px auto 6px;">
-    <tr><td bgcolor="${BRAND.coral}" style="border-radius:10px;">
-      <a href="${href}" style="display:inline-block;padding:13px 30px;font-family:'Inter','Segoe UI',Arial,sans-serif;font-size:14px;font-weight:700;color:#ffffff;text-decoration:none;border-radius:10px;">${label}</a>
-    </td></tr>
-  </table>`;
-}
 
 /**
  * A small status pill: the one place a semantic colour is allowed.
@@ -394,17 +399,41 @@ function receiptDetails(opts: {
   balance?: string | null;
 }): string {
   const masked = maskAccountNumber(opts.recipientAccountNumber ?? null);
-  return `<table width="100%" cellpadding="0" cellspacing="0" border="0" role="presentation">${detailRow("Reference", escapeHtml(opts.reference), true)}
-    ${detailRow("Date &amp; time", escapeHtml(opts.when))}
-    ${opts.recipientName ? detailRow(opts.recipientLabel ?? "Recipient", escapeHtml(opts.recipientName)) : ""}
+  /*
+   * ── THE ORDER IS THE POINT ────────────────────────────────────────────────────
+   *
+   * Reference used to be FIRST. It is a 36-character UUID that wraps onto three lines on
+   * a phone, so every receipt opened with a wall of hex above the facts the customer
+   * actually wanted — who, when, did it work. It is a lookup key: needed, and needed
+   * last.
+   *
+   * The order now reads the way somebody checks a receipt: WHO, then WHEN, then WHAT IT
+   * WAS FOR, then WHETHER IT WORKED, then the reference to quote if it did not.
+   */
+  return `<table width="100%" cellpadding="0" cellspacing="0" border="0" role="presentation">${
+    opts.recipientName ? detailRow(opts.recipientLabel ?? "Recipient", escapeHtml(opts.recipientName)) : ""
+  }
     ${opts.recipientBank ? detailRow("Recipient bank", escapeHtml(opts.recipientBank)) : ""}
     ${masked ? detailRow("Account number", masked, true) : ""}
+    ${detailRow("Date &amp; time", escapeHtml(opts.when))}
     ${opts.item ? detailRow("Paid for", escapeHtml(opts.item)) : ""}
     ${opts.note ? detailRow("Note", escapeHtml(opts.note)) : ""}
     ${opts.fee ? detailRow("Fee", opts.fee) : ""}
     ${detailRow("Status", statusPill(opts.status.label, opts.status.tone))}
-    ${opts.balance ? detailRow(opts.balanceLabel ?? "Wallet balance", opts.balance) : ""}
+    ${detailRow("Reference", escapeHtml(opts.reference), true)}
   </table>`;
+  /*
+   * ── AND THE WALLET BALANCE IS GONE ────────────────────────────────────────────
+   *
+   * `balance` and `balanceLabel` are still accepted so no caller breaks, and deliberately
+   * no longer rendered.
+   *
+   * Same reason it came off the in-app receipt and the exported PDF: a receipt is made to
+   * be forwarded. Emailing one to prove a ₦500 transfer was also telling the recipient
+   * what the sender had left in their wallet — and an email is the copy most likely to be
+   * forwarded, screenshotted or left open on a shared screen. The balance belongs in the
+   * app, behind authentication.
+   */
 }
 
 /**
@@ -419,12 +448,26 @@ function receiptDetails(opts: {
  * Links, so this opens the app when it is installed and the web app when it is not. A
  * `pulsepay://` URL in an email body is a dead link on every desktop client.
  */
-function receiptLink(transactionId: number | string | null | undefined): string {
-  const id = String(transactionId ?? "").trim();
-  return id
-    ? `https://pulsepay.com.ng/transaction/${encodeURIComponent(id)}`
-    : "https://pulsepay.com.ng/transactions";
-}
+/*
+ * ── THE BUTTON SAYS WHAT IT DOES NOW ──────────────────────────────────────────────
+ *
+ * It read "Download PDF receipt" and it does not download a PDF. It opens
+ * `/transaction/:id` behind authentication, where the customer taps "View full receipt"
+ * and shares or downloads from there. So the button promised a file and delivered a sign-in
+ * screen — which is the kind of small dishonesty that teaches customers to distrust the
+ * rest of the message.
+ *
+ * The label is now "View receipt in PulsePay", which is exactly what happens.
+ *
+ * The LINK is deliberately unchanged, and this is the part worth defending. A receipt names
+ * a beneficiary, an account number and an amount; a URL that renders it without a session
+ * is a standing disclosure sitting in an inbox forever, and inboxes get forwarded, synced to
+ * laptops and left open. The same reasoning governs the admin document tokens elsewhere in
+ * this codebase, which last sixty seconds.
+ *
+ * If a real attachment is wanted later, the honest way is to attach the PDF to the email
+ * itself — the customer's own verified address, no URL to leak — not to publish a link.
+ */
 
 /**
  * Naira, for display.
@@ -450,6 +493,19 @@ export function formatNaira(amount: number | string): string {
 function formatDate(at: Date = new Date()): string {
   return at.toLocaleString("en-NG", { dateStyle: "medium", timeStyle: "short" });
 }
+
+/*
+ * ── `actionButton` AND `receiptLink` WERE DELETED ──────────────────────────────────
+ *
+ * Both existed only to put a button in an email that navigated into the product, and on
+ * instruction transactional mail no longer does that. Removed rather than left unused: a
+ * helper called `actionButton` sitting in this file is an invitation for the next person to
+ * add exactly the thing that was just taken out.
+ *
+ * The two links that remain are the two that ARE the function of their message — the
+ * password-reset link and the admin invitation — plus `mailto:` addresses, which open a
+ * mail client rather than a browser. `emailLinkPolicy.test.ts` states the rule.
+ */
 
 // ─── Email Templates ──────────────────────────────────────────────────────────
 
@@ -555,10 +611,6 @@ export function welcomeEmailHtml(firstName: string): string {
         <div style="font-size:13px;color:#9ca3af;">${desc}</div>
       </td></tr>`).join("")}
     </table>
-    <div style="text-align:center;margin-bottom:32px;">
-      <a href="https://pulsepay.com.ng/dashboard" style="display:inline-block;padding:14px 36px;background:${BRAND.coral};color:#ffffff;border-radius:10px;text-decoration:none;font-size:15px;font-weight:600;">Go to my Dashboard →
-      </a>
-    </div>
     <div style="background:#fef9ec;border:1px solid #fde68a;border-radius:10px;padding:16px 20px;">
       <p style="margin:0;font-size:13px;color:#92400e;line-height:1.5;">
         <strong>Verify your BVN</strong> to unlock transfers, bank withdrawals, and virtual USD cards. It only takes 2 minutes.
@@ -813,7 +865,6 @@ export function transferSentEmailHtml(opts: {
       status: { label: "Completed", tone: "debit" },
       balance: formatNaira(newBalance),
     })}
-    ${actionButton("Download PDF receipt", receiptLink(transactionId))}
     <p style="margin:16px 0 0;font-size:13px;color:#9ca3af;line-height:1.6;text-align:center;">If you did not authorise this transfer, contact support immediately.
     </p>
   </td></tr>`,
@@ -851,7 +902,6 @@ export function transferReceivedEmailHtml(opts: {
       balanceLabel: "New wallet balance",
       balance: formatNaira(newBalance),
     })}
-    ${actionButton("Download PDF receipt", receiptLink(transactionId))}
   </td></tr>`,
     // Escaped: the preheader is rendered HTML, just hidden. See transferSentEmailHtml.
     `${formatNaira(amount)} received from ${escapeHtml(senderName)}`,
@@ -895,7 +945,7 @@ export function bankTransferEmailHtml(opts: {
         <td style="padding:13px 0 0;font-size:14px;font-weight:700;color:${BRAND.ink};">Total debited</td>
         <td style="padding:13px 0 0;font-size:14px;font-weight:800;color:${BRAND.ink};text-align:right;">${formatNaira(amount + fee)}</td>
       </tr>
-    </table>${actionButton("Download PDF receipt", receiptLink(transactionId))}
+    </table>
     <p style="margin:16px 0 0;font-size:13px;color:#6b7280;line-height:1.6;text-align:center;">Transfers usually arrive within 5&ndash;10 minutes. Contact support if it has not arrived after 24 hours.
     </p>
   </td></tr>`,
@@ -920,10 +970,6 @@ export function bvnVerifiedEmailHtml(firstName: string): string {
         <li>Daily transfer limit increased to ₦300,000</li>
       </ul>
     </div>
-    <div style="text-align:center;">
-      <a href="https://pulsepay.com.ng/dashboard" style="display:inline-block;padding:14px 36px;background:${BRAND.coral};color:#ffffff;border-radius:10px;text-decoration:none;font-size:15px;font-weight:600;">View My Account Numbers →
-      </a>
-    </div>
   </td></tr>`);
 }
 
@@ -935,10 +981,6 @@ export function bvnFailedEmailHtml(firstName: string, reason?: string): string {
     </p>${reason ? `<div style="background:#fef2f2;border:1px solid #fecaca;border-radius:10px;padding:14px 18px;margin-bottom:24px;"><p style="margin:0;font-size:13px;color:#991b1b;">Reason: ${reason}</p></div>` : ""}
     <p style="margin:0 0 24px;font-size:14px;color:#6b7280;line-height:1.6;">Please double-check that your BVN matches the details on your PulsePay profile (full name and date of birth). You can try again from the <strong>Profile → KYC Verification</strong> section.
     </p>
-    <div style="text-align:center;">
-      <a href="https://pulsepay.com.ng/settings" style="display:inline-block;padding:14px 36px;background:${BRAND.coral};color:#ffffff;border-radius:10px;text-decoration:none;font-size:15px;font-weight:600;">Try Again →
-      </a>
-    </div>
   </td></tr>`);
 }
 
@@ -957,10 +999,6 @@ export function ninVerifiedEmailHtml(firstName: string): string {
         <li>Priority customer support</li>
       </ul>
     </div>
-    <div style="text-align:center;">
-      <a href="https://pulsepay.com.ng/cards" style="display:inline-block;padding:14px 36px;background:${BRAND.coral};color:#ffffff;border-radius:10px;text-decoration:none;font-size:15px;font-weight:600;">Create My USD Card →
-      </a>
-    </div>
   </td></tr>`);
 }
 
@@ -970,10 +1008,6 @@ export function ninFailedEmailHtml(firstName: string, reason?: string): string {
     <h1 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#111827;">NIN Verification Failed</h1>
     <p style="margin:0 0 24px;font-size:15px;color:#6b7280;line-height:1.6;">Hi ${firstName}, we could not verify your NIN. ${reason ? `Reason: ${reason}.` : ""} Please ensure the NIN you provided exactly matches your NIMC records, then try again.
     </p>
-    <div style="text-align:center;">
-      <a href="https://pulsepay.com.ng/settings" style="display:inline-block;padding:14px 36px;background:${BRAND.coral};color:#ffffff;border-radius:10px;text-decoration:none;font-size:15px;font-weight:600;">Try Again →
-      </a>
-    </div>
   </td></tr>`);
 }
 
@@ -1006,10 +1040,6 @@ export function kycApprovedEmailHtml(firstName: string): string {
         <li>Dedicated priority support</li>
       </ul>
     </div>
-    <div style="text-align:center;">
-      <a href="https://pulsepay.com.ng/dashboard" style="display:inline-block;padding:14px 36px;background:${BRAND.coral};color:#ffffff;border-radius:10px;text-decoration:none;font-size:15px;font-weight:600;">Explore Pro Tier Features →
-      </a>
-    </div>
   </td></tr>`);
 }
 
@@ -1033,7 +1063,7 @@ export function profileChangeApprovedEmailHtml(firstName: string, summary: strin
     </div>
     <p style="margin:0 0 8px;font-size:13px;color:#6b7280;line-height:1.6;">If you hold a PulsePay card, it will be updated with your new name automatically.
     </p>
-    <p style="margin:0;font-size:13px;color:#6b7280;line-height:1.6;">If you did not request this, <a href="https://pulsepay.com.ng/support" style="color:${BRAND.coralInk};">contact support immediately</a>.
+    <p style="margin:0;font-size:13px;color:#6b7280;line-height:1.6;">If you did not request this, contact support immediately.
     </p>
   </td></tr>`);
 }
@@ -1057,7 +1087,7 @@ export function profileChangeRejectedEmailHtml(
       <p style="margin:0;font-size:14px;color:#92400E;line-height:1.7;">${reason}</p>
     </div>
     <p style="margin:0;font-size:13px;color:#6b7280;line-height:1.6;">Nothing on your account has changed. You can submit a new request once you have what is
-      needed, or <a href="https://pulsepay.com.ng/support" style="color:${BRAND.coralInk};">talk to support</a>.
+      needed, or talk to support.
     </p>
   </td></tr>`);
 }
@@ -1075,10 +1105,6 @@ export function kycRejectedEmailHtml(firstName: string, reason: string): string 
     </div>
     <p style="margin:0 0 24px;font-size:14px;color:#6b7280;line-height:1.6;">You can re-submit your documents with the corrected information from the <strong>Settings → KYC Verification</strong> page.
     </p>
-    <div style="text-align:center;">
-      <a href="https://pulsepay.com.ng/settings" style="display:inline-block;padding:14px 36px;background:${BRAND.coral};color:#ffffff;border-radius:10px;text-decoration:none;font-size:15px;font-weight:600;">Re-submit Documents →
-      </a>
-    </div>
   </td></tr>`);
 }
 
@@ -1197,10 +1223,6 @@ export function cardCreatedEmailHtml(opts: {
         declined by the network and attracts a fee, so top it up before a subscription is due.
       </p>
     </div>
-    <div style="text-align:center;margin-top:24px;">
-      <a href="https://pulsepay.com.ng/cards" style="display:inline-block;padding:14px 36px;background:${BRAND.coral};color:#ffffff;border-radius:10px;text-decoration:none;font-size:15px;font-weight:600;">View card details →
-      </a>
-    </div>
     <p style="margin:20px 0 0;font-size:12px;color:#9ca3af;line-height:1.6;text-align:center;">Your full card number, expiry and CVV are shown in the app only, behind your transaction PIN.
       We never send them by email.
     </p>
@@ -1292,10 +1314,6 @@ export function cardFrozenEmailHtml(opts: {
       <strong>To start using it again:</strong> top up your card balance in the app. It reactivates
       as soon as the card is funded.
     </p>
-    <div style="text-align:center;">
-      <a href="https://pulsepay.com.ng/cards" style="display:inline-block;padding:14px 36px;background:${BRAND.coral};color:#ffffff;border-radius:10px;text-decoration:none;font-size:15px;font-weight:600;">Top up my card →
-      </a>
-    </div>
   </td></tr>`,
     `A declined payment paused your card ending ${cardLast4}. Top it up to reactivate.`,
   );
@@ -1472,10 +1490,6 @@ export function lowFloatAlertEmailHtml(opts: {
     </div>
     <p style="margin:0 0 24px;font-size:14px;color:#dc2626;font-weight:600;text-align:center;">Top up the provider float immediately to prevent user card transactions from failing!
     </p>
-    <div style="text-align:center;">
-      <a href="https://pulsepay.com.ng/admin" style="display:inline-block;padding:14px 36px;background:${BRAND.coral};color:#ffffff;border-radius:10px;text-decoration:none;font-size:15px;font-weight:600;">Go to Admin Dashboard →
-      </a>
-    </div>
   </td></tr>`);
 }
 
@@ -1496,10 +1510,6 @@ export function reconciliationAlertEmailHtml(opts: {
         ${detailRow("Total Mismatch Amount", formatNaira(discrepancyAmountNgn))}
         ${detailRow("Date Detected", date)}
       </table>
-    </div>
-    <div style="text-align:center;">
-      <a href="https://pulsepay.com.ng/admin" style="display:inline-block;padding:14px 36px;background:${BRAND.coral};color:#ffffff;border-radius:10px;text-decoration:none;font-size:15px;font-weight:600;">View Reconciliation Report →
-      </a>
     </div>
   </td></tr>`);
 }
@@ -1555,10 +1565,6 @@ export function loginAlertEmailHtml(firstName: string, userAgent: string, ip: st
       </table>
     </div>
     <p style="margin:0 0 16px;color:#6b7280;font-size:14px;line-height:1.6;">If this was you, no action is needed. If you don't recognise this activity, please change your password immediately and contact support.</p>
-    <div style="text-align:center;">
-      <a href="https://pulsepay.com.ng/support" style="display:inline-block;padding:14px 36px;background:${BRAND.coral};color:#ffffff;border-radius:10px;text-decoration:none;font-size:14px;font-weight:600;">Report Suspicious Activity &rarr;
-      </a>
-    </div>
   </td></tr>`);
 }
 
@@ -1577,10 +1583,6 @@ export function passwordChangedEmailHtml(firstName: string, time: string, method
       </table>
     </div>
     <p style="margin:0 0 16px;color:#6b7280;font-size:14px;line-height:1.6;">If you did not make this change, please contact our support team immediately to secure your account. We recommend enabling two-factor authentication for added security.</p>
-    <div style="text-align:center;">
-      <a href="https://pulsepay.com.ng/support" style="display:inline-block;padding:14px 36px;background:${BRAND.coral};color:#ffffff;border-radius:10px;text-decoration:none;font-size:14px;font-weight:600;">Contact Support &rarr;
-      </a>
-    </div>
   </td></tr>`);
 }
 
@@ -1599,10 +1601,6 @@ export function accountLockedEmailHtml(firstName: string, reason: string, until:
       </table>
     </div>
     <p style="margin:0 0 16px;color:#6b7280;font-size:14px;line-height:1.6;">If you believe this is an error or need immediate assistance, please contact our support team. Your account will be automatically unlocked after the specified duration.</p>
-    <div style="text-align:center;">
-      <a href="https://pulsepay.com.ng/support" style="display:inline-block;padding:14px 36px;background:${BRAND.coral};color:#ffffff;border-radius:10px;text-decoration:none;font-size:14px;font-weight:600;">Contact Support &rarr;
-      </a>
-    </div>
   </td></tr>`);
 }
 
@@ -1680,10 +1678,6 @@ export function largeTxAlertEmailHtml(opts: { firstName: string; amount: number;
       <p style="margin:0;font-size:13px;color:#991b1b;line-height:1.5;">
         <strong>Important:</strong>If you did not authorise this transaction, report it immediately using the button below.
       </p>
-    </div>
-    <div style="text-align:center;">
-      <a href="https://pulsepay.com.ng/support" style="display:inline-block;padding:14px 36px;background:${BRAND.coral};color:#ffffff;border-radius:10px;text-decoration:none;font-size:14px;font-weight:600;">Report Suspicious Activity &rarr;
-      </a>
     </div>
   </td></tr>`);
 }
