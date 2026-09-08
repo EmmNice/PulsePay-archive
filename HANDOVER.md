@@ -1,6 +1,148 @@
 # HANDOVER — read this first
 
-Last updated: 2026-09-05. Written by the agent who did the work below, for whoever picks it up.
+Last updated: 2026-09-08. Written for whoever picks this up next.
+
+---
+
+## 0. CURRENT STATE — 2026-09-08
+
+`main` is at the merge of **PR #437**. Working tree clean. `pnpm run verify` green (8 stages,
+~155s). Server and web deploy from `main` automatically; **mobile needs `eas update` — see §1.**
+
+Latest mobile OTA published: `01a080bd` (runtime `1.0.0(22)`, channel `preview`).
+
+### Shipped today (#430 – #437)
+
+| PR | What |
+|---|---|
+| #430 | Visa card face, PIN parity on both transfer screens, PIN on card controls |
+| #431 | Tier 2 keeps the address it collects; postcode asked there; every card eligibility state surfaced |
+| #432 | Transaction PIN required to issue a card (`card_create` scope) |
+| #433 | Per-scheme card faces |
+| #434 | Transaction PIN before the card section opens |
+| #435 | **Hotfix** — PIN gate was starving the money routes; sub-$1 card withdrawals refused up front |
+| #436 | One PIN prompt everywhere (card screens now match transfers) |
+| #437 | Card faces reassigned; Fin resets on every sign-in; card traces stop reporting lost money; admin fee tiers renamed |
+
+### Two things worth internalising before changing anything
+
+**`financialLimiter` is ONE SHARED BUCKET — 10 requests/minute across every money route.**
+Adding it to a frequently-called endpoint starves funding, withdrawal and transfers. This
+happened: the card-section PIN gate calls `/api/pin/verify` on every entry to the Cards tab, and
+with the shared limiter attached, browsing cards exhausted the money allowance. It presented as
+"the PIN screen is not responding". `/api/pin/verify` now has its own `pinVerifyLimiter`
+(30 / 5 min). Never put a view-level or high-traffic endpoint in the `financial` bucket.
+
+**Tests that assert one code path pass while another is broken.** Three defects today shipped
+past green tests for exactly this reason: the Fin reset was only in the password login path, the
+chip rule encoded a brand instead of a rule, and the two PIN keypads were asserted separately
+rather than against each other. Prefer assertions that compare implementations, or that count
+call sites, over ones that check a string exists somewhere.
+
+---
+
+## 0a. REMAINING WORK, IN ORDER
+
+Everything below is specified, not started. Numbered in the order the product owner wants it.
+
+### 1. Bills: persist the failure reason, and stop lying to the customer
+
+**This is the highest-value item and it answers an open question from the owner.**
+
+Two DStv payments failed and were auto-refunded (`transactions` 127 and 129, 2026-09-08).
+The owner asked why, and the record cannot say:
+
+```
+transactions 129: type=cable status=refunded
+  bill_provider  NULL   provider_status NULL
+  gateway_transaction_reference NULL   reconciliation_note NULL
+security_events  — nothing about the payment
+```
+
+The provider's message *is* returned and *is* passed to
+`recordBillOutcome(provider, status, message)` in `src/bills/providerHealth.ts:120`. That function
+writes it to an **in-memory circuit-breaker entry** (`entry(provider)`) and discards it. It does
+not survive a restart and never reaches the ledger.
+
+Do NOT assume the smartcard numbers were invalid — the owner states they are documented test
+numbers that verify with a name, and an earlier assumption to the contrary was wrong.
+
+Work:
+- Persist the provider's verdict and message on the transaction (`provider_status`,
+  `reconciliation_note`, `bill_provider`) on every terminal outcome, in all three `deliverBill`
+  implementations (`src/bills.ts:193`, `src/flutterwave-bills.ts:193`, `src/psb-bills.ts:590`).
+- Emit a security event on a refunded bill so there is a durable trail.
+- Client: the result screen sits on "Payment in progress" forever. It must poll the
+  transaction and show refunded/failed. Screens: the bill success/result screen used by
+  cable — see the `PurchaseResult` component and `app/cable.tsx`.
+- Then re-run a DStv payment and read the recorded reason. That is the only way to answer
+  the owner's actual question.
+
+### 2. Separate USD→NGN FX configuration
+
+Today one wholesale rate + one spread serves both directions. Verified live: funding applies
+`1400 × 1.015 = ₦1,421/$`, withdrawal applies `1400 × 0.985 = ₦1,379/$`. Both correct, but the
+owner wants the card→wallet direction configured independently.
+
+Also a real data gap: **funding rows record `fx_rate`, `fx_base_rate` and `fx_markup_rate` as
+NULL** while withdrawal rows record them (`card_transactions` 13 vs 14). That is why the spread
+looks unapplied in the records. Fix both together.
+
+Touch points: `src/cards/fx.ts` (`getFxConfig`, `quoteNgnToUsd`, `quoteUsdToNgn`), the FX
+Configuration panel in the admin console, and wherever the funding `card_transactions` row is
+inserted.
+
+### 3. Admin email broadcast
+
+Not started. Requires: audience selection, preview, test send, throttled batching through the
+existing email outbox (`src/email/worker.ts`, `drainEmailOutbox`), unsubscribe handling, and an
+audit trail. Note the existing email rules: **no product links in emails** (only expiring
+single-use `resetLink`/`inviteLink` and `mailto:`), and security mail sends from
+`emailConfig.securityFrom`.
+
+### 4. Cleanup sweep
+
+- Remove agent/author names from comments and docs.
+- Move hardcoded values into configuration where they are policy rather than provider fact.
+  Note `CARD_WITHDRAWAL_MINIMUM_USD = 1` in `src/routes/routes.ts` is a **provider** constant
+  (Swerv refuses less than $1, learned from a live refusal) — document it, do not make it
+  admin-editable, or an admin can set a value the issuer will reject.
+
+### 5. Three documents
+
+`docs/PULSEPAY_PRD.md`, `docs/SECURITY.md`, `docs/ARCHITECTURE.md`. Write these **last**, so they
+describe the finished system. Useful existing material: `docs/deployments.md` (the two
+deployments and why `APP_TARGET` is committed inline), `.kiro/steering/go-live-checklist.md`.
+
+---
+
+## 0b. PROVIDER FACTS CONFIRMED BY SWERV (2026-09-08)
+
+Relayed by the owner, and all three already match the code:
+
+- Merchants are identified by **MID**. `card_transactions.merchant_mid` exists and is populated.
+- **Merchant blacklisting is not yet available** — they are "extending the capability".
+  `SwervAdapter.revokeMerchantToken` throws `UnsupportedOperationError`, and the server derives
+  `supportsMerchantTokens` so the Connected Subscriptions row is hidden on Swerv cards. When
+  Swerv ship it: implement the adapter method and the flag flips the existing UI on, on both
+  clients. No UI work needed.
+- Card management available now is **freeze, unfreeze, terminate** — all three live.
+- There is **no PIN-management API for USD cards**, so the card PIN is naira-only. Enforced via
+  `issuerHoldsPin` (`cardPinSupported({ currency, issuedBy })`); the client checks
+  `=== false` so a mid-deploy response cannot hide a working feature.
+
+## 0c. STILL OWNER-OWNED (not code)
+
+- Rotate the Expo, Railway and Swerv credentials that were pasted into chat.
+- `SWERV_BASE_URL` unset → defaults to **Swerv sandbox** with no warning. Same for
+  `VTPASS_BASE_URL` → VTpass sandbox. **Both matter for item 1 above**: a sandbox biller may be
+  the reason the DStv vend failed.
+- Make replies to `security@pulsepay.com.ng` reach a human.
+- Restore admin balance controls at go-live.
+
+---
+
+Original handover from 2026-09-05 follows.
 
 > **Update, same day.** §4a (bearer auth) and §4b (Security screen) are both **done and merged
 > to `main`** — PR #326 and PR #327. Real device names, the one part of §4b that looked blocked,
