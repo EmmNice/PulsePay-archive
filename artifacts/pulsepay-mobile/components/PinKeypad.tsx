@@ -95,20 +95,45 @@ export function PinKeypad({
 
   return (
     <View style={styles.wrap}>
-      <View style={styles.dots}>
+      {/*
+        ── THE SAME INDICATOR THE TRANSFER AND BILL SHEETS USE ────────────────────────
+        
+        This was four 14px hollow circles. `CheckoutSheet` — the bank transfer, the
+        PulsePay-to-PulsePay transfer and all four bill flows — has always drawn 54×60
+        rounded boxes with a dot inside instead, so the same four digits were being asked
+        for in two visibly different ways depending on which screen you were on.
+        
+        Reported bluntly: the card PIN screens look "static" and not like the normal
+        transaction PIN. That is exactly right, and the circles were the difference.
+        
+        Worth noting how this survived: `PinStepUp`'s own docblock argues at length that
+        moving to `PinKeypad` made it match Bank Transfer, because Bank Transfer "goes
+        through `CheckoutSheet` and therefore `PinKeypad`". It does not — `CheckoutSheet`
+        carries a private copy of the keypad. The two are otherwise byte-identical in
+        behaviour (same rows, same pressed state, same delete glyph), so the belief was
+        almost true, and the one place they diverged was the part a customer actually sees.
+        
+        The values below are `CheckoutSheet`'s, matched deliberately rather than
+        approximately: 54×60, radius 14, 1.5 border, a 12px dot, and a faint primary wash
+        behind a filled box. `pinPromptsAreIdentical.test.ts` compares the two so they
+        cannot drift apart again.
+      */}
+      <View style={styles.boxes}>
         {Array.from({ length: PIN_LENGTH }).map((_, i) => {
           const filled = i < value.length;
           return (
             <View
               key={i}
               style={[
-                styles.dot,
+                styles.box,
                 {
-                  backgroundColor: filled ? colors.primary : 'transparent',
                   borderColor: error ? colors.destructive : filled ? colors.primary : colors.border,
+                  backgroundColor: filled ? `${colors.primary}14` : colors.card,
                 },
               ]}
-            />
+            >
+              {filled ? <View style={[styles.boxDot, { backgroundColor: colors.primary }]} /> : null}
+            </View>
           );
         })}
       </View>
@@ -167,8 +192,21 @@ const ROWS: readonly string[][] = [
 
 const styles = StyleSheet.create({
   wrap: { gap: 14 },
-  dots: { flexDirection: 'row', justifyContent: 'center', gap: 16 },
-  dot: { width: 14, height: 14, borderRadius: 7, borderWidth: 1.5 },
+  /*
+   * Lifted from `CheckoutSheet` so both prompts are the same object on screen. The `gap` is 14
+   * there against 16 for the old circles, and the boxes are wide enough that the difference is
+   * the correct one — four 54px boxes with 16px gaps overflow a narrow phone.
+   */
+  boxes: { flexDirection: 'row', justifyContent: 'center', gap: 14 },
+  box: {
+    width: 54,
+    height: 60,
+    borderRadius: 14,
+    borderWidth: 1.5,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  boxDot: { width: 12, height: 12, borderRadius: 6 },
   error: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 12.5, textAlign: 'center' },
   keypad: { gap: 10 },
   /* Dimmed rather than unmounted while a PIN is checked, so the sheet does not resize. */

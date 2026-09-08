@@ -135,8 +135,16 @@ describe('an in-sheet PIN never uses the system keyboard', () => {
     // Draws its own keys — no TextInput, therefore no keyboard.
     expect(pad).not.toMatch(/TextInput/);
     expect(pad).toMatch(/export function PinKeypad/);
-    // And the dots, so two callers cannot disagree about how a filled digit looks.
-    expect(pad).toMatch(/styles\.dots/);
+    /*
+     * And the indicator, so two callers cannot disagree about how a filled digit looks.
+     *
+     * This asserted `styles.dots` — four hollow 14px circles. `CheckoutSheet`, which is the
+     * transfer and bill prompt, has always drawn 54×60 boxes with a dot inside, so the same four
+     * digits looked different depending on the screen. Reported as the card PIN looking "static"
+     * beside the normal transaction PIN, which it did. `PinKeypad` now draws the boxes.
+     */
+    expect(pad).toMatch(/styles\.boxes/);
+    expect(pad).toMatch(/styles\.boxDot/);
   });
 
   it('the keypad fires only on the last digit, after the dot is drawn', () => {
