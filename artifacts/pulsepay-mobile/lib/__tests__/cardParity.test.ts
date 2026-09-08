@@ -455,17 +455,33 @@ describe('create-card: the purchase screen', () => {
     }
   });
 
-  it('confirms before charging, and discloses the recurring fee in that confirmation', () => {
+  it('reviews before charging, and discloses the recurring fee in that review', () => {
     /*
      * Creating a card is an immediate non-refundable debit AND it starts a recurring charge.
-     * The CTA must open a confirmation, not fire the mutation — and the confirmation is
-     * where the monthly fee is stated, beside the button that begins it.
+     * The CTA must open a review step, not fire the mutation — and that step is where the
+     * monthly fee is stated, beside the button that begins it.
+     *
+     * ## What changed, and what did not
+     *
+     * Mobile's review used to be an `AppDialog` with the disclosure as prose in its message
+     * body, and this test pinned `confirmAndCreate` and the sentence "monthly maintenance fee
+     * charged every". Both are gone, because the server now requires the transaction PIN for
+     * this debit and the screen moved to `CheckoutSheet` — the same review-and-authorise sheet
+     * the transfers and bill flows use. A sixth bespoke way of asking for the same four digits
+     * is how customers lose the ability to recognise a real prompt.
+     *
+     * The REQUIREMENT is unchanged and is what is asserted: a review step exists, it is not
+     * bypassable, and the recurring commitment is disclosed there. Only its form moved — from a
+     * sentence to a labelled row carrying both the amount and the cadence.
      */
-    expect(createCard).toContain('confirmAndCreate');
-    expect(createCard).toContain('monthly maintenance fee charged every');
+    expect(createCard).toContain('<CheckoutSheet');
+    expect(createCard).toContain('priceRows()');
+    // Amount AND cadence, so "Monthly maintenance" cannot degrade to a bare figure.
+    expect(createCard).toContain("label: 'Monthly maintenance'");
+    expect(createCard).toContain('every ${maintenance.everyDays} days');
     expect(createCard).toMatch(/Confirm & Pay/);
-    expect(createCard).toMatch(/label: 'Cancel'/);
 
+    // Web still uses its own dialog, and still says it in full.
     expect(webCards).toContain('setConfirmCreate');
     expect(webCards).toContain('monthly maintenance fee charged');
     expect(webCards).toMatch(/Confirm & Pay/);
@@ -474,13 +490,30 @@ describe('create-card: the purchase screen', () => {
 
   it('does not let the CTA charge directly', () => {
     // The regression that matters: wiring the button straight back to the mutation removes
-    // the disclosure without removing anything visible.
-    expect(createCard, 'mobile CTA must open the confirmation').toContain(
-      'onPress={confirmAndCreate}',
+    // the disclosure — and now the PIN step — without removing anything visible.
+    expect(createCard, 'mobile CTA must open the review sheet').toContain('setReviewOpen(true)');
+    expect(createCard, 'mobile CTA must not post directly').not.toMatch(
+      /onPress=\{\(\) => void handleCreate\(\)\}/,
     );
     expect(webCards, 'web CTA must open the confirmation').not.toContain(
       'onClick={() => createMutation.mutate()}',
     );
+  });
+
+  it('takes the transaction PIN before charging, on both clients', () => {
+    /*
+     * Added when `POST /api/cards/create` gained `requirePinForDebit`. It was the last money-out
+     * route in the product with no PIN on it — a live session could spend from the wallet and
+     * start a subscription without proving anything.
+     *
+     * Both clients are asserted here because the web app is the one easily forgotten: it is not
+     * the one being demonstrated, and a server gate its client does not feed makes card creation
+     * fail for every web customer.
+     */
+    expect(createCard).toContain('biometricScope="card_create"');
+    expect(createCard).toContain('...(pin ? { pin } : {})');
+    expect(webCards).toContain('input-create-pin');
+    expect(webCards).toContain('...(pin ? { pin } : {})');
   });
 
   it('leaves room for the system navigation bar', () => {

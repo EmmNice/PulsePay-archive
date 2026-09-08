@@ -39,6 +39,12 @@ export type WebauthnScope =
    * off again; see the note on `TXN_BIOMETRIC_SCOPES` in the server's `biometricPin.ts`.
    */
   | "card_withdraw"
+  /*
+   * Issuing a card. Separate from `card_fund` because funding moves the customer's own money
+   * onto a card they already hold, whereas this buys one and enrols them in a recurring
+   * monthly maintenance charge.
+   */
+  | "card_create"
   | "card_reveal"
   | "card_terminate";
 

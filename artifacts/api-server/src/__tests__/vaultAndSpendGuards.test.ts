@@ -288,6 +288,16 @@ describe("spending requires a provisioned funding account", () => {
      */
     const at = ROUTES.indexOf('app.post("/api/cards/create"');
     expect(at).toBeGreaterThan(-1);
-    expect(ROUTES.slice(at, at + 260)).toMatch(/requireFundingAccount\(getUserId\)/);
+    /*
+     * Bounded to the end of the registration LINE, not to a fixed 260 characters.
+     *
+     * The fixed window broke when the chain grew — `financialLimiter` and
+     * `requirePinForDebit(getUserId, "card_create")` were inserted ahead of `idempotent`, pushing
+     * `requireFundingAccount` past character 260 and failing a guard that was still present. A
+     * window that can under-read is also one that can over-read into the next route and pass for
+     * the wrong reason.
+     */
+    const registration = ROUTES.slice(at, ROUTES.indexOf("\n", at));
+    expect(registration).toMatch(/requireFundingAccount\(getUserId\)/);
   });
 });

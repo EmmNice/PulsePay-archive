@@ -103,6 +103,15 @@ const MOVES_MONEY: Array<[string, string]> = [
   ['"/api/transfers/external"', "bank transfer"],
 
   // Cards.
+  /*
+   * Card creation was MISSING from this list when it was first written, and that is worth
+   * recording rather than quietly correcting. The audit that produced this file enumerated the
+   * routes that move money and found fourteen; it overlooked the one that charges a
+   * non-refundable issuance fee and enrols the customer in a recurring monthly maintenance
+   * charge, because it reads as "creating a thing" rather than "spending money". An enumeration
+   * is only as good as its completeness, so the omission is the interesting part.
+   */
+  ['"/api/cards/create"', "charging an issuance fee and starting a recurring charge"],
   ['"/api/cards/:cardId/fund"', "moving wallet money onto a card"],
   ['"/api/cards/:cardId/withdraw"', "draining a card back to the wallet"],
   ['"/api/cards/:cardId/reveal"', "handing out a spendable PAN and CVV"],

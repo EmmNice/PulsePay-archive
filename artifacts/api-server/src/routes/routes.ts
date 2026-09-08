@@ -11809,7 +11809,31 @@ export async function registerRoutes(
    * the same price, so without it the second request is treated as a replay of the first and the
    * customer is handed the card they did not choose — while being told it succeeded.
    */
-  app.post("/api/cards/create", isAuthenticated, idempotent("card.create", fingerprintOf({ body: ["currency", "network", "expectedNgn"] })), checkSuspension, requireNoPnd, requireFundingAccount(getUserId), async (req: any, res) => {
+  /*
+   * ── THE ISSUANCE FEE IS MONEY, SO IT TAKES THE TRANSACTION PIN ─────────────────────
+   *
+   * This route was the last money-out path in the product with no PIN on it. It debits a
+   * non-refundable issuance fee from the wallet and, for a dollar card, enrols the customer
+   * in a recurring monthly maintenance charge — so a live session could spend their money and
+   * commit them to a subscription without proving anything. The standing rule is that the
+   * transaction PIN authorises anything that moves money or materially increases financial
+   * exposure, and this does both.
+   *
+   * `financialLimiter` comes FIRST, ahead of the gate. Any route that can spend transfer-PIN
+   * attempts must be rate-limited before it, or it becomes a denial-of-service against the
+   * account's own owner: fire wrong PINs until the 24-hour money-out lock trips and the
+   * customer loses transfers entirely. A limiter placed after the gate only rejects requests
+   * that have already burnt an attempt.
+   *
+   * Both sit ahead of `idempotent`, matching `/fund` and `/withdraw`, so authorisation is
+   * proven before a replayable record of the request is created.
+   *
+   * Note that `checkPinForDebit` refuses when no PIN is set rather than treating that as
+   * permission, so a customer without a transaction PIN is now asked to set one before their
+   * first card. That is the intended behaviour and not a side effect — an account that can
+   * spend with no PIN at all is the gap that rule exists to close.
+   */
+  app.post("/api/cards/create", isAuthenticated, checkSuspension, financialLimiter, requirePinForDebit(getUserId, "card_create"), idempotent("card.create", fingerprintOf({ body: ["currency", "network", "expectedNgn"] })), requireNoPnd, requireFundingAccount(getUserId), async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const [user] = await db.select().from(users).where(eq(users.id, userId));

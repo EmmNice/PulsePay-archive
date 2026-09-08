@@ -131,6 +131,19 @@ export const TXN_BIOMETRIC_SCOPES = [
    * and a fee, not because the wallet is being emptied.
    */
   "card_withdraw",
+  /*
+   * Issuing a card, which is a wallet debit before it is anything else.
+   *
+   * `POST /api/cards/create` charges a non-refundable issuance fee and, for a dollar card,
+   * starts a recurring monthly maintenance charge. It was the last money-out route in the
+   * product with no PIN on it — a live session could spend from the wallet and commit the
+   * customer to a subscription without proving anything.
+   *
+   * Its own scope rather than `card_fund`. Funding moves the customer's own money onto a card
+   * they already hold; this one buys a card and signs them up to a recurring fee. A grant
+   * minted for topping up must not silently authorise that.
+   */
+  "card_create",
   "card_reveal",
   "card_terminate",
 ] as const;
