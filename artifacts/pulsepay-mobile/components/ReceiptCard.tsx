@@ -54,7 +54,13 @@ export const ReceiptCard = forwardRef<View, { data: ReceiptData }>(function Rece
    */
   const { ground, ink } =
     data.statusTone === 'success'
-      ? { ground: colors.accent, ink: colors.accentForeground }
+      ? /*
+         * The pill keeps the tinted pair rather than going solid coral like the big disc
+         * on the success screen. It sits directly under the amount, and a saturated block
+         * there competes with the figure it is annotating — a status is a label on a fact,
+         * not the fact.
+         */
+        { ground: colors.accent, ink: colors.accentForeground }
       : data.statusTone === 'destructive'
         ? { ground: `${colors.destructive}18`, ink: colors.destructive }
         : data.statusTone === 'pending'
@@ -64,19 +70,16 @@ export const ReceiptCard = forwardRef<View, { data: ReceiptData }>(function Rece
   return (
     <View ref={ref} collapsable={false} style={styles.capture}>
       <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
-        <View style={[styles.icon, { backgroundColor: ground }]}>
-          <Feather
-            name={
-              data.statusTone === 'success'
-                ? 'check'
-                : data.statusTone === 'destructive'
-                  ? 'x'
-                  : 'clock'
-            }
-            size={26}
-            color={ink}
-          />
-        </View>
+        {/*
+          ── NO SECOND TICK ──────────────────────────────────────────────────────────
+          There was a 56px status disc here, roughly 200px below the 84px one at the top of
+          the success screen. Two ticks about the same event, and the lower one was the
+          reason the card led with a symbol instead of with the amount — which is what a
+          receipt is actually about.
+          The status is still stated, in words, in the pill under the amount. "Completed"
+          survives a photocopy, a colour-blind reader and a shared screenshot; a tick does
+          not necessarily do any of those.
+        */}
 
         {/*
           The amount, with the sign the direction implies. Money leaving is not written as a bare
@@ -104,12 +107,15 @@ export const ReceiptCard = forwardRef<View, { data: ReceiptData }>(function Rece
           <Row key={`${row.label}-${row.value}`} label={row.label} value={row.value} colors={colors} />
         ))}
 
+        {/*
+          "From" survives only on a bank transfer, where the receipt is proof of who paid.
+          `accountName` is now null everywhere else, so this row disappears on its own — see
+          `sendersNameBelongsOnReceipt`. The "Balance after" row that sat under it is gone
+          entirely: a receipt gets forwarded, and it was disclosing the customer's wallet
+          balance to whoever received it.
+        */}
         {data.accountName ? (
           <Row label="From" value={data.accountName} colors={colors} />
-        ) : null}
-
-        {data.balanceAfter ? (
-          <Row label="Balance after" value={data.balanceAfter} colors={colors} />
         ) : null}
 
         {/*
@@ -159,14 +165,20 @@ const styles = StyleSheet.create({
    * light text.
    */
   capture: { width: '100%' },
-  card: { borderRadius: 20, borderWidth: 1, padding: 20, alignItems: 'center', gap: 6 },
-  icon: {
-    width: 56,
-    height: 56,
-    borderRadius: 28,
+  /*
+   * 18 of padding and a 4 gap, down from 20 and 6, and the 56px status disc that used to sit
+   * above the amount is gone with its own `marginBottom`. Small numbers individually, but this
+   * card is why the Done button below it went off the bottom of the screen, and its height came
+   * from a dozen places rather than one.
+   */
+  card: {
+    borderRadius: 20,
+    borderWidth: 1,
+    paddingHorizontal: 18,
+    paddingTop: 16,
+    paddingBottom: 18,
     alignItems: 'center',
-    justifyContent: 'center',
-    marginBottom: 4,
+    gap: 4,
   },
   amount: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 30, letterSpacing: -0.6 },
   title: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13.5, textAlign: 'center' },
@@ -185,14 +197,14 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
   },
   statusText: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 11.5, letterSpacing: 0.3 },
-  rule: { height: StyleSheet.hairlineWidth, width: '100%', marginVertical: 12 },
+  rule: { height: StyleSheet.hairlineWidth, width: '100%', marginVertical: 10 },
   row: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'flex-start',
     width: '100%',
     gap: 16,
-    paddingVertical: 5,
+    paddingVertical: 4,
   },
   rowLabel: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13 },
   rowValue: {
@@ -201,7 +213,7 @@ const styles = StyleSheet.create({
     flexShrink: 1,
     textAlign: 'right',
   },
-  reference: { alignItems: 'center', marginTop: 12, gap: 2 },
+  reference: { alignItems: 'center', marginTop: 10, gap: 1 },
   referenceLabel: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 11.5, letterSpacing: 0.4 },
   referenceValue: { fontFamily: 'monospace', fontSize: 12 },
 });

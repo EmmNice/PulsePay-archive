@@ -78,9 +78,28 @@ export function PurchaseResult({
    * document. `accent` is a real surface token with real ink to go on it: 5.84:1 in
    * light mode, 7.14:1 in dark.
    */
+  /*
+   * ── A SOLID CORAL DISC, NOT A TINTED ONE ────────────────────────────────────
+   *
+   * The first pass at removing the green used `accent` as the disc and
+   * `accentForeground` as the tick. Both pass contrast, and it looked weak: in dark
+   * mode `accent` is #3B211D, a desaturated brown, so the most important moment in
+   * the app was announced by a muddy circle with a pale salmon tick in it. It read
+   * as a washed-out version of the green rather than as a brand colour.
+   *
+   * A solid fill in the brand coral with a WHITE tick is what the confirmation
+   * screens of institutional apps actually do, and it is unambiguous: one saturated
+   * shape, one high-contrast glyph, 4.27:1 in dark and 4.54:1 in light. `primaryFill`
+   * rather than `primary` because it is the deeper of the two and it is already what
+   * the product uses for a filled surface that carries white type.
+   *
+   * The pending tone keeps its tinted amber. That is deliberate — a solid amber disc
+   * would carry the same visual weight as success, and "we are still confirming this"
+   * should not look like an announcement.
+   */
   const succeeded = outcome.tone === 'success';
-  const ground = succeeded ? colors.accent : `${colors.warning}18`;
-  const glyph = succeeded ? colors.accentForeground : colors.warning;
+  const ground = succeeded ? colors.primaryFill : `${colors.warning}18`;
+  const glyph = succeeded ? colors.primaryForeground : colors.warning;
 
   /*
    * Built only when the response actually carried a transaction, and built by the SAME function the

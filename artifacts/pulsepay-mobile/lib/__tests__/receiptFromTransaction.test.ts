@@ -69,14 +69,19 @@ describe('a receipt built from a ledger row', () => {
     expect(receipt.accountNumber).toBe('1100090640');
   });
 
-  it('omits the balance rather than guessing when the row has none', () => {
+  it('never carries the wallet balance, whether the row records one or not', () => {
     /*
-     * A balance we are not certain of, printed on a document somebody uses as evidence, is worse
-     * than no balance at all. Older rows predate the snapshot columns.
+     * This test used to assert the OPPOSITE — that a receipt prints "Balance after
+     * ₦19,000.00" when the ledger row has the snapshot, and omits it when it does not.
+     *
+     * The omit-rather-than-guess half was right and is no longer the question. A receipt is
+     * built to be forwarded, so printing the balance disclosed what the sender had left to
+     * whoever they sent it to. It is off every receipt now, and `balanceAfter` was deleted
+     * from `ReceiptData` so no surface can reintroduce it — which is what this now checks.
      */
-    const { availableBalanceAfter, ...withoutBalance } = bankTransfer;
-    expect(buildTransactionReceipt(withoutBalance, owner).balanceAfter).toBeNull();
-    expect(buildTransactionReceipt(bankTransfer, owner).balanceAfter).toBe('₦19,000.00');
+    const built = buildTransactionReceipt(bankTransfer, owner) as unknown as Record<string, unknown>;
+    expect('balanceAfter' in built).toBe(false);
+    expect(JSON.stringify(built)).not.toContain('19,000.00');
   });
 
   it('omits the reference rather than inventing one', () => {
