@@ -171,16 +171,85 @@ export interface NormalizedInboundEmail {
   providerEmailId: string | null;
   from: { email: string; name: string | null };
   to: string[];
+  /**
+   * Copied recipients. Empty when there were none OR when the provider does not report them — the two
+   * are deliberately not distinguished, because no provider offers a way to tell them apart and
+   * inventing a flag would imply knowledge we do not have.
+   */
+  cc?: string[];
   subject: string;
   /** Body as plain text, with the quoted reply trail already removed. */
   text: string;
   /** Body before quote-stripping. Retained so nothing is silently discarded. */
   fullText: string;
+  /**
+   * The HTML body, when the message had one and the provider exposes it.
+   *
+   * `null` means there was none. NEVER a placeholder: the inbound log renders this, and a string like
+   * "(could not parse)" is indistinguishable from a customer who typed those words.
+   */
+  html?: string | null;
   /** Message-IDs this is a reply to, most specific first. */
   inReplyTo: string[];
+  /**
+   * The full `References` header, verbatim — space-separated Message-IDs, oldest first.
+   *
+   * Kept as raw text rather than an array because the ORDER carries meaning (it is the thread's
+   * ancestry) and because storing it verbatim lets a threading rule be revised later against the
+   * original evidence rather than against an earlier parse of it.
+   *
+   * Distinct from `inReplyTo` and both are needed: `In-Reply-To` names the immediate parent, which a
+   * mail client may omit or set to a message we never sent, while `References` carries the whole chain
+   * and survives a client that rewrites the parent.
+   */
+  references?: string | null;
   attachments: InboundAttachmentRef[];
   receivedAt: Date;
   provider: string;
+}
+
+/**
+ * A delivery notification: what the provider says happened to a message we sent.
+ *
+ * ── WHY THIS IS SEPARATE FROM NormalizedInboundEmail ─────────────────────────
+ *
+ * They arrive on the same kind of webhook and they are completely different things. An inbound email
+ * is a message FROM a customer that belongs in the ticket system. A delivery event is telemetry ABOUT
+ * a message we sent, and its consequence is a suppression or a counter — never a ticket.
+ *
+ * They were originally the same code path, and the result was that every bounce and complaint was
+ * dropped on the floor (`if (type !== "email.received") return null`). That is why
+ * `email_suppressions` did not exist: nothing was listening for the events that create one.
+ */
+export interface NormalizedDeliveryEvent {
+  /**
+   * The provider's id for this event. Used as the idempotency key, so a redelivered webhook does not
+   * append a second identical event and inflate an open count. Null when the provider supplies none.
+   */
+  providerEventId: string | null;
+  type: "delivered" | "bounce" | "complaint" | "open" | "click";
+  /** The recipient the event is about, NOT the sender. */
+  email: string;
+  /** Ties the event back to `email_sends.provider_message_id`. */
+  providerMessageId: string | null;
+  /** SMTP diagnostic, complaint feedback type, clicked URL. Never rendered as HTML. */
+  detail: string | null;
+  /**
+   * Whether a bounce is PERMANENT. Only meaningful when `type` is "bounce".
+   *
+   * ── THIS DISTINCTION IS LOAD BEARING ────────────────────────────────────────
+   *
+   * Only a permanent (hard) bounce may suppress an address. A transient bounce — a full mailbox, a
+   * greylisting, a provider having a bad afternoon — must NOT, because suppression is effectively
+   * permanent from the customer's side: they would stop receiving password resets and debit alerts
+   * because their inbox was briefly full, and nothing would tell them why.
+   *
+   * Undefined means the provider did not say. Treated as NOT permanent, because guessing wrong in
+   * that direction costs one retry, and guessing wrong in the other direction silently cuts a
+   * customer off from their own account.
+   */
+  bounceIsPermanent?: boolean;
+  occurredAt: Date;
 }
 
 export interface EmailProviderCapabilities {
@@ -192,6 +261,15 @@ export interface EmailProviderCapabilities {
   readonly inboundAttachments: boolean;
   /** Honours In-Reply-To / References on send. */
   readonly threadingHeaders: boolean;
+  /**
+   * Can report delivery, bounce and complaint events to a webhook.
+   *
+   * Independent of `inboundEmail`, and the two genuinely differ: SES reports delivery events through
+   * SNS while its inbound mail needs a receipt-rule integration this build does not have. Reporting
+   * them as one capability would either claim an inbound path that drops customer replies, or refuse
+   * the bounce notifications that are the only source of suppressions.
+   */
+  readonly deliveryEvents: boolean;
 }
 
 export interface EmailProvider {
@@ -233,6 +311,28 @@ export interface EmailProvider {
    * and must not leak into the support layer.
    */
   parseInbound(ctx: InboundEmailContext): Promise<NormalizedInboundEmail | null>;
+
+  /**
+   * Prove a DELIVERY-EVENT request genuinely came from the provider.
+   *
+   * Separate from `verifyInbound` because the two can use different schemes on the same provider —
+   * Resend signs both with Svix, but SES delivery events arrive through SNS with an RSA signature over
+   * a canonical string, which has nothing to do with how its mail would arrive. Sharing one method
+   * would force one of them to be verified by the wrong algorithm.
+   *
+   * MUST fail closed when the signing configuration is absent.
+   */
+  verifyEvents(ctx: InboundEmailContext): Promise<InboundVerification>;
+
+  /**
+   * Read a delivery-event payload into PulsePay's shape.
+   *
+   * Returns an empty array when the request is recognised but carries no delivery events — an inbound
+   * email arriving on the wrong endpoint, or a subscription handshake. Never throws; a malformed
+   * payload is an empty array, because the caller has already acknowledged the signature and a throw
+   * would turn our parse bug into a provider retry storm.
+   */
+  parseDeliveryEvents(ctx: InboundEmailContext): Promise<NormalizedDeliveryEvent[]>;
 
   /**
    * Fetch the bytes of one inbound attachment, on demand.

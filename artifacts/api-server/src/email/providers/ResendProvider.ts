@@ -31,6 +31,7 @@
 import crypto from "crypto";
 
 import { emailConfig } from "../config.js";
+import { parseMessageIdList } from "../messageIds.js";
 import { stripQuotedReply } from "../quoting.js";
 import type {
   EmailProvider,
@@ -38,6 +39,7 @@ import type {
   InboundAttachmentRef,
   InboundEmailContext,
   InboundVerification,
+  NormalizedDeliveryEvent,
   NormalizedInboundEmail,
   OutboundEmail,
   SendResult,
@@ -66,14 +68,14 @@ export function parseAddress(raw: string | null | undefined): { email: string; n
 }
 
 /** `<a@b> <c@d>` → ["<a@b>", "<c@d>"]. Message-IDs keep their angle brackets. */
-export function parseMessageIdList(raw: string | null | undefined): string[] {
-  const value = String(raw ?? "").trim();
-  if (!value) return [];
-  const matches = value.match(/<[^>]+>/g);
-  if (matches) return matches.map((m) => m.trim());
-  // Some senders omit the brackets. Accept a bare token rather than lose the thread.
-  return value.split(/[\s,]+/).filter(Boolean);
-}
+/**
+ * Re-exported from `email/messageIds.ts`, which is where it now lives.
+ *
+ * Moved because the support layer needs the same parser to walk a `References` chain, and having it
+ * import a vendor adapter to get it would be the coupling the provider abstraction exists to prevent.
+ * The re-export keeps existing importers working.
+ */
+export { parseMessageIdList };
 
 export class ResendProvider implements EmailProvider {
   readonly name = NAME;
@@ -83,6 +85,13 @@ export class ResendProvider implements EmailProvider {
     inboundEmail: true,
     inboundAttachments: true,
     threadingHeaders: true,
+    /*
+     * Resend signs delivery events with the same Svix scheme as inbound mail, so both are available
+     * once a webhook secret exists. These events were previously PARSED AND DROPPED
+     * (`if (type !== "email.received") return null`), which is why no suppression list existed —
+     * nothing was listening for the bounces and complaints that create one.
+     */
+    deliveryEvents: true,
   };
 
   get enabled(): boolean {
@@ -267,13 +276,29 @@ export class ResendProvider implements EmailProvider {
       providerEmailId: emailId,
       from: parseAddress(fromRaw),
       to: toStringArray(data.to),
+      cc: toStringArray(data.cc ?? headers.cc),
       subject: String(data.subject ?? headers.subject ?? "(no subject)"),
       text: stripQuotedReply(fullText),
       fullText,
-      inReplyTo: [
-        ...parseMessageIdList(headers["in-reply-to"]),
-        ...parseMessageIdList(headers.references),
-      ],
+      /*
+       * Null when absent, never a placeholder. The inbound log renders this column, and a string like
+       * "(no HTML)" is indistinguishable from a customer who typed it.
+       */
+      html: detail?.html ? String(detail.html) : null,
+      /*
+       * `In-Reply-To` ONLY. The `References` chain used to be concatenated here, which threaded
+       * correctly but reported every match as `in_reply_to` — so the inbound log could not say which
+       * rule had fired, and a mis-threaded message could not be diagnosed. `resolveTicketForInbound`
+       * now walks `references` as its own step, with its own attribution, so nothing is lost by
+       * keeping the two apart.
+       */
+      inReplyTo: parseMessageIdList(headers["in-reply-to"]),
+      /*
+       * The raw header, kept alongside the parsed `inReplyTo` above. Both are needed: the parsed list
+       * is what threading walks, while the verbatim chain is the evidence a future threading rule can
+       * be revised against.
+       */
+      references: headers.references ? String(headers.references) : null,
       attachments,
       receivedAt: parseDate(ctx.body?.created_at ?? data.created_at),
       provider: NAME,
@@ -337,6 +362,94 @@ export class ResendProvider implements EmailProvider {
     } catch (err: any) {
       console.error(`[email:${NAME}] attachment fetch threw — ${err?.message ?? "unknown"}`);
       return null;
+    }
+  }
+
+  // ── Delivery events ───────────────────────────────────────────────────────
+
+  /**
+   * Same Svix scheme as inbound mail, so this delegates.
+   *
+   * Written as its own method rather than aliased, because the interface allows the two to diverge and
+   * a provider whose events were signed differently would need exactly this seam. Delegating keeps one
+   * implementation while leaving the seam intact.
+   */
+  async verifyEvents(ctx: InboundEmailContext): Promise<InboundVerification> {
+    return this.verifyInbound(ctx);
+  }
+
+  /**
+   * Map a Resend event onto the shared shape.
+   *
+   * ## The bounce classification
+   *
+   * Resend reports `bounce.type` as `Permanent` / `Transient` / `Undetermined`, mirroring SES because
+   * both ultimately relay SMTP outcomes. Only `Permanent` may suppress — a transient bounce is a full
+   * mailbox, and suppressing on it would cut a customer off from their own account for a condition that
+   * clears itself. See `NormalizedDeliveryEvent.bounceIsPermanent`.
+   */
+  async parseDeliveryEvents(ctx: InboundEmailContext): Promise<NormalizedDeliveryEvent[]> {
+    const type = String(ctx.body?.type ?? "");
+    const data = (ctx.body?.data ?? {}) as Record<string, any>;
+
+    /** Svix's delivery id, stable across retries of the same event — the idempotency key. */
+    const svixId = header(ctx, "svix-id");
+    const providerMessageId = data.email_id ? String(data.email_id) : null;
+    const occurredAt = new Date(String(ctx.body?.created_at ?? data.created_at ?? Date.now()));
+
+    /*
+     * Resend addresses `to` as an array. Every recipient gets its own event, because a bounce for one
+     * address in a two-address message says nothing about the other — and suppressing both would stop
+     * mail to a working mailbox.
+     */
+    const recipients: string[] = Array.isArray(data.to)
+      ? data.to.map((t: any) => String(t)).filter(Boolean)
+      : data.to
+        ? [String(data.to)]
+        : [];
+    if (recipients.length === 0) return [];
+
+    const build = (
+      kind: NormalizedDeliveryEvent["type"],
+      detail: string | null,
+      bounceIsPermanent?: boolean,
+    ): NormalizedDeliveryEvent[] =>
+      recipients.map((email) => ({
+        providerEventId: svixId ? `${svixId}:${email}` : null,
+        type: kind,
+        email,
+        providerMessageId,
+        detail,
+        ...(bounceIsPermanent === undefined ? {} : { bounceIsPermanent }),
+        occurredAt,
+      }));
+
+    switch (type) {
+      case "email.delivered":
+        return build("delivered", null);
+      case "email.bounced": {
+        const bounceType = String(data.bounce?.type ?? data.bounce_type ?? "");
+        const subType = String(data.bounce?.subType ?? "");
+        return build(
+          "bounce",
+          `${bounceType || "unknown"}${subType ? `/${subType}` : ""}` +
+            (data.bounce?.message ? ` — ${String(data.bounce.message).slice(0, 300)}` : ""),
+          bounceType === "Permanent",
+        );
+      }
+      case "email.complained":
+        return build("complaint", data.complaint?.type ? String(data.complaint.type) : "unspecified");
+      case "email.opened":
+        return build("open", null);
+      case "email.clicked":
+        return build("click", data.click?.link ? String(data.click.link).slice(0, 500) : null);
+      default:
+        /*
+         * Includes `email.received` — inbound MAIL, which belongs to `parseInbound`, not here. Returning
+         * an empty array rather than throwing means a payload arriving on the wrong endpoint is a no-op
+         * instead of a retry storm.
+         */
+        return [];
     }
   }
 

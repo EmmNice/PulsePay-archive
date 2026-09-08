@@ -85,6 +85,7 @@ async function claimDue(limit: number): Promise<EmailOutboxRow[]> {
     userId: row.userId ?? row.user_id,
     nextAttemptAt: row.nextAttemptAt ?? row.next_attempt_at,
     providerMessageId: row.providerMessageId ?? row.provider_message_id,
+    campaignSendId: row.campaignSendId ?? row.campaign_send_id ?? null,
   })) as EmailOutboxRow[];
 }
 
@@ -99,6 +100,48 @@ export async function drainEmailOutbox(
   stats.claimed = due.length;
 
   for (const row of due) {
+    /*
+     * ── The campaign delivery gate ─────────────────────────────────────────────
+     *
+     * Only for rows carrying a `campaign_send_id`. Two things happen here that cannot happen at
+     * fan-out time:
+     *
+     *   1. Consent and suppression are re-checked AGAINST NOW. The audience was resolved when the
+     *      campaign was created and a paced fan-out can take over an hour; in that window a customer
+     *      may have unsubscribed or their address may have hard-bounced. This is the point of the
+     *      check, not a redundancy — sending on the resolved snapshot is how somebody receives mail
+     *      forty minutes after opting out of it.
+     *
+     *   2. The per-recipient unsubscribe headers are attached, because the token lives on the
+     *      `email_sends` row rather than in the queue.
+     *
+     * A refusal is recorded on the send row and counted against the campaign, then the outbox row is
+     * marked `blocked` — not `abandoned`. The distinction is the one `retry.ts` already draws:
+     * `abandoned` means "a real customer was never told and that is a fault", while this is the guard
+     * working correctly. Marking it abandoned would corrupt the one signal `abandoned` carries.
+     */
+    let campaignHeaders: Record<string, string> | null = null;
+    if (row.campaignSendId) {
+      const { prepareCampaignDelivery, recordCampaignSendResult } = await import("./campaigns.js");
+      const decision = await prepareCampaignDelivery(row.campaignSendId);
+
+      if (!decision.send) {
+        stats.blocked += 1;
+        await recordCampaignSendResult(row.campaignSendId, {
+          kind: "skipped",
+          status: decision.status,
+          reason: decision.reason,
+        }).catch(() => {});
+        await db
+          .update(emailOutbox)
+          .set({ status: "blocked", lastError: decision.reason.slice(0, 500) })
+          .where(eq(emailOutbox.id, row.id))
+          .catch(() => {});
+        continue;
+      }
+      campaignHeaders = decision.headers;
+    }
+
     /*
      * Resolved here rather than read from the row. A row queued while the From was
      * misconfigured is sent with the corrected identity, instead of replaying the
@@ -144,6 +187,15 @@ export async function drainEmailOutbox(
             },
           }
         : {}),
+      /*
+       * A campaign row's headers come from `unsubscribeHeaders`, which returns the RFC 8058
+       * one-click pair for an optional category and NOTHING for a required one — a mail client must
+       * not be offered an unsubscribe control on a security notice. Placed after the broadcast
+       * spread so a row can never carry both treatments.
+       */
+      ...(campaignHeaders && Object.keys(campaignHeaders).length > 0
+        ? { headers: campaignHeaders }
+        : {}),
     });
 
     const disposition = dispositionForSend(result);
@@ -160,6 +212,20 @@ export async function drainEmailOutbox(
         })
         .where(eq(emailOutbox.id, row.id))
         .catch(() => {});
+      if (row.campaignSendId) {
+        /*
+         * Counted here, and exactly once. `recordCampaignSendResult` claims the `queued → sent`
+         * transition on the send row and only the winner increments the campaign — so a redelivered
+         * job (a stale claim recovered by a later drain) finds the row already moved and increments
+         * nothing. Without that claim the counters drift upward on every retry and a campaign reports
+         * more sends than it had recipients.
+         */
+        const { recordCampaignSendResult } = await import("./campaigns.js");
+        await recordCampaignSendResult(row.campaignSendId, {
+          kind: "sent",
+          providerMessageId: result.providerMessageId,
+        }).catch(() => {});
+      }
       continue;
     }
 
@@ -194,6 +260,19 @@ export async function drainEmailOutbox(
         })
         .where(eq(emailOutbox.id, row.id))
         .catch(() => {});
+      if (row.campaignSendId) {
+        /*
+         * A campaign recipient whose retry budget is spent counts as FAILED, not as still pending.
+         * Leaving it uncounted would stop `sent_count + failed_count` from ever reaching
+         * `recipient_count`, so the campaign would sit in `sending` forever and never complete —
+         * which reads as a stuck job rather than as the delivery failure it is.
+         */
+        const { recordCampaignSendResult } = await import("./campaigns.js");
+        await recordCampaignSendResult(row.campaignSendId, {
+          kind: "failed",
+          error: disposition.reason,
+        }).catch(() => {});
+      }
       console.error(
         `[email:outbox] abandoned #${row.id} (${row.category}) to ${row.toAddress} — ${disposition.reason}`,
       );

@@ -77,6 +77,14 @@ export interface QueuedEmailInput {
    * waiting. Priority falls out of the existing ORDER BY instead of needing a priority column.
    */
   nextAttemptAt?: Date;
+  /**
+   * The `email_sends` row this delivers, for a campaign. Omitted for everything else.
+   *
+   * Setting it opts the row into the campaign delivery path in the worker: consent and suppression
+   * are re-checked at send time, a per-recipient unsubscribe token is attached, and the outcome is
+   * counted against the campaign exactly once. See `campaigns.ts`.
+   */
+  campaignSendId?: number | null;
 }
 
 export type QueueOutcome =
@@ -123,6 +131,7 @@ export async function queueEmail(input: QueuedEmailInput): Promise<QueueOutcome>
         // Omitted entirely when absent, so the column default (`now()`) applies and transactional
         // mail keeps its place at the head of the queue.
         ...(input.nextAttemptAt ? { nextAttemptAt: input.nextAttemptAt } : {}),
+        campaignSendId: input.campaignSendId ?? null,
       })
       .onConflictDoNothing({ target: emailOutbox.dedupeKey })
       .returning({ id: emailOutbox.id });

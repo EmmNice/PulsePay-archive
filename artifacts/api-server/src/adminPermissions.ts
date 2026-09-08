@@ -86,6 +86,27 @@ export const ADMIN_PERMISSIONS = [
   // Webhooks
   "webhooks.read",
   "webhooks.replay",
+  /*
+   * ── Email ──────────────────────────────────────────────────────────────────
+   *
+   * FOUR permissions, not one, and the split is the point.
+   *
+   * `email.campaigns.send` is the dangerous one: it reaches every customer's inbox, cannot be
+   * recalled, and a mistake stays in the inbox permanently. It is deliberately NOT implied by any
+   * read permission and belongs to no role but super_admin below.
+   *
+   * `email.inbound.read` is a support capability — reading what customers sent us. Bundling it with
+   * sending would mean every support agent who needs to see an unmatched customer email could also
+   * mail the entire user base, which is the escalation this separation exists to prevent.
+   *
+   * `email.subscribers.manage` is separate again because suppressing or UN-suppressing an address
+   * changes whether a customer receives security mail. Un-suppressing a genuinely dead address also
+   * re-damages the sending reputation for everyone, so it is a decision someone is accountable for.
+   */
+  "email.campaigns.read",
+  "email.campaigns.send",
+  "email.inbound.read",
+  "email.subscribers.manage",
   // Platform administration
   "admins.manage",
   "roles.manage",
@@ -200,8 +221,23 @@ export const ROLE_PERMISSIONS: Record<AdminRole, readonly AdminPermission[]> = {
     "limits.read",
   ],
 
-  /** Tickets and chat. No raw PII beyond the customer record, and no money movement. */
-  support: ["customers.read", "transactions.read", "refunds.read", "kyc.read", "cards.read"],
+  /**
+   * Tickets and chat. No raw PII beyond the customer record, and no money movement.
+   *
+   * Holds `email.inbound.read` because an unmatched customer email is a support problem — somebody
+   * wrote in and nothing was created, and support is who notices. Deliberately does NOT hold
+   * `email.campaigns.send`: reading what a customer sent and mailing the entire user base are
+   * different jobs, and granting the first must not silently grant the second.
+   */
+  support: [
+    "customers.read",
+    "transactions.read",
+    "refunds.read",
+    "kyc.read",
+    "cards.read",
+    "email.inbound.read",
+    "email.campaigns.read",
+  ],
 
   /** Fraud/risk: can restrict an account and hold a transaction, cannot refund or reconcile. */
   risk: [
