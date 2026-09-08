@@ -80,15 +80,14 @@ export function buildTransactionReceipt(
     statusTone: status.tone,
     reference: tx.walletTransactionReference ?? null,
     createdAt: tx.createdAt ?? null,
-    accountName: owner.accountName ?? null,
-    accountNumber: owner.accountNumber ?? null,
     /*
-     * The resulting balance, when the row records one. Omitted rather than guessed: a balance we
-     * are not certain of, printed on a document used as evidence, is worse than no balance.
+     * The sender's name, on a bank transfer only — see `sendersNameBelongsOnReceipt`.
+     * `availableBalanceAfter` is deliberately not read: the balance no longer appears on a
+     * receipt at all (see the note in `lib/receipt.ts`).
      */
-    balanceAfter: tx.availableBalanceAfter
-      ? formatNaira(parseAmount(tx.availableBalanceAfter))
-      : null,
+    accountName:
+      meta.direction === 'out' && Boolean(tx.counterpartyBank) ? owner.accountName ?? null : null,
+    accountNumber: owner.accountNumber ?? null,
     /*
      * ONLY what the document's header cannot already say.
      *
@@ -143,6 +142,30 @@ export interface TransferReceiptPayload {
   timestamp?: string | null;
 }
 
+/**
+ * Does the sender's own name belong on this receipt?
+ *
+ * Only for a transfer to another bank. That receipt is a document the customer hands to
+ * somebody — a landlord, a supplier, a colleague — as proof of who paid, and it is useless
+ * for that without a name on it.
+ *
+ * Everywhere else it was noise. A ₦97 airtime receipt carried "From: Godson Chukwuemeka",
+ * which tells the only person who will ever read it something they already know, and it cost
+ * a row on a card that was already taller than the screen. A PulsePay-to-PulsePay transfer
+ * does not need it either: the person receiving the money sees the sender in their own app.
+ *
+ * Decided from the payload rather than from a flag passed in, so the rule holds wherever a
+ * receipt is built. `type` is the server's own wording — "Bank Transfer" or "PulsePay
+ * Transfer" — and `destination` is the bank name or "PulsePay Wallet"; either is enough on
+ * its own, because an older route may not send both.
+ */
+export function sendersNameBelongsOnReceipt(payload: TransferReceiptPayload): boolean {
+  const type = String(payload.type ?? '').toLowerCase();
+  const destination = String(payload.destination ?? '').toLowerCase();
+  if (type.includes('pulsepay') || destination.includes('pulsepay')) return false;
+  return type.includes('bank') || destination.trim().length > 0;
+}
+
 export function buildTransferReceipt(
   payload: TransferReceiptPayload,
   owner: ReceiptOwner = {},
@@ -171,9 +194,8 @@ export function buildTransferReceipt(
     statusTone: status.tone,
     reference: payload.reference ?? null,
     createdAt: payload.timestamp ?? null,
-    accountName: owner.accountName ?? null,
+    accountName: sendersNameBelongsOnReceipt(payload) ? owner.accountName ?? null : null,
     accountNumber: owner.accountNumber ?? null,
-    balanceAfter: null,
     rows: [
       ...(payload.destination ? [{ label: 'Destination', value: payload.destination }] : []),
       /*

@@ -89,20 +89,37 @@ export interface ReceiptData {
   rows: ReceiptRow[];
   /** ISO string; rendered as a full date and time. */
   createdAt?: string | null;
-  /** Who it is for, when known. A receipt with no name is harder to use as evidence. */
+  /**
+   * The sender's own name, and ONLY on a bank transfer.
+   *
+   * Set by `sendersNameBelongsOnReceipt`. A receipt for a transfer to another bank is a
+   * document the customer hands to somebody as proof of who paid, so it has to name them.
+   * A receipt for their own airtime top-up does not: they know who they are, and "From:
+   * Godson Chukwuemeka" on a ₦97 airtime receipt is a row that answers nothing.
+   *
+   * It was also wrong on inbound credits, where it printed the RECIPIENT's name under a
+   * label reading "From".
+   */
   accountName?: string | null;
   accountNumber?: string | null;
-  /**
-   * The wallet balance after this transaction, already formatted.
-   *
-   * Optional because it is not always known — an older row may have no
-   * `availableBalanceAfter`, and printing a balance we are not sure about on a document
-   * somebody uses as evidence is worse than omitting it. Rendered apart from the detail rows
-   * because it is the one figure on the receipt that is about the account rather than the
-   * transaction.
-   */
-  balanceAfter?: string | null;
 }
+
+/*
+ * ── `balanceAfter` WAS REMOVED FROM THIS INTERFACE ──────────────────────────────────
+ *
+ * It printed "Balance after — ₦2,490.00" on every receipt, and it is gone rather than
+ * merely unrendered so that no surface can bring it back on its own.
+ *
+ * Two reasons, and the second is the one that matters. It made the card taller at the
+ * bottom, which is where the Done button was already being pushed off screen. And a
+ * receipt is made to be forwarded — that is the whole point of the share button — so
+ * every receipt was disclosing the customer's wallet balance to whoever they sent it
+ * to. Somebody proving they paid a ₦97 airtime bill was also telling the recipient what
+ * they had left.
+ *
+ * The balance belongs on the dashboard and in the transaction detail, both of which are
+ * behind the app's own authentication. It does not belong on a document that leaves.
+ */
 
 /** Minimal, complete HTML escaping for text interpolated into the document. */
 export function escapeHtml(value: unknown): string {
@@ -352,10 +369,7 @@ export function buildReceiptHtml(data: ReceiptData): string {
   .row .lead { flex: 1 1 auto; border-bottom: 1px dotted ${BRAND.leader}; transform: translateY(-3px); min-width: 14px; }
   .row .v { font-size: 12px; font-weight: 600; text-align: right; max-width: 58%; word-break: break-word; }
 
-  .balance { display: flex; align-items: baseline; justify-content: space-between;
-             margin-top: 14px; padding-top: 13px; border-top: 1px solid ${BRAND.hairline}; }
-  .balance .k { font-size: 11.5px; color: ${BRAND.muted}; }
-  .balance .v { font-size: 14px; font-weight: 700; }
+  /* The .balance rules went with the balance line itself — see ReceiptData. */
 
   /* ── Reference ──────────────────────────────────────────────────────── */
   .ref { margin-top: 30px; padding: 14px 0; border-top: 1px solid ${BRAND.hairline};
@@ -406,18 +420,16 @@ export function buildReceiptHtml(data: ReceiptData): string {
     }
 
     ${
-      rows || data.balanceAfter
+      /*
+       * The balance line that used to close this section is gone — see the note under
+       * `ReceiptData`. This is the EXPORTED document, so it is the surface where printing it
+       * mattered most: a receipt shared to prove a payment was also telling the recipient
+       * what the sender had left in their wallet.
+       */
+      rows
         ? `<div class="section">
              <div class="label">Transaction details</div>
              <div class="rows">${rows}</div>
-             ${
-               data.balanceAfter
-                 ? `<div class="balance">
-                      <span class="k">Balance after this transaction</span>
-                      <span class="v">${escapeHtml(data.balanceAfter)}</span>
-                    </div>`
-                 : ""
-             }
            </div>`
         : ""
     }

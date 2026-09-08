@@ -218,17 +218,37 @@ describe('the confirmation screen and the receipt card are brand coral', () => {
     }
   });
 
-  it('uses the accent surface and its ink, not an alpha wash of the brand hue', () => {
+  it('takes a real token pair, not an alpha wash of the brand hue', () => {
     /*
      * `${colors.success}18` over a coral-tinted card is hue on hue — the defect
-     * `dashboardContrast.test.ts` exists to document. Both surfaces take the real pair.
+     * `dashboardContrast.test.ts` exists to document. Neither surface does that.
      */
     for (const [label, src] of [['PurchaseResult', result], ['ReceiptCard', receipt]] as const) {
-      expect(src, label).toContain('colors.accent');
-      expect(src, label).toContain('colors.accentForeground');
       expect(src, label).not.toMatch(/\$\{colors\.success\}/);
       expect(src, label).not.toMatch(/\$\{accent\}18/);
     }
+  });
+
+  it('gives the success screen a SOLID brand fill with a white glyph', () => {
+    /*
+     * The first version of this used `accent` / `accentForeground` here too, and it was
+     * reported as looking poor. It was: in dark mode `accent` is #3B211D, a desaturated
+     * brown, so the app's most important moment was a muddy circle with a pale salmon tick
+     * — a washed-out green rather than a brand colour. A confirmation is one saturated
+     * shape and one high-contrast glyph.
+     */
+    expect(result).toMatch(/succeeded \? colors\.primaryFill/);
+    expect(result).toMatch(/succeeded \? colors\.primaryForeground/);
+  });
+
+  it('keeps the receipt pill tinted, so it does not compete with the amount above it', () => {
+    /*
+     * Deliberately NOT the solid fill used on the screen above. The pill sits directly
+     * under the figure it annotates; a saturated block there reads as loud as the amount,
+     * and a status is a label on a fact rather than the fact.
+     */
+    expect(receipt).toContain('colors.accent');
+    expect(receipt).toContain('colors.accentForeground');
   });
 
   it('gives the status pill an edge so it reads as a badge on a tinted card', () => {
