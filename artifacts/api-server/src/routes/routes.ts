@@ -300,6 +300,8 @@ import { upgradeApprovalStatusConfigured } from "../psb-upgrade-approval";
 import { simulatePsbUpgradeWebhook, SimulationRefused } from "../psbWebhookSimulator";
 import { extractUpgradeStatus } from "../kycUpgradeReconciler";
 import { autocompleteTier2InSandbox } from "../kyc/tier2Sandbox";
+import { buildTier2AddressPatch } from "../kyc/tier2Address";
+import { isValidNigerianPostcode } from "@workspace/kyc-tier2";
 import { classifyUpgradeStatus } from "../webhooks/handleInboundWebhook";
 import type { DualControlAction } from "../fourEyes";
 import { maskAdminTransfer, maskAdminUser } from "../piiMask";
@@ -7788,6 +7790,32 @@ export async function registerRoutes(
         documents: { ...(req.body?.documents ?? {}), idType: idTypeCode, idNumber },
       });
 
+      /*
+       * Keep the address, not just the document.
+       *
+       * Tier 2 collects a full residential address and, until this, kept none of it: the
+       * fields were relayed to 9PSB and dropped. `missingCardDetails` reads
+       * `street_address`/`city`/`state`/`postal_code`, which only the onboarding profile
+       * screen ever wrote — so a customer finished Tier 2, having just typed their address
+       * and photographed a utility bill for it, opened Create Card, and was told their
+       * profile was incomplete and sent to type it again somewhere else. That was the
+       * friction, and this write is the fix.
+       *
+       * Persisted on the same "regardless of outcome" principle as the document below. If
+       * 9PSB declines, the customer corrects one field and resubmits; having their address
+       * already on file is not a claim that 9PSB approved it, and the columns feed the card
+       * issuer, which forms its own verdict.
+       *
+       * `buildTier2AddressPatch` decides what is safe to write — notably that `users.address`
+       * is only filled in when blank, never overwritten, because that string is what 9PSB
+       * `open_wallet` was given for this customer's existing wallet.
+       */
+      const addressPatch = buildTier2AddressPatch({
+        documents: req.body?.documents,
+        postalCode: req.body?.postalCode ?? req.body?.postal_code,
+        existingAddress: (user as any)?.address,
+      });
+
       // Store the document regardless of outcome so a retry doesn't re-ask for it,
       // but do NOT mark it verified or raise the tier unless 9PSB approved.
       await db.update(users).set({
@@ -7797,6 +7825,7 @@ export async function registerRoutes(
         ...(isNin ? { ninEncrypted: encryptPii(idNumber) } : {}),
         kycIdType: idTypeCode,
         kycIdNumberEncrypted: encryptPii(idNumber),
+        ...addressPatch,
         updatedAt: new Date(),
       }).where(eq(users.id, userId));
 
@@ -7941,6 +7970,22 @@ export async function registerRoutes(
         tier: 2,
         reason: "tier2_document_verified",
       }).catch(() => {});
+
+      /*
+       * Bring the sync forward instead of waiting for the next sweep.
+       *
+       * `card-kyc-sync` runs every five minutes, and a freshly enqueued row carries a
+       * `next_attempt_at` in the future, so a customer who finished Tier 2 and went straight
+       * to Cards could sit on "we're still setting up your card profile" for minutes with
+       * nothing wrong. Both calls together are what make the card profile ready by the time
+       * they arrive: the address is now on file (above), and this stops the wait being the
+       * cron interval.
+       *
+       * Fire-and-forget and internally guarded — `retryCardKycNow` swallows its own errors.
+       * It only moves timestamps, so at worst the sweep does the work five minutes later, and
+       * it must never be able to fail a request that has already granted the tier.
+       */
+      cardKycSync.retryCardKycNow(userId, "tier2_just_verified").catch(() => {});
 
       res.json({ success: true, message: result.message, kycTier: 2 });
     } catch (e: any) {
@@ -11662,6 +11707,86 @@ export async function registerRoutes(
       res.json({ currency, ...eligibility });
     } catch (e: any) {
       internalError(res, e, "Could not check card eligibility");
+    }
+  });
+
+  /**
+   * Save just the postcode.
+   *
+   * ## Why this route exists when a profile route already does
+   *
+   * `POST /api/onboarding/profile` writes the postcode, but it requires a date of birth, a
+   * gender, a street, a state and an LGA alongside it — it is the whole profile step. The
+   * customer this route is for is fully verified at Tier 2 and complete in every respect
+   * except one field that did not exist when they onboarded. Sending them through the profile
+   * form means seven inputs, six already filled, and a departure from the card flow they were
+   * in; the last of those is what makes people think card creation failed.
+   *
+   * So: one field, one route, and they stay where they were.
+   *
+   * ## Deliberately not PIN-gated
+   *
+   * No money moves and no spending capability changes. It writes one address component, the
+   * same one the profile form writes without a PIN. A PIN here would make correcting an
+   * address harder than spending money, and gates that are not about authorisation are how
+   * customers get trained to type their PIN whenever they are asked.
+   */
+  app.post("/api/cards/postal-code", isAuthenticated, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      const postalCode = String(req.body?.postalCode ?? req.body?.postal_code ?? "").trim();
+
+      /*
+       * Validated with the same predicate both clients use, imported rather than restated.
+       *
+       * Two copies of "what a Nigerian postcode looks like" is how they drift, and this is the
+       * value the card issuer refuses submissions over. Six digits with a non-zero leading
+       * digit is the real NIPOST shape — see `isValidNigerianPostcode`.
+       */
+      if (!isValidNigerianPostcode(postalCode)) {
+        res.status(400).json({
+          code: "POSTAL_CODE_INVALID",
+          message: "A Nigerian postcode is 6 digits, like 100001.",
+        });
+        return;
+      }
+
+      /*
+       * Written with its provenance, never one without the other.
+       *
+       * `USER_ENTERED` is the truth here — this route is only ever reached by a customer
+       * typing into the prompt. Nothing in this codebase writes a derived postcode, and the
+       * column exists so that remains checkable rather than merely intended.
+       */
+      await db
+        .update(users)
+        .set({ postalCode, postalCodeSource: "USER_ENTERED", updatedAt: new Date() })
+        .where(eq(users.id, userId));
+
+      /*
+       * The postcode was almost certainly the last thing the issuer was waiting for, so bring
+       * the sync forward instead of leaving the customer to the next sweep. `enqueueAllApprovedTiers`
+       * covers the case where no row exists at all — a customer whose earlier syncs were
+       * abandoned for exactly this missing field.
+       *
+       * Both are fire-and-forget: the postcode is saved either way, and the client re-reads
+       * eligibility, so a queue problem must not turn a successful write into an error.
+       */
+      cardKycSync
+        .enqueueAllApprovedTiers(userId, "postcode_supplied")
+        .catch(() => {});
+      cardKycSync.retryCardKycNow(userId, "postcode_supplied").catch(() => {});
+
+      /*
+       * No `auditLog` call here on purpose. That helper records STAFF actions against a
+       * customer — it takes an entity type and id and reads the admin from the session — and
+       * a customer editing their own address is not that. Misfiling it would put a self-service
+       * edit in the admin trail with no admin. The record of this change is
+       * `postal_code_source` plus `updated_at` on the row itself.
+       */
+      res.json({ success: true, postalCode });
+    } catch (e: any) {
+      internalError(res, e, "Could not save your postcode");
     }
   });
 

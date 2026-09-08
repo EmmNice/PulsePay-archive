@@ -1530,7 +1530,22 @@ app.use("/api/", generalApiLimiter);
    * queued while the process was down, and it is bounded to 25 rows so it cannot open
    * with a burst.
    */
-  scheduleCronJob("card-kyc-sync", 5 * 60_000, async () => {
+  /*
+   * Every 60 seconds, not every 5 minutes.
+   *
+   * This sweep is what turns a Tier 2 approval into a card-eligible customer, and its interval
+   * IS the wait a customer experiences between finishing verification and being able to create
+   * a card. At five minutes, somebody who verified and went straight to Cards could sit on
+   * "we're setting up your card profile" for the better part of five minutes with nothing wrong
+   * and nothing to do — which is the complaint that prompted this, not a slow provider.
+   *
+   * Cheap to run more often: the due-row query is an index scan over `(status, next_attempt_at)`
+   * and returns nothing on an empty queue, which is the normal case. The batch stays bounded at
+   * 25 rows, so a shorter interval raises the frequency of a small query rather than the size of
+   * any one pass. Tier 2 approval also calls `retryCardKycNow`, so the row is already due when
+   * this next fires.
+   */
+  scheduleCronJob("card-kyc-sync", 60_000, async () => {
     const { drainCardKycSync } = await import("./cards/kycSync");
     await drainCardKycSync();
   });

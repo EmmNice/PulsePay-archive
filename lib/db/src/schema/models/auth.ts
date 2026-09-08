@@ -143,6 +143,30 @@ export const users = pgTable("users", {
    * The issuer does not check the value either. So this is stored as given.
    */
   postalCode: varchar("postal_code"),
+  /**
+   * Where the postcode came from. `'USER_ENTERED'` | `'ADMIN_SET'` | null for legacy rows.
+   *
+   * ## Why provenance is worth a column
+   *
+   * The postcode is forwarded to a licensed card issuer as part of a KYC submission — a
+   * statement about where a customer lives. There was a proposal to fill it in
+   * automatically for existing verified customers from their state (Lagos → 100001,
+   * Abuja → 900001). Those are real NIPOST head-office codes, which is what makes the
+   * idea plausible, and it was rejected: NIPOST codes identify a delivery area, a state
+   * holds hundreds of them, and a code that is real but belongs to somewhere else is
+   * worse than a blank one — a blank is visibly missing, whereas a wrong code looks
+   * verified. Prefilling a guess for the customer to "confirm" is the same act with an
+   * extra tap, since a prefilled field gets accepted rather than read.
+   *
+   * This column is what keeps that decision honest rather than merely intended. If a
+   * value can only ever be written alongside `'USER_ENTERED'`, then a future backfill
+   * that stamps derived codes across the table has to declare itself, and any question
+   * from the issuer or a regulator about a given customer's postcode has an answer.
+   *
+   * There is deliberately no `'DERIVED'` value. Adding one is the change that would need
+   * discussing, and it should be visible in a diff.
+   */
+  postalCodeSource: varchar("postal_code_source"),
   // Encrypted PII (AES-256-GCM — see server/kyc.ts encryptPii/decryptPii)
   bvnEncrypted: text("bvn_encrypted"),   // encrypted BVN — NEVER log plain text
   ninEncrypted: text("nin_encrypted"),   // encrypted NIN — NEVER log plain text

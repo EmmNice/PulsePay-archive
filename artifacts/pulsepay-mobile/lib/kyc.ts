@@ -204,6 +204,14 @@ export const kycApi = {
     idNumber: string;
     idExpiryDate?: string;
     phone?: string;
+    /**
+     * Sits OUTSIDE `documents` on purpose.
+     *
+     * `documents` is relayed to 9PSB untouched and 9PSB has no postcode field. This one is
+     * ours: the server validates it, stores it on the user, and the card KYC sync forwards
+     * it to the card issuer, which is the only party that wants it.
+     */
+    postalCode?: string;
     documents: Tier2Documents;
   }) => api.post<Tier2Response>('/api/kyc/nin', body),
 

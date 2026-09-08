@@ -13,6 +13,19 @@ import { useColors } from '@/hooks/useColors';
 interface FormInputProps extends TextInputProps {
   label?: string;
   error?: string;
+  /**
+   * A line of guidance under the field, for when the label cannot carry it.
+   *
+   * Added for the KYC postcode, which needs to explain itself: no Nigerian bank has ever
+   * asked a customer for a postcode, so the field looks like a mistake unless it says who
+   * wants it and what it is. Previously the only place to put that was inside the label,
+   * which produced labels like "Postcode (needed for a card)" — a sentence pretending to
+   * be a label, truncating on narrow screens.
+   *
+   * Hidden while `error` is showing. Two lines of small grey-and-red text under one input
+   * is noise, and the error is the more urgent of the two.
+   */
+  help?: string;
   leftIcon?: React.ReactNode;
   rightIcon?: React.ReactNode;
 }
@@ -20,6 +33,7 @@ interface FormInputProps extends TextInputProps {
 export function FormInput({
   label,
   error,
+  help,
   leftIcon,
   rightIcon,
   secureTextEntry,
@@ -83,11 +97,13 @@ export function FormInput({
           <View style={styles.rightIcon}>{rightIcon}</View>
         )}
       </View>
-      {error && (
+      {error ? (
         <Text style={[styles.error, { color: colors.destructive }]}>
           {error}
         </Text>
-      )}
+      ) : help ? (
+        <Text style={[styles.help, { color: colors.mutedForeground }]}>{help}</Text>
+      ) : null}
     </View>
   );
 }
@@ -121,5 +137,14 @@ const styles = StyleSheet.create({
   error: {
     fontFamily: 'PlusJakartaSans_400Regular',
     fontSize: 12,
+  },
+  /*
+   * Same size as the error so the field does not resize when one replaces the other, and
+   * a little extra line height because help text is a sentence rather than a fragment.
+   */
+  help: {
+    fontFamily: 'PlusJakartaSans_400Regular',
+    fontSize: 12,
+    lineHeight: 17,
   },
 });
