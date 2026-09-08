@@ -1184,6 +1184,117 @@ describe("merge tags", () => {
 });
 
 // ═══════════════════════════════════════════════════════════════════════════════
+// What actually goes on the wire: a branded HTML email
+// ═══════════════════════════════════════════════════════════════════════════════
+describe("the outbound message is a branded HTML email", () => {
+  /**
+   * ## Why this is pinned rather than assumed
+   *
+   * A campaign that silently went out as plain text would still "work" — every test about consent,
+   * suppression, counters and idempotency would pass, the recipient would receive something, and the
+   * only symptom would be an unbranded wall of text in a customer's inbox. Nobody would find that from
+   * a green suite. So the STRUCTURE of the message is asserted directly.
+   */
+  it("is multipart/alternative with the HTML part LAST, so clients render the HTML", async () => {
+    await makeUser("u1", "u1@example.com", { firstName: "Ada" });
+    await createCampaign(
+      { category: "newsletter", subject: "Hello", body: "Body text", idempotencyKey: "html1" },
+      ACTOR,
+    );
+    await drainNow();
+
+    const raw = sentRaw[0]!;
+    expect(raw).toMatch(/^Content-Type: multipart\/alternative; boundary="/m);
+
+    /*
+     * The ORDER is load bearing and is the reason this assertion is not just "an html part exists".
+     * A mail client picks the LAST part it can render, so text-then-html means HTML wins. Reversing
+     * them would make every HTML-capable client show the plain-text fallback instead — the email would
+     * arrive, look broken, and no other test would notice.
+     */
+    const order = [...raw.matchAll(/Content-Type:\s*(text\/(?:plain|html))/g)].map((m) => m[1]);
+    expect(order).toEqual(["text/plain", "text/html"]);
+  });
+
+  it("the HTML part is the full branded document, not a bare fragment", async () => {
+    await makeUser("u1", "u1@example.com", { firstName: "Ada" });
+    await createCampaign(
+      { category: "newsletter", subject: "Your update", body: "Here is your update.", idempotencyKey: "html2" },
+      ACTOR,
+    );
+    await drainNow();
+
+    const html = decodedParts(sentRaw[0]!).html;
+    // A real document, so a client has a doctype and a viewport to work with.
+    expect(html).toContain("<!DOCTYPE html>");
+    expect(html).toContain('name="viewport"');
+    // The table-based wrapper every mail client needs, rather than modern CSS layout.
+    expect(html).toMatch(/<table[^>]*width="540"/);
+    // The brand canvas, so a retheme that loses the wrapper fails here.
+    expect(html).toContain("#FFF6F5");
+    // And the operator's actual words are in it.
+    expect(html).toContain("Here is your update.");
+  });
+
+  it("still carries a plain-text alternative, which spam filters score against", async () => {
+    await makeUser("u1", "u1@example.com", { firstName: "Ada" });
+    await createCampaign(
+      { category: "newsletter", subject: "S", body: "The message body.", idempotencyKey: "html3" },
+      ACTOR,
+    );
+    await drainNow();
+
+    const { text } = decodedParts(sentRaw[0]!);
+    /*
+     * Derived from the HTML by `stripHtml` when the caller supplies none. An empty text part is scored
+     * against by some filters, and a recipient on a text-only client would get nothing at all.
+     */
+    expect(text.trim().length).toBeGreaterThan(0);
+    expect(text).toContain("The message body.");
+  });
+
+  it("declares UTF-8 on both parts, so a Naira sign is not mojibake", async () => {
+    await makeUser("u1", "u1@example.com", { firstName: "Ada" });
+    await createCampaign(
+      { category: "newsletter", subject: "Fees", body: "Your balance is ₦12,500.", idempotencyKey: "html4" },
+      ACTOR,
+    );
+    await drainNow();
+
+    const raw = sentRaw[0]!;
+    expect(raw).toMatch(/Content-Type: text\/plain; charset="UTF-8"/);
+    expect(raw).toMatch(/Content-Type: text\/html; charset="UTF-8"/);
+    // And the character survives the base64 round trip rather than arriving as a question mark.
+    expect(decodedParts(raw).html).toContain("₦12,500");
+  });
+
+  it("the preheader is a HIDDEN element, so it shows in the inbox list and not in the body", async () => {
+    await makeUser("u1", "u1@example.com", { firstName: "Ada" });
+    await createCampaign(
+      {
+        category: "newsletter",
+        subject: "S",
+        preheader: "A quick summary inside",
+        body: "Body",
+        idempotencyKey: "html5",
+      },
+      ACTOR,
+    );
+    await drainNow();
+
+    const html = decodedParts(sentRaw[0]!).html;
+    /*
+     * `display:none` with zero height. The point of a preheader is that the mail client reads it for the
+     * list preview while the recipient never sees it twice — a visible one would repeat itself at the top
+     * of the email.
+     */
+    expect(html).toMatch(/display:none[^"]*A quick summary inside|A quick summary inside/);
+    const hiddenBlock = html.match(/<div style="display:none[^"]*">([\s\S]{0,80})/)?.[1] ?? "";
+    expect(hiddenBlock).toContain("A quick summary inside");
+  });
+});
+
+// ═══════════════════════════════════════════════════════════════════════════════
 // The preview line (preheader)
 // ═══════════════════════════════════════════════════════════════════════════════
 describe("the preview line", () => {

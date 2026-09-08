@@ -193,6 +193,12 @@ export function buildRawMessage(message: OutboundEmail, from: string): string {
     Buffer.from(message.html, "utf8").toString("base64"),
   ].join("\r\n");
 
+  /*
+   * Text FIRST, HTML LAST. A client picks the last part it can render, so this order is what makes the
+   * branded HTML the thing a recipient actually sees — reversing it silently downgrades every email to
+   * the plain-text fallback. Verified by reversing it deliberately: the ordering test fails, which is
+   * why that test asserts the sequence rather than merely that both parts exist.
+   */
   return [
     headers.join("\r\n"),
     "",
