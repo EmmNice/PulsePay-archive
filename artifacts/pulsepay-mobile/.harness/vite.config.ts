@@ -76,6 +76,19 @@ function jsxInNodeModules(): Plugin {
 export default defineConfig({
   root: __dirname,
   plugins: [jsxInNodeModules(), react()],
+  /*
+   * `__DEV__`, which Metro injects and Vite does not.
+   *
+   * Several Expo packages read it at module scope — `expo-modules-core` does
+   * `if (__DEV__ && typeof process.env.EXPO_OS === "undefined")` — so the SSR bundle threw
+   * `ReferenceError: __DEV__ is not defined` on import as soon as the harness rendered a component
+   * whose graph reached one. The card scenes never did, which is why this only surfaced when the PIN
+   * scene pulled in the biometric hook.
+   *
+   * `false`, because a render harness is checking production layout. `true` would additionally enable
+   * dev-only warnings and prop validation, which is noise here and can change nothing about geometry.
+   */
+  define: { __DEV__: "false" },
   resolve: {
     alias: [
       // The whole point: RN primitives resolve to their DOM implementations.
@@ -127,6 +140,24 @@ export default defineConfig({
       {
         find: /^@\/lib\/secureStorage$/,
         replacement: path.resolve(__dirname, "secure-storage-shim.ts"),
+      },
+      /*
+       * `useScreenLayout`, pinned to Android.
+       *
+       * `computeScreenLayout` branches on the platform and the `web` branch carries different numbers
+       * — `tabBarClearance` is 34 there against 106 on Android. Under react-native-web `Platform.OS`
+       * is `'web'`, so without this every measurement of native edge spacing is taken from a code
+       * path no handset runs.
+       *
+       * This is not cosmetic for the harness: the first measurement of the card-gate PIN sheet
+       * reported the 0 key 56px behind the tab bar WITH the fix applied, because the panel had
+       * reserved the web value. Broken and fixed measure identically on that branch.
+       *
+       * MUST come before the general `@/` rule below: Vite applies aliases in order.
+       */
+      {
+        find: /^@\/hooks\/useScreenLayout$/,
+        replacement: path.resolve(__dirname, "screen-layout-shim.ts"),
       },
       // The app's own path alias.
       { find: /^@\//, replacement: `${MOBILE}/` },
