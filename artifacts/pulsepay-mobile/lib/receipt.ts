@@ -121,6 +121,36 @@ export interface ReceiptData {
  * behind the app's own authentication. It does not belong on a document that leaves.
  */
 
+/**
+ * The reference a customer actually quotes, out of the UUID we store.
+ *
+ * ## Why the full UUID does not go on the receipt
+ *
+ * `7cd47593-f981-48e3-a4dd-97bd944a20f5` — thirty-six characters of hex across the full
+ * width of the card, under four short label/value rows. It was reported, exactly right, as
+ * spoiling an otherwise clean receipt: it is the only element on the page with no shape, and
+ * it drew the eye away from the amount.
+ *
+ * It is also unusable as the thing it is for. Nobody reads that back down a phone line, and
+ * nobody types it into a support form correctly first time.
+ *
+ * The first group, uppercased — eight hex characters — is what goes on the document. This is
+ * not a new convention: it is exactly what the statement PDF has printed for a while, for the
+ * same reasons written down there. Support resolves on a prefix, 4.3 billion values is unique
+ * many times over within one account's history, and eight characters is short enough to read
+ * aloud and to fit on one line beside a label.
+ *
+ * A non-UUID reference — a provider reference like `PP-XFER-1234` — is already short and
+ * meaningful, so it is printed as it is.
+ */
+export function shortReference(reference: string | null | undefined): string | null {
+  const s = String(reference ?? '').trim();
+  if (!s) return null;
+  const uuid = /^([0-9a-f]{8})-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.exec(s);
+  if (uuid) return uuid[1]!.toUpperCase();
+  return s.length > 24 ? `${s.slice(0, 23)}…` : s;
+}
+
 /** Minimal, complete HTML escaping for text interpolated into the document. */
 export function escapeHtml(value: unknown): string {
   return String(value ?? "")
@@ -377,6 +407,10 @@ export function buildReceiptHtml(data: ReceiptData): string {
   .ref .val { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
               font-size: 13.5px; font-weight: 700; letter-spacing: 2.2px;
               margin-top: 6px; word-break: break-all; }
+  /* The full UUID, under the short form a human quotes. Quiet, and never wider than the page. */
+  .valfull { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+             font-size: 9.5px; letter-spacing: 0.4px; color: ${BRAND.faint};
+             margin-top: 5px; word-break: break-all; }
 
   .foot { margin-top: 26px; font-size: 10px; line-height: 1.7; color: ${BRAND.faint}; }
   .foot .say { color: ${BRAND.muted}; }
@@ -436,9 +470,18 @@ export function buildReceiptHtml(data: ReceiptData): string {
 
     ${
       data.reference
-        ? `<div class="ref">
+        ? /*
+           * The exported document keeps the FULL reference under the short one.
+           *
+           * This is the copy that gets attached to an email to support or filed as evidence,
+           * and unlike the on-screen card it has a whole page to spend. The short form is
+           * what a human quotes; the full UUID is what a machine matches, and it costs one
+           * quiet line here where it cost the card its composition.
+           */
+          `<div class="ref">
              <div class="label">Reference</div>
-             <div class="val">${escapeHtml(data.reference)}</div>
+             <div class="val">${escapeHtml(shortReference(data.reference))}</div>
+             <div class="valfull">${escapeHtml(data.reference)}</div>
            </div>`
         : ""
     }

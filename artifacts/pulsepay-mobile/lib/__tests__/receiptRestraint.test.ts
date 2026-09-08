@@ -23,8 +23,10 @@ import { describe, it, expect } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 
+import { createRequire } from 'node:module';
+
 import { buildTransactionReceipt, buildTransferReceipt, receiptShowsSender } from '../receiptFromTransaction';
-import { buildReceiptHtml } from '../receipt';
+import { buildReceiptHtml, shortReference } from '../receipt';
 
 const MOBILE = path.resolve(__dirname, '..', '..');
 
@@ -279,5 +281,146 @@ describe('the success disc is a solid brand fill, defined once', () => {
       expect(branch, file.join('/')).toBeGreaterThan(-1);
       expect(header, `${file.join('/')}: the header must precede the receipt branch`).toBeLessThan(branch);
     }
+  });
+});
+
+
+/* ── The minus sign must not weld onto the naira sign ──────────────────────────── */
+
+describe('the amount does not look struck through', () => {
+  const card = code('components', 'ReceiptCard.tsx');
+
+  /**
+   * Measured through the real font, at the real size, because this defect is geometry and
+   * nothing else. Reported three times; I twice looked for a `textDecorationLine` that was
+   * never there.
+   */
+  const nodeRequire = createRequire(import.meta.url);
+  const fontkit = nodeRequire('fontkit');
+  const font = fontkit.openSync(
+    nodeRequire.resolve('@expo-google-fonts/plus-jakarta-sans/700Bold/PlusJakartaSans_700Bold.ttf'),
+  );
+  const glyph = (s: string) => font.glyphsForString(s)[0];
+  const SIZE = 30;
+  const toPx = (units: number) => (units / font.unitsPerEm) * SIZE;
+
+  it('is a collision, not a text decoration — the measurement that proves it', () => {
+    const minus = glyph('-');
+    const naira = glyph('\u20A6');
+
+    // The hyphen's bar sits inside the naira's vertical range, so they read as one stroke.
+    expect(minus.bbox.minY).toBeGreaterThan(naira.bbox.minY);
+    expect(minus.bbox.maxY).toBeLessThan(naira.bbox.maxY);
+
+    // And the painted gap between them is tiny at this size — about 3.7px before tracking.
+    const gap = toPx(minus.advanceWidth - minus.bbox.maxX + naira.bbox.minX);
+    expect(gap).toBeLessThan(4);
+  });
+
+  it('never sets the sign and the amount as one string', () => {
+    // `{data.incoming ? '' : '-'}{data.amount}` inside a single Text is the defect.
+    expect(card).not.toMatch(/\{data\.incoming \? '' : '-'\}\s*\{data\.amount\}/);
+  });
+
+  it('gives the sign its own element and real clearance', () => {
+    expect(card).toContain('styles.amountSign');
+    const at = card.indexOf('amountSign: {');
+    expect(at).toBeGreaterThan(-1);
+    const block = card.slice(at, card.indexOf('}', at));
+    const margin = Number(/marginRight:\s*(\d+(?:\.\d+)?)/.exec(block)?.[1]);
+    /*
+     * Enough to beat the ~3.7px the glyphs leave on their own. 7px reads as a space rather
+     * than as a typo, and still less than a full word space at this size.
+     */
+    expect(margin).toBeGreaterThanOrEqual(5);
+  });
+
+  it('keeps the negative tracking off the sign', () => {
+    // The tightening is what closed the gap. It belongs on the digits, which have nothing
+    // to collide with.
+    const at = card.indexOf('amountSign: {');
+    expect(card.slice(at, card.indexOf('}', at))).not.toContain('letterSpacing');
+    const amountAt = card.indexOf('amount: {');
+    expect(card.slice(amountAt, card.indexOf('}', amountAt))).toContain('letterSpacing: -0.6');
+  });
+
+  it('stays on one line', () => {
+    // Two Texts in a row, baseline-aligned — not stacked.
+    const at = card.indexOf('amountRow: {');
+    const block = card.slice(at, card.indexOf('}', at));
+    expect(block).toContain("flexDirection: 'row'");
+    expect(block).toContain("alignItems: 'baseline'");
+  });
+
+  it('shows no sign at all on money arriving', () => {
+    expect(card).toMatch(/data\.incoming \? null :/);
+  });
+});
+
+/* ── The reference is quotable, not a wall of hex ──────────────────────────────── */
+
+describe('shortReference', () => {
+  it('takes the first group of a UUID, uppercased', () => {
+    /*
+     * The reported defect: `7cd47593-f981-48e3-a4dd-97bd944a20f5`, 36 characters of hex
+     * across the full width of the card under four short rows. The same form the statement
+     * PDF prints, for the same reason — support resolves on a prefix, and nobody reads
+     * thirty-six characters down a phone line.
+     */
+    expect(shortReference('7cd47593-f981-48e3-a4dd-97bd944a20f5')).toBe('7CD47593');
+    expect(shortReference('D627AF1A-8B43-402C-A359-EF035DC23B22')).toBe('D627AF1A');
+  });
+
+  it('leaves a short provider reference alone', () => {
+    // Already meaningful and already quotable. Truncating it would lose information.
+    expect(shortReference('PP-XFER-1234')).toBe('PP-XFER-1234');
+    expect(shortReference('9PA000000000000123')).toBe('9PA000000000000123');
+  });
+
+  it('caps something long that is not a UUID', () => {
+    const long = 'X'.repeat(60);
+    expect(shortReference(long)!.length).toBeLessThanOrEqual(24);
+    expect(shortReference(long)!.endsWith('…')).toBe(true);
+  });
+
+  it('returns null rather than an empty or invented reference', () => {
+    // A blank reference on a document used as proof is worse than no reference row.
+    expect(shortReference(null)).toBeNull();
+    expect(shortReference('')).toBeNull();
+    expect(shortReference('   ')).toBeNull();
+  });
+});
+
+describe('the reference sits in the card rhythm', () => {
+  const card = code('components', 'ReceiptCard.tsx');
+
+  it('is a Row, like every other field', () => {
+    expect(card).toMatch(/<Row\s+label="Reference"/);
+    // The old centred full-width block, gone.
+    expect(card).not.toContain('styles.reference');
+    expect(card).not.toContain('referenceValue');
+  });
+
+  it('is monospaced and selectable, since somebody has to read it back', () => {
+    // `1`, `l` and `I` are the same glyph in most proportional faces.
+    expect(card).toContain('rowValueMono');
+    expect(card).toMatch(/selectable=\{mono\}/);
+  });
+
+  it('does not print the raw UUID on the card', () => {
+    expect(card).toMatch(/shortReference\(data\.reference\)/);
+    expect(card).not.toMatch(/value=\{data\.reference\}/);
+  });
+
+  it('keeps the full reference on the exported document, where there is room', () => {
+    /*
+     * The document is what gets attached to a support email or filed as evidence. The short
+     * form is what a human quotes; the full UUID is what a machine matches, and it costs one
+     * quiet line on a page rather than the composition of a card.
+     */
+    const html = buildReceiptHtml(buildTransactionReceipt(airtime as never, owner));
+    // The fixture's reference is d627af1a-8b43-402c-a359-ef035dc23b22.
+    expect(html).toContain('D627AF1A');
+    expect(html).toContain('d627af1a-8b43-402c-a359-ef035dc23b22');
   });
 });
