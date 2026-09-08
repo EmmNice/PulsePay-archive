@@ -330,3 +330,176 @@ export async function preferencesForUsers(userIds: string[]) {
     .from(emailPreferences)
     .where(inArray(emailPreferences.userId, userIds));
 }
+
+export interface SubscriberRow {
+  userId: string;
+  email: string | null;
+  firstName: string | null;
+  /** Can this address be mailed at all — verified, present, account active. */
+  deliverable: boolean;
+  /** Why not, when `deliverable` is false. */
+  undeliverableReason: "no_address" | "unverified" | "closed_account" | null;
+  suppression: { reason: string; detail: string | null; createdAt: Date } | null;
+  /** True when the customer used the pre-category global switch. */
+  legacyGlobalOptOut: boolean;
+  /**
+   * Per-category effective state, for EVERY category — optional and required alike.
+   *
+   * Required categories are reported too, and always as `receives: true` unless the address is
+   * suppressed or undeliverable. Omitting them would leave an operator unable to answer "is this
+   * customer getting security mail?", which is the question that actually gets asked.
+   */
+  categories: {
+    category: EmailCategory;
+    optional: boolean;
+    /** Whether a campaign in this category would reach them RIGHT NOW. */
+    receives: boolean;
+    /** Why not. Mirrors the audience resolver's precedence. */
+    excludedBy: "suppressed" | "undeliverable" | "opted_out" | null;
+    /** When they decided, for an explicit per-category decision. Null when they never did. */
+    decidedAt: Date | null;
+    /** True when a row exists — i.e. a deliberate decision rather than the default. */
+    explicit: boolean;
+  }[];
+}
+
+/**
+ * Find customers and report, per person, what email they actually receive.
+ *
+ * ## Why this screen has to agree with the audience resolver
+ *
+ * An operator uses it to answer "why did this customer not get our email?". If it applied its own
+ * version of the rules it would eventually disagree with the sender, and then the screen would be
+ * confidently wrong about the one question it exists to answer.
+ *
+ * So the precedence here is deliberately the SAME as `exclusionPredicates` in `audience.ts`:
+ * undeliverable, then suppressed, then opted out. It is expressed in TypeScript rather than SQL
+ * because this is a per-person read of at most a page of customers, not a set operation over the whole
+ * table — but the ORDER is copied, and `emailModule.db.test.ts` pins the two against each other so a
+ * change to one that is not mirrored in the other fails a test rather than misleading an operator.
+ *
+ * The audience resolver remains the single source of truth for who gets mailed. This is a per-person
+ * EXPLANATION of that same answer, never a second implementation of the decision.
+ */
+export async function searchSubscribers(
+  query: string,
+  limit = 50,
+): Promise<SubscriberRow[]> {
+  const term = `%${String(query ?? "").trim().toLowerCase()}%`;
+  const capped = Math.min(Math.max(limit, 1), 200);
+
+  /*
+   * One query. A per-user follow-up for preferences and another for suppression would be 2N+1 round
+   * trips for a page of results, and the aggregate keeps the whole answer at one point in time — two
+   * reads could otherwise straddle a customer changing their mind mid-page.
+   */
+  const result: any = await db.execute(sql`
+    SELECT
+      u.id                    AS user_id,
+      u.email                 AS email,
+      u.first_name            AS first_name,
+      u.is_verified           AS is_verified,
+      u.deletion_state        AS deletion_state,
+      u.broadcast_opt_out_at  AS broadcast_opt_out_at,
+      s.reason                AS suppression_reason,
+      s.detail                AS suppression_detail,
+      s.created_at            AS suppression_at,
+      COALESCE(
+        (
+          SELECT json_agg(json_build_object(
+            'category',   p.category,
+            'subscribed', p.subscribed,
+            'updatedAt',  p.updated_at
+          ))
+            FROM email_preferences p
+           WHERE p.user_id = u.id
+        ),
+        '[]'::json
+      ) AS preferences
+      FROM users u
+      LEFT JOIN email_suppressions s ON s.email = lower(trim(u.email))
+     WHERE lower(COALESCE(u.email, '')) LIKE ${term}
+        OR lower(COALESCE(u.first_name, '')) LIKE ${term}
+        OR lower(u.id) LIKE ${term}
+     ORDER BY u.email
+     LIMIT ${capped}
+  `);
+
+  const rows: any[] = Array.isArray(result) ? result : (result?.rows ?? []);
+
+  return rows.map((row) => {
+    const email = row.email ?? null;
+    const legacyGlobalOptOut = !!row.broadcast_opt_out_at;
+
+    const stored = new Map<string, { subscribed: boolean; updatedAt: string }>();
+    const raw = typeof row.preferences === "string" ? JSON.parse(row.preferences) : row.preferences;
+    for (const p of raw ?? []) stored.set(String(p.category), p);
+
+    /*
+     * Deliverability, in the same order the resolver applies it. A closed account is checked first
+     * because it overrides everything, then a missing address, then an unverified one.
+     */
+    const closed = String(row.deletion_state ?? "") === "ELIGIBLE_FOR_ERASURE";
+    const noAddress = !email || String(email).trim().length === 0;
+    const unverified = row.is_verified !== true;
+
+    const undeliverableReason = closed
+      ? ("closed_account" as const)
+      : noAddress
+        ? ("no_address" as const)
+        : unverified
+          ? ("unverified" as const)
+          : null;
+    const deliverable = undeliverableReason === null;
+
+    const suppression = row.suppression_reason
+      ? {
+          reason: String(row.suppression_reason),
+          detail: row.suppression_detail ?? null,
+          createdAt: new Date(row.suppression_at),
+        }
+      : null;
+
+    return {
+      userId: String(row.user_id),
+      email,
+      firstName: row.first_name ?? null,
+      deliverable,
+      undeliverableReason,
+      suppression,
+      legacyGlobalOptOut,
+      categories: ALL_EMAIL_CATEGORIES.map((category) => {
+        const optional = isOptionalCategory(category);
+        const decision = stored.get(category);
+
+        /*
+         * The consent question, and it only applies to optional categories. A required category has no
+         * representable opt-out, so `optedOut` is false by construction — not by reading data.
+         */
+        const optedOut = optional
+          ? decision
+            ? decision.subscribed === false
+            : legacyGlobalOptOut
+          : false;
+
+        // Precedence, mirroring audience.ts: undeliverable, then suppressed, then opted out.
+        const excludedBy = !deliverable
+          ? ("undeliverable" as const)
+          : suppression
+            ? ("suppressed" as const)
+            : optedOut
+              ? ("opted_out" as const)
+              : null;
+
+        return {
+          category,
+          optional,
+          receives: excludedBy === null,
+          excludedBy,
+          decidedAt: decision ? new Date(decision.updatedAt) : null,
+          explicit: !!decision,
+        };
+      }),
+    };
+  });
+}

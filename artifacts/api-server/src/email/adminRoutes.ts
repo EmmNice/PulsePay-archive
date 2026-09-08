@@ -42,7 +42,11 @@ import {
   CAMPAIGN_CATEGORY,
 } from "./campaigns.js";
 import { listSuppressions, suppressAddress, suppressionCountsByReason, unsuppressAddress } from "./suppression.js";
-import { explicitOptInCountsByCategory, optOutCountsByCategory } from "./preferences.js";
+import {
+  explicitOptInCountsByCategory,
+  optOutCountsByCategory,
+  searchSubscribers,
+} from "./preferences.js";
 import { inboundEmailCounts, listInboundEmails } from "./inboundLog.js";
 import { queueEmail } from "./outbox.js";
 import { activeEmailProvider, activeEmailProviderProblem } from "./registry.js";
@@ -363,6 +367,31 @@ export function registerEmailAdminRoutes(app: Express, gates: EmailAdminGates): 
         suppressionTotal: Object.values(suppressionCounts).reduce((a, b) => a + b, 0),
         note: "No preference row means subscribed. These counts are decisions customers made, not the subscriber base.",
       });
+    } catch (e: any) {
+      internalError(res, e);
+    }
+  });
+
+  /**
+   * Per-person consent state — the "why is this customer not receiving our email?" screen.
+   *
+   * Requires a search term rather than listing everybody. Two reasons: the whole customer base is not
+   * a useful page, and this response carries an address plus a consent history per person, so it should
+   * be reached deliberately rather than by opening a tab.
+   */
+  app.get("/api/admin/email/subscribers/search", ...canRead, async (req, res) => {
+    try {
+      const q = String(req.query.q ?? "").trim();
+      if (q.length < 2) {
+        /*
+         * Answered as an empty result with a reason, not a 400. The screen calls this as the operator
+         * types, and a validation error flashing on the first keystroke reads as a broken screen.
+         */
+        res.json({ rows: [], query: q, hint: "Type at least two characters to search." });
+        return;
+      }
+      const rows = await searchSubscribers(q, Number(req.query.limit ?? 50));
+      res.json({ rows, query: q, hint: null });
     } catch (e: any) {
       internalError(res, e);
     }

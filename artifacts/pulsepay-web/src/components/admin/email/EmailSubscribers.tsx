@@ -28,7 +28,7 @@ import { Input } from "@/components/ui/input";
 import { useToast } from "@/hooks/use-toast";
 import { apiRequest } from "@/lib/queryClient";
 import { toUserMessage } from "@/lib/errors";
-import { Search, ShieldOff, UserCheck } from "lucide-react";
+import { Check, Lock, Search, ShieldOff, UserCheck, UserSearch, X } from "lucide-react";
 import { EmailListState, InlineSpinner, StatBlock } from "./ListState";
 
 interface SubscriberSummary {
@@ -67,12 +67,45 @@ function formatWhen(iso: string): string {
   return Number.isNaN(d.getTime()) ? "—" : d.toLocaleString("en-NG", { dateStyle: "medium", timeStyle: "short" });
 }
 
+interface SubscriberCategoryState {
+  category: string;
+  optional: boolean;
+  receives: boolean;
+  excludedBy: "suppressed" | "undeliverable" | "opted_out" | null;
+  decidedAt: string | null;
+  explicit: boolean;
+}
+
+interface SubscriberRow {
+  userId: string;
+  email: string | null;
+  firstName: string | null;
+  deliverable: boolean;
+  undeliverableReason: "no_address" | "unverified" | "closed_account" | null;
+  suppression: { reason: string; detail: string | null; createdAt: string } | null;
+  legacyGlobalOptOut: boolean;
+  categories: SubscriberCategoryState[];
+}
+
+const UNDELIVERABLE_REASON: Record<string, string> = {
+  no_address: "No email address on the account.",
+  unverified: "Address has never been confirmed, so nothing is sent to it.",
+  closed_account: "Account is closed or erased. Never mailed.",
+};
+
+const EXCLUDED_BY_LABEL: Record<string, string> = {
+  suppressed: "suppressed",
+  undeliverable: "undeliverable",
+  opted_out: "opted out",
+};
+
 export function EmailSubscribers() {
   const { toast } = useToast();
   const queryClient = useQueryClient();
   const [search, setSearch] = useState("");
   const [manualAddress, setManualAddress] = useState("");
   const [confirmRemove, setConfirmRemove] = useState<string | null>(null);
+  const [personQuery, setPersonQuery] = useState("");
 
   const summaryQuery = useQuery<SubscriberSummary>({
     queryKey: ["/api/admin/email/subscribers"],
@@ -82,6 +115,25 @@ export function EmailSubscribers() {
   const suppressionsQuery = useQuery<SuppressionRow[]>({
     queryKey: ["/api/admin/email/suppressions"],
     queryFn: async () => (await apiRequest("GET", "/api/admin/email/suppressions")).json(),
+  });
+
+  /**
+   * Per-person lookup.
+   *
+   * `enabled` on two characters, matching the server, so the first keystroke does not fire a request
+   * that answers nothing. `keepPreviousData` is deliberately NOT set: showing a previous customer's
+   * consent state under a new search term is how somebody reads the wrong person's answer.
+   */
+  const peopleQuery = useQuery<{ rows: SubscriberRow[]; query: string; hint: string | null }>({
+    queryKey: ["/api/admin/email/subscribers/search", personQuery],
+    queryFn: async () =>
+      (
+        await apiRequest(
+          "GET",
+          `/api/admin/email/subscribers/search?q=${encodeURIComponent(personQuery)}`,
+        )
+      ).json(),
+    enabled: personQuery.trim().length >= 2,
   });
 
   const invalidate = () => {
@@ -177,6 +229,166 @@ export function EmailSubscribers() {
               </div>
             )}
           </EmailListState>
+        </div>
+      </div>
+
+      {/* ── Per-person lookup ─────────────────────────────────────────────── */}
+      <div className="overflow-hidden rounded-2xl border border-border/60 bg-card shadow-e1">
+        <header className="flex flex-wrap items-center gap-2 border-b border-border/60 px-5 py-4">
+          <UserSearch className="h-4 w-4 text-admin-muted-foreground" aria-hidden />
+          <h2 className="text-sm font-semibold text-admin-content-foreground">Find a customer</h2>
+          <div className="ml-auto relative">
+            <Search
+              className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-admin-muted-foreground"
+              aria-hidden
+            />
+            <Input
+              value={personQuery}
+              onChange={(e) => setPersonQuery(e.target.value)}
+              placeholder="Email, name or user id"
+              className="w-72 pl-8"
+              data-testid="email-person-search"
+            />
+          </div>
+        </header>
+
+        <div className="p-5">
+          {personQuery.trim().length < 2 ? (
+            /*
+             * A prompt, not an empty state. Nothing has been asked for yet, so reporting "no
+             * subscribers" would be false — an empty screen with no explanation is a bug, and so is an
+             * empty screen with the WRONG explanation.
+             */
+            <div className="rounded-xl border border-dashed border-border/60 p-8 text-center">
+              <UserSearch className="mx-auto mb-3 h-6 w-6 text-admin-muted-foreground" aria-hidden />
+              <p className="text-sm font-medium text-admin-content-foreground">
+                Search for a customer to see exactly what they receive.
+              </p>
+              <p className="mx-auto mt-1 max-w-md text-xs text-admin-muted-foreground">
+                This answers "why did this person not get our email?" — it shows every category, whether
+                a campaign would reach them right now, and what is stopping it.
+              </p>
+            </div>
+          ) : (
+            <EmailListState
+              isLoading={peopleQuery.isLoading}
+              error={peopleQuery.error}
+              isEmpty={(peopleQuery.data?.rows.length ?? 0) === 0}
+              noun="matching customers"
+              emptyHint={`Nothing matches "${personQuery}". Try a full email address or a user id.`}
+              skeletonRows={3}
+              onRetry={() => void peopleQuery.refetch()}
+            >
+              <div className="space-y-3">
+                {(peopleQuery.data?.rows ?? []).map((person) => (
+                  <div
+                    key={person.userId}
+                    className="rounded-xl border border-border/60 p-4"
+                    data-testid={`email-subscriber-${person.userId}`}
+                  >
+                    <div className="mb-3 flex flex-wrap items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="truncate text-sm font-medium text-admin-content-foreground">
+                          {person.email ?? (
+                            <span className="text-admin-muted-foreground">(no address)</span>
+                          )}
+                        </p>
+                        <p className="text-[11px] text-admin-muted-foreground">
+                          {person.firstName ?? "—"} · {person.userId}
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {!person.deliverable && (
+                          <span className="inline-flex rounded-full bg-destructive/15 px-2 py-0.5 text-[11px] font-medium text-destructive">
+                            undeliverable
+                          </span>
+                        )}
+                        {person.suppression && (
+                          <span className="inline-flex rounded-full bg-destructive/15 px-2 py-0.5 text-[11px] font-medium text-destructive">
+                            suppressed · {person.suppression.reason}
+                          </span>
+                        )}
+                        {person.legacyGlobalOptOut && (
+                          <span className="inline-flex rounded-full bg-amber-500/15 px-2 py-0.5 text-[11px] font-medium text-amber-600 dark:text-amber-400">
+                            global opt-out
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    {/*
+                     * The blocking reason stated once, at the top, rather than repeated on all ten
+                     * category rows. A suppressed address stops everything, and saying so ten times
+                     * buries the fact that it is ONE cause.
+                     */}
+                    {!person.deliverable && person.undeliverableReason && (
+                      <p className="mb-3 rounded-lg bg-destructive/10 px-3 py-2 text-xs text-destructive">
+                        {UNDELIVERABLE_REASON[person.undeliverableReason]}
+                      </p>
+                    )}
+                    {person.deliverable && person.suppression && (
+                      <p className="mb-3 rounded-lg bg-destructive/10 px-3 py-2 text-xs text-destructive">
+                        This address is suppressed ({person.suppression.reason}), so nothing is sent to
+                        it — including account and security mail. Suppression outranks consent because a
+                        rejected address cannot receive anything, and retrying damages deliverability
+                        for every other customer.
+                      </p>
+                    )}
+                    {person.legacyGlobalOptOut && person.deliverable && !person.suppression && (
+                      <p className="mb-3 rounded-lg bg-amber-500/10 px-3 py-2 text-xs text-amber-600 dark:text-amber-400">
+                        This customer used the older single unsubscribe switch, which is honoured as an
+                        opt-out of every optional category. A per-category decision overrides it.
+                      </p>
+                    )}
+
+                    <div className="grid gap-1.5 sm:grid-cols-2">
+                      {person.categories.map((c) => (
+                        <div
+                          key={c.category}
+                          className="flex items-center gap-2 rounded-lg bg-admin-muted/40 px-3 py-2"
+                        >
+                          {c.receives ? (
+                            <Check className="h-3.5 w-3.5 shrink-0 text-emerald-500" aria-hidden />
+                          ) : (
+                            <X className="h-3.5 w-3.5 shrink-0 text-destructive" aria-hidden />
+                          )}
+                          {/*
+                            * The lock marks a contractual category. Wrapped in a <span> with the
+                            * title, because lucide icons do not accept one — and the label needs to be
+                            * reachable by a mouse, so it cannot live only in `aria-hidden` markup.
+                            */}
+                          {!c.optional && (
+                            <span title="Contractual — cannot be unsubscribed from" className="flex">
+                              <Lock
+                                className="h-3 w-3 shrink-0 text-admin-muted-foreground"
+                                aria-label="Contractual category"
+                              />
+                            </span>
+                          )}
+                          <span className="flex-1 truncate text-xs text-admin-content-foreground">
+                            {c.category.replace(/_/g, " ")}
+                          </span>
+                          <span className="text-[11px] text-admin-muted-foreground">
+                            {c.receives
+                              ? c.explicit
+                                ? "opted in"
+                                : "default"
+                              : EXCLUDED_BY_LABEL[c.excludedBy ?? ""] ?? "excluded"}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+
+                    <p className="mt-3 text-[11px] text-admin-muted-foreground">
+                      “default” means this customer has never made a choice about that category, and no
+                      choice means subscribed. It is not the same as having opted in, and both are shown
+                      so a decision can be told apart from an absence of one.
+                    </p>
+                  </div>
+                ))}
+              </div>
+            </EmailListState>
+          )}
         </div>
       </div>
 

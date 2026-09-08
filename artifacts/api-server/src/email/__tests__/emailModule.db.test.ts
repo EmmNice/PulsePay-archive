@@ -70,9 +70,8 @@ const { EMAIL_MODULE_SQL } = await import("../../migrate_email_module.js");
 const { CREATE_EMAIL_OUTBOX_SQL, EMAIL_OUTBOX_ALTER_SQL, EMAIL_OUTBOX_INDEXES_SQL } = await import(
   "../../migrate_email_outbox.js"
 );
-const { setEmailPreference, isSubscribedToCategory, getEmailPreferences } = await import(
-  "../preferences.js"
-);
+const { setEmailPreference, isSubscribedToCategory, getEmailPreferences, searchSubscribers } =
+  await import("../preferences.js");
 const { suppressAddress } = await import("../suppression.js");
 const { resolveEmailAudience, excludedTotal } = await import("../audience.js");
 const {
@@ -976,6 +975,120 @@ describe("12. suppression outranks everything", () => {
 
     const row = (await client.query(`SELECT reason FROM email_suppressions`)).rows[0] as any;
     expect(row.reason).toBe("bounce");
+  });
+});
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// Supporting property: the per-person screen agrees with the sender
+// ═══════════════════════════════════════════════════════════════════════════════
+describe("the Subscribers screen agrees with the audience resolver", () => {
+  /**
+   * ## Why this test exists
+   *
+   * `searchSubscribers` explains, per person, whether a campaign would reach them. It expresses the
+   * precedence in TypeScript while `resolveEmailAudience` expresses it in SQL — two implementations of
+   * one rule, which is exactly the shape that drifts.
+   *
+   * So rather than testing either alone, this compares them against each other over a table of
+   * customers in every interesting state. If someone changes one and not the other, the sets stop
+   * matching and this fails — instead of an operator reading a confident answer that is wrong.
+   */
+  it("the set it says will receive is exactly the set the resolver returns", async () => {
+    await makeUser("plain", "plain@example.com");
+    await makeUser("explicit-in", "explicit-in@example.com");
+    await makeUser("opted-out", "opted-out@example.com");
+    await makeUser("legacy-out", "legacy-out@example.com");
+    await makeUser("suppressed", "suppressed@example.com");
+    await makeUser("unverified", "unverified@example.com", { verified: false });
+    await makeUser("closed", "closed@example.com");
+
+    await setEmailPreference("explicit-in", "newsletter", true);
+    await setEmailPreference("opted-out", "newsletter", false);
+    await client.exec(`UPDATE users SET broadcast_opt_out_at = now() WHERE id = 'legacy-out'`);
+    await suppressAddress("suppressed@example.com", "bounce", null);
+    await client.exec(`UPDATE users SET deletion_state = 'ELIGIBLE_FOR_ERASURE' WHERE id = 'closed'`);
+
+    const audience = await resolveEmailAudience("newsletter", { withIds: true });
+    const fromResolver = new Set(audience.recipients.map((r) => r.userId));
+
+    // Every user, via a search term that matches all of the fixtures' addresses.
+    const people = await searchSubscribers("example.com", 200);
+    const fromScreen = new Set(
+      people
+        .filter((p) => p.categories.find((c) => c.category === "newsletter")?.receives)
+        .map((p) => p.userId),
+    );
+
+    expect([...fromScreen].sort()).toEqual([...fromResolver].sort());
+    // Sanity: the fixtures really do exercise both outcomes, so the equality is not trivially empty.
+    expect(fromResolver.size).toBe(2);
+    expect(fromResolver.has("plain")).toBe(true);
+    expect(fromResolver.has("explicit-in")).toBe(true);
+  });
+
+  it("agrees for a REQUIRED category too, where nobody can opt out", async () => {
+    await makeUser("plain", "plain@example.com");
+    await makeUser("opted-out", "opted-out@example.com");
+    await makeUser("suppressed", "suppressed@example.com");
+    await setEmailPreference("opted-out", "promotions", false);
+    await suppressAddress("suppressed@example.com", "complaint", null);
+
+    const audience = await resolveEmailAudience("account_security", { withIds: true });
+    const fromResolver = new Set(audience.recipients.map((r) => r.userId));
+
+    const people = await searchSubscribers("example.com", 200);
+    const fromScreen = new Set(
+      people
+        .filter((p) => p.categories.find((c) => c.category === "account_security")?.receives)
+        .map((p) => p.userId),
+    );
+
+    expect([...fromScreen].sort()).toEqual([...fromResolver].sort());
+    /*
+     * The opted-out customer still receives security mail — their opt-out was for `promotions` and
+     * cannot apply here — while the complained address does not. Both halves of "suppression outranks
+     * consent, consent does not apply to required" in one assertion.
+     */
+    expect(fromResolver.has("opted-out")).toBe(true);
+    expect(fromResolver.has("suppressed")).toBe(false);
+  });
+
+  it("distinguishes an explicit opt-in from never having decided", async () => {
+    await makeUser("plain", "plain@example.com");
+    await makeUser("explicit-in", "explicit-in@example.com");
+    await setEmailPreference("explicit-in", "newsletter", true);
+
+    const people = await searchSubscribers("example.com", 200);
+    const plain = people.find((p) => p.userId === "plain")!;
+    const explicit = people.find((p) => p.userId === "explicit-in")!;
+
+    const cat = (p: typeof plain) => p.categories.find((c) => c.category === "newsletter")!;
+
+    // Both receive it, but only one of them ever said so — and the screen must not conflate those.
+    expect(cat(plain).receives).toBe(true);
+    expect(cat(plain).explicit).toBe(false);
+    expect(cat(plain).decidedAt).toBeNull();
+
+    expect(cat(explicit).receives).toBe(true);
+    expect(cat(explicit).explicit).toBe(true);
+    expect(cat(explicit).decidedAt).not.toBeNull();
+  });
+
+  it("names the reason a person is excluded, rather than only that they are", async () => {
+    await makeUser("suppressed", "suppressed@example.com");
+    await makeUser("unverified", "unverified@example.com", { verified: false });
+    await makeUser("opted-out", "opted-out@example.com");
+    await suppressAddress("suppressed@example.com", "bounce", "550");
+    await setEmailPreference("opted-out", "newsletter", false);
+
+    const people = await searchSubscribers("example.com", 200);
+    const reasonFor = (id: string) =>
+      people.find((p) => p.userId === id)!.categories.find((c) => c.category === "newsletter")!
+        .excludedBy;
+
+    expect(reasonFor("suppressed")).toBe("suppressed");
+    expect(reasonFor("unverified")).toBe("undeliverable");
+    expect(reasonFor("opted-out")).toBe("opted_out");
   });
 });
 
