@@ -17,6 +17,7 @@ import { RiskPanel } from "@/components/admin/RiskPanel";
 import { BrandsPanel } from "@/components/admin/BrandsPanel";
 import { BillerPricingPanel } from "@/components/admin/BillerPricingPanel";
 import KillSwitchPanel from "@/components/admin/KillSwitchPanel";
+import { EmailBroadcastPanel } from "@/components/admin/EmailBroadcastPanel";
 import TransactionTrace from "@/components/admin/TransactionTrace";
 import {
   Users, ArrowLeftRight, HeadphonesIcon, TrendingUp,
@@ -63,7 +64,7 @@ import {
 import { ConfirmDialog } from "@/components/ds/ConfirmDialog";
 
 import { copyText } from "@/lib/clipboard";
-type AdminTab = "overview" | "users" | "customer-controls" | "transactions" | "support" | "support-ai" | "admin-members" | "controls" | "cards" | "banners" | "notifications" | "audit" | "revenue" | "security" | "kyc" | "limit-upgrades" | "audit-log" | "pricing" | "referrals" | "compliance" | "fraud" | "risk" | "approvals" | "tx-monitor" | "doc-vault" | "str-report" | "psb-integration" | "brands" | "biller-pricing" | "profile-changes" | "bill-reconciliation";
+type AdminTab = "overview" | "users" | "customer-controls" | "transactions" | "support" | "support-ai" | "admin-members" | "controls" | "cards" | "banners" | "notifications" | "email-broadcast" | "audit" | "revenue" | "security" | "kyc" | "limit-upgrades" | "audit-log" | "pricing" | "referrals" | "compliance" | "fraud" | "risk" | "approvals" | "tx-monitor" | "doc-vault" | "str-report" | "psb-integration" | "brands" | "biller-pricing" | "profile-changes" | "bill-reconciliation";
 type SupportFilter = "all" | "open" | "resolved";
 
 class TabErrorBoundary extends Component<{ label: string; children: ReactNode }, { error: Error | null }> {
@@ -3425,6 +3426,10 @@ export default function Admin() {
     { key: "banners", label: "Banners", icon: Megaphone },
     { key: "brands", label: "Brand Logos", icon: ImageIcon },
     { key: "notifications", label: "Notifications", icon: Bell },
+    /* Super-admin only, matching the server: every /api/admin/email-broadcasts route is
+       super-admin gated, so offering the tab to anyone else would render a screen whose every
+       request 404s. See the gating note on those routes. */
+    ...(isSuperAdmin ? [{ key: "email-broadcast" as const, label: "Email Broadcast", icon: Mail }] : []),
     { key: "audit", label: "Audit Log", icon: ClipboardList },
     { key: "revenue", label: "Revenue", icon: BarChart3 },
     /* Bill margins. Was buried inside "Brand Logos" under System, which is why it
@@ -4029,7 +4034,7 @@ export default function Admin() {
      * the sidebar opened it and the screen was reachable only by restoring a URL. Found by
      * admin-tabs-are-reachable.test.ts, which now fails if it happens again to any tab.
      */
-    { label: "System", items: tabs.filter(t => ["controls", "banners", "brands", "notifications", "security", "audit", "audit-log", "approvals", "compliance", "fraud", "risk", "tx-monitor", "doc-vault", "str-report", "psb-integration"].includes(t.key)) },
+    { label: "System", items: tabs.filter(t => ["controls", "banners", "brands", "notifications", "email-broadcast", "security", "audit", "audit-log", "approvals", "compliance", "fraud", "risk", "tx-monitor", "doc-vault", "str-report", "psb-integration"].includes(t.key)) },
   ].filter(g => g.items.length > 0);
 
   const filteredUsers = (allUsers ?? []).filter(u =>
@@ -5026,6 +5031,7 @@ export default function Admin() {
           these during an incident found an empty page. The backend was complete throughout.
         */}
         {tab === "controls" && <KillSwitchPanel />}
+        {tab === "email-broadcast" && <EmailBroadcastPanel />}
 
         {/* ── Marketing Banners Tab ── */}
         {tab === "banners" && (

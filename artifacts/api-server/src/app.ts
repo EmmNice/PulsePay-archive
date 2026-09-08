@@ -16,6 +16,7 @@ import { runBillProviderMigration } from "./migrate_bill_provider";
 import { runReconciliationMigration } from "./migrate_reconciliation";
 import { runMeterTokenMigration } from "./migrate_meter_token";
 import { runBroadcastMigration } from "./migrate_broadcasts";
+import { runEmailBroadcastMigration } from "./migrate_email_broadcasts";
 import { drainOutbox, pollReceipts, pruneSentOutbox } from "./notifications/worker";
 import { drainEmailOutbox, pruneSentEmailOutbox } from "./email/worker";
 import { drainRestrictionSync } from "./pnd";
@@ -1118,6 +1119,24 @@ app.use("/api/", generalApiLimiter);
     await runBroadcastMigration();
   } catch (e) {
     logger.error({ err: e }, "Broadcast column migration failed — in-app notifications will not be written, continuing to serve");
+  }
+
+  try {
+    /*
+     * email_broadcasts + users.broadcast_opt_out_at — the admin announcement archive and the
+     * customer's opt-out.
+     *
+     * Non-fatal for the usual reason: nothing on the money path touches either object, so a
+     * failure costs the admin console one screen rather than taking payments down.
+     *
+     * Safe to be non-fatal specifically because the opt-out fails CLOSED. The broadcast audience
+     * query reads `broadcast_opt_out_at` directly, so a missing column makes that query throw and
+     * the send refuse — it cannot silently mail customers who had opted out. If the column were
+     * merely absent from a WHERE clause this would have to refuse to boot.
+     */
+    await runEmailBroadcastMigration();
+  } catch (e) {
+    logger.error({ err: e }, "Email broadcast migration failed — admin broadcasts unavailable, continuing to serve");
   }
 
   try {

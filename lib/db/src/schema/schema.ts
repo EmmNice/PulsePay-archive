@@ -2522,6 +2522,69 @@ export const emailOutbox = pgTable(
 );
 export type EmailOutboxRow = typeof emailOutbox.$inferSelect;
 
+// ── Email Broadcasts ─────────────────────────────────────────────────────────
+/**
+ * One admin-composed announcement, and what it did.
+ *
+ * ## Why the campaign is a row and not just a pile of outbox entries
+ *
+ * The outbox is per-RECIPIENT and gets pruned 30 days after a successful send
+ * (`pruneSentEmailOutbox`). The questions asked about a broadcast are per-CAMPAIGN and are asked
+ * much later than that: what did we tell customers, who chose the audience, how many were reached,
+ * and — the one that matters in a complaint — was this person actually in it. A campaign that
+ * exists only as expired outbox rows cannot answer any of them.
+ *
+ * ## Why the body is stored as the admin typed it
+ *
+ * `bodyText`, not HTML. The composer takes plain text and the server renders it, so this column is
+ * the operator's actual input rather than a rendering of it. Storing HTML would mean the record of
+ * what was said is entangled with how it looked, and re-rendering an old broadcast under a new
+ * template would silently change the archive.
+ */
+export const emailBroadcasts = pgTable(
+  "email_broadcasts",
+  {
+    id: serial("id").primaryKey(),
+    subject: text("subject").notNull(),
+    /** Plain text exactly as the admin typed it. Rendered to HTML at queue time. */
+    bodyText: text("body_text").notNull(),
+    /** The raw audience filter, for reproducing the query. */
+    audienceFilter: text("audience_filter").notNull(),
+    /**
+     * The plain-English rendering of that filter, from `describeAudience`.
+     *
+     * Stored alongside the JSON rather than derived on read, because the description is what a
+     * human answers "who received this?" with, and `describeAudience` may word things differently
+     * in a year. The archive should say what the operator was shown when they pressed send.
+     */
+    audienceDescription: text("audience_description").notNull(),
+    /** draft | queued | sent | failed */
+    status: varchar("status", { length: 16 }).default("queued").notNull(),
+    /**
+     * How many recipients the audience resolved to, and how many were actually enqueued.
+     *
+     * Two numbers on purpose. They differ when a customer has opted out or has no usable address,
+     * and the gap is the single most useful diagnostic this table holds: "I sent to 8,000 and 300
+     * were skipped" is an answer, while one combined number invites the assumption that everybody
+     * matched was mailed.
+     */
+    recipientCount: integer("recipient_count").default(0).notNull(),
+    queuedCount: integer("queued_count").default(0).notNull(),
+    skippedOptOutCount: integer("skipped_opt_out_count").default(0).notNull(),
+    createdBy: varchar("created_by").references(() => users.id, { onDelete: "set null" }),
+    /** Denormalised so the archive still names its author after an admin account is removed. */
+    createdByEmail: text("created_by_email"),
+    lastError: text("last_error"),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+    completedAt: timestamp("completed_at"),
+  },
+  (table) => [
+    index("idx_email_broadcasts_created").on(table.createdAt),
+    index("idx_email_broadcasts_status").on(table.status),
+  ],
+);
+export type EmailBroadcastRow = typeof emailBroadcasts.$inferSelect;
+
 // ── Temporary Invite Links ───────────────────────────────────────────────────
 export const temporaryInvites = pgTable("temporary_invites", {
   id: serial("id").primaryKey(),

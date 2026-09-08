@@ -21969,6 +21969,233 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
 
 
   // ═══════════════════════════════════════════════════
+  // EMAIL BROADCAST ROUTES
+  // ═══════════════════════════════════════════════════
+
+  /*
+   * ## Why every one of these is super-admin
+   *
+   * A broadcast speaks in PulsePay's name to every customer at once and cannot be recalled. There
+   * is no permission key for it, and `adminPermissions.ts` records why that is the safe direction:
+   * "Adding a key without adding it to a role makes it super-admin-only". Mass communication
+   * belongs with the other things only a super admin may do.
+   *
+   * The read-only routes are gated the same way rather than at `isAdminMiddleware`, because the
+   * preview returns an audience COUNT — an endpoint any admin can call to learn how many customers
+   * hold a USD card, or how many sit in a balance band, is a customer-base oracle. There is no
+   * reason a support admin needs it.
+   *
+   * Auditing is automatic: `adminAuditTrail` is mounted on `/api/admin` above and records every
+   * mutating request, with `notifications`-style category mapping. No explicit audit call here.
+   */
+  const broadcastFilterFromBody = (body: any) => ({
+    kycTiers: Array.isArray(body?.kycTiers)
+      ? body.kycTiers.map((n: any) => Number.parseInt(String(n), 10)).filter(Number.isFinite)
+      : undefined,
+    minBalance:
+      body?.minBalance === undefined || body?.minBalance === null || body?.minBalance === ""
+        ? undefined
+        : Number(body.minBalance),
+    maxBalance:
+      body?.maxBalance === undefined || body?.maxBalance === null || body?.maxBalance === ""
+        ? undefined
+        : Number(body.maxBalance),
+    usdCard: body?.usdCard === "with" || body?.usdCard === "without" ? body.usdCard : undefined,
+  });
+
+  /**
+   * POST /api/admin/email-broadcasts/preview — what this would look like and who would get it.
+   *
+   * Reads nothing sensitive and writes nothing. POST rather than GET because the filter is a
+   * nested object, matching `/api/admin/notifications/audience`.
+   */
+  app.post("/api/admin/email-broadcasts/preview", isAuthenticated, isAdminMiddleware, isSuperAdminMiddleware, async (req: any, res) => {
+    try {
+      const { previewBroadcast, validateBroadcast } = await import("../email/broadcast.js");
+      const draft = {
+        subject: String(req.body?.subject ?? ""),
+        bodyText: String(req.body?.bodyText ?? ""),
+        filter: broadcastFilterFromBody(req.body),
+      };
+      const invalid = validateBroadcast(draft);
+      if (invalid) { res.status(400).json({ ok: false, message: invalid }); return; }
+
+      const preview = await previewBroadcast(draft);
+      res.json({ ok: true, ...preview });
+    } catch (e: any) {
+      internalError(res, e);
+    }
+  });
+
+  /**
+   * POST /api/admin/email-broadcasts/test — send this to the acting administrator, and nobody else.
+   *
+   * Not "send to an address of your choosing". The recipient is read from the session, so a test
+   * send cannot be aimed at a customer, and an admin cannot use it to mail an arbitrary third party
+   * from PulsePay's domain. The point of a test send is to see the thing in a real inbox, which
+   * their own inbox satisfies completely.
+   *
+   * Sent directly rather than queued: the operator is waiting, and the HTTP response asserting
+   * "sent" has to be true — which `outbox.ts` names as the exact case that stays synchronous.
+   */
+  app.post("/api/admin/email-broadcasts/test", isAuthenticated, isAdminMiddleware, isSuperAdminMiddleware, async (req: any, res) => {
+    try {
+      const { renderBroadcast, validateBroadcast } = await import("../email/broadcast.js");
+      const { sendEmail } = await import("../email/send.js");
+
+      const draft = {
+        subject: String(req.body?.subject ?? ""),
+        bodyText: String(req.body?.bodyText ?? ""),
+        filter: broadcastFilterFromBody(req.body),
+      };
+      const invalid = validateBroadcast(draft);
+      if (invalid) { res.status(400).json({ ok: false, message: invalid }); return; }
+
+      const actor = await storage.getUserById(getUserId(req));
+      if (!actor?.email) {
+        res.status(400).json({ ok: false, message: "Your admin account has no email address to send a test to." });
+        return;
+      }
+
+      const result = await sendEmail({
+        to: actor.email,
+        // Marked, so a test can never be mistaken for the real announcement in an inbox.
+        subject: `[TEST] ${draft.subject.trim()}`,
+        html: renderBroadcast(draft),
+      });
+      if (!result.ok) {
+        res.status(502).json({ ok: false, message: result.skipped ?? result.error ?? "The provider refused it." });
+        return;
+      }
+      res.json({ ok: true, sentTo: actor.email });
+    } catch (e: any) {
+      internalError(res, e);
+    }
+  });
+
+  /**
+   * POST /api/admin/email-broadcasts — record it and queue it.
+   *
+   * ## `confirm: true` required
+   *
+   * Follows `POST /api/admin/limit-upgrade-requests/:id/review`, which checks `confirm` inline and
+   * answers 428 `CONFIRMATION_REQUIRED`. It defends against the failure this screen actually
+   * invites — pressing Send while still editing, or with a filter the operator believed was
+   * narrower than it is — rather than against a rogue administrator, who is what dual control is
+   * for and who is covered by the audit entry.
+   *
+   * ## Why NOT dual control
+   *
+   * `requireDualControl` refuses outright with `DUAL_CONTROL_SOLE_ADMINISTRATOR` when there is no
+   * second eligible approver. This deployment has one super admin, so mounting it would ship a
+   * feature the owner could never use — an unusable control is worse than a proportionate one,
+   * because the pressure it creates is to remove the gate rather than to staff it. Worth revisiting
+   * when a second super admin exists.
+   */
+  app.post("/api/admin/email-broadcasts", isAuthenticated, isAdminMiddleware, isSuperAdminMiddleware, async (req: any, res) => {
+    try {
+      const { sendBroadcast, validateBroadcast } = await import("../email/broadcast.js");
+
+      const draft = {
+        subject: String(req.body?.subject ?? ""),
+        bodyText: String(req.body?.bodyText ?? ""),
+        filter: broadcastFilterFromBody(req.body),
+      };
+      const invalid = validateBroadcast(draft);
+      if (invalid) { res.status(400).json({ ok: false, message: invalid }); return; }
+
+      if (req.body?.confirm !== true) {
+        res.status(428).json({
+          ok: false,
+          code: "CONFIRMATION_REQUIRED",
+          message: "This sends an email to every customer in the audience and cannot be recalled. Re-send with confirm: true to proceed.",
+          requires: { confirm: true },
+        });
+        return;
+      }
+
+      const actorId = getUserId(req);
+      const actor = await storage.getUserById(actorId);
+
+      const result = await sendBroadcast(draft, { id: actorId, email: actor?.email ?? null });
+      if (result.recipientCount === 0) {
+        /*
+         * Answered as a refusal, not a success. A broadcast that reached nobody is almost always a
+         * filter mistake, and `audience.ts` already records the principle: "Silently sending to
+         * nobody looks like success and is discovered when somebody asks why the campaign had no
+         * effect." The row is still written, so the attempt is in the archive.
+         */
+        res.status(422).json({
+          ok: false,
+          code: "EMPTY_AUDIENCE",
+          message: "That audience matched nobody who can be emailed. Nothing was sent.",
+          broadcastId: result.broadcastId,
+          skippedCount: result.skippedCount,
+        });
+        return;
+      }
+      res.status(201).json({ ok: true, ...result });
+    } catch (e: any) {
+      internalError(res, e);
+    }
+  });
+
+  /** GET /api/admin/email-broadcasts — the archive, newest first. */
+  app.get("/api/admin/email-broadcasts", isAuthenticated, isAdminMiddleware, isSuperAdminMiddleware, async (_req, res) => {
+    try {
+      const { listBroadcasts } = await import("../email/broadcast.js");
+      res.json(await listBroadcasts());
+    } catch (e: any) {
+      internalError(res, e);
+    }
+  });
+
+  /*
+   * ── The customer's side of the opt-out ──────────────────────────────────────
+   *
+   * Authenticated and self-scoped: the user id comes from the session, never from the body, so one
+   * customer cannot unsubscribe another. There is no token-in-a-URL variant, because that would be
+   * a product link in an email and `emailLinkPolicy` refuses those — the email carries a `mailto:`
+   * and a `List-Unsubscribe` header instead.
+   */
+  app.get("/api/email-preferences", isAuthenticated, async (req: any, res) => {
+    try {
+      const { broadcastOptOutState } = await import("../email/broadcast.js");
+      res.json(await broadcastOptOutState(getUserId(req)));
+    } catch (e: any) {
+      internalError(res, e);
+    }
+  });
+
+  app.post("/api/email-preferences/unsubscribe", isAuthenticated, async (req: any, res) => {
+    try {
+      const { optOutOfBroadcasts } = await import("../email/broadcast.js");
+      const { changed } = await optOutOfBroadcasts(getUserId(req));
+      res.json({
+        ok: true,
+        changed,
+        optedOut: true,
+        // Stated plainly, because this is the one thing customers misunderstand about unsubscribing
+        // from a bank: it does not switch off the alerts that protect them.
+        message: "You will no longer receive PulsePay announcements. Alerts about your account and your money will continue.",
+      });
+    } catch (e: any) {
+      internalError(res, e);
+    }
+  });
+
+  app.post("/api/email-preferences/resubscribe", isAuthenticated, async (req: any, res) => {
+    try {
+      const { optInToBroadcasts } = await import("../email/broadcast.js");
+      const { changed } = await optInToBroadcasts(getUserId(req));
+      res.json({ ok: true, changed, optedOut: false });
+    } catch (e: any) {
+      internalError(res, e);
+    }
+  });
+
+
+  // ═══════════════════════════════════════════════════
   // DISPUTE MANAGEMENT ROUTES
   // ═══════════════════════════════════════════════════
 

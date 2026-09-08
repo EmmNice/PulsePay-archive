@@ -150,22 +150,75 @@ export const MAX_FILTERED_RECIPIENTS = 50_000;
  *
  * `countOnly` skips materialising the ids, so the composer's live preview does not pull fifty
  * thousand strings across the wire on every keystroke.
+ *
+ * `mailableOnly` narrows to customers an EMAIL can actually reach — see the option's docblock. It
+ * is applied inside this one query rather than by filtering the returned ids, so that a count and a
+ * send always describe the same set of people.
  */
 export async function resolveAudience(
   filter: AudienceFilter,
-  opts?: { countOnly?: boolean },
+  opts?: {
+    countOnly?: boolean;
+    /**
+     * Restrict to customers who can be emailed a BROADCAST.
+     *
+     * Three conditions, and each is here because sending anyway is worse than not sending:
+     *
+     *   an address exists          `email` is nullable on `users`. A null recipient is refused by
+     *                              `queueEmail` anyway, so including them only inflates the count.
+     *   the address is verified    `isVerified` is the email-OTP gate. An unverified address is one
+     *                              nobody has proved they control — it is a likely bounce, and
+     *                              mailing it repeatedly is how a sending domain earns a
+     *                              reputation problem that then delays OTPs and debit alerts.
+     *   they have not opted out    `broadcast_opt_out_at IS NULL`.
+     *
+     * Only meaningful for broadcasts, which is why it is opt-in rather than the default: the push
+     * and in-app callers of this function do not care whether a customer has an email address, and
+     * a customer who has opted out of EMAIL announcements has said nothing about push.
+     *
+     * Deliberately applied to the `explicit` branch too. "Send to exactly these three people" is a
+     * narrower intent than a filter, but it is not consent — an admin pasting a list of ids must
+     * not be able to mail somebody who has opted out.
+     */
+    mailableOnly?: boolean;
+  },
 ): Promise<ResolvedAudience & { total: number }> {
   const description = describeAudience(filter);
+
+  /*
+   * The mailability predicate, shared by the explicit and filtered branches so an opt-out cannot be
+   * bypassed by pasting a list of ids. See the `mailableOnly` docblock for why each clause is here.
+   */
+  const mailable = [
+    sql`${users.email} IS NOT NULL`,
+    sql`length(trim(${users.email})) > 0`,
+    eq(users.isVerified, true),
+    isNull(users.broadcastOptOutAt),
+  ];
 
   // An explicit list bypasses the filters entirely. Deliberate: "send to these three people"
   // and "send to everyone on tier 2" are different intents, and silently intersecting them
   // would produce an audience the admin did not describe.
   if (filter.userIds?.length) {
     const ids = [...new Set(filter.userIds)];
-    return { scope: "explicit", userIds: ids, total: ids.length, description };
+    if (!opts?.mailableOnly) {
+      return { scope: "explicit", userIds: ids, total: ids.length, description };
+    }
+    /*
+     * An explicit list still has to be checked against the database when it is going to be mailed.
+     * The ids came from an admin's clipboard; whether those people have a verified address and have
+     * not opted out is not something the list can say.
+     */
+    const rows = await db
+      .select({ id: users.id })
+      .from(users)
+      .where(and(inArray(users.id, ids), ...mailable));
+    const allowed = rows.map((r) => r.id);
+    return { scope: "explicit", userIds: allowed, total: allowed.length, description };
   }
 
   const conditions: any[] = [];
+  if (opts?.mailableOnly) conditions.push(...mailable);
 
   /*
    * Never message a deleted or erased account.

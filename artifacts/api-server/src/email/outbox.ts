@@ -54,6 +54,29 @@ export interface QueuedEmailInput {
   /** Overrides the transactional identity. Almost never needed. */
   from?: string;
   replyTo?: string;
+  /**
+   * Earliest time the worker may send this. Defaults to now.
+   *
+   * ## Why this exists: a broadcast must not delay a debit alert
+   *
+   * `claimDue` orders by `next_attempt_at ASC` and takes 100 rows every 30 seconds. So the outbox
+   * is a single FIFO queue with a ceiling of roughly 200 messages a minute, and every message
+   * shares it. Enqueueing an 8,000-recipient broadcast with the default timestamp would put 8,000
+   * rows AHEAD of every transactional email queued in the following forty minutes — a customer's
+   * debit alert, their OTP, their password reset — because those arrive later and therefore sort
+   * later.
+   *
+   * That is not a theoretical starvation. `app.ts` documents the 30-second drain interval as
+   * chosen so "a debit alert that arrives half a minute after the debit is a receipt"; behind a
+   * broadcast it becomes a receipt that arrives after lunch. It is the same shape as the mistake
+   * HANDOVER.md records against `financialLimiter` — one shared bucket, and a bulk consumer
+   * starving the thing that matters.
+   *
+   * Setting a future timestamp fixes both halves at once: it paces the broadcast, AND because
+   * transactional mail is always queued for `now`, it sorts ahead of every broadcast batch still
+   * waiting. Priority falls out of the existing ORDER BY instead of needing a priority column.
+   */
+  nextAttemptAt?: Date;
 }
 
 export type QueueOutcome =
@@ -97,6 +120,9 @@ export async function queueEmail(input: QueuedEmailInput): Promise<QueueOutcome>
         fromAddress: input.from ?? null,
         replyTo: input.replyTo ?? null,
         category: input.category.slice(0, 48),
+        // Omitted entirely when absent, so the column default (`now()`) applies and transactional
+        // mail keeps its place at the head of the queue.
+        ...(input.nextAttemptAt ? { nextAttemptAt: input.nextAttemptAt } : {}),
       })
       .onConflictDoNothing({ target: emailOutbox.dedupeKey })
       .returning({ id: emailOutbox.id });
