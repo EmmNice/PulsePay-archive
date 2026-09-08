@@ -102,9 +102,99 @@ describe('a Visa card has its own face', () => {
     /*
      * Gold on midnight blue is the one combination that reads as costume jewellery: close in
      * value, and the warm/cool clash is what cheap card artwork does.
+     *
+     * This pinned the literal expression `isVisa || isUsd ? 'silver' : 'gold'`, which was
+     * currency-derived. It had to change when Mastercard and Verve got their own faces:
+     * measuring production showed nobody holds a Visa card at all, so the two faces customers
+     * actually see were both near-black and indistinguishable. Verve is now brushed steel —
+     * the coolest face in the set — and the old rule would have given it GOLD, which is the
+     * exact clash this test exists to prevent.
+     *
+     * So the assertion is now the property: the chip is silver on every cool face and gold
+     * only on the warm one. That is what the rule always meant.
      */
-    expect(CARD).toMatch(/chipVariant: \(isVisa \|\| isUsd \? 'silver' : 'gold'\)/);
+    const chip = CARD.slice(CARD.indexOf('chipVariant:'));
+    const expr = chip.slice(0, chip.indexOf('as '));
+    expect(expr, 'gold must be reachable only via the warm (Mastercard) face').toMatch(
+      /isMastercard[\s\S]*'gold'/,
+    );
+    expect(expr, 'Visa must not be able to take gold').not.toMatch(/isVisa[\s\S]{0,40}'gold'/);
+    expect(expr, 'Verve must not be able to take gold').not.toMatch(/isVerve[\s\S]{0,40}'gold'/);
     expect(CARD).toContain('<EmvChip variant={theme.chipVariant} />');
+  });
+
+  it('every scheme customers actually hold has its own face', () => {
+    /*
+     * The correction that prompted this: giving Visa a blue face did not stop cards looking
+     * alike, because a query against production found NO Visa cards at all — every live card
+     * is Mastercard/USD or Verve/NGN. Those were burgundy `#3D0C15` and graphite `#08080A`:
+     * two different colourways on paper, two dark rectangles in the hand.
+     *
+     * Two properties are asserted, and the second is the one the first attempt missed.
+     */
+    const stopsOf = (name: string) => {
+      const line = CARD.split('\n').find((l) => l.includes(`const ${name} =`));
+      expect(line, `${name} is missing`).toBeTruthy();
+      return [...line!.matchAll(/#[0-9A-Fa-f]{6}/g)].map((m) => m[0].toUpperCase());
+    };
+
+    // 1. No two scheme faces share a single stop.
+    // An array of pairs rather than an object, so the pairwise loop needs no string indexing.
+    const faces: Array<readonly [string, string[]]> = [
+      ['VISA_STOPS', stopsOf('VISA_STOPS')],
+      ['MASTERCARD_STOPS', stopsOf('MASTERCARD_STOPS')],
+      ['VERVE_STOPS', stopsOf('VERVE_STOPS')],
+    ];
+    for (let i = 0; i < faces.length; i += 1) {
+      for (let j = i + 1; j < faces.length; j += 1) {
+        const [aName, aStops] = faces[i]!;
+        const [bName, bStops] = faces[j]!;
+        const overlap = aStops.filter((s) => bStops.includes(s));
+        expect(overlap, `${aName} and ${bName} share stops`).toEqual([]);
+      }
+    }
+
+    /*
+     * 2. They separate in LIGHTNESS, not only hue.
+     *
+     * This is the assertion that would have caught the original problem. Three ramps can hold
+     * completely different hex values and still read as one colour when all three sit near
+     * black — hue is barely perceptible at 5% lightness on a phone. So the mid-stop of the
+     * three faces must span a real range, and Verve's must be clearly the lightest.
+     */
+    const luma = (hex: string) => {
+      const n = parseInt(hex.slice(1), 16);
+      return (0.2126 * ((n >> 16) & 255) + 0.7152 * ((n >> 8) & 255) + 0.0722 * (n & 255)) / 255;
+    };
+    const mid = (stops: string[]) => luma(stops[Math.floor(stops.length / 2)]!);
+    const visa = mid(faces[0]![1]);
+    const mastercard = mid(faces[1]![1]);
+    const verve = mid(faces[2]![1]);
+
+    expect(verve, 'Verve must be the light face — that contrast is what makes a carousel readable')
+      .toBeGreaterThan(Math.max(mastercard, visa) + 0.04);
+    // And the old failure mode: three faces all crushed into near-black.
+    expect(Math.max(verve, mastercard, visa)).toBeGreaterThan(0.1);
+  });
+
+  it('drives the face from the scheme, with currency only as a fallback', () => {
+    /*
+     * Currency-driven was the actual bug: a Mastercard and a Verve of the same currency were
+     * identical BY CONSTRUCTION. A card's scheme is what it is; the currency is what it holds.
+     *
+     * The currency branches survive on purpose — `card_type` is nullable, so cards issued
+     * before the scheme was recorded have none and still need a face. They are reachable only
+     * after all three schemes have been ruled out.
+     */
+    const at = CARD.indexOf('stops: terminated');
+    const chain = CARD.slice(at, CARD.indexOf('locations:', at));
+    for (const scheme of ['VISA_STOPS', 'MASTERCARD_STOPS', 'VERVE_STOPS']) {
+      expect(
+        chain.indexOf(scheme),
+        `${scheme} must be chosen before the currency fallback`,
+      ).toBeLessThan(chain.indexOf('BURGUNDY_STOPS'));
+    }
+    expect(chain).toContain('GRAPHITE_STOPS');
   });
 
   it('keeps the white Visa mark bottom-right and the watermark behind it', () => {

@@ -318,6 +318,62 @@ const VISA_STOPS = ['#1C2541', '#0B132B', '#0A1024', '#12306B', '#0052FF'] as co
  */
 const VISA_LOCATIONS = [0, 0.34, 0.62, 0.88, 1] as const;
 
+/**
+ * ── MASTERCARD AND VERVE GET THEIR OWN FACES TOO ──────────────────────────────────
+ *
+ * ## Why this was necessary, measured rather than assumed
+ *
+ * Giving Visa its own blue face was supposed to end "every card looks the same". It did not,
+ * and a query against production says exactly why: **there is not one Visa card in
+ * existence.** Every live card is `MASTERCARD/USD` or `VERVE/NGN`. So the blue face is
+ * invisible to every customer, and what people actually hold is:
+ *
+ *   • Mastercard USD → burgundy, mid-tone `#3D0C15`
+ *   • Verve NGN      → graphite, mid-tone `#08080A`
+ *
+ * Both are nearly black. Nominally two colourways; at card size in a carousel, two dark
+ * rectangles. The instruction — every card a separate colour so you can tell one from the
+ * next — was not satisfied by adding a third dark face nobody has.
+ *
+ * ## The two things that had to change
+ *
+ * **1. The face comes from the NETWORK, not the currency.** Currency-driven meant a
+ * Mastercard and a Verve of the same currency were identical by construction, which is the
+ * bug. A card's scheme is what it is; the currency is what it holds.
+ *
+ * **2. The faces separate in LIGHTNESS as well as hue.** This is the part the first attempt
+ * missed. Three ramps can have different hex values and still read as one colour when all
+ * three sit at ~5% lightness — hue is barely perceptible in near-black, especially on an OLED
+ * panel at an angle. So the families are blue / warm red / steel, and the steel one is
+ * deliberately much lighter, because a light card beside a dark card is distinguishable
+ * across a room and two dark cards are not.
+ */
+
+/*
+ * Mastercard: oxblood lifted into the scheme's own red-orange at the corner.
+ *
+ * The mid-tones are lighter than the old burgundy (`#6B1A26` against `#3D0C15`) so the card
+ * reads red rather than black, and `#FF5F00` — Mastercard's own orange — lights the
+ * bottom-right corner under the mark. Weighted late like Visa, for the same reason: as a
+ * corner light it reads as metal catching light, spread across the face it reads as plastic.
+ */
+const MASTERCARD_STOPS = ['#8E2836', '#6B1A26', '#4A1019', '#A83218', '#FF5F00'] as const;
+const MASTERCARD_LOCATIONS = [0, 0.34, 0.62, 0.88, 1] as const;
+
+/*
+ * Verve: brushed gunmetal into steel.
+ *
+ * The naira card is the everyday card, and this is the one deliberately LIGHT face — that
+ * contrast is what makes a carousel readable at a glance, which no amount of hue difference
+ * between two near-blacks achieves.
+ *
+ * Not green, and not red. Verve's own identity leans red, which would collide with Mastercard
+ * and undo the whole point; green was ruled out as a platform colour. Neutral steel is the
+ * one family that is unmistakably neither of the other two cards.
+ */
+const VERVE_STOPS = ['#525A64', '#3A4149', '#272C32', '#454E59', '#7C8A99'] as const;
+const VERVE_LOCATIONS = [0, 0.28, 0.56, 0.8, 1] as const;
+
 const TERMINATED_STOPS = ['#2E2A29', '#262322', '#1F1D1C'] as const;
 const TERMINATED_LOCATIONS = [0, 0.5, 1] as const;
 const FROZEN_STOPS = ['#241A1B', '#2E2124', '#1D1617'] as const;
@@ -378,7 +434,20 @@ function getCardTheme(
    * Midnight blue to cobalt is Visa's own territory and sits well apart from both existing
    * faces: graphite (NGN) and burgundy (USD Mastercard).
    */
-  const isVisa = (network ?? '').trim().toUpperCase() === 'VISA';
+  const scheme = (network ?? '').trim().toUpperCase();
+  const isVisa = scheme === 'VISA';
+  const isMastercard = scheme === 'MASTERCARD';
+  const isVerve = scheme === 'VERVE';
+  /*
+   * The currency fallback is kept, and it is not dead code.
+   *
+   * `virtual_cards.card_type` is nullable, and cards issued before the network was recorded
+   * have no scheme at all. Those still need a face, and currency is the only thing left to
+   * derive one from — so `GRAPHITE_STOPS` and `BURGUNDY_STOPS` remain as the fallback rather
+   * than being deleted. A card with no recorded scheme is the one case where two cards can
+   * still share a face, and that is honest: we genuinely do not know what they are.
+   */
+  const schemeKnown = isVisa || isMastercard || isVerve;
   const terminated = status === 'terminated';
   const frozen = status === 'frozen';
 
@@ -387,7 +456,15 @@ function getCardTheme(
      * Kept under its original name so every call site below is unchanged. It means
      * "this is the tinted (red) face", which is now the USD card.
      */
-    coralTheme: isUsd,
+    /*
+     * Means "this is the WARM face", and it drives one thing: the watermark opacity, which
+     * needs a touch more presence on a red ground than on a dark neutral one.
+     *
+     * Now derived from the scheme rather than the currency, so it follows the face it is
+     * describing. Mastercard is the warm face; Visa and Verve are cool. A card with no
+     * recorded scheme falls back to the currency rule, as its face does.
+     */
+    coralTheme: schemeKnown ? isMastercard : isUsd,
     terminated,
     frozen,
     /*
@@ -405,18 +482,26 @@ function getCardTheme(
         ? FROZEN_STOPS
         : isVisa
           ? VISA_STOPS
-          : isUsd
-            ? BURGUNDY_STOPS
-            : GRAPHITE_STOPS,
+          : isMastercard
+            ? MASTERCARD_STOPS
+            : isVerve
+              ? VERVE_STOPS
+              : isUsd
+                ? BURGUNDY_STOPS
+                : GRAPHITE_STOPS,
     locations: terminated
       ? TERMINATED_LOCATIONS
       : frozen
         ? FROZEN_LOCATIONS
         : isVisa
           ? VISA_LOCATIONS
-          : isUsd
-            ? BURGUNDY_LOCATIONS
-            : GRAPHITE_LOCATIONS,
+          : isMastercard
+            ? MASTERCARD_LOCATIONS
+            : isVerve
+              ? VERVE_LOCATIONS
+              : isUsd
+                ? BURGUNDY_LOCATIONS
+                : GRAPHITE_LOCATIONS,
     /*
      * The chip: silver on Visa, so it pops against the blue.
      *
@@ -425,7 +510,27 @@ function getCardTheme(
      * exactly what cheap card artwork does. Silver is cool, high-contrast against the
      * midnight, and matches the white Visa mark in the opposite corner.
      */
-    chipVariant: (isVisa || isUsd ? 'silver' : 'gold') as 'silver' | 'gold',
+    /*
+     * The chip plate follows the face's temperature, not the currency.
+     *
+     * Gold belongs on a warm face and silver on a cool one. Put gold on midnight blue or
+     * brushed steel and you get the one combination that reads as costume jewellery — close
+     * in value, and warm-against-cool is what cheap card artwork does.
+     *
+     * So: silver on Visa (blue) and Verve (steel), gold on Mastercard (oxblood into orange).
+     * This was `isVisa || isUsd ? 'silver' : 'gold'`, which was currency-derived and, once
+     * the naira card became steel, would have put gold on the coolest face in the set.
+     *
+     * The fallback keeps the old currency rule for a card with no recorded scheme, matching
+     * the fallback faces it will be painted with.
+     */
+    chipVariant: (schemeKnown
+      ? isMastercard
+        ? 'gold'
+        : 'silver'
+      : isUsd
+        ? 'silver'
+        : 'gold') as 'silver' | 'gold',
     /*
      * Label legibility, raised on both faces.
      *
