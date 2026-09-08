@@ -10,7 +10,7 @@
  */
 
 /** Providers this build can actually talk to. */
-export const SUPPORTED_EMAIL_PROVIDERS = ["resend"] as const;
+export const SUPPORTED_EMAIL_PROVIDERS = ["resend", "ses"] as const;
 export type SupportedEmailProvider = (typeof SUPPORTED_EMAIL_PROVIDERS)[number];
 
 /**
@@ -95,6 +95,18 @@ interface EmailConfigShape {
   readonly escalationEmail: string | undefined;
   /** Public origin used in email links. */
   readonly appOrigin: string;
+  readonly ses: {
+    readonly region: string | undefined;
+    readonly accessKeyId: string | undefined;
+    readonly secretAccessKey: string | undefined;
+    readonly sessionToken: string | undefined;
+    readonly configurationSet: string | undefined;
+    readonly snsTopicArn: string | undefined;
+    /** True only when BOTH key and secret are present. See the getter. */
+    readonly credentialsExplicit: boolean;
+    readonly configured: boolean;
+    readonly eventsConfigured: boolean;
+  };
   readonly resend: {
     readonly apiKey: string | undefined;
     readonly webhookSecret: string | undefined;
@@ -231,6 +243,85 @@ export const emailConfig: EmailConfigShape = {
 
   get appOrigin(): string {
     return env("APP_ORIGIN") ?? env("PUBLIC_ORIGIN") ?? "https://pulsepay.com.ng";
+  },
+
+  /**
+   * Amazon SES.
+   *
+   * ## Why the credential pair is all-or-nothing
+   *
+   * `credentialsExplicit` is true only when BOTH the key and the secret are present. A half-set pair
+   * is the failure this shape exists to prevent: passing an access key with an undefined secret
+   * produces an opaque signature error, while omitting the credentials entirely activates the SDK's
+   * default chain, which is what an IAM instance role needs. Those are different intents and one
+   * missing variable must not silently turn the first into the second. `S3Adapter` learned this the
+   * hard way — see `fix/s3-credential-pair-resolution`.
+   *
+   * ## Why there is no SES_FROM
+   *
+   * The sender identity is `emailConfig.transactionalFrom` / `securityFrom` exactly as it is for
+   * Resend. A provider-specific From would mean switching providers silently changed who the mail
+   * appears to come from, which is the coupling the adapter interface exists to prevent.
+   */
+  ses: {
+    get region(): string | undefined {
+      // No default. A wrong region is a signature failure with a confusing message, and SES
+      // identities are per-region — guessing one would verify against a region that has no identity.
+      return env("SES_REGION") ?? env("AWS_REGION");
+    },
+    get accessKeyId(): string | undefined {
+      return env("SES_ACCESS_KEY_ID") ?? env("AWS_ACCESS_KEY_ID");
+    },
+    get secretAccessKey(): string | undefined {
+      return env("SES_SECRET_ACCESS_KEY") ?? env("AWS_SECRET_ACCESS_KEY");
+    },
+    get sessionToken(): string | undefined {
+      return env("SES_SESSION_TOKEN") ?? env("AWS_SESSION_TOKEN");
+    },
+    /**
+     * The SES configuration set that routes bounce/complaint notifications.
+     *
+     * Optional, and its absence is worth understanding: without a configuration set publishing
+     * events to SNS, SES delivers mail but PulsePay never learns about a bounce — so
+     * `email_suppressions` stays empty and the same dead addresses are mailed forever. The readiness
+     * endpoint reports it for that reason.
+     */
+    get configurationSet(): string | undefined {
+      return env("SES_CONFIGURATION_SET");
+    },
+    /**
+     * The SNS topic ARN that delivery notifications must come from.
+     *
+     * REQUIRED for SES delivery events to be accepted, and the verifier refuses when it is absent.
+     * A valid SNS signature proves only that AWS sent the message — anybody with an AWS account can
+     * get AWS to sign a payload — so without pinning the topic, a forged bounce for a customer's
+     * address would verify and stop their security mail. See `snsSignature.ts`.
+     */
+    get snsTopicArn(): string | undefined {
+      return env("SES_SNS_TOPIC_ARN");
+    },
+    get credentialsExplicit(): boolean {
+      return !!(emailConfig.ses.accessKeyId && emailConfig.ses.secretAccessKey);
+    },
+    /**
+     * Whether SES can be used at all.
+     *
+     * Region only. Credentials may legitimately come from the SDK's default chain (an instance role,
+     * a task role), so requiring them here would refuse a correctly configured deployment.
+     */
+    get configured(): boolean {
+      return !!emailConfig.ses.region;
+    },
+    /**
+     * Whether delivery events can be accepted.
+     *
+     * Named for what it gates rather than "inbound", because SES inbound MAIL is a different
+     * integration this build does not have. Conflating them is how an operator concludes that
+     * switching to SES keeps support tickets working.
+     */
+    get eventsConfigured(): boolean {
+      return !!emailConfig.ses.snsTopicArn;
+    },
   },
 
   resend: {

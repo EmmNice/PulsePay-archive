@@ -131,6 +131,12 @@ beforeAll(async () => {
       provider_message_id text,
       sent_at             timestamp,
       claimed_at          timestamp,
+      /*
+       * Nullable, exactly as the model declares it. A campaign recipient carries the email_sends row
+       * it delivers here, and a broadcast carries NULL — the two share this queue deliberately, so
+       * that there is one drain, one retry policy and one place the suppression check happens.
+       */
+      campaign_send_id    integer,
       created_at          timestamp NOT NULL DEFAULT now()
     );
     CREATE UNIQUE INDEX idx_email_outbox_dedupe ON email_outbox (dedupe_key);

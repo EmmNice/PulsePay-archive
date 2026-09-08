@@ -258,6 +258,7 @@ import { sendEmail, brandedNoticeEmailHtml, EMAIL_BRAND, otpEmailHtml, billPaidE
 } from "../email";
 import { activeEmailProviderProblem, logEmailProviderStatus } from "../email/registry";
 import { registerInboundEmailRoutes } from "../email/inboundRoute";
+import { registerEmailAdminRoutes } from "../email/adminRoutes";
 import {
   sendSms,
   smsCreditAlert,
@@ -3434,6 +3435,29 @@ export async function registerRoutes(
    * and is idempotent on the provider's event id.
    */
   registerInboundEmailRoutes(app);
+
+  /**
+   * The admin Email module — Compose, Campaigns, Audiences, Subscribers, Inbound Log.
+   *
+   * The GATES are passed in rather than rebuilt inside the module. `isAuthenticated`,
+   * `isAdminMiddleware` and `requirePermission` carry the admin-session check, the IP/User-Agent
+   * binding, the refusal logging and the uniform 404 — and a second implementation of any of those
+   * living in another file is precisely the shape of authorization bug that `requireAdminRole` was
+   * consolidated to prevent.
+   *
+   * `email.campaigns.send` is held by no role but super_admin; `email.inbound.read` is held by
+   * support. The separation is enforced per route inside the module, so the sidebar hiding a screen
+   * changes nothing about what the API accepts.
+   */
+  registerEmailAdminRoutes(app, {
+    isAdmin: [isAuthenticated, isAdminMiddleware],
+    requirePermission: (permission: string) => requirePermission(permission as AdminPermission),
+    actor: async (req: any) => {
+      const actorId = getUserId(req);
+      const record = await storage.getUserById(actorId);
+      return { id: actorId, email: record?.email ?? null };
+    },
+  });
 
   // Which courier is carrying email, and can it receive? Logged at boot next to the
   // money webhooks so a misconfiguration is visible without hitting an endpoint.
@@ -22201,6 +22225,127 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
       res.json({ ok: true, changed, optedOut: false });
     } catch (e: any) {
       internalError(res, e);
+    }
+  });
+
+  /*
+   * ── Per-CATEGORY preferences ────────────────────────────────────────────────
+   *
+   * The three routes above are the legacy global switch and stay exactly as they are: customers used
+   * them, and `resolveEmailAudience` still honours `broadcast_opt_out_at` as an opt-out of every
+   * optional category. These new routes are the finer-grained version.
+   *
+   * Self-scoped identically — the user id comes from the session, never the body, so one customer
+   * cannot change another's preferences.
+   */
+  app.get("/api/email-preferences/categories", isAuthenticated, async (req: any, res) => {
+    try {
+      const { getEmailPreferences } = await import("../email/preferences.js");
+      const { EMAIL_CATEGORY_LABELS } = await import("../email/categories.js");
+      const prefs = await getEmailPreferences(getUserId(req));
+      res.json({
+        ...prefs,
+        categories: prefs.categories.map((c) => ({
+          ...c,
+          label: EMAIL_CATEGORY_LABELS[c.category],
+        })),
+        /*
+         * Stated in the payload so every client says the same thing. Customers misunderstand exactly
+         * this about unsubscribing from a bank, and leaving each client to word it invites one of them
+         * to imply that security alerts can be switched off too.
+         */
+        note: "Alerts about your account and your money always continue.",
+      });
+    } catch (e: any) {
+      internalError(res, e);
+    }
+  });
+
+  app.post("/api/email-preferences/categories", isAuthenticated, async (req: any, res) => {
+    try {
+      const { setEmailPreference } = await import("../email/preferences.js");
+      const category = String(req.body?.category ?? "");
+      const subscribed = req.body?.subscribed === true;
+      const result = await setEmailPreference(getUserId(req), category, subscribed);
+
+      if (result.ok) {
+        res.json({ ok: true, changed: result.changed, category, subscribed });
+        return;
+      }
+      /*
+       * Each refusal gets its own status, because they are different problems for the caller. An
+       * unknown category is a client bug (400). A required category is a deliberate product refusal
+       * that has to be EXPLAINED (409) rather than reported as malformed input — the customer asked
+       * for something the product will not do, and telling them "invalid request" would be both
+       * unhelpful and untrue. `unknown_user` is 404 for a session whose account has since gone.
+       */
+      if (result.reason === "unknown_category") {
+        res.status(400).json({ message: `Unknown email category: ${category}` });
+        return;
+      }
+      if (result.reason === "required_category") {
+        res.status(409).json({
+          message:
+            "This kind of email cannot be switched off. It covers your account, your security, your payments and replies from our team.",
+          category: result.category,
+        });
+        return;
+      }
+      res.status(404).json({ message: "Account not found." });
+    } catch (e: any) {
+      internalError(res, e);
+    }
+  });
+
+  /**
+   * One-click unsubscribe, from the `List-Unsubscribe` header. RFC 8058.
+   *
+   * ## Unauthenticated by necessity, and why that is safe
+   *
+   * The request is made by the customer's MAIL CLIENT, which holds no session. The per-recipient token
+   * is the only credential, which is why it is 32 CSPRNG bytes and unique per send rather than derived
+   * from the user id — a derived token would let anyone holding one unsubscribe anybody.
+   *
+   * ## Why the answer is identical for a good and a bad token
+   *
+   * A token that matches nothing gets the same 200 and the same page. Distinguishing them would turn
+   * this into an oracle: an attacker could confirm which tokens are live, and more usefully could
+   * probe whether a given address is a customer. Nothing is leaked and nothing is confirmed.
+   *
+   * POST only for the one-click form. A GET would let a link scanner or an email preview pane
+   * unsubscribe the customer by merely looking at the message, which has happened to real products.
+   */
+  app.post("/api/email/unsubscribe/:token", async (req, res) => {
+    try {
+      const { resolveUnsubscribeToken } = await import("../email/campaigns.js");
+      const { setEmailPreference, optOutOfAllOptional } = await import("../email/preferences.js");
+      const { isOptionalCategory } = await import("../email/categories.js");
+
+      const resolved = await resolveUnsubscribeToken(String(req.params.token ?? ""));
+
+      if (resolved?.userId) {
+        if (isOptionalCategory(resolved.category)) {
+          await setEmailPreference(resolved.userId, resolved.category, false);
+        } else {
+          /*
+           * Defensive: a required category carries NO unsubscribe headers, so this token should not
+           * exist. If one somehow does, the honest response is to switch off everything the customer
+           * IS allowed to switch off rather than silently do nothing — they clicked unsubscribe and
+           * something must happen.
+           */
+          await optOutOfAllOptional(resolved.userId);
+        }
+      }
+
+      res.status(200).json({ ok: true, message: "You have been unsubscribed." });
+    } catch (e: any) {
+      /*
+       * Even an internal failure answers 200. A mail client that gets a 5xx reports the unsubscribe as
+       * failed to the customer, and some retry it — so a bug here would tell customers their
+       * unsubscribe did not work. Logged loudly instead.
+       */
+      console.error("[email:unsubscribe]", e?.message ?? e);
+      res.status(200).json({ ok: true, message: "You have been unsubscribed." });
     }
   });
 

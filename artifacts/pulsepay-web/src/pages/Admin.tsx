@@ -18,6 +18,11 @@ import { BrandsPanel } from "@/components/admin/BrandsPanel";
 import { BillerPricingPanel } from "@/components/admin/BillerPricingPanel";
 import KillSwitchPanel from "@/components/admin/KillSwitchPanel";
 import { EmailBroadcastPanel } from "@/components/admin/EmailBroadcastPanel";
+import { EmailCompose } from "@/components/admin/email/EmailCompose";
+import { EmailCampaigns } from "@/components/admin/email/EmailCampaigns";
+import { EmailAudiences } from "@/components/admin/email/EmailAudiences";
+import { EmailSubscribers } from "@/components/admin/email/EmailSubscribers";
+import { EmailInboundLog } from "@/components/admin/email/EmailInboundLog";
 import TransactionTrace from "@/components/admin/TransactionTrace";
 import {
   Users, ArrowLeftRight, HeadphonesIcon, TrendingUp,
@@ -29,7 +34,7 @@ import {
   MessageCircle, Send, Circle, ChevronRight, ChevronLeft, Wallet,
   PlusCircle, MinusCircle, Phone, Mail, CalendarDays,
   Ban,
-  Lock, Undo2, CornerUpLeft, RefreshCw,
+  Lock, Undo2, CornerUpLeft, RefreshCw, Inbox,
   SlidersHorizontal, Megaphone, ClipboardList, ToggleLeft, ToggleRight, Trash2, Eye,
   BarChart3, DollarSign, Activity, TrendingDown, Loader2, Percent,
   Bell, SendHorizonal, Users2, Info, AlertTriangle, FileDown, CheckSquare, XSquare,
@@ -64,7 +69,7 @@ import {
 import { ConfirmDialog } from "@/components/ds/ConfirmDialog";
 
 import { copyText } from "@/lib/clipboard";
-type AdminTab = "overview" | "users" | "customer-controls" | "transactions" | "support" | "support-ai" | "admin-members" | "controls" | "cards" | "banners" | "notifications" | "email-broadcast" | "audit" | "revenue" | "security" | "kyc" | "limit-upgrades" | "audit-log" | "pricing" | "referrals" | "compliance" | "fraud" | "risk" | "approvals" | "tx-monitor" | "doc-vault" | "str-report" | "psb-integration" | "brands" | "biller-pricing" | "profile-changes" | "bill-reconciliation";
+type AdminTab = "overview" | "users" | "customer-controls" | "transactions" | "support" | "support-ai" | "admin-members" | "controls" | "cards" | "banners" | "notifications" | "email-broadcast" | "email-compose" | "email-campaigns" | "email-audiences" | "email-subscribers" | "email-inbound" | "audit" | "revenue" | "security" | "kyc" | "limit-upgrades" | "audit-log" | "pricing" | "referrals" | "compliance" | "fraud" | "risk" | "approvals" | "tx-monitor" | "doc-vault" | "str-report" | "psb-integration" | "brands" | "biller-pricing" | "profile-changes" | "bill-reconciliation";
 type SupportFilter = "all" | "open" | "resolved";
 
 class TabErrorBoundary extends Component<{ label: string; children: ReactNode }, { error: Error | null }> {
@@ -1893,6 +1898,12 @@ export default function Admin() {
   const isSuperAdmin = user?.isSuperAdmin === true;
   const isCardAdmin = user?.isCardAdmin === true;
   const isComplianceAdmin = user?.isComplianceAdmin === true;
+  /*
+   * Needed for the Inbound Log tab, which is the one Email screen a Support Admin can reach —
+   * `email.inbound.read` is held by the support role, while every other Email permission is
+   * super-admin only. See the gating note on the Email tabs.
+   */
+  const isSupportAdmin = user?.isSupportAdmin === true;
   const SUPER_ADMIN_ID = "61070832";
 
   // ── In-admin navigation depth tracker ─────────────────────────
@@ -3430,6 +3441,30 @@ export default function Admin() {
        super-admin gated, so offering the tab to anyone else would render a screen whose every
        request 404s. See the gating note on those routes. */
     ...(isSuperAdmin ? [{ key: "email-broadcast" as const, label: "Email Broadcast", icon: Mail }] : []),
+    /*
+     * ── The Email module ──────────────────────────────────────────────────────
+     *
+     * Gated to match the SERVER, tab by tab, because a nav item visible to a role the API refuses
+     * renders a screen whose every request 404s — which reads as a broken console rather than as a
+     * permission boundary.
+     *
+     *   Compose / Campaigns / Audiences / Subscribers → email.campaigns.send / .read,
+     *     held only by super_admin, so these are super-admin only here.
+     *   Inbound Log → email.inbound.read, which SUPPORT also holds. So a support admin sees that one
+     *     screen and none of the others, which is the separation the permissions express: reading what
+     *     a customer sent must not imply the ability to mail the entire user base.
+     */
+    ...(isSuperAdmin
+      ? [
+          { key: "email-compose" as const, label: "Compose", icon: Send },
+          { key: "email-campaigns" as const, label: "Campaigns", icon: BarChart3 },
+          { key: "email-audiences" as const, label: "Audiences", icon: Users },
+          { key: "email-subscribers" as const, label: "Subscribers", icon: UserCheck },
+        ]
+      : []),
+    ...(isSuperAdmin || isSupportAdmin
+      ? [{ key: "email-inbound" as const, label: "Inbound Log", icon: Inbox }]
+      : []),
     { key: "audit", label: "Audit Log", icon: ClipboardList },
     { key: "revenue", label: "Revenue", icon: BarChart3 },
     /* Bill margins. Was buried inside "Brand Logos" under System, which is why it
@@ -4034,7 +4069,16 @@ export default function Admin() {
      * the sidebar opened it and the screen was reachable only by restoring a URL. Found by
      * admin-tabs-are-reachable.test.ts, which now fails if it happens again to any tab.
      */
-    { label: "System", items: tabs.filter(t => ["controls", "banners", "brands", "notifications", "email-broadcast", "security", "audit", "audit-log", "approvals", "compliance", "fraud", "risk", "tx-monitor", "doc-vault", "str-report", "psb-integration"].includes(t.key)) },
+    /*
+     * EMAIL is its own group rather than five more entries under System.
+     *
+     * The five screens are one workflow — compose, watch it go out, check who it reached, manage
+     * consent, read what came back — and burying them among sixteen unrelated System entries is how
+     * the profile-change queue ended up unreachable. `admin-tabs-are-reachable.test.ts` enforces that
+     * every declared tab is named by some group; this is that group.
+     */
+    { label: "Email", items: tabs.filter(t => ["email-compose", "email-campaigns", "email-audiences", "email-subscribers", "email-inbound", "email-broadcast"].includes(t.key)) },
+    { label: "System", items: tabs.filter(t => ["controls", "banners", "brands", "notifications", "security", "audit", "audit-log", "approvals", "compliance", "fraud", "risk", "tx-monitor", "doc-vault", "str-report", "psb-integration"].includes(t.key)) },
   ].filter(g => g.items.length > 0);
 
   const filteredUsers = (allUsers ?? []).filter(u =>
@@ -5032,6 +5076,15 @@ export default function Admin() {
         */}
         {tab === "controls" && <KillSwitchPanel />}
         {tab === "email-broadcast" && <EmailBroadcastPanel />}
+        {/*
+         * The Email module. Each is wrapped by the existing TabErrorBoundary via the same mechanism as
+         * every other tab body, so a render failure in one screen cannot blank the console.
+         */}
+        {tab === "email-compose" && <EmailCompose />}
+        {tab === "email-campaigns" && <EmailCampaigns />}
+        {tab === "email-audiences" && <EmailAudiences />}
+        {tab === "email-subscribers" && <EmailSubscribers />}
+        {tab === "email-inbound" && <EmailInboundLog />}
 
         {/* ── Marketing Banners Tab ── */}
         {tab === "banners" && (

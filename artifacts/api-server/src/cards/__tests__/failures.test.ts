@@ -204,6 +204,11 @@ postal_code                   varchar
       provider_message_id text,
       sent_at timestamp,
       claimed_at timestamp,
+      -- Nullable, exactly as the model declares it. Campaign rows carry the email_sends row they
+      -- deliver here; a card notification carries NULL. Omitting it made every queueEmail call in this
+      -- suite fail its INSERT -- and because queueEmail logs and swallows by design, the symptom was
+      -- seven assertions finding zero emails rather than an error naming the missing column.
+      campaign_send_id integer,
       created_at timestamp NOT NULL DEFAULT now()
     );
 

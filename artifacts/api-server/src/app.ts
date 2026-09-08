@@ -17,6 +17,7 @@ import { runReconciliationMigration } from "./migrate_reconciliation";
 import { runMeterTokenMigration } from "./migrate_meter_token";
 import { runBroadcastMigration } from "./migrate_broadcasts";
 import { runEmailBroadcastMigration } from "./migrate_email_broadcasts";
+import { runEmailModuleMigration } from "./migrate_email_module";
 import { drainOutbox, pollReceipts, pruneSentOutbox } from "./notifications/worker";
 import { drainEmailOutbox, pruneSentEmailOutbox } from "./email/worker";
 import { drainRestrictionSync } from "./pnd";
@@ -1137,6 +1138,30 @@ app.use("/api/", generalApiLimiter);
     await runEmailBroadcastMigration();
   } catch (e) {
     logger.error({ err: e }, "Email broadcast migration failed — admin broadcasts unavailable, continuing to serve");
+  }
+
+  try {
+    /*
+     * The Email module — email_preferences, email_suppressions, email_campaigns, email_sends,
+     * email_events, inbound_emails.
+     *
+     * Non-fatal for the same reason as the broadcast archive above: nothing on the money path reads
+     * any of these, so a failure costs the admin console its Email screens rather than taking
+     * payments down.
+     *
+     * Safe to be non-fatal specifically because consent fails CLOSED. `resolveEmailAudience` reads
+     * `email_preferences` and `email_suppressions` directly, so a missing table makes the audience
+     * query throw and the campaign refuse — it cannot silently mail customers who opted out, or an
+     * address that has hard-bounced. If either were merely absent from a WHERE clause this would
+     * have to refuse to boot.
+     *
+     * Note the CHECK constraints are added conditionally rather than with a swallowed error: if one
+     * fails because existing data violates it — a stored opt-out of a required category — the
+     * migration stops and says so. That case must be looked at, not skipped.
+     */
+    await runEmailModuleMigration();
+  } catch (e) {
+    logger.error({ err: e }, "Email module migration failed — admin Email screens unavailable, continuing to serve");
   }
 
   try {

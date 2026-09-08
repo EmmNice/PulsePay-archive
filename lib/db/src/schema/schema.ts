@@ -1,4 +1,4 @@
-import { pgTable, uuid, text, serial, integer, boolean, timestamp, numeric, varchar, jsonb, uniqueIndex, index } from "drizzle-orm/pg-core";
+import { pgTable, uuid, text, serial, integer, boolean, timestamp, numeric, varchar, jsonb, uniqueIndex, index, check } from "drizzle-orm/pg-core";
 import { createInsertSchema } from "drizzle-zod";
 import { z } from "zod/v4";
 import { users } from "./models/auth";
@@ -2512,12 +2512,35 @@ export const emailOutbox = pgTable(
     sentAt: timestamp("sent_at"),
     /** When a row was claimed by a worker, for detecting a pass that died mid-send. */
     claimedAt: timestamp("claimed_at"),
+    /**
+     * The `email_sends` row this delivers, for a campaign. NULL for everything else.
+     *
+     * ## Why the campaign reuses this queue instead of having its own
+     *
+     * This column is what lets one queue serve both. When it is set, the worker runs the
+     * campaign-specific steps — re-check consent and suppression at delivery time, attach the
+     * per-recipient unsubscribe token, count the outcome against the campaign — and when it is null
+     * the row is an ordinary transactional email and none of that applies.
+     *
+     * A second queue for campaigns was the alternative and is the mistake HANDOVER.md warns about:
+     * two schedulers competing for the same provider quota, two retry policies to keep in step, and
+     * two places to get the suppression check right. Nullable and additive, so every existing row and
+     * every existing caller is unaffected.
+     *
+     * No FK cascade to `email_sends` — deliberately `set null`. Deleting a campaign must not delete
+     * the queue rows out from under a worker mid-drain; the row becomes an ordinary send that the
+     * re-check will refuse for a missing send row, which is recorded rather than silent.
+     */
+    campaignSendId: integer("campaign_send_id"),
     createdAt: timestamp("created_at").defaultNow().notNull(),
   },
   (table) => [
     uniqueIndex("idx_email_outbox_dedupe").on(table.dedupeKey),
     index("idx_email_outbox_due").on(table.nextAttemptAt),
     index("idx_email_outbox_status").on(table.status),
+    index("idx_email_outbox_campaign_send")
+      .on(table.campaignSendId)
+      .where(sql`campaign_send_id IS NOT NULL`),
   ],
 );
 export type EmailOutboxRow = typeof emailOutbox.$inferSelect;
@@ -2584,6 +2607,438 @@ export const emailBroadcasts = pgTable(
   ],
 );
 export type EmailBroadcastRow = typeof emailBroadcasts.$inferSelect;
+
+// ── Email Module: consent ────────────────────────────────────────────────────
+/**
+ * A customer's decision about ONE optional email category.
+ *
+ * ## A row is a decision. No row is the default.
+ *
+ * There is deliberately no preference row per user per category at registration, and this is the
+ * single most consequential choice in the email module. Four things follow from it:
+ *
+ *  1. **Registration cannot half-succeed.** There is no preference insert to fail. A signup that
+ *     completed but left a customer with three of four preference rows would be invisible until
+ *     the missing category was sent, and unpicking it means guessing what the customer wanted.
+ *
+ *  2. **A new category is live immediately for everyone.** Adding `tips` means every existing
+ *     customer is subscribed the moment the code deploys, instead of nobody being subscribed until
+ *     a backfill runs. A backfill that has not run yet looks exactly like a category nobody wants.
+ *
+ *  3. **A row is EVIDENCE.** In a pre-seeded table, `subscribed = false` written by a customer and
+ *     `subscribed = false` written by a migration are the same bytes. Here, a row exists only
+ *     because somebody made a choice, so `updated_at` is the date they made it — which is what a
+ *     complaint about an unwanted email is actually answered with.
+ *
+ *  4. **The cost is the query.** Every audience must be an ANTI-JOIN:
+ *     `NOT EXISTS (SELECT 1 FROM email_preferences WHERE user_id = u.id
+ *                    AND category = $1 AND subscribed = false)`
+ *     A plain join would return only customers who have a row, which is the opposite of the
+ *     intended set — the audience would be exactly the people who engaged with preferences, and a
+ *     brand-new product would mail nobody. `idx_email_preferences_optout` below is a PARTIAL index
+ *     on `subscribed = false` so the anti-join reads only the rows that can exclude somebody.
+ *
+ * ## Why the CHECK is here and not only in code
+ *
+ * `category` admits the four optional categories and nothing else. If `('account_security', false)`
+ * were storable, some path would eventually honour it and a customer would stop receiving
+ * password-reset mail — an unsubscribe that behaves like a lockout. Application validation is one
+ * forgotten call site away from that; a CHECK is not. The list is mirrored from
+ * `email/categories.ts` and a test asserts the two agree.
+ */
+export const emailPreferences = pgTable(
+  "email_preferences",
+  {
+    id: serial("id").primaryKey(),
+    /**
+     * FK to users, so a preference for a non-existent customer is a foreign-key violation.
+     *
+     * The API translates that violation into `unknown_user` rather than letting it surface as a
+     * 500: writing a preference for an id that does not exist is a caller mistake, and a 500 tells
+     * the caller nothing and pages somebody.
+     */
+    userId: varchar("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    /** One of the OPTIONAL categories. Required categories are rejected by the CHECK below. */
+    category: varchar("category", { length: 32 }).notNull(),
+    /**
+     * The decision. `false` is an opt-out; `true` is an explicit opt-back-in.
+     *
+     * A `true` row is not redundant with having no row: it records that the customer deliberately
+     * re-subscribed, and `updated_at` dates it.
+     */
+    subscribed: boolean("subscribed").notNull(),
+    updatedAt: timestamp("updated_at").defaultNow().notNull(),
+  },
+  (table) => [
+    /**
+     * The ON CONFLICT target for the upsert.
+     *
+     * Unique rather than merely indexed because it is what makes a double-click safe: two
+     * simultaneous unsubscribes resolve to one row instead of two rows that disagree, and a later
+     * reader has no way to pick between contradictory preferences.
+     */
+    uniqueIndex("idx_email_preferences_user_category").on(table.userId, table.category),
+    /**
+     * PARTIAL, on the opt-outs only.
+     *
+     * The anti-join asks one question — "is there a row here saying no?" — so the index only needs
+     * the rows that can answer yes. Most rows in a mature table are opt-outs, but a `subscribed =
+     * true` row is dead weight to this query, and excluding them keeps the index proportional to
+     * the number of refusals rather than the number of interactions.
+     */
+    index("idx_email_preferences_optout")
+      .on(table.userId, table.category)
+      .where(sql`subscribed = false`),
+    check(
+      "email_preferences_category_is_optional",
+      sql`category IN ('promotions', 'product_updates', 'newsletter', 'tips')`,
+    ),
+  ],
+);
+export type EmailPreferenceRow = typeof emailPreferences.$inferSelect;
+
+// ── Email Module: suppression ────────────────────────────────────────────────
+/**
+ * An address PulsePay must not send to, whatever the customer's preferences say.
+ *
+ * ## Suppression is not consent, and it outranks consent
+ *
+ * Consent is what a customer wants. Suppression is what the ADDRESS can accept. They are different
+ * facts about different subjects, and conflating them breaks both directions:
+ *
+ *  - A hard bounce means the mailbox does not exist. Continuing to send earns the sending domain a
+ *    reputation problem, and that reputation delays OTPs and debit alerts for every other customer.
+ *    So suppression applies to REQUIRED categories too — there is no contractual obligation that
+ *    can be met by mailing an address that rejects us, and pretending otherwise just damages the
+ *    channel everyone else depends on.
+ *  - A spam complaint is a statement about all mail from us, not about one category.
+ *
+ * Keyed on the ADDRESS, not the user id, and deliberately: an address can be shared, can be
+ * reassigned, and can bounce before it is ever attached to an account. A user-keyed table would
+ * miss a bounce on an address that has since been changed, and would let a suppressed address
+ * return by being attached to a second account.
+ *
+ * Rows are created automatically from provider webhooks (`bounce`, `complaint`), from a customer's
+ * own unsubscribe where the provider reports one, and by hand (`manual`) for an address support has
+ * been asked to stop mailing.
+ */
+export const emailSuppressions = pgTable(
+  "email_suppressions",
+  {
+    id: serial("id").primaryKey(),
+    /**
+     * Stored lower-cased and trimmed by the writer.
+     *
+     * Normalisation is the writer's job rather than a generated column because every read is an
+     * equality check against a normalised needle, and a case-sensitive miss here is a silent
+     * failure — the send proceeds, which is the outcome this table exists to prevent.
+     */
+    email: text("email").notNull(),
+    /** bounce | complaint | unsubscribe | manual */
+    reason: varchar("reason", { length: 16 }).notNull(),
+    /** Free-text provider detail (SMTP diagnostic, complaint feedback type). Never rendered as HTML. */
+    detail: text("detail"),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+  },
+  (table) => [
+    /**
+     * One row per address. The FIRST suppression wins and is not overwritten.
+     *
+     * A later `unsubscribe` must not overwrite an earlier `bounce`, because the two answer
+     * different questions and the bounce is the one that explains why mail stopped arriving.
+     */
+    uniqueIndex("idx_email_suppressions_email").on(table.email),
+    index("idx_email_suppressions_reason").on(table.reason),
+    check(
+      "email_suppressions_reason_known",
+      sql`reason IN ('bounce', 'complaint', 'unsubscribe', 'manual')`,
+    ),
+  ],
+);
+export type EmailSuppressionRow = typeof emailSuppressions.$inferSelect;
+
+// ── Email Module: campaigns ──────────────────────────────────────────────────
+/**
+ * One send: what was said, to which category, and what became of it.
+ *
+ * ## Why `scope` exists alongside a nullable `workspace_id`
+ *
+ * `workspace_id` is nullable so a platform-wide send can exist. But nullable alone cannot express
+ * the difference between "this is deliberately platform-wide" and "this is a tenant send whose
+ * workspace was never set", and those two must not be confused: a tenant query filtering
+ * `workspace_id = $1` would silently stop returning a row that lost its workspace, and a
+ * platform-wide send that was meant to be scoped to one tenant reaches everybody.
+ *
+ * So `scope` is an explicit discriminator and the CHECK ties the two columns together:
+ *   scope = 'platform'  ⇒  workspace_id IS NULL
+ *   scope = 'tenant'    ⇒  workspace_id IS NOT NULL
+ *
+ * A tenant send with no workspace is therefore UNREPRESENTABLE, and a platform row can never
+ * appear in a `workspace_id = $1` result because it has no workspace to match.
+ */
+export const emailCampaigns = pgTable(
+  "email_campaigns",
+  {
+    id: serial("id").primaryKey(),
+    /** NULL for a platform-wide send. Required when `scope` is 'tenant'. */
+    workspaceId: varchar("workspace_id", { length: 64 }),
+    /** 'platform' | 'tenant'. See the CHECK below. */
+    scope: varchar("scope", { length: 16 }).default("platform").notNull(),
+    /**
+     * Any category, optional or required — this column is NOT restricted to the optional four.
+     *
+     * A campaign in `account_security` is legitimate (a forced-password-reset notice), and the
+     * consent rules are applied when the audience is resolved, not by restricting what a campaign
+     * may be about. Restricting it here would make the contractual categories unsendable, which is
+     * the opposite of what "required" means.
+     */
+    category: varchar("category", { length: 32 }).notNull(),
+    subject: text("subject").notNull(),
+    /** Plain text as the operator typed it. Rendered to HTML per send. */
+    body: text("body").notNull(),
+    /** draft | queued | sending | completed | failed */
+    status: varchar("status", { length: 16 }).default("draft").notNull(),
+    /**
+     * Resolved when the campaign is created, then never recomputed.
+     *
+     * It is the number the operator was shown, so it must not drift afterwards. `sent_count` and
+     * `failed_count` are what actually happened, and the gap between them and this is the useful
+     * diagnostic — recomputing this would erase it.
+     */
+    recipientCount: integer("recipient_count").default(0).notNull(),
+    /**
+     * Incremented with `SET sent_count = sent_count + 1` in SQL, never read-modify-written.
+     *
+     * Read-modify-write in application code looks correct in isolation and loses increments under
+     * concurrency: two delivery jobs read 5, both write 6, and one send vanishes from the record
+     * while the customer still received it.
+     */
+    sentCount: integer("sent_count").default(0).notNull(),
+    failedCount: integer("failed_count").default(0).notNull(),
+    /**
+     * UNIQUE. The idempotency key for campaign CREATION.
+     *
+     * Providers and queues both redeliver, and an operator double-clicking Send is the common case.
+     * Supplied by the caller and derived from the composed content, so a resubmission of the same
+     * draft returns the existing campaign instead of creating a second one that mails everybody
+     * again.
+     */
+    idempotencyKey: text("idempotency_key").notNull(),
+    createdBy: varchar("created_by").references(() => users.id, { onDelete: "set null" }),
+    /** Denormalised so the archive still names its author after an admin account is removed. */
+    createdByEmail: text("created_by_email"),
+    lastError: text("last_error"),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+    /**
+     * Set exactly once, by the last delivery job to finish.
+     *
+     * The completion claim is `WHERE completed_at IS NULL AND <all jobs accounted for>`, so
+     * simultaneous finishers race on the UPDATE and exactly one wins. Checking in application code
+     * would let several jobs all observe "the last one" and all fire the completion.
+     */
+    completedAt: timestamp("completed_at"),
+  },
+  (table) => [
+    uniqueIndex("idx_email_campaigns_idempotency").on(table.idempotencyKey),
+    index("idx_email_campaigns_created").on(table.createdAt),
+    index("idx_email_campaigns_status").on(table.status),
+    index("idx_email_campaigns_workspace").on(table.workspaceId),
+    check(
+      "email_campaigns_workspace_matches_scope",
+      sql`(scope = 'platform' AND workspace_id IS NULL) OR (scope = 'tenant' AND workspace_id IS NOT NULL)`,
+    ),
+  ],
+);
+export type EmailCampaignRow = typeof emailCampaigns.$inferSelect;
+
+// ── Email Module: per-recipient sends ────────────────────────────────────────
+/**
+ * One row per recipient per campaign — the record of who was actually mailed.
+ *
+ * ## Why this exists when `email_outbox` already holds a row per recipient
+ *
+ * The outbox is a QUEUE and is pruned 30 days after a successful send. This is the LEDGER, and the
+ * questions asked of it come much later: was this person in that campaign, what address did we use,
+ * which token did we give them. A campaign that exists only as expired outbox rows cannot answer
+ * any of them, and "was I in this send?" is the first question a complaint asks.
+ *
+ * It is also what makes the per-recipient unsubscribe token possible. The token has to be stable,
+ * unique, and resolvable back to one person and one campaign — that is a row, not a header.
+ */
+export const emailSends = pgTable(
+  "email_sends",
+  {
+    id: serial("id").primaryKey(),
+    campaignId: integer("campaign_id")
+      .notNull()
+      .references(() => emailCampaigns.id, { onDelete: "cascade" }),
+    /**
+     * Nullable, because a campaign may be addressed to an operational mailbox that is not a user.
+     * When present it is the customer, and cascades with them.
+     */
+    userId: varchar("user_id").references(() => users.id, { onDelete: "cascade" }),
+    email: text("email").notNull(),
+    providerMessageId: text("provider_message_id"),
+    /**
+     * UNIQUE, and unique PER RECIPIENT rather than per campaign.
+     *
+     * A token shared across a campaign would let anyone holding one unsubscribe anybody — the
+     * token is the only credential in a one-click unsubscribe, because the whole point is that it
+     * works without a session. Generated from a CSPRNG, never from the user id or a counter.
+     */
+    unsubscribeToken: text("unsubscribe_token").notNull(),
+    /** queued | sent | failed | suppressed | unsubscribed */
+    status: varchar("status", { length: 16 }).default("queued").notNull(),
+    /** Why a send did not happen, for the rows whose status is not `sent`. */
+    skipReason: text("skip_reason"),
+    sentAt: timestamp("sent_at"),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex("idx_email_sends_token").on(table.unsubscribeToken),
+    /**
+     * One row per person per campaign. The fan-out's idempotency guarantee.
+     *
+     * A re-run of a fan-out that died halfway conflicts on this and does nothing for the recipients
+     * it already enqueued, so finishing a partial campaign is safe and needs no bookkeeping about
+     * where it stopped.
+     */
+    uniqueIndex("idx_email_sends_campaign_user").on(table.campaignId, table.userId),
+    index("idx_email_sends_campaign").on(table.campaignId),
+    index("idx_email_sends_email").on(table.email),
+  ],
+);
+export type EmailSendRow = typeof emailSends.$inferSelect;
+
+// ── Email Module: delivery events ────────────────────────────────────────────
+/**
+ * What the provider told us happened to one send.
+ *
+ * Append-only. An `open` is not a correction of a `delivered`; both are true and both are dated,
+ * so this is a log rather than a status column. Collapsing it into `email_sends.status` would lose
+ * the sequence, and the sequence is what distinguishes "delivered then complained" from
+ * "complained about an old message".
+ *
+ * `workspace_id` is denormalised from the campaign so a tenant-scoped read of events does not have
+ * to join two tables to establish it belongs to them.
+ */
+export const emailEvents = pgTable(
+  "email_events",
+  {
+    id: serial("id").primaryKey(),
+    workspaceId: varchar("workspace_id", { length: 64 }),
+    sendId: integer("send_id")
+      .notNull()
+      .references(() => emailSends.id, { onDelete: "cascade" }),
+    /** open | click | bounce | complaint | delivered */
+    eventType: varchar("event_type", { length: 16 }).notNull(),
+    /** Provider payload detail — the clicked URL, the bounce diagnostic. Never rendered as HTML. */
+    detail: text("detail"),
+    /**
+     * The provider's event id, when it supplies one. UNIQUE where present, so a redelivered
+     * webhook does not append a second identical event and inflate an open count.
+     */
+    providerEventId: text("provider_event_id"),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+  },
+  (table) => [
+    index("idx_email_events_send").on(table.sendId),
+    index("idx_email_events_type").on(table.eventType),
+    index("idx_email_events_workspace").on(table.workspaceId),
+    uniqueIndex("idx_email_events_provider_event")
+      .on(table.providerEventId)
+      .where(sql`provider_event_id IS NOT NULL`),
+    check(
+      "email_events_type_known",
+      sql`event_type IN ('open', 'click', 'bounce', 'complaint', 'delivered')`,
+    ),
+  ],
+);
+export type EmailEventRow = typeof emailEvents.$inferSelect;
+
+// ── Email Module: inbound ────────────────────────────────────────────────────
+/**
+ * Every inbound email received, and what it was threaded onto.
+ *
+ * ## Why the raw message is stored even when it threads cleanly
+ *
+ * Before this table, an inbound email that matched a ticket became a ticket message and the
+ * original was discarded. That works until something does NOT match, at which point the customer's
+ * message has been dropped and there is no record it ever arrived — "I emailed you last week" was
+ * not answerable. Persisting first and threading second means an unmatched message is a visible
+ * row in a log, not a silence.
+ *
+ * ## Threading is on RFC-5322 headers, with the reference as a fallback
+ *
+ * `message_id`, `in_reply_to` and `references` are the protocol's own threading mechanism and they
+ * survive a customer editing the subject line. The existing `PP-XXXXXX` reference scan stays as a
+ * fallback for a customer composing a fresh email that quotes their ticket number, but it must not
+ * be the primary rule: a reference can appear in a forwarded quote of somebody else's mail.
+ *
+ * `references` is stored as the full header text rather than an array because it is a chain whose
+ * ORDER carries meaning, and because storing it verbatim means a threading rule can be revised
+ * later against the original evidence rather than against a parse of it.
+ */
+export const inboundEmails = pgTable(
+  "inbound_emails",
+  {
+    id: serial("id").primaryKey(),
+    workspaceId: varchar("workspace_id", { length: 64 }),
+    /**
+     * The RFC-5322 Message-ID of the inbound mail. UNIQUE where present.
+     *
+     * This is the idempotency key for ingestion: providers retry webhooks, and a retry must not
+     * append a second copy of a customer's reply to their case. Nullable because a malformed
+     * message genuinely may not carry one, and refusing those would drop real customer mail.
+     */
+    messageId: text("message_id"),
+    inReplyTo: text("in_reply_to"),
+    /** The full References header, verbatim. Space-separated Message-IDs, oldest first. */
+    references: text("references"),
+    fromAddress: text("from_address").notNull(),
+    /** Stored as arrays: a message genuinely has several recipients and joining them loses that. */
+    toAddresses: jsonb("to_addresses").$type<string[]>().default([]).notNull(),
+    ccAddresses: jsonb("cc_addresses").$type<string[]>().default([]).notNull(),
+    subject: text("subject"),
+    /**
+     * Both bodies nullable, and a NULL means the message genuinely had none.
+     *
+     * Never write a placeholder here. A row reading "(could not parse body)" is indistinguishable
+     * from a customer who sent that text, and an operator reading the log cannot tell whether they
+     * are looking at a parse failure or a real message. An empty body is shown as empty.
+     */
+    textBody: text("text_body"),
+    htmlBody: text("html_body"),
+    hasAttachments: boolean("has_attachments").default(false).notNull(),
+    /** What this was threaded onto. Both NULL means unmatched, which is a valid outcome. */
+    conversationId: varchar("conversation_id", { length: 64 }),
+    ticketId: integer("ticket_id"),
+    /**
+     * How the thread was established, so the log can show WHY it matched.
+     *
+     * `in_reply_to` | `references` | `ticket_reference` | `none`. An operator debugging a
+     * mis-threaded message needs the rule that fired, not just the result.
+     */
+    threadedBy: varchar("threaded_by", { length: 24 }),
+    /** When threading finished. NULL means received but not yet processed. */
+    processedAt: timestamp("processed_at"),
+    /** Set when parsing or threading failed, so a broken message is visible rather than absent. */
+    processingError: text("processing_error"),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex("idx_inbound_emails_message_id")
+      .on(table.messageId)
+      .where(sql`message_id IS NOT NULL`),
+    index("idx_inbound_emails_created").on(table.createdAt),
+    index("idx_inbound_emails_from").on(table.fromAddress),
+    index("idx_inbound_emails_ticket").on(table.ticketId),
+    index("idx_inbound_emails_workspace").on(table.workspaceId),
+  ],
+);
+export type InboundEmailRow = typeof inboundEmails.$inferSelect;
 
 // ── Temporary Invite Links ───────────────────────────────────────────────────
 export const temporaryInvites = pgTable("temporary_invites", {

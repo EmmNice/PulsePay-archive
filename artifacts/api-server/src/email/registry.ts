@@ -16,9 +16,10 @@
 
 import { emailConfig } from "./config.js";
 import { ResendProvider } from "./providers/ResendProvider.js";
+import { SesProvider } from "./providers/SesProvider.js";
 import type { EmailProvider } from "./types.js";
 
-const PROVIDERS: EmailProvider[] = [new ResendProvider()];
+const PROVIDERS: EmailProvider[] = [new ResendProvider(), new SesProvider()];
 
 const BY_NAME = new Map(PROVIDERS.map((p) => [p.name, p]));
 

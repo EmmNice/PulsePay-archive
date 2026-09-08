@@ -44,9 +44,34 @@ export const CREATE_EMAIL_OUTBOX_SQL = `
     provider_message_id text,
     sent_at             timestamp,
     claimed_at          timestamp,
+    /*
+     * The email_sends row this delivers, for a campaign. NULL for ordinary transactional mail.
+     *
+     * This column is what lets ONE queue serve both. When it is set, the worker re-checks consent and
+     * suppression at delivery time, attaches the per-recipient unsubscribe token, and counts the
+     * outcome against the campaign. A second queue for campaigns was the alternative and is the
+     * mistake HANDOVER.md warns about: two schedulers competing for the same provider quota, two
+     * retry policies to keep in step, and two places to get the suppression check right.
+     *
+     * No REFERENCES clause, deliberately. A foreign key to email_sends would make this table's
+     * creation depend on the Email module's migration having run first, and this migration guards
+     * transactional mail — it must not become unable to run because a broadcast feature is missing.
+     *
+     * (No backticks in this comment: it sits inside a template literal, and a backtick would end the
+     * string. That is not hypothetical — it broke the build once already.)
+     */
+    campaign_send_id    integer,
     created_at          timestamp NOT NULL DEFAULT now()
   );
 `;
+
+/**
+ * Added separately from the CREATE for a database that already has the table from an earlier deploy.
+ * `IF NOT EXISTS` on both makes the pair safe in either order.
+ */
+export const EMAIL_OUTBOX_ALTER_SQL = [
+  `ALTER TABLE ${EMAIL_OUTBOX_TABLE} ADD COLUMN IF NOT EXISTS campaign_send_id integer;`,
+];
 
 export const EMAIL_OUTBOX_INDEXES_SQL = [
   /*
@@ -63,6 +88,12 @@ export const EMAIL_OUTBOX_INDEXES_SQL = [
    * one value would leave the others unindexed.
    */
   `CREATE INDEX IF NOT EXISTS idx_email_outbox_status ON ${EMAIL_OUTBOX_TABLE} (status);`,
+  /*
+   * Partial, on campaign rows only. Used to find the queue rows belonging to one campaign when a
+   * fan-out is resumed or a campaign is inspected; the vast majority of rows are transactional and
+   * carry NULL here, so indexing them would be dead weight.
+   */
+  `CREATE INDEX IF NOT EXISTS idx_email_outbox_campaign_send ON ${EMAIL_OUTBOX_TABLE} (campaign_send_id) WHERE campaign_send_id IS NOT NULL;`,
 ];
 
 /**
@@ -76,6 +107,7 @@ export const EMAIL_OUTBOX_INDEXES_SQL = [
 export async function runEmailOutboxMigration(): Promise<void> {
   const { pool } = await import("./db.js");
   await pool.query(CREATE_EMAIL_OUTBOX_SQL);
+  for (const sql of EMAIL_OUTBOX_ALTER_SQL) await pool.query(sql);
   for (const sql of EMAIL_OUTBOX_INDEXES_SQL) await pool.query(sql);
   console.log(`[Email] ${EMAIL_OUTBOX_TABLE} ready.`);
 }
