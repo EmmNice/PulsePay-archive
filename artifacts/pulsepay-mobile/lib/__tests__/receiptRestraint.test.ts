@@ -23,7 +23,7 @@ import { describe, it, expect } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { buildTransactionReceipt, buildTransferReceipt, sendersNameBelongsOnReceipt } from '../receiptFromTransaction';
+import { buildTransactionReceipt, buildTransferReceipt, receiptShowsSender } from '../receiptFromTransaction';
 import { buildReceiptHtml } from '../receipt';
 
 const MOBILE = path.resolve(__dirname, '..', '..');
@@ -122,13 +122,18 @@ describe("the sender's name appears on bank transfers and nowhere else", () => {
     expect(buildTransactionReceipt(inbound as never, owner).accountName).toBeNull();
   });
 
-  it('is absent on a PulsePay-to-PulsePay transfer', () => {
-    // The person receiving the money sees the sender in their own app.
+  it('is present on a PulsePay-to-PulsePay transfer too', () => {
+    /*
+     * Corrected on instruction. The first version left the name off an internal transfer,
+     * reasoning that the recipient sees the sender in their own app — but what the app shows
+     * is not what a forwarded PDF says, and a transfer receipt naming nobody is not proof of
+     * anything. The receipt leaves PulsePay on both rails.
+     */
     const internal = buildTransferReceipt(
       { type: 'PulsePay Transfer', destination: 'PulsePay Wallet', amount: 1000, recipient: 'Ada Obi' },
       owner,
     );
-    expect(internal.accountName).toBeNull();
+    expect(internal.accountName).toBe(owner.accountName);
   });
 
   it('is present on a transfer to another bank', () => {
@@ -138,25 +143,40 @@ describe("the sender's name appears on bank transfers and nowhere else", () => {
     );
     expect(external.accountName).toBe(owner.accountName);
   });
+
+  it('is present on an internal transfer read back from history', () => {
+    // The ledger spelling of the same thing — `transfer_out`, not "PulsePay Transfer".
+    const fromHistory = { ...bankTransfer, type: 'transfer_out', counterpartyBank: null };
+    expect(buildTransactionReceipt(fromHistory as never, owner).accountName).toBe(owner.accountName);
+  });
 });
 
-describe('sendersNameBelongsOnReceipt', () => {
-  it('says no to either PulsePay spelling', () => {
-    expect(sendersNameBelongsOnReceipt({ type: 'PulsePay Transfer' })).toBe(false);
-    expect(sendersNameBelongsOnReceipt({ destination: 'PulsePay Wallet' })).toBe(false);
-    expect(sendersNameBelongsOnReceipt({ type: 'pulsepay transfer' })).toBe(false);
+describe('receiptShowsSender: every transfer, no bill, outbound only', () => {
+  it('says yes to both rails, in either spelling', () => {
+    for (const type of ['transfer_out', 'bank_transfer', 'Bank Transfer', 'PulsePay Transfer']) {
+      expect(receiptShowsSender(type, true), type).toBe(true);
+    }
   });
 
-  it('says yes on either signal alone, since an older route may send only one', () => {
-    expect(sendersNameBelongsOnReceipt({ type: 'Bank Transfer' })).toBe(true);
-    expect(sendersNameBelongsOnReceipt({ destination: 'Zenith Bank' })).toBe(true);
+  it('says no to every bill type', () => {
+    for (const type of ['airtime', 'data', 'electricity', 'cable', 'card_funding', 'subscription']) {
+      expect(receiptShowsSender(type, false), type).toBe(false);
+      expect(receiptShowsSender(type, true), type).toBe(false);
+    }
+  });
+
+  it('says no on money arriving, whatever the type', () => {
+    /*
+     * `accountName` is the holder's OWN name under a label reading "From". Inbound, the
+     * holder is the person who received the money, so the receipt named the wrong party.
+     */
+    expect(receiptShowsSender('transfer_in', false)).toBe(false);
+    expect(receiptShowsSender('bank_transfer', false)).toBe(false);
   });
 
   it('says no when it has nothing to go on', () => {
-    // Silence is not a bank transfer. Defaulting the other way would put the name back on
-    // every receipt built from a payload that happens to omit both fields.
-    expect(sendersNameBelongsOnReceipt({})).toBe(false);
-    expect(sendersNameBelongsOnReceipt({ destination: '   ' })).toBe(false);
+    expect(receiptShowsSender(null, true)).toBe(false);
+    expect(receiptShowsSender('', true)).toBe(false);
   });
 });
 
@@ -209,8 +229,8 @@ describe('the receipt card does not push the Done button off the screen', () => 
 
 /* ── The tick reads as brand, not as a washed-out green ────────────────────────── */
 
-describe('the success disc is a solid brand fill', () => {
-  const result = code('components', 'PurchaseResult.tsx');
+describe('the success disc is a solid brand fill, defined once', () => {
+  const header = code('components', 'SuccessHeader.tsx');
 
   it('fills with the brand coral and puts a white glyph on it', () => {
     /*
@@ -219,11 +239,45 @@ describe('the success disc is a solid brand fill', () => {
      * muddy circle with a pale salmon tick. One saturated shape and one high-contrast glyph
      * is what a confirmation should be.
      */
-    expect(result).toMatch(/succeeded \? colors\.primaryFill/);
-    expect(result).toMatch(/succeeded \? colors\.primaryForeground/);
+    expect(header).toMatch(/succeeded \? colors\.primaryFill/);
+    expect(header).toMatch(/succeeded \? colors\.primaryForeground/);
   });
 
   it('leaves the pending tone tinted, so it does not read as an announcement', () => {
-    expect(result).toMatch(/\$\{colors\.warning\}18/);
+    expect(header).toMatch(/\$\{colors\.warning\}18/);
+  });
+
+  it('is what all three payment screens use', () => {
+    /*
+     * The point of extracting it. Three screens end a money movement and each drew its own
+     * version, which is how the two transfer screens ended up drawing NO disc and NO heading
+     * on their normal path — a defect only visible once `ReceiptCard`'s duplicate tick was
+     * removed and there was nothing left.
+     */
+    for (const file of [
+      ['components', 'PurchaseResult.tsx'],
+      ['app', 'send-internal.tsx'],
+      ['app', 'send-external.tsx'],
+    ] as const) {
+      const src = code(...file);
+      expect(src, file.join('/')).toContain('<SuccessHeader');
+      // And no local copy left behind.
+      expect(src, file.join('/')).not.toMatch(/successIcon|styles\.icon\b/);
+    }
+  });
+
+  it('draws the heading on the receipt path too, not only on the fallback', () => {
+    /*
+     * The actual bug. `<SuccessHeader>` has to sit OUTSIDE the `transferReceipt ? … : …`
+     * branch, so a transfer that returned its receipt still says it succeeded.
+     */
+    for (const file of [['app', 'send-internal.tsx'], ['app', 'send-external.tsx']] as const) {
+      const src = code(...file);
+      const header = src.indexOf('<SuccessHeader');
+      const branch = src.indexOf('transferReceipt ? (');
+      expect(header, file.join('/')).toBeGreaterThan(-1);
+      expect(branch, file.join('/')).toBeGreaterThan(-1);
+      expect(header, `${file.join('/')}: the header must precede the receipt branch`).toBeLessThan(branch);
+    }
   });
 });

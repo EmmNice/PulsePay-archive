@@ -27,6 +27,7 @@ import { Banner } from '@/components/StateViews';
 import { useMoneyError, type MoneyErrorView } from '@/hooks/useMoneyError';
 import { toUserMessage } from '@/lib/errors';
 import { ReceiptCard } from '@/components/ReceiptCard';
+import { SuccessHeader } from '@/components/SuccessHeader';
 import { ShareReceipt } from '@/components/ShareReceipt';
 import { useReceiptOwner } from '@/hooks/useReceiptOwner';
 import { buildTransferReceipt, type TransferReceiptPayload } from '@/lib/receiptFromTransaction';
@@ -662,22 +663,30 @@ export default function SendInternalScreen() {
               one line of amount-and-name are kept as the fallback for a route that answers without
               its receipt block, because a missing reference must not empty the screen.
             */}
+            {/*
+              The disc and the heading now sit OUTSIDE the receipt branch.
+
+              They used to be inside the fallback only, so on the normal path — where the
+              route does return its receipt block — this screen drew no tick and no heading
+              at all. That was survivable while `ReceiptCard` carried a small tick of its
+              own; removing that duplicate left a completed transfer ending in a bare table
+              with nothing on screen saying it had worked.
+            */}
+            <SuccessHeader
+              title="Transfer sent"
+              subtitle={
+                transferReceipt
+                  ? null
+                  : `${formatNaira(parseFloat(amount))} sent to ${recipient?.name}`
+              }
+            />
+
             {transferReceipt ? (
               <>
                 <ReceiptCard ref={receiptRef} data={transferReceipt} />
                 <ShareReceipt receipt={transferReceipt} captureRef={receiptRef} variant="link" />
               </>
-            ) : (
-              <>
-                <View style={[styles.successIcon, { backgroundColor: `${colors.success}18` }]}>
-                  <Feather name="check-circle" size={48} color={colors.success} />
-                </View>
-                <Text style={[styles.successTitle, { color: colors.foreground }]}>Transfer sent</Text>
-                <Text style={[styles.successSub, { color: colors.mutedForeground }]}>
-                  {formatNaira(parseFloat(amount))} sent to {recipient?.name}
-                </Text>
-              </>
-            )}
+            ) : null}
             <Button title="Done" onPress={() => router.replace('/(tabs)')} style={{ marginTop: 16 }} />
           </View>
         )}
@@ -749,7 +758,5 @@ const styles = StyleSheet.create({
    * screen of blank space beneath it was the most visible instance of the clustering above.
    */
   successContainer: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 12, paddingHorizontal: 24 },
-  successIcon: { width: 100, height: 100, borderRadius: 50, alignItems: 'center', justifyContent: 'center' },
-  successTitle: { fontFamily: 'Outfit_700Bold', fontSize: 26, letterSpacing: -0.5 },
-  successSub: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 15, textAlign: 'center' },
+  /* The disc, heading and subtitle for this screen now come from `SuccessHeader`. */
 });

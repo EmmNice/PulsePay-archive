@@ -40,6 +40,7 @@ import {
   type Beneficiary,
 } from '@/lib/transferLogic';
 import { ReceiptCard } from '@/components/ReceiptCard';
+import { SuccessHeader } from '@/components/SuccessHeader';
 import { ShareReceipt } from '@/components/ShareReceipt';
 import { useReceiptOwner } from '@/hooks/useReceiptOwner';
 import { buildTransferReceipt, type TransferReceiptPayload } from '@/lib/receiptFromTransaction';
@@ -1243,22 +1244,26 @@ export default function SendExternalScreen() {
               `transferReceipt` is null only if the route answered without its receipt block, in
               which case the old summary is still shown rather than an empty card.
             */}
+            {/*
+              Outside the receipt branch — see the same change on send-internal. These used to
+              be drawn only when the route answered WITHOUT a receipt, so the normal path had
+              no tick and no heading once `ReceiptCard`'s duplicate tick was removed.
+            */}
+            <SuccessHeader
+              title="Transfer sent"
+              subtitle={
+                transferReceipt
+                  ? null
+                  : `${formatNaira(parseFloat(amount))} sent to ${accountName}`
+              }
+            />
+
             {transferReceipt ? (
               <>
                 <ReceiptCard ref={receiptRef} data={transferReceipt} />
                 <ShareReceipt receipt={transferReceipt} captureRef={receiptRef} variant="link" />
               </>
-            ) : (
-              <>
-                <View style={[styles.successIcon, { backgroundColor: `${colors.success}18` }]}>
-                  <Feather name="check-circle" size={48} color={colors.success} />
-                </View>
-                <Text style={[styles.successTitle, { color: colors.foreground }]}>Transfer sent</Text>
-                <Text style={[styles.successSub, { color: colors.mutedForeground }]}>
-                  {formatNaira(parseFloat(amount))} sent to {accountName}
-                </Text>
-              </>
-            )}
+            ) : null}
             <Button title="Done" onPress={() => router.replace('/(tabs)')} style={{ marginTop: 16 }} />
           </View>
         )}
@@ -1738,7 +1743,5 @@ const styles = StyleSheet.create({
   hintText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12.5, lineHeight: 18 },
   errorText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13 },
   successContainer: { alignItems: 'center', gap: 12, paddingTop: 40, paddingHorizontal: 24 },
-  successIcon: { width: 100, height: 100, borderRadius: 50, alignItems: 'center', justifyContent: 'center' },
-  successTitle: { fontFamily: 'Outfit_700Bold', fontSize: 26, letterSpacing: -0.5 },
-  successSub: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 15, textAlign: 'center' },
+  /* The disc, heading and subtitle for this screen now come from `SuccessHeader`. */
 });
