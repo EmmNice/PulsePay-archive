@@ -3,6 +3,7 @@ import {
   bankShortCode,
   beneficiaryDestination,
   filterBanks,
+  isInternalBeneficiary,
   matchBeneficiaries,
   maskAccountForDisplay,
   recentBeneficiaries,
@@ -41,7 +42,23 @@ const BENES: Beneficiary[] = [
   { recipientAccountNumber: '0123456789', recipientAccountName: 'Ada Obi', recipientBankCode: '000013', recipientBankName: 'GTB', useCount: 5 },
   { recipientAccountNumber: '0129999999', recipientAccountName: 'Bola Ade', recipientBankCode: '000015', recipientBankName: 'Zenith', useCount: 2 },
   { recipientAccountNumber: '5551112222', recipientAccountName: 'Chidi Eze', recipientBankCode: '000014', recipientBankName: 'Access', useCount: 9 },
-  { recipientAccountNumber: '0123456789', recipientAccountName: 'Ada Wallet', recipientBankCode: '', recipientBankName: 'PulsePay', transferType: 'internal', useCount: 20 },
+  /*
+   * ── THIS FIXTURE WAS WRONG, AND IT HID A LIVE BUG ────────────────────────────────
+   *
+   * It used `recipientBankCode: ''`. The server has never written that. The internal
+   * transfer route writes `bankCode: "pulsepay"` and the column's schema default is
+   * `"internal"` — both truthy — while `matchBeneficiaries` filtered internal rows out
+   * with `if (!b.recipientBankCode) continue`.
+   *
+   * So the test passed on a shape production does not produce, and the filter it was
+   * guarding did nothing against the shape production does. The owner found it on a
+   * screenshot: two PulsePay wallets offered on the Bank Transfer form, badged "PULS".
+   *
+   * The fixture now carries what the server actually writes, and a second row covers the
+   * schema default so both spellings are exercised.
+   */
+  { recipientAccountNumber: '0123456789', recipientAccountName: 'Ada Wallet', recipientBankCode: 'pulsepay', recipientBankName: 'PulsePay', transferType: 'internal', useCount: 20 },
+  { recipientAccountNumber: '0127777777', recipientAccountName: 'Ngozi Default', recipientBankCode: 'internal', recipientBankName: 'PulsePay', useCount: 3 },
 ];
 
 describe('matchBeneficiaries', () => {
@@ -50,11 +67,18 @@ describe('matchBeneficiaries', () => {
     expect(m.map((b) => b.recipientAccountNumber)).toEqual(['0123456789', '0129999999']);
   });
 
-  it('excludes internal (no bank code) beneficiaries — unreachable via bank transfer', () => {
-    // Both the external 0123456789 and the internal one share the prefix; only the
-    // external one may appear.
-    const m = matchBeneficiaries(BENES, '0123456789'.slice(0, 4));
-    expect(m.every((b) => b.recipientBankCode !== '')).toBe(true);
+  it('excludes PulsePay wallets — unreachable via bank transfer', () => {
+    /*
+     * Asserted on the CLASSIFIER, not on `recipientBankCode !== ''`. The old assertion
+     * was the same mistake as the code it was testing: it described the absence of a bank
+     * code, which is not what an internal row looks like.
+     */
+    const m = matchBeneficiaries(BENES, '012');
+    expect(m.length).toBeGreaterThan(0);
+    expect(m.some(isInternalBeneficiary)).toBe(false);
+    // Specifically: the two internal rows sharing the '012' prefix are both absent.
+    expect(m.map((b) => b.recipientAccountName)).not.toContain('Ada Wallet');
+    expect(m.map((b) => b.recipientAccountName)).not.toContain('Ngozi Default');
   });
 
   it('does nothing before a digit is typed or beyond ten', () => {

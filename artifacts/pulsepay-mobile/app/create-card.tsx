@@ -756,7 +756,7 @@ const styles = StyleSheet.create({
    * deciding on. It was the same weight and size as its own label, which is why the price
    * read as a footnote rather than as the point of the row.
    */
-  feeValue: { fontFamily: 'Outfit_700Bold', fontSize: 17, textAlign: 'right' },
+  feeValue: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 17, textAlign: 'right' },
 
   /*
    * The feature banner. 16px internal padding, a soft primary tint and a light border in the

@@ -544,7 +544,7 @@ const styles = StyleSheet.create({
   },
   summaryTop: { flexDirection: 'row', alignItems: 'center', gap: 4 },
   summaryLabel: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 10.5, textTransform: 'uppercase' },
-  summaryValue: { fontFamily: 'Outfit_600SemiBold', fontSize: 13 },
+  summaryValue:{ fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 13 },
   searchWrap: {
     flexDirection: 'row',
     alignItems: 'center',

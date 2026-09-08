@@ -791,7 +791,7 @@ const styles = StyleSheet.create({
   planLabel: { fontFamily: 'Outfit_700Bold', fontSize: 17, flexShrink: 1 },
   planDesc: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 11.5, lineHeight: 15 },
   planValidity: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 11.5 },
-  planAmount: { fontFamily: 'Outfit_600SemiBold', fontSize: 16 },
+  planAmount:{ fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 16 },
   planFaceValue: {
     fontFamily: 'PlusJakartaSans_500Medium',
     fontSize: 11,

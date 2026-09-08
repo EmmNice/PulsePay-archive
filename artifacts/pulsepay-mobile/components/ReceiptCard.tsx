@@ -168,7 +168,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     marginBottom: 4,
   },
-  amount: { fontFamily: 'Outfit_700Bold', fontSize: 30, letterSpacing: -0.6 },
+  amount: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 30, letterSpacing: -0.6 },
   title: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13.5, textAlign: 'center' },
   /*
    * A hairline border, which the pill did not have.

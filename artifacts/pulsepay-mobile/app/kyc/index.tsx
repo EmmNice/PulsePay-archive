@@ -309,7 +309,7 @@ const styles = StyleSheet.create({
   limitRow: { flexDirection: 'row', gap: 12 },
   limitCell: { flex: 1, gap: 2 },
   limitLabel: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 11 },
-  limitValue: { fontFamily: 'Outfit_600SemiBold', fontSize: 13 },
+  limitValue:{ fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 13 },
   nextHint: {
     fontFamily: 'PlusJakartaSans_400Regular',
     fontSize: 12.5,

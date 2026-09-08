@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -30,6 +30,14 @@ import { ReceiptCard } from '@/components/ReceiptCard';
 import { ShareReceipt } from '@/components/ShareReceipt';
 import { useReceiptOwner } from '@/hooks/useReceiptOwner';
 import { buildTransferReceipt, type TransferReceiptPayload } from '@/lib/receiptFromTransaction';
+import {
+  isInternalBeneficiary,
+  maskAccountForDisplay,
+  recentBeneficiaries,
+  recipientInitials,
+  recipientShortName,
+  type Beneficiary,
+} from '@/lib/transferLogic';
 import type { ReceiptData } from '@/lib/receipt';
 
 type Step = 'recipient' | 'amount' | 'pin' | 'success' | 'outcome';
@@ -64,6 +72,33 @@ export default function SendInternalScreen() {
     staleTime: 30 * 1000,
   });
   const availableBalance = parseAmount(walletQ.data?.balance);
+
+  /*
+   * ── RECENT PULSEPAY RECIPIENTS ──────────────────────────────────────────────────
+   *
+   * This screen had no recents list at all, and that is why the reported bug looked the
+   * way it did: the rows exist, they have been written on every internal transfer since
+   * `saved_beneficiaries` was created, and the only screen rendering them was the
+   * BANK-transfer form — where a PulsePay wallet cannot be paid. So the customer saw their
+   * PulsePay contacts in exactly the one place they were useless, and not in the place
+   * they belong.
+   *
+   * Same endpoint and same shared helper as the Send-money hub, so ordering ("who did I
+   * pay last", not "who have I paid most"), de-duplication and the drop-a-nameless-row
+   * rule are defined once. Filtered BEFORE `recentBeneficiaries` rather than after,
+   * because that helper caps its output — filtering afterwards would let six external
+   * rows fill the cap and return an empty strip on a screen that has internal rows to
+   * show.
+   */
+  const beneficiariesQ = useQuery({
+    queryKey: ['beneficiaries'],
+    queryFn: () => api.get<Beneficiary[]>('/api/transfers/beneficiaries'),
+    staleTime: 5 * 60 * 1000,
+  });
+  const recentInternal = useMemo(
+    () => recentBeneficiaries((beneficiariesQ.data ?? []).filter(isInternalBeneficiary), 8),
+    [beneficiariesQ.data],
+  );
 
   /**
    * An account number handed over by the bank-transfer screen.
@@ -382,6 +417,90 @@ export default function SendInternalScreen() {
       >
         {step === 'recipient' && (
           <View style={styles.section}>
+            {/*
+              Recents first, because for a returning customer the answer to "who are you
+              sending to?" is usually already on this row, and tapping it skips typing ten
+              digits and waiting for a name lookup.
+
+              Tapping sets `identifier`, which is all it needs to do: the debounced effect
+              below already resolves a 10-digit number to a name on its own, so the chip
+              takes exactly the same path as typing and gets the same confirmation. It does
+              NOT trust the saved name — an account can be closed or reassigned, and the
+              name that reaches the amount step is the one the server returns.
+
+              No bank badge, unlike the bank-transfer strip: every recipient here is a
+              PulsePay wallet, so a badge saying so on all of them would be noise. That is
+              also the tell that these were on the wrong screen — over there they rendered
+              a coral "PULS" pill, which was the screen labelling them as unreachable while
+              offering them anyway.
+            */}
+            {recentInternal.length > 0 ? (
+              <View style={styles.stripBlock}>
+                <Text style={[styles.stripLabel, { color: colors.mutedForeground }]}>Recent</Text>
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  keyboardShouldPersistTaps="handled"
+                  contentContainerStyle={styles.strip}
+                >
+                  {recentInternal.map((b) => {
+                    const active = identifier.replace(/\D/g, '') === b.recipientAccountNumber;
+                    return (
+                      <TouchableOpacity
+                        key={b.recipientAccountNumber}
+                        style={styles.stripItem}
+                        onPress={() => {
+                          setError('');
+                          setResolveError('');
+                          setRecipient(null);
+                          setIdentifier(b.recipientAccountNumber);
+                        }}
+                        activeOpacity={0.75}
+                        accessibilityRole="button"
+                        accessibilityState={{ selected: active }}
+                        accessibilityLabel={`${b.recipientAccountName}, PulsePay`}
+                        testID={`internal-recent-${b.recipientAccountNumber}`}
+                      >
+                        <View
+                          style={[
+                            styles.stripAvatar,
+                            {
+                              backgroundColor: active ? colors.primary : `${colors.primary}1F`,
+                              borderColor: active ? colors.primary : 'transparent',
+                            },
+                          ]}
+                        >
+                          <Text
+                            style={[
+                              styles.stripInitials,
+                              { color: active ? colors.primaryForeground : colors.primary },
+                            ]}
+                          >
+                            {recipientInitials(b.recipientAccountName)}
+                          </Text>
+                        </View>
+                        <Text
+                          style={[
+                            styles.stripName,
+                            { color: active ? colors.primary : colors.foreground },
+                          ]}
+                          numberOfLines={1}
+                        >
+                          {recipientShortName(b.recipientAccountName)}
+                        </Text>
+                        <Text
+                          style={[styles.stripAccount, { color: colors.mutedForeground }]}
+                          numberOfLines={1}
+                        >
+                          {maskAccountForDisplay(b.recipientAccountNumber)}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </ScrollView>
+              </View>
+            ) : null}
+
             <Text style={[styles.label, { color: colors.foreground }]}>Who are you sending to?</Text>
             <FormInput
               placeholder="Account number, @tag, or email"
@@ -580,6 +699,42 @@ const styles = StyleSheet.create({
   content: { paddingHorizontal: 20, paddingTop: 20, gap: 16, flexGrow: 1 },
   section: { gap: 14 },
   label: { fontFamily: 'Outfit_600SemiBold', fontSize: 18 },
+
+  /*
+   * ── The recents strip ────────────────────────────────────────────────────────────
+   * Deliberately the same measurements as the bank-transfer screen's strip, so the two
+   * Send screens read as one product: 52px avatar, 62px tile, 11.5pt name. The only
+   * difference is that this one carries the masked account number instead of a bank
+   * badge — every recipient here is a PulsePay wallet, so the badge would say the same
+   * thing on every tile, while the number is what distinguishes two people with the
+   * same first name.
+   */
+  stripBlock: { gap: 10 },
+  stripLabel: {
+    fontFamily: 'PlusJakartaSans_600SemiBold',
+    fontSize: 12.5,
+    letterSpacing: 0.3,
+    textTransform: 'uppercase',
+  },
+  strip: { gap: 14, paddingRight: 4, paddingBottom: 2, flexDirection: 'row' },
+  stripItem: { width: 62, alignItems: 'center', gap: 4 },
+  stripAvatar: {
+    width: 52,
+    height: 52,
+    borderRadius: 26,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 2,
+  },
+  /*
+   * Plus Jakarta Sans, not Outfit. Initials carry no naira sign so Outfit would render
+   * them correctly here — but see `moneyGlyphs.test.ts`: Outfit has no U+20A6, and
+   * keeping one numeric/identity face across these tiles is what stops the next person
+   * copying an Outfit style onto something that does show an amount.
+   */
+  stripInitials: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 17 },
+  stripName: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 11.5 },
+  stripAccount: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 9.5 },
   errorText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13 },
   resolvingRow: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 2 },
   hintText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12.5, lineHeight: 18 },

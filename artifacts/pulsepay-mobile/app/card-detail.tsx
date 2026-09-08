@@ -2378,7 +2378,7 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
   },
   balanceLabel: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12 },
-  balanceValue: { fontFamily: 'Outfit_700Bold', fontSize: 26, marginTop: 2 },
+  balanceValue:{ fontFamily: 'PlusJakartaSans_700Bold', fontSize: 26, marginTop: 2 },
   statusPill: { paddingHorizontal: 9, paddingVertical: 4, borderRadius: 8 },
   statusText: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 10, letterSpacing: 0.6 },
 
@@ -2397,7 +2397,7 @@ const styles = StyleSheet.create({
   fxDivider: { height: StyleSheet.hairlineWidth },
   fxMuted: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12 },
   fxValue: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 14 },
-  fxReceive: { fontFamily: 'Outfit_700Bold', fontSize: 18 },
+  fxReceive:{ fontFamily: 'PlusJakartaSans_700Bold', fontSize: 18 },
   fxNote: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 11.5, lineHeight: 17 },
   fxError: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 12 },
 

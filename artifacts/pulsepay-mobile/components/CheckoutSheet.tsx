@@ -866,7 +866,7 @@ const styles = StyleSheet.create({
   title: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 13, letterSpacing: 0.3, textTransform: 'uppercase' },
   body: { paddingTop: 14, gap: 14 },
   amount: {
-    fontFamily: 'Outfit_700Bold',
+    fontFamily: 'PlusJakartaSans_700Bold',
     fontSize: 38,
     letterSpacing: -1,
     textAlign: 'center',
@@ -902,7 +902,7 @@ const styles = StyleSheet.create({
     gap: 12,
   },
   rowLabel: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 11.5 },
-  rowValueStrong: { fontFamily: 'Outfit_700Bold', fontSize: 15 },
+  rowValueStrong: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 15 },
   feeErrorRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 7, marginBottom: 10 },
   feeErrorText: { flex: 1, fontFamily: 'PlusJakartaSans_500Medium', fontSize: 12, lineHeight: 17 },
   rowValue: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 14, flexShrink: 1, textAlign: 'right' },
@@ -963,6 +963,6 @@ const styles = StyleSheet.create({
   // ── Processing ────────────────────────────────────────────────────────────
   processing: { alignItems: 'center', justifyContent: 'center', paddingVertical: 54, gap: 14 },
   spinner: { width: 52, height: 52, borderRadius: 26, borderWidth: 3 },
-  processingTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 17, marginTop: 6 },
+  processingTitle:{ fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 17, marginTop: 6 },
   processingBody: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13, textAlign: 'center' },
 });
