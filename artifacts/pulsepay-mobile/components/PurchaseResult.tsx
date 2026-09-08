@@ -1,9 +1,11 @@
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
-import { useRef } from 'react';
+import { useEffect, useRef } from 'react';
 import { router } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Feather } from '@expo/vector-icons';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useColors } from '@/hooks/useColors';
+import { api } from '@/lib/api';
 import { Button } from './Button';
 import { ReceiptCard } from './ReceiptCard';
 import { ShareReceipt } from './ShareReceipt';
@@ -11,7 +13,24 @@ import { SuccessHeader } from './SuccessHeader';
 import { ViewFullReceipt } from './FullReceipt';
 import { useReceiptOwner } from '@/hooks/useReceiptOwner';
 import { buildTransactionReceipt, type ReceiptSource } from '@/lib/receiptFromTransaction';
-import type { PurchaseOutcome } from '@/lib/purchaseOutcome';
+import {
+  describeResolvedOutcome,
+  isTerminalLedgerStatus,
+  type PurchaseOutcome,
+} from '@/lib/purchaseOutcome';
+
+/**
+ * How often to ask whether a pending vend has resolved, and how many times.
+ *
+ * Five seconds matches the card-issuance poll on `create-card.tsx`, and 36 attempts is three
+ * minutes — the window the pending copy itself promises ("usually completed within a few
+ * minutes"). The cap exists because this screen has no natural end: a customer who leaves it open
+ * would otherwise poll for as long as the app is foregrounded, and a vend still unresolved after
+ * three minutes is one the reconciler owns, not one a screen should keep waiting for. When the cap
+ * is reached the pending copy simply stays, which is still true.
+ */
+const RESOLUTION_POLL_MS = 5_000;
+const RESOLUTION_POLL_LIMIT = 36;
 
 /**
  * The outcome screen for a bill purchase.
@@ -54,12 +73,85 @@ export function PurchaseResult({
   children,
 }: {
   outcome: PurchaseOutcome;
-  transaction?: ReceiptSource | null;
+  /*
+   * `id` is widened in here rather than added to `ReceiptSource` because it is not a receipt
+   * field — nothing on the printed document uses it. It is the key this screen polls with, and
+   * every caller already passes the whole response row, which carries it.
+   */
+  transaction?: (ReceiptSource & { id?: number | null }) | null;
   children?: React.ReactNode;
 }) {
   const colors = useColors();
   const insets = useSafeAreaInsets();
   const owner = useReceiptOwner();
+  const queryClient = useQueryClient();
+
+  /*
+   * ── WHY THIS SCREEN POLLS ───────────────────────────────────────────────────
+   *
+   * "Transaction in progress" was the last thing a customer ever saw for a vend the provider had
+   * merely accepted. The screen rendered once, from the response, and never asked again — so a
+   * payment that failed and was auto-refunded thirty seconds later still read as in progress until
+   * the customer left, went to Transactions and found the refund. Two DStv payments did exactly
+   * that on 2026-09-08, and the customer's only signal was money reappearing.
+   *
+   * Polling is enabled ONLY for a genuinely unresolved ledger row. A delivered vend has nothing to
+   * wait for, and a row that already says `refunded` has already been described correctly by
+   * `describePurchaseOutcome` — starting a poll for either would be a request that can only
+   * confirm what is on screen.
+   */
+  const transactionId = transaction?.id ?? null;
+  const unresolved =
+    transactionId != null && !outcome.delivered && !isTerminalLedgerStatus(transaction?.status);
+
+  const resolutionQ = useQuery<{ status?: string | null }>({
+    queryKey: ['bill-resolution', transactionId],
+    queryFn: () => api.get(`/api/transactions/${transactionId}`),
+    enabled: unresolved,
+    /*
+     * `staleTime: 0` because the whole point is the freshest answer, and a cached row from the
+     * transaction list would defeat it.
+     */
+    staleTime: 0,
+    /*
+     * Stop on a terminal status, and stop at the cap. `dataUpdateCount` counts successful fetches,
+     * so a flaky network does not burn the budget on requests that never answered.
+     */
+    refetchInterval: (query) => {
+      if (isTerminalLedgerStatus(query.state.data?.status)) return false;
+      if (query.state.dataUpdateCount >= RESOLUTION_POLL_LIMIT) return false;
+      return RESOLUTION_POLL_MS;
+    },
+    /*
+     * A failed poll must never turn a successful purchase into an error screen. The pending copy is
+     * already true; retrying quietly is the correct degradation.
+     */
+    retry: 2,
+  });
+
+  /*
+   * `describeResolvedOutcome` reads `status` and deliberately NOT `providerStatus` — the two
+   * endpoints use that key for different vocabularies, and the function's docblock explains why
+   * confusing them would silently downgrade a delivered vend forever.
+   */
+  const resolved = unresolved
+    ? describeResolvedOutcome(outcome.what, resolutionQ.data?.status)
+    : null;
+  const shown = resolved ?? outcome;
+
+  /*
+   * A resolution moved money: a refund credited the wallet, and either way the transaction list now
+   * has a row with a different status. Without this the customer reads "refunded in full" here and
+   * then sees the pre-refund balance on the dashboard they return to, which reads as the refund not
+   * having happened.
+   *
+   * Keyed on the resolved title so it fires once per resolution rather than on every render.
+   */
+  useEffect(() => {
+    if (!resolved) return;
+    void queryClient.invalidateQueries({ queryKey: ['wallet'] });
+    void queryClient.invalidateQueries({ queryKey: ['transactions'] });
+  }, [resolved?.title, queryClient]);
   /*
    * The view the image receipt is captured from — the card the customer is looking at, not a
    * second rendering of it.
@@ -99,7 +191,7 @@ export function PurchaseResult({
    * would carry the same visual weight as success, and "we are still confirming this"
    * should not look like an announcement.
    */
-  const succeeded = outcome.tone === 'success';
+  const succeeded = shown.tone === 'success';
   const ground = succeeded ? colors.primaryFill : `${colors.warning}18`;
   const glyph = succeeded ? colors.primaryForeground : colors.warning;
 
@@ -141,9 +233,9 @@ export function PurchaseResult({
       showsVerticalScrollIndicator={false}
     >
       <SuccessHeader
-        tone={outcome.tone === 'success' ? 'success' : 'pending'}
-        title={outcome.title}
-        subtitle={outcome.body}
+        tone={shown.tone === 'success' ? 'success' : 'pending'}
+        title={shown.title}
+        subtitle={shown.body}
       />
 
       {receipt ? (
@@ -171,7 +263,7 @@ export function PurchaseResult({
 
       {children}
 
-      {outcome.showHistoryHint ? (
+      {shown.showHistoryHint ? (
         <Button
           title="View in history"
           variant="outline"
@@ -182,7 +274,7 @@ export function PurchaseResult({
 
       <Button
         title="Done"
-        variant={outcome.showHistoryHint ? 'ghost' : 'primary'}
+        variant={shown.showHistoryHint ? 'ghost' : 'primary'}
         onPress={() => router.replace('/(tabs)')}
         style={styles.action}
       />

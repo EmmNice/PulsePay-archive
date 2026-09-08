@@ -54,6 +54,32 @@ export type SecurityEventType =
    * is what gets debited.
    */
   | "cable_price_mismatch"
+  /**
+   * A bill was refused and the customer's wallet automatically refunded.
+   *
+   * ## Why a *security* event for an ordinary failed payment
+   *
+   * It is here for the same reason `cable_price_mismatch` is: the individual occurrence is
+   * usually benign and the PATTERN is what carries the information. One refunded DStv payment is
+   * a mistyped smartcard number. Thirty in ten minutes across unrelated accounts is a provider
+   * outage, a sandbox base URL in production, or an emptied provider wallet — and none of those
+   * are visible from a single transaction row.
+   *
+   * It also exists because the previous answer to "why did this fail" was nowhere. The provider's
+   * message went to `recordBillOutcome`, which holds it in an in-memory circuit-breaker entry and
+   * discards it on restart. Two DStv payments were refunded on 2026-09-08 and the reason could
+   * not be reconstructed from anything the system had kept. The per-payment reason now lives on
+   * the transaction row (`bills/outcomeRecord.ts`); this is the queryable, cross-account view of
+   * the same facts.
+   *
+   * ## `low`, with one exception
+   *
+   * A refunded bill is a COMPLETE outcome: the vend did not happen and the money is back. Nobody
+   * needs to act, and at the volume bills run at, alerting on each one would train an operator to
+   * ignore the queue. `reportRefundedBill` raises it to `high` for the single case that is not
+   * self-correcting — the refund itself failing — where a customer is genuinely out of pocket.
+   */
+  | "bill_auto_refunded"
   | "admin_suspicious"
   | "admin_forbidden"
   /**
@@ -631,6 +657,12 @@ export const SEVERITY_MAP: Record<SecurityEventType, Severity> = {
    * distinguishable as a pattern.
    */
   cable_price_mismatch: "medium",
+  /*
+   * `low` — recorded, never emailed. A refunded bill is self-correcting: no vend, money returned,
+   * nothing for a human to do. `reportRefundedBill` overrides to `high` when the refund itself
+   * failed, which is the only variant that leaves a customer short. See the type's docblock.
+   */
+  bill_auto_refunded: "low",
   admin_suspicious: "critical",
   admin_forbidden: "critical",
   admin_audit_write_failed: "critical",
