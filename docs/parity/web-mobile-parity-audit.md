@@ -67,9 +67,16 @@ worth flagging as genuine inconsistencies:
 - **`POST /api/data/topup` request shapes differ.** `src/lib/api-routes.ts` documents it:
   `amount` is accepted and ignored, kept "so the mobile app, which does send it, keeps
   working". Harmless today, but it means the two clients disagree about the contract.
-- **Cable:** mobile calls `/api/cable/subscribe`; web's route registry declares
-  `POST /api/cable/pay`. **Not verified** which path `CableTV.tsx` actually posts to — worth
-  ten minutes before anyone trusts either.
+- ~~**Cable:** mobile calls `/api/cable/subscribe`; web's route registry declares
+  `POST /api/cable/pay`.~~ **Resolved, and it was never a real divergence.** Both clients post
+  `/api/cable/pay` — mobile at `app/cable.tsx`, web at `src/pages/CableTV.tsx` — and that is what
+  the server registers. `/api/cable/subscribe` existed nowhere as a route or a call: it survived
+  only in two stale code comments and in this line, which is how a documentation ghost outlives the
+  thing it describes. The comments are corrected.
+
+  Worth keeping the shape of the mistake, though: this entry said "**Not verified** … worth ten
+  minutes", and it stayed unverified long enough to be quoted as a known defect in HANDOVER.md. An
+  unverified claim in a document is read as a finding.
 
 ### Mirrored modules with no test enforcing the mirror
 

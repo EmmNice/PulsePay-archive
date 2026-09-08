@@ -66,7 +66,7 @@ describe("the seed covers every sellable biller", () => {
   it("has a row for each cable provider", () => {
     /*
      * Listed literally because there is no shared cable catalogue to read from — unlike the three
-     * groups above, these ids live only in the clients and in `POST /api/cable/subscribe`. That
+     * groups above, these ids live only in the clients and in `POST /api/cable/pay`. That
      * asymmetry is itself worth recording: cable is the group most likely to drift next.
      *
      * `Startimes` in mixed case is what the API is sent, and is deliberately not normalised.

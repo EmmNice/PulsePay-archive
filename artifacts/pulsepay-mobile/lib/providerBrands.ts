@@ -117,7 +117,7 @@ export const NETWORK_BRANDS: readonly ProviderBrand[] = [
 ];
 
 /**
- * Pay-TV. Ids are the ones `POST /api/cable/subscribe` expects — `DSTV`, `GOTV`,
+ * Pay-TV. Ids are the ones `POST /api/cable/pay` expects — `DSTV`, `GOTV`,
  * `Startimes`, including that last one's mixed case — not tidied versions of them.
  *
  * GOtv's colour was `#E4003A` here before, which is a red. GOtv's brand is lime green; the
