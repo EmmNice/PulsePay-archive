@@ -26,6 +26,7 @@ import {
   type StatusTone,
 } from '@/lib/transactionsLogic';
 import { ShareReceipt } from '@/components/ShareReceipt';
+import { ViewFullReceipt } from '@/components/FullReceipt';
 import type { ReceiptData } from '@/lib/receipt';
 import { buildTransactionReceipt } from '@/lib/receiptFromTransaction';
 import { fullName } from '@/lib/profileLogic';
@@ -328,6 +329,16 @@ export default function TransactionDetailScreen() {
         </View>
 
         {/* Actions */}
+        {/*
+          The full receipt, from history too.
+
+          This screen is where somebody lands when they need proof of a payment they made
+          last week, and the reported case — "I can't show the person this one, I'll have to
+          go home" — applies here as much as on the success screen. The card above is an
+          app surface; this opens the document.
+        */}
+        <ViewFullReceipt receipt={receiptData()} />
+
         <View style={styles.actions}>
           {/*
             "Download receipt", not "Share receipt". The old label described the mechanism and the

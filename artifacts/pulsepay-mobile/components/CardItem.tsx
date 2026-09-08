@@ -2,6 +2,7 @@ import React from 'react';
 import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import Svg, { Circle, ClipPath, Defs, Path } from 'react-native-svg';
+import { PulsePayMark } from '@/components/PulsePayMark';
 import { Feather } from '@expo/vector-icons';
 import { panGroups } from '@/lib/cardPan';
 import type { Card, CardReveal } from '@/lib/types';
@@ -19,27 +20,15 @@ interface CardItemProps {
 }
 
 /**
- * The two PulsePay mark faces, as flat white fills — the same geometry as
- * `PulsePayMark` on web, hand-ported because this package has no shared SVG
- * component between the two apps. Kept in sync manually; if the web mark's path
- * data changes, update here.
+ * The card's white face of the PulsePay mark.
+ *
+ * The geometry moved to `components/PulsePayMark.tsx` when the full receipt needed the same
+ * mark in ink rather than white — the alternative was a second hand-ported copy of the path
+ * data, and this file's previous note ("kept in sync manually") was already the warning. This
+ * wrapper keeps the call sites below reading as they did.
  */
 function PulsePayMarkWhite({ size = 22, opacity = 1 }: { size?: number; opacity?: number }) {
-  return (
-    <Svg width={size} height={size} viewBox="0 0 64 64" fill="none">
-      <Path
-        d="M32 5.5 L48.5 22 A11 11 0 0 1 52 29.9 V37 A11 11 0 0 1 48.5 45 L37.5 56 V39.4 L43.6 33.3 A2.6 2.6 0 0 0 43.6 29.6 L32 18 Z"
-        fill="#FFFFFF"
-        fillOpacity={opacity}
-      />
-      <Path
-        d="M32 5.5 L15.5 22 A11 11 0 0 0 12 29.9 V40.6 L32 20.6 Z"
-        fill="#FFFFFF"
-        fillOpacity={opacity}
-      />
-      <Path d="M12 47.2 L32 27.2 V43.8 L12 63.8 Z" fill="#FFFFFF" fillOpacity={opacity} />
-    </Svg>
-  );
+  return <PulsePayMark size={size} color="#FFFFFF" opacity={opacity} />;
 }
 
 /**

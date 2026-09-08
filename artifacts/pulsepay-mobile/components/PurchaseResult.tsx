@@ -8,6 +8,7 @@ import { Button } from './Button';
 import { ReceiptCard } from './ReceiptCard';
 import { ShareReceipt } from './ShareReceipt';
 import { SuccessHeader } from './SuccessHeader';
+import { ViewFullReceipt } from './FullReceipt';
 import { useReceiptOwner } from '@/hooks/useReceiptOwner';
 import { buildTransactionReceipt, type ReceiptSource } from '@/lib/receiptFromTransaction';
 import type { PurchaseOutcome } from '@/lib/purchaseOutcome';
@@ -148,7 +149,23 @@ export function PurchaseResult({
       {receipt ? (
         <View style={styles.receipt}>
           <ReceiptCard ref={receiptRef} data={receipt} />
-          <ShareReceipt receipt={receipt} captureRef={receiptRef} variant="link" />
+          {/*
+            ── The full receipt is one tap away ──────────────────────────────────────
+            The card above is a summary, and the case it cannot serve was named plainly:
+            standing at a counter, a customer needs to SHOW somebody a document, and the
+            only complete version used to be the exported PDF — share sheet, file manager,
+            PDF viewer, with somebody waiting.
+
+            `ViewFullReceipt` also owns the image export, because `exportReceiptImage`
+            captures a ref: pointing it at this compact card meant "download" handed over
+            the summary. Inside the sheet the full document is what is on screen, so the
+            picture is what the customer was just showing somebody.
+
+            The link here stays for the PDF, which was always the full document. No
+            `captureRef` is passed, so the format sheet honestly offers the document alone.
+          */}
+          <ViewFullReceipt receipt={receipt} />
+          <ShareReceipt receipt={receipt} variant="link" />
         </View>
       ) : null}
 

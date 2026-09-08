@@ -255,6 +255,15 @@ describe('every copy of the mark still draws the same logo', () => {
 
   const sources: Array<[string, string]> = [
     ['mobile Logo.tsx', read('components/Logo.tsx')],
+    /*
+     * Added when the full receipt needed the mark in ink on a white sheet. `Logo` is
+     * theme-driven and would render its wordmark in light grey on that paper in dark mode, so
+     * the receipt letterhead uses this single-colour mark instead — and it joins the list
+     * rather than being trusted, which is the whole point of this test.
+     *
+     * It also replaced a FIFTH copy that was sitting unguarded inside `CardItem.tsx`.
+     */
+    ['mobile PulsePayMark.tsx', read('components/PulsePayMark.tsx')],
     ['mobile AnimatedPulsePayMark.tsx', read('components/brand/AnimatedPulsePayMark.tsx')],
     ['web PulsePayMark.tsx', readFileSync(resolve(WEB, 'src/components/brand/PulsePayMark.tsx'), 'utf8')],
     ['web pre-React shell', readFileSync(resolve(WEB, 'shell/shells.mjs'), 'utf8')],

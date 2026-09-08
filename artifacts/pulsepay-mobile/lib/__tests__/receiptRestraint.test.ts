@@ -424,3 +424,99 @@ describe('the reference sits in the card rhythm', () => {
     expect(html).toContain('d627af1a-8b43-402c-a359-ef035dc23b22');
   });
 });
+
+
+/* ── The full receipt is reachable without leaving the app ─────────────────────── */
+
+describe('the full receipt can be shown to somebody on the spot', () => {
+  const full = code('components', 'FullReceipt.tsx');
+
+  /**
+   * The case that prompted this, in the owner's words:
+   *
+   *   "if I go to buy something I can't show the person this one, I will have to go home to
+   *    view the full one"
+   *
+   * The compact card is a summary — deliberately, it was pushing the Done button off the
+   * screen — and the only complete version was the exported PDF, which means the share sheet,
+   * a file manager and a PDF viewer while somebody stands waiting.
+   */
+  const SURFACES = [
+    ['components', 'PurchaseResult.tsx'],
+    ['app', 'send-internal.tsx'],
+    ['app', 'send-external.tsx'],
+    ['app', 'transaction-detail.tsx'],
+  ] as const;
+
+  it.each(SURFACES.map((s) => [s.join('/'), s] as const))(
+    '%s offers it',
+    (_label, parts) => {
+      expect(code(...parts)).toContain('<ViewFullReceipt');
+    },
+  );
+
+  it('shows the FULL reference, unlike the card', () => {
+    /*
+     * The card prints the first group because thirty-six characters of hex spoiled its
+     * composition. Here there is a page to spend, and this is the copy somebody may be asked
+     * to match exactly.
+     */
+    expect(full).toMatch(/\{data\.reference\}/);
+    expect(full).not.toContain('shortReference');
+  });
+
+  it('carries every field the card drops, plus the account', () => {
+    for (const field of ['data.rows.map', 'data.accountName', 'data.accountNumber', 'data.title']) {
+      expect(full, field).toContain(field);
+    }
+  });
+
+  it('is a document, not a themed screen', () => {
+    /*
+     * Light in both themes, on purpose. It is held up to a stranger or photographed: a white
+     * sheet reads as a receipt at a glance, where the same content on a dark app background
+     * reads as a phone screen somebody is showing you. It also matches the exported PDF, so
+     * the thing shown at the counter and the thing emailed later are one document.
+     */
+    expect(full).not.toContain('useColors');
+    expect(full).toMatch(/sheet:\s*'#FFFFFF'/);
+  });
+
+  it('can actually be photographed on Android', () => {
+    // Without `collapsable={false}` the platform may flatten the view out of the native
+    // hierarchy and view-shot captures nothing. The same invariant ReceiptCard carries.
+    expect(full).toContain('collapsable={false}');
+  });
+
+  it('is where the image export comes from now', () => {
+    /*
+     * The other half of the report — "when they tap download it should be the full receipt
+     * instead of this short". `exportReceiptImage` captures a ref, and that ref used to be the
+     * compact card, so the image handed over the summary. It is the full document now.
+     */
+    expect(full).toMatch(/captureRef=\{documentRef\}/);
+
+    // And the success screens no longer hand the card ref to ShareReceipt, so their format
+    // sheet honestly offers the PDF — which was always the full document — alone.
+    for (const parts of [
+      ['components', 'PurchaseResult.tsx'],
+      ['app', 'send-internal.tsx'],
+      ['app', 'send-external.tsx'],
+    ] as const) {
+      expect(code(...parts), parts.join('/')).not.toMatch(/captureRef=\{receiptRef\}/);
+    }
+  });
+
+  it('separates the sign from the naira here too', () => {
+    // The same collision as on the card. A second implementation of the amount is a second
+    // chance to reintroduce it.
+    expect(full).toContain('amountSign');
+    expect(full).toMatch(/data\.incoming \? null :/);
+  });
+
+  it('closes back to the screen it was opened from', () => {
+    // A modal, not a route: dismissing must not risk unwinding the success screen.
+    expect(full).toContain('<Modal');
+    expect(full).toMatch(/onRequestClose=\{\(\) => setOpen\(false\)\}/);
+  });
+});
