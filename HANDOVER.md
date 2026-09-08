@@ -11,7 +11,7 @@ turned out to be a documentation ghost. The old version is in git history if you
 
 ## 1. CURRENT STATE
 
-`main` is at **`56ea3b05`**, the merge of **PR #443**. Working tree clean.
+`main` is at **`e1daaea9`**, the merge of **PR #445**. Working tree clean.
 
 `pnpm run verify` green — 8 stages, **147s**:
 
@@ -34,11 +34,17 @@ every one `startup_failure`. See §6.
 
 ---
 
-## 2. DO THIS FIRST: publish a mobile OTA
+## 2. MOBILE OTA — published, and how to publish the next one
 
-**PR #440 changed mobile JavaScript and none of it is on a handset.** The bill result screen now
-polls and resolves — the thing that was reported as a payment screen stuck on "in progress" — and it
-reaches customers only when somebody runs:
+**Current state: published.** Update group `ce084a67`, Android update `01a0814f`, runtime
+`1.0.0(22)`, channel `preview`, 2026-09-08. It carries PR #440's bill result-screen polling and
+PR #445's card-gate PIN sheet.
+
+**`eas update` needs no paid plan.** It publishes JavaScript over the air and does not consume
+build minutes — only `eas build` does. An expired or unpaid EAS subscription does not block an OTA,
+which is worth knowing because it has been assumed to.
+
+To publish the next one:
 
 ```bash
 export EXPO_TOKEN=<token>
@@ -56,9 +62,12 @@ so the first launch downloads and the second runs it.
 If those two ever disagree, every publish goes to a runtime no handset has and the app silently
 reports no updates — see §5.
 
-Last OTA published before this work: `01a080bd`, runtime `1.0.0(22)`, channel `preview`. The app has
-a Diagnostics screen showing the running bundle's publish date and id, which is the fastest way to
-confirm what a specific handset is actually on.
+The app has a Diagnostics screen showing the running bundle's publish date and id, which is the
+fastest way to confirm what a specific handset is actually on. `eas update:list --branch preview`
+shows what the channel is serving and to which runtime.
+
+**Any mobile change from here needs its own publish.** Merging to `main` deploys the server and both
+web bundles and changes nothing on a phone.
 
 ---
 
@@ -73,6 +82,7 @@ full reasoning; this is the index.
 | #441 | Funding and withdrawal FX priced independently | Two new optional settings that *inherit* the funding pair, so nothing moves until an operator decides it should. |
 | #442 | Admin email broadcast | Paced so it cannot delay a debit alert. See below — this is the design constraint people will miss. |
 | #443 | Cleanup sweep | Found and deleted a security middleware that was documented as active and was never mounted. |
+| #445 | Card-gate PIN presented as the transfer bottom sheet | Third report of the same complaint. The first two fixes changed the indicator and the keypad, which were already identical — the difference was that the gate was full-screen so the keypad sat mid-screen. |
 
 Four things from that work that will matter to the next change:
 
