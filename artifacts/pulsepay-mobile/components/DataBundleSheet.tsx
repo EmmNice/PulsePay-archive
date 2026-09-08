@@ -242,8 +242,8 @@ export function DataBundleSheet({
                       ₦{payable.toLocaleString()}
                     </Text>
                     {badge ? (
-                      <View style={[styles.rowBadge, { backgroundColor: colors.success }]}>
-                        <Text style={[styles.rowBadgeText, { color: colors.successForeground }]}>
+                      <View style={[styles.rowBadge, { backgroundColor: colors.credit }]}>
+                        <Text style={[styles.rowBadgeText, { color: colors.creditForeground }]}>
                           {badge}
                         </Text>
                       </View>

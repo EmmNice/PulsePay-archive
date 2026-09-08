@@ -516,9 +516,9 @@ export function CheckoutSheet({
                   {formatNaira(payable)}
                 </Text>
                 {discount > 0 ? (
-                  <View style={[styles.savePill, { backgroundColor: `${colors.success}1A` }]}>
-                    <Feather name="tag" size={12} color={colors.success} />
-                    <Text style={[styles.saveText, { color: colors.success }]} testID="checkout-saving">
+                  <View style={[styles.savePill, { backgroundColor: `${colors.credit}1A` }]}>
+                    <Feather name="tag" size={12} color={colors.credit} />
+                    <Text style={[styles.saveText, { color: colors.credit }]} testID="checkout-saving">
                       You save {formatNaira(discount)}
                       {percent ? ` (${percent}%)` : ''}
                     </Text>
@@ -546,7 +546,7 @@ export function CheckoutSheet({
                             styles.rowValue,
                             {
                               color: row.positive
-                                ? colors.success
+                                ? colors.credit
                                 : row.muted
                                   ? colors.mutedForeground
                                   : colors.foreground,

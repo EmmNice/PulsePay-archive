@@ -110,6 +110,11 @@ const TRANSCRIBED: Record<string, string> = {
   accent: '--accent',
   destructiveForeground: '--destructive-foreground',
   successForeground: '--success-foreground',
+  /*
+   * `credit` is mobile's new name for the green that means "money arrived"; its ink is
+   * the same white web puts on `--success`, so it transcribes cleanly.
+   */
+  creditForeground: '--success-foreground',
   warningForeground: '--warning-foreground',
 };
 
@@ -142,7 +147,41 @@ const KNOWN_DIVERGENCES: Record<string, { webVar: string; maxDistance: number; w
   },
   destructive: { webVar: '--destructive', maxDistance: 5, why: 'hand-tuned, both pass AA on white' },
   accentForeground: { webVar: '--accent-foreground', maxDistance: 4, why: 'hand-tuned deep coral' },
-  success: { webVar: '--success', maxDistance: 3, why: 'hand-tuned, both pass AA on white' },
+  /*
+   * `credit` is the token that used to be called `success`, and it still matches web's
+   * `--success` to within rounding — 3/255 — because it is the same green it always was.
+   * Only the NAME changed on mobile, to say what the colour is for.
+   */
+  credit: { webVar: '--success', maxDistance: 3, why: 'hand-tuned, both pass AA on white' },
+  /*
+   * ── A DELIBERATE HUE CHANGE, NOT A DRIFT ──────────────────────────────────────
+   *
+   * 156/255 apart, which is about as far as two colours get. Mobile's `success` is now
+   * brand coral #B44430 and web's `--success` is still green #18774B.
+   *
+   * This is recorded rather than corrected because it is a design decision that has
+   * only been carried out on one client so far. Green was retired on mobile as the
+   * colour of a completed operation — a coral product was handing the customer a
+   * bright green screen at the moment a payment landed — and green now means one
+   * thing, money arriving, which is what `credit` above is for. Web has 281 references
+   * to its `--success` token and its own credit/debit surfaces to separate first, so
+   * flipping the CSS variable there would repaint web's transaction list at the same
+   * time and could not be verified in this change.
+   *
+   * The shared artefact was NOT left to diverge: both receipt documents —
+   * `mobile/lib/receipt.ts` and `web/src/features/receipts/receiptDocument.ts` — were
+   * retinted together, because one transaction shared from either client has to
+   * produce one document.
+   *
+   * The ratchet still does its job. If web's `--success` moves, this fails and someone
+   * has to decide; and when web is migrated, this entry becomes a small number again
+   * or moves back into TRANSCRIBED.
+   */
+  success: {
+    webVar: '--success',
+    maxDistance: 156,
+    why: 'mobile retired green for completed operations; web --success not yet migrated',
+  },
 };
 
 describe('the mobile palette is derived from the web one', () => {

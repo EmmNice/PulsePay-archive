@@ -259,8 +259,8 @@ export default function MoneyScreen() {
           {/* In / out */}
           <View style={styles.flowRow}>
             <View style={[styles.flowCard, { backgroundColor: colors.card, borderColor: colors.border }]}>
-              <View style={[styles.flowIcon, { backgroundColor: `${colors.success}18` }]}>
-                <Feather name="arrow-down-left" size={15} color={colors.success} />
+              <View style={[styles.flowIcon, { backgroundColor: `${colors.credit}18` }]}>
+                <Feather name="arrow-down-left" size={15} color={colors.credit} />
               </View>
               <Text style={[styles.flowLabel, { color: colors.mutedForeground }]}>Money in</Text>
               <Text style={[styles.flowValue, { color: colors.foreground }]}>{formatNaira(summary.moneyIn)}</Text>
@@ -280,7 +280,7 @@ export default function MoneyScreen() {
             <Text
               style={[
                 styles.netValue,
-                { color: summary.net >= 0 ? colors.success : colors.foreground },
+                { color: summary.net >= 0 ? colors.credit : colors.foreground },
               ]}
             >
               {summary.net >= 0 ? '+' : '−'}
@@ -325,7 +325,7 @@ export default function MoneyScreen() {
                       const visual = categoryVisual(c.category);
                       const hue =
                         visual.tone === 'success'
-                          ? colors.success
+                          ? colors.credit
                           : visual.tone === 'warning'
                             ? colors.warning
                             : visual.tone === 'muted'

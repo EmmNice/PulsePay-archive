@@ -1,5 +1,5 @@
 import React from 'react';
-import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { Feather } from '@expo/vector-icons';
 import { router } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -60,7 +60,25 @@ export function UnconfirmedDebit({
   const insets = useSafeAreaInsets();
 
   return (
-    <View style={[styles.wrap, { backgroundColor: colors.background, paddingTop: insets.top + 56 }]}>
+    /*
+     * Scrolls, and clears the bottom inset.
+     *
+     * The same defect as `PurchaseResult`, and it is worse here. This was a fixed
+     * `View` with no scroll container and no bottom padding, so on a small device or
+     * at a large system font scale the two actions — the only two offered, because
+     * "Try again" is deliberately absent — could sit under the Android navigation
+     * bar. This is the screen shown when a debit's outcome is UNKNOWN: if the
+     * customer cannot reach "View my transactions", the one route to finding out
+     * whether their money moved is the one thing the layout took away.
+     */
+    <ScrollView
+      style={[styles.flex, { backgroundColor: colors.background }]}
+      contentContainerStyle={[
+        styles.content,
+        { paddingTop: insets.top + 56, paddingBottom: Math.max(insets.bottom, 12) + 16 },
+      ]}
+      showsVerticalScrollIndicator={false}
+    >
       <View style={[styles.icon, { backgroundColor: `${colors.warning}18` }]}>
         {/*
           A clock, not a question mark. `help-circle` is the glyph for "I do not know" and it was the
@@ -94,12 +112,13 @@ export function UnconfirmedDebit({
       <TouchableOpacity onPress={() => router.replace('/(tabs)')} style={styles.secondary}>
         <Text style={[styles.secondaryText, { color: colors.mutedForeground }]}>Back to home</Text>
       </TouchableOpacity>
-    </View>
+    </ScrollView>
   );
 }
 
 const styles = StyleSheet.create({
-  wrap: { flex: 1, alignItems: 'center', paddingHorizontal: 28, gap: 12 },
+  flex: { flex: 1 },
+  content: { flexGrow: 1, alignItems: 'center', paddingHorizontal: 28, gap: 12 },
   icon: { width: 76, height: 76, borderRadius: 24, alignItems: 'center', justifyContent: 'center', marginBottom: 4 },
   title: { fontFamily: 'Outfit_700Bold', fontSize: 23, letterSpacing: -0.4, textAlign: 'center' },
   what: { fontFamily: 'Outfit_600SemiBold', fontSize: 15, textAlign: 'center' },

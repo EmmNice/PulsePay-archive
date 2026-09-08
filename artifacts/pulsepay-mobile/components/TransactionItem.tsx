@@ -40,9 +40,9 @@ function TransactionItemComponent({ tx, myWalletId, onPress }: TransactionItemPr
   const status = statusPresentation(tx.status);
 
   const iconName = (meta.icon as keyof typeof Feather.glyphMap) ?? 'activity';
-  const iconBg = isCredit ? `${colors.success}18` : `${colors.destructive}18`;
-  const iconColor = isCredit ? colors.success : colors.destructive;
-  const amountColor = isCredit ? colors.success : colors.foreground;
+  const iconBg = isCredit ? `${colors.credit}18` : `${colors.destructive}18`;
+  const iconColor = isCredit ? colors.credit : colors.destructive;
+  const amountColor = isCredit ? colors.credit : colors.foreground;
 
   /*
    * ── THE TITLE IS WHO, NOT WHAT THE SENDER CALLED IT ────────────────────────

@@ -167,11 +167,11 @@ export default function TransactionsScreen() {
             {/* Summary cards */}
             <View style={styles.summaryRow}>
               <SummaryCard label="Spent" value={formatNaira(summary.outflow)} tint={colors.destructive} icon="trending-down" colors={colors} />
-              <SummaryCard label="Received" value={formatNaira(summary.inflow)} tint={colors.success} icon="trending-up" colors={colors} />
+              <SummaryCard label="Received" value={formatNaira(summary.inflow)} tint={colors.credit} icon="trending-up" colors={colors} />
               <SummaryCard
                 label="Net"
                 value={formatNaira(Math.abs(summary.net))}
-                tint={summary.net >= 0 ? colors.success : colors.destructive}
+                tint={summary.net >= 0 ? colors.credit : colors.destructive}
                 icon="bar-chart-2"
                 colors={colors}
               />

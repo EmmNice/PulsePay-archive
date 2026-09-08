@@ -35,19 +35,36 @@ export const ReceiptCard = forwardRef<View, { data: ReceiptData }>(function Rece
 ) {
   const colors = useColors();
 
-  const tint =
+  /*
+   * ── The status colour, as a ground and an ink rather than one tint at 9% ─────
+   *
+   * "Completed" used to paint the tick and the pill green — `colors.success` when it
+   * was green — which put a green disc and a green pill inside a coral card. Green is
+   * not in the PulsePay palette, and a receipt is a document the customer keeps and
+   * forwards, so it is the last surface that should look like a different product.
+   * See the rule on `success` in `constants/colors.ts`.
+   *
+   * The success tone takes `accent` / `accentForeground`, a token pair built for
+   * exactly this: coral ink on a coral surface with 5.84:1 in light mode and 7.14:1
+   * in dark. It is NOT `${colors.success}18`, because with `success` now coral that
+   * alpha paints a faint coral disc on the coral card — hue on hue.
+   *
+   * The other three tones keep their 9% wash: amber and red still mean amber and
+   * red, and neither has a surface token of its own.
+   */
+  const { ground, ink } =
     data.statusTone === 'success'
-      ? colors.success
+      ? { ground: colors.accent, ink: colors.accentForeground }
       : data.statusTone === 'destructive'
-        ? colors.destructive
+        ? { ground: `${colors.destructive}18`, ink: colors.destructive }
         : data.statusTone === 'pending'
-          ? colors.warning
-          : colors.mutedForeground;
+          ? { ground: `${colors.warning}18`, ink: colors.warning }
+          : { ground: colors.muted, ink: colors.mutedForeground };
 
   return (
     <View ref={ref} collapsable={false} style={styles.capture}>
       <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
-        <View style={[styles.icon, { backgroundColor: `${tint}18` }]}>
+        <View style={[styles.icon, { backgroundColor: ground }]}>
           <Feather
             name={
               data.statusTone === 'success'
@@ -57,7 +74,7 @@ export const ReceiptCard = forwardRef<View, { data: ReceiptData }>(function Rece
                   : 'clock'
             }
             size={26}
-            color={tint}
+            color={ink}
           />
         </View>
 
@@ -71,8 +88,8 @@ export const ReceiptCard = forwardRef<View, { data: ReceiptData }>(function Rece
         </Text>
         <Text style={[styles.title, { color: colors.mutedForeground }]}>{data.title}</Text>
 
-        <View style={[styles.status, { backgroundColor: `${tint}18` }]}>
-          <Text style={[styles.statusText, { color: tint }]}>{data.statusLabel}</Text>
+        <View style={[styles.status, { backgroundColor: ground, borderColor: `${ink}33` }]}>
+          <Text style={[styles.statusText, { color: ink }]}>{data.statusLabel}</Text>
         </View>
 
         <View style={[styles.rule, { backgroundColor: colors.border }]} />
@@ -153,7 +170,20 @@ const styles = StyleSheet.create({
   },
   amount: { fontFamily: 'Outfit_700Bold', fontSize: 30, letterSpacing: -0.6 },
   title: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13.5, textAlign: 'center' },
-  status: { paddingHorizontal: 10, paddingVertical: 4, borderRadius: 999, marginTop: 4 },
+  /*
+   * A hairline border, which the pill did not have.
+   *
+   * Without one the pill was a wash of colour with no edge, and against the card's
+   * own tinted surface — both now in the coral family — it read as a smudge behind
+   * the word rather than as a badge. The border is what makes it an object.
+   */
+  status: {
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 999,
+    marginTop: 4,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
   statusText: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 11.5, letterSpacing: 0.3 },
   rule: { height: StyleSheet.hairlineWidth, width: '100%', marginVertical: 12 },
   row: {
