@@ -678,6 +678,31 @@ export const users = pgTable("users", {
    * BUSINESS_LIMITS in api-server/src/limits.ts.
    */
   accountType: text("account_type").default("INDIVIDUAL").notNull(),
+  /**
+   * When this customer asked to stop receiving admin BROADCASTS. Null means they have not.
+   *
+   * ## What it does and does not silence
+   *
+   * Broadcasts only — the announcements an administrator composes. It has NO effect on
+   * transactional mail, and that separation is the whole design:
+   *
+   *   silenced      "PulsePay now supports X", "scheduled maintenance on Sunday"
+   *   NOT silenced  a debit alert, an OTP, a password reset, a KYC decision, a card freeze,
+   *                 a failed-payment refund
+   *
+   * A debit alert is not marketing. It is the customer's record that their money moved, and in
+   * several cases the only notice they get that something was charged. Letting one opt-out
+   * suppress both would turn "stop emailing me about features" into "stop telling me when money
+   * leaves my account", which is a fraud-detection hole disguised as a preference. `queueEmail`
+   * therefore does NOT consult this column; only the broadcast audience query does.
+   *
+   * ## Why a timestamp rather than a boolean
+   *
+   * "When did they opt out" is the question a complaint actually asks — a customer saying they
+   * still received a newsletter is answered by comparing this against the broadcast's `created_at`,
+   * which a boolean cannot do. Same reasoning as `termsAcceptedAt` above.
+   */
+  broadcastOptOutAt: timestamp("broadcast_opt_out_at"),
   createdAt: timestamp("created_at").defaultNow(),
   updatedAt: timestamp("updated_at").defaultNow(),
 });

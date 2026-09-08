@@ -1470,6 +1470,102 @@ function stripTags(html: string): string {
     .trim();
 }
 
+/**
+ * Turn an administrator's plain text into email HTML — escaped, never interpreted.
+ *
+ * ## This is the first email body built from RUNTIME input
+ *
+ * Every other template in this file is composed from server-controlled values: an amount, a card
+ * status, a customer's own name. A broadcast body is typed by a person into a textarea, which makes
+ * this the one place where the HTML of an outgoing email is decided by input rather than by code.
+ *
+ * That matters because the "no product links" rule is enforced ONLY by a source-scanning test
+ * (`__tests__/emailLinkPolicy.test.ts` reads this file as text). A source scan cannot see runtime
+ * input. If the composer accepted HTML, an admin could put `<a href="https://…">Click here to verify
+ * your account</a>` into a message going to every customer, the policy test would still pass, and
+ * the product would be teaching the exact habit that policy exists to prevent — while looking
+ * indistinguishable from a phishing mail, because it would be one in every respect except who sent
+ * it.
+ *
+ * So escaping is not defence against a hostile administrator, who has far worse options. It is what
+ * makes the link policy true at runtime rather than only in the repository.
+ *
+ * ## A typed URL becomes visible text, deliberately
+ *
+ * `https://pulsepay.com.ng/cards` in the composer renders as those characters, not as an anchor. An
+ * admin can still tell customers where to go; what they cannot do is give them something to click.
+ * That is the same trade the policy already makes for receipts — the information stays, the button
+ * goes.
+ *
+ * ## Formatting
+ *
+ * Blank lines separate paragraphs; single newlines become `<br>`. Nothing else — no bold, no
+ * lists, no headings. A markup dialect here would need a parser, and a parser that turns text into
+ * HTML is exactly the thing this function exists not to be.
+ */
+export function broadcastBodyToHtml(bodyText: string): string {
+  const escaped = bodyText
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+
+  return escaped
+    .split(/\n\s*\n/)
+    .map((para) => para.trim())
+    .filter((para) => para.length > 0)
+    .map(
+      (para) =>
+        `<p style="margin:0 0 14px;">${para.replace(/\n/g, "<br>")}</p>`,
+    )
+    .join("\n      ");
+}
+
+/**
+ * An administrator's announcement to customers.
+ *
+ * Separate from `brandedNoticeEmailHtml`, which it otherwise resembles, for one reason: this is the
+ * only template that must carry an unsubscribe route, and the shared footer must NOT grow one. A
+ * transactional email has nothing to unsubscribe from — offering it on a debit alert would imply
+ * that a customer can switch off the notice that their money moved, and `users.broadcastOptOutAt`
+ * deliberately does not do that.
+ *
+ * The unsubscribe is a `mailto:`, which is the only kind of link the email policy permits besides
+ * the two expiring token links. A hosted one-click unsubscribe URL would be the conventional
+ * choice and is refused here: it is a product link, and a customer trained to click "unsubscribe"
+ * in a PulsePay email is a customer trained to click a forged one. `List-Unsubscribe` is added as a
+ * header by the outbox worker for broadcast rows, so mail clients that offer a native unsubscribe
+ * control still get one — and that header is a mailto too.
+ */
+export function broadcastEmailHtml(opts: {
+  heading: string;
+  bodyText: string;
+  /** The address a customer replies to in order to opt out. */
+  unsubscribeAddress: string;
+  preheader?: string;
+}): string {
+  const { heading, bodyText, unsubscribeAddress, preheader } = opts;
+  const bodyHtml = broadcastBodyToHtml(bodyText);
+
+  return emailWrapper(
+    `
+  <tr><td style="padding:40px 48px 8px;">
+    <h1 style="margin:0 0 20px;font-size:22px;font-weight:700;color:#111827;line-height:1.35;">${heading}</h1>
+    <div style="font-size:15px;color:#374151;line-height:1.7;">
+      ${bodyHtml}
+    </div>
+  </td></tr>
+  <tr><td style="padding:0 48px 32px;">
+    <p style="margin:0;padding-top:18px;border-top:1px solid ${BRAND.line};font-size:12px;color:#9ca3af;line-height:1.7;">You are receiving this announcement because you have a PulsePay account. To stop receiving
+      announcements, email <a href="mailto:${unsubscribeAddress}?subject=Unsubscribe" style="color:${BRAND.coralInk};text-decoration:none;font-weight:600;">${unsubscribeAddress}</a> with the subject
+      &ldquo;Unsubscribe&rdquo;. Alerts about your account and your money will continue.
+    </p>
+  </td></tr>`,
+    preheader ?? stripTags(bodyHtml).slice(0, 140),
+  );
+}
+
 export function lowFloatAlertEmailHtml(opts: {
   adminName: string;
   currentBalance: number;

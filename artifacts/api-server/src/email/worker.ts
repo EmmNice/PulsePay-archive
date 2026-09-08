@@ -26,6 +26,7 @@ import { emailOutbox, type EmailOutboxRow } from "@workspace/db";
 import { db } from "../db.js";
 import { emailConfig } from "./config.js";
 import { sendEmail } from "./send.js";
+import { BROADCAST_CATEGORY, unsubscribeAddress } from "./broadcast.js";
 import {
   EMAIL_CLAIM_STALE_MS,
   EMAIL_MAX_ATTEMPTS,
@@ -117,6 +118,32 @@ export async function drainEmailOutbox(
        * time, and that is still honoured.
        */
       ...(row.replyTo ? { replyTo: row.replyTo } : {}),
+      /*
+       * ── List-Unsubscribe, for broadcasts only ─────────────────────────────────
+       *
+       * Derived from the category rather than stored per row, because it is a property of the KIND
+       * of mail, not of the message — every broadcast gets the same header and no transactional
+       * email may ever get one. Deriving it also means no new outbox column, and no possibility of
+       * a row carrying a stale unsubscribe address.
+       *
+       * A `mailto:`, not a URL. `List-Unsubscribe` accepts both, and the hosted one-click form is
+       * the conventional choice; it is refused here for the reason `emailLinkPolicy` refuses every
+       * other product link — a customer trained to click "unsubscribe" in a PulsePay email is a
+       * customer trained to click a forged one. Mail clients that surface a native unsubscribe
+       * control accept the mailto form.
+       *
+       * Absolutely NOT applied to transactional mail. A `List-Unsubscribe` on a debit alert invites
+       * a mail client to offer "block these messages" on the notice that a customer's money moved,
+       * and some clients act on it without asking. `users.broadcastOptOutAt` silences announcements
+       * and nothing else; this header has to match that promise exactly.
+       */
+      ...(row.category === BROADCAST_CATEGORY
+        ? {
+            headers: {
+              "List-Unsubscribe": `<mailto:${unsubscribeAddress()}?subject=Unsubscribe>`,
+            },
+          }
+        : {}),
     });
 
     const disposition = dispositionForSend(result);
