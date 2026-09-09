@@ -76,6 +76,25 @@ export const ADMIN_PERMISSIONS = [
   // Providers & cards
   "providers.read",
   "providers.manage",
+  /*
+   * ── Bill catalogue ─────────────────────────────────────────────────────────
+   *
+   * Separate from `providers.*` on purpose. Those govern the provider integrations themselves —
+   * credentials, chain order, which vendor serves a capability. These govern the STOREFRONT: which
+   * billers and packages customers see, what they are called, how they are ordered, and which
+   * provider code each one vends through.
+   *
+   * The split matters because the two jobs sit with different people. Curating a bouquet list is
+   * merchandising and belongs to operations; re-pointing a provider integration is not. Bundling
+   * them would mean anyone who could rename "DStv Padi" could also change which vendor takes the
+   * money.
+   *
+   * `manage` covers create, edit, enable/disable, reorder, feature, archive AND provider mapping.
+   * Mapping is not split out further: a mapping with no product to attach to is meaningless, and an
+   * operator who can create the product but not map it can only produce an unbuyable one.
+   */
+  "bills.catalogue.read",
+  "bills.catalogue.manage",
   "cards.read",
   "cards.manage",
   // Financial configuration
@@ -176,6 +195,14 @@ export const ROLE_PERMISSIONS: Record<AdminRole, readonly AdminPermission[]> = {
     "kyc.read",
     "cards.read",
     "providers.read",
+    /*
+     * Operations curates the storefront. This is the one thing in their list that WRITES, and it is
+     * deliberate: renaming a bouquet, reordering the tiles, hiding a package a provider has withdrawn
+     * and mapping a new one are day-to-day merchandising, not money movement. Nothing here can move
+     * a naira — the price still comes from the provider at the moment of purchase.
+     */
+    "bills.catalogue.read",
+    "bills.catalogue.manage",
     "settlements.read",
     "fees.read",
     "limits.read",
@@ -255,6 +282,12 @@ export const ROLE_PERMISSIONS: Record<AdminRole, readonly AdminPermission[]> = {
   technical: [
     "providers.read",
     "providers.manage",
+    /*
+     * Read, not manage. Technical owns the provider integrations and needs to see how a product is
+     * mapped when diagnosing a failed vend; curating the customer-facing catalogue is somebody
+     * else's job.
+     */
+    "bills.catalogue.read",
     "webhooks.read",
     "webhooks.replay",
     "reconciliation.manage",

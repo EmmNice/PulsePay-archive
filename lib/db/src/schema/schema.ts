@@ -4504,3 +4504,243 @@ export type FundingCard = typeof fundingCards.$inferSelect;
 export const FUNDING_CARD_EXPIRED = "expired" as const;
 export const FUNDING_CARD_REVOKED = "revoked" as const;
 export const FUNDING_CARD_FORGOTTEN = "forgotten_by_customer" as const;
+
+
+
+// ── PulsePay-owned bill catalogue ─────────────────────────────────────────────
+//
+// ## What this owns, and what it deliberately does not
+//
+// PulsePay owns the STOREFRONT: which billers and packages exist, what they are called, how they
+// are grouped, ordered and featured, whether they are visible, and which provider vends each one.
+// The provider remains authoritative for the LIVE PRICE and for the actual vend — this schema
+// stores no price column anywhere, on purpose. See `billCatalogue/README.md`.
+//
+// ## Why this is relational and `bank_controls` is not enough
+//
+// Bill configuration lives today in `bank_controls` as JSON blobs — `bills_product_map_9psb`,
+// `bills_product_map_vtpass` — keyed by a whole product key string. That arrangement produced two
+// of the incidents this table set is a response to:
+//
+//   • A mapping keyed on a vocabulary nothing sends is indistinguishable from a correct one. The
+//     VTpass electricity table was keyed on `ikejaelectric` while the route sends `IKEJA`, and
+//     nothing could detect it because a JSON object has no referential integrity — a key that
+//     matches no product is just a key.
+//   • `KAEDCO` resolved to `AEDC` because provider names were matched by substring at runtime.
+//     A stored, unique, foreign-keyed mapping cannot silently point two billers at one id.
+//
+// So the presentation layer and the provider mapping are separate tables with real constraints,
+// and a product can be reordered or renamed without touching anything the provider sees.
+//
+// ## Why `archived_at` exists when the rest of this schema uses `is_active`
+//
+// `is_active` and archiving answer different questions and the admin surface needs both. A
+// disabled product is one an operator intends to bring back — a bouquet withdrawn for a month, a
+// disco with an outage — and it must keep its ordering, its mapping and its history. An archived
+// product is one that should stop appearing in the admin list at all. Collapsing them would mean
+// the only way to tidy the list is to destroy the mapping, and the mapping is what a historic
+// transaction's provider code was resolved through.
+//
+// Nothing is ever hard-deleted: a ledger row from 2024 names a product by its public id, and a row
+// that vanishes turns a reconciliation question into an unanswerable one.
+
+export const billCatalogueCategories = pgTable("bill_catalogue_categories", {
+  id: serial("id").primaryKey(),
+  /**
+   * The stable key the rest of the platform already speaks — `cable`, `electricity`.
+   *
+   * Matches `CatalogueKind` in billerCatalogue.ts and the `kind` query parameter on
+   * `GET /api/bills/catalogue`, so a category is addressable without a join. Never renamed for
+   * cosmetic reasons: `label` is the customer-facing string.
+   */
+  key: varchar("key", { length: 40 }).notNull(),
+  label: text("label").notNull(),
+  description: text("description"),
+  /** Feather icon name, so the storefront does not hardcode one per category. */
+  icon: text("icon"),
+  sortOrder: integer("sort_order").default(0).notNull(),
+  isActive: boolean("is_active").default(true).notNull(),
+  updatedBy: varchar("updated_by"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+}, (t) => [
+  uniqueIndex("bill_catalogue_categories_key_idx").on(t.key),
+  index("bill_catalogue_categories_order_idx").on(t.isActive, t.sortOrder),
+]);
+
+export type BillCatalogueCategory = typeof billCatalogueCategories.$inferSelect;
+
+export const billCatalogueBillers = pgTable("bill_catalogue_billers", {
+  id: serial("id").primaryKey(),
+  categoryId: integer("category_id")
+    .notNull()
+    .references(() => billCatalogueCategories.id),
+  /**
+   * The identifier that goes on the wire. WIRE-CRITICAL — never changed for presentation.
+   *
+   * `DSTV`, `GOTV`, `Startimes` are pinned by the zod enum on `POST /api/cable/pay`; the eight
+   * disco ids are pinned by `DISCO_ID_TUPLE` in `@workspace/nigeria`, which also builds both apps'
+   * tiles. Renaming one is a payment failure and a broken tile, not a copy change — that is what
+   * `display_name` is for.
+   */
+  publicId: varchar("public_id", { length: 60 }).notNull(),
+  /** What the customer reads. Safe to change. */
+  displayName: text("display_name").notNull(),
+  description: text("description"),
+  /** Subtitle — DISCOs use it for coverage areas. */
+  hint: text("hint"),
+  /**
+   * The label for the customer's account identifier — "Smartcard / IUC number", "Meter number".
+   *
+   * Held here rather than in the client so a provider that starts calling it something else is a
+   * catalogue edit. Null falls back to the client's own wording.
+   */
+  customerIdLabel: text("customer_id_label"),
+  /**
+   * True when the customer types the amount and there are no fixed packages — electricity.
+   *
+   * Drives whether the storefront renders a package list or an amount box. Stored rather than
+   * inferred from `count(products) = 0`, because "this biller has no packages configured yet" and
+   * "this biller never has packages" need different empty states.
+   */
+  amountIsUserEntered: boolean("amount_is_user_entered").default(false).notNull(),
+  sortOrder: integer("sort_order").default(0).notNull(),
+  isActive: boolean("is_active").default(true).notNull(),
+  isFeatured: boolean("is_featured").default(false).notNull(),
+  /** Merchandising extras that are not worth a column yet — badge text, a promo note. */
+  metadata: jsonb("metadata"),
+  archivedAt: timestamp("archived_at"),
+  createdBy: varchar("created_by"),
+  updatedBy: varchar("updated_by"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+}, (t) => [
+  /*
+   * One live biller per public id per category.
+   *
+   * Partial on `archived_at IS NULL` so an archived DSTV row can coexist with its replacement —
+   * without that, correcting a mis-created biller would require destroying the row a historic
+   * transaction resolved its provider code through.
+   */
+  uniqueIndex("bill_catalogue_billers_public_id_idx")
+    .on(t.categoryId, t.publicId)
+    .where(sql`archived_at IS NULL`),
+  index("bill_catalogue_billers_storefront_idx").on(t.categoryId, t.isActive, t.sortOrder),
+]);
+
+export type BillCatalogueBiller = typeof billCatalogueBillers.$inferSelect;
+
+export const billCatalogueProducts = pgTable("bill_catalogue_products", {
+  id: serial("id").primaryKey(),
+  billerId: integer("biller_id")
+    .notNull()
+    .references(() => billCatalogueBillers.id, { onDelete: "cascade" }),
+  /**
+   * The slug that goes on the wire as `planName`. WIRE-CRITICAL.
+   *
+   * Must stay `slugifyPlanName(label)`-shaped: historic ledger rows carry it, `resolveCataloguePrice`
+   * matches on it (including a legacy contained-segment pass for short names like `compact`), and
+   * both clients build React keys and testIDs from it. A cosmetic rename belongs in `display_name`.
+   */
+  publicId: varchar("public_id", { length: 120 }).notNull(),
+  displayName: text("display_name").notNull(),
+  description: text("description"),
+  sortOrder: integer("sort_order").default(0).notNull(),
+  isActive: boolean("is_active").default(true).notNull(),
+  isFeatured: boolean("is_featured").default(false).notNull(),
+  metadata: jsonb("metadata"),
+  archivedAt: timestamp("archived_at"),
+  createdBy: varchar("created_by"),
+  updatedBy: varchar("updated_by"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+}, (t) => [
+  uniqueIndex("bill_catalogue_products_public_id_idx")
+    .on(t.billerId, t.publicId)
+    .where(sql`archived_at IS NULL`),
+  index("bill_catalogue_products_storefront_idx").on(t.billerId, t.isActive, t.sortOrder),
+  /** The featured rail's query, across every biller in a category. */
+  index("bill_catalogue_products_featured_idx").on(t.isFeatured).where(sql`is_featured = true`),
+]);
+
+export type BillCatalogueProduct = typeof billCatalogueProducts.$inferSelect;
+
+/**
+ * How a PulsePay biller or product is addressed at a specific provider.
+ *
+ * ## Why mappings are rows and not columns on the product
+ *
+ * A product can be vendable at more than one provider, and which one is preferred is an operational
+ * decision that changes without the storefront changing. Columns would mean one provider per
+ * product and a migration to add the third.
+ *
+ * ## Why one table serves both levels
+ *
+ * A mapping targets EITHER a biller or a product, enforced by a CHECK. Electricity has no package
+ * to address, so its mapping is biller-level and carries only `provider_biller_id`. Cable needs
+ * both: the biller-level row supplies the provider's biller id and the product-level row supplies
+ * the bouquet's vend code. Splitting these into two tables would duplicate `provider`, `priority`,
+ * `is_active` and the audit columns for no gain, and would make "everything mapped for provider X"
+ * a union query.
+ *
+ * ## What is NOT here
+ *
+ * No price. The provider owns the live price, and a stored one would become a second source of
+ * truth the moment the provider changed it — which is the failure mode `bills.ts` already records
+ * between two providers' cable catalogues (₦19,000 vs ₦7,900 for the same bouquet).
+ */
+export const billCatalogueProviderMappings = pgTable("bill_catalogue_provider_mappings", {
+  id: serial("id").primaryKey(),
+  /** psb | vtpass | flutterwave. Text, per the no-pgEnum convention; constrained by CHECK. */
+  provider: varchar("provider", { length: 30 }).notNull(),
+  billerId: integer("biller_id").references(() => billCatalogueBillers.id, { onDelete: "cascade" }),
+  productId: integer("product_id").references(() => billCatalogueProducts.id, { onDelete: "cascade" }),
+  /** The provider's own biller identifier — 9PSB's `CW-DSTV`, VTpass's `dstv`. */
+  providerBillerId: varchar("provider_biller_id", { length: 120 }),
+  /** The provider's vend code for this exact package — 9PSB's `itemId`, VTpass's `variation_code`. */
+  providerProductCode: varchar("provider_product_code", { length: 120 }),
+  /**
+   * Lower wins. The order providers are tried in for this product, overriding the global chain.
+   *
+   * Left at the default for the overwhelming majority; it exists so a single bouquet that only one
+   * provider can vend does not require reordering the chain for everything else.
+   */
+  priority: integer("priority").default(100).notNull(),
+  isActive: boolean("is_active").default(true).notNull(),
+  createdBy: varchar("created_by"),
+  updatedBy: varchar("updated_by"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+}, (t) => [
+  /*
+   * Exactly one target. A row with both set would be ambiguous — does the code apply to the biller
+   * or the product? — and a row with neither is unreachable configuration that reads as working.
+   */
+  check(
+    "bill_catalogue_mapping_one_target",
+    sql`(biller_id IS NOT NULL AND product_id IS NULL) OR (biller_id IS NULL AND product_id IS NOT NULL)`,
+  ),
+  check("bill_catalogue_mapping_provider_known", sql`provider IN ('psb', 'vtpass', 'flutterwave')`),
+  /*
+   * One ACTIVE mapping per (provider, target). Two would make "which code do we vend with?"
+   * undecidable at the moment of a debit — the KAEDCO/AEDC collision expressed as a constraint.
+   * Partial on `is_active` so a superseded mapping can be kept for history.
+   */
+  uniqueIndex("bill_catalogue_mapping_biller_idx")
+    .on(t.provider, t.billerId)
+    .where(sql`product_id IS NULL AND is_active = true`),
+  uniqueIndex("bill_catalogue_mapping_product_idx")
+    .on(t.provider, t.productId)
+    .where(sql`product_id IS NOT NULL AND is_active = true`),
+  index("bill_catalogue_mapping_lookup_idx").on(t.productId, t.isActive, t.priority),
+]);
+
+export type BillCatalogueProviderMapping = typeof billCatalogueProviderMappings.$inferSelect;
+
+/** The providers a mapping may name. Text, per the no-pgEnum convention. */
+export const BILL_CATALOGUE_PROVIDERS = ["psb", "vtpass", "flutterwave"] as const;
+export type BillCatalogueProvider = (typeof BILL_CATALOGUE_PROVIDERS)[number];
+
+/** The categories seeded at first run, matching `CatalogueKind`. */
+export const BILL_CATALOGUE_CATEGORY_CABLE = "cable" as const;
+export const BILL_CATALOGUE_CATEGORY_ELECTRICITY = "electricity" as const;

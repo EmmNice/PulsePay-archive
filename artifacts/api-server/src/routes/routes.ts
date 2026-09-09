@@ -259,6 +259,9 @@ import { sendEmail, brandedNoticeEmailHtml, EMAIL_BRAND, otpEmailHtml, billPaidE
 import { activeEmailProviderProblem, logEmailProviderStatus } from "../email/registry";
 import { registerInboundEmailRoutes } from "../email/inboundRoute";
 import { registerEmailAdminRoutes } from "../email/adminRoutes";
+import { registerBillCatalogueAdminRoutes } from "../billCatalogue/adminRoutes";
+import { customerCatalogue } from "../billCatalogue/wire";
+import { resolveVend } from "../billCatalogue/resolve";
 import {
   sendSms,
   smsCreditAlert,
@@ -3459,6 +3462,33 @@ export async function registerRoutes(
     },
   });
 
+  /*
+   * The PulsePay-owned bill catalogue's admin surface.
+   *
+   * Registered the same way and for the same reason as the email module above: the gates are built
+   * once here and handed over, so the module cannot re-derive the admin session check, the IP
+   * binding, the refusal logging or the uniform 404.
+   *
+   * `auditLog` is passed in as well. The `/api/admin` audit middleware already records every
+   * mutation's REQUEST, which answers "what did they send" — a catalogue also needs "what did that
+   * replace", so each write reads the row first and records before/after through this. One audit
+   * trail, two levels of detail; a second audit table would be one more place to look during an
+   * incident and one more chance to look in the wrong one.
+   *
+   * Reads need `bills.catalogue.read` (operations, technical, auditor); every write needs
+   * `bills.catalogue.manage` (operations, super_admin). Enforced per route inside the module.
+   */
+  registerBillCatalogueAdminRoutes(app, {
+    isAdmin: [isAuthenticated, isAdminMiddleware],
+    requirePermission: (permission: string) => requirePermission(permission as AdminPermission),
+    auditLog,
+    actor: async (req: any) => {
+      const actorId = getUserId(req);
+      const record = await storage.getUserById(actorId);
+      return { id: actorId, email: record?.email ?? null };
+    },
+  });
+
   // Which courier is carrying email, and can it receive? Logged at boot next to the
   // money webhooks so a misconfiguration is visible without hitting an endpoint.
   logEmailProviderStatus();
@@ -4144,62 +4174,87 @@ export async function registerRoutes(
        * for `/api/data/topup`, whose schema comment calls `amount` "Optional, and IGNORED
        * by the server … It was also the pricing hole".
        */
-      const priced = await resolveCataloguePrice("cable", input.provider, input.planName);
       /*
-       * The client's figure is read for COMPARISON ONLY and can never be charged.
+       * ── THE PULSEPAY CATALOGUE DECIDES WHAT WE SELL; THE PROVIDER DECIDES WHAT IT COSTS ──
        *
-       * It used to be the fallback when the catalogue could not price a package, described as a
-       * narrow fail-open so a 9PSB blip would not become a payment outage. That reasoning does
-       * not survive contact with what the null actually means.
+       * `resolveVend` replaces the bare `resolveCataloguePrice` call that used to sit here. It does
+       * four things that one could not:
        *
-       * `resolveCataloguePrice` returns null only when the provider is unreachable AND nothing
-       * has ever been cached — there is a six-hour in-memory cache and a persisted copy in
-       * `bank_controls` behind it. In that state `GET /api/bills/catalogue` answers 503, so the
-       * client cannot have obtained this package from us on this build: its `amount` came from
-       * a stale bundle or a hardcoded list. Charging it is charging a number of unknown age
-       * from a source we have already decided not to trust.
+       *   1. Refuses a package an operator has DISABLED, or a biller they have switched off. The old
+       *      call had no concept of either — it priced anything the provider published, so hiding a
+       *      product from the storefront did not stop it being bought by a client holding a stale
+       *      list.
+       *   2. Resolves the provider VEND CODE from our mapping, so the bouquet is addressed by its
+       *      code rather than found by matching the debited amount. Price-matching is what made a
+       *      cable purchase fail whenever two providers' catalogues disagreed about a bouquet.
+       *   3. Reads the LIVE price inside the call, so the figure debited below cannot be a stored one.
+       *   4. Refuses when the live price is no longer what the customer was shown, instead of
+       *      charging the difference — see the PRICE_CHANGED branch.
        *
-       * billerCatalogue.ts's own docblock states the rule this now follows: "a screen that says
-       * packages unavailable, try again is honest; a screen quoting ₦9,000 for a ₦12,500 bouquet
-       * is not." The fallback was the one remaining path by which a client-supplied price reached
-       * a debit.
+       * `quotedAmount` is the client's figure and is used ONLY for that comparison. It is never
+       * charged, which is the property the previous docblock here spent twenty lines establishing and
+       * which is now enforced by the resolver rather than by this handler.
        */
-      const clientAmount = Number.parseFloat(String(input.amount ?? ""));
-      const clientQuoted = Number.isFinite(clientAmount) ? clientAmount : null;
+      const clientAmountRaw = Number.parseFloat(String(input.amount ?? ""));
+      const vend = await resolveVend({
+        kind: "cable",
+        billerPublicId: input.provider,
+        productPublicId: input.planName,
+        quotedAmount: Number.isFinite(clientAmountRaw) ? clientAmountRaw : null,
+      });
 
-      if (!priced) {
-        console.error(
-          `[Cable] catalogue could not price ${input.provider}/${input.planName} — refusing ` +
-            `rather than charging the client's ₦${clientQuoted ?? "(none)"}. The provider is ` +
-            `unreachable and nothing is cached, so no trustworthy price exists.`,
-        );
-        res.status(503).json({
-          message:
-            "We can't confirm the price of that package right now, so we haven't taken any " +
-            "money. Please try again in a moment.",
+      if (!vend.ok) {
+        /*
+         * Nothing has been debited at this point — the wallet is not touched until below — so every
+         * refusal here is free, and the status code says which kind it is:
+         *
+         *   PRICE_CHANGED     409, with the new figure, so the client can re-confirm. This is the
+         *                     behaviour change: the old code logged `cable_price_mismatch` and
+         *                     charged the catalogue price, which meant a customer who confirmed
+         *                     ₦4,400 on a stale list could be debited ₦6,200 with no second prompt.
+         *   PRICE_UNAVAILABLE 503, retryable — the provider is unreachable and nothing is cached.
+         *   everything else   409, a configuration or catalogue answer that a retry will not change.
+         */
+        const status = vend.reason === "PRICE_UNAVAILABLE" ? 503 : 409;
+        if (vend.reason === "PRICE_CHANGED") {
+          logSecurityEvent("cable_price_mismatch", {
+            userId,
+            ipAddress: getClientIp(req),
+            endpoint: "/api/cable/pay",
+            severity: "medium",
+            details:
+              `Client quoted ₦${clientAmountRaw} for ${input.provider}/${input.planName}; ` +
+              `the provider now says ₦${vend.currentAmount}. Refused and asked the customer to re-confirm.`,
+          }).catch(() => {});
+        } else {
+          console.error(
+            `[Cable] refusing ${input.provider}/${input.planName}: ${vend.reason}. Nothing charged.`,
+          );
+        }
+        res.status(status).json({
+          code: vend.reason,
+          message: vend.message,
+          ...(vend.currentAmount !== undefined ? { currentAmount: vend.currentAmount } : {}),
         });
         return;
       }
 
+      const priced = { amount: vend.amount, label: vend.providerLabel ?? input.planName, itemId: vend.providerProductCode ?? "" };
+      /*
+       * The price gate now lives in `resolveVend` above, which is why the block that used to sit
+       * here is gone rather than merely shortened. It established, over twenty lines, that the
+       * client's figure must never be charged — a property this handler no longer has the
+       * opportunity to get wrong: `vend.amount` is read from the provider inside the resolver and is
+       * the only figure in scope.
+       *
+       * The one behavioural difference is worth stating plainly. That block charged the catalogue
+       * price when the client's figure disagreed, reasoning that a stale client build should not
+       * block a purchase. It should, when the disagreement is a real price change: the customer
+       * pressed Confirm against a number, and debiting a different one without asking again is not
+       * theirs to consent to. `resolveVend` returns PRICE_CHANGED with the new figure and the branch
+       * above refuses; a rounding-sized difference still passes, per PRICE_DRIFT_TOLERANCE_NGN.
+       */
       const amount = priced.amount;
-      if (clientQuoted !== null && Math.round(priced.amount * 100) !== Math.round(clientQuoted * 100)) {
-        /*
-         * A mismatch is charged at the CATALOGUE price rather than refused: the customer
-         * chose a package, and the provider's price for that package is the correct one, so
-         * failing here would block a purchase over nothing worse than a stale client build.
-         * Recorded because a persistent mismatch means a client is quoting a price it will
-         * not charge — which the customer would otherwise discover on their receipt.
-         */
-        logSecurityEvent("cable_price_mismatch", {
-          userId,
-          ipAddress: getClientIp(req),
-          endpoint: "/api/cable/pay",
-          severity: "medium",
-          details:
-            `Client quoted ₦${clientQuoted} for ${input.provider}/${input.planName}; ` +
-            `catalogue says ₦${priced.amount}. Charged the catalogue price.`,
-        }).catch(() => {});
-      }
 
       const wallet = await getOrCreateWallet(userId);
       const desc = `${input.provider} (${input.planName}) for IUC: ${input.smartcardNumber}`;
@@ -4219,6 +4274,23 @@ export async function registerRoutes(
         productKey: `${input.provider}:${input.planName}`,
         customerId: input.smartcardNumber,
         amount,
+        /*
+         * ── THE MAPPED VEND CODE, WHEN WE HAVE ONE ─────────────────────────────
+         *
+         * `resolveBillsItemId` in psb-bills.ts opens with "An explicit itemId from the caller always
+         * wins", and this is the caller finally having one to give. Without it, both providers select
+         * the bouquet by MATCHING THE DEBITED AMOUNT against their own catalogue — which is why a
+         * cable purchase failed outright whenever the two catalogues disagreed about a bouquet
+         * (bills.ts records ₦19,000 against ₦7,900 for DStv Compact).
+         *
+         * Safe to bypass that price-match only because `resolveVend` has already read the live price
+         * and refused on any real disagreement. The guard has not been removed, it has moved
+         * earlier, where it can refuse before the wallet is touched instead of after.
+         *
+         * `undefined` when nothing is mapped, which leaves the providers' own resolution exactly as
+         * it was — the pass-through default this whole layer is built around.
+         */
+        itemId: vend.providerProductCode ?? undefined,
         walletId: wallet.id,
         refundAmount: cableTotal,
         refundNote: `Refund: ${input.provider} for IUC ${input.smartcardNumber} failed`,
@@ -15244,7 +15316,19 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
       return;
     }
     try {
-      const catalogue = await getBillerCatalogue(kind);
+      /*
+       * The PulsePay storefront, not the raw provider catalogue.
+       *
+       * `customerCatalogue` resolves our own catalogue first — which billers and packages we offer,
+       * their names, their order, what is hidden — and takes the LIVE PRICE from the provider for
+       * each one. A biller or package we have not configured passes through from the provider
+       * unchanged, so this was a no-op on the deploy that introduced it.
+       *
+       * The response shape is unchanged and every new field is additive, because two clients parse
+       * this with their own copies of its types and neither can be updated in lockstep with the
+       * server. See billCatalogue/wire.ts for the one deliberate omission.
+       */
+      const catalogue = await customerCatalogue(kind);
       if (!catalogue) {
         res.status(503).json({
           code: "CATALOGUE_UNAVAILABLE",

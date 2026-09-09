@@ -55,18 +55,36 @@ function code(relPath: string): string {
 const routes = code("routes/routes.ts");
 const sharedRoutes = code("shared-routes.ts");
 
-/** The body of the cable route, so assertions do not accidentally match another handler. */
+/**
+ * The body of the cable route, so assertions do not accidentally match another handler.
+ *
+ * Anchored on the route registration rather than on the pricing call. It used to anchor on
+ * `resolveCataloguePrice("cable"`, which tied this scan to one implementation of pricing: when that
+ * call was replaced by `resolveVend` the anchor vanished and the suite failed with "expected -1 to be
+ * greater than -1" — a message about a missing string, for a route that was correct.
+ *
+ * The registration is the stable landmark. Bounded by the next `app.post(` so the slice cannot
+ * silently stop containing the end of the handler as it grows.
+ */
 function cableHandler(): string {
-  const start = routes.indexOf('resolveCataloguePrice("cable"');
-  expect(start, "the cable route should resolve its price from the catalogue").toBeGreaterThan(-1);
-  return routes.slice(start, start + 4000);
+  const start = routes.indexOf("api.transactions.cable.path");
+  expect(start, "the cable route should still be registered").toBeGreaterThan(-1);
+  const next = routes.indexOf("app.post(", start + 10);
+  return routes.slice(start, next > start ? next : start + 12000);
 }
 
 describe("cable is priced by the provider, never by the caller", () => {
   const handler = cableHandler();
 
-  it("resolves the price from the catalogue", () => {
-    expect(handler).toContain('resolveCataloguePrice("cable"');
+  it("resolves the price from the provider, through the catalogue's vend resolver", () => {
+    /*
+     * `resolveVend` replaced `resolveCataloguePrice` here. It reads the live provider price inside the
+     * call — so the figure charged below still cannot be a stored one, which is the property this
+     * file exists to defend — and additionally refuses a package an operator has disabled and
+     * supplies the mapped provider vend code.
+     */
+    expect(handler).toContain("await resolveVend({");
+    expect(handler).toContain("productPublicId: input.planName");
   });
 
   it("charges the catalogue figure", () => {
@@ -97,19 +115,39 @@ describe("cable is priced by the provider, never by the caller", () => {
     ).toEqual([]);
   });
 
-  it("refuses with 503 and takes no money when the price cannot be confirmed", () => {
-    expect(handler).toMatch(/if\s*\(!priced\)/);
-    expect(handler).toContain("res.status(503)");
-    // The refusal must be positioned before any debit.
-    const refusal = handler.indexOf("res.status(503)");
+  it("refuses, and takes no money, when the price cannot be confirmed", () => {
+    /*
+     * `if (!priced)` became `if (!vend.ok)` when the bare price lookup was replaced by the vend
+     * resolver, which refuses for more reasons than an unpriceable package — a disabled product, an
+     * unmapped one, a price that has changed. The property is the same and stated the same way: the
+     * refusal must be positioned before any debit.
+     */
+    expect(handler).toMatch(/if\s*\(!vend\.ok\)/);
+    // 503 for the retryable case, 409 for a configuration answer a retry will not change.
+    expect(handler).toContain('vend.reason === "PRICE_UNAVAILABLE" ? 503 : 409');
+    const refusal = handler.indexOf("if (!vend.ok)");
     const debit = handler.indexOf("debitWallet");
     expect(refusal).toBeGreaterThan(-1);
     expect(debit).toBeGreaterThan(refusal);
   });
 
-  it("says no money was taken, because that is the customer's first question", () => {
-    // Substring rather than the whole sentence: the copy is a multi-line template literal.
-    expect(handler).toContain("haven't taken any");
+  it("says no money was taken, for EVERY refusal reason", () => {
+    /*
+     * Moved from the handler to `billCatalogue/types.ts`, and strengthened in the move.
+     *
+     * The copy used to be one template literal in this route, so this test could only check the one
+     * sentence. There are now eight refusal reasons with eight messages, and "was I charged?" is the
+     * customer's first question for all of them — so the assertion covers the whole table rather
+     * than whichever branch happened to be inlined here.
+     */
+    const messages = read("billCatalogue/types.ts");
+    const table = messages.slice(messages.indexOf("VEND_REFUSAL_MESSAGE"));
+    const copy = table.slice(0, table.indexOf("};"));
+    const sentences = [...copy.matchAll(/"((?:[^"\\]|\\.)*)"/g)].map((m) => m[1]!).filter((t) => t.length > 25);
+    expect(sentences.length, "the refusal copy table could not be parsed").toBeGreaterThanOrEqual(8);
+    for (const sentence of sentences) {
+      expect(sentence.toLowerCase()).toMatch(/nothing has been charged|not taken any money/);
+    }
   });
 
   it("still reports a client that quotes the wrong price", () => {

@@ -122,6 +122,21 @@ const ADMIN_ONLY_FILES = [
    * is not an instruction anybody can act on.
    */
   "components/admin/TransactionTrace.tsx",
+  /*
+   * The bill catalogue. Mapping a package to a provider is the screen's entire purpose, so the
+   * provider is the SUBJECT of the interface rather than an implementation detail leaking into it.
+   *
+   * An operator picking where a bouquet vends from has to see `psb` and `vtpass` — those are the
+   * values the mapping stores and the names in the logs they will read when a vend fails. Rendering
+   * "our billing partner" in that dropdown would leave them choosing between two indistinguishable
+   * options, which is worse than naming them: it would make a misconfiguration impossible to see and
+   * impossible to correct.
+   *
+   * The customer side of this same feature names no provider at all — `billCatalogue/wire.ts` leaves
+   * the provider vend code out of the customer response deliberately, and the test below proves this
+   * file is unreachable from the customer app.
+   */
+  "components/admin/billCatalogue/BillCatalogue.tsx",
 ];
 
 function isAdminOnly(file: string): boolean {

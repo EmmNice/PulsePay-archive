@@ -73,6 +73,7 @@ import { runTier2PendingMigration } from "./migrate_tier2_pending";
 import { runQrMigration } from "./migrate_qr";
 import { runBusinessKybMigration } from "./migrate_business_kyb";
 import { runBillerBrandMigration } from "./migrate_biller_brands";
+import { runBillCatalogueMigration } from "./migrate_bill_catalogue";
 import { runAdminProfileMigration } from "./migrate_admin_profiles";
 import { runCardMerchantMigration } from "./migrate_card_merchants";
 import { runFundingCardsMigration } from "./migrate_funding_cards";
@@ -1320,6 +1321,29 @@ app.use("/api/", generalApiLimiter);
     logger.warn(
       { err: e },
       "Biller brand migration failed — apps will fall back to their built-in brand tiles and remote logos will not appear",
+    );
+  }
+
+  try {
+    /*
+     * bill_catalogue_* — the PulsePay-owned bill storefront and its provider mappings.
+     *
+     * Non-fatal, and the reason it can be is a deliberate property of the design rather than
+     * optimism: when PulsePay has configured nothing for a biller, the storefront passes the
+     * provider's catalogue straight through. So a failure here costs the ability to rename, reorder,
+     * hide or re-map anything — it does not cost the ability to pay a bill, and the customer sees
+     * exactly what they saw before this feature existed.
+     *
+     * An ERROR rather than a warning, unlike biller_brands above: that one degrades to compiled-in
+     * tiles a customer would not notice, whereas this one silently strips an operator of a control
+     * surface they will reasonably assume is working. Somebody should have to read this line.
+     */
+    await runBillCatalogueMigration();
+  } catch (e) {
+    logger.error(
+      { err: e },
+      "Bill catalogue migration failed — the admin catalogue will be unavailable and the storefront " +
+        "will fall back to the raw provider catalogue for every biller",
     );
   }
 
