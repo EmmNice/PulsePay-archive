@@ -90,9 +90,36 @@ export async function handleInboundWebhook(
   };
 
   // ── 1. Receipt log (before auth, so rejected deliveries are still visible) ──
+  /*
+   * ── THE RECEIPT MISSED 9PSB'S SECOND PAYLOAD SHAPE ───────────────────────────
+   *
+   * This read `nipsessionid ?? data.tx_ref ?? orderref` only. 9PSB documents TWO transfer shapes and
+   * `PsbInboundWebhook.parse()` handles both: a SHORT flat body keyed `nipsessionid`, and a LONG
+   * nested body whose reference is `transaction.externalreference`. The LONG shape has no
+   * `nipsessionid`, so `earlyRef` resolved to "none", the `if (earlyRef !== "none")` guard skipped the
+   * insert, and **no receipt row was written at all**.
+   *
+   * That defeats the one thing this step exists for. The receipt is written BEFORE authentication
+   * precisely so a delivery rejected at the door still leaves a durable trace — so for LONG-format
+   * credits, a forged or misconfigured delivery was invisible, which is the exact case an operator
+   * would be trying to investigate.
+   *
+   * `transaction.externalreference` is added, and `data.reference` alongside it for the Flutterwave
+   * shape this same handler serves. The keys are kept deliberately shallow and literal rather than
+   * delegated to `provider.parse()`: parsing happens after authentication, and moving it earlier
+   * would mean running provider code on an unauthenticated body.
+   */
   let receiptLogId: number | null = null;
-  const earlyRef =
-    String(ctx.body?.nipsessionid ?? ctx.body?.data?.tx_ref ?? ctx.body?.orderref ?? "none");
+  const earlyRef = String(
+    ctx.body?.nipsessionid ??
+      /* Both spellings, because `parse()` accepts both and 9PSB's docs use each in places. */
+      ctx.body?.transaction?.externalreference ??
+      ctx.body?.transaction?.externalReference ??
+      ctx.body?.data?.tx_ref ??
+      ctx.body?.data?.reference ??
+      ctx.body?.orderref ??
+      "none",
+  );
   console.log(
     `${tag} ⬇ Received — event=${ctx.query?.event ?? ctx.body?.event ?? "?"} ref=${earlyRef} ip=${getClientIp(req as any)}`,
   );

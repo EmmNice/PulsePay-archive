@@ -137,6 +137,18 @@ const ADMIN_ONLY_FILES = [
    * file is unreachable from the customer app.
    */
   "components/admin/billCatalogue/BillCatalogue.tsx",
+  /*
+   * Inbound funding reconciliation. The screen's whole content is a comparison between what 9PSB's
+   * ledger says and what ours does, so the provider is the SUBJECT again rather than a detail leaking
+   * through.
+   *
+   * "Our banking partner reports a credit we cannot account for" would leave an operator unable to act:
+   * their next step is to open 9PSB's own portal, look up the account and the session reference, and
+   * reconcile against it. The panel also prints the reference and the ledger marker we searched for
+   * (`psb_ref:<ref>`), which are 9PSB's identifier and our internal one — genericising the sentence
+   * around two provider-specific identifiers would be pure ceremony.
+   */
+  "components/admin/InboundFundingReconciliation.tsx",
 ];
 
 function isAdminOnly(file: string): boolean {
