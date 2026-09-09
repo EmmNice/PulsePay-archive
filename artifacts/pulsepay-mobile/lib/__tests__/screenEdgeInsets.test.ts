@@ -206,3 +206,76 @@ describe.each(INLINE_CTA_SCREENS)('%s: an inline CTA needs real clearance', (nam
     expect(code.slice(at, code.indexOf('}', at) + 1)).toContain('flexGrow: 1');
   });
 });
+
+
+/* ── A bottom sheet may not hardcode the distance to the system navigation ────── */
+
+/**
+ * The defect this generalises.
+ *
+ * The "Automate a bill" sheet in `app/subscriptions.tsx` carried `paddingBottom: 34` on its outer
+ * container. 34 is the iPhone home-indicator height — the exact hardcoded-sum mistake the docblock
+ * at the top of `lib/layout.ts` was written about. On Android's three-button navigation the bottom
+ * inset is around 48dp, so the sheet's closing paragraph rendered UNDERNEATH the back, home and
+ * recents buttons. Reported as the sheet colliding with the phone's buttons.
+ *
+ * ## Why the existing walk above did not catch it
+ *
+ * That rule is "if you read insets.top, account for the bottom edge somewhere in the file", and
+ * `subscriptions.tsx` passed it the whole time: it already used `bottomPad` for the subscription
+ * LIST. The sheet is a second, independent surface in the same file, and a file-level check cannot
+ * see that one of two surfaces was left out.
+ *
+ * ## The rule
+ *
+ * A sheet is drawn by a full-screen `Modal`, so it overlays the tab bar and the only thing beneath
+ * it is the system navigation. Its clearance therefore has exactly one correct source — the bottom
+ * inset — and any literal is a guess that is right on one device family. So: no style whose name
+ * ends in "sheet" may carry a numeric `paddingBottom`.
+ *
+ * Matched on the naming convention every one of these files already follows (`sheet`, `modalSheet`)
+ * rather than by trying to identify the container structurally, which is not reliably detectable in
+ * source text.
+ */
+describe('a bottom sheet derives its clearance from the inset', () => {
+  const BOTTOM_ANCHORED = (code: string) =>
+    code.includes('<Modal') && code.includes("justifyContent: 'flex-end'");
+
+  /** `  sheet: { ... }` / `  modalSheet: { ... }` — a top-level entry in a StyleSheet.create. */
+  const SHEET_STYLE = /^ {2}([A-Za-z]*[Ss]heet)\s*:\s*\{([^}]*)\}/gm;
+
+  const sheetScreens = screens.filter((s) => BOTTOM_ANCHORED(s.code));
+
+  it('finds bottom sheets to check at all', () => {
+    // Guards the walk. If the Modal or flex-end convention changes, this fails rather than
+    // silently examining nothing.
+    expect(sheetScreens.length).toBeGreaterThan(5);
+  });
+
+  it.each(sheetScreens.map((s) => [s.label, s.code]))(
+    '%s: no sheet container hardcodes its bottom padding',
+    (label, code) => {
+      const offenders: string[] = [];
+      for (const [, name, body] of code.matchAll(SHEET_STYLE)) {
+        if (/paddingBottom:\s*[0-9]/.test(body)) offenders.push(name);
+      }
+      expect(
+        offenders,
+        `${label} hardcodes paddingBottom on ${offenders.join(', ')}. A sheet overlays the tab bar, ` +
+          `so the only thing below it is the system navigation — the clearance must come from ` +
+          `bottomPad / insets.bottom. A literal is correct on one device family and puts the last ` +
+          `line of the sheet under the Android navigation buttons everywhere else.`,
+      ).toEqual([]);
+    },
+  );
+
+  it('the subscriptions sheet in particular reserves the inset', () => {
+    /*
+     * Named explicitly because this is the one that was reported, and because the generic rule above
+     * only proves the absence of a literal — not that the right value was put in its place.
+     */
+    const subs = screens.find((s) => s.label === 'subscriptions.tsx');
+    expect(subs, 'app/subscriptions.tsx must be in the walk').toBeTruthy();
+    expect(subs!.code).toContain('paddingBottom: bottomPad + SHEET_BOTTOM_BREATHING_ROOM');
+  });
+});

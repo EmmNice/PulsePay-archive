@@ -15,6 +15,7 @@ import { Image } from 'expo-image';
 import { useColors } from '@/hooks/useColors';
 import { ScreenHeader } from '@/components/ScreenHeader';
 import { useScreenLayout } from '@/hooks/useScreenLayout';
+import { SHEET_BOTTOM_BREATHING_ROOM } from '@/lib/layout';
 import { Button } from '@/components/Button';
 import { api, formatDate, formatNaira } from '@/lib/api';
 import {
@@ -284,12 +285,26 @@ function SetUpSubscriptionSheet({
   onClose: () => void;
 }) {
   const colors = useColors();
+  /*
+   * The sheet reserves its own bottom clearance. It is drawn by a full-screen Modal, so it overlays
+   * the tab bar and the only thing beneath it is the system navigation — which the hardcoded 34 it
+   * used to carry did not clear on Android.
+   */
+  const { bottomPad } = useScreenLayout();
 
   return (
     <Modal visible={visible} transparent animationType="slide" statusBarTranslucent onRequestClose={onClose}>
       <View style={styles.sheetFill}>
         <TouchableOpacity style={styles.sheetScrim} onPress={onClose} accessibilityLabel="Dismiss" />
-        <View style={[styles.sheet, { backgroundColor: colors.background }]}>
+        <View
+          style={[
+            styles.sheet,
+            {
+              backgroundColor: colors.background,
+              paddingBottom: bottomPad + SHEET_BOTTOM_BREATHING_ROOM,
+            },
+          ]}
+        >
           <View style={styles.modalHeader}>
             <Text style={[styles.modalTitle, { color: colors.foreground }]}>Automate a bill</Text>
             <TouchableOpacity onPress={onClose} hitSlop={10} accessibilityRole="button" accessibilityLabel="Close">
@@ -330,7 +345,21 @@ function SetUpSubscriptionSheet({
                  *
                  * The screen reads this and arrives already set up to schedule.
                  */
-                router.push({ pathname: option.route as any, params: { automate: '1' } });
+                /*
+                 * A FRESH value each time, not a constant '1'.
+                 *
+                 * The bill screen seeds its auto-renew state from this param, and `useState` reads
+                 * its initial value exactly once per mount. `/cable` can already be mounted — a
+                 * customer who visited it earlier in the session, then came back here and tapped
+                 * "Cable TV", got the screen they had already opened with its state captured from a
+                 * visit that carried no intent. So the sheet appeared to do nothing: the button
+                 * still said "Pay" and the checkout sheet still opened.
+                 *
+                 * A changing value makes the param itself the signal, so the effect that applies it
+                 * re-runs on every arrival regardless of whether the screen was reused or the params
+                 * happened to land after the first render.
+                 */
+                router.push({ pathname: option.route as any, params: { automate: String(Date.now()) } });
               }}
               style={[styles.setupRow, { borderColor: colors.border, backgroundColor: colors.card }]}
               accessibilityRole="button"
@@ -370,7 +399,14 @@ const styles = StyleSheet.create({
   /* ── "Automate a bill" sheet ─────────────────────────────────────────────── */
   sheetFill: { flex: 1, justifyContent: 'flex-end' },
   sheetScrim: { ...StyleSheet.absoluteFillObject, backgroundColor: 'rgba(0,0,0,0.5)' },
-  sheet: { borderTopLeftRadius: 22, borderTopRightRadius: 22, padding: 20, paddingBottom: 34, gap: 10 },
+  /*
+   * No `paddingBottom` here on purpose — it is applied per device at the call site.
+   *
+   * It was `34`, the iPhone home-indicator height, so on Android's three-button navigation (inset
+   * around 48dp) the closing paragraph sat under the back/home/recents buttons. See
+   * SHEET_BOTTOM_BREATHING_ROOM in lib/layout.ts.
+   */
+  sheet: { borderTopLeftRadius: 22, borderTopRightRadius: 22, padding: 20, gap: 10 },
   sheetIntro: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13, lineHeight: 19, marginBottom: 4 },
   sheetFoot: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12, lineHeight: 17, marginTop: 6 },
   setupRow: {

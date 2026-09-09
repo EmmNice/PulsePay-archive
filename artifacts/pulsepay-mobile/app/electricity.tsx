@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ScrollView,
   StyleSheet,
@@ -144,7 +144,12 @@ export default function ElectricityScreen() {
    * journey that began with "pick what you want paid on repeat".
    */
   const { automate: automateParam } = useLocalSearchParams<{ automate?: string }>();
-  const automate = automateParam === '1';
+  /*
+   * Any non-empty value means "the customer came here to automate a bill". The value is a timestamp
+   * rather than a flag so that each arrival is distinguishable — see the push site in
+   * app/subscriptions.tsx for why that matters.
+   */
+  const automate = typeof automateParam === 'string' && automateParam.length > 0;
 
   const [autoRenew, setAutoRenew] = useState(automate);
   const [autoRenewFrequency, setAutoRenewFrequency] = useState<AutoRenewFrequency>('monthly');
@@ -175,6 +180,28 @@ export default function ElectricityScreen() {
 
   /** True when the CTA should schedule rather than pay. */
   const scheduleOnly = autoRenew && autoRenewStart === 'later';
+
+  /**
+   * Apply the "Automate a bill" intent on ARRIVAL, not only on first mount.
+   *
+   * ## Why seeding `useState` was not enough
+   *
+   * `useState(automate)` reads its initial value exactly once, when the component mounts. This screen
+   * can already BE mounted: a customer who opened Cable TV earlier in the session, then went to
+   * Subscriptions and tapped "Cable TV" in the sheet, was returned to the instance they already had —
+   * with its auto-renew state captured from a visit that carried no intent. So the sheet looked
+   * broken: the button still said "Pay" and the checkout sheet still opened, which is exactly what
+   * was reported after the intent was added.
+   *
+   * Keyed on the raw param, whose value changes on every navigation, so this re-runs per arrival. It
+   * only ever switches the intent ON — a customer who deliberately moves the first payment back to
+   * today is not overruled, because the param has not changed.
+   */
+  useEffect(() => {
+    if (!automateParam) return;
+    setAutoRenew(true);
+    setAutoRenewStart('later');
+  }, [automateParam]);
   /*
    * The balance, shown as the funding source on the review sheet. Same ['wallet'] key
    * the dashboard uses, so it is served from cache on a warm app.
