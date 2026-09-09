@@ -25,6 +25,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { PROVIDER_URL_FALLBACKS, looksLikeSandboxUrl, providerUrlWarnings } from "../env";
+import { PROVIDER_HOSTS } from "../payment/config/providerEnvironment";
 
 /** Source only, so a docblock quoting a URL cannot satisfy an assertion about the code. */
 const codeOnly = (text: string) =>
@@ -43,17 +44,37 @@ describe("the fallback table matches what the code really does", () => {
    * `readiness.ts` must stay importable without the provider graph. A copy that can drift silently
    * would put us straight back to a check that misreports reality, so it is verified here.
    */
-  it("every declared fallback appears verbatim in PaymentConfig", () => {
-    for (const [name, fallback] of Object.entries(PROVIDER_URL_FALLBACKS)) {
-      if (!fallback) continue;
+  it("agrees with PROVIDER_HOSTS, which is now where the fallbacks live", () => {
+    /*
+     * The URLs moved out of `PaymentConfig` into `providerEnvironment.ts`'s `PROVIDER_HOSTS`, so that
+     * the base URL follows the DECLARED environment instead of a bare `??` sandbox default. This table
+     * still has to describe what an UNSET variable produces, because that is the question readiness
+     * asks — and with `PROVIDER_ENV` unset (the default) an unset variable produces the sandbox host.
+     *
+     * Two tables that must agree, cross-checked here rather than merged: `env.ts` cannot import
+     * `providerEnvironment.ts` because that module imports `looksLikeSandboxUrl` from `env.ts`, and a
+     * runtime cycle between a config module and the module that validates it is worse than a test.
+     */
+    for (const [key, spec] of Object.entries(PROVIDER_HOSTS)) {
+      const recorded = PROVIDER_URL_FALLBACKS[spec.envVar];
       expect(
-        PAYMENT_CONFIG,
-        `PROVIDER_URL_FALLBACKS says ${name} falls back to ${fallback}, but PaymentConfig.ts does not contain that string`,
-      ).toContain(fallback);
+        recorded,
+        `${spec.envVar} is in PROVIDER_HOSTS but missing from PROVIDER_URL_FALLBACKS, so readiness cannot see what an unset ${key} resolves to`,
+      ).toBeDefined();
+      expect(
+        recorded,
+        `${spec.envVar}: readiness thinks an unset variable gives ${recorded}, but PROVIDER_HOSTS says ${spec.sandbox}`,
+      ).toBe(spec.sandbox);
     }
   });
 
-  it("every `?? \"http…\"` default in PaymentConfig is represented in the table", () => {
+  it("PaymentConfig no longer carries its own sandbox default for those providers", () => {
+    // The defect itself: a bare `?? "https://sandbox…"` that never reached any production guard.
+    expect(PAYMENT_CONFIG).not.toMatch(/SWERV_BASE_URL\s*\?\?/);
+    expect(PAYMENT_CONFIG).not.toMatch(/VTPASS_BASE_URL\s*\?\?/);
+  });
+
+  it("any REMAINING `?? \"http…\"` default in PaymentConfig is still represented in the table", () => {
     /*
      * The direction that actually protects us. A new provider added with a bare sandbox default would
      * otherwise be invisible to readiness exactly as Swerv was.
