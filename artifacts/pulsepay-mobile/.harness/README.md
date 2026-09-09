@@ -27,6 +27,36 @@ The first render found two defects that no test would have caught:
    straight through `•••• •••• •••• 5647`; neither was readable, which defeats the
    entire purpose of the overlay.
 
+## Measuring, not just looking
+
+Some defects are a number rather than an appearance. The transaction-PIN panel has now been
+reported five times, and twice the answer was the distance between the last keypad row and the
+bottom of the screen: once negative (the row sat under the floating tab bar, so a PIN containing a
+zero could not be typed at all), and once ~52pt too large (a tab bar's worth of clearance reserved
+on a pushed screen that has no tab bar, which lifted the keypad away from the thumb and made the
+prompt read as a different design from the checkout PIN).
+
+`measure-pin.head.mjs` reads that geometry out of the `pin-compare` scene:
+
+```bash
+# from artifacts/pulsepay-mobile
+../pulsepay-web/node_modules/.bin/vite build --config .harness/vite.config.ts
+HARNESS_SCENE=pin-compare HARNESS_WIDTH=800 node .harness/dist/ssr.mjs
+bash .harness/build-measure-pin.sh          # -> .harness/dist/measure-pin.mjs
+```
+
+Then run `.harness/dist/measure-pin.mjs` through the Playwright snippet runner's `filename`
+option. It prints, per phone frame, whether a lock mark is drawn, whether a tab bar is present,
+and the gap under the `0` key — and writes a side-by-side screenshot.
+
+**Why the page is inlined as gzip+base64 inside that script.** Three routes are closed: the
+snippet runner has no `node:fs` and no dynamic import; the browser is in a different network
+namespace, so a local HTTP server is `ERR_CONNECTION_REFUSED`; and `file://` is blocked. The page
+therefore has to arrive as a string in the script, and 40 kB of markup is impractical as a
+literal. Gzipped and base64'd it is ~9 kB, which the browser undoes with `DecompressionStream` —
+a platform API, no library. `build-measure-pin.sh` does the concatenation so the payload never has
+to be handled by hand.
+
 ## What it proves, and what it does not
 
 **Does:** the flexbox layout, whether the 16-digit PAN fits on one line, whether
