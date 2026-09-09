@@ -561,6 +561,33 @@ export default function Transfer() {
         setStep("review");
         return;
       }
+      /*
+       * The mirror image of PAYMENT_OUTCOME_UNCONFIRMED above, and it must not be
+       * worded like it.
+       *
+       * The provider refused the request outright — it never created a transaction,
+       * and a status query confirmed the transfer does not exist there. So nothing
+       * moved, the debit is queued to be returned, and the customer needs to hear
+       * that plainly rather than being told we are still checking. Telling them to
+       * watch their history would send them looking for a transfer that is never
+       * going to appear.
+       *
+       * The payment key is dropped deliberately. Retrying with the same key replays
+       * this same refusal for ever, because the backend has settled that key. A
+       * genuine second attempt is a NEW payment and gets a new key — the same rule
+       * `resetForm` states for "Send again".
+       */
+      if (e instanceof ApiError && e.code === "TRANSFER_NOT_SENT") {
+        paymentKeyRef.current = null;
+        setStep("review");
+        toast({
+          title: "Transfer not sent",
+          description: toUserMessage(e, "transfer"),
+          variant: "destructive",
+        });
+        return;
+      }
+
       if (e instanceof ApiError && e.code === "WRONG_PIN") {
         setPinError(e.message);
         setPinAttemptsLeft((e as any).data?.attemptsLeft ?? null);

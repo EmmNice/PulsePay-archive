@@ -29,3 +29,8 @@ export const getDisbursementStatus = psb.getDisbursementStatus;
 export const queryTransaction = psb.queryTransaction;
 export const activeTransferProvider = "9psb" as const;
 export const transferProviderEnabled = psb.transferProviderEnabled;
+/**
+ * "Is it provable that no money left?" — the question that decides whether a
+ * debited customer can be refunded now or must wait for reconciliation.
+ */
+export const isRefusedBeforeDispatch = psb.isRefusedBeforeDispatch;

@@ -188,6 +188,7 @@ describe("PaymentService.disburseFunds", () => {
       narration: "Test withdrawal",
       destinationBankCode: "058",
       destinationAccountNumber: "0123456789",
+      destinationAccountName: "JOHN A DOE",
       sourceAccountNumber: "9900000001",
     });
     expect(result.status).toBe("SUCCESS");
@@ -208,6 +209,7 @@ describe("PaymentService.disburseFunds", () => {
         narration: "Duplicate test",
         destinationBankCode: "058",
         destinationAccountNumber: "0123456789",
+        destinationAccountName: "JOHN A DOE",
         sourceAccountNumber: "9900000001",
       }),
     ).rejects.toThrow(DuplicateTransactionError);

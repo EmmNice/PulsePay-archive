@@ -179,6 +179,11 @@ async function waasRequest<T = any>(
   path: string,
   body?: object,
   baseUrl = psbBaseUrl(),
+  /**
+   * `answerIncludesFailure` — for endpoints where "it failed" is the ANSWER rather
+   * than an error. See the note on the throw site below; only the TSQ sets it.
+   */
+  opts: { answerIncludesFailure?: boolean } = {},
 ): Promise<T> {
   const token = await getToken();
   // BUG FOUND 2026-08-04 via live E2E test: every WAAS business endpoint sits
@@ -274,6 +279,25 @@ async function waasRequest<T = any>(
       code: String(responseCode || ""),
       detail: typeof data?.data === "object" ? JSON.stringify(data.data) : undefined,
     });
+    /*
+     * For a STATUS QUERY, "this transaction failed" is the answer — not an error.
+     *
+     * Throwing it away is what left a debited customer permanently unresolvable.
+     * The transfer reconciler asks 9PSB what happened via `wallet_requery`, and a
+     * transaction they have no record of answers
+     * `HTTP 200 {"status":"FAILED","message":"Transaction not found","data":{"responseCode":"43"}}`
+     * (probed 2026-09-09). Because the envelope says FAILED, this branch threw, so
+     * the reconciler's `catch (qErr)` treated a DEFINITIVE "no such transfer" as
+     * indistinguishable from a transient network error and `continue`d — for ever.
+     * The one answer that authorises a reversal was the one answer it could not
+     * see, so the customer stayed debited and the transfer stayed `pending`.
+     *
+     * Gated on `res.ok`, deliberately: an HTTP 2xx means the provider answered the
+     * question we asked. A 401 or a 5xx is not an answer about the transaction and
+     * still throws, so a broken connection can never be read as "it failed" —
+     * which would be the mirror-image bug, refunding a payout that had succeeded.
+     */
+    if (opts.answerIncludesFailure && res.ok) return data;
     throw err;
   }
 
@@ -789,7 +813,15 @@ export interface WalletToOtherBankParams {
   narration:                string;
   destinationAccountNumber: string;
   destinationBankCode:      string;
-  destinationAccountName?:  string;
+  /**
+   * The beneficiary's name, as returned by a name enquiry. MANDATORY.
+   *
+   * Optional-with-a-`?? ""`-default is what caused every external transfer to fail
+   * while the customer was debited — see the refusal in `walletToOtherBank`. It is
+   * required here so a caller that does not hold a name fails to compile rather
+   * than failing in production.
+   */
+  destinationAccountName:   string;
   senderAccountNumber:      string; // PulsePay's 9PSB WAAS float wallet
   senderName?:              string;
   merchantFeeAccount?:      string;
@@ -804,7 +836,71 @@ export interface WalletToOtherBankResult {
   raw:          any;
 }
 
+/**
+ * Was this disbursement error a refusal that happened BEFORE 9PSB created a
+ * transaction — i.e. is it provable that no money moved?
+ *
+ * This distinction decides whether a debited customer can be refunded, so it is
+ * drawn from evidence rather than from the error message:
+ *
+ *   • `refusedBeforeDispatch` — our own pre-flight guard threw. Nothing was sent.
+ *
+ *   • an HTTP 4xx whose body carries NO `responseCode` — 9PSB rejected the request
+ *     at validation, before it entered their transaction flow. Probed against the
+ *     sandbox on 2026-09-09: `name: ""` answers
+ *     `HTTP 400 {"status":"FAILED","message":"name is required"}` with no
+ *     responseCode, and a TSQ on that same reference then answers responseCode
+ *     `43` / "Transaction not found". The same request carrying a name answers
+ *     `HTTP 200 responseCode "00"`.
+ *
+ * Everything else is explicitly NOT this: a timeout, a socket error, any 5xx, and
+ * any envelope that DOES carry a responseCode all mean the outcome is unknown, and
+ * an unknown outcome must go to requery and reconciliation. `96/97/98/99/68` are
+ * the codes the WAAS §1 table says can still settle `00`, so treating a coded
+ * response as "never dispatched" would authorise a reversal on a payout that is
+ * still in flight — a double spend.
+ */
+export function isRefusedBeforeDispatch(err: unknown): boolean {
+  const e = err as any;
+  if (!e || typeof e !== "object") return false;
+  if (e.refusedBeforeDispatch === true) return true;
+  const httpStatus = Number(e.httpStatus);
+  if (!Number.isFinite(httpStatus) || httpStatus < 400 || httpStatus >= 500) return false;
+  const raw = e.raw ?? {};
+  const responseCode = raw?.responseCode ?? raw?.data?.responseCode ?? "";
+  return String(responseCode) === "";
+}
+
 export async function walletToOtherBank(p: WalletToOtherBankParams): Promise<WalletToOtherBankResult> {
+  /*
+   * Refuse, here, rather than sending a request 9PSB will reject.
+   *
+   * This parameter used to be optional and defaulted to `""`, and that single
+   * `?? ""` was the whole of the "every bank transfer fails" defect: the route had
+   * the beneficiary name — a name enquiry 38 seconds earlier had returned it — and
+   * simply never passed it, so every dispatch went out nameless and came back
+   * `HTTP 400 {"status":"FAILED","message":"name is required"}` with the customer
+   * already debited.
+   *
+   * The type now makes omission a compile error; this guard covers the value being
+   * present but empty, which the type cannot see. It is the same reasoning as
+   * `verifyOtherBankAccount`'s refusal above: an empty name is never a result, and
+   * re-adding a default here would quietly restore the bug.
+   */
+  const beneficiaryName =
+    typeof p.destinationAccountName === "string" ? p.destinationAccountName.trim() : "";
+  if (!beneficiaryName) {
+    const err: any = new Error(
+      "Cannot dispatch a bank transfer with no beneficiary account name — " +
+      "9PSB refuse the request with \"name is required\".",
+    );
+    err.code = "BENEFICIARY_NAME_REQUIRED";
+    // Read by isRefusedBeforeDispatch: nothing left this process, so a debited
+    // customer can be refunded without waiting for reconciliation.
+    err.refusedBeforeDispatch = true;
+    throw err;
+  }
+
   const res = await waasRequest(
     "POST",
     "/api/v1/wallet_other_banks",
@@ -812,7 +908,7 @@ export async function walletToOtherBank(p: WalletToOtherBankParams): Promise<Wal
       customer: {
         account: {
           bank:                p.destinationBankCode,
-          name:                p.destinationAccountName ?? "",
+          name:                beneficiaryName,
           number:              p.destinationAccountNumber,
           senderaccountnumber: p.senderAccountNumber,
           sendername:          p.senderName ?? "PulsePay",
@@ -969,7 +1065,13 @@ export async function walletRequery(
   if (params.transactionDate) body.transactionDate = params.transactionDate;
   if (params.accountNo) body.accountNo = params.accountNo;
 
-  const res = await waasRequest("POST", "/api/v1/wallet_requery", body);
+  /*
+   * `answerIncludesFailure`: a TSQ that answers "FAILED" has answered. See the
+   * throw site in waasRequest — this flag exists for this call and no other.
+   */
+  const res = await waasRequest("POST", "/api/v1/wallet_requery", body, psbBaseUrl(), {
+    answerIncludesFailure: true,
+  });
   const d = res.data ?? {};
   return {
     isSuccessful:    d.isSuccessful    ?? (d.responseCode === "00"),

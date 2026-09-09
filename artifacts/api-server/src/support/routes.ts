@@ -2,7 +2,7 @@ import type { Express, RequestHandler } from "express";
 import { and, eq, notInArray, sql } from "drizzle-orm";
 
 import { AIService } from "../ai/index.js";
-import { db } from "../db.js";
+import { db, executeRows } from "../db.js";
 import { supportTicketAttachments, supportTickets, users } from "@workspace/db";
 import { activeEmailProviderName, inboundEmailEnabled } from "../email/send.js";
 import { activeEmailProvider } from "../email/registry.js";
@@ -863,7 +863,7 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
        * MET, so without the stored `slaBreachedAt` stamp the report would show a
        * clean sheet the moment the backlog was cleared.
        */
-      const [historic] = (await db.execute(sql`
+      const [historic] = (await executeRows(sql`
         SELECT
           COUNT(*) FILTER (WHERE sla_breached_at IS NOT NULL)::int AS ever_breached,
           COUNT(*) FILTER (WHERE sla_breached_at IS NOT NULL
@@ -872,7 +872,7 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
           COUNT(*) FILTER (WHERE first_responded_at IS NOT NULL
                              AND first_responded_at <= first_response_due_at)::int AS met_first_response
         FROM support_tickets
-      `)) as unknown as any[];
+      `));
 
       const opened30 = historic?.opened_30d ?? 0;
       res.json({

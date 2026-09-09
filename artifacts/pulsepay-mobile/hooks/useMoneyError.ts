@@ -130,6 +130,31 @@ export function useMoneyError(context: ErrorContext = 'transfer') {
             mayHaveMoved: true,
           };
 
+        case 'not-sent':
+          return {
+            action,
+            title: 'This did not go through',
+            /*
+             * The server's own words, not a substitute sentence: it is the only party
+             * that knows the money did not leave and that the amount is being
+             * returned, and it says both. The `unconfirmed` case below replaces the
+             * message precisely because there the server cannot know — here it can.
+             */
+            message,
+            ctaLabel: 'View my transactions',
+            onCta: () => router.replace('/(tabs)'),
+            /*
+             * No retry affordance. Not because retrying is unsafe — nothing moved, so
+             * it is the one failure where a second attempt cannot double-pay — but
+             * because a retry on this screen reuses the idempotency key, and the
+             * backend would correctly replay this same refusal for ever. A genuine
+             * second attempt is a new payment, started from the beginning with a new
+             * key.
+             */
+            canRetry: false,
+            mayHaveMoved: false,
+          };
+
         case 'use-internal-rail':
           return {
             action,

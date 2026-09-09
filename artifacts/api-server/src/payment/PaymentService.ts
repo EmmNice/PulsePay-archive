@@ -316,7 +316,8 @@ export const PaymentService = Object.freeze({
     destinationAccountNumber: string;
     currency?: string;
     sourceAccountNumber: string;
-    destinationAccountName?: string;
+    /** Mandatory at 9PSB — see IPaymentProvider.disburseFunds and walletToOtherBank. */
+    destinationAccountName: string;
     idempotencyKey?: string;
   }): Promise<DisbursementDTO> {
     return callWithRetry("psb", "disburseFunds", () =>

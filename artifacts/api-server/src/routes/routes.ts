@@ -5,7 +5,7 @@ import path from "path";
 import fs from "fs";
 import { storage, TRANSACTION_PAGE_DEFAULT, TRANSACTION_PAGE_MAX } from "../storage";
 import { withCounterparties } from "../transactions/counterparty.js";
-import { db, pool } from "../db";
+import { db, executeRows, pool } from "../db";
 import { subscriptions, supportMessages, chatRooms, chatMessages, transactions, virtualAccounts, identityVerificationSessions, bankTransfers, virtualCards, vaultSavings, vaultPayouts, wallets, platformRevenue, webhookLogs, securityEvents, activeSessions, webhookQueue, reconciliationReports, notifications, disputes, type Dispute, type InsertDispute, adminPricingTiers, referrals } from "@workspace/db";
 import { eq, desc, asc, and, or, sql, gte, lte, lt, isNull, isNotNull, gt, ne, inArray, notInArray } from "drizzle-orm";
 /*
@@ -541,6 +541,34 @@ async function emailUser(userId: string, subject: string, html: string) {
      */
     sendEmail({ to: u.email, subject, html: body }).catch(() => {});
   } catch (_) {}
+}
+
+/**
+ * A transfer has been flagged for refund approval — tell the admins.
+ *
+ * Module scope, and shared, because there are now TWO places that flag a transfer
+ * for refund: the reconciler, and the transfer route itself when the provider
+ * provably refused the request before creating a transaction. Flagging sets the
+ * transfer to `failed`, which removes it from the reconciler's pending sweep — so a
+ * path that flags without notifying leaves a customer's money in an approval queue
+ * that nobody has been told about. One function, so that cannot drift.
+ */
+async function notifyAdminsTransferNeedsRefund(t: {
+  id: number;
+  amount: string | number;
+  recipientAccountName: string | null;
+  recipientAccountNumber: string | null;
+}): Promise<void> {
+  const admins = await db.select({ email: users.email }).from(users).where(eq(users.isAdmin, true));
+  const subject = `💸 Refund approval needed — transfer #${t.id} failed`;
+  const body =
+    `<p>Transfer <strong>#${t.id}</strong> to ${t.recipientAccountName ?? "an unnamed beneficiary"} ` +
+    `(${t.recipientAccountNumber ?? "unknown account"}) for ₦${t.amount} was refused by the provider and is awaiting a refund decision.</p>` +
+    `<p>Open the admin panel → Transactions → Refund approvals to <strong>approve</strong> (credit the customer) or ` +
+    `<strong>reject</strong>. No money moves until you approve.</p>`;
+  for (const a of admins.filter((x) => x.email)) {
+    sendEmail({ to: a.email!, subject, html: body }).catch(() => {});
+  }
 }
 
 // Format naira amount for email subjects
@@ -10898,7 +10926,22 @@ export async function registerRoutes(
         { res.status(403).json({ code: "KYC_REQUIRED", message: "Please complete BVN verification (KYC Tier 1) before making bank transfers." }); return; }
       }
 
-      const { bankCode, accountNumber, accountName, amount, narration } = req.body;
+      const { bankCode, accountNumber, amount, narration } = req.body;
+      /*
+       * Trimmed once, here, because this value is not decoration — it is a MANDATORY
+       * field of the 9PSB disbursement, and every use below (the disbursement, the
+       * bank_transfers row, the ledger note, the receipt, the email, the saved
+       * beneficiary) reads this one binding.
+       *
+       * The truthiness check below already refused an absent name, and did so before
+       * the debit, which is why the "every transfer fails" defect was never a
+       * validation failure: the name was present and simply was not passed on. What
+       * it did NOT refuse is a name that is only whitespace — `" "` is truthy, and
+       * 9PSB reject `" "` exactly as they reject `""`. Trimming closes that, and
+       * makes the refusal happen here, before any money moves, rather than after the
+       * wallet is debited.
+       */
+      const accountName = String(req.body?.accountName ?? "").trim();
       if (!bankCode || !accountNumber || !accountName || !amount) {
         { res.status(400).json({ message: "Bank code, account number, account name, and amount are required" }); return; }
       }
@@ -11126,6 +11169,18 @@ export async function registerRoutes(
               narration: narration || "PulsePay Transfer",
               destinationBankCode: bankCode,
               destinationAccountNumber: accountNumber,
+              /*
+               * MANDATORY at 9PSB, and its absence was the whole of the "every
+               * external transfer fails" defect: this line did not exist, the
+               * provider module defaulted the field to "", and 9PSB answered
+               * `HTTP 400 "name is required"` on every single dispatch — after the
+               * wallet had been debited, and while this route still answered 200.
+               *
+               * It is the name a name enquiry returned and the customer confirmed on
+               * the review screen, so it is the name the beneficiary's bank should
+               * see on the credit.
+               */
+              destinationAccountName: accountName,
               sourceAccountNumber: sourceAccount,
               idempotencyKey: `PP-XFER-${transfer.id}`, // Stable: prevents double-debit on retries
             });
@@ -11164,10 +11219,74 @@ export async function registerRoutes(
           }
         } catch (mErr: any) {
           console.error("[Transfer] Disbursement error:", mErr.message);
-          // Stays `pending`: the wallet is already debited and the payout may or
-          // may not have reached 9PSB. Pending is the honest state — it is what
-          // POST /api/admin/transfers/:id/requery reconciles against the provider
-          // before anyone is allowed to refund or resend.
+          /*
+           * A dispatch error is not automatically an unknown outcome.
+           *
+           * The default remains `pending`, which is the honest state when the payout
+           * MAY have reached 9PSB: the wallet is already debited, and only
+           * POST /api/admin/transfers/:id/requery or the reconciler may then settle
+           * it. Nothing below weakens that.
+           *
+           * But one class of error is provably not ambiguous — a request 9PSB refused
+           * at validation, before it created a transaction. That was the live defect:
+           * a nameless dispatch was refused with `HTTP 400 "name is required"`, no
+           * transaction ever existed, and the customer's money sat debited behind a
+           * `pending` transfer and an HTTP 200 telling them it was on its way. It
+           * could never self-heal, because the reconciler correctly refuses to refund
+           * a transfer it cannot prove failed.
+           *
+           * So: when the refusal is provably pre-dispatch, ASK 9PSB — the same
+           * "ask the provider rather than wait to be told" move as the card
+           * withdrawal reconciler. Two independent pieces of evidence must agree
+           * before the customer's money is queued for return: the refusal shape, and
+           * a TSQ that says the transaction does not exist. A bare-reference TSQ is
+           * used deliberately (proven sufficient, and it cannot fail to match on an
+           * amount or a date the way the fully-populated form can).
+           *
+           * If the TSQ is unreachable or ambiguous, this stays `pending` and the
+           * reconciler resolves it later — which it can now actually do, since a
+           * "Transaction not found" answer is no longer discarded as an exception.
+           */
+          if (transfers.isRefusedBeforeDispatch(mErr)) {
+            let verdict: Awaited<ReturnType<typeof transfers.getDisbursementStatus>> | null = null;
+            try {
+              verdict = await transfers.getDisbursementStatus(`PP-XFER-${transfer.id}`);
+            } catch (qErr: any) {
+              console.error(`[Transfer] Post-refusal TSQ failed for transfer ${transfer.id}:`, qErr?.message);
+            }
+            if (verdict?.status === "FAILED") {
+              settled = "failed";
+              const evidence = verdict.providerResponseCode
+                ? `9PSB responseCode ${verdict.providerResponseCode}: ${verdict.providerMessage || "no message"}`
+                : "the provider has no record of it";
+              const flagged = await storage.flagTransferForRefund(
+                transfer.id,
+                `The provider refused the request before it created a transaction (${mErr?.message ?? "no message"}). ` +
+                `Confirmed by a status query: ${evidence}. No money left PulsePay.`,
+              );
+              console.error(
+                `[Transfer] Transfer ${transfer.id} was refused before dispatch and confirmed absent at the provider ` +
+                `→ flagged for admin refund approval`,
+              );
+              /*
+               * Tell a human now, not in an hour.
+               *
+               * Flagging sets the transfer to `failed`, which takes it out of
+               * `getStalePendingTransfers` — so without this call the reconciler's
+               * escalation email would never fire for it and the refund would sit in
+               * the queue unannounced. This is the one path that flags a refund
+               * outside the reconciler, so it owns its own notification.
+               */
+              if (flagged) {
+                notifyAdminsTransferNeedsRefund({
+                  id: transfer.id,
+                  amount: transfer.amount,
+                  recipientAccountName: accountName,
+                  recipientAccountNumber: accountNumber,
+                }).catch(() => {});
+              }
+            }
+          }
         }
       } else if (!isProductionEnv) {
         // Local development only: no provider credentials, so complete locally
@@ -11220,8 +11339,16 @@ export async function registerRoutes(
       // Get updated wallet balance for email
       const updatedWallet = await storage.getWallet(userId);
       const newBalance = parseFloat(updatedWallet?.balance || "0");
-      // Email sender (non-blocking)
-      if (user?.email) {
+      /*
+       * Email sender (non-blocking) — but never for a transfer we know did not go.
+       *
+       * This subject line says "Initiated" and the body says "transfers usually
+       * arrive within 5–10 minutes". Both were being sent for payouts the provider
+       * had already refused, which is how the customer whose ₦1,050 never moved was
+       * told it was on its way. A confirmed failure is announced by the refund path,
+       * not by a receipt for a transfer that does not exist.
+       */
+      if (user?.email && settled !== "failed") {
         sendEmail({
           to: user.email,
           subject: `Bank Transfer of ${formatAmount(parsed)} to ${accountName} Initiated`,
@@ -11252,18 +11379,55 @@ export async function registerRoutes(
 
       const externalRef = capturedExternalRef ?? `PP-XFER-${transfer.id}`;
           return {
-            status: 200,
+            /*
+             * A transfer that did not happen is not a 200.
+             *
+             * `settled` has three values and this used to answer 200 with
+             * `success: true` for all three. So the branch that flags a refund
+             * because no provider is configured, and the branch that has just
+             * confirmed with 9PSB that the transaction does not exist, both told the
+             * customer "Transfer initiated — we are confirming it with the receiving
+             * bank". There was nothing to confirm and nobody to confirm it with.
+             *
+             * 502 because the failure is upstream of us and is not the caller's
+             * mistake: the request was valid, the provider refused it. `pending`
+             * stays 200 — the money has left the wallet and the outcome is genuinely
+             * still open, which is what that response says.
+             */
+            status: settled === "failed" ? 502 : 200,
             body: {
-              success: true,
+              success: settled !== "failed",
               transferId: transfer.id,
               status: settled,
+              ...(settled === "failed" ? { code: "TRANSFER_NOT_SENT" } : {}),
               // "Initiated" is accurate for both outcomes and does not overclaim:
               // the funds have left the wallet either way, but only `completed`
               // means the provider confirmed the payout.
               message:
                 settled === "completed"
                   ? "Transfer completed successfully"
-                  : "Transfer initiated — we are confirming it with the receiving bank",
+                  : settled === "failed"
+                    /*
+                     * No timeframe, and no job for the customer. The refund is
+                     * genuinely requested and admins are genuinely notified, so both
+                     * halves of this are already true when it is sent — but the
+                     * credit itself waits on an approver, so promising "shortly"
+                     * would be inventing a deadline somebody else has to meet.
+                     */
+                    /*
+                     * Kept well under 180 characters, which is not a style
+                     * preference: `toUserMessage` on BOTH clients
+                     * (`pulsepay-mobile/lib/errors.ts`,
+                     * `pulsepay-web/src/lib/errors.ts`) discards any server message
+                     * longer than that and substitutes a generic fallback. The first
+                     * draft of this sentence was 176 characters — it would have
+                     * survived, and the next word added to it would have silently
+                     * replaced the whole thing with "Something went wrong" on every
+                     * device. A test pins the budget.
+                     */
+                    ? "The receiving bank refused this transfer, so no money has left PulsePay — " +
+                      "we are returning the amount to your balance."
+                    : "Transfer initiated — we are confirming it with the receiving bank",
               receipt: {
                 reference: externalRef,
                 type: "Bank Transfer",
@@ -23586,6 +23750,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
               // money may still be settling.
               const providerRef = t.gatewayReference || `PP-XFER-${t.id}`;
               let providerStatus = "PENDING";
+              let providerEvidence = "";
               try {
                 // §8 TSQ mandatory fields, taken from the stored transfer row.
                 const srcVa = await storage.getVirtualAccount(t.userId);
@@ -23595,6 +23760,20 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
                   transactionDate: t.createdAt ?? undefined,
                 });
                 providerStatus = (result?.status || "PENDING").toUpperCase();
+                /*
+                 * Keep the provider's own code and words for the refund reason.
+                 *
+                 * The approver reads this reason and decides whether to hand money
+                 * back. "Provider reported the transfer failed" is our interpretation
+                 * of a code we do not show them; `responseCode 43: Transaction not
+                 * found` is the evidence, and it distinguishes "9PSB has no record of
+                 * this at all" from "9PSB tried and it was declined" — which are the
+                 * same verdict here but not the same event.
+                 */
+                if (result?.providerResponseCode) {
+                  providerEvidence =
+                    ` (9PSB responseCode ${result.providerResponseCode}: ${result.providerMessage || "no message"})`;
+                }
               } catch (qErr: any) {
                 // Not found / transient error / insufficient data to form a valid
                 // TSQ — cannot confirm. Do NOT refund; escalate if old.
@@ -23607,7 +23786,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
                 console.log(`[TransferRecon] Transfer ${t.id} confirmed SUCCESS → completed`);
               } else if (providerStatus === "FAILED" || providerStatus === "REVERSED") {
                 // Mark failed and FLAG for admin refund approval — never auto-credit.
-                const r = await storage.flagTransferForRefund(t.id, "Provider reported the transfer failed.");
+                const r = await storage.flagTransferForRefund(t.id, `Provider reported the transfer failed.${providerEvidence}`);
                 if (r) {
                   console.log(`[TransferRecon] Transfer ${t.id} FAILED → flagged for admin refund approval`);
                   notifyAdminsOfStuckTransfer(t, Math.round(ageMin), true).catch(() => {});
@@ -23638,13 +23817,17 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
     }
 
     async function notifyAdminsOfStuckTransfer(t: any, ageMin: number, needsRefund = false) {
+      /*
+       * The refund-approval wording lives in ONE place — see
+       * notifyAdminsTransferNeedsRefund at module scope. The transfer route now flags
+       * refunds too, and two copies of "money is waiting on your decision" is exactly
+       * the kind of duplicate that drifts until one of them stops mentioning that no
+       * money moves until an admin approves.
+       */
+      if (needsRefund) return notifyAdminsTransferNeedsRefund(t);
       const admins = await db.select({ email: users.email }).from(users).where(eq(users.isAdmin, true));
-      const subject = needsRefund
-        ? `💸 Refund approval needed — transfer #${t.id} failed`
-        : `⏳ Transfer stuck pending for ${ageMin} min (#${t.id})`;
-      const body = needsRefund
-        ? `<p>Transfer <strong>#${t.id}</strong> to ${t.recipientAccountName} (${t.recipientAccountNumber}) for ₦${t.amount} was reported failed and is awaiting a refund decision.</p><p>Open the admin panel → Transactions → Refund approvals to <strong>approve</strong> (credit the customer) or <strong>reject</strong>. No money moves until you approve.</p>`
-        : `<p>Transfer <strong>#${t.id}</strong> to ${t.recipientAccountName} (${t.recipientAccountNumber}) for ₦${t.amount} has been pending for ${ageMin} minutes and the provider has not confirmed an outcome.</p><p>Please review it in the admin panel — do not refund unless the provider confirms it failed, as the funds may still be in flight.</p>`;
+      const subject = `⏳ Transfer stuck pending for ${ageMin} min (#${t.id})`;
+      const body = `<p>Transfer <strong>#${t.id}</strong> to ${t.recipientAccountName} (${t.recipientAccountNumber}) for ₦${t.amount} has been pending for ${ageMin} minutes and the provider has not confirmed an outcome.</p><p>Please review it in the admin panel — do not refund unless the provider confirms it failed, as the funds may still be in flight.</p>`;
       for (const a of admins.filter((x) => x.email)) {
         sendEmail({ to: a.email!, subject, html: body }).catch(() => {});
       }
@@ -24788,7 +24971,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
       const offset = (page - 1) * limit;
 
       // Summary stats
-      const [summary] = await db.execute(sql`
+      const [summary] = await executeRows(sql`
         SELECT
           COUNT(*)::int AS total,
           COUNT(*) FILTER (WHERE risk_rating = 'HIGH')::int AS high,
@@ -24796,10 +24979,10 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
           ROUND(AVG(failed_verification_count)::numeric, 2) AS avg_failed
         FROM users
         WHERE is_admin = FALSE AND is_super_admin = FALSE
-      `) as unknown as any[];
+      `);
       const total = parseInt(summary?.total ?? "0", 10);
 
-      const userRows = await db.execute(sql`
+      const userRows = await executeRows(sql`
         SELECT
           u.id, u.email, u.first_name, u.last_name,
           u.identity_status,
@@ -24814,7 +24997,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
           u.failed_verification_count DESC,
           u.created_at DESC
         LIMIT ${limit} OFFSET ${offset}
-      `) as unknown as any[];
+      `);
 
       /*
        * ── The card-issuer KYC column, read from the issuer's own record ─────────
@@ -24848,12 +25031,12 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
          * which is a syntax error, so the last page of a filtered list would have thrown.
          */
         if (ids.length > 0) {
-          const pcRows = await db.execute(sql`
+          const pcRows = await executeRows(sql`
             SELECT DISTINCT ON (user_id) user_id, status, card_eligible
             FROM provider_customers
             WHERE user_id IN ${ids}
             ORDER BY user_id, last_synced_at DESC NULLS LAST, updated_at DESC NULLS LAST
-          `) as unknown as any[];
+          `);
           for (const r of pcRows) {
             cardIssuerStatusByUser.set(String(r.user_id), {
               status: r.status ?? null,
@@ -25148,7 +25331,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
   /** Cards whose PulsePay state is not confirmed against the issuer. */
   app.get("/api/admin/cards/sync-health", isAuthenticated, isAdminMiddleware, isCardAdminMiddleware, async (_req, res) => {
     try {
-      const [counts] = await db.execute(sql`
+      const [counts] = await executeRows(sql`
         SELECT
           COUNT(*)::int AS total,
           COUNT(*) FILTER (WHERE sync_status = 'CONFIRMED')::int AS confirmed,
@@ -25157,7 +25340,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
           COUNT(*) FILTER (WHERE sync_status = 'UNKNOWN')::int   AS unknown,
           COUNT(*) FILTER (WHERE status IN ('freeze_pending','unfreeze_pending','termination_pending'))::int AS in_transition
         FROM virtual_cards
-      `) as unknown as any[];
+      `);
 
       const diverged = await db
         .select({
@@ -25532,7 +25715,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
   /** Portfolio-level vault position. */
   app.get("/api/admin/vault/summary", isAuthenticated, isAdminMiddleware, isFinanceAdminMiddleware, async (_req, res) => {
     try {
-      const [totals] = await db.execute(sql`
+      const [totals] = await executeRows(sql`
         SELECT
           COUNT(*)::int                                                              AS all_vaults,
           COUNT(*) FILTER (WHERE NOT is_broken AND NOT is_completed)::int             AS active_vaults,
@@ -25547,12 +25730,12 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
           -- the same naira twice.
           COALESCE(SUM(saved_amount) FILTER (WHERE NOT is_broken AND NOT is_completed), 0) AS liability
         FROM vault_savings
-      `) as unknown as any[];
+      `);
 
-      const [penalties] = await db.execute(sql`
+      const [penalties] = await executeRows(sql`
         SELECT COUNT(*)::int AS count, COALESCE(SUM(amount), 0) AS total
         FROM platform_revenue WHERE type = 'vault_break_penalty'
-      `) as unknown as any[];
+      `);
 
       res.json({
         counts: {
@@ -25597,7 +25780,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
       if (req.query.userId) filters.push(sql`v.user_id = ${req.query.userId}`);
       const where = filters.length ? sql`WHERE ${sql.join(filters, sql` AND `)}` : sql``;
 
-      const rows = await db.execute(sql`
+      const rows = await executeRows(sql`
         SELECT v.id, v.user_id, v.name, v.target_amount, v.saved_amount, v.lock_until,
                v.is_locked, v.is_broken, v.is_completed, v.created_at,
                u.email, u.first_name, u.last_name
@@ -25606,11 +25789,11 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
         ${where}
         ORDER BY v.created_at DESC
         LIMIT ${limit} OFFSET ${offset}
-      `) as unknown as any[];
+      `);
 
-      const [countRow] = await db.execute(sql`
+      const [countRow] = await executeRows(sql`
         SELECT COUNT(*)::int AS total FROM vault_savings v ${where}
-      `) as unknown as any[];
+      `);
 
       res.json({
         vaults: rows.map((r: any) => {
@@ -26883,7 +27066,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
 
       // Latest review per alert via a lateral join, so an alert reviewed twice
       // shows its most recent disposition rather than appearing twice.
-      const rows = await db.execute(sql`
+      const rows = await executeRows(sql`
         SELECT a.id, a.user_id, a.wallet_id, a.action, a.amount, a.counterparty,
                a.rule_codes, a.score, a.decision, a.signals, a.ip_address, a.created_at,
                u.email, u.first_name, u.last_name, u.risk_rating, u.kyc_tier,
@@ -26900,16 +27083,16 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
         ${where}
         ORDER BY a.created_at DESC
         LIMIT ${limit} OFFSET ${offset}
-      `) as unknown as any[];
+      `);
 
-      const [countRow] = await db.execute(sql`
+      const [countRow] = await executeRows(sql`
         SELECT COUNT(*)::int AS total
         FROM fraud_alerts a
         LEFT JOIN LATERAL (
           SELECT id FROM fraud_alert_reviews rr WHERE rr.alert_id = a.id LIMIT 1
         ) r ON true
         ${where}
-      `) as unknown as any[];
+      `);
 
       res.json({
         alerts: rows.map((r: any) => ({
@@ -26953,7 +27136,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
   /** Queue counters plus the rules that are firing most, for tuning. */
   app.get("/api/admin/fraud/summary", isAuthenticated, isAdminMiddleware, isComplianceAdminMiddleware, async (_req: any, res) => {
     try {
-      const [counts] = await db.execute(sql`
+      const [counts] = await executeRows(sql`
         SELECT
           COUNT(*)::int AS total,
           COUNT(*) FILTER (WHERE decision = 'BLOCK')::int AS blocked,
@@ -26961,20 +27144,20 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
           COUNT(*) FILTER (WHERE created_at >= now() - interval '24 hours')::int AS last24h,
           COALESCE(SUM(amount) FILTER (WHERE decision = 'BLOCK'), 0) AS amount_blocked
         FROM fraud_alerts
-      `) as unknown as any[];
+      `);
 
-      const [openRow] = await db.execute(sql`
+      const [openRow] = await executeRows(sql`
         SELECT COUNT(*)::int AS open
         FROM fraud_alerts a
         WHERE NOT EXISTS (SELECT 1 FROM fraud_alert_reviews r WHERE r.alert_id = a.id)
-      `) as unknown as any[];
+      `);
 
       /*
        * Which rules fire most, and how often each is dismissed as a false
        * positive. A rule with a high false-positive rate is blocking real
        * customers, and without this figure nobody would know which one to loosen.
        */
-      const ruleRows = await db.execute(sql`
+      const ruleRows = await executeRows(sql`
         SELECT rule_code,
                COUNT(*)::int AS fired,
                COUNT(*) FILTER (WHERE outcome = 'FALSE_POSITIVE')::int AS false_positives
@@ -26987,7 +27170,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
         ) x
         GROUP BY rule_code
         ORDER BY fired DESC
-      `) as unknown as any[];
+      `);
 
       res.json({
         totals: {
@@ -27110,17 +27293,17 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
         ? sql`WHERE action_type = ${actionType}`
         : sql``;
 
-      const auditRows = await db.execute(sql`
+      const auditRows = await executeRows(sql`
         SELECT id, timestamp, actor_id, action_type, provider, payload, severity
         FROM compliance_audit_logs
         ${condition}
         ORDER BY timestamp DESC
         LIMIT ${limit} OFFSET ${offset}
-      `) as unknown as any[];
+      `);
 
-      const [countRow] = await db.execute(sql`
+      const [countRow] = await executeRows(sql`
         SELECT COUNT(*)::int AS total FROM compliance_audit_logs ${condition}
-      `) as unknown as any[];
+      `);
       const total = parseInt(countRow?.total ?? "0", 10);
 
       res.json({
@@ -27148,7 +27331,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
       const limit = Math.min(200, parseInt(req.query.limit as string) || 100);
 
       // Join transactions through wallets to get user risk_rating (DISTINCT ON to avoid duplicates from the OR join)
-      const txRows = await db.execute(sql`
+      const txRows = await executeRows(sql`
         SELECT DISTINCT ON (t.id)
           t.id, t.type, t.amount, t.status, t.note, t.created_at,
           u.id AS user_id, u.email AS user_email,
@@ -27159,10 +27342,10 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
         WHERE u.risk_rating IN ('HIGH', 'BLOCKED')
         ORDER BY t.id, t.created_at DESC
         LIMIT ${limit}
-      `) as unknown as any[];
+      `);
 
       // Summary stats — use CTE to deduplicate before aggregating
-      const [stats] = await db.execute(sql`
+      const [stats] = await executeRows(sql`
         WITH flagged AS (
           SELECT DISTINCT ON (t.id) t.id, t.amount::numeric AS amount, u.id AS uid, u.risk_rating
           FROM transactions t
@@ -27177,7 +27360,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
           COUNT(DISTINCT uid)::int AS unique_users,
           COALESCE(SUM(amount), 0) AS volume_ngn
         FROM flagged
-      `) as unknown as any[];
+      `);
 
       res.json({
         transactions: txRows.map((r: any) => ({
@@ -27212,7 +27395,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
       const preview = req.query.preview === "1";
       const limitVal = preview ? 50 : 5000;
 
-      const strRows = await db.execute(sql`
+      const strRows = await executeRows(sql`
         SELECT
           t.id AS transaction_id,
           t.created_at AS date,
@@ -27234,7 +27417,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
           AND t.status = 'completed'
         ORDER BY t.created_at DESC
         LIMIT ${limitVal}
-      `) as unknown as any[];
+      `);
 
       const records = strRows.map((r: any) => ({
         transaction_id: r.transaction_id,
@@ -27250,7 +27433,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
         flagged_at: r.flagged_at,
       }));
 
-      const [stat] = await db.execute(sql`
+      const [stat] = await executeRows(sql`
         SELECT
           COUNT(DISTINCT t.id)::int AS total,
           COALESCE(SUM(t.amount::numeric), 0) AS total_amount,
@@ -27259,7 +27442,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
         JOIN wallets w ON t.from_wallet_id = w.id
         JOIN users u ON w.user_id = u.id
         WHERE u.risk_rating IN ('HIGH', 'BLOCKED') AND t.status = 'completed'
-      `) as unknown as any[];
+      `);
 
       // Audit log fires for ALL export formats — must precede any early returns
       logSecurityEvent("str_export", {

@@ -627,7 +627,8 @@ export class PsbAdapter implements IPaymentProvider {
     destinationAccountNumber: string;
     currency?:                string;
     sourceAccountNumber:      string;
-    destinationAccountName?:  string;
+    /** Mandatory at 9PSB — see IPaymentProvider.disburseFunds and walletToOtherBank. */
+    destinationAccountName:   string;
     idempotencyKey?:          string;
   }): Promise<DisbursementDTO> {
     try {

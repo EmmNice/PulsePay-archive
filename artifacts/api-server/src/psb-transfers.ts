@@ -36,7 +36,23 @@ export interface DisbursementResult {
    */
   status: "SUCCESS" | "PENDING" | "PROCESSING" | "FAILED";
   transactionReference: string | null;
+  /**
+   * The provider's own code and words, carried through unchanged.
+   *
+   * Not decoration: `status` is our interpretation, and the person approving a
+   * refund is entitled to see the evidence it was interpreted from. "Provider
+   * reported the transfer failed" and "9PSB responseCode 43: Transaction not
+   * found" support very different decisions.
+   */
+  providerResponseCode?: string;
+  providerMessage?: string;
 }
+
+/**
+ * Re-exported so the transfer route can ask "is it provable that nothing moved?"
+ * without importing the 9PSB module directly. See psb-waas.isRefusedBeforeDispatch.
+ */
+export const isRefusedBeforeDispatch = waas.isRefusedBeforeDispatch;
 
 export async function getBanks() {
   const banks = await waas.getBanks();
@@ -83,6 +99,14 @@ export async function sendMoney(params: {
   narration: string;
   destinationBankCode: string;
   destinationAccountNumber: string;
+  /**
+   * The beneficiary's name from the name enquiry. REQUIRED — 9PSB refuse a
+   * disbursement without it, and the customer has already been debited by the time
+   * this is called, so a missing name is not a recoverable condition here. It is
+   * required rather than optional so the compiler, not production, catches a caller
+   * that does not have one.
+   */
+  destinationAccountName: string;
   sourceAccountNumber?: string; // 9PSB wallet accountNumber for this user, if provisioned
   idempotencyKey: string;
 }): Promise<DisbursementResult> {
@@ -98,6 +122,7 @@ export async function sendMoney(params: {
     amount: params.amount,
     narration: params.narration,
     destinationAccountNumber: params.destinationAccountNumber,
+    destinationAccountName: params.destinationAccountName,
     destinationBankCode: params.destinationBankCode,
     senderAccountNumber: params.sourceAccountNumber,
     senderName: "PulsePay",
@@ -125,7 +150,12 @@ export async function sendMoney(params: {
    * disagreeing with it was the entire defect.
    */
   const status = waas.mapDisbursementStatus(result.responseCode);
-  return { status, transactionReference: params.idempotencyKey };
+  return {
+    status,
+    transactionReference: params.idempotencyKey,
+    providerResponseCode: result.responseCode,
+    providerMessage: result.message,
+  };
 }
 
 /**
@@ -159,9 +189,27 @@ export async function getDisbursementStatus(
       : {}),
   });
 
+  /*
+   * No response code is not a verdict.
+   *
+   * `mapDisbursementStatus` classifies anything it does not recognise as FAILED,
+   * which is right for a code the §1 table lists and wrong for the absence of a
+   * code: an empty string would become FAILED, and FAILED is the only status that
+   * authorises returning the customer's money. A TSQ that answered without a code
+   * has told us nothing, so it must resolve to PENDING and be asked again — the
+   * same treatment as 96/97/98/99.
+   *
+   * This became reachable when `walletRequery` stopped throwing on 9PSB's FAILED
+   * envelope (which is what makes "Transaction not found", responseCode 43, usable
+   * as the definitive answer it is). Without this guard, that change would have
+   * turned a shapeless failure envelope into an authorised reversal.
+   */
+  const responseCode = String(result.responseCode ?? "").trim();
   return {
-    status: waas.mapDisbursementStatus(result.responseCode),
+    status: responseCode ? waas.mapDisbursementStatus(responseCode) : "PENDING",
     transactionReference: result.reference || reference,
+    providerResponseCode: responseCode,
+    providerMessage: result.responseMessage,
   };
 }
 
