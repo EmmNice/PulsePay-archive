@@ -275,6 +275,15 @@ postal_code                   varchar
       updated_at timestamp,
       updated_by text
     );
+    -- Read by the NGN containment gate. Emptied in beforeEach, so the gate resolves to
+    -- its declared default (closed) unless a test opts in explicitly.
+    CREATE TABLE bank_controls (
+      id serial PRIMARY KEY,
+      key text NOT NULL UNIQUE,
+      value text NOT NULL,
+      updated_at timestamp,
+      updated_by text
+    );
     CREATE TABLE card_withdrawals (
       id serial PRIMARY KEY,
       card_id text NOT NULL,
@@ -366,6 +375,7 @@ beforeEach(async () => {
     DELETE FROM card_transactions; DELETE FROM transactions;
     DELETE FROM virtual_cards; DELETE FROM wallets; DELETE FROM users;
     DELETE FROM card_settings;
+    DELETE FROM bank_controls;
     INSERT INTO users (id) VALUES ('${USER}');
     INSERT INTO wallets (user_id, balance) VALUES ('${USER}', '0.00');
     INSERT INTO virtual_cards (card_id, user_id, masked_number, currency, balance, status)
@@ -500,7 +510,43 @@ describe("the race this closes", () => {
     expect(parseFloat(rows.rows[0].source_amount_ngn)).toBe(4875.75);
   });
 
+  it("refuses an NGN withdrawal by default, because the balance is not issuer-backed", async () => {
+    /*
+     * Containment, asserted at the service rather than at the route — see
+     * `cards/ngnContainment.ts`. A naira withdrawal makes no provider call: it pays out
+     * against a balance the issuer never held. `ngn_card_money_movement_enabled` defaults
+     * to false, and this proves the default is what the service actually honours, with no
+     * `bank_controls` row present at all.
+     */
+    await client.query(
+      `UPDATE virtual_cards SET currency = 'NGN', balance = '5000.00' WHERE card_id = '${CARD}'`,
+    );
+    const result = await withdrawal.withdrawFromCard({
+      userId: USER,
+      cardId: CARD,
+      amount: 2000,
+      declaredCurrency: "NGN",
+    });
+    expect(result.ok).toBe(false);
+    if (result.ok) throw new Error("expected the containment refusal");
+    expect(result.failure.code).toBe("NGN_CARD_MOVEMENT_DISABLED");
+    // And nothing moved: no wallet credit, no card debit, no withdrawal row.
+    expect(await walletBalance()).toBe(0);
+    const rows: any = await client.query(`SELECT * FROM card_withdrawals WHERE card_id = '${CARD}'`);
+    expect(rows.rows.length).toBe(0);
+  });
+
   it("charges no conversion fee on an NGN card, because no currency is crossed", async () => {
+    /*
+     * The FX rule still needs proving, so the containment is lifted explicitly for this one
+     * case rather than deleting the coverage. `enabled` is what an operator would set once
+     * naira funding is genuinely issuer-backed; the arithmetic under test is unchanged by
+     * the gate.
+     */
+    await client.query(
+      `INSERT INTO bank_controls (key, value) VALUES ('ngn_card_money_movement_enabled', 'true')
+       ON CONFLICT (key) DO UPDATE SET value = 'true'`,
+    );
     await client.query(
       `UPDATE virtual_cards SET currency = 'NGN', balance = '5000.00' WHERE card_id = '${CARD}'`,
     );

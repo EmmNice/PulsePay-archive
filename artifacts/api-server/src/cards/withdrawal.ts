@@ -80,11 +80,22 @@ import { recordProviderFailure } from "../providerDiag";
 import { emailWalletCredit } from "../email/walletAlerts";
 import { storage } from "../storage";
 import * as cardFx from "./fx";
+import { getControlBool } from "../controls";
+import {
+  NGN_CARD_MOVEMENT_CONTROL,
+  isContainedCurrency,
+  ngnCardMovementRefusal,
+} from "./ngnContainment";
 import { raiseAndRecoverObligation } from "./obligations";
 
 export type WithdrawFailure =
   | { code: "CARD_NOT_FOUND" }
   | { code: "CARD_TERMINATED" }
+  /**
+   * NGN card money movement is contained. See `cards/ngnContainment.ts` — the balance a
+   * naira withdrawal pays out against was never held by the issuer.
+   */
+  | { code: "NGN_CARD_MOVEMENT_DISABLED"; message: string }
   | { code: "CARD_FROZEN"; message: string }
   | { code: "CURRENCY_MISMATCH"; message: string; cardCurrency: string }
   | { code: "INVALID_AMOUNT"; message: string }
@@ -248,6 +259,28 @@ export async function withdrawFromCard(params: {
   }
 
   const currency = card.currency ?? "USD";
+
+  /*
+   * CONTAINMENT — refused before the balance hold, and before any row is written.
+   *
+   * A naira withdrawal makes no provider call either: `cardAdapter.withdrawFromCard`
+   * returns `CONFIRMED` immediately for any non-USD card. That is what let a card whose
+   * issuer holds ₦1 pay ₦2,002 back into a wallet — self-consistent inside PulsePay and
+   * unrelated to anything the issuer knows.
+   *
+   * Enforced in the SERVICE, not only in the route, so every caller is covered: the route,
+   * any future worker, and any admin path. `ngnCardMovementRefusal` is currency-driven and
+   * reads the card's own currency, so USD withdrawals are untouched.
+   */
+  if (isContainedCurrency(currency)) {
+    const ngnRefusal = ngnCardMovementRefusal({
+      currency,
+      enabled: await getControlBool(NGN_CARD_MOVEMENT_CONTROL),
+    });
+    if (ngnRefusal) {
+      return { ok: false, failure: { code: ngnRefusal.code, message: ngnRefusal.message } };
+    }
+  }
 
   if (declaredCurrency && declaredCurrency !== currency) {
     return {
