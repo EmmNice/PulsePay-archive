@@ -21,7 +21,7 @@
  *
  * The provider is stubbed at the adapter boundary, but the operations asserted
  * against are the ones that actually exist in the issuer's client:
- * `POST /cards/{id}/block`, `POST /cards/{id}/unblock`, `DELETE /cards/{id}`,
+ * `POST /cards/{id}/freeze`, `POST /cards/{id}/unfreeze`, `POST /cards/{id}/terminate`,
  * `GET /cards/{id}`. the issuer has no close/cancel/reactivate, which is why
  * termination is absorbing.
  *
@@ -72,13 +72,13 @@ function maybeThrow(mode: false | "error" | "timeout", op: string) {
 
 vi.mock("../../card_provider_adapter", () => ({
   async freezeCard(cardId: string) {
-    providerCalls.push(`POST /cards/${cardId}/block`);
-    maybeThrow(provider.freezeShouldFail, `POST /cards/${cardId}/block`);
+    providerCalls.push(`POST /cards/${cardId}/freeze`);
+    maybeThrow(provider.freezeShouldFail, `POST /cards/${cardId}/freeze`);
     return { cardId, status: "frozen" };
   },
   async unfreezeCard(cardId: string) {
-    providerCalls.push(`POST /cards/${cardId}/unblock`);
-    maybeThrow(provider.unfreezeShouldFail, `POST /cards/${cardId}/unblock`);
+    providerCalls.push(`POST /cards/${cardId}/unfreeze`);
+    maybeThrow(provider.unfreezeShouldFail, `POST /cards/${cardId}/unfreeze`);
     return { cardId, status: "active" };
   },
   async terminateCard(cardId: string) {
@@ -220,7 +220,7 @@ describe("freeze, when the issuer agrees", () => {
     expect(result.status).toBe("frozen");
     expect(result.syncStatus).toBe("CONFIRMED");
     // The exact operation that exists in the issuer.ts.
-    expect(providerCalls).toEqual([`POST /cards/${CARD}/block`]);
+    expect(providerCalls).toEqual([`POST /cards/${CARD}/freeze`]);
 
     const card = await cardRow();
     expect(card.status).toBe("frozen");
@@ -246,19 +246,19 @@ describe("freeze, when the issuer agrees", () => {
     expect(ev.note).toBe("Customer reported card stolen");
     expect(ev.previous_status).toBe("active");
     expect(ev.new_status).toBe("frozen");
-    expect(ev.provider_operation).toBe(`POST /cards/${CARD}/block`);
+    expect(ev.provider_operation).toBe(`POST /cards/${CARD}/freeze`);
     expect(ev.provider_outcome).toBe("SUCCESS");
     expect(ev.provider_response).toBeTruthy();
     expect(ev.sync_status).toBe("CONFIRMED");
   });
 
-  it("unfreezes via unblock and clears the freeze provenance", async () => {
+  it("unfreezes via /unfreeze and clears the freeze provenance", async () => {
     await lifecycle.transition({ cardId: CARD, action: "FREEZE", actorType: "CUSTOMER", actorId: USER, reason: "CUSTOMER" });
     providerCalls.length = 0;
 
     const result = await lifecycle.transition({ cardId: CARD, action: "UNFREEZE", actorType: "CUSTOMER", actorId: USER });
     expect(result.ok).toBe(true);
-    expect(providerCalls).toEqual([`POST /cards/${CARD}/unblock`]);
+    expect(providerCalls).toEqual([`POST /cards/${CARD}/unfreeze`]);
 
     const card = await cardRow();
     expect(card.status).toBe("active");
@@ -301,7 +301,7 @@ describe("freeze, when the issuer FAILS — the card must still be protected", (
     expect(card.sync_status).toBe("FAILED");
     expect(card.sync_last_error).toMatch(/503/);
     expect(card.sync_next_retry_at).not.toBeNull();
-    expect(card.pending_operation).toBe(`POST /cards/${CARD}/block`);
+    expect(card.pending_operation).toBe(`POST /cards/${CARD}/freeze`);
   });
 
   it("records the failure as evidence rather than swallowing it", async () => {
@@ -462,7 +462,7 @@ describe("reconciliation", () => {
     const outcome = await lifecycle.retryPendingCard(CARD);
     expect(outcome.result).toBe("settled");
     expect(providerCalls).toContain(`GET /cards/${CARD}`);
-    expect(providerCalls).toContain(`POST /cards/${CARD}/block`);
+    expect(providerCalls).toContain(`POST /cards/${CARD}/freeze`);
     expect((await cardRow()).status).toBe("frozen");
   });
 

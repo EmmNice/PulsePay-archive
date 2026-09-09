@@ -585,7 +585,12 @@ export default function CardDetailScreen() {
       if (unconfirmed) {
         setDialog({
           tone: 'info',
-          title: freezing ? 'Freezing your card' : 'Unfreezing your card',
+          /*
+            "Freezing your card" described an action in progress and told the customer nothing about
+            where they stood. The title now states the outcome that has actually been achieved, so
+            the dialog is readable at a glance without the body text.
+          */
+          title: freezing ? 'Blocked in PulsePay' : 'Unblocked in PulsePay',
           /*
             Says which half is done, because the two halves protect against different things.
             PulsePay's own block is immediate and stops anything moving through PulsePay. The
@@ -594,13 +599,37 @@ export default function CardDetailScreen() {
             their compromised card is stopped at the network when it is not. If they need it
             stopped for certain, terminating is the action that cannot half-apply.
           */
+          /*
+            ── THE WORDING, REWRITTEN ────────────────────────────────────────────
+            
+            The previous message read: "This card is blocked inside PulsePay straight away. The
+            freeze is still being applied on the card network, so treat the card as still
+            chargeable until this screen shows Frozen. If you need it stopped for certain, delete
+            the card instead."
+            
+            Every fact in it was true and it still read badly, in three specific ways:
+            
+              · It opened on a system boundary ("inside PulsePay", "the card network") that means
+                nothing to the person holding the card.
+              · "treat the card as still chargeable" hands the customer a job. Someone who has just
+                frozen a card they think is compromised is being told to go and worry about it.
+              · It ended by suggesting they delete the card — an irreversible action — as the
+                remedy for a delay of unknown length.
+            
+            What replaces it leads with what IS done, states plainly what is not, says who we are
+            waiting for, and promises no timeframe. That last point is deliberate: the provider
+            accepts the freeze and then leaves the card ACTIVE, so any duration named here would be
+            invented, and "a few minutes" is how "it still isn't frozen" becomes a second report.
+          */
           message: freezing
-            ? 'This card is blocked inside PulsePay straight away. The freeze is still being ' +
-              'applied on the card network, so treat the card as ' +
-              'still chargeable until this screen shows Frozen. ' +
-              'If you need it stopped for certain, delete the card instead.'
-            : 'We\'re unfreezing this card. It is not confirmed yet — reopen this screen in a ' +
-              'moment and it will be settled.',
+            ? 'This card can no longer be used through PulsePay — that part is done.\n\n' +
+              'We are still waiting for your card provider to confirm the freeze on their side. ' +
+              'Until they do, a payment could still go through.\n\n' +
+              'We keep checking, and this screen will show Frozen as soon as it is confirmed. ' +
+              'If you need the card stopped for certain, delete it instead.'
+            : 'You can use this card through PulsePay again.\n\n' +
+              'We are still waiting for your card provider to confirm on their side. Reopen this ' +
+              'screen in a moment and it will be settled.',
         });
         return;
       }
