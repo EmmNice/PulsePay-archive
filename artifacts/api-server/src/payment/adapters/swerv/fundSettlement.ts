@@ -92,8 +92,37 @@ export type FundSettlement =
       /** The status verbatim, for the ledger note and the audit trail. */
       providerStatus: string;
     }
-  | { kind: "failed"; reason: string; providerStatus: string | null }
-  | { kind: "indeterminate"; reason: string; providerStatus: string | null };
+  /**
+   * `failed` and `indeterminate` carry the issuer's identifiers too, when it sent them.
+   *
+   * They used to be dropped on these two branches, and that omission is what made an
+   * unresolved funding unresolvable. Swerv answer a `PROCESSING` fund call with a full
+   * transaction object — PROVIDER VERIFIED 2026-09-09:
+   *
+   *     POST /cards/{id}/fund {"amount":500}
+   *     → 200 {"message":"Card funding is processing",
+   *            "transaction":{"id":"txn_qNCUfMLaQpkuDQt5f5br",
+   *                           "reference":"ref_CtwaxBewswESpHeKjby2",
+   *                           "status":"PROCESSING", …}}
+   *
+   * Without that id and reference, reconciliation can only match a later provider
+   * transaction by amount and time window — which is a guess, and a guess is not something
+   * a refund decision may rest on. With them, verification is deterministic.
+   */
+  | {
+      kind: "failed";
+      reason: string;
+      providerStatus: string | null;
+      providerTransactionId: string | null;
+      providerReference: string | null;
+    }
+  | {
+      kind: "indeterminate";
+      reason: string;
+      providerStatus: string | null;
+      providerTransactionId: string | null;
+      providerReference: string | null;
+    };
 
 function nonEmpty(value: unknown): string | null {
   if (typeof value !== "string") return null;
@@ -114,10 +143,19 @@ export function classifyFundResponse(
   const transaction = envelope?.transaction;
   const rawStatus = nonEmpty(transaction?.status);
 
+  /*
+   * Read once, and carried onto every branch below. An identifier is useful precisely when
+   * the outcome is NOT settled — that is the case somebody has to come back to later.
+   */
+  const providerTransactionId = nonEmpty(transaction?.id);
+  const providerReference = nonEmpty(transaction?.reference);
+
   if (!rawStatus) {
     return {
       kind: "indeterminate",
       providerStatus: null,
+      providerTransactionId,
+      providerReference,
       reason: transaction
         ? "the fund response carried a transaction with no status"
         : "the fund response carried no transaction object",
@@ -129,8 +167,8 @@ export function classifyFundResponse(
   if (status === SWERV_FUND_SETTLED_STATUS) {
     return {
       kind: "settled",
-      providerTransactionId: nonEmpty(transaction?.id),
-      providerReference: nonEmpty(transaction?.reference),
+      providerTransactionId,
+      providerReference,
       providerStatus: status,
     };
   }
@@ -139,6 +177,8 @@ export function classifyFundResponse(
     return {
       kind: "failed",
       providerStatus: status,
+      providerTransactionId,
+      providerReference,
       reason: `the card issuer reported the funding as ${status}`,
     };
   }
@@ -146,6 +186,8 @@ export function classifyFundResponse(
   return {
     kind: "indeterminate",
     providerStatus: status,
+    providerTransactionId,
+    providerReference,
     reason: `the card issuer reported the funding as ${status}, which is not a settled state`,
   };
 }

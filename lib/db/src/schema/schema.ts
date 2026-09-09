@@ -4744,3 +4744,141 @@ export type BillCatalogueProvider = (typeof BILL_CATALOGUE_PROVIDERS)[number];
 /** The categories seeded at first run, matching `CatalogueKind`. */
 export const BILL_CATALOGUE_CATEGORY_CABLE = "cable" as const;
 export const BILL_CATALOGUE_CATEGORY_ELECTRICITY = "electricity" as const;
+
+
+
+// ── Card reconciliation ──────────────────────────────────────────────────────
+
+/**
+ * A recorded disagreement about what a card holds.
+ *
+ * One OPEN row per card, not one per sweep: a drift that persists for a day is one incident
+ * being re-observed, and a row per five-minute pass would bury it in its own repetitions.
+ * `check_count` and `last_checked_at` carry the repetition instead.
+ *
+ * Nothing here resolves itself. `status` moves to RESOLVED only when a human says so, because
+ * every value in this table is evidence that two systems disagree about customer money, and
+ * the mechanism that would "clear" it automatically is the mechanism that caused the incident
+ * this table exists for. See `cards/balanceDrift.ts`.
+ */
+export const cardBalanceDrift = pgTable("card_balance_drift", {
+  id: serial("id").primaryKey(),
+  cardId: text("card_id").notNull(),
+  userId: varchar("user_id").notNull(),
+  /** The issuer that holds the card. Null only for rows predating the provider column. */
+  provider: text("provider"),
+  currency: text("currency").notNull(),
+  /** Every kind found on the latest observation, comma-separated. See `DriftKind`. */
+  kinds: text("kinds").notNull(),
+  severity: text("severity").notNull(),
+  // ── The three figures, as observed. Never adjusted to agree. ───────────────
+  providerBalance: numeric("provider_balance", { precision: 14, scale: 4 }),
+  storedBalance: numeric("stored_balance", { precision: 14, scale: 4 }).notNull(),
+  ledgerBalance: numeric("ledger_balance", { precision: 14, scale: 4 }).notNull(),
+  pendingAmount: numeric("pending_amount", { precision: 14, scale: 4 }),
+  feeTotal: numeric("fee_total", { precision: 14, scale: 4 }),
+  /** Signed differences, stored so a report needs no arithmetic to be legible. */
+  storedMinusProvider: numeric("stored_minus_provider", { precision: 14, scale: 4 }),
+  storedMinusLedger: numeric("stored_minus_ledger", { precision: 14, scale: 4 }),
+  /** Plain-language statement of the disagreement. */
+  detail: text("detail"),
+  /** `virtual_cards.status_synced_at` at detection — when the issuer was last believed. */
+  lastProviderSyncAt: timestamp("last_provider_sync_at"),
+  /** Ids of the card ledger rows in play, for the investigator. Never amounts. */
+  relatedCardTransactionIds: text("related_card_transaction_ids"),
+  /** OPEN | RESOLVED. There is no automatic transition to RESOLVED. */
+  status: text("status").default("OPEN").notNull(),
+  checkCount: integer("check_count").default(1).notNull(),
+  firstDetectedAt: timestamp("first_detected_at").defaultNow().notNull(),
+  lastCheckedAt: timestamp("last_checked_at").defaultNow().notNull(),
+  resolvedAt: timestamp("resolved_at"),
+  resolvedBy: varchar("resolved_by"),
+  resolutionNote: text("resolution_note"),
+}, (t) => [
+  /*
+   * One OPEN incident per card, enforced by the database rather than by a read-then-write.
+   * The sweep runs on an interval and could overlap itself on a slow provider.
+   */
+  uniqueIndex("card_balance_drift_open_idx").on(t.cardId).where(sql`status = 'OPEN'`),
+  index("card_balance_drift_status_idx").on(t.status, t.severity),
+]);
+
+export type CardBalanceDrift = typeof cardBalanceDrift.$inferSelect;
+
+/**
+ * A card funding whose outcome the issuer did not state at the time.
+ *
+ * Written only when the funding call leaves the outcome unresolved — this is a reconciliation
+ * queue, not a second funding ledger. `card_transactions` remains the card's ledger.
+ *
+ * It exists because the indeterminate state previously lived only in a `security_events` row
+ * whose payload was prose: no attempts counter, no provider identifiers, no SLA timestamp,
+ * and nothing a reconciler could claim. Five of those accumulated unresolved.
+ *
+ * Deliberately mirrors `card_withdrawals`, which is the shape that already works for the
+ * other direction. See `cards/fundingVerdict.ts` for the decision rules.
+ */
+export const cardFundingReconciliation = pgTable("card_funding_reconciliation", {
+  id: serial("id").primaryKey(),
+  cardId: text("card_id").notNull(),
+  userId: varchar("user_id").notNull(),
+  provider: text("provider"),
+  /** Amount in the CARD's currency, as instructed to the issuer. */
+  amount: numeric("amount", { precision: 14, scale: 4 }).notNull(),
+  currency: text("currency").notNull(),
+  /** Naira actually debited from the wallet — what a refund would return. */
+  amountNgn: numeric("amount_ngn", { precision: 14, scale: 2 }).notNull(),
+  /** The wallet debit this funding paid for, so a refund is linked, not inferred. */
+  walletTransactionId: integer("wallet_transaction_id"),
+  /**
+   * The issuer's identifiers, when it sent them. These are what make verification
+   * deterministic rather than a match on amount and time — see `fundSettlement.ts`.
+   */
+  providerTransactionId: text("provider_transaction_id"),
+  providerReference: text("provider_reference"),
+  /** The issuer's own words at the time of the call. */
+  providerStatusAtCall: text("provider_status_at_call"),
+  reasonAtCall: text("reason_at_call"),
+  /**
+   * PENDING — awaiting verification.
+   * SETTLED_SUCCESS — the issuer confirmed it applied.
+   * REFUND_REQUIRED — provably did not happen; awaiting an approved refund.
+   * NEEDS_REVIEW — outlived its SLA with no verdict. A human decides.
+   * RESOLVED — closed by a human.
+   */
+  status: text("status").default("PENDING").notNull(),
+  /** The last verdict the provider gave. See `ProviderFundingVerdict`. */
+  providerVerdict: text("provider_verdict"),
+  verdictReason: text("verdict_reason"),
+  attempts: integer("attempts").default(0).notNull(),
+  nextAttemptAt: timestamp("next_attempt_at").defaultNow().notNull(),
+  lastCheckedAt: timestamp("last_checked_at"),
+  lastError: text("last_error"),
+  /** Set once, when the SLA is first breached, so alerting does not repeat forever. */
+  slaBreachedAt: timestamp("sla_breached_at"),
+  /** The `security_events` row raised at the time, so the alert can be closed with the record. */
+  securityEventId: integer("security_event_id"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+  resolvedAt: timestamp("resolved_at"),
+  resolvedBy: varchar("resolved_by"),
+  resolutionNote: text("resolution_note"),
+}, (t) => [
+  /*
+   * The work queue's only hot query: due rows, oldest first. Partial on the non-terminal
+   * states so the index stays small as settled rows accumulate.
+   */
+  index("card_funding_recon_due_idx")
+    .on(t.nextAttemptAt)
+    .where(sql`status IN ('PENDING', 'NEEDS_REVIEW')`),
+  index("card_funding_recon_card_idx").on(t.cardId, t.status),
+  /*
+   * One reconciliation row per issuer transaction id. A redelivery or a retried request that
+   * reuses the identifier must not create a second claim on the same money.
+   */
+  uniqueIndex("card_funding_recon_provider_txn_idx")
+    .on(t.providerTransactionId)
+    .where(sql`provider_transaction_id IS NOT NULL`),
+]);
+
+export type CardFundingReconciliation = typeof cardFundingReconciliation.$inferSelect;

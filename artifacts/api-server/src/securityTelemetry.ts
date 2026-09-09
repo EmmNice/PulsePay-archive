@@ -120,6 +120,37 @@ export type SecurityEventType =
    * the issuer, and no automated path will resolve it.
    */
   | "card_funding_indeterminate"
+  /**
+   * The reconciler established, from the issuer's own record, that a funding did not happen.
+   *
+   * The `card_funding_indeterminate` above says "we do not know". This one says "we asked, and
+   * it is not there" — the difference between a mystery and a debt. Critical because a
+   * customer is provably out of pocket and the wallet is deliberately NOT credited
+   * automatically: returning money still goes through an approved refund, for the same reason
+   * every other refund in this codebase does.
+   */
+  | "card_funding_refund_required"
+  /**
+   * An unresolved funding has outlived its reconciliation SLA with no verdict from the issuer.
+   *
+   * High rather than critical, and the distinction is the point: nothing has been established.
+   * `PROCESSING`, an unreachable issuer and an unclassifiable answer all land here, and none of
+   * them authorises moving money — so this is "a person must look", not "a customer is owed".
+   * Raised once per row, when the SLA is first breached, so a stuck item cannot page anyone
+   * every two minutes forever.
+   */
+  | "card_funding_reconciliation_sla_breached"
+  /**
+   * The issuer and PulsePay disagree about what a card holds.
+   *
+   * Severity is decided per finding rather than fixed here — `cards/balanceDrift.ts` raises
+   * `critical` only for `STORED_ABOVE_PROVIDER`, which is spendable value PulsePay does not
+   * have and the state a withdrawal would be validated against. Every other disagreement is
+   * `high`: wrong, customer-visible, but not a live route to a loss.
+   *
+   * Raised once per incident, not once per sweep.
+   */
+  | "card_balance_drift"
   /*
    * The NSF cron refused to terminate a card because it still held a balance.
    *
@@ -669,6 +700,14 @@ export const SEVERITY_MAP: Record<SecurityEventType, Severity> = {
   profile_change_requested: "low",
   profile_change_approved: "low",
   card_funding_indeterminate: "critical",
+  card_funding_refund_required: "critical",
+  card_funding_reconciliation_sla_breached: "high",
+  /*
+   * The default for the type. `cards/driftSweep.ts` passes an explicit severity per finding —
+   * `critical` when the stored balance exceeds the issuer's, `high` otherwise — so this is the
+   * floor rather than the whole story.
+   */
+  card_balance_drift: "high",
   card_termination_blocked_balance: "high",
   /*
    * Medium, not high: a reveal is a legitimate, expected part of doing support work, and

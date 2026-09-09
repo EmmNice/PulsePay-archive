@@ -43,6 +43,7 @@ import { ensureCreditQuarantineTable } from "./migrate_credit_quarantine";
 import { runPerformanceIndexMigration } from "./migrate_performance_indexes";
 import { runCardFxMigrations } from "./migrate_card_fx";
 import { runSwervMigrations } from "./migrate_swerv";
+import { runCardReconciliationMigrations } from "./migrate_card_reconciliation";
 import { runOnboardingMigrations } from "./migrate_onboarding";
 import { runRevenueMarginMigrations } from "./migrate_revenue_margin";
 import { runFlatPricingMigration } from "./migrate_flat_pricing";
@@ -709,6 +710,22 @@ app.use("/api/", generalApiLimiter);
     await runSwervMigrations();
   } catch (e) {
     logger.error({ err: e }, "Swerv/multi-issuer migration FAILED — Swerv card issuance will not work");
+  }
+  /*
+   * Card balance drift + card funding reconciliation tables.
+   *
+   * Non-fatal, and for the opposite reason to a money table: these hold findings ABOUT money,
+   * not money. Without them both sweeps degrade to logging and the system behaves as it did
+   * before they existed — a loss of visibility. Refusing to boot would turn that into an
+   * outage, which is a worse answer to the same fault.
+   */
+  try {
+    await runCardReconciliationMigrations();
+  } catch (e) {
+    logger.error(
+      { err: e },
+      "Card reconciliation migration FAILED — balance drift detection and funding reconciliation will not record",
+    );
   }
   /*
    * Staged onboarding columns + contact_verifications, and the backfill that puts

@@ -418,10 +418,13 @@ describe("USD card funding takes the money before it funds the card", () => {
   });
 
   it("refunds the customer when the issuer refuses after we have taken the money", () => {
-    // Window widened from 2500: the indeterminate guard asserted below now sits between the
-    // issuer call and the refund, which is the whole point of it.
+    // Window widened from 2500, then to 6000, now to 8000. Each time for the same reason and
+    // it is worth stating rather than just bumping: what sits between the issuer call and the
+    // refund keeps growing because that gap IS the indeterminate handling. It now also
+    // enqueues the funding for reconciliation (`recordIndeterminateFunding`), which is what
+    // finally resolves the state this test's sibling below protects.
     const issuerIdx = routes.indexOf("cardAdapter.fundCardUsdAtIssuer");
-    const after = routes.slice(issuerIdx, issuerIdx + 6000);
+    const after = routes.slice(issuerIdx, issuerIdx + 8000);
     expect(after).toMatch(/creditWallet/);
     expect(after).toMatch(/ISSUER_REFUSED/);
     // And the case where the refund ITSELF fails is reported distinctly, because
