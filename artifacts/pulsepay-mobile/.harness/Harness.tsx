@@ -189,9 +189,11 @@ function CardPinStepBody() {
               ]}
               showsVerticalScrollIndicator={false}
             >
+              {/* `onBack` mirrors card-detail's `goBack`, which every one of its six sites passes. */}
               <PinStepUp
                 summary="Move $1.00 from your card ending 6637 to your wallet — ₦1,379.00."
                 onComplete={() => {}}
+                onBack={() => {}}
                 biometricScope="card_withdraw"
               />
             </ScrollView>
@@ -223,11 +225,18 @@ function PinPaymentScene() {
           style={{ width: PHONE.width, height: PHONE.height, position: 'relative', overflow: 'hidden' }}
         >
           <View style={{ flex: 1 }}>
-            {/* Exactly the props app/cable.tsx passes at `scheduleStep === 'pin'`. */}
+            {/*
+              Exactly the props app/cable.tsx passes at `scheduleStep === 'pin'` — including
+              `onBack`, which it now does. The scene omitted it while the screen omitted it too, so
+              the render showed a header with no arrow and that looked like the intended design. It
+              is the reported defect, and a scene that quietly disagrees with its screen is how a
+              render stops being evidence.
+            */}
             <PinStepUp
               summary="Repeat DStv DStv Padi every 2 weeks"
               note="First payment 23 September. Nothing is charged today."
               onComplete={() => {}}
+              onBack={() => {}}
             />
           </View>
         </View>

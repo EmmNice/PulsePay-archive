@@ -1,6 +1,8 @@
 import React from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { useEffect, useRef } from 'react';
+import { Animated, Pressable, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { Feather } from '@expo/vector-icons';
+import * as Haptics from 'expo-haptics';
 import { useColors } from '@/hooks/useColors';
 
 /**
@@ -55,6 +57,62 @@ import { useColors } from '@/hooks/useColors';
 
 export const PIN_LENGTH = 4;
 
+/** How far the boxes travel each way when a PIN is rejected. */
+const SHAKE_DISTANCE = 9;
+
+/**
+ * The header every PIN prompt wears: a back arrow, the words ENTER PIN, and a spacer.
+ *
+ * ## Why it lives here rather than in each prompt
+ *
+ * Because it did live in each prompt, and that is what the seventh report was about. `CheckoutSheet`
+ * drew this row inline; `PinStepUp` drew a tinted card with a shield icon instead. The keypads below
+ * them were byte-identical and the screens still read as two different products.
+ *
+ * Exported from the keypad's own module so the header and the keys cannot be separated. Anything that
+ * asks for a PIN gets both, from one definition.
+ *
+ * ## The back arrow, and iOS
+ *
+ * Android users have a system back gesture and a hardware-ish back button, so a missing arrow is
+ * survivable there. On iOS there is neither: a full-screen PIN step with no arrow and no visible way
+ * out is a dead end, and the customer's only move is to kill the app. Reported as "some pad no back
+ * arrow".
+ *
+ * So `onBack` is drawn whenever a caller can honour it, and the spacer keeps ENTER PIN optically
+ * centred whether or not it is. A gate is the one place it is deliberately absent — `SectionPinGate`
+ * has no previous step, and its way out is the tab bar, which is why it is not a modal.
+ */
+export function PinPromptHeader({
+  onBack,
+  testID = 'pin-back',
+}: {
+  onBack?: () => void;
+  testID?: string;
+}) {
+  const colors = useColors();
+  return (
+    <View style={styles.header}>
+      {onBack ? (
+        <TouchableOpacity
+          onPress={onBack}
+          hitSlop={14}
+          accessibilityRole="button"
+          accessibilityLabel="Back"
+          testID={testID}
+        >
+          <Feather name="arrow-left" size={20} color={colors.mutedForeground} />
+        </TouchableOpacity>
+      ) : (
+        <View style={{ width: 20 }} />
+      )}
+      <Text style={[styles.headerTitle, { color: colors.mutedForeground }]}>Enter PIN</Text>
+      <View style={{ width: 20 }} />
+    </View>
+  );
+}
+
+
 export function PinKeypad({
   value,
   onChange,
@@ -74,8 +132,70 @@ export function PinKeypad({
 }) {
   const colors = useColors();
 
+  /**
+   * The horizontal shake on a rejected PIN, keyed on the ATTEMPT and not on the message.
+   *
+   * Driven from inside the keypad rather than from a callback, so every caller gets it without
+   * remembering to ask. `useNativeDriver` because a transform is exactly what the native driver
+   * exists for; a JS-driven shake on a mid-range Android stutters, and a stuttering error animation
+   * reads as the app malfunctioning rather than as the PIN being wrong.
+   *
+   * ## Why this is NOT `useEffect(..., [error])`
+   *
+   * It was, and that version shook exactly once per session. `describePinOutcome` resolves
+   * `WRONG_PIN` through `CODE_MESSAGES`, which is the SAME CONSTANT SENTENCE on every attempt — so
+   * on the second consecutive wrong PIN the `error` string does not change, the effect does not
+   * re-run, and the customer gets no shake and no buzz on the attempt where they most need to know
+   * something happened.
+   *
+   * `CheckoutSheet` had already been bitten by precisely this and says so at length: keying a
+   * rejection on the copy meant a screen that appended "2 tries left" behaved differently from one
+   * that did not. That accident is the proof of the mechanism, and repeating the mistake one
+   * component lower would have been worse, because here it is shared by every prompt.
+   *
+   * So the trigger is the observable fact of a rejection: the caller clears the digits when a PIN
+   * comes back wrong, so a full PIN collapsing to an empty one WHILE an error is showing is an
+   * attempt that just failed. That signal is per-attempt by construction, needs nothing new from
+   * nine callers, and cannot be broken by an edit to a sentence.
+   *
+   * The digits are cleared by the CALLER, not here. This component is controlled, so clearing its
+   * own input would fight the parent for ownership of it.
+   */
+  const shake = useRef(new Animated.Value(0)).current;
+  const previousLength = useRef(value.length);
+
+  useEffect(() => {
+    const wasFull = previousLength.current >= PIN_LENGTH;
+    previousLength.current = value.length;
+    /* A rejection is: an error is showing, and a complete PIN has just been emptied. */
+    if (!error || !wasFull || value.length !== 0) return;
+    void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});
+    Animated.sequence([
+      Animated.timing(shake, { toValue: -SHAKE_DISTANCE, duration: 45, useNativeDriver: true }),
+      Animated.timing(shake, { toValue: SHAKE_DISTANCE, duration: 55, useNativeDriver: true }),
+      Animated.timing(shake, { toValue: -SHAKE_DISTANCE * 0.6, duration: 50, useNativeDriver: true }),
+      Animated.timing(shake, { toValue: SHAKE_DISTANCE * 0.4, duration: 45, useNativeDriver: true }),
+      Animated.timing(shake, { toValue: 0, duration: 45, useNativeDriver: true }),
+    ]).start();
+  }, [value, error, shake]);
+
   const press = (key: string) => {
     if (disabled) return;
+    /*
+     * A light tap per digit, and it is `void`ed with a catch.
+     *
+     * `expo-haptics` rejects on a device with no vibrator and on a simulator. An unhandled rejection
+     * inside a key handler would surface as a red screen in development and a silent crash report in
+     * production — over a vibration. The keypad must work on a phone that cannot buzz.
+     */
+    /*
+     * Medium for a digit, Light for delete — the weighting `CheckoutSheet` used before this keypad
+     * absorbed it, and worth keeping rather than flattening to one intensity. Entering a digit is the
+     * committing action and should feel more substantial than taking one back.
+     */
+    void Haptics.impactAsync(
+      key === 'del' ? Haptics.ImpactFeedbackStyle.Light : Haptics.ImpactFeedbackStyle.Medium,
+    ).catch(() => {});
     if (key === 'del') {
       onChange(value.slice(0, -1));
       return;
@@ -118,7 +238,7 @@ export function PinKeypad({
         behind a filled box. `pinPromptsAreIdentical.test.ts` compares the two so they
         cannot drift apart again.
       */}
-      <View style={styles.boxes}>
+      <Animated.View style={[styles.boxes, { transform: [{ translateX: shake }] }]}>
         {Array.from({ length: PIN_LENGTH }).map((_, i) => {
           const filled = i < value.length;
           return (
@@ -136,7 +256,7 @@ export function PinKeypad({
             </View>
           );
         })}
-      </View>
+      </Animated.View>
 
       {error ? (
         <Text style={[styles.error, { color: colors.destructive }]} testID={`${testIDPrefix}-error`}>
@@ -208,19 +328,50 @@ const styles = StyleSheet.create({
   },
   boxDot: { width: 12, height: 12, borderRadius: 6 },
   error: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 12.5, textAlign: 'center' },
-  keypad: { gap: 10 },
+
+  /* ── The shared header, so it cannot be separated from the keys ─────────────── */
+  header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  headerTitle: {
+    fontFamily: 'PlusJakartaSans_600SemiBold',
+    fontSize: 13,
+    letterSpacing: 0.3,
+    textTransform: 'uppercase',
+  },
+
+  /*
+   * ── CIRCULAR KEYS ───────────────────────────────────────────────────────────
+   *
+   * They were `flex: 1` rounded rectangles, 56 tall with a 16 radius — so each key was as wide as a
+   * third of the panel, roughly 100×56. A wide, squat, rounded rectangle is what a calculator looks
+   * like. Every tier-one banking app draws a circle, and the reason is not fashion: a circle has no
+   * orientation, so a 3×4 grid of them reads as a keypad at a glance, where a grid of wide rectangles
+   * reads as a list of buttons.
+   *
+   * `width` is fixed rather than flexed, which is what makes the circle a circle — a flexed width
+   * with a fixed height cannot be one, and `borderRadius: 999` on a rectangle produces a stadium.
+   *
+   * 76pt across, and that number is the constraint rather than a preference: three keys plus two 18pt
+   * gaps is 264pt, inside the 350pt a 390pt-wide phone leaves after the sheet's own 20pt padding, and
+   * comfortably clear of the 44pt minimum touch target on both platforms. The row is centred, so the
+   * remaining space becomes symmetric margin instead of stretching the keys.
+   */
+  keypad: { gap: 18, marginTop: 4 },
   /* Dimmed rather than unmounted while a PIN is checked, so the sheet does not resize. */
   keypadDisabled: { opacity: 0.45 },
-  keyRow: { flexDirection: 'row', gap: 10 },
+  keyRow: { flexDirection: 'row', gap: 18, justifyContent: 'center' },
   key: {
-    flex: 1,
-    height: 56,
-    borderRadius: 16,
+    width: 76,
+    height: 76,
+    borderRadius: 38,
     borderWidth: StyleSheet.hairlineWidth,
     alignItems: 'center',
     justifyContent: 'center',
   },
   /* Same footprint as a key, so the bottom row stays aligned with the three above it. */
-  keySpacer: { flex: 1, height: 56 },
-  keyText: { fontFamily: 'Outfit_600SemiBold', fontSize: 23 },
+  keySpacer: { width: 76, height: 76 },
+  /*
+   * 26pt, up from 23. A larger circle carries a larger numeral; at 23 the digits floated in the
+   * middle of a 76pt key and the whole grid looked underset.
+   */
+  keyText: { fontFamily: 'Outfit_600SemiBold', fontSize: 26 },
 });

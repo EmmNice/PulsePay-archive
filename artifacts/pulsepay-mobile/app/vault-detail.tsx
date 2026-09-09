@@ -485,6 +485,8 @@ export default function VaultDetailScreen() {
             <PinStepUp
               summary={`Move ${formatNaira(depositValue)} from your wallet into this vault.`}
               onComplete={handleDeposit}
+              /* Back to the amount, not out of the flow — `goBack` keeps what they typed. */
+              onBack={goBack}
               error={pinError}
               loading={loading}
             />
@@ -592,6 +594,7 @@ export default function VaultDetailScreen() {
               summary={`Move ${formatNaira(quote?.payout ?? 0)} from this vault to your wallet.`}
               note={`Arrives in about ${holdMinutes} minutes — cancellable until then.`}
               onComplete={handleWithdraw}
+              onBack={goBack}
               error={pinError}
               loading={loading}
             />

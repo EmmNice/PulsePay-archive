@@ -43,6 +43,8 @@ const strip = (s: string) =>
   s.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\{\/\*[\s\S]*?\*\/\}/g, '').replace(/^\s*\/\/.*$/gm, '');
 
 const TRANSFER = read('app/send-external.tsx');
+/** The one keypad every prompt renders. Its grid, its length test and its haptics live here. */
+const KEYPAD = read('components/PinKeypad.tsx');
 const DATA = read('app/data-plans.tsx');
 const ELEC = read('app/electricity.tsx');
 const CABLE = read('app/cable.tsx');
@@ -453,8 +455,14 @@ describe('5. every payment is authorised in one sheet', () => {
      */
     expect(SHEET).not.toMatch(/TextInput/);
     expect(SHEET).not.toMatch(/KeyboardAvoidingView/);
-    expect(SHEET).toMatch(/\['1', '2', '3'\]/);
-    expect(SHEET).toMatch(/PIN_LENGTH/);
+    /*
+     * The grid itself now lives in `PinKeypad`, which this sheet renders. It used to be a private copy
+     * here — and the copy was the substance of seven "the PIN looks different" reports, so its absence
+     * is the fix rather than a regression. The property is unchanged and is asserted where the keys are.
+     */
+    expect(SHEET).toMatch(/<PinKeypad/);
+    expect(KEYPAD).toMatch(/\['1', '2', '3'\]/);
+    expect(KEYPAD).toMatch(/PIN_LENGTH/);
   });
 
   it('offers biometrics inside the PIN step, with the PIN always available', () => {
@@ -463,6 +471,8 @@ describe('5. every payment is authorised in one sheet', () => {
   });
 
   it('submits on the fourth digit rather than needing a confirm tap', () => {
-    expect(SHEET).toMatch(/next\.length === PIN_LENGTH/);
+    // Moved with the keypad. `CheckoutSheet` hands it `onComplete`; the keypad decides when.
+    expect(KEYPAD).toMatch(/next\.length === PIN_LENGTH/);
+    expect(SHEET).toMatch(/onComplete=\{onComplete\}/);
   });
 });

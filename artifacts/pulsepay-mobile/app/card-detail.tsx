@@ -1463,6 +1463,7 @@ export default function CardDetailScreen() {
                     : `Fund your card with ₦${fundNgn.toLocaleString('en-NG')}.`
                 }
                 onComplete={(pin) => submitFund(pin)}
+                onBack={goBack}
                 biometricScope="card_fund"
                 onBiometricAuthorized={(nonce) => submitFund(undefined, nonce)}
                 error={pinError}
@@ -1477,6 +1478,7 @@ export default function CardDetailScreen() {
                 summary={`Show the full number, expiry and CVV for your card ending ${last4}.`}
                 note="Your card details are shown once and are not stored on this device."
                 onComplete={(pin) => submitReveal(pin)}
+                onBack={goBack}
                 biometricScope="card_reveal"
                 onBiometricAuthorized={(nonce) => submitReveal(undefined, nonce)}
                 error={pinError}
@@ -1689,6 +1691,7 @@ export default function CardDetailScreen() {
               <PinStepUp
                 summary={describeControlChange(pendingControls, last4)}
                 onComplete={(pin) => submitControls(pin)}
+                onBack={goBack}
                 biometricScope="card_fund"
                 onBiometricAuthorized={(nonce) => submitControls(undefined, nonce)}
                 error={pinError}
@@ -1706,6 +1709,7 @@ export default function CardDetailScreen() {
                     : `Move ${formatCardAmount(withdrawAmountNum, card?.currency ?? 'NGN')} from your card ending ${last4} to your wallet.`
                 }
                 onComplete={(pin) => submitWithdraw(pin)}
+                onBack={goBack}
                 biometricScope="card_withdraw"
                 onBiometricAuthorized={(nonce) => submitWithdraw(undefined, nonce)}
                 error={pinError}
@@ -1987,6 +1991,13 @@ export default function CardDetailScreen() {
                     summary={`Set the card PIN for your card ending ${last4}.`}
                     note="Your transaction PIN authorises the change. The card PIN you just chose is what you'll use at ATMs and POS."
                     onComplete={submitCardPin}
+                    /*
+                     * Steps BACK to the confirm stage rather than abandoning the flow — `goBack`
+                     * already encodes that, and it matters here more than anywhere: the customer has
+                     * chosen and re-typed a card PIN by this point, and throwing it away because they
+                     * wanted to check the previous screen would be its own bug report.
+                     */
+                    onBack={goBack}
                     error={pinError}
                     loading={busy}
                     attemptsLeft={attemptsLeft}
@@ -2386,6 +2397,7 @@ export default function CardDetailScreen() {
                       : 'Terminating does not move funds. Withdraw any balance first.'
                   }
                   onComplete={(pin) => submitTerminate(pin)}
+                  onBack={goBack}
                   biometricScope="card_terminate"
                   onBiometricAuthorized={(nonce) => submitTerminate(undefined, nonce)}
                   error={pinError}

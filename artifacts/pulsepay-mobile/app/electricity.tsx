@@ -435,7 +435,8 @@ export default function ElectricityScreen() {
     return (
       <ScheduleResult
         summary={`${disco ?? 'electricity'} meter ${meterNumber}`}
-        amount={parseFloat(amount || '0')}
+        /* The same total the banner and the button quoted — see the note on the toggle. */
+        amount={payableTotal ?? parseFloat(amount || '0')}
         firstPayment={
           firstPaymentAt ? describeDate(firstPaymentAt) : describeFirstRenewal(new Date(), autoRenewFrequency)
         }
@@ -464,6 +465,8 @@ export default function ElectricityScreen() {
           firstPaymentAt ? describeDate(firstPaymentAt) : describeFirstRenewal(new Date(), autoRenewFrequency)
         }. Nothing is charged today.`}
         onComplete={(pin) => void submitSchedule(pin)}
+        /* Back to the form, keeping the meter and the amount — see the same note in cable.tsx. */
+        onBack={() => setScheduleStep('idle')}
         biometricScope="transfer"
         onBiometricAuthorized={(nonce) => void submitSchedule(undefined, nonce)}
         error={scheduleError}
@@ -661,7 +664,12 @@ export default function ElectricityScreen() {
           onToggle={setAutoRenew}
           frequency={autoRenewFrequency}
           onFrequencyChange={setAutoRenewFrequency}
-          amount={parseFloat(amount || '0')}
+          /*
+           * The TOTAL, matching cable. `parseFloat(amount)` is what the customer typed — the units
+           * they are buying — and the wallet is debited that plus the convenience fee every period.
+           * A recurring banner quoting the pre-fee figure understates a standing instruction.
+           */
+          amount={payableTotal ?? parseFloat(amount || '0')}
           firstRenewal={describeFirstRenewal(new Date(), autoRenewFrequency)}
           startMode={autoRenewStart}
           onStartModeChange={setAutoRenewStart}
@@ -731,7 +739,11 @@ export default function ElectricityScreen() {
                    * produced a button promising a MONTHLY debit — the wrong commitment on the
                    * control that authorises it.
                    */
-                  `Schedule ₦${parseFloat(amount || '0').toLocaleString()} ${cadenceShort(autoRenewFrequency)}`
+                  /*
+                   * The total, like cable's. The typed amount is the units bought; the debit is that
+                   * plus the fee, and the button is the control that commits to it.
+                   */
+                  `Schedule ₦${(payableTotal ?? parseFloat(amount || '0')).toLocaleString()} ${cadenceShort(autoRenewFrequency)}`
                 : 'Enter an amount to schedule'
               : payableTotal !== null
                 ? `Pay ₦${payableTotal.toLocaleString()}`
