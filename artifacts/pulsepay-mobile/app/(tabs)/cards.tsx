@@ -300,7 +300,7 @@ export default function CardsScreen() {
               tone="warning"
               title={`${formatCardAmount(recovery.outstandingNgn, 'NGN')} to settle`}
               message={
-                'A card withdrawal was reversed by the issuer after it had been paid to your wallet. ' +
+                'A card withdrawal was reversed after it had been paid to your wallet. ' +
                 'Outgoing payments are paused until it is settled — add money and we will recover it ' +
                 'automatically, then everything returns to normal.'
               }

@@ -177,9 +177,83 @@ describe('the card section gate uses the shared prompt, not one of its own', () 
 describe('the gate prompt sits in the same sheet chrome as a transfer', () => {
   const STEP_UP = read('components/PinStepUp.tsx');
 
-  it('asks for the sheet presentation', () => {
-    const gate = codeOnly(read('components/SectionPinGate.tsx'));
-    expect(gate).toMatch(/presentation="sheet"/);
+  it('does not have to ask for the sheet, because there is nothing else', () => {
+    /*
+     * This asserted `presentation="sheet"` on the gate. The prop is gone.
+     *
+     * The sixth filing of this report — "use the one thats on transfer for all pin on the platform" —
+     * was against the six PIN prompts in `app/card-detail.tsx`, which were all still the top-aligned
+     * `inline` layout because that was the DEFAULT and each earlier fix had moved one caller instead
+     * of the default. So `inline` was deleted rather than re-pointed: the sheet is not the default
+     * now, it is the only layout.
+     *
+     * Asserted as the ABSENCE of the escape hatch. An enum with one legitimate value is a prop that
+     * exists to be set wrongly, and re-adding it is the one change that could bring the old
+     * appearance back to a single screen without anything else failing.
+     */
+    const stepUp = codeOnly(STEP_UP);
+    expect(stepUp, 'the presentation prop is back — the old inline layout can return with it')
+      .not.toMatch(/presentation\??:/);
+    expect(stepUp, 'an inline branch is back in PinStepUp').not.toMatch(/'inline'/);
+    expect(stepUp, 'PinStepUp draws its own ScrollView again').not.toMatch(/<ScrollView/);
+
+    for (const caller of [
+      'components/SectionPinGate.tsx',
+      'app/cable.tsx',
+      'app/electricity.tsx',
+      'app/card-detail.tsx',
+      'app/vault-detail.tsx',
+    ] as const) {
+      expect(codeOnly(read(caller)), `${caller} still passes a presentation`).not.toMatch(
+        /presentation=/,
+      );
+    }
+  });
+
+  /**
+   * The other half of that fix, and the half that is easy to forget.
+   *
+   * The sheet anchors its panel with `flexGrow` on the space above it, so it needs a parent with real
+   * height. A `ScrollView`'s content container has none — it collapses to its children. So dropping
+   * the `inline` layout would have achieved nothing on `card-detail` and `vault-detail`, whose PIN
+   * steps render inside one: the panel would have sat directly under the summary, mid-screen, which
+   * is visually the very layout being removed.
+   *
+   * Measured in the render harness (`HARNESS_SCENE=pin-scrollview`) as well as asserted here: with
+   * the fix, the `0` key's bottom edge lands at 778pt of an 844pt frame in BOTH the ScrollView screen
+   * and a pushed route, with an identical 66pt gap beneath it.
+   */
+  it('the screens that render the PIN inside a ScrollView give it the viewport', () => {
+    for (const screen of ['app/card-detail.tsx', 'app/vault-detail.tsx'] as const) {
+      const src = read(screen);
+      const code = codeOnly(src);
+      expect(code, `${screen} has no pinStepContent style`).toMatch(/pinStepContent/);
+      expect(
+        code,
+        `${screen} must apply pinStepContent to the ScrollView's contentContainerStyle, or the ` +
+          'sheet has no height to push against and the panel floats mid-screen',
+      ).toMatch(/contentContainerStyle=\{\[[\s\S]{0,400}?pinStepContent/);
+
+      // The style itself has to actually grow. `padding: 0` alone would not anchor anything.
+      const grows =
+        /pinStepContent: \{[^}]*flexGrow: 1/.test(src) ||
+        // vault-detail already carries flexGrow on the base `content` style it composes with.
+        (/content: \{[^}]*flexGrow: 1/.test(src) && /pinStepContent: \{/.test(src));
+      expect(grows, `${screen}: the PIN step container does not grow to the viewport`).toBe(true);
+    }
+  });
+
+  it('card-detail decides it is a PIN step from the mode, not a separate flag', () => {
+    /*
+     * Six PIN modes on one screen. A hand-maintained boolean would be one more thing to keep in step
+     * with `setMode`, and missing it on one mode restores the old layout on exactly one screen —
+     * which is how this defect survived five fixes.
+     */
+    const code = codeOnly(read('app/card-detail.tsx'));
+    expect(code).toMatch(/const isPinStep\s*=/);
+    expect(code, 'isPinStep should be derived from the mode name').toMatch(
+      /mode\.endsWith\('-pin'\)/,
+    );
   });
 
   it('rounds its top corners by the same radius as CheckoutSheet', () => {
@@ -434,17 +508,43 @@ describe('one PIN prompt, two declared contexts', () => {
     expect(gate, 'SectionPinGate must declare itself a gate').toMatch(/sheetContext="gate"/);
   });
 
-  it('the schedule screens take the default, so their PIN is a payment PIN', () => {
+  it('every screen but the card gate takes the default payment context', () => {
     /*
      * Stated as an absence, which is the only way to state it: the whole fix is that these screens
      * ask for nothing special. A future edit that "helpfully" passes `sheetContext="gate"` here —
      * because a PIN feels like a lock — would restore the padlock and the dead space together.
+     *
+     * `card-detail` and `vault-detail` joined this list when `inline` was removed. Their PIN prompts
+     * are payment prompts: the customer walked into the screen and filled a form in, so there is no
+     * "failed to load" impression for a padlock to correct, and there is no tab bar to clear.
      */
-    for (const screen of ['app/cable.tsx', 'app/electricity.tsx'] as const) {
+    for (const screen of [
+      'app/cable.tsx',
+      'app/electricity.tsx',
+      'app/card-detail.tsx',
+      'app/vault-detail.tsx',
+    ] as const) {
       const src = codeOnly(read(screen));
-      expect(src, `${screen} renders the sheet PIN`).toMatch(/presentation="sheet"/);
+      expect(src, `${screen} renders PinStepUp`).toMatch(/<PinStepUp/);
       expect(src, `${screen} must not opt into the gate chrome`).not.toMatch(/sheetContext/);
     }
+  });
+
+  it('no money-authorising screen asks for a PIN with a bare PinPad any more', () => {
+    /*
+     * `app/vault-detail.tsx` did — `<PinPad label="Enter PIN to deposit">` inside an amount card,
+     * mid-scroll — for both the deposit and the withdrawal. That was a FOURTH distinct appearance of
+     * the transaction PIN, on a screen that moves real money, and it is squarely inside "all pin on
+     * the platform".
+     *
+     * `PinPad` is still correct where a PIN is being CHOSEN rather than used to authorise: `(auth)/
+     * pin-setup.tsx` creating one, and `card-detail`'s card-PIN steps picking a POS PIN. Those are
+     * form fields, not approvals, so this checks the two authorising screens specifically rather than
+     * banning the component.
+     */
+    const vault = codeOnly(read('app/vault-detail.tsx'));
+    expect(vault, 'vault-detail still authorises with a bare PinPad').not.toMatch(/<PinPad/);
+    expect(vault).toMatch(/<PinStepUp/);
   });
 });
 

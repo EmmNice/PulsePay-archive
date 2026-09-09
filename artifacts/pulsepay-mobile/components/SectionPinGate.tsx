@@ -152,7 +152,6 @@ export function SectionPinGate({
         error={error}
         loading={busy}
         attemptsLeft={attemptsLeft}
-        presentation="sheet"
         /*
           `sheetContext="gate"` — the two things only a gate needs, now that the schedule flow
           shares this presentation. It keeps the lock mark in the empty area above the panel (there

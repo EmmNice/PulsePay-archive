@@ -760,7 +760,7 @@ export default function CreateCardScreen() {
             <Feather name="map-pin" size={16} color={colors.warning} />
             <Text style={[styles.noticeText, { color: colors.foreground }]}>
               {postcodeIsTheOnlyGap
-                ? 'One last thing: your card provider needs your postcode. Tap to add it — it takes a second.'
+                ? 'One last thing: we need your postcode. Tap to add it — it takes a second.'
                 : (detailsQ.data?.message ??
                   'We need a little more detail on your profile before we can issue a USD card. Tap to add it.')}
             </Text>
@@ -780,8 +780,8 @@ export default function CreateCardScreen() {
           >
             <ActivityIndicator size="small" color={colors.primary} />
             <Text style={[styles.noticeText, { color: colors.foreground }]}>
-              We're setting up your card profile with our card provider. This usually takes a
-              minute — you don't need to do anything, and this screen will update itself.
+              We're setting up your card profile. This usually takes a minute — you don't need to
+              do anything, and this screen will update itself.
             </Text>
           </View>
         )}
@@ -935,8 +935,8 @@ export default function CreateCardScreen() {
               What's your postcode?
             </Text>
             <Text style={[styles.postcodeBody, { color: colors.mutedForeground }]}>
-              Our card provider requires a postcode before it can issue your card. Six digits,
-              for your area rather than your street — and we'll only ask once.
+              We need a postcode before we can issue your card. Six digits, for your area rather
+              than your street — and we'll only ask once.
             </Text>
             <FormInput
               label="Postcode"
