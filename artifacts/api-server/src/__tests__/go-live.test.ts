@@ -112,15 +112,54 @@ describe("the readiness report exposes go-live blockers", () => {
       PSB_VAS_BASE_URL: "https://vas.9psb.com.ng",
       SWERV_BASE_URL: "https://api.swervpay.co",
       FLW_BASE_URL: "https://api.flutterwave.com",
+      VTPASS_BASE_URL: "https://vtpass.com",
       NODE_ENV: "production",
     }), NO_PROVIDERS);
     expect(r.providerUrlWarnings).toEqual([]);
   });
 
-  it("does not warn about a variable that is simply unset", () => {
-    // Unset is handled by the boot refusal, which is a hard error rather than a
-    // warning. Reporting it twice in two different ways would be noise.
-    expect(providerUrlWarnings(env({ NODE_ENV: "production" }))).toEqual([]);
+  /*
+   * ── THIS TEST USED TO ASSERT THE BLIND SPOT ──────────────────────────────────
+   *
+   * It read: "does not warn about a variable that is simply unset", justified with "unset is handled
+   * by the boot refusal, which is a hard error rather than a warning."
+   *
+   * That justification is true for `PSB_BASE_URL`, which resolves through `resolveProviderBaseUrl`
+   * and genuinely throws in production when unset. It is FALSE for `SWERV_BASE_URL` and
+   * `VTPASS_BASE_URL`, whose `PaymentConfig` getters are bare
+   * `process.env.X ?? "https://sandbox…"` expressions that never reach that guard. For those, unset
+   * does not refuse to boot — it silently selects a sandbox.
+   *
+   * The consequence in production: `SWERV_BASE_URL` was unset, every card call went to
+   * `sandbox.swervpay.co`, and readiness reported the card checks as configured with the only warning
+   * naming PSB. Verified against the live provider — the production credentials authenticate against
+   * the sandbox host and return the customer's card with a balance matching our database, while
+   * `api.swervpay.co` answers "failed to authenticate".
+   *
+   * So the rule is now about the EFFECTIVE url rather than the set one, and the distinction the old
+   * test was reaching for is preserved explicitly below.
+   */
+  it("stays silent for an unset variable whose absence genuinely refuses to boot", () => {
+    // PSB has no fallback: unset resolves to "" and `resolveProviderBaseUrl` throws on first use.
+    // Warning here as well would be the same problem reported twice, which is noise.
+    const warnings = providerUrlWarnings(env({
+      NODE_ENV: "production",
+      SWERV_BASE_URL: "https://api.swervpay.co",
+      VTPASS_BASE_URL: "https://vtpass.com",
+    }));
+    expect(warnings.some((w) => w.includes("PSB_BASE_URL"))).toBe(false);
+    expect(warnings.some((w) => w.includes("PSB_VAS_BASE_URL"))).toBe(false);
+  });
+
+  it("WARNS about an unset variable that silently falls back to a sandbox", () => {
+    const warnings = providerUrlWarnings(env({
+      NODE_ENV: "production",
+      PSB_BASE_URL: "https://waas.9psb.com.ng",
+      PSB_VAS_BASE_URL: "https://vas.9psb.com.ng",
+    }));
+    // Both card issuing and bills default to sandbox hosts with no production guard.
+    expect(warnings.some((w) => /SWERV_BASE_URL.*NOT SET/.test(w))).toBe(true);
+    expect(warnings.some((w) => /VTPASS_BASE_URL.*NOT SET/.test(w))).toBe(true);
   });
 
   it("checks every provider, not just 9PSB", () => {
@@ -129,8 +168,10 @@ describe("the readiness report exposes go-live blockers", () => {
       PSB_VAS_BASE_URL: "https://sandbox.9psb.com",
       SWERV_BASE_URL: "https://sandbox.swervpay.co",
       FLW_BASE_URL: "http://api.flutterwave.com",
+      // VTPass was missing from the checked list entirely while defaulting to sandbox.vtpass.com.
+      VTPASS_BASE_URL: "https://sandbox.vtpass.com",
     }));
-    expect(warnings).toHaveLength(4);
+    expect(warnings).toHaveLength(5);
   });
 });
 

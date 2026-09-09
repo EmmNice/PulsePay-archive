@@ -159,13 +159,39 @@ describe("a sandbox provider host is blocking in production", () => {
   });
 
   it("passes when every provider host is live", () => {
+    /*
+     * `SWERV_BASE_URL` and `VTPASS_BASE_URL` must now be set explicitly for this to pass, and that is
+     * the point of the change rather than an inconvenience: both have bare sandbox defaults in
+     * `PaymentConfig` that never reach `resolveProviderBaseUrl`'s production refusal, so leaving them
+     * unset is a deployment talking to a test system. Production had exactly that for Swerv.
+     */
     const r = computeReadiness(
-      prodEnv({ PSB_BASE_URL: LIVE, PSB_VAS_BASE_URL: LIVE }),
+      prodEnv({
+        PSB_BASE_URL: LIVE,
+        PSB_VAS_BASE_URL: LIVE,
+        SWERV_BASE_URL: "https://api.swervpay.co/api/v1",
+        VTPASS_BASE_URL: "https://vtpass.com",
+      }),
       flags({ psbVasEnabled: true }),
     );
     expect(r.providerUrlWarnings).toEqual([]);
     expect(r.checks.providerHostsLive.configured).toBe(true);
     expect(blockingChecks(r)).not.toContain("providerHostsLive");
+  });
+
+  it("blocks when the card issuer's URL is merely absent", () => {
+    /*
+     * The production state as found. Nothing was set to a sandbox — the variable was simply missing,
+     * and the code supplied `https://sandbox.swervpay.co/api/v1` for it. Before this change readiness
+     * reported `providerHostsLive` as the single PSB warning and never mentioned cards.
+     */
+    const r = computeReadiness(
+      prodEnv({ PSB_BASE_URL: LIVE, PSB_VAS_BASE_URL: LIVE, VTPASS_BASE_URL: "https://vtpass.com" }),
+      flags({ psbVasEnabled: true }),
+    );
+    expect(r.checks.providerHostsLive.configured).toBe(false);
+    expect(blockingChecks(r)).toContain("providerHostsLive");
+    expect(r.providerUrlWarnings.join(" ")).toMatch(/SWERV_BASE_URL is NOT SET/);
   });
 
   it("does NOT nag outside production, where a sandbox URL is correct", () => {
@@ -196,11 +222,18 @@ describe("a sandbox provider host is blocking in production", () => {
 
   it("names every URL an operator might have to correct", () => {
     const r = computeReadiness(prodEnv({ PSB_BASE_URL: SANDBOX }), flags());
+    /*
+     * Derived from `PROVIDER_URL_FALLBACKS` rather than hand-listed, so a provider added with a
+     * sandbox default cannot be omitted. `VTPASS_BASE_URL` was missing from the hand-written list
+     * while defaulting to `https://sandbox.vtpass.com` — the provider that serves every airtime,
+     * data, cable and electricity vend was not being checked at all.
+     */
     expect(missingFor(r, "providerHostsLive")?.envVars).toEqual([
       "PSB_BASE_URL",
       "PSB_VAS_BASE_URL",
       "SWERV_BASE_URL",
       "FLW_BASE_URL",
+      "VTPASS_BASE_URL",
     ]);
   });
 
