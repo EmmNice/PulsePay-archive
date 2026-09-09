@@ -434,13 +434,33 @@ export default function CardDetailScreen() {
       setDialog(
         result?.pending
           ? {
+              /*
+               * ── INSTITUTIONAL COPY, TO A SUPPLIED SPEC ────────────────────────────────
+               *
+               * Title, body and button are the wording signed off for this dialog. Two things about
+               * it are deliberate and should not be "improved" back:
+               *
+               *   • "is being processed" / "will be credited", not "we're moving" / "will land".
+               *     Passive, settled, institutional. A bank states the status of an instruction; it
+               *     does not narrate its own activity.
+               *   • No time estimate. The previous copy promised "usually within a few minutes",
+               *     which this platform cannot honour: settlement arrives on a provider webhook,
+               *     and when that webhook is lost the reconciler picks it up on a 15-minute sweep.
+               *     Naming a duration we do not control is how "it didn't go through" gets reported
+               *     four minutes later. The notification is the commitment instead, and it is one
+               *     the code actually keeps.
+               *
+               * "main wallet" is the supplied wording and is kept as given.
+               */
               tone: 'info',
-              title: 'Withdrawal on its way',
+              title: 'Withdrawal Processing',
               message:
-                `We're moving ${formatCardAmount(amount, card?.currency ?? 'USD')} off your card.` +
-                (naira ? ` ${naira} will land in your wallet shortly` : ' Your wallet will be credited shortly') +
-                ' — usually within a few minutes. Your card balance is already updated, and we\'ll ' +
-                'notify you the moment the money arrives.',
+                `Your ${formatCardAmount(amount, card?.currency ?? 'USD')} withdrawal is being processed.` +
+                (naira
+                  ? ` ${naira} will be credited to your main wallet shortly.`
+                  : ' Your main wallet will be credited shortly.') +
+                ' You will receive a notification once the transfer completes.',
+              actions: [{ label: 'Done' }],
             }
           : {
               tone: 'success',
