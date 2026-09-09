@@ -2,7 +2,13 @@ import React from 'react';
 import { StyleSheet, Switch, Text, TouchableOpacity, View } from 'react-native';
 import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
-import type { AutoRenewFrequency, AutoRenewStartMode } from '@/lib/autoRenew';
+import {
+  AUTO_RENEW_FREQUENCIES,
+  cadencePhrase,
+  type AutoRenewFrequency,
+  type AutoRenewStartMode,
+} from '@/lib/autoRenew';
+import { FREQUENCY_LABELS } from '@/lib/subscriptionsLogic';
 
 /**
  * "Repeat this automatically" — offered on the bill screens, above the pay button.
@@ -50,6 +56,15 @@ export function AutoRenewToggle({
    */
   startMode = 'now',
   onStartModeChange,
+  /**
+   * The date the customer picked for the first payment, if they picked one.
+   *
+   * Null means "use the computed date for the chosen interval". Set, it overrides it — which is the
+   * whole point: the commonest reason to schedule a bill is that the current one expires on a
+   * particular day, and neither "today" nor "one interval from today" is that day.
+   */
+  customFirstPayment,
+  onPickDate,
   /** What the renewal buys — "1.5GB to 0803 123 4567". */
   summary,
   /**
@@ -67,6 +82,10 @@ export function AutoRenewToggle({
   firstRenewal?: string | null;
   startMode?: AutoRenewStartMode;
   onStartModeChange?: (next: AutoRenewStartMode) => void;
+  /** A human-readable form of the chosen date — "12 October" — or null when none is chosen. */
+  customFirstPayment?: string | null;
+  /** Opens the caller's date picker. Omitted, the "Pick a date" option is not offered. */
+  onPickDate?: () => void;
   summary?: string | null;
   unavailableReason?: string | null;
 }) {
@@ -75,7 +94,7 @@ export function AutoRenewToggle({
   if (unavailableReason) return null;
 
   const money = `₦${amount.toLocaleString('en-NG', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-  const cadence = frequency === 'weekly' ? 'every week' : 'every month';
+  const cadence = cadencePhrase(frequency);
 
   return (
     <View
@@ -104,8 +123,8 @@ export function AutoRenewToggle({
                  * Saying only "every month" is what let "I wanted next month" and "I was charged
                  * now" both be true at once. See `describeFirstRenewal`.
                  */
-                startMode === 'later' && firstRenewal
-                ? `Nothing is charged today. We'll debit ${money} on ${firstRenewal} and ${cadence} after that, and buy this for you.`
+                startMode === 'later' && (customFirstPayment ?? firstRenewal)
+                ? `Nothing is charged today. We'll debit ${money} on ${customFirstPayment ?? firstRenewal} and ${cadence} after that, and buy this for you.`
                 : firstRenewal
                   ? `You pay ${money} now. After that we'll debit ${money} ${cadence}, starting ${firstRenewal}, and buy this for you.`
                   : `We'll debit ${money} from your wallet ${cadence} and buy this for you.`}
@@ -124,7 +143,13 @@ export function AutoRenewToggle({
       {enabled && (
         <>
           <View style={styles.freqRow}>
-            {(['weekly', 'monthly'] as const).map((f) => {
+            {/*
+              All four intervals, from the shared list.
+              It was a hardcoded `['weekly','monthly']`, which is why a customer whose bouquet runs
+              out every fortnight had no way to say so. Rendering from AUTO_RENEW_FREQUENCIES means
+              adding one is a single edit in lib/autoRenew.ts rather than three.
+            */}
+            {AUTO_RENEW_FREQUENCIES.map((f) => {
               const active = frequency === f;
               return (
                 <TouchableOpacity
@@ -148,7 +173,7 @@ export function AutoRenewToggle({
                       { color: active ? colors.primaryForeground : colors.foreground },
                     ]}
                   >
-                    {f === 'weekly' ? 'Weekly' : 'Monthly'}
+                    {FREQUENCY_LABELS[f]}
                   </Text>
                 </TouchableOpacity>
               );
@@ -169,7 +194,14 @@ export function AutoRenewToggle({
               <View style={styles.freqRow}>
                 {([
                   { mode: 'now' as const, label: 'Today' },
-                  { mode: 'later' as const, label: firstRenewal },
+                  /*
+                    The computed date for the chosen interval, and then — when the caller supplies a
+                    picker — whatever the customer chose instead. Showing the chosen date IN the
+                    chip rather than behind a separate control is what makes it obvious which one is
+                    active; a "Pick a date" button that stays looking the same after you pick one
+                    leaves you unsure whether it took.
+                  */
+                  { mode: 'later' as const, label: customFirstPayment ?? firstRenewal },
                 ]).map(({ mode, label }) => {
                   const active = startMode === mode;
                   return (
@@ -205,6 +237,13 @@ export function AutoRenewToggle({
                   );
                 })}
               </View>
+              {onPickDate && startMode === 'later' ? (
+                <TouchableOpacity onPress={onPickDate} accessibilityRole="button" testID="auto-renew-pick-date">
+                  <Text style={[styles.pickDate, { color: colors.primary }]}>
+                    {customFirstPayment ? 'Change the date' : 'Or pick a different date'}
+                  </Text>
+                </TouchableOpacity>
+              ) : null}
             </View>
           ) : null}
 
@@ -233,9 +272,15 @@ const styles = StyleSheet.create({
   icon: { width: 32, height: 32, borderRadius: 11, alignItems: 'center', justifyContent: 'center' },
   title: { fontFamily: 'Outfit_600SemiBold', fontSize: 14.5 },
   hint: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12, lineHeight: 17, marginTop: 2 },
-  freqRow: { flexDirection: 'row', gap: 8 },
+  freqRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   startRow: { gap: 8 },
   startLabel: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 11.5, letterSpacing: 0.2 },
+  pickDate: {
+    fontFamily: 'PlusJakartaSans_600SemiBold',
+    fontSize: 11.5,
+    marginTop: 2,
+    textDecorationLine: 'underline',
+  },
   freqChip: {
     paddingHorizontal: 14,
     height: 34,

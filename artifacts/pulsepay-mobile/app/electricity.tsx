@@ -23,11 +23,14 @@ import { AutoRenewToggle } from '@/components/AutoRenewToggle';
 import {
   buildAutoRenewPayload,
   createAutoRenewSubscription,
+  cadenceShort,
+  describeDate,
   describeFirstRenewal,
   type AutoRenewFrequency,
   type AutoRenewStartMode,
 } from '@/lib/autoRenew';
 import { PinStepUp } from '@/components/PinStepUp';
+import { LockDatePicker } from '@/components/LockDatePicker';
 import { attemptTxnBiometricAuthorization } from '@/lib/biometricPinAuth';
 import { CustomerVerifyBar } from '@/components/CustomerVerifyBar';
 import { ProviderMark } from '@/components/ProviderMark';
@@ -169,6 +172,15 @@ export default function ElectricityScreen() {
    * and take nothing today. The server has always supported it — the create route only bills the
    * first cycle when `nextPaymentDate <= now` — the app just never offered a way to say it.
    */
+  /*
+   * A first payment date the customer chose, overriding the computed one.
+   *
+   * Null means "use the interval". The picker is `LockDatePicker`, reused from the vault flow: it is
+   * drawn rather than native, which matters because a native date module cannot arrive over the air
+   * and OTA is this app's only delivery channel.
+   */
+  const [firstPaymentAt, setFirstPaymentAt] = useState<Date | null>(null);
+  const [datePickerOpen, setDatePickerOpen] = useState(false);
   const [autoRenewStart, setAutoRenewStart] = useState<AutoRenewStartMode>(
     // Arriving from "Automate a bill" means the customer came to schedule, not to pay today.
     automate ? 'later' : 'now',
@@ -305,6 +317,7 @@ export default function ElectricityScreen() {
         name: `${disco ?? 'Electricity'} ${meterType}`.trim(),
         amount: parseFloat(amount || '0'),
         frequency: autoRenewFrequency,
+        firstPaymentAt,
         params: { provider: disco ?? '', meterNumber, meterType },
       });
       if (!payload) {
@@ -422,7 +435,9 @@ export default function ElectricityScreen() {
       <ScheduleResult
         summary={`${disco ?? 'electricity'} meter ${meterNumber}`}
         amount={parseFloat(amount || '0')}
-        firstPayment={describeFirstRenewal(new Date(), autoRenewFrequency)}
+        firstPayment={
+          firstPaymentAt ? describeDate(firstPaymentAt) : describeFirstRenewal(new Date(), autoRenewFrequency)
+        }
         cadence={autoRenewFrequency}
       />
     );
@@ -439,7 +454,9 @@ export default function ElectricityScreen() {
          * and that none moves now. The PIN prompt is the last point at which a customer can
          * still stop, so it has to be unambiguous about what they are authorising.
          */
-        note={`First payment ${describeFirstRenewal(new Date(), autoRenewFrequency)}. Nothing is charged today.`}
+        note={`First payment ${
+          firstPaymentAt ? describeDate(firstPaymentAt) : describeFirstRenewal(new Date(), autoRenewFrequency)
+        }. Nothing is charged today.`}
         onComplete={(pin) => void submitSchedule(pin)}
         biometricScope="transfer"
         onBiometricAuthorized={(nonce) => void submitSchedule(undefined, nonce)}
@@ -643,6 +660,8 @@ export default function ElectricityScreen() {
           firstRenewal={describeFirstRenewal(new Date(), autoRenewFrequency)}
           startMode={autoRenewStart}
           onStartModeChange={setAutoRenewStart}
+          customFirstPayment={firstPaymentAt ? describeDate(firstPaymentAt) : null}
+          onPickDate={() => setDatePickerOpen(true)}
           summary={disco && meterNumber ? `${disco} · meter ${meterNumber}` : null}
           unavailableReason={!disco || !meterNumber || !meterType || !(parseFloat(amount || '0') > 0) ? 'incomplete' : null}
         />
@@ -702,9 +721,12 @@ export default function ElectricityScreen() {
                  * nothing.
                  */
                 parseFloat(amount || '0') > 0
-                ? `Schedule ₦${parseFloat(amount || '0').toLocaleString()} ${
-                    autoRenewFrequency === 'weekly' ? 'weekly' : 'monthly'
-                  }`
+                ? /*
+                   * The real cadence. It read `weekly : 'monthly'`, so choosing "every 2 weeks"
+                   * produced a button promising a MONTHLY debit — the wrong commitment on the
+                   * control that authorises it.
+                   */
+                  `Schedule ₦${parseFloat(amount || '0').toLocaleString()} ${cadenceShort(autoRenewFrequency)}`
                 : 'Enter an amount to schedule'
               : payableTotal !== null
                 ? `Pay ₦${payableTotal.toLocaleString()}`
@@ -723,6 +745,41 @@ export default function ElectricityScreen() {
           </Text>
         ) : null}
       </View>
+
+      {/*
+        ── PICK THE FIRST PAYMENT DATE ──────────────────────────────────────────
+        Reused from the vault flow rather than a native date module: a native one cannot arrive over
+        the air, and OTA is this app's only delivery channel, so the screen would reference something
+        the installed binary does not contain.
+
+        `min` is tomorrow, because a schedule whose first payment is today is not a schedule — that
+        is what the "Today" option is for, and it pays through the normal purchase path. `max` is a
+        year out, matching the picker's own ceiling.
+
+        Choosing a date also switches the first payment to `later`: somebody who has just picked
+        12 October has said what they want, and leaving the toggle on "Today" would take their money
+        now and schedule the repeat from a date they chose for the FIRST one.
+      */}
+      <LockDatePicker
+        visible={datePickerOpen}
+        onClose={() => setDatePickerOpen(false)}
+        min={(() => {
+          const t = new Date();
+          t.setDate(t.getDate() + 1);
+          return t;
+        })()}
+        max={(() => {
+          const y = new Date();
+          y.setFullYear(y.getFullYear() + 1);
+          return y;
+        })()}
+        initial={firstPaymentAt}
+        onConfirm={(date) => {
+          setFirstPaymentAt(date);
+          setAutoRenewStart('later');
+          setDatePickerOpen(false);
+        }}
+      />
 
       <CheckoutSheet
         visible={reviewOpen}
