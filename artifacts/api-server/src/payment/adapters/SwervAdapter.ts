@@ -1560,6 +1560,16 @@ export class SwervAdapter implements IPaymentProvider {
       merchantName: t.merchant_name || undefined,
       date: t.created_at ?? new Date().toISOString(),
       status: mapSwervTransactionStatus(t.status),
+      /*
+       * Carried through verbatim rather than mapped.
+       *
+       * `type` above already folds this into DEBIT/CREDIT, which is what made a withdrawal and a
+       * purchase indistinguishable to anything reading this ledger. The reconciler needs to know
+       * WHICH, and it asks `isSwervWithdrawalCategory` — the same predicate the webhook path uses —
+       * so the raw provider value is what belongs here. Normalising it to a PulsePay vocabulary would
+       * put a second interpretation of the same field in a second place.
+       */
+      category: nonEmpty(t.category) ?? null,
     };
   }
 
