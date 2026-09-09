@@ -570,3 +570,206 @@ describe('the schedule PIN states the real interval', () => {
     });
   }
 });
+
+
+/**
+ * ── THE SEVENTH REPORT: WHAT SITS ABOVE THE BOXES ────────────────────────────
+ *
+ * > "the pin still differs look at how airtime pin is like standard"
+ *
+ * Everything this file already asserts was passing. The panel, the radius, the grabber, the
+ * horizontal padding, the bottom inset, the boxes, the dot, the wash, the key rows, the pressed
+ * transform, the delete glyph — all compared value for value, all identical.
+ *
+ * And the two prompts still did not look the same, because of the one region no assertion covered:
+ * the area ABOVE the boxes.
+ *
+ *   • Airtime and data (`CheckoutSheet`): a plain row — back arrow, the word ENTER PIN in uppercase
+ *     muted 13pt, a spacer to keep it centred. Nothing else.
+ *   • Everything else (`PinStepUp`): a tinted, bordered card containing a circled shield icon, a
+ *     bold 15pt title and two lines of body.
+ *
+ * A shield in a coloured box is not a detail. It was the most prominent element on the screen, and
+ * it is why a card PIN and a checkout PIN read as two different products however exactly the keypad
+ * beneath them matched. Six rounds of this were spent comparing the parts that were already the
+ * same.
+ *
+ * So these assertions compare the HEADER, the way the ones above compare the boxes.
+ */
+describe('the region above the boxes is the same object too', () => {
+  const STEP_UP = read('components/PinStepUp.tsx');
+  const CODE = codeOnly(STEP_UP);
+
+  it('draws CheckoutSheet\u2019s header row, not a card', () => {
+    expect(CODE, 'PinStepUp should render the shared header').toMatch(/styles\.pinHeader/);
+    expect(CODE, 'and the shared header title').toMatch(/styles\.pinHeaderTitle/);
+    expect(CODE, 'the words a customer reads on the checkout PIN').toMatch(/>Enter PIN</);
+  });
+
+  it('the header row and its title match CheckoutSheet value for value', () => {
+    for (const prop of ['flexDirection', 'alignItems', 'justifyContent'] as const) {
+      // Non-numeric, so compared as raw declarations rather than through styleNumber.
+      const mine = /pinHeader: \{([^}]*)\}/.exec(STEP_UP)?.[1] ?? '';
+      const theirs = /pinHeader: \{([^}]*)\}/.exec(SHEET)?.[1] ?? '';
+      expect(mine).toContain(prop);
+      expect(theirs).toContain(prop);
+      expect(mine.trim(), 'the header row layout differs from CheckoutSheet').toBe(theirs.trim());
+    }
+
+    // CheckoutSheet's is called `title`; the same four declarations must hold.
+    const mineTitle = /pinHeaderTitle: \{([\s\S]*?)\},/.exec(STEP_UP)?.[1] ?? '';
+    const theirsTitle = /\n  title: \{([^}]*)\},/.exec(SHEET)?.[1] ?? '';
+    expect(theirsTitle, 'CheckoutSheet title style not found').not.toBe('');
+    for (const decl of [
+      "fontFamily: 'PlusJakartaSans_600SemiBold'",
+      'fontSize: 13',
+      'letterSpacing: 0.3',
+      "textTransform: 'uppercase'",
+    ]) {
+      expect(mineTitle.replace(/\s+/g, ' '), `PinStepUp header title is missing ${decl}`).toContain(
+        decl,
+      );
+      expect(theirsTitle.replace(/\s+/g, ' '), `CheckoutSheet title changed: ${decl}`).toContain(
+        decl,
+      );
+    }
+  });
+
+  it('no longer draws a shield, a tinted card or a second title', () => {
+    /*
+     * Asserted as absences, because each one is a thing somebody could reasonably re-add believing
+     * it helps. The shield was the loud one; `reasonTitle` was "Confirm with your transaction PIN"
+     * printed directly above a header that already says ENTER PIN — the same sentence twice.
+     */
+    expect(CODE, 'the shield icon is back').not.toMatch(/name="shield"/);
+    expect(STEP_UP, 'the shield style is back').not.toMatch(/shield: \{/);
+    expect(STEP_UP, 'the summary is in a bordered card again').not.toMatch(
+      /reason: \{[\s\S]{0,200}?borderWidth/,
+    );
+
+    /*
+     * The title is the one part that is CONDITIONAL rather than gone, and the distinction is
+     * load-bearing.
+     *
+     * Removing it outright was the first attempt, and `cardPinSeparation.test.ts` caught it:
+     * `app/card-detail.tsx`'s card-PIN flow asks for two different four-digit secrets in succession —
+     * choose a card PIN for ATMs, then authorise with the transaction PIN — and the overridden title
+     * is the only thing telling the customer to stop typing the one they just invented.
+     *
+     * So what must not come back is the title on the DEFAULT path, where it repeats the header. The
+     * gate is the assertion.
+     */
+    expect(CODE, 'the default title is drawn again, repeating the header').toMatch(
+      /title !== DEFAULT_PIN_TITLE \? \(/,
+    );
+  });
+
+  it('still says WHAT is being authorised', () => {
+    /*
+     * The one thing that must survive the tidy-up. `CheckoutSheet` can omit the summary because its
+     * review step showed the amount a moment earlier; these callers have no review step, so a card
+     * withdrawal PIN has to name the card and the figure or the customer is approving something they
+     * last saw on a different screen.
+     */
+    /*
+     * Matched as the rendered Text node, not as the bare identifier. The first version asserted
+     * `/\{summary\}/` and passed with the summary line deleted, because `summary` is also handed to
+     * `<ProcessingOverlay summary={summary} />` further down — a prop on a component that only
+     * appears once a request is in flight. The customer reads the header and the boxes; an assertion
+     * satisfied by a spinner's label proves nothing about that.
+     */
+    expect(CODE, 'the summary line is gone — the customer cannot see what they are approving').toMatch(
+      /<Text style=\{\[styles\.reasonBody[^>]*>\{summary\}<\/Text>/,
+    );
+    expect(CODE, 'the optional note must still render').toMatch(
+      /<Text style=\{\[styles\.reasonNote[^>]*>\{note\}<\/Text>/,
+    );
+  });
+
+  it('offers a back arrow only where there is somewhere to go back to', () => {
+    /*
+     * `CheckoutSheet` always has one, because a review step always precedes it. A gate has no
+     * previous step — its escape is the tab bar, which is why it is not a modal — and an arrow that
+     * does nothing on the one screen whose message is "you cannot pass yet" is worse than none.
+     *
+     * The spacer is what keeps the title centred in both cases; without it the header would shift
+     * depending on whether the caller passed a handler.
+     */
+    expect(CODE).toMatch(/\{onBack \? \(/);
+    expect(CODE, 'the title must stay centred when there is no arrow').toMatch(
+      /\) : \(\s*<View style=\{\{ width: 20 \}\} \/>\s*\)/,
+    );
+  });
+});
+
+/**
+ * One choice, one figure.
+ *
+ * The cable schedule button read `Schedule ₦{planAmount}` — the BASE price — while the package list
+ * above it renders `utilityCharge(p.amount, fee).total`. So a customer selected a bouquet priced
+ * "₦4,600" and the control they press offered to "Schedule ₦4,400 monthly": two figures for one
+ * choice, on the screen where they commit to a recurring debit, with the smaller one on the button.
+ *
+ * The list's figure is the honest one, and its own comment says why — "ONE price per package, and it
+ * is the price that leaves the wallet". A renewal debits the total every period.
+ */
+describe('the schedule button quotes what will actually be debited', () => {
+  const CABLE = codeOnly(read('app/cable.tsx'));
+
+  it('uses the fee-inclusive total, not the base price', () => {
+    expect(CABLE, 'the button must not quote the bare package price').not.toMatch(
+      /Schedule ₦\$\{planAmount\.toLocaleString\(\)\}/,
+    );
+    expect(CABLE).toMatch(/Schedule ₦\$\{\(payableTotal \?\? planAmount\)\.toLocaleString\(\)\}/);
+  });
+
+  it('falls back to the base price only when no total can be computed', () => {
+    /*
+     * `payableTotal` is null when the convenience fee cannot be quoted, and the package list drops to
+     * the base price in exactly that case rather than guessing a total. The two must agree on the
+     * fallback as well as on the happy path.
+     */
+    expect(CABLE).toMatch(/if \(!canQuoteTotal\(utilityFee\.fee\)\) return null;/);
+    expect(CABLE).toMatch(/canQuoteTotal\(utilityFee\.fee\) \? charge\.total : p\.amount/);
+  });
+});
+
+/**
+ * The interval and date controls have to be where the customer is looking.
+ *
+ * Reported as "someone can't still pick date, week" — about controls that had shipped and worked.
+ * They rendered AFTER the package list, and DStv publishes a dozen bouquets, so on a phone the
+ * frequency chips and the first-payment row sat several screens below the fold while the sticky CTA
+ * read "Schedule ₦4,400 monthly". The screen asserted a monthly cadence and hid the only control
+ * that could change it.
+ */
+describe('scheduling controls are reachable on the screen that schedules', () => {
+  const CABLE = read('app/cable.tsx');
+  const CODE = codeOnly(CABLE);
+
+  it('renders the controls above the package list when the customer came to automate', () => {
+    const block = CODE.indexOf('{automate ? autoRenewBlock : null}');
+    const packages = CODE.indexOf('packages.map(');
+    expect(block, 'the schedule-mode placement is missing').toBeGreaterThan(-1);
+    expect(packages).toBeGreaterThan(-1);
+    expect(
+      block,
+      'the interval and date controls still render below the bouquet list in schedule mode',
+    ).toBeLessThan(packages);
+  });
+
+  it('keeps them below the list for an ordinary purchase', () => {
+    // Auto-renew is an add-on there — you consider it once you know what you are buying.
+    expect(CODE).toMatch(/\{automate \? null : autoRenewBlock\}/);
+  });
+
+  it('defines the block exactly once, so the two placements cannot drift', () => {
+    /*
+     * `AutoRenewToggle` carries eleven props. Rendering it twice would be two prop lists to keep in
+     * step, and the first one to fall behind would be the one that only shows in schedule mode —
+     * i.e. the one nobody reviewing a purchase would notice.
+     */
+    expect((CABLE.match(/<AutoRenewToggle/g) ?? []).length).toBe(1);
+    expect(CODE).toMatch(/const autoRenewBlock = \(/);
+  });
+});

@@ -55,8 +55,31 @@ describe('withdrawal: pending is not complete', () => {
 
   it('mobile reads pending back and words the two outcomes differently', () => {
     expect(cardDetail).toMatch(/result\??\.pending/);
+    /*
+     * The property is unchanged: a pending withdrawal must not claim to be complete. The wording is
+     * not — "on its way … once they confirm" was replaced with institutional copy on a supplied spec,
+     * because the old version both narrated PulsePay's own activity and attributed the wait to a
+     * third party's confirmation.
+     *
+     * Matched on "being processed", which is the phrase carrying the not-yet-complete meaning, and
+     * paired with an assertion that the completed branch says something DIFFERENT — that contrast is
+     * what this test is really for, and a single regex on one branch could pass with both branches
+     * identical.
+     */
     expect(cardDetail, 'a pending withdrawal must not claim to be complete').toMatch(
-      /on its way|once they confirm/i,
+      /is being processed/i,
+    );
+    expect(cardDetail, 'the settled branch must read as finished, not as pending').toMatch(
+      /has been added to your PulsePay wallet/i,
+    );
+    /*
+     * And no time estimate on the pending branch. The old copy promised "usually within a few
+     * minutes", which this platform cannot honour — settlement arrives on a provider webhook, and a
+     * lost webhook is picked up by the reconciler on a 15-minute sweep. Naming a duration we do not
+     * control is how "it didn't go through" gets reported four minutes later.
+     */
+    expect(cardDetail, 'do not promise a settlement time the provider controls').not.toMatch(
+      /usually within a few minutes/i,
     );
   });
 

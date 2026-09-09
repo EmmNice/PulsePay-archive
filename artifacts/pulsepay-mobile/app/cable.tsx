@@ -486,6 +486,42 @@ export default function CableScreen() {
    */
   const planLabel = selectedPackage ? packageName(selectedPackage) : planName;
 
+  /**
+   * The interval and first-payment controls, defined once and placed in one of two positions.
+   *
+   * ## Why this moves
+   *
+   * Reported as "someone can't still pick date, week" — about controls that had shipped and were
+   * working. They were rendered AFTER the package list, and DStv publishes a dozen bouquets, so on a
+   * phone the frequency chips and the "first payment" row sat several screens below the fold. The
+   * sticky CTA already read "Schedule ₦4,400 monthly", so the screen positively asserted a monthly
+   * cadence while the only control that could change it was invisible. A customer has no reason to
+   * scroll past the thing they came to choose looking for something they have been told is settled.
+   *
+   * For an ordinary purchase the old position is right: auto-renew is an add-on you consider once
+   * you know what you are buying. For a customer who arrived via "Automate a bill" the cadence IS
+   * the decision, so it goes above the list.
+   *
+   * One definition, two placements. Rendering it twice would be two things to keep in step, and this
+   * component carries eleven props.
+   */
+  const autoRenewBlock = (
+    <AutoRenewToggle
+      enabled={autoRenew}
+      onToggle={setAutoRenew}
+      frequency={autoRenewFrequency}
+      onFrequencyChange={setAutoRenewFrequency}
+      amount={planAmount}
+      firstRenewal={describeFirstRenewal(new Date(), autoRenewFrequency)}
+      startMode={autoRenewStart}
+      onStartModeChange={setAutoRenewStart}
+      customFirstPayment={firstPaymentAt ? describeDate(firstPaymentAt) : null}
+      onPickDate={() => setDatePickerOpen(true)}
+      summary={planName && smartcardNumber ? `${providerLabel} ${planLabel} on ${smartcardNumber}` : null}
+      unavailableReason={!provider || !planName || !smartcardNumber || !(planAmount > 0) ? 'incomplete' : null}
+    />
+  );
+
   /*
    * Checked before the payment states below: these are mutually exclusive by construction, since
    * the schedule-only path never makes a purchase and so never produces an outcome.
@@ -653,6 +689,9 @@ export default function CableScreen() {
           onStateChange={setVerifyState}
         />
 
+        {/* Scheduling: how often and when, before the long bouquet list rather than beneath it. */}
+        {automate ? autoRenewBlock : null}
+
         <View style={{ gap: 8 }}>
           <Text style={[styles.sectionLabel, { color: colors.foreground }]}>Package</Text>
           {/*
@@ -747,20 +786,12 @@ export default function CableScreen() {
         </View>
 
         {error ? <Text style={[styles.errorText, { color: colors.destructive }]}>{error}</Text> : null}
-        <AutoRenewToggle
-          enabled={autoRenew}
-          onToggle={setAutoRenew}
-          frequency={autoRenewFrequency}
-          onFrequencyChange={setAutoRenewFrequency}
-          amount={planAmount}
-          firstRenewal={describeFirstRenewal(new Date(), autoRenewFrequency)}
-          startMode={autoRenewStart}
-          onStartModeChange={setAutoRenewStart}
-          customFirstPayment={firstPaymentAt ? describeDate(firstPaymentAt) : null}
-          onPickDate={() => setDatePickerOpen(true)}
-          summary={planName && smartcardNumber ? `${providerLabel} ${planLabel} on ${smartcardNumber}` : null}
-          unavailableReason={!provider || !planName || !smartcardNumber || !(planAmount > 0) ? 'incomplete' : null}
-        />
+        {/*
+          Below the packages for an ordinary purchase, where auto-renew is an afterthought you opt
+          into once you have chosen what to buy. When the customer arrived here TO schedule, it is
+          rendered above them instead — see `autoRenewBlock`.
+        */}
+        {automate ? null : autoRenewBlock}
 
       </KeyboardAwareScrollViewCompat>
 
@@ -819,8 +850,25 @@ export default function CableScreen() {
                    * The real cadence. It read `weekly : 'monthly'`, so choosing "every 2 weeks"
                    * produced a button promising a MONTHLY debit — the wrong commitment on the
                    * control that authorises it.
+                   *
+                   * ── AND THE SAME FIGURE THE PACKAGE LIST SHOWED ──────────────────────────
+                   *
+                   * This said `planAmount`, the base price, while the list above it shows
+                   * `utilityCharge(p.amount, fee).total` — so a customer selected a bouquet priced
+                   * "₦4,600" and the button offered to "Schedule ₦4,400 monthly". Two figures for one
+                   * choice, on the screen where they commit to a recurring debit, and the smaller one
+                   * on the control they press.
+                   *
+                   * The list's figure is the honest one and its own comment says why: "ONE price per
+                   * package, and it is the price that leaves the wallet." A renewal debits the total
+                   * every period, fee included, so the total is what is being scheduled.
+                   *
+                   * `payableTotal` is that number, already computed for the Pay branch below from the
+                   * same `utilityCharge` call. Falling back to `planAmount` when the fee cannot be
+                   * quoted matches the list, which also drops to the base price rather than guessing
+                   * a total.
                    */
-                  `Schedule ₦${planAmount.toLocaleString()} ${cadenceShort(autoRenewFrequency)}`
+                  `Schedule ₦${(payableTotal ?? planAmount).toLocaleString()} ${cadenceShort(autoRenewFrequency)}`
                 : 'Select a package to schedule'
               : payableTotal !== null
                 ? `Pay ₦${payableTotal.toLocaleString()}`
