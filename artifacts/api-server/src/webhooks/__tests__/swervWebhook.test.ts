@@ -22,7 +22,7 @@
  *  - the contactless activation code is never persisted.
  */
 
-import { describe, it, expect, beforeAll, beforeEach, vi } from "vitest";
+import { describe, it, expect, afterEach, beforeAll, beforeEach, vi } from "vitest";
 import { PGlite } from "@electric-sql/pglite";
 import { drizzle } from "drizzle-orm/pglite";
 import { createHmac } from "node:crypto";
@@ -1811,5 +1811,248 @@ describe("a declined spend is recorded, and the delivery succeeds", () => {
     await handleSwervWebhook(makeReq(event), makeRes().res);
     await handleSwervWebhook(makeReq(event), makeRes().res);
     expect(await rows("SELECT * FROM card_failures")).toHaveLength(1);
+  });
+});
+
+
+/*
+ * ── The card balance, and the funding that was counted twice ──────────────────
+ *
+ * A customer reported "$2 was taken for a $1 withdrawal". It was not a double debit:
+ * the issuer's own sequence was correct throughout, and our stored balance was one
+ * funding too high, so correcting it at the moment of a real $1 debit looked like a
+ * $2.41 deduction.
+ *
+ * PRODUCTION VERIFIED from `card_webhook_events` for card_19LrkAY4mmCYwPAJ6qzz on
+ * 2026-09-09. Every payload below is that inbox's `raw_payload`, with its real
+ * figures — including the binary dust in 3.9299999999999997, which is what the
+ * issuer actually sent:
+ *
+ *   18:00:04.535  card.updated      balance := 3.93
+ *   18:00:04.538  card.transaction  CREDIT 1.41 FUNDING, card_balance 3.93
+ *   18:02:39.716  card.updated      balance := 5.34
+ *   18:02:39.721  card.transaction  CREDIT 1.41 FUNDING, card_balance 5.34
+ *   18:03:54.997  card.updated      balance := 4.34
+ *   18:03:54.994  card.transaction  DEBIT 0.995 WITHDRAW, card_balance 4.34
+ *
+ * These run with SWERV_AMOUNT_UNIT=major, which is what production is set to and is
+ * what makes 1.41 on the wire mean $1.41. The fixtures elsewhere in this file use
+ * minor units deliberately; that difference is the reason each test here sets the
+ * variable explicitly rather than relying on the ambient default.
+ */
+describe("the card balance follows the issuer, not our arithmetic", () => {
+  const previousUnit = process.env.SWERV_AMOUNT_UNIT;
+  beforeEach(() => {
+    process.env.SWERV_AMOUNT_UNIT = "major";
+  });
+  afterEach(() => {
+    if (previousUnit === undefined) delete process.env.SWERV_AMOUNT_UNIT;
+    else process.env.SWERV_AMOUNT_UNIT = previousUnit;
+  });
+
+  const cardUpdated = (balance: number) => ({
+    event: "card.updated",
+    data: {
+      id: CARD_ID,
+      status: "ACTIVE",
+      balance,
+      currency: "USD",
+      created_at: "2026-09-07T17:19:34Z",
+      updated_at: "2026-09-09T18:00:04Z",
+    },
+  });
+
+  const funding = (over: Record<string, unknown>) =>
+    transactionEvent({
+      type: "CREDIT",
+      category: "FUNDING",
+      status: "COMPLETED",
+      amount: 1.41,
+      charges: 0.5,
+      currency: "USD",
+      ...over,
+    });
+
+  const balanceNow = async () => {
+    const [card] = await rows(`SELECT balance FROM virtual_cards WHERE card_id = '${CARD_ID}'`);
+    return Number(card.balance);
+  };
+
+  it("does not add a funding the issuer has already included", async () => {
+    /*
+     * The defect, at its smallest. Both events describe ONE $1.41 funding, and both
+     * carry the issuer's post-funding figure of 3.93. Before the fix this ended at
+     * 5.34 — the issuer's balance plus the funding that was already inside it.
+     */
+    await handleSwervWebhook(makeReq(cardUpdated(3.9299999999999997)), makeRes().res);
+    await handleSwervWebhook(
+      makeReq(funding({ transaction_id: "txn_1", reference: "ref_v4x3rpa9dEYzxSB5thqU", card_balance: 3.9299999999999997 })),
+      makeRes().res,
+    );
+
+    expect(await balanceNow()).toBeCloseTo(3.93, 2);
+  });
+
+  it("reaches the same balance whichever of the two lands first", async () => {
+    /*
+     * The property that makes the fix a fix rather than a reordering. With one writer
+     * relative and one absolute, `+delta` after the set double-counted and `+delta`
+     * before it was discarded — so the stored balance depended on millisecond
+     * delivery order. Two absolute reads of the same authority cannot disagree.
+     */
+    await handleSwervWebhook(
+      makeReq(funding({ transaction_id: "txn_2", reference: "ref_order_a", card_balance: 3.93 })),
+      makeRes().res,
+    );
+    await handleSwervWebhook(makeReq(cardUpdated(3.93)), makeRes().res);
+
+    expect(await balanceNow()).toBeCloseTo(3.93, 2);
+  });
+
+  it("replays the whole reported incident and lands where the issuer did", async () => {
+    /*
+     * Two fundings and a withdrawal, in the order production received them. The
+     * customer saw $6.75 then $4.34 and reported losing $2.41 on a $1 withdrawal.
+     * The issuer never agreed with $6.75.
+     */
+    await handleSwervWebhook(makeReq(cardUpdated(3.9299999999999997)), makeRes().res);
+    await handleSwervWebhook(
+      makeReq(funding({ transaction_id: "txn_f1", reference: "ref_f1", card_balance: 3.9299999999999997 })),
+      makeRes().res,
+    );
+    expect(await balanceNow(), "after the first funding").toBeCloseTo(3.93, 2);
+
+    await handleSwervWebhook(
+      makeReq(funding({ transaction_id: "txn_f2", reference: "ref_f2", card_balance: 5.34 })),
+      makeRes().res,
+    );
+    await handleSwervWebhook(makeReq(cardUpdated(5.34)), makeRes().res);
+    expect(await balanceNow(), "after the second funding — this read 6.75").toBeCloseTo(5.34, 2);
+
+    // The $1.00 withdrawal: 0.995 plus 0.005 of charges, exactly as Swerv sent it.
+    await handleSwervWebhook(
+      makeReq(
+        transactionEvent({
+          transaction_id: "txn_w1",
+          reference: "ref_Vig1X27xmSxj1uMg1BUQ",
+          type: "DEBIT",
+          category: "WITHDRAW",
+          status: "COMPLETED",
+          amount: 0.995,
+          charges: 0.005,
+          card_balance: 4.34,
+        }),
+      ),
+      makeRes().res,
+    );
+    await handleSwervWebhook(makeReq(cardUpdated(4.34)), makeRes().res);
+
+    /*
+     * $4.34, which is $5.34 − $1.00. The withdrawal was always correct; only the
+     * number it was subtracted from in the customer's eyes was not.
+     */
+    expect(await balanceNow(), "after the withdrawal").toBeCloseTo(4.34, 2);
+  });
+
+  it("is idempotent, where adding an amount never could be", async () => {
+    /*
+     * A redelivery is already blocked by the `event_key` UNIQUE index, so this is
+     * defence in depth rather than the primary guard — but an absolute write means a
+     * second application of the same event is a no-op even if that index is ever
+     * bypassed, whereas a second increment silently invents money.
+     */
+    const event = funding({ transaction_id: "txn_3", reference: "ref_replay", card_balance: 3.93 });
+    await handleSwervWebhook(makeReq(event), makeRes().res);
+    await handleSwervWebhook(makeReq(event), makeRes().res);
+
+    expect(await balanceNow()).toBeCloseTo(3.93, 2);
+  });
+
+  it("still records the movement on the card's own ledger", async () => {
+    /*
+     * The balance is a read-through of the issuer; the `card_transactions` row is our
+     * record that the movement happened. Taking the issuer's figure must not quietly
+     * stop writing the ledger — that would trade a visible wrong number for an
+     * invisible missing one.
+     */
+    await handleSwervWebhook(
+      makeReq(funding({ transaction_id: "txn_4", reference: "ref_ledger", card_balance: 3.93 })),
+      makeRes().res,
+    );
+
+    const [txn] = await rows("SELECT * FROM card_transactions WHERE provider_ref = 'ref_ledger'");
+    expect(txn, "the card ledger row was not written").toBeDefined();
+    expect(txn.type).toBe("CREDIT");
+    expect(Number(txn.amount)).toBeCloseTo(1.41, 2);
+  });
+
+  it("falls back to the relative form when the issuer sends no balance", async () => {
+    /*
+     * `card_balance` is absent from Swerv's published sample, so a delivery without it
+     * is possible and must still keep the balance moving in the right direction.
+     */
+    await handleSwervWebhook(makeReq(cardUpdated(3.93)), makeRes().res);
+    await handleSwervWebhook(
+      makeReq(
+        transactionEvent({
+          transaction_id: "txn_5",
+          reference: "ref_no_balance",
+          type: "DEBIT",
+          category: "Transaction",
+          status: "COMPLETED",
+          amount: 0.93,
+          charges: 0,
+        }),
+      ),
+      makeRes().res,
+    );
+
+    expect(await balanceNow()).toBeCloseTo(3.0, 2);
+  });
+
+  it("never lets the fallback drive a balance negative", async () => {
+    await handleSwervWebhook(makeReq(cardUpdated(0.5)), makeRes().res);
+    await handleSwervWebhook(
+      makeReq(
+        transactionEvent({
+          transaction_id: "txn_6",
+          reference: "ref_overdraw",
+          type: "DEBIT",
+          category: "Transaction",
+          status: "COMPLETED",
+          amount: 5,
+          charges: 0,
+        }),
+      ),
+      makeRes().res,
+    );
+
+    expect(await balanceNow()).toBe(0);
+  });
+
+  it("adopts the issuer's balance even from a declined transaction", async () => {
+    /*
+     * A decline moves no money, so there is no delta to apply — but the issuer still
+     * states the card's balance, and a read-through of their figure is never worse
+     * than the value we are holding. This is the case the original relative form could
+     * not use at all.
+     */
+    await handleSwervWebhook(makeReq(cardUpdated(9.99)), makeRes().res);
+    await handleSwervWebhook(
+      makeReq(
+        transactionEvent({
+          transaction_id: "txn_7",
+          reference: "ref_declined",
+          type: "DEBIT",
+          status: "DECLINED",
+          amount: 2,
+          charges: 0,
+          card_balance: 7.5,
+        }),
+      ),
+      makeRes().res,
+    );
+
+    expect(await balanceNow()).toBeCloseTo(7.5, 2);
   });
 });

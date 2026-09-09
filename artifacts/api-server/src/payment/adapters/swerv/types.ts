@@ -434,6 +434,27 @@ export interface SwervCardTransactionEventData {
   merchant_mid?: string;
   currency?: string;
   category?: string;
+  /**
+   * The card's balance AFTER this transaction, as the issuer computed it.
+   *
+   * Undeclared until 2026-09-09 and therefore unread, which was the whole of the
+   * balance-drift defect: the handler applied `balance + amount` while the very same
+   * payload carried the authoritative post-transaction figure. `card.updated` then set
+   * that same figure absolutely, so a funding was counted twice and the customer's
+   * card read $1.41 high — see the docblock on the balance write in swervWebhook.ts.
+   *
+   * OBSERVED on three consecutive live events for card_19LrkAY4mmCYwPAJ6qzz
+   * (2026-09-09 18:00–18:04 UTC), each agreeing exactly with the `card.updated`
+   * balance delivered alongside it:
+   *
+   *   CREDIT 1.41 FUNDING  → card_balance 3.9299999999999997
+   *   CREDIT 1.41 FUNDING  → card_balance 5.34
+   *   DEBIT  0.995 WITHDRAW → card_balance 4.34
+   *
+   * Optional because it is not in Swerv's published sample payload, so a delivery
+   * without it must still be handled rather than assumed impossible.
+   */
+  card_balance?: number;
   created_at?: string;
   updated_at?: string;
 }

@@ -875,10 +875,45 @@ async function handleCardTransaction(envelope: SwervWebhookEnvelope): Promise<Pr
    * the number a withdrawal is validated against the moment money movement is
    * enabled.
    *
-   * Only settled movements adjust it — a DECLINED or FAILED transaction moved no
-   * money — and the update is a relative, floored SQL expression rather than a
-   * read-modify-write, so two concurrent events cannot lose one another's effect
-   * and a balance can never go negative.
+   * ── WHY THIS TAKES THE ISSUER'S FIGURE INSTEAD OF ADDING THE AMOUNT ──────────
+   *
+   * This was `balance = GREATEST(0, balance + delta)`, and the reasoning for the
+   * relative form was that two concurrent events then cannot lose one another's
+   * effect. That is true of two increments, and it is the wrong shape here, because
+   * the OTHER writer is not an increment: `card.updated` sets the balance absolutely
+   * from the issuer's figure, and Swerv deliver both events for the same movement
+   * within milliseconds of each other.
+   *
+   * So one funding was counted twice. PRODUCTION VERIFIED from the durable webhook
+   * inbox, card_19LrkAY4mmCYwPAJ6qzz on 2026-09-09:
+   *
+   *   18:00:04.535  card.updated      balance := 3.93          ← issuer's figure
+   *   18:00:04.538  card.transaction  CREDIT 1.41  → 3.93 + 1.41 = 5.34   ← ours
+   *   18:02:39.716  card.updated      balance := 5.34          ← issuer's figure
+   *   18:02:39.721  card.transaction  CREDIT 1.41  → 5.34 + 1.41 = 6.75   ← ours
+   *   18:03:54.997  card.updated      balance := 4.34  (after a $1 withdrawal)
+   *
+   * The customer read $6.75, withdrew $1.00, and watched the balance fall to $4.34 —
+   * a visible $2.41 for a $1 withdrawal, reported as "$2 taken for a $1 withdrawal".
+   * There was no double debit: the issuer's own sequence was 2.52 → 3.93 → 5.34 →
+   * 4.34 throughout, and $5.34 − $1.00 = $4.34 exactly. The only wrong number was
+   * ours, and it was wrong by one funding every time a card was funded.
+   *
+   * Note which ordering produces it. `+delta` after the absolute set double-counts;
+   * `+delta` before it is silently discarded. Both orderings are wrong, and the
+   * relative form cannot be correct in either, because the amount it adds is already
+   * inside the figure the other writer just stored.
+   *
+   * `card_balance` — the issuer's balance AFTER this transaction, carried in this
+   * very payload — makes both writers absolute reads of the same authority. That is
+   * what makes delivery order stop mattering: the two events for one movement now
+   * agree on the value, so whichever lands last writes the same number. It is also
+   * idempotent, where an increment never can be.
+   *
+   * The relative form is kept only for a delivery with no `card_balance` (it is
+   * absent from Swerv's published sample), and only for settled movements — a
+   * DECLINED or FAILED transaction moved no money. It stays floored so a balance can
+   * never go negative.
    */
   /*
    * A failed or declined authorisation is a failure event, not just a ledger row.
@@ -926,7 +961,27 @@ async function handleCardTransaction(envelope: SwervWebhookEnvelope): Promise<Pr
   }
 
   const settles = status === "SUCCESS" || status === "REVERSED";
-  if (settles && amount > 0) {
+  /*
+   * `fromWireAmount`, the same conversion `card.updated` applies to `data.balance`.
+   * Using the same function for both is the point: these are two reports of one
+   * quantity, and a unit rule that is ever wrong must be wrong for both of them
+   * together, or the drift this fixes comes straight back.
+   */
+  const issuerBalance =
+    typeof data.card_balance === "number" && Number.isFinite(data.card_balance)
+      ? fromWireAmount(data.card_balance, currency)
+      : null;
+
+  if (issuerBalance !== null) {
+    await db
+      .update(virtualCards)
+      .set({
+        balance: issuerBalance.toFixed(2),
+        statusSyncedAt: new Date(),
+        updatedAt: new Date(),
+      })
+      .where(eq(virtualCards.cardId, providerCardId));
+  } else if (settles && amount > 0) {
     // A reversal of a debit returns money to the card; a plain credit adds to it.
     const direction = type === "CREDIT" || status === "REVERSED" ? 1 : -1;
     const delta = (direction * amount).toFixed(2);
