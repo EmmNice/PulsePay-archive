@@ -176,6 +176,8 @@ describe("the error a caller has to branch on", () => {
       kind: "failed",
       providerStatus: "DECLINED",
       reason: "declined",
+      providerTransactionId: null,
+      providerReference: null,
     });
     expect(err.isDefiniteFailure).toBe(true);
     expect(fundingDefinitelyFailed(err)).toBe(true);
@@ -186,6 +188,8 @@ describe("the error a caller has to branch on", () => {
       kind: "indeterminate",
       providerStatus: "PENDING",
       reason: "pending",
+      providerTransactionId: null,
+      providerReference: null,
     });
     expect(err.isDefiniteFailure).toBe(false);
     expect(fundingDefinitelyFailed(err)).toBe(false);
@@ -215,6 +219,8 @@ describe("the error a caller has to branch on", () => {
       kind: "indeterminate",
       providerStatus: "PENDING",
       reason: "the card issuer reported the funding as PENDING, which is not a settled state",
+      providerTransactionId: null,
+      providerReference: null,
     });
     expect(err.settlement.reason).toContain("PENDING");
     expect(err.name).toBe("SwervFundNotSettledError");
@@ -235,5 +241,68 @@ describe("funding and withdrawal are deliberately NOT symmetric", () => {
 
     const { SwervAdapter } = await import("../../SwervAdapter.js");
     expect(new SwervAdapter().withdrawalSettlement).toBe("CONFIRMED_BY_WEBHOOK");
+  });
+});
+
+
+describe("the identifiers on a NON-settled outcome", () => {
+  /**
+   * These were dropped, and that omission is what made an unresolved funding unresolvable.
+   *
+   * Swerv answer a PROCESSING fund call with a full transaction object — PROVIDER VERIFIED on
+   * 2026-09-09 against the sandbox:
+   *
+   *     POST /cards/{id}/fund {"amount":500}
+   *     → 200 {"message":"Card funding is processing",
+   *            "transaction":{"id":"txn_qNCUfMLaQpkuDQt5f5br",
+   *                           "reference":"ref_CtwaxBewswESpHeKjby2",
+   *                           "status":"PROCESSING"}}
+   *
+   * Without those two values the reconciler can only match a later provider transaction by
+   * amount and time window, and two fundings of the same amount minutes apart are
+   * indistinguishable that way. A refund decision may not rest on that, so
+   * `decideFundingAction` refuses to make one — which means dropping these fields did not
+   * merely lose data, it removed the only path to an automatic resolution.
+   */
+  const processingEnvelope = {
+    message: "Card funding is processing",
+    transaction: {
+      id: "txn_qNCUfMLaQpkuDQt5f5br",
+      reference: "ref_CtwaxBewswESpHeKjby2",
+      status: "PROCESSING",
+    },
+  } as never;
+
+  it("carries the transaction id and reference through an indeterminate outcome", () => {
+    const settlement = classifyFundResponse(processingEnvelope);
+    expect(settlement.kind).toBe("indeterminate");
+    if (settlement.kind === "settled") throw new Error("expected indeterminate");
+    expect(settlement.providerTransactionId).toBe("txn_qNCUfMLaQpkuDQt5f5br");
+    expect(settlement.providerReference).toBe("ref_CtwaxBewswESpHeKjby2");
+  });
+
+  it("carries them through a definite failure too", () => {
+    const settlement = classifyFundResponse({
+      transaction: { id: "txn_failed", reference: "ref_failed", status: "FAILED" },
+    } as never);
+    expect(settlement.kind).toBe("failed");
+    if (settlement.kind === "settled") throw new Error("expected failed");
+    expect(settlement.providerTransactionId).toBe("txn_failed");
+    expect(settlement.providerReference).toBe("ref_failed");
+  });
+
+  it("reports null rather than an empty string when the issuer sends neither", () => {
+    /*
+     * `null` and `""` behave differently downstream: the reconciler treats a null identifier
+     * as "no deterministic match is possible" and refuses to decide, whereas an empty string
+     * would be compared against the provider's history and match nothing — the same outcome
+     * reached by accident instead of on purpose.
+     */
+    const settlement = classifyFundResponse({
+      transaction: { id: "", reference: "   ", status: "PROCESSING" },
+    } as never);
+    if (settlement.kind === "settled") throw new Error("expected indeterminate");
+    expect(settlement.providerTransactionId).toBeNull();
+    expect(settlement.providerReference).toBeNull();
   });
 });

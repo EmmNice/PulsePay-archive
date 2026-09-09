@@ -211,6 +211,8 @@ import {
   NGN_CARD_MOVEMENT_HTTP_STATUS,
   ngnCardMovementRefusal,
 } from "../cards/ngnContainment";
+import * as cardFundingReconciler from "../cards/fundingReconciler";
+import { sweepCardBalanceDrift } from "../cards/driftSweep";
 import { applyTransferFee, previewTransferFee, getPricingTiers, seedDefaultPricingTiers, auditPricingTiers, logPricingTierAudit } from "../pricing";
 import { computeInboundFee, computeUtilityConvenienceFee, computeKycLookupFee } from "../fees";
 import { internalError } from "../http-errors";
@@ -13115,6 +13117,31 @@ export async function registerRoutes(
         if (!fundingDefinitelyFailed(issuerErr)) {
           const settlement =
             issuerErr instanceof SwervFundNotSettledError ? issuerErr.settlement : null;
+          /*
+           * Queue it for reconciliation, in a row a reconciler can claim.
+           *
+           * Before this, the only trace of an indeterminate funding was the security event
+           * below — prose, with no attempts counter, no provider identifiers and nothing to
+           * claim. Five of them accumulated for one customer and none was ever resolved; the
+           * customer's last word on the matter was the 202 this branch returns.
+           *
+           * Written BEFORE the response so the queue entry exists whatever happens next, and
+           * `recordIndeterminateFunding` never throws — a failure to record must not turn an
+           * already-committed wallet debit into an unhandled error.
+           */
+          const reconciliationRow = await cardFundingReconciler.recordIndeterminateFunding({
+            cardId,
+            userId,
+            provider: (card as any).provider ?? null,
+            amount: quote.amountUsd,
+            currency: "USD",
+            amountNgn: requestedNgn,
+            walletTransactionId: null,
+            providerTransactionId: settlement?.providerTransactionId ?? null,
+            providerReference: settlement?.providerReference ?? null,
+            providerStatusAtCall: settlement?.providerStatus ?? null,
+            reasonAtCall: settlement?.reason ?? issuerErr?.message ?? "no reason reported",
+          });
           logSecurityEvent("card_funding_indeterminate", {
             userId,
             severity: "critical",
@@ -13124,8 +13151,11 @@ export async function registerRoutes(
               `Card ${cardId}: wallet debited ₦${requestedNgn} for $${quote.amountUsd.toFixed(2)} but the issuer ` +
               `outcome is UNKNOWN (${settlement?.reason ?? issuerErr?.message ?? "no reason reported"}). ` +
               `The debit has been KEPT and the card was NOT credited locally, because a refund would ` +
-              `double-pay if the issuer did apply it. Reconcile against the issuer, then either credit ` +
-              `the card or refund the wallet by hand.`,
+              `double-pay if the issuer did apply it. ` +
+              (reconciliationRow
+                ? `Queued for automatic reconciliation as row ${reconciliationRow.id} — the reconciler ` +
+                  `asks the issuer and either settles it or raises a refund decision.`
+                : `The reconciliation row could NOT be written, so this one needs reconciling by hand.`),
           }).catch(() => {});
           recordProviderFailure("card-funding", "fundVirtualCardIndeterminate", issuerErr);
           res.status(202).json({
@@ -23770,6 +23800,49 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
 
     setTimeout(() => void runResolve("Boot run"), 45_000);
     setInterval(() => void runResolve("Hourly run"), 1000 * 60 * 60);
+  })();
+
+  /*
+   * ── Card balance drift, and unresolved card fundings ──────────────────────
+   *
+   * Two sweeps, on different intervals for different reasons.
+   *
+   * The funding reconciler runs every 2 minutes because a customer is waiting: the issuer
+   * settles in seconds, so an unresolved funding should resolve itself while they are still
+   * looking at the screen rather than an hour later.
+   *
+   * The drift detector runs every 30 minutes because it reads every provider-backed card from
+   * the issuer, and a tighter loop would spend the provider's rate limit to re-observe a
+   * condition that changes only when money moves. Thirty minutes would still have caught the
+   * September incident within half an hour of the first funding, instead of two days later
+   * from a customer.
+   *
+   * Both are started after a delay so a boot is not competing with them, and both swallow
+   * their own errors — a reconciliation sweep must never be able to take the server down.
+   */
+  (function startCardReconciliation() {
+    const FUNDING_INTERVAL_MS = 2 * 60 * 1000;
+    const DRIFT_INTERVAL_MS = 30 * 60 * 1000;
+
+    const runFunding = (label: string) =>
+      cardFundingReconciler
+        .reconcileIndeterminateFundings()
+        .catch((e: any) => console.error(`[CardFundRecon] ${label} failed:`, e?.message));
+
+    const runDrift = (label: string) =>
+      sweepCardBalanceDrift().catch((e: any) =>
+        console.error(`[CardDrift] ${label} failed:`, e?.message),
+      );
+
+    setTimeout(() => void runFunding("Boot run"), 60_000);
+    setInterval(() => void runFunding("Scheduled run"), FUNDING_INTERVAL_MS);
+
+    setTimeout(() => void runDrift("Boot run"), 120_000);
+    setInterval(() => void runDrift("Scheduled run"), DRIFT_INTERVAL_MS);
+
+    console.log(
+      "[CardRecon] funding reconciliation every 2 min; balance drift detection every 30 min.",
+    );
   })();
 
   (function startTransferReconciliation() {
