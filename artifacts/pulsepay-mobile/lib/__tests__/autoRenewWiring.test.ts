@@ -157,8 +157,38 @@ describe('a subscription can be set up without a payment today', () => {
        * checkout sheet whose only action was "Confirm & Pay".
        */
       expect(src).toMatch(/useState<AutoRenewStartMode>\(\s*(\/\/[^\n]*\n\s*)?automate \? 'later' : 'now',?\s*\)/);
-      expect(src).toContain("automateParam === '1'");
       expect(src).toContain('useState(automate)');
+    });
+
+    it(`${screen} applies the intent on ARRIVAL, not only on first mount`, () => {
+      /*
+       * The reason the intent appeared to do nothing after it was added.
+       *
+       * `useState(automate)` reads its initial value exactly once. This screen can already be
+       * mounted — a customer who opened Cable TV earlier in the session, then went to Subscriptions
+       * and tapped "Cable TV", was handed back the instance they already had, with its state captured
+       * from a visit that carried no intent. The button still said "Pay" and the checkout sheet still
+       * opened.
+       *
+       * So the param is also applied in an effect, keyed on the raw param — whose value changes on
+       * every navigation — rather than on the derived boolean, which would not change between two
+       * automate arrivals and so would not re-run.
+       */
+      const at = src.indexOf('if (!automateParam) return;');
+      expect(at, 'the intent must be applied in an effect, not only seeded into useState').toBeGreaterThan(-1);
+      const effect = src.slice(at, src.indexOf('}, [', at) + 40);
+      expect(effect).toContain('setAutoRenew(true)');
+      expect(effect).toContain("setAutoRenewStart('later')");
+      expect(effect, 'keyed on the raw param so each arrival re-runs it').toContain('}, [automateParam]);');
+    });
+
+    it(`${screen} treats any non-empty automate value as the intent`, () => {
+      /*
+       * The pushed value is a timestamp, not '1', so that two consecutive arrivals differ. A screen
+       * still comparing against '1' would ignore it entirely.
+       */
+      expect(src).not.toContain("automateParam === '1'");
+      expect(src).toContain("typeof automateParam === 'string' && automateParam.length > 0");
     });
 
     it(`${screen} says why it is open when the customer came to automate`, () => {

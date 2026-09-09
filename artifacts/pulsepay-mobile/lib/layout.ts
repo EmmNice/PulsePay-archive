@@ -41,6 +41,22 @@ export const WEB_MODAL_HEADER_PAD = 20;
 /** Gap between the last item of a scroll view and the tab bar above it. */
 export const TAB_CONTENT_BREATHING_ROOM = 16;
 
+/**
+ * Gap between a bottom sheet's last line of content and the system navigation below it.
+ *
+ * ## Why this is a constant and not 34
+ *
+ * The "Automate a bill" sheet had `paddingBottom: 34` — the iPhone home-indicator height, which is
+ * exactly the mistake the docblock at the top of this file describes. It is correct on the phones
+ * that have a 34pt indicator and wrong everywhere else, and on Android's three-button navigation the
+ * inset is around 48dp, so the sheet's closing paragraph rendered UNDERNEATH the back/home/recents
+ * buttons. Reported as the sheet colliding with the phone's buttons.
+ *
+ * A sheet is drawn by a full-screen `Modal`, so it sits above the tab bar and the only thing it has
+ * to clear is the system inset. Hence `bottomPad + this`, never a hardcoded sum.
+ */
+export const SHEET_BOTTOM_BREATHING_ROOM = 20;
+
 /** Gap between a modal header's title row and the status bar above it. */
 export const MODAL_HEADER_BREATHING_ROOM = 8;
 
