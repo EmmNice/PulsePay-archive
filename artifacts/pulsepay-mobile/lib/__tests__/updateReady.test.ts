@@ -28,6 +28,7 @@ import { describe, expect, it, beforeEach } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
+import { shouldLockAfterBackground, type LockMode } from '../lockPolicy';
 import {
   isUpdateReady,
   notifyUpdateReady,
@@ -180,5 +181,161 @@ describe('the prompt', () => {
     // logout — which is exactly the earlier report this design avoids.
     expect(NOTICE).toMatch(/Restart PulsePay to get the latest version/);
     expect(NOTICE).toMatch(/Update ready/);
+  });
+});
+
+
+/**
+ * ── APPLYING THE UPDATE WITHOUT WAITING FOR A COLD START ──────────────────────
+ *
+ * > "All the fixes you have made none have reached the phone"
+ *
+ * Measured against the real device, from two published updates an hour apart: three hours later the
+ * phone was running the FIRST one, having been used throughout. The screenshots showed the schedule
+ * PIN already fixed (an earlier bundle) and the card-withdrawal PIN and copy still on the version
+ * before it.
+ *
+ * The cause is not publishing and not the channel — both updates were on `preview`, runtime
+ * `1.0.0(22)`, confirmed with `eas update:list`. It is that `expo-updates` applies a downloaded
+ * bundle only at the next COLD start. Backgrounding is not one. Pressing home or back is not one. On
+ * Android, a customer who never swipe-kills the app from recents may not cold-start it for days — so
+ * an update arrives only when the OS reaps the process for memory.
+ *
+ * That makes every over-the-air fix effectively undeliverable, which is worse than the failure the
+ * no-reload rule was protecting against. `UpdateReadyNotice` cannot rescue it either: the prompt
+ * ships inside the update it exists to announce.
+ *
+ * ## The condition, and why it is not a timer
+ *
+ * The two previous reload bugs were both about INTERRUPTING something — `initAuth` at launch, and
+ * the lock screen flashing mid-session. So the test is a question with a precise answer: **is the
+ * app-lock screen about to appear anyway?** If it is, a restart costs the customer nothing they were
+ * not already getting.
+ */
+describe('a downloaded update is applied when the lock is already due', () => {
+  const HOOK = codeOnly(read('hooks/useOtaUpdates.ts'));
+
+  it('reuses AppLockGate\u2019s own predicate rather than inventing a threshold', () => {
+    /*
+     * If the two ever disagreed, this would restart the app while the session stayed open — which is
+     * precisely the "it flashed the lock screen at me" regression. Sharing the predicate makes that
+     * impossible by construction rather than by matching two numbers.
+     */
+    expect(HOOK).toMatch(/shouldLockAfterBackground\(\{/);
+    expect(HOOK).toMatch(/from '@\/lib\/lockPolicy'/);
+    expect(HOOK).toMatch(/readLockMode\(\)/);
+  });
+
+  it('only applies when a bundle is actually downloaded', () => {
+    expect(HOOK).toMatch(/if \(!isUpdateReady\(\)\) return;/);
+  });
+
+  it('can never fire on the launch path', () => {
+    /*
+     * THE guard. `shouldLockAfterBackground` answers TRUE for a null timestamp on purpose — a banking
+     * app starts locked — so passing a launch through it would reload during `initAuth` and
+     * reintroduce the original "it logs me out when an update ships" bug exactly.
+     */
+    expect(HOOK).toMatch(/if \(away === null\) return;/);
+    expect(HOOK, 'the absence must be recorded when the app LEAVES, not read at launch').toMatch(
+      /leftAt\.current = Date\.now\(\)/,
+    );
+  });
+
+  it('keeps its own record of the absence instead of racing AppLockGate', () => {
+    /*
+     * `appLock.readBackgroundedAt()` is cleared by `AppLockGate` once it has decided whether to lock.
+     * Reading the same key here would be a race with a component that has every right to consume it —
+     * and losing that race reads as "no absence recorded", i.e. silently never applying.
+     */
+    expect(HOOK).not.toMatch(/readBackgroundedAt/);
+    expect(HOOK).toMatch(/const leftAt = useRef<number \| null>\(null\)/);
+  });
+
+  it('still applies for a customer who has turned the lock off', () => {
+    // `mode: 'never'` makes the lock test permanently false; without a fallback those customers would
+    // never receive an in-session update at all.
+    expect(HOOK).toMatch(/LONG_ABSENCE_MS/);
+    expect(HOOK).toMatch(/Date\.now\(\) - away >= LONG_ABSENCE_MS/);
+  });
+
+  it('scopes that fallback to the lock-off mode, so it cannot undercut a longer lock', () => {
+    /*
+     * The behavioural consequence is pinned in the per-mode suite below. This asserts the SHAPE,
+     * because an unscoped `|| absence >= LONG_ABSENCE_MS` reads as harmless and silently restarts
+     * customers on the 30-minute lock while their session is still open.
+     */
+    expect(HOOK).toMatch(/const lockIsOff = mode === 'never'/);
+    expect(HOOK).toMatch(/!\(lockIsOff && Date\.now\(\) - away >= LONG_ABSENCE_MS\)/);
+  });
+
+  it('goes through applyPendingUpdate, so there is still exactly one reloadAsync', () => {
+    expect(HOOK).toMatch(/await applyPendingUpdate\(\)/);
+    expect((HOOK.match(/reloadAsync/g) ?? []).length).toBe(1);
+  });
+
+  it('checks for a new bundle on every foreground regardless', () => {
+    // The check half is unconditional. Only the APPLY is gated.
+    const fn = HOOK.slice(HOOK.indexOf('const onForeground'));
+    const guarded = fn.slice(0, fn.indexOf('if (away === null) return;'));
+    expect(guarded, 'the update check must not be behind the lock condition').toMatch(/void run\(\)/);
+  });
+});
+
+describe('the lock-is-due condition behaves correctly per lock mode', () => {
+  /*
+   * The composition tested for real, not by reading source. These are the cases that decide whether a
+   * customer gets an unexplained restart.
+   */
+  /** The exact expression from the hook, so this tests the composition and not a paraphrase. */
+  const decide = (mode: LockMode, awayMs: number) => {
+    const now = 1_000_000_000;
+    const away = now - awayMs;
+    const lockIsDue = shouldLockAfterBackground({ mode, backgroundedAt: away, now });
+    const lockIsOff = mode === 'never';
+    return lockIsDue || (lockIsOff && awayMs >= 15 * 60_000);
+  };
+
+  it('applies immediately-mode locks after a real absence', () => {
+    expect(decide('immediately', 30_000)).toBe(true);
+  });
+
+  it('does NOT apply for a screenshot-length blink', () => {
+    /*
+     * `TRANSIENT_ABSENCE_GRACE_MS` is 2s and exists because `immediately` was locking on a
+     * screenshot. A reload there would be the worst version of this: the app restarting because the
+     * customer took a screenshot.
+     */
+    expect(decide('immediately', 500)).toBe(false);
+  });
+
+  it('waits for the customer\u2019s chosen delay on a timed lock', () => {
+    // Away for one minute with a five-minute lock: the session is still open, so leave it alone.
+    expect(decide('5min', 60_000)).toBe(false);
+    expect(decide('5min', 6 * 60_000)).toBe(true);
+  });
+
+  it('never undercuts a lock delay LONGER than the fallback', () => {
+    /*
+     * This is the case that caught a real flaw in the first version of the hook.
+     *
+     * `30min` is a real option and it is longer than the 15-minute fallback. With the fallback
+     * written as an unscoped `|| absence >= 15min`, a customer on the 30-minute lock who came back
+     * after 20 minutes had their session legitimately still open — and got restarted anyway. That is
+     * exactly the mid-session reload the condition exists to prevent, arriving through the escape
+     * hatch meant for somebody else.
+     *
+     * Scoping the fallback to `never` fixes it in a way that cannot drift as lock options are added.
+     */
+    expect(decide('30min', 20 * 60_000), '20 minutes into a 30-minute lock must not reload').toBe(
+      false,
+    );
+    expect(decide('30min', 31 * 60_000)).toBe(true);
+    expect(decide('15min', 16 * 60_000)).toBe(true);
+  });
+
+  it('falls back to a long absence only when the lock is off', () => {
+    expect(decide('never', 60_000)).toBe(false);
+    expect(decide('never', 20 * 60_000)).toBe(true);
   });
 });

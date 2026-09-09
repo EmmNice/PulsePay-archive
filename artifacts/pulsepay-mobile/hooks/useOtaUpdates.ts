@@ -2,7 +2,9 @@ import { useEffect, useRef, useState } from 'react';
 import { AppState, type AppStateStatus } from 'react-native';
 import * as Updates from 'expo-updates';
 
-import { notifyUpdateReady } from '@/lib/updateReady';
+import { isUpdateReady, notifyUpdateReady } from '@/lib/updateReady';
+import { readLockMode } from '@/lib/appLock';
+import { shouldLockAfterBackground } from '@/lib/lockPolicy';
 
 /**
  * Apply over-the-air updates while the app is running, instead of two cold starts later.
@@ -34,6 +36,15 @@ import { notifyUpdateReady } from '@/lib/updateReady';
 
 /** Do not re-check more than once per this window when returning to the foreground. */
 const FOREGROUND_CHECK_COOLDOWN_MS = 60_000;
+
+/**
+ * An absence long enough to apply a pending update for a customer who has the app lock turned OFF.
+ *
+ * Applies to `mode: 'never'` only — see the scoping note at the call site, and the test that pins it.
+ * Everybody with a lock configured is covered by the lock-is-due condition instead, which is their
+ * own chosen delay; this exists so turning the lock off does not also mean never receiving an update.
+ */
+const LONG_ABSENCE_MS = 15 * 60_000;
 
 /**
  * @param enabled Hold the check off until the caller says the launch has settled.
@@ -76,6 +87,8 @@ export interface OtaUpdateState {
 export function useOtaUpdates({ enabled = true }: { enabled?: boolean } = {}): OtaUpdateState {
   const checking = useRef(false);
   const lastCheck = useRef(0);
+  /** When the app last left the foreground. `null` means "we are on the launch path". */
+  const leftAt = useRef<number | null>(null);
   const [updateReady, setUpdateReady] = useState(false);
   /*
    * There is deliberately no `isLaunchCheck` ref any more.
@@ -160,10 +173,99 @@ export function useOtaUpdates({ enabled = true }: { enabled?: boolean } = {}): O
       }
     };
 
+    /**
+     * ── APPLYING A DOWNLOADED UPDATE WITHOUT WAITING FOR A COLD START ──────────
+     *
+     * This is the fix for the reported "All the fixes you have made none have reached the phone",
+     * and the diagnosis is worth writing down because the previous reasoning was correct and the
+     * conclusion was still wrong.
+     *
+     * `expo-updates` applies a fetched bundle only at the next COLD start. Backgrounding and
+     * resuming is not one; neither is pressing back or home. On Android a customer who never
+     * swipe-kills the app from recents may not cold-start it for days — so an update reached them
+     * only when the OS happened to reap the process for memory. Measured against a real device:
+     * two published updates an hour apart, and the phone was running the FIRST one three hours
+     * later, having been used throughout.
+     *
+     * That makes every over-the-air fix effectively undeliverable, which is a worse failure than
+     * the one the no-reload rule was protecting against. And the `UpdateReadyNotice` prompt cannot
+     * rescue it, because the prompt ships INSIDE the update it is meant to announce.
+     *
+     * ## Why this is safe where the launch reload was not
+     *
+     * The old bug was `reloadAsync()` at LAUNCH: `AuthContext.initAuth` has `GET /api/auth/me` in
+     * flight as the tree mounts, and tearing the JS context down under it surfaced as the
+     * "Can't reach PulsePay" screen, an unprompted biometric lock, or the login form — all of which
+     * read as being logged out. A later fix removed it from the foreground path too, because it was
+     * flashing the lock screen mid-session.
+     *
+     * Both objections are about interrupting something. So the condition here is not a timer but
+     * a question with a precise answer: **is the app-lock screen about to appear anyway?**
+     *
+     *   • If yes, a restart costs the customer nothing they were not already getting. They are
+     *     about to be asked for biometrics or a PIN regardless; doing it on a fresh bundle is
+     *     indistinguishable from doing it on the old one.
+     *   • If no, we do not reload. `UpdateReadyNotice` offers it instead, and the customer chooses.
+     *
+     * That is why it reuses `shouldLockAfterBackground` — the very predicate `AppLockGate` uses —
+     * rather than inventing a threshold. If the two ever disagreed, this would reload while the
+     * session stayed open, which is the regression.
+     *
+     * `leftAt.current === null` is required, so this can never fire on a launch: with no recorded
+     * absence there is nothing to reason about, and `shouldLockAfterBackground` deliberately
+     * answers TRUE for a null timestamp (a banking app starts locked) — exactly the value that
+     * would have reintroduced the launch reload.
+     */
+    const onForeground = async () => {
+      const away = leftAt.current;
+      leftAt.current = null;
+
+      // Always check for a newer bundle; that half is unconditional and unchanged.
+      void run();
+
+      if (away === null) return;
+      if (!isUpdateReady()) return;
+
+      try {
+        const mode = await readLockMode();
+        const lockIsDue = shouldLockAfterBackground({ mode, backgroundedAt: away, now: Date.now() });
+        /*
+         * The fallback is scoped to `mode: 'never'`, and that scoping is load-bearing.
+         *
+         * It was first written as an unscoped `|| absence >= LONG_ABSENCE_MS`, and a test of the
+         * composition caught what that does to a customer on the `30min` lock: away for 20 minutes,
+         * their lock is NOT due — the session is legitimately still open — but the 15-minute fallback
+         * fires and restarts the app anyway. That is the mid-session reload this whole condition
+         * exists to avoid, reintroduced by the escape hatch meant to help a different group.
+         *
+         * Raising the constant above 30 minutes would also work and would be fragile: it would have
+         * to be re-checked every time a lock option is added. Naming the one mode the fallback is FOR
+         * cannot drift.
+         */
+        const lockIsOff = mode === 'never';
+        if (!lockIsDue && !(lockIsOff && Date.now() - away >= LONG_ABSENCE_MS)) return;
+        await applyPendingUpdate();
+      } catch {
+        /*
+         * Reading the lock mode failed. Do nothing — the notice and the next cold start both still
+         * apply the update, and guessing here could reload mid-session.
+         */
+      }
+    };
+
     void run();
 
     const sub = AppState.addEventListener('change', (state: AppStateStatus) => {
-      if (state === 'active') void run();
+      if (state !== 'active') {
+        /*
+         * Our OWN record of when the app left, deliberately not `appLock`'s persisted
+         * `backgroundedAt`. `AppLockGate` clears that key once it has decided whether to lock, so
+         * reading it here would be a race with a component that has every right to consume it.
+         */
+        leftAt.current = Date.now();
+        return;
+      }
+      void onForeground();
     });
     return () => sub.remove();
     // `enabled` flips once, from false to true, when the launch has settled.
