@@ -44,8 +44,18 @@ import { useTxnBiometricStepUp, type TxnBiometricScope } from '@/hooks/useTxnBio
  * that proved nothing, and a server-side gate that was never satisfied — so
  * funding failed with PIN_REQUIRED even when the customer typed the right PIN.
  */
+/**
+ * The heading every money prompt uses, and the value an override is compared against.
+ *
+ * A named constant rather than a repeated literal because two places now depend on the exact string:
+ * the default parameter, and the test that decides whether a caller has something different to say.
+ * A typo between them would silently start drawing "Confirm with your transaction PIN" beneath a
+ * header that already says ENTER PIN, on every screen.
+ */
+const DEFAULT_PIN_TITLE = 'Confirm with your transaction PIN';
+
 export function PinStepUp({
-  title = 'Confirm with your transaction PIN',
+  title = DEFAULT_PIN_TITLE,
   summary,
   onComplete,
   error,
@@ -56,6 +66,7 @@ export function PinStepUp({
   biometricScope,
   onBiometricAuthorized,
   sheetContext = 'payment',
+  onBack,
 }: {
   /**
    * Which PIN is being asked for.
@@ -175,6 +186,19 @@ export function PinStepUp({
    * that forgets the prop gets the consistent surface rather than the special one.
    */
   sheetContext?: 'payment' | 'gate';
+  /**
+   * Return to the step before this one. Draws the back arrow in the header when supplied.
+   *
+   * Optional because a gate has nowhere to go back TO — `SectionPinGate` is the first thing a
+   * customer meets on entering the Cards tab, and its escape is the tab bar, which is why that
+   * prompt is deliberately not a modal. Drawing an arrow there would be a control that does nothing
+   * on the one screen whose entire message is "you cannot pass yet".
+   *
+   * `CheckoutSheet`'s equivalent always has one, because its PIN step is always preceded by a review
+   * step. Where a caller here has the same relationship — a screen with an earlier step it can
+   * return to — passing this makes the two prompts behave identically as well as look it.
+   */
+  onBack?: () => void;
 }) {
   const colors = useColors();
   /*
@@ -219,23 +243,90 @@ export function PinStepUp({
    * drifted in the one detail a customer could see. There is nothing to drift here — `sheet` and
    * `inline` render the identical nodes in a different container.
    */
+  /*
+   * ── THE HEADER, COPIED FROM CheckoutSheet's PinStep ──────────────────────────
+   *
+   * Reported a seventh time, and this time with the comparison made explicit: *"the pin still
+   * differs, look at how airtime pin is like standard"*.
+   *
+   * By this point the panel, the radius, the grabber, the boxes, the keypad, the pressed state and
+   * the bottom inset were all identical and asserted — and the two prompts still did not look the
+   * same, because of the one part no assertion covered: what sits ABOVE the boxes.
+   *
+   *   • Airtime and data (`CheckoutSheet`): a plain row — a back arrow, the word ENTER PIN in
+   *     uppercase muted 13pt, and a spacer to keep it centred. Nothing else.
+   *   • Everything else (`PinStepUp`): a tinted, bordered card with a circled shield icon, a bold
+   *     title and two lines of body.
+   *
+   * A shield in a coloured box is not a small difference. It was the most visually prominent
+   * element on the screen, and it is why these read as two different products no matter how exactly
+   * the keypad below it matched.
+   *
+   * So the header is now `CheckoutSheet`'s, value for value, and the parity test compares it —
+   * which is what the previous six rounds were missing. The summary survives as a plain centred
+   * line, because `CheckoutSheet` can omit it (its review step showed the amount a moment earlier)
+   * and these callers cannot: a card withdrawal PIN has to say which card and how much, or the
+   * customer is authorising a figure they last saw on a different screen.
+   */
   const reason = (
     <>
+      <View style={styles.pinHeader}>
+        {/*
+          The arrow is rendered only when a caller can act on it, and the spacer is kept either way
+          so the title stays optically centred. `CheckoutSheet`'s back returns to its review step;
+          a gate has nowhere to go back to, and drawing a dead control on a screen whose whole
+          purpose is "you cannot pass" would be worse than drawing none.
+        */}
+        {onBack ? (
+          <TouchableOpacity
+            onPress={onBack}
+            hitSlop={12}
+            accessibilityRole="button"
+            accessibilityLabel="Back"
+            testID="stepup-pin-back"
+          >
+            <Feather name="arrow-left" size={20} color={colors.mutedForeground} />
+          </TouchableOpacity>
+        ) : (
+          <View style={{ width: 20 }} />
+        )}
+        <Text style={[styles.pinHeaderTitle, { color: colors.mutedForeground }]}>Enter PIN</Text>
+        <View style={{ width: 20 }} />
+      </View>
+
       {/*
-        What the PIN is for, before the keypad. Stated as the action itself so the
-        customer is authorising something specific rather than answering a prompt.
+        What is being authorised, as one quiet line rather than a card.
+
+        Kept because these prompts are the only sight of the figure — but demoted to muted body text
+        so the prompt reads as the same object as a checkout PIN. `title` is deliberately NOT drawn
+        any more: the header says ENTER PIN, and "Confirm with your transaction PIN" above it was the
+        same sentence twice.
       */}
-      <View
-        style={[
-          styles.reason,
-          { backgroundColor: `${colors.primary}0F`, borderColor: `${colors.primary}2E`, borderRadius: 16 },
-        ]}
-      >
-        <View style={[styles.shield, { backgroundColor: `${colors.primary}1F` }]}>
-          <Feather name="shield" size={18} color={colors.primary} />
-        </View>
+      <View style={styles.reason}>
         <View style={{ flex: 1 }}>
-          <Text style={[styles.reasonTitle, { color: colors.foreground }]}>{title}</Text>
+          {/*
+            ── THE OVERRIDDEN TITLE, WHICH IS NOT DECORATION ──────────────────────
+            
+            Drawn only when a caller passed something other than the default, and that condition is
+            doing real work rather than saving a line.
+            
+            Standardising the header on ENTER PIN first removed this outright, and a test caught it:
+            `cardPinSeparation.test.ts` exists because `app/card-detail.tsx`'s card-PIN flow asks for
+            TWO different four-digit secrets back to back — the customer chooses a new card PIN for
+            ATMs and POS, and then authorises that change with their PulsePay transaction PIN. That
+            second step passes `title="Now confirm with your transaction PIN"`, and it is the only
+            thing on the screen that tells them to stop typing the PIN they just invented. Typing the
+            wrong one there stores the secret that moves their money as their POS PIN, silently.
+            
+            So the rule is: the header is always ENTER PIN, which is what makes every prompt look the
+            same; and a caller who has something genuinely different to say still gets to say it. For
+            the default title nothing is drawn, because "Confirm with your transaction PIN" directly
+            beneath a header reading ENTER PIN is the same sentence twice — which is what made this
+            prompt look like a different product in the first place.
+          */}
+          {title !== DEFAULT_PIN_TITLE ? (
+            <Text style={[styles.reasonTitle, { color: colors.foreground }]}>{title}</Text>
+          ) : null}
           <Text style={[styles.reasonBody, { color: colors.mutedForeground }]}>{summary}</Text>
           {note ? (
             <Text style={[styles.reasonNote, { color: colors.mutedForeground }]}>{note}</Text>
@@ -560,16 +651,41 @@ const styles = StyleSheet.create({
     fontFamily: 'PlusJakartaSans_600SemiBold',
     fontSize: 12.5,
   },
-  reason: {
-    flexDirection: 'row',
-    gap: 12,
-    padding: 14,
-    borderWidth: StyleSheet.hairlineWidth,
-    alignItems: 'flex-start',
+  /*
+   * No border, no fill, no padding — this is a line of text now, not a card.
+   *
+   * It kept `borderWidth`, `padding: 14` and a tinted background while it held the shield. Leaving
+   * those behind would have drawn an empty bordered box around the summary, which is the same
+   * "second surface above the boxes" the complaint was about, just paler.
+   */
+  reason: { flexDirection: 'row', marginTop: 2 },
+  /*
+   * ── HEADER, MATCHED TO CheckoutSheet VALUE FOR VALUE ────────────────────────
+   *
+   * `pinHeader` and `pinHeaderTitle` are `CheckoutSheet`'s `pinHeader` and `title`, not
+   * approximations of them — a row that spaces its three children apart, and 13pt uppercase
+   * `PlusJakartaSans_600SemiBold` with 0.3 letter-spacing. `pinPromptsAreIdentical.test.ts` reads
+   * both files and compares these, which is the assertion the previous six rounds were missing:
+   * everything BELOW the boxes was already compared, and the difference was above them.
+   */
+  pinHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  pinHeaderTitle: {
+    fontFamily: 'PlusJakartaSans_600SemiBold',
+    fontSize: 13,
+    letterSpacing: 0.3,
+    textTransform: 'uppercase',
   },
-  shield: { width: 34, height: 34, borderRadius: 11, alignItems: 'center', justifyContent: 'center' },
-  reasonTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 15 },
-  reasonBody: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13, lineHeight: 19, marginTop: 3 },
+  /*
+   * `shield` was removed with the card it belonged to — a 34pt tinted rounded square holding an
+   * icon, and the single most prominent thing on the screen. It is the reason a card PIN and a
+   * checkout PIN read as two different products however exactly the keypad matched.
+   *
+   * `reasonTitle` survives, for overridden titles only. See the note at its call site: the card-PIN
+   * flow asks for two different four-digit secrets in succession, and this line is what stops the
+   * customer storing the PIN that moves their money as their POS PIN.
+   */
+  reasonTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 14.5, marginBottom: 3 },
+  reasonBody: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13, lineHeight: 19 },
   reasonNote: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 11.5, lineHeight: 17, marginTop: 6 },
   attempts: {
     fontFamily: 'PlusJakartaSans_500Medium',

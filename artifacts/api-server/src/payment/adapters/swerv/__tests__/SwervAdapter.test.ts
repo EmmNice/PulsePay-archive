@@ -706,7 +706,66 @@ describe("getCardTransactions", () => {
       merchantName: "Google Inc",
       date: "2026-08-31T10:00:00Z",
       status: "SUCCESS",
+      /*
+       * ── CARRIED THROUGH, NOT FOLDED AWAY ──────────────────────────────────────
+       *
+       * `category` used to be dropped here. It was mapped into `type` (which is only DEBIT/CREDIT) and
+       * used as the third fallback for `description`, so nothing downstream could tell a WITHDRAW from
+       * ordinary card spend.
+       *
+       * That had a cost. `cards/withdrawalReconciler.ts` reads this ledger to settle withdrawals the
+       * provider's webhook never confirmed, and with no category it could only match on the provider's
+       * transaction id. When that id is absent — the withdraw response carried no `transaction.id` —
+       * the reconciler had no safe move: matching a bare DEBIT by amount would credit a customer for
+       * money they SPENT. So the withdrawal was parked for a human indefinitely, card debited and
+       * wallet uncredited, by the very job that exists to prevent that.
+       *
+       * `"Transaction"` here is Swerv's label for ordinary spend, and this row is a Google purchase —
+       * so this assertion also pins the value the reconciler must REFUSE to settle a withdrawal from.
+       */
+      category: "Transaction",
     });
+  });
+
+  it("carries a WITHDRAW category through, which is what lets a lost settlement be recovered", async () => {
+    /*
+     * The counterpart to the Google purchase above, and the case the reconciler depends on. Asserted
+     * separately because the row that must be credited and the row that must never be credited differ
+     * in exactly one field, and a test that only covered one of them would not notice the field going
+     * missing again.
+     */
+    request.mockResolvedValueOnce([
+      {
+        id: "txn_w",
+        amount: 100,
+        currency: "USD",
+        type: "DEBIT",
+        category: "WITHDRAW",
+        status: "APPROVED",
+        created_at: "2026-09-09T10:00:00Z",
+      },
+    ]);
+
+    const [txn] = await adapter.getCardTransactions("card_1");
+
+    expect(txn.category).toBe("WITHDRAW");
+    expect(txn.status).toBe("SUCCESS");
+    expect(txn.amount).toBe(1);
+  });
+
+  it("leaves the category null when the provider does not classify a transaction", async () => {
+    /*
+     * Absent must stay absent rather than becoming a plausible default. The reconciler reads a missing
+     * category as "cannot tell" and refuses to settle from it — which is the safe direction, and only
+     * works if nothing invents a value here.
+     */
+    request.mockResolvedValueOnce([
+      { id: "txn_x", amount: 100, currency: "USD", type: "DEBIT", status: "APPROVED" },
+    ]);
+
+    const [txn] = await adapter.getCardTransactions("card_1");
+
+    expect(txn.category).toBeNull();
   });
 
   it("records Swerv's REVERSE as REVERSED", async () => {

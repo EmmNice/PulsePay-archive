@@ -133,12 +133,25 @@ describe('customer copy speaks in the first person, as the bank', () => {
      * customer nothing.
      */
     const cardDetail = readFileSync(join(ROOT, 'app', 'card-detail.tsx'), 'utf8');
-    expect(cardDetail, 'the withdrawal confirmation should say what WE are doing').toContain(
-      "We're moving ${formatCardAmount(amount, card?.currency ?? 'USD')} off your card.",
+    /*
+     * Revised to a supplied copy spec. The previous wording — "We're moving $1.00 off your card" —
+     * fixed the third-party problem and introduced a smaller one: it narrates PulsePay's own
+     * activity. An institution states the STATUS of an instruction rather than describing itself
+     * doing things, so this is passive and settled: "is being processed", "will be credited".
+     *
+     * The rules in this file are unaffected either way; both versions pass them. These assertions pin
+     * the agreed wording so it is not drifted back by a later tidy-up.
+     */
+    expect(cardDetail, 'the withdrawal confirmation states the status of the instruction').toContain(
+      'withdrawal is being processed.',
     );
-    expect(cardDetail, 'and should commit to telling them when it arrives').toMatch(
-      /notify you the moment the money arrives/,
+    expect(cardDetail, 'and credits the customer\u2019s own wallet, in their words').toMatch(
+      /will be credited to your main wallet shortly/,
     );
+    expect(cardDetail, 'and still commits to telling them, which is the one promise we keep').toMatch(
+      /receive a notification once the transfer completes/,
+    );
+    expect(cardDetail, 'the confirm button is Done, not OK').toMatch(/label: 'Done'/);
     expect(cardDetail, 'the minimum is stated as ours, not a supplier\u2019s rule').toMatch(
       /The smallest amount you can move off a card is \$/,
     );

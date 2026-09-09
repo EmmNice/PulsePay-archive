@@ -113,14 +113,33 @@ describe('PinStepUp names which PIN it wants', () => {
   const component = read('components/PinStepUp.tsx');
 
   it('defaults to the transaction PIN', () => {
-    // The overwhelming majority of call sites authorise money-out.
-    expect(component).toContain("title = 'Confirm with your transaction PIN'");
+    /*
+     * The overwhelming majority of call sites authorise money-out.
+     *
+     * Now a named constant rather than an inline literal, because a second place depends on the exact
+     * string: the prompt compares `title` against it to decide whether a caller has something
+     * different to say (see the next test). Asserted on the constant's VALUE so this still fails if
+     * the wording changes, which is the property that matters.
+     */
+    expect(component).toContain("const DEFAULT_PIN_TITLE = 'Confirm with your transaction PIN'");
+    expect(component).toContain('title = DEFAULT_PIN_TITLE');
   });
 
   it('lets a caller override the heading', () => {
-    // So the card-PIN flow can say which secret it is asking for at each step.
+    /*
+     * So the card-PIN flow can say which secret it is asking for at each step. This is the test that
+     * caught the heading being dropped entirely when the prompt was standardised on a shared
+     * "ENTER PIN" header — which would have left the customer choosing a new card PIN and then
+     * authorising with no indication that the second prompt wants a DIFFERENT four digits.
+     *
+     * It is now rendered only for an overridden title: the default would otherwise print
+     * "Confirm with your transaction PIN" directly beneath a header reading ENTER PIN. The
+     * conditional is what the assertion checks, because `{title}` alone was satisfied while the line
+     * was unreachable.
+     */
     expect(component).toContain('title?: string');
-    expect(component).toContain('{title}');
+    expect(component).toMatch(/title !== DEFAULT_PIN_TITLE \? \(/);
+    expect(component).toMatch(/<Text style=\{\[styles\.reasonTitle[^>]*>\{title\}<\/Text>/);
   });
 });
 

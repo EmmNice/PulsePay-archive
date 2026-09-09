@@ -64,6 +64,12 @@ import { and, asc, eq, inArray, lt, or } from "drizzle-orm";
 import { db } from "../db";
 import { cardWithdrawals } from "@workspace/db";
 import * as cardAdapter from "../card_provider_adapter";
+/*
+ * The SAME predicate the settlement webhook uses to decide whether an event is a withdrawal.
+ * Importing it rather than re-testing the string is what keeps the pushed and polled paths from
+ * disagreeing about what counts as a withdrawal.
+ */
+import { isSwervWithdrawalCategory } from "../payment/adapters/swerv/status";
 import {
   SETTLEABLE_STATUSES,
   confirmWithdrawal,
@@ -169,29 +175,18 @@ export async function reconcileUnsettledWithdrawals(opts?: {
   for (const row of rows) {
     out.examined += 1;
 
-    if (!row.providerTransactionId) {
-      /*
-       * Nothing safe to match on. Logged loudly rather than guessed: with no category on the DTO, the
-       * only alternative is matching a DEBIT by amount, which would pay a customer for a purchase.
-       *
-       * This is reachable for real — the withdrawal row is inserted BEFORE the issuer is called, so
-       * a crash in that window leaves a row with no id — and it is exactly the case that needs a
-       * human, because only the issuer's records can say whether the instruction was ever sent.
-       */
-      out.unmatchable += 1;
-      console.error(
-        `[CardWithdrawRecon] withdrawal ${row.id} on card ${row.cardId} has no ` +
-          `provider_transaction_id, so it cannot be matched against the issuer's ledger safely. ` +
-          `Needs a human: matching a DEBIT by amount could credit a customer for card spend.`,
-      );
-      continue;
-    }
-
     const currency = ((row.currency ?? "USD").toUpperCase() === "NGN" ? "NGN" : "USD") as
       | "USD"
       | "NGN";
 
-    let ledger: Array<{ id?: string; status?: string; amount?: number }> = [];
+    let ledger: Array<{
+      id?: string;
+      status?: string;
+      amount?: number;
+      /** The provider's own word for the kind of movement — see CardTransactionDTO.category. */
+      category?: string | null;
+      date?: string;
+    }> = [];
     try {
       ledger = await cardAdapter.getCardTransactions(row.cardId, currency, row.provider ?? null);
     } catch (err) {
@@ -208,13 +203,84 @@ export async function reconcileUnsettledWithdrawals(opts?: {
       continue;
     }
 
-    const match = ledger.find((t) => (t?.id ?? "") === row.providerTransactionId);
+    /*
+     * ── MATCHING, IN TWO TIERS ──────────────────────────────────────────────────
+     *
+     * **By the provider's transaction id**, when we recorded one. Exact, and the whole reason
+     * `recordAuthorisationReceipt` stores it at authorisation.
+     *
+     * **By the provider's own CATEGORY**, when we did not. This tier exists because the first one
+     * silently did nothing on a live deployment: a withdrawal whose `providerTransactionId` is null
+     * was counted `unmatchable` and parked for a human for ever — so the reconciler built to fix
+     * "card debited, wallet never credited" could not fix the very case in front of it. The id is
+     * absent whenever the provider's withdraw response carries no `transaction.id`, and that is not
+     * exotic: `SwervClient.request` returns `undefined` for an empty 200, and the response shape is
+     * asserted in a docblock rather than verified against a captured payload.
+     *
+     * The reason the second tier is SAFE — and it was not, until the DTO changed — is that
+     * `category` is now carried through from the wire. A withdrawal is `WITHDRAW`; ordinary card
+     * spend is `Transaction`. So this asks the provider what kind of movement it was instead of
+     * inferring it from a debit's amount, which is what would have paid a customer for a purchase.
+     *
+     * Four conditions, all required:
+     *
+     *   1. The category explicitly says withdrawal — `isSwervWithdrawalCategory`, the same predicate
+     *      the settlement webhook uses. Absent or unrecognised is "cannot tell", never "probably".
+     *   2. The amount is consistent with what left the card, through the shared verdict.
+     *   3. The ledger entry is not OLDER than the withdrawal, so a previous month's withdrawal of the
+     *      same size cannot settle this one.
+     *   4. EXACTLY ONE candidate survives. Two indistinguishable withdrawals mean we genuinely
+     *      cannot tell which settled, and guessing there is how one credit gets applied twice.
+     */
+    let match = row.providerTransactionId
+      ? ledger.find((t) => (t?.id ?? "") === row.providerTransactionId)
+      : undefined;
+    let matchedBy: "id" | "category" = "id";
+
+    if (!match && !row.providerTransactionId) {
+      const authorisedAt = row.createdAt ? new Date(row.createdAt).getTime() : 0;
+      const candidates = ledger.filter((t) => {
+        if (!isSwervWithdrawalCategory(t?.category)) return false;
+        if (!settlementAmountVerdict({
+          expected: parseFloat(String(row.amount)),
+          reported: Number(t?.amount),
+        }).consistent) {
+          return false;
+        }
+        const at = t?.date ? new Date(t.date).getTime() : NaN;
+        // A minute of skew, because the provider timestamps on its side and clocks differ.
+        return !Number.isFinite(at) || at >= authorisedAt - 60_000;
+      });
+
+      if (candidates.length === 1) {
+        match = candidates[0];
+        matchedBy = "category";
+      } else if (candidates.length > 1) {
+        out.unmatchable += 1;
+        console.error(
+          `[CardWithdrawRecon] withdrawal ${row.id} on card ${row.cardId} has no ` +
+            `provider_transaction_id and ${candidates.length} withdrawal-category entries in the ` +
+            `issuer ledger match its amount. Refusing to guess which settled it — needs a human.`,
+        );
+        continue;
+      }
+    }
+
     if (!match) {
+      /*
+       * Either the recorded id is not in this page of the ledger, or there is no id and nothing the
+       * provider classifies as a withdrawal matches. Both mean "no answer yet", and both are counted
+       * as such rather than acted on.
+       */
       out.notFound += 1;
       console.warn(
-        `[CardWithdrawRecon] withdrawal ${row.id}: issuer transaction ` +
-          `${row.providerTransactionId} is not in the last page of card ${row.cardId}'s ledger. ` +
-          `Leaving it as ${row.status}.`,
+        `[CardWithdrawRecon] withdrawal ${row.id}: ` +
+          (row.providerTransactionId
+            ? `issuer transaction ${row.providerTransactionId} is not in the last page of card ` +
+              `${row.cardId}'s ledger.`
+            : `no provider_transaction_id, and no withdrawal-category entry in card ${row.cardId}'s ` +
+              `ledger matches ${row.amount} ${row.currency}.`) +
+          ` Leaving it as ${row.status}.`,
       );
       continue;
     }
@@ -242,14 +308,23 @@ export async function reconcileUnsettledWithdrawals(opts?: {
 
       const res = await confirmWithdrawal({
         withdrawalId: row.id,
-        providerRef: row.providerTransactionId,
+        // Whatever identified it. On the category path there is no stored id, so the ledger's own is
+        // the only reference worth recording against the settlement.
+        providerRef: row.providerTransactionId ?? match.id ?? null,
         providerSettledAmount: verdict.reported,
       });
       if (res.ok && !res.alreadyConfirmed) {
         out.confirmed += 1;
         console.log(
           `[CardWithdrawRecon] withdrawal ${row.id} confirmed from the issuer ledger — ` +
-            `credited ₦${res.amountNgn ?? "?"}. It was ${row.status}; the webhook never settled it.`,
+            `credited ₦${res.amountNgn ?? "?"}. It was ${row.status}; the webhook never settled it. ` +
+            /*
+             * Which tier matched, because the two carry different confidence and an operator reading
+             * this later deserves to know which one paid the customer. `category` means there was no
+             * provider transaction id and the match rested on the provider's own classification plus
+             * the amount — sound, and worth being able to audit separately from an exact id match.
+             */
+            `Matched by ${matchedBy === "id" ? "provider transaction id" : "withdrawal category and amount"}.`,
         );
       }
       continue;
