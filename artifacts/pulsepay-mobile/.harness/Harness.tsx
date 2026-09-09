@@ -1,11 +1,13 @@
 import React from "react";
-import { View } from "react-native";
+import { Text, View } from "react-native";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { CardItem } from "@/components/CardItem";
 import { PinStepUp } from "@/components/PinStepUp";
 import { AutoRenewToggle } from "@/components/AutoRenewToggle";
 import { ScheduleResult } from "@/components/ScheduleResult";
 import { ThemeProvider } from "@/context/ThemeContext";
+import { useColors } from "@/hooks/useColors";
+import { Feather } from "@expo/vector-icons";
 import { computeScreenLayout } from "@/lib/layout";
 import type { Card, CardReveal } from "@/lib/types";
 
@@ -125,6 +127,52 @@ function PinGateScene() {
  *
  * Rendered in both start modes side by side, because the point is that they read differently.
  */
+/**
+ * The automate banner, copied from app/cable.tsx.
+ *
+ * Duplicated rather than imported because it is inline JSX inside a screen that pulls in the whole
+ * bill stack — the catalogue query, the fee hook, CheckoutSheet. Extracting it into a component
+ * purely so a harness could render it would be the harness dictating the shape of the app. The
+ * strings and the styles are what is under inspection and they are copied verbatim; if the screen's
+ * copy changes and this does not, the screen is still the one that ships.
+ */
+function AutomateBannerPreview() {
+  const colors = useColors();
+  return (
+    <View
+      style={{
+        flexDirection: 'row',
+        alignItems: 'flex-start',
+        gap: 10,
+        padding: 14,
+        borderWidth: 1.5,
+        backgroundColor: `${colors.primary}14`,
+        borderColor: colors.primary,
+        borderRadius: colors.radius,
+      }}
+    >
+      <Feather name="repeat" size={16} color={colors.primary} />
+      <View style={{ flex: 1 }}>
+        <Text style={{ fontFamily: 'Outfit_600SemiBold', fontSize: 14, color: colors.foreground }}>
+          Setting up a repeat payment
+        </Text>
+        <Text
+          style={{
+            fontFamily: 'PlusJakartaSans_400Regular',
+            fontSize: 12,
+            lineHeight: 17,
+            marginTop: 2,
+            color: colors.mutedForeground,
+          }}
+        >
+          Choose the provider, enter the smartcard number and pick a package. Nothing is charged
+          today — the first payment is next month, and you can switch it to today lower down.
+        </Text>
+      </View>
+    </View>
+  );
+}
+
 function ScheduleScene() {
   const [now, later] = ['now', 'later'] as const;
 
@@ -185,6 +233,24 @@ export function Harness() {
    * markup, and a `data:` URL that long is truncated by the browser — which silently drops
    * whatever is last on the page. See .harness/README.md.
    */
+  /*
+   * The "you came here to automate a bill" banner, on its own.
+   *
+   * Pure copy and layout, which is exactly the category a passing test cannot vouch for — and this
+   * one exists because a customer could not tell what the screen was for.
+   */
+  if (process.env.HARNESS_SCENE === 'automate-banner') {
+    return (
+      <SafeAreaProvider initialMetrics={FRAME}>
+        <ThemeProvider>
+          <View style={{ width: PHONE.width, padding: 20, gap: 12 }}>
+            <AutomateBannerPreview />
+          </View>
+        </ThemeProvider>
+      </SafeAreaProvider>
+    );
+  }
+
   if (process.env.HARNESS_SCENE === 'schedule-result') {
     return (
       <SafeAreaProvider initialMetrics={FRAME}>

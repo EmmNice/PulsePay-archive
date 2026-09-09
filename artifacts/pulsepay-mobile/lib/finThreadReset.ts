@@ -132,6 +132,71 @@ export async function resetFinThreadIfFlagged(input: {
    * GET in flight while the POST lands — so the old turns render anyway and the fix looks like it
    * did nothing.
    */
-  if (started) await input.invalidate().catch(() => {});
+  if (started) {
+    await input.invalidate().catch(() => {});
+    /*
+     * And tell the SCREEN, which does not render from the query.
+     *
+     * Without this the whole reset is invisible: the Fin tab copies the thread into local state
+     * once behind a `hydrated` latch and stays mounted for the life of the app, so a refetched
+     * empty thread changes nothing on screen. See `onFinThreadReset`.
+     *
+     * After the invalidate, so a screen that refetches in response finds the new thread rather
+     * than racing the old one.
+     */
+    notifyFinThreadReset();
+  }
   return started;
+}
+
+
+/* ── Telling the Fin SCREEN the thread was reset ───────────────────────────────── */
+
+/**
+ * Subscribers notified when the server-side thread has actually been closed.
+ *
+ * ## Why invalidating the query was not enough
+ *
+ * This is the reason the reset appeared to do nothing even when it worked. The Fin screen does not
+ * render from the query — it copies the query into local state exactly once and then owns it:
+ *
+ *     const hydrated = useRef(false);
+ *     useEffect(() => {
+ *       if (hydrated.current || !savedQ.data) return;   // ← after the first mount, always returns
+ *       hydrated.current = true;
+ *       if (savedQ.data.turns?.length) setMessages(turnsToMessages(savedQ.data.turns));
+ *     }, [savedQ.data]);
+ *
+ * That latch exists for a good reason: a reply that lands mid-flight must not be overwritten by a
+ * refetch. But Fin is a TAB, so it stays mounted for the life of the app — `hydrated.current` is
+ * still true and `messages` still holds yesterday's turns when the customer comes back. So
+ * `invalidateQueries` refetched an empty thread, the effect returned early, and the old
+ * conversation stayed on screen. The reset was working and invisible.
+ *
+ * A bus rather than a query-cache convention because the screen's state is genuinely its own: it
+ * holds optimistic sends that are not in any query yet. It has to be TOLD, so it can drop the
+ * latch as well as the messages.
+ *
+ * Same shape as `lib/sessionExpiry.ts` and for the same reason — the notifier runs where no
+ * component is mounted, so it cannot reach into one.
+ */
+type FinThreadResetListener = () => void;
+const finThreadResetListeners = new Set<FinThreadResetListener>();
+
+export function onFinThreadReset(listener: FinThreadResetListener): () => void {
+  finThreadResetListeners.add(listener);
+  return () => {
+    finThreadResetListeners.delete(listener);
+  };
+}
+
+/** Announce a completed reset. Never throws — a listener must not break the caller. */
+export function notifyFinThreadReset(): void {
+  finThreadResetListeners.forEach((fn) => {
+    try {
+      fn();
+    } catch {
+      /* A misbehaving screen must not break signing in or unlocking. */
+    }
+  });
 }

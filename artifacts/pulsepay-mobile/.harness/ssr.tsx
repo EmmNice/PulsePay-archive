@@ -60,9 +60,26 @@ ${styles}
 @font-face{font-family:'PlusJakartaSans_500Medium';src:local('Plus Jakarta Sans');font-weight:500}
 @font-face{font-family:'PlusJakartaSans_600SemiBold';src:local('Plus Jakarta Sans');font-weight:600}
 @font-face{font-family:'PlusJakartaSans_700Bold';src:local('Plus Jakarta Sans');font-weight:700}
-html,body{margin:0;padding:0;background:#0F1115}
+/*
+ * The page background matches the LIGHT theme, because that is the theme these scenes render in.
+ *
+ * It was #0F1115 — near-black — and that is a trap rather than a style choice. ThemeProvider reads
+ * the appearance preference through lib/secureStorage, which this harness shims to an empty Map,
+ * so every scene resolves to the light palette: foreground is #151A21. Painted on a near-black
+ * page, every piece of primary text rendered invisible while muted text stayed legible — so a
+ * screenshot looked like a real contrast bug in the component, twice, and both times the component
+ * was fine. Anything with a translucent fill (a tinted banner, an enabled toggle) shows the page
+ * through and inherits the problem.
+ *
+ * Matching the palette the scenes actually use makes a screenshot mean what it appears to mean. A
+ * dark-mode scene would need to seed the preference shim instead of repainting this.
+ *
+ * NOTE: no backticks anywhere in this block. It lives inside a template literal, so one would end
+ * the string and the build fails with a parse error pointing at the next identifier.
+ */
+html,body{margin:0;padding:0;background:#F7F8FA}
 #root{width:390px;margin:0 auto}
-.harness-label{font-family:'Plus Jakarta Sans',sans-serif;font-size:10px;letter-spacing:.09em;text-transform:uppercase;color:#7A8290;padding:16px 20px 6px}
+.harness-label{font-family:'Plus Jakarta Sans',sans-serif;font-size:10px;letter-spacing:.09em;text-transform:uppercase;color:#5F6872;padding:16px 20px 6px}
 </style>
 </head>
 <body><div id="root">${body}</div></body>

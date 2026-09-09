@@ -100,11 +100,27 @@ describe('every bill screen states the charge', () => {
       ['cable', CABLE],
     ] as const) {
       expect(src, name).toContain('scheduleOnly');
-      expect(src, name).toMatch(/scheduleOnly\s*\?\s*`Schedule ₦\$\{/);
+      /*
+       * `[\s\S]*?` spans the explanatory comment and the amount guard that now sit between the
+       * two. The guard is the point of the next assertion.
+       */
+      expect(src, name).toMatch(/scheduleOnly\s*\?[\s\S]*?`Schedule ₦\$\{/);
       // And the pay label is only reachable when it is NOT a schedule.
       const at = src.indexOf('scheduleOnly');
       expect(at, name).toBeGreaterThan(-1);
     }
+  });
+
+  it('states no figure on the schedule button until there is one', () => {
+    /*
+     * Arriving from "Automate a bill" switches scheduling on before an amount or a package exists,
+     * so the naive label would read "Schedule ₦0 monthly" — a stated commitment of nothing, on the
+     * button that authorises a standing instruction. It names what is missing instead.
+     */
+    expect(ELECTRICITY).toMatch(/parseFloat\(amount \|\| '0'\) > 0/);
+    expect(ELECTRICITY).toContain("'Enter an amount to schedule'");
+    expect(CABLE).toMatch(/planAmount > 0/);
+    expect(CABLE).toContain("'Select a package to schedule'");
   });
 
   it('routes a schedule past the checkout sheet entirely', () => {
