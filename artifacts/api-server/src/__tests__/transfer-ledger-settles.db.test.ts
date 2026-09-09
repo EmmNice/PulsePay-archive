@@ -214,6 +214,53 @@ describe("a transfer confirmed later settles its statement line", () => {
   });
 });
 
+describe("approving the refund closes a line flagged before this existed", () => {
+  /*
+   * The retrospective case, and the reason it is a separate path rather than dead
+   * code. Approval can normally only act on a transfer `flagTransferForRefund`
+   * already settled the line for — but a transfer flagged BEFORE that settlement
+   * shipped still has a `pending` line and nothing else will ever look at it: the
+   * transfer is no longer `pending`, so no reconciler and no requery revisits it.
+   * Production has one such row.
+   */
+  it("settles a line left pending by an older flag", async () => {
+    const { walletId, transferId, ledgerId } = await seedPendingTransfer();
+    // The state production is in: flagged and awaiting approval, line still pending.
+    await client.query(
+      `UPDATE bank_transfers SET status = 'failed', refund_status = 'REQUESTED' WHERE id = $1`,
+      [transferId],
+    );
+    expect(await ledgerStatus(ledgerId)).toBe("pending");
+
+    const result = await storage.approveTransferRefund(transferId, "admin-1");
+
+    expect(result).toEqual({ refunded: 1050 });
+    expect(await ledgerStatus(ledgerId)).toBe("failed");
+    // And the money is back, once.
+    const w = await client.query<{ balance: string }>(`SELECT balance FROM wallets WHERE id = $1`, [walletId]);
+    expect(Number(w.rows[0]!.balance)).toBeCloseTo(6050, 2);
+  });
+
+  it("does not credit twice when approval is repeated", async () => {
+    /*
+     * The guarantee that must survive the addition above: only a REQUESTED refund is
+     * actioned, so a second approval is a no-op and cannot move money again.
+     */
+    const { walletId, transferId } = await seedPendingTransfer();
+    await client.query(
+      `UPDATE bank_transfers SET status = 'failed', refund_status = 'REQUESTED' WHERE id = $1`,
+      [transferId],
+    );
+
+    await storage.approveTransferRefund(transferId, "admin-1");
+    const second = await storage.approveTransferRefund(transferId, "admin-1");
+
+    expect(second).toBeNull();
+    const w = await client.query<{ balance: string }>(`SELECT balance FROM wallets WHERE id = $1`, [walletId]);
+    expect(Number(w.rows[0]!.balance)).toBeCloseTo(6050, 2);
+  });
+});
+
 describe("what it must not touch", () => {
   it("leaves a ledger row that is already terminal alone", async () => {
     /*

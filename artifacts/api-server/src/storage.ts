@@ -1381,6 +1381,31 @@ export class DatabaseStorage implements IStorage {
         .set({ status: "failed", refundStatus: "REFUNDED", refundActionedBy: adminId, refundActionedAt: new Date() })
         .where(eq(bankTransfers.id, transferId));
 
+      /*
+       * Settle the original debit's statement line here too, not only where the
+       * refund was flagged.
+       *
+       * Normally `flagTransferForRefund` has already done it — approval can only act
+       * on a transfer it flagged. But a transfer flagged BEFORE that settlement
+       * existed still has a `pending` line, and this is the only path it has left:
+       * the transfer is no longer `pending`, so no reconciler or requery will look at
+       * it again. Production has exactly one such row (transfer 3 / transactions 146,
+       * ₦1,050), and approving its refund is the action that will close it.
+       *
+       * Guarded on `pending` and idempotent, so the normal case where the flag
+       * already settled it is a no-op rather than a rewrite.
+       */
+      await tx
+        .update(transactions)
+        .set({ status: "failed" })
+        .where(
+          and(
+            eq(transactions.gatewayTransactionReference, transferLedgerReference(transferId)),
+            eq(transactions.type, "bank_transfer"),
+            eq(transactions.status, "pending"),
+          ),
+        );
+
       // Credit the money back to the wallet (locked in the SAME transaction).
       await tx.execute(sql`SELECT id FROM wallets WHERE id = ${transfer.walletId} FOR UPDATE`);
       const [w] = await tx
