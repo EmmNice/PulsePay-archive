@@ -3,6 +3,7 @@ import { ActivityIndicator, ScrollView, StyleSheet, Text, TouchableOpacity, View
 import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
 import { useScreenLayout } from '@/hooks/useScreenLayout';
+import { SHEET_BOTTOM_BREATHING_ROOM } from '@/lib/layout';
 import { PinKeypad } from '@/components/PinKeypad';
 import { ProcessingOverlay } from '@/components/ProcessingOverlay';
 import { useTxnBiometricStepUp, type TxnBiometricScope } from '@/hooks/useTxnBiometricStepUp';
@@ -55,6 +56,7 @@ export function PinStepUp({
   biometricScope,
   onBiometricAuthorized,
   presentation = 'inline',
+  sheetContext = 'payment',
 }: {
   /**
    * Which PIN is being asked for.
@@ -129,14 +131,46 @@ export function PinStepUp({
    * `CheckoutSheet` deliberately rather than approximately, and the parity test compares them.
    */
   presentation?: 'inline' | 'sheet';
+  /**
+   * What the `sheet` presentation is standing in front of. Ignored by `inline`.
+   *
+   * ## Why a second axis instead of a second look
+   *
+   * Reported a FOURTH time, and this one is my fault rather than an inherited one:
+   *
+   * > "cant my payment keyboard just be consistent why is bill payment different this one
+   * > different and card different"
+   *
+   * All three prompts already draw the same boxes, the same keys and the same panel — the parity
+   * assertions below this in `pinPromptsAreIdentical.test.ts` prove it. Two details still made
+   * them read as three different screens, and both came from the `sheet` presentation being
+   * written for the card gate and then reused, unchanged, by the schedule flow:
+   *
+   *   1. **The lock mark.** A 56pt circled padlock floating in the space above the panel. It is
+   *      there because the gate has nothing behind it by design — it is hiding the cards — so
+   *      without a mark that area read as a screen that failed to load. A bill schedule is a
+   *      pushed screen the customer walked into on purpose; the padlock there is chrome with
+   *      nothing to explain, and it is the single most visible difference from the checkout PIN.
+   *   2. **The bottom padding.** `tabBarClearance` (~106pt) is right in the Cards TAB, where the
+   *      floating bar would otherwise cover the `['', '0', 'del']` row. `app/cable.tsx` and
+   *      `app/electricity.tsx` are pushed routes with no tab bar at all, so the same number left
+   *      a 100pt band of dead space under the keypad and lifted it away from the thumb — the
+   *      keypad landed in a visibly different place from the one in `CheckoutSheet`.
+   *
+   * So the fix is not a third appearance but a declaration of context. `'payment'` (the default,
+   * because that is the common case) renders exactly what a checkout PIN renders. `'gate'` adds
+   * back the two things a gate genuinely needs. Defaulting this way also means any future caller
+   * that forgets the prop gets the consistent surface rather than the special one.
+   */
+  sheetContext?: 'payment' | 'gate';
 }) {
   const colors = useColors();
   /*
-   * `tabBarClearance`, for the `sheet` presentation. The tab bar is absolutely positioned and
-   * overlays this panel, so the panel has to reserve the space itself — see the paddingBottom
-   * comment below for the lockout that resulted from not doing so.
+   * `tabBarClearance` for `sheetContext="gate"` and `bottomPad` for `"payment"`. Which one is
+   * correct depends entirely on whether a tab bar is floating over the panel — see the
+   * `sheetBottomInset` comment below, and the lockout that came of getting it wrong.
    */
-  const { tabBarClearance } = useScreenLayout();
+  const { tabBarClearance, bottomPad } = useScreenLayout();
 
   /*
    * The digits live here now, because `PinKeypad` is controlled where `PinPad` was not.
@@ -357,26 +391,69 @@ export function PinStepUp({
    * over the tab bar would leave somebody who cannot remember their PIN with no way out but the
    * back gesture.
    */
+  /*
+   * ── WHAT IS UNDER THE LAST KEYPAD ROW, AND WHY `16` WAS A LOCKOUT ───────────
+   *
+   * This once read `paddingBottom: 16`, reasoning that "the tab bar — not the window — is the
+   * floor, so a safe-area inset here would double the clearance". Both halves of that are wrong,
+   * and the second follows from the first.
+   *
+   * The tab bar is `position: 'absolute'` (see `app/(tabs)/_layout.tsx`). It is not the floor under
+   * this panel — it FLOATS OVER IT. So the panel drew to the bottom of the window and the bar
+   * covered its last ~80pt, which is exactly the row `['', '0', 'del']`. That is not cosmetic: a
+   * customer whose transaction PIN contains a 0 could not enter it at all, and nobody could correct
+   * a mistyped digit, because delete is on the same hidden row — the Cards tab was unopenable for
+   * anybody in either case.
+   *
+   * `tabBarClearance` is `tabBarHeight + TAB_CONTENT_BREATHING_ROOM`, and its docblock in
+   * `lib/layout.ts` states this exact rule. It already includes the bottom inset, so nothing is
+   * added to it.
+   *
+   * ── But only a GATE has a tab bar over it ───────────────────────────────────
+   *
+   * `SectionPinGate` renders inside `app/(tabs)/cards.tsx`, so the bar is there. The schedule PIN
+   * in `app/cable.tsx` and `app/electricity.tsx` is a pushed route with NO tab bar, and reserving
+   * ~106pt there left a band of dead space under the keypad and lifted it away from the thumb. Same
+   * class of error as the original, arriving from the other direction: the number was borrowed from
+   * a context instead of derived from this one.
+   *
+   * With no bar in the way the only thing to clear is the system navigation, which is
+   * `bottomPad + SHEET_BOTTOM_BREATHING_ROOM` — the same expression `CheckoutSheet` now uses (it
+   * held a bare `+ 16`, close enough to look right and different enough to keep the prompts from
+   * matching). One constant, both sheets, so the last keypad row lands at the same height whether
+   * the PIN is asked inside a checkout or on the schedule screen. That is the whole of the
+   * complaint being fixed here.
+   */
+  const sheetBottomInset =
+    sheetContext === 'gate' ? tabBarClearance : bottomPad + SHEET_BOTTOM_BREATHING_ROOM;
+
   if (presentation === 'sheet') {
     return (
       <View style={styles.sheetFill}>
         {/*
           ── The space above the panel ────────────────────────────────────────────
-          
+
           A bottom sheet normally sits over the screen it interrupted, so the area above it shows
-          dimmed content. This gate has nothing behind it by design — it is hiding the cards — so
-          that area was plain background, and it read as a screen that had failed to load rather
-          than as a section that is locked.
-          
-          One quiet lock mark fixes that. Deliberately WITHOUT words: the panel directly below
-          already carries the title and the summary, and repeating them here would be the same copy
-          twice on one screen. The mark says "locked", the panel says what is locked and asks for the
-          PIN.
+          dimmed content. A GATE has nothing behind it by design — it is hiding the cards — so that
+          area was plain background, and it read as a screen that had failed to load rather than as
+          a section that is locked.
+
+          One quiet lock mark fixes that, and it is deliberately WITHOUT words: the panel directly
+          below already carries the title and the summary, and repeating them here would be the same
+          copy twice on one screen.
+
+          It is drawn ONLY for a gate. In a payment context the customer arrived from a screen they
+          were already filling in, so there is no "failed to load" impression to correct, and the
+          padlock was the loudest of the differences that made the schedule PIN look like a third
+          design. `sheetSpacer` still renders either way, because it is what pushes the panel to the
+          bottom.
         */}
         <View style={styles.sheetSpacer}>
-          <View style={[styles.lockMark, { backgroundColor: `${colors.mutedForeground}14` }]}>
-            <Feather name="lock" size={22} color={colors.mutedForeground} />
-          </View>
+          {sheetContext === 'gate' ? (
+            <View style={[styles.lockMark, { backgroundColor: `${colors.mutedForeground}14` }]}>
+              <Feather name="lock" size={22} color={colors.mutedForeground} />
+            </View>
+          ) : null}
         </View>
         <View
           style={[
@@ -384,35 +461,7 @@ export function PinStepUp({
             {
               backgroundColor: colors.background,
               borderColor: colors.border,
-              /*
-               * ── `tabBarClearance`, and why `16` was a LOCKOUT ──────────────────────────
-               *
-               * This read `paddingBottom: 16`, with a comment reasoning that "the tab bar — not the
-               * window — is the floor, so a safe-area inset here would double the clearance". Both
-               * halves of that are wrong, and the second follows from the first.
-               *
-               * The tab bar is `position: 'absolute'` (see `app/(tabs)/_layout.tsx`). It is not the
-               * floor under this panel — it FLOATS OVER IT. So the panel drew to the bottom of the
-               * window and the bar covered its last ~80pt, which is exactly the row
-               * `['', '0', 'del']`.
-               *
-               * That is not cosmetic. A customer whose transaction PIN contains a 0 could not enter
-               * it at all, and nobody could correct a mistyped digit, because delete is on the same
-               * hidden row — so the Cards tab was unopenable for anybody in either case. It read as
-               * "the sheet is cut off", which is why it came back a fourth time after #445 correctly
-               * moved the prompt into a bottom sheet and then anchored it to the wrong floor.
-               *
-               * `tabBarClearance` is `tabBarHeight + TAB_CONTENT_BREATHING_ROOM`, and its docblock in
-               * `lib/layout.ts` states this exact rule: "the tab bar is absolutely positioned, so it
-               * overlays content and the scroll view has to reserve the space itself or the last row
-               * is unreachable." It already includes the bottom inset, so there is nothing to add.
-               *
-               * `CheckoutSheet` uses `insets.bottom + 16` and is right to: it is a Modal, so it
-               * covers the tab bar and only the home indicator sits below it. Copying its number into
-               * a non-modal panel is what produced this. `fin.tsx` learned the same lesson in the
-               * same words — "`tabBarHeight`, not `bottomPad`".
-               */
-              paddingBottom: tabBarClearance,
+              paddingBottom: sheetBottomInset,
             },
           ]}
         >

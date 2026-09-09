@@ -35,7 +35,11 @@
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { computeScreenLayout } from '../layout';
+import {
+  computeScreenLayout,
+  SHEET_BOTTOM_BREATHING_ROOM,
+  TAB_CONTENT_BREATHING_ROOM,
+} from '../layout';
 
 const read = (relative: string) => readFileSync(join(__dirname, '..', '..', relative), 'utf8');
 
@@ -242,13 +246,13 @@ describe('the gate prompt sits in the same sheet chrome as a transfer', () => {
    * than compared for parity.
    */
   describe('the panel clears the floating tab bar', () => {
-    it('reserves tabBarClearance, not a bare constant', () => {
+    it('reserves tabBarClearance in a gate, not a bare constant', () => {
       const code = codeOnly(STEP_UP);
       expect(
         code,
-        'the sheet panel must reserve tabBarClearance — the tab bar is absolutely positioned and ' +
+        'a gate sheet must reserve tabBarClearance — the tab bar is absolutely positioned and ' +
           'overlays it, so a fixed paddingBottom hides the 0 and delete keys',
-      ).toMatch(/paddingBottom:\s*tabBarClearance/);
+      ).toMatch(/sheetContext === 'gate' \? tabBarClearance/);
       expect(code, 'tabBarClearance must come from useScreenLayout').toMatch(
         /useScreenLayout\(\)/,
       );
@@ -257,10 +261,11 @@ describe('the gate prompt sits in the same sheet chrome as a transfer', () => {
     it('does not copy CheckoutSheet\u2019s modal-only bottom padding', () => {
       const code = codeOnly(STEP_UP);
       /*
-       * `insets.bottom + 16` is correct in a Modal, which covers the tab bar. Reintroducing it here
-       * would restore the lockout, so its absence is the assertion.
+       * `insets.bottom + …` is correct in a Modal, which covers the tab bar. Reintroducing it in the
+       * GATE branch would restore the lockout, so the absence of a raw inset read is the assertion —
+       * this component takes its numbers from `useScreenLayout`, which knows about the bar.
        */
-      expect(code).not.toMatch(/paddingBottom:\s*insets\.bottom/);
+      expect(code).not.toMatch(/insets\.bottom/);
       expect(code).not.toMatch(/paddingBottom:\s*\d+\s*,/);
     });
 
@@ -286,4 +291,182 @@ describe('the gate prompt sits in the same sheet chrome as a transfer', () => {
       expect(styleNumber(STEP_UP, 'sheetSpacer', 'flexShrink')).toBe(1);
     });
   });
+});
+
+
+/**
+ * ── THE FIFTH REPORT, AND THE FIRST ONE I CAUSED ─────────────────────────────
+ *
+ * > "cant my payment keyboard just be consistent why is bill payment different this one different
+ * > and card different"
+ *
+ * Three PIN prompts, and by this point every assertion above passed: same boxes, same keys, same
+ * panel radius, same grabber, same horizontal padding. The parts were identical and the screens
+ * still were not, because the `sheet` presentation was written FOR the card gate and then handed
+ * unchanged to the schedule flow, carrying two things only a gate needs:
+ *
+ *   1. A 56pt circled padlock in the space above the panel. The gate has nothing behind it — it is
+ *      hiding the cards — so without a mark that area reads as a screen that failed to load. A bill
+ *      schedule is a pushed screen the customer walked into deliberately; there the padlock is the
+ *      single loudest difference from the checkout PIN and explains nothing.
+ *   2. `tabBarClearance` (~106pt on Android with a gesture inset) under the keypad. Correct in
+ *      `(tabs)/cards.tsx`, where the absolutely-positioned bar floats over the panel. `app/cable.tsx`
+ *      and `app/electricity.tsx` are pushed routes with NO tab bar, so it left a band of dead space
+ *      and lifted the keypad away from the thumb — the same defect as the original clip, arriving
+ *      from the opposite direction, because the number was borrowed from a context instead of
+ *      derived from this one.
+ *
+ * The fix is a declared context rather than a fourth appearance, and these assertions are about
+ * WHICH CONTEXT GETS WHAT — the layer the previous four rounds never had a test for.
+ */
+describe('one PIN prompt, two declared contexts', () => {
+  const STEP_UP = read('components/PinStepUp.tsx');
+  const CODE = codeOnly(STEP_UP);
+
+  it('defaults to the payment context, so a forgetful caller gets the consistent surface', () => {
+    /*
+     * Direction matters. If `gate` were the default, every new PIN prompt would inherit the special
+     * case and this report would arrive a sixth time — which is precisely how the schedule flow got
+     * the padlock in the first place.
+     */
+    expect(CODE, 'sheetContext must default to payment').toMatch(
+      /sheetContext = 'payment'/,
+    );
+  });
+
+  it('draws the lock mark only for a gate', () => {
+    /*
+     * Asserted on the CONDITION, not on the icon's presence: the mark has to stay in the file for the
+     * gate, so "does PinStepUp contain a padlock" cannot distinguish the fix from the bug.
+     */
+    expect(CODE.indexOf('styles.lockMark'), 'the lock mark is gone entirely — the gate needs it')
+      .toBeGreaterThan(-1);
+
+    /*
+     * Matched as one expression rather than by scanning the lines above the mark. The first version
+     * of this searched a 400-character window and passed with the condition replaced by `true`,
+     * because the window reached back far enough to catch the `sheetBottomInset` ternary — which
+     * mentions the same context and decides something else entirely. A proximity check on a file
+     * that discusses its own rule is not a check.
+     */
+    expect(
+      CODE,
+      'the lock mark must be gated directly on sheetContext === "gate"',
+    ).toMatch(/\{sheetContext === 'gate' \? \(\s*<View style=\{\[styles\.lockMark/);
+  });
+
+  it('still anchors the panel to the bottom in both contexts', () => {
+    /*
+     * `sheetSpacer` is what pushes the panel down; the lock mark is only its passenger. Gating the
+     * SPACER instead of its child would have put the keypad back mid-screen — the third report,
+     * reintroduced while fixing the fifth.
+     */
+    const spacerAt = CODE.indexOf('<View style={styles.sheetSpacer}>');
+    expect(
+      spacerAt,
+      'the spacer must be rendered plainly — finding it only in a conditional means the panel can ' +
+        'ride back up the screen in one of the two contexts',
+    ).toBeGreaterThan(-1);
+
+    /*
+     * The window between the outer `sheetFill` and the spacer is the only place a wrapping
+     * conditional could sit, so that is where it is checked for.
+     */
+    const fillAt = CODE.indexOf('<View style={styles.sheetFill}>');
+    expect(fillAt).toBeGreaterThan(-1);
+    expect(
+      CODE.slice(fillAt, spacerAt),
+      'nothing may gate the spacer between sheetFill and the spacer itself',
+    ).not.toMatch(/sheetContext/);
+  });
+
+  it('a payment sheet reserves the system inset plus the shared sheet constant', () => {
+    expect(CODE, 'the payment branch must derive its own number, not borrow the gate\u2019s').toMatch(
+      /: bottomPad \+ SHEET_BOTTOM_BREATHING_ROOM/,
+    );
+    expect(CODE, 'the constant must be imported from lib/layout, not retyped').toMatch(
+      /import \{ SHEET_BOTTOM_BREATHING_ROOM \} from '@\/lib\/layout'/,
+    );
+  });
+
+  it('and lands the keypad at exactly the height CheckoutSheet lands it', () => {
+    /*
+     * The customer-visible claim, checked as arithmetic rather than as prose.
+     *
+     * `CheckoutSheet` is a Modal and reads `insets.bottom`; `PinStepUp` reads `bottomPad` from
+     * `useScreenLayout`. Those are the same number on a device only because `computeScreenLayout`
+     * defines `bottomPad` as the bottom inset — so that identity is asserted here. If it ever
+     * stopped holding, both files would still compile, both would still reference the same
+     * constant, and the two keypads would quietly sit at different heights again.
+     */
+    expect(SHEET, 'CheckoutSheet must use the shared constant, not a bare + 16').toMatch(
+      /paddingBottom: insets\.bottom \+ SHEET_BOTTOM_BREATHING_ROOM/,
+    );
+
+    for (const platform of ['ios', 'android'] as const) {
+      for (const bottom of [0, 34, 48]) {
+        const layout = computeScreenLayout(platform, { top: 47, bottom });
+        expect(
+          layout.bottomPad,
+          `bottomPad must equal the bottom inset on ${platform} for the two sheets to agree`,
+        ).toBe(bottom);
+      }
+    }
+  });
+
+  it('a gate reserves materially more, because a tab bar really is floating over it', () => {
+    /*
+     * The two contexts must not converge either. If they did, the gate would lose the clearance that
+     * the fourth report was about and the `['', '0', 'del']` row would go back under the bar.
+     */
+    for (const platform of ['ios', 'android'] as const) {
+      const layout = computeScreenLayout(platform, { top: 47, bottom: 34 });
+      const gate = layout.tabBarClearance;
+      const payment = layout.bottomPad + SHEET_BOTTOM_BREATHING_ROOM;
+      expect(gate, `${platform}: a gate must clear the tab bar row on top of the inset`).toBeGreaterThan(
+        payment + layout.tabBarRow - TAB_CONTENT_BREATHING_ROOM,
+      );
+    }
+  });
+
+  it('the card gate is the one caller that asks for the gate context', () => {
+    const gate = codeOnly(read('components/SectionPinGate.tsx'));
+    expect(gate, 'SectionPinGate must declare itself a gate').toMatch(/sheetContext="gate"/);
+  });
+
+  it('the schedule screens take the default, so their PIN is a payment PIN', () => {
+    /*
+     * Stated as an absence, which is the only way to state it: the whole fix is that these screens
+     * ask for nothing special. A future edit that "helpfully" passes `sheetContext="gate"` here —
+     * because a PIN feels like a lock — would restore the padlock and the dead space together.
+     */
+    for (const screen of ['app/cable.tsx', 'app/electricity.tsx'] as const) {
+      const src = codeOnly(read(screen));
+      expect(src, `${screen} renders the sheet PIN`).toMatch(/presentation="sheet"/);
+      expect(src, `${screen} must not opt into the gate chrome`).not.toMatch(/sheetContext/);
+    }
+  });
+});
+
+/**
+ * A separate defect found while fixing the one above, in the same few lines.
+ *
+ * The schedule PIN's summary read `autoRenewFrequency === 'weekly' ? 'every week' : 'every month'`.
+ * That was correct when the only two intervals were weekly and monthly. Once `every_2_weeks` and
+ * `every_3_weeks` shipped it told the customer "every month" about a schedule that was about to
+ * renew every 14 days — on the one screen where they authorise the debit and the last screen where
+ * they can still stop it.
+ */
+describe('the schedule PIN states the real interval', () => {
+  for (const screen of ['app/cable.tsx', 'app/electricity.tsx'] as const) {
+    it(`${screen} names the cadence from cadencePhrase, not a weekly/monthly ternary`, () => {
+      const src = codeOnly(read(screen));
+      expect(src, `${screen} still hardcodes two intervals`).not.toMatch(
+        /'every week' : 'every month'/,
+      );
+      expect(src, `${screen} must render the interval it is about to schedule`).toMatch(
+        /cadencePhrase\(autoRenewFrequency\)/,
+      );
+    });
+  }
 });

@@ -59,8 +59,8 @@ function Row({ children }: { children: React.ReactNode }) {
  * deleted, so the Cards tab could not be opened at all.
  *
  * Type-checking cannot see that and neither can a source-reading test beyond asserting which constant
- * is used. What settles it is measuring, in a real layout engine, whether the last keypad row clears
- * the bar. Hence a scene rather than a screenshot: `measure.mjs` reads the geometry out of it.
+ * is used. What settles it is looking at whether the last keypad row clears the bar in a real layout
+ * engine, which is what this scene is for — render it and screenshot it per `.harness/README.md`.
  *
  * The frame is a real phone size with a real inset pair, because the bug only appears at the bottom
  * edge of a full-height screen — a 390-wide strip of arbitrary height would not reproduce it.
@@ -88,6 +88,7 @@ function PinGateScene() {
               summary="Enter your transaction PIN to see your card numbers, balances and spending controls."
               onComplete={() => {}}
               presentation="sheet"
+              sheetContext="gate"
             />
           </View>
 
@@ -110,6 +111,43 @@ function PinGateScene() {
               borderTopColor: '#222A34',
             }}
           />
+        </View>
+      </ThemeProvider>
+    </SafeAreaProvider>
+  );
+}
+
+/**
+ * ── SCENE: the same PIN prompt in a PAYMENT context ───────────────────────────
+ *
+ * The fifth filing of the same complaint — "cant my payment keyboard just be consistent" — was about
+ * this prompt looking like a third design next to the checkout PIN. It was, in two ways, and both
+ * were things the gate scene above needs and this one does not: the circled padlock above the panel,
+ * and ~106pt of tab-bar clearance under a keypad with no tab bar anywhere near it.
+ *
+ * Rendered in a frame with NO tab bar, because that is what `app/cable.tsx` and `app/electricity.tsx`
+ * are — pushed routes. Put next to the gate scene, the difference between the two is now exactly the
+ * difference that is justified, and nothing else. A source-reading test can say which constant is
+ * referenced; only a render says whether the two prompts read as one object.
+ */
+function PinPaymentScene() {
+  return (
+    <SafeAreaProvider initialMetrics={FRAME}>
+      <ThemeProvider>
+        <Label>Schedule PIN · payment context · pushed route, no tab bar · 390×844, inset 34</Label>
+        <View
+          dataSet={{ harness: 'phone-frame' }}
+          style={{ width: PHONE.width, height: PHONE.height, position: 'relative', overflow: 'hidden' }}
+        >
+          <View style={{ flex: 1 }}>
+            {/* Exactly the props app/cable.tsx passes at `scheduleStep === 'pin'`. */}
+            <PinStepUp
+              summary="Repeat DStv DStv Padi every 2 weeks"
+              note="First payment 23 September. Nothing is charged today."
+              onComplete={() => {}}
+              presentation="sheet"
+            />
+          </View>
         </View>
       </ThemeProvider>
     </SafeAreaProvider>
@@ -275,6 +313,20 @@ export function Harness() {
    * Defaults to `cards`, which keeps the existing invocation in the README behaving as documented.
    */
   if (process.env.HARNESS_SCENE === 'pin-gate') return <PinGateScene />;
+  if (process.env.HARNESS_SCENE === 'pin-payment') return <PinPaymentScene />;
+  /*
+   * Both PIN contexts on one page, because the complaint is a COMPARISON — "why is bill payment
+   * different this one different and card different". Looking at either scene alone is how three
+   * near-copies of the same prompt got signed off individually.
+   */
+  if (process.env.HARNESS_SCENE === 'pin-compare') {
+    return (
+      <div style={{ display: 'flex', flexDirection: 'row', alignItems: 'flex-start' }}>
+        <PinPaymentScene />
+        <PinGateScene />
+      </div>
+    );
+  }
 
   return (
     <ThemeProvider>

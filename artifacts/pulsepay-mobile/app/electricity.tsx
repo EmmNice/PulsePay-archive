@@ -23,6 +23,7 @@ import { AutoRenewToggle } from '@/components/AutoRenewToggle';
 import {
   buildAutoRenewPayload,
   createAutoRenewSubscription,
+  cadencePhrase,
   cadenceShort,
   describeDate,
   describeFirstRenewal,
@@ -446,9 +447,14 @@ export default function ElectricityScreen() {
   if (scheduleStep === 'pin') {
     return (
       <PinStepUp
-        summary={`Repeat \u20a6${parseFloat(amount || '0').toLocaleString()} to ${disco ?? 'your meter'} ${
-          autoRenewFrequency === 'weekly' ? 'every week' : 'every month'
-        }`}
+        /*
+         * `cadencePhrase`, not a weekly/monthly ternary — see the same fix in `app/cable.tsx`.
+         * This said "every month" for an `every_2_weeks` schedule, at the exact moment the
+         * customer is authorising it.
+         */
+        summary={`Repeat \u20a6${parseFloat(amount || '0').toLocaleString()} to ${
+          disco ?? 'your meter'
+        } ${cadencePhrase(autoRenewFrequency)}`}
         /*
          * States the two things that make this different from a payment: when money first moves,
          * and that none moves now. The PIN prompt is the last point at which a customer can

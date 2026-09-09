@@ -15,6 +15,7 @@ import { router } from 'expo-router';
 import { Feather } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useColors } from '@/hooks/useColors';
+import { SHEET_BOTTOM_BREATHING_ROOM } from '@/lib/layout';
 import { Button } from '@/components/Button';
 import { ProviderMark } from '@/components/ProviderMark';
 import { formatNaira } from '@/lib/api';
@@ -432,7 +433,22 @@ export function CheckoutSheet({
             styles.sheet,
             {
               backgroundColor: colors.background,
-              paddingBottom: insets.bottom + 16,
+              /*
+               * `SHEET_BOTTOM_BREATHING_ROOM`, not the 16 that was here.
+               *
+               * The number itself barely moves — 20 rather than 16 above the system inset. The point
+               * is that it is now the SAME expression `PinStepUp`'s sheet uses in a payment context,
+               * so the last keypad row sits at an identical height whether the PIN is asked inside
+               * this checkout or on the schedule screen. "cant my payment keyboard just be
+               * consistent" was reported after four rounds of near-parity, and a 4pt difference
+               * nobody can name is exactly how near-parity survives a fix.
+               *
+               * `insets.bottom` rather than `bottomPad` because this IS a Modal: it covers the tab
+               * bar, so the only thing below it is the system navigation. `PinStepUp`'s gate context
+               * has to reserve `tabBarClearance` instead, and that remains the one value that must
+               * legitimately differ.
+               */
+              paddingBottom: insets.bottom + SHEET_BOTTOM_BREATHING_ROOM,
               transform: [{ translateY }],
             },
           ]}

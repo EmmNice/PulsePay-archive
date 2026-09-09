@@ -153,6 +153,16 @@ export function SectionPinGate({
         loading={busy}
         attemptsLeft={attemptsLeft}
         presentation="sheet"
+        /*
+          `sheetContext="gate"` — the two things only a gate needs, now that the schedule flow
+          shares this presentation. It keeps the lock mark in the empty area above the panel (there
+          is nothing behind this prompt, so without it the space reads as a screen that failed to
+          load) and it keeps `tabBarClearance` under the keypad, because this renders inside
+          `(tabs)/cards.tsx` where the absolutely-positioned tab bar floats over the panel and
+          would otherwise cover the `0` and delete keys. A payment PIN has neither of those
+          problems, which is why `payment` is the default and this is the annotated exception.
+        */
+        sheetContext="gate"
       />
     </View>
   );

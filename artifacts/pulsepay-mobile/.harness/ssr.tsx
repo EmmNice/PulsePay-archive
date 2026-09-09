@@ -78,7 +78,11 @@ ${styles}
  * the string and the build fails with a parse error pointing at the next identifier.
  */
 html,body{margin:0;padding:0;background:#F7F8FA}
-#root{width:390px;margin:0 auto}
+/*
+ * 390px is one phone. A scene that puts two frames side by side sets HARNESS_WIDTH so the wrapper
+ * does not clip the second one — the pin-compare scene is worthless if half of it is off-page.
+ */
+#root{width:${process.env.HARNESS_WIDTH ?? "390"}px;margin:0 auto}
 .harness-label{font-family:'Plus Jakarta Sans',sans-serif;font-size:10px;letter-spacing:.09em;text-transform:uppercase;color:#5F6872;padding:16px 20px 6px}
 </style>
 </head>

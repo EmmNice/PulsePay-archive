@@ -22,6 +22,7 @@ import { AutoRenewToggle } from '@/components/AutoRenewToggle';
 import {
   buildAutoRenewPayload,
   createAutoRenewSubscription,
+  cadencePhrase,
   cadenceShort,
   describeDate,
   describeFirstRenewal,
@@ -505,9 +506,13 @@ export default function CableScreen() {
   if (scheduleStep === 'pin') {
     return (
       <PinStepUp
-        summary={`Repeat ${providerLabel} ${planLabel} ${
-          autoRenewFrequency === 'weekly' ? 'every week' : 'every month'
-        }`}
+        /*
+         * `cadencePhrase`, not a weekly/monthly ternary. This line was missed when the 2- and
+         * 3-week intervals landed: it said "every month" for a schedule that was about to renew
+         * every 14 days, on the one screen where the customer is authorising the debit and cannot
+         * check it afterwards.
+         */
+        summary={`Repeat ${providerLabel} ${planLabel} ${cadencePhrase(autoRenewFrequency)}`}
         /*
          * States the two things that make this different from a payment: when money first moves,
          * and that none moves now. The PIN prompt is the last point at which the customer can
