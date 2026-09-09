@@ -310,17 +310,50 @@ export default function CardDetailScreen() {
     setBusy(true);
     setPinError('');
     try {
-      await api.post(`/api/cards/${cardId}/fund`, {
-        amountNgn: fundNgn,
-        ...(pin ? { pin } : {}),
-        ...(biometricAuthorization ? { biometricAuthorization } : {}),
-        ...(isUsd && fundPreview ? { expectedUsd: fundPreview.amountUsd } : {}),
-      });
+      const result = await api.post<{ code?: string; message?: string }>(
+        `/api/cards/${cardId}/fund`,
+        {
+          amountNgn: fundNgn,
+          ...(pin ? { pin } : {}),
+          ...(biometricAuthorization ? { biometricAuthorization } : {}),
+          ...(isUsd && fundPreview ? { expectedUsd: fundPreview.amountUsd } : {}),
+        },
+      );
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       await refreshCard();
       setFundAmount('');
       resetPinState();
       setMode('detail');
+
+      /*
+       * ── A 202 is not a yes, on funding either ──────────────────────────────
+       *
+       * Same defect the freeze path already fixed, and for the same reason: `api.post`
+       * resolves on any `ok` response, and 202 is `ok`. So the indeterminate funding branch —
+       * wallet DEBITED, card deliberately NOT credited, reconciliation row queued — landed
+       * here as a success haptic and a closed sheet. The customer saw their naira leave and
+       * their card balance not move, with nothing said about it.
+       *
+       * This is not a rare edge. Every funding observed against the issuer's sandbox answers
+       * PROCESSING rather than COMPLETED, for BOTH currencies, so the 202 is the ORDINARY
+       * path and the silent-success bug fires on essentially every top-up.
+       *
+       * Copy follows the withdrawal dialog: passive, no time estimate (settlement arrives on
+       * a provider webhook, and the reconciler sweeps for the ones that never come), and an
+       * explicit instruction not to retry — a second attempt would debit the wallet again.
+       */
+      if (result?.code === 'FUNDING_CONFIRMING') {
+        setDialog({
+          tone: 'info',
+          title: 'Funding Processing',
+          message:
+            `Your ${formatCardAmount(fundNgn, 'NGN')} funding is being confirmed with your card ` +
+            'issuer. Your card balance will update once confirmed — please do not repeat this ' +
+            'funding. You will receive a notification when it completes.',
+          actions: [{ label: 'Done' }],
+        });
+        return;
+      }
     } catch (err: any) {
       if (handlePinFailure(err)) return;
       /*

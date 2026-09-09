@@ -997,7 +997,16 @@ export default function VirtualCards() {
      * fee, and it is the action that produced reversal debt when an issuer clawed one
      * back — "it only goes to their own wallet" was never the whole story.
      */
-    | { kind: "withdraw"; card: VirtualCard; amountUsd: number; summary: string }
+    /*
+     * `amount` + `currency`, not `amountUsd`.
+     *
+     * It was `amountUsd` for every card, including naira ones. The withdraw route derives the
+     * unit from WHICH FIELD arrives (`amountUsd ?? amountNgn ?? amount`) and refuses a
+     * mismatch, so a naira withdrawal from the web app declared dollars and came back
+     * `CURRENCY_MISMATCH` — which this page does not special-case, so it surfaced as a bare
+     * "Failed". Web NGN withdrawal could not succeed at all.
+     */
+    | { kind: "withdraw"; card: VirtualCard; amount: number; currency: "USD" | "NGN"; summary: string }
   >(null);
   const [pinError, setPinError] = useState<string | null>(null);
   const [pinAttemptsLeft, setPinAttemptsLeft] = useState<number | null>(null);
@@ -1473,16 +1482,59 @@ export default function VirtualCards() {
       invalidate();
       // Re-read the rate: this conversion may have been the last one at it.
       queryClient.invalidateQueries({ queryKey: ["/api/cards/fx"] });
-      if (updated.alertsEnabled) {
-        toast({
-          title: "Card funded",
-          description: updated.conversion
-            ? `$${updated.conversion.amountUsd.toFixed(2)} added at ₦${updated.conversion.effectiveRate.toFixed(2)}/$`
-            : undefined,
-        });
-      }
       setFundAmt("");
       closePinPrompt();
+
+      /*
+       * ── A 202 is not a card ─────────────────────────────────────────────────
+       *
+       * The server answers `202 FUNDING_CONFIRMING` when the issuer did not state an outcome:
+       * the wallet debit is KEPT, the card is deliberately NOT credited, and a reconciliation
+       * row is queued. The body is `{ code, message }` — not a card.
+       *
+       * `throwIfResNotOk` only throws for `!res.ok`, and 202 is ok, so that envelope used to
+       * flow straight into `setView({ card: updated })`. The detail screen then read
+       * `parseFloat(undefined)` for the balance and `undefined` for the currency, and rendered
+       * the customer's card as **"₦NaN"** — on a card that may well be USD — with no toast,
+       * because `updated.alertsEnabled` was undefined too. Correct debit, no explanation, NaN.
+       *
+       * And this is the ORDINARY path, not an edge case: every funding observed against the
+       * issuer's sandbox answers PROCESSING for both currencies. So it is handled first, the
+       * open card is left exactly as it was, and the customer is told plainly.
+       */
+      if (updated?.code === "FUNDING_CONFIRMING") {
+        toast({
+          title: "Funding processing",
+          description:
+            updated.message ??
+            "We are still confirming this funding with your card issuer. Your card balance " +
+              "will update once confirmed — please do not repeat this funding.",
+        });
+        /*
+         * Back to the card the customer was funding — read from `view`, not from the
+         * response, because the response is not a card. The balance shown is the one the
+         * server still holds, which is the truthful answer: nothing has been credited yet.
+         */
+        if (view.screen === "fund") setView({ screen: "detail", card: view.card });
+        return;
+      }
+
+      if (updated.alertsEnabled) {
+        /*
+         * The conversion line is USD-ONLY.
+         *
+         * `conversion` is returned for NGN fundings too, built from `passThroughNgnQuote`
+         * where `amountUsd` is the naira figure and `effectiveRate` is 1. Printed through the
+         * old unconditional template, funding an NGN card with ₦5,000 toasted
+         * "$5000.00 added at ₦1.00/$" — a dollar sign on naira, and a 1:1 "rate" for a
+         * conversion the customer never made.
+         */
+        const convertedUsd =
+          updated.currency === "USD" && updated.conversion
+            ? `$${updated.conversion.amountUsd.toFixed(2)} added at ₦${updated.conversion.effectiveRate.toFixed(2)}/$`
+            : undefined;
+        toast({ title: "Card funded", description: convertedUsd });
+      }
       setView({ screen: "detail", card: updated });
     },
     onError: (e: any) => {
@@ -1529,11 +1581,13 @@ export default function VirtualCards() {
     mutationFn: ({
       cardId,
       amount,
+      currency,
       pin,
       webauthnAuthorization,
     }: {
       cardId: string;
       amount: number;
+      currency: "USD" | "NGN";
       pin?: string;
       webauthnAuthorization?: string;
     }) =>
@@ -1541,7 +1595,16 @@ export default function VirtualCards() {
         "POST",
         `/api/cards/${cardId}/withdraw`,
         {
-          amountUsd: amount,
+          /*
+           * The amount is declared in the CARD's currency, by field name.
+           *
+           * This sent `amountUsd` unconditionally. The route reads
+           * `amountUsd ?? amountNgn ?? amount` to decide the unit and then has
+           * `withdrawFromCard` refuse a currency it was not expecting, so every naira
+           * withdrawal attempted from the web app was rejected as `CURRENCY_MISMATCH`.
+           * The mobile app already sends the correct field; this brings web into line.
+           */
+          ...(currency === "NGN" ? { amountNgn: amount } : { amountUsd: amount }),
           ...(pin ? { pin } : {}),
           ...(webauthnAuthorization ? { webauthnAuthorization } : {}),
         },
@@ -1733,7 +1796,8 @@ export default function VirtualCards() {
     if (pinAction.kind === "withdraw") {
       withdrawMutation.mutate({
         cardId: pinAction.card.cardId,
-        amount: pinAction.amountUsd,
+        amount: pinAction.amount,
+        currency: pinAction.currency,
         ...(pin ? { pin } : {}),
         ...(webauthnAuthorization ? { webauthnAuthorization } : {}),
       });
@@ -2344,8 +2408,19 @@ export default function VirtualCards() {
                 setPinAction({
                   kind: "withdraw",
                   card,
-                  amountUsd: parseFloat(withdrawAmt),
-                  summary: `Move $${parseFloat(withdrawAmt).toFixed(2)} from your card ending ${card.maskedNumber?.slice(-4) ?? "••••"} to your PulsePay wallet.`,
+                  amount: parseFloat(withdrawAmt),
+                  currency: isUsd ? "USD" : "NGN",
+                  /*
+                   * The summary is the sentence the customer authorises with their PIN, so its
+                   * currency has to be the card's. It read `Move $X` for every card, which put a
+                   * dollar sign on a naira amount on the one screen where the figure being
+                   * approved must be unambiguous.
+                   */
+                  summary: `Move ${
+                    isUsd
+                      ? `$${parseFloat(withdrawAmt).toFixed(2)}`
+                      : `₦${parseFloat(withdrawAmt).toLocaleString("en-NG", { minimumFractionDigits: 2 })}`
+                  } from your card ending ${card.maskedNumber?.slice(-4) ?? "••••"} to your PulsePay wallet.`,
                 })
               }
               data-testid="button-confirm-withdraw"
