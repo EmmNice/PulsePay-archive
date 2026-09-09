@@ -23,24 +23,87 @@ import { EmailCampaigns } from "@/components/admin/email/EmailCampaigns";
 import { EmailAudiences } from "@/components/admin/email/EmailAudiences";
 import { EmailSubscribers } from "@/components/admin/email/EmailSubscribers";
 import { EmailInboundLog } from "@/components/admin/email/EmailInboundLog";
+import { BillCatalogue } from "@/components/admin/billCatalogue/BillCatalogue";
 import TransactionTrace from "@/components/admin/TransactionTrace";
 import {
-  Users, ArrowLeftRight, HeadphonesIcon, TrendingUp,
-  Smartphone, Wifi, Zap, Tv, CreditCard, Receipt,
-  ArrowDownLeft, LayoutDashboard, Search, LogOut,
-  ShieldCheck, Shield, Crown,
-  AlertCircle, UserCheck, UserX, X,
-  CheckCircle2, RotateCcw, Clock, ChevronDown, ChevronUp,
-  MessageCircle, Send, Circle, ChevronRight, ChevronLeft, Wallet,
-  PlusCircle, MinusCircle, Phone, Mail, CalendarDays,
+  Activity,
+  AlertCircle,
+  AlertOctagon,
+  AlertTriangle,
+  ArrowDownLeft,
+  ArrowLeftRight,
   Ban,
-  Lock, Undo2, CornerUpLeft, RefreshCw, Inbox,
-  SlidersHorizontal, Megaphone, ClipboardList, ToggleLeft, ToggleRight, Trash2, Eye,
-  BarChart3, DollarSign, Activity, TrendingDown, Loader2, Percent,
-  Bell, SendHorizonal, Users2, Info, AlertTriangle, FileDown, CheckSquare, XSquare,
-  Link2, Copy, KeyRound, Fingerprint, ShieldAlert, AlertOctagon, Database, FileText, Gift,
-  Bot, Image as ImageIcon,
-  UserCog, Scale as ScaleIcon,
+  BarChart3,
+  Bell,
+  Bot,
+  CalendarDays,
+  CheckCircle2,
+  CheckSquare,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  ChevronUp,
+  Circle,
+  ClipboardList,
+  Clock,
+  Copy,
+  CornerUpLeft,
+  CreditCard,
+  Crown,
+  Database,
+  DollarSign,
+  Eye,
+  FileDown,
+  FileText,
+  Fingerprint,
+  Gift,
+  HeadphonesIcon,
+  Image as ImageIcon,
+  Inbox,
+  Info,
+  KeyRound,
+  Layers,
+  LayoutDashboard,
+  Link2,
+  Loader2,
+  Lock,
+  LogOut,
+  Mail,
+  Megaphone,
+  MessageCircle,
+  MinusCircle,
+  Percent,
+  Phone,
+  PlusCircle,
+  Receipt,
+  RefreshCw,
+  RotateCcw,
+  Scale as ScaleIcon,
+  Search,
+  Send,
+  SendHorizonal,
+  Shield,
+  ShieldAlert,
+  ShieldCheck,
+  SlidersHorizontal,
+  Smartphone,
+  ToggleLeft,
+  ToggleRight,
+  Trash2,
+  TrendingDown,
+  TrendingUp,
+  Tv,
+  Undo2,
+  UserCheck,
+  UserCog,
+  UserX,
+  Users,
+  Users2,
+  Wallet,
+  Wifi,
+  X,
+  XSquare,
+  Zap,
 } from "lucide-react";
 import { ComplianceTab, TxMonitorTab, DocVaultTab, StrReportTab } from "@/components/admin/ComplianceTabs";
 import {
@@ -69,7 +132,7 @@ import {
 import { ConfirmDialog } from "@/components/ds/ConfirmDialog";
 
 import { copyText } from "@/lib/clipboard";
-type AdminTab = "overview" | "users" | "customer-controls" | "transactions" | "support" | "support-ai" | "admin-members" | "controls" | "cards" | "banners" | "notifications" | "email-broadcast" | "email-compose" | "email-campaigns" | "email-audiences" | "email-subscribers" | "email-inbound" | "audit" | "revenue" | "security" | "kyc" | "limit-upgrades" | "audit-log" | "pricing" | "referrals" | "compliance" | "fraud" | "risk" | "approvals" | "tx-monitor" | "doc-vault" | "str-report" | "psb-integration" | "brands" | "biller-pricing" | "profile-changes" | "bill-reconciliation";
+type AdminTab = "overview" | "users" | "customer-controls" | "transactions" | "support" | "support-ai" | "admin-members" | "controls" | "cards" | "banners" | "notifications" | "email-broadcast" | "email-compose" | "email-campaigns" | "email-audiences" | "email-subscribers" | "email-inbound" | "audit" | "revenue" | "security" | "kyc" | "limit-upgrades" | "audit-log" | "pricing" | "referrals" | "compliance" | "fraud" | "risk" | "approvals" | "tx-monitor" | "doc-vault" | "str-report" | "psb-integration" | "brands" | "biller-pricing" | "profile-changes" | "bill-reconciliation" | "bill-catalogue";
 type SupportFilter = "all" | "open" | "resolved";
 
 class TabErrorBoundary extends Component<{ label: string; children: ReactNode }, { error: Error | null }> {
@@ -3464,6 +3527,7 @@ export default function Admin() {
      */
     ...(isSuperAdmin
       ? [
+          { key: "bill-catalogue" as const, label: "Bill catalogue", icon: Layers },
           { key: "email-compose" as const, label: "Compose", icon: Send },
           { key: "email-campaigns" as const, label: "Campaigns", icon: BarChart3 },
           { key: "email-audiences" as const, label: "Audiences", icon: Users },
@@ -4086,7 +4150,7 @@ export default function Admin() {
      * every declared tab is named by some group; this is that group.
      */
     { label: "Email", items: tabs.filter(t => ["email-compose", "email-campaigns", "email-audiences", "email-subscribers", "email-inbound", "email-broadcast"].includes(t.key)) },
-    { label: "System", items: tabs.filter(t => ["controls", "banners", "brands", "notifications", "security", "audit", "audit-log", "approvals", "compliance", "fraud", "risk", "tx-monitor", "doc-vault", "str-report", "psb-integration"].includes(t.key)) },
+    { label: "System", items: tabs.filter(t => ["bill-catalogue", "controls", "banners", "brands", "notifications", "security", "audit", "audit-log", "approvals", "compliance", "fraud", "risk", "tx-monitor", "doc-vault", "str-report", "psb-integration"].includes(t.key)) },
   ].filter(g => g.items.length > 0);
 
   const filteredUsers = (allUsers ?? []).filter(u =>
@@ -5094,6 +5158,7 @@ export default function Admin() {
          * different send — a stale category on a screen that mails every customer is worth this much
          * care.
          */}
+        {tab === "bill-catalogue" && <BillCatalogue />}
         {tab === "email-compose" && <EmailCompose initialCategory={emailComposeCategory} />}
         {tab === "email-campaigns" && (
           <EmailCampaigns onCompose={() => { setEmailComposeCategory(undefined); setTab("email-compose"); }} />

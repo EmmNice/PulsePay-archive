@@ -352,53 +352,79 @@ describe("there is no hardcoded price list anywhere", () => {
 
 describe("the server prices the cable debit, not the client", () => {
   const routes = readFileSync(join(SRC, "routes", "routes.ts"), "utf8");
-  const cable = routes.slice(
-    routes.indexOf("api.transactions.cable.path"),
-    routes.indexOf("api.transactions.cable.path") + 6000,
-  );
+  /*
+   * Bounded by the next route registration rather than by a character budget.
+   *
+   * It was `+ 6000`, which silently stopped covering the end of the handler when the pricing block
+   * grew — the `addKobo` assertion below fell outside the window and failed for a reason that had
+   * nothing to do with the property. A slice that can quietly stop containing the thing under test
+   * is worse than a long one.
+   */
+  const cable = (() => {
+    const at = routes.indexOf("api.transactions.cable.path");
+    const next = routes.indexOf("app.post(", at + 10);
+    return routes.slice(at, next > at ? next : at + 12000);
+  })();
 
-  it("resolves the price from the catalogue", () => {
-    expect(cable).toContain('resolveCataloguePrice("cable", input.provider, input.planName)');
+  it("resolves the price through the PulsePay catalogue's vend resolver", () => {
+    /*
+     * This asserted `resolveCataloguePrice("cable", ...)` — a bare price lookup. It has been replaced
+     * by `resolveVend`, which prices from the provider AND refuses a package an operator has
+     * disabled, resolves the mapped vend code, and compares against what the customer was shown.
+     * The property this test names is unchanged: the figure debited comes from the server.
+     */
+    expect(cable).toContain("await resolveVend({");
+    expect(cable).toContain('kind: "cable"');
+    expect(cable).toContain("productPublicId: input.planName");
   });
 
-  it("charges the catalogue price and nothing else", () => {
+  it("passes the client's figure only as something to compare against", () => {
     /*
-     * This assertion used to read `const amount = priced ? priced.amount : clientAmount` — it
-     * PINNED the fallback. The client's figure was the source of truth whenever the catalogue
-     * came back empty, which made it the last path by which a client-supplied price reached a
-     * debit.
-     *
-     * `resolveCataloguePrice` returns null only when the provider is unreachable AND nothing has
-     * ever been cached — behind a six-hour memory cache and a persisted copy in `bank_controls`.
-     * In that state `GET /api/bills/catalogue` answers 503, so the client cannot have got this
-     * package from us on this build: its amount came from a stale bundle. Charging it is charging
-     * a figure of unknown age from a source we have already decided not to trust.
+     * `quotedAmount` is the client's number and the resolver never charges it — it exists so a stale
+     * client build can be DETECTED. The old handler's twenty-line docblock established the same rule
+     * by argument; it is now a parameter name.
      */
+    expect(cable).toMatch(/quotedAmount:\s*Number\.isFinite\(clientAmountRaw\)/);
     expect(cable).toContain("const amount = priced.amount;");
     expect(cable).not.toContain("priced ? priced.amount : clientAmount");
   });
 
   it("refuses, without debiting, when the price cannot be confirmed", () => {
     /*
-     * The honest failure. billerCatalogue.ts's own rule: "a screen that says packages
-     * unavailable, try again is honest; a screen quoting ₦9,000 for a ₦12,500 bouquet is not."
+     * The honest failure. billerCatalogue.ts's own rule: "a screen that says packages unavailable,
+     * try again is honest; a screen quoting ₦9,000 for a ₦12,500 bouquet is not."
      */
-    expect(cable).toMatch(/if\s*\(!priced\)/);
-    expect(cable).toContain("res.status(503)");
-    expect(cable.indexOf("res.status(503)")).toBeLessThan(cable.indexOf("debitWallet"));
+    expect(cable).toMatch(/if\s*\(!vend\.ok\)/);
+    expect(cable).toContain('vend.reason === "PRICE_UNAVAILABLE" ? 503 : 409');
+    expect(cable.indexOf("if (!vend.ok)")).toBeLessThan(cable.indexOf("debitWallet"));
   });
 
-  it("records a mismatch rather than silently accepting it", () => {
+  it("refuses a price CHANGE instead of charging the difference", () => {
     /*
-     * Charged at the catalogue price and logged. A persistent mismatch means a client is
-     * quoting a price it will not charge, which the customer would otherwise discover on
-     * their receipt.
+     * The behaviour change, pinned so it cannot quietly revert. The old code logged
+     * `cable_price_mismatch` and charged the catalogue price, reasoning that a stale client build
+     * should not block a purchase. It should when the difference is real: the customer pressed
+     * Confirm against a figure, and debiting a different one without asking again is not theirs to
+     * consent to. A rounding-sized difference still passes — see PRICE_DRIFT_TOLERANCE_NGN.
      */
+    expect(cable).toContain('vend.reason === "PRICE_CHANGED"');
+    expect(cable).toContain("currentAmount");
+    // Still recorded, because a persistent mismatch means a client is quoting a price it cannot charge.
     expect(cable).toContain('logSecurityEvent("cable_price_mismatch"');
   });
 
+  it("hands the mapped vend code to the provider instead of relying on price-matching", () => {
+    /*
+     * `resolveBillsItemId` opens with "An explicit itemId from the caller always wins", and this is
+     * the caller finally having one. Without it both providers pick the bouquet by matching the
+     * debited amount against their own catalogue, which is why a purchase failed outright whenever
+     * the two catalogues disagreed. Safe only because resolveVend has already checked the live price.
+     */
+    expect(cable).toContain("itemId: vend.providerProductCode ?? undefined");
+  });
+
   it("still debits base + fee on top of the resolved price", () => {
-    // The catalogue supplies the base. The convenience fee is added by the route, as before.
+    // The resolver supplies the base. The convenience fee is added by the route, as before.
     expect(cable).toContain("addKobo(toKobo(amount), toKobo(cableConvFee))");
   });
 });
