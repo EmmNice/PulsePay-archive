@@ -37,6 +37,7 @@ import {
   type SavedConversation,
   type TrendTone,
 } from '@/lib/aiLogic';
+import { onFinThreadReset } from '@/lib/finThreadReset';
 import type { Wallet } from '@/lib/types';
 import { FinMark } from '@/components/brand/FinMark';
 
@@ -112,6 +113,39 @@ export default function MoneyAIScreen() {
     hydrated.current = true;
     if (savedQ.data.turns?.length) setMessages(turnsToMessages(savedQ.data.turns));
   }, [savedQ.data]);
+
+  /**
+   * The thread was closed elsewhere — clear the screen.
+   *
+   * ## Why this subscription is what makes the fresh-chat fix visible
+   *
+   * The reported bug was "after the phone lock expires and I sign in again, Fin should open a new
+   * chat instead of the old one". The reset itself worked: the server thread was closed and the
+   * conversation query was invalidated. Nothing changed on screen.
+   *
+   * Because of the latch above. It is right to have — a reply landing mid-flight must not be
+   * overwritten by a refetch — but Fin is a TAB, so this component stays mounted for the life of
+   * the app. `hydrated.current` was still true and `messages` still held yesterday's turns, so the
+   * refetched empty thread hit the early return and the old conversation stayed exactly where it
+   * was. An invisible fix is indistinguishable from no fix, which is how this came back twice.
+   *
+   * So the latch has to be DROPPED as well as the messages: cleared, and re-armed to accept the
+   * next hydration. `AuthContext` announces the reset after the server has confirmed it — never
+   * before — so this cannot blank a thread that is still open.
+   */
+  useEffect(() => {
+    return onFinThreadReset(() => {
+      setMessages([]);
+      setInput('');
+      /*
+       * False, not true. `newChat` above sets it TRUE because it knows there is nothing to
+       * restore. Here the refetch is still in flight, so the latch is re-armed to let the (empty)
+       * result through — and to let a genuinely resumed thread through if the server had one.
+       */
+      hydrated.current = false;
+      setHistoryOpen(false);
+    });
+  }, []);
 
   const scrollToEnd = () => {
     requestAnimationFrame(() => listRef.current?.scrollToEnd({ animated: true }));

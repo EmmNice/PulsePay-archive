@@ -318,7 +318,19 @@ function SetUpSubscriptionSheet({
               key={option.kind}
               onPress={() => {
                 onClose();
-                router.push(option.route as any);
+                /*
+                 * Carry the INTENT, not just the destination.
+                 *
+                 * A customer who taps "Cable TV" in a sheet titled "Automate a bill" has already
+                 * said what they want. Without this they landed on a bill screen whose button said
+                 * "Pay", with the auto-renew switch hidden until a package was chosen and then
+                 * below the fold under a long package list — so the thing they came for was
+                 * invisible and the thing they did not ask for was the primary action. That is why
+                 * the report kept coming back as "it doesn't work, instead I pay immediately".
+                 *
+                 * The screen reads this and arrives already set up to schedule.
+                 */
+                router.push({ pathname: option.route as any, params: { automate: '1' } });
               }}
               style={[styles.setupRow, { borderColor: colors.border, backgroundColor: colors.card }]}
               accessibilityRole="button"

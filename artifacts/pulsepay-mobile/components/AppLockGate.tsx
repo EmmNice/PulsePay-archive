@@ -35,6 +35,7 @@ import {
   type LockMode,
 } from '@/lib/lockPolicy';
 import { isLockSuppressed } from '@/lib/lockSuppression';
+import { markFinNeedsFreshThread } from '@/lib/finThreadReset';
 
 /**
  * The app lock.
@@ -73,7 +74,8 @@ import { isLockSuppressed } from '@/lib/lockSuppression';
 export function AppLockGate({ children }: { children: React.ReactNode }) {
   const colors = useColors();
   const insets = useSafeAreaInsets();
-  const { user, isLoading, biometricEnabled, biometricUnlock, unlockWithPassword, logout } = useAuth();
+  const { user, isLoading, biometricEnabled, biometricUnlock, unlockWithPassword, logout, resetFinThread } =
+    useAuth();
 
   const [locked, setLocked] = useState(false);
   const [checking, setChecking] = useState(false);
@@ -97,6 +99,14 @@ export function AppLockGate({ children }: { children: React.ReactNode }) {
   const inactiveFuse = useRef<ReturnType<typeof setTimeout> | null>(null);
   /** Whether a departure was actually committed, so `active` knows to evaluate. */
   const departed = useRef(false);
+  /*
+   * Whether THIS lock has already marked Fin for a fresh conversation.
+   *
+   * `engageLock` runs on every return to foreground, including the ones the biometric prompt
+   * itself causes, so without this the flag would be re-marked repeatedly while the customer is
+   * still standing at the unlock screen. Re-armed in `finishUnlock` so the next lock marks again.
+   */
+  const markedFreshThread = useRef(false);
   /** Wall-clock of the last user interaction, for the idle timeout. */
   const lastActivity = useRef<number>(Date.now());
   const [lockMode, setLockMode] = useState<LockMode | null>(null);
@@ -128,6 +138,21 @@ export function AppLockGate({ children }: { children: React.ReactNode }) {
       }
       return true;
     });
+
+    /*
+     * Mark Fin for a fresh thread on the TRANSITION into locked.
+     *
+     * Marked here rather than at unlock so the intent survives the app being killed while locked:
+     * the flag is persisted, so the next launch or the next unlock spends it either way.
+     *
+     * Guarded by a ref rather than by the `wasLocked` branch above, because `engageLock` runs on
+     * every return to foreground — including the ones the biometric prompt itself causes — and
+     * because a persisted write does not belong inside a state updater React may run twice.
+     */
+    if (!markedFreshThread.current) {
+      markedFreshThread.current = true;
+      void markFinNeedsFreshThread();
+    }
   }, []);
 
   /** Ask the policy whether we should be locked right now. */
@@ -336,15 +361,40 @@ export function AppLockGate({ children }: { children: React.ReactNode }) {
 
   const finishUnlock = useCallback(async () => {
     await clearBackgroundedAt();
+    /*
+     * ── FIN STARTS A NEW CONVERSATION ─────────────────────────────────────────
+     *
+     * The customer's own lock timeout expired and they have just authenticated again. Reported
+     * as: "you know how you set 1 minute, 5 minutes for your phone to lock — so when the time
+     * expires and you login again, if you open Fin it should open a new chat session instead of
+     * coming into the old one."
+     *
+     * This is the right trigger, and the two earlier attempts were both aimed at the wrong one.
+     * Session expiry never happens here: the session is `rolling: true` with a 7-day maxAge and
+     * this gate is a privacy overlay that leaves the cookie valid. A fixed absence threshold was
+     * no better — it cannot know the customer set their lock to 5 minutes, so a 30-minute rule
+     * simply never fired for them.
+     *
+     * Hanging it off the lock means it honours the delay they chose in Settings, whatever that is,
+     * and it fires on exactly the event they described: a lock that expired and an unlock that
+     * followed. The flag is marked when the lock ENGAGES (see `engageLock`) so that a lock which
+     * outlives the process still resets on the next launch.
+     *
+     * Not awaited: unlocking must not wait on the assistant, and `resetFinThread` never throws.
+     */
+    void resetFinThread();
     // Unlocking IS activity. Without this the idle timer would still be holding a
     // timestamp from before the lock and could re-lock on its very next tick.
     lastActivity.current = Date.now();
     departed.current = false;
+    // Re-armed so the NEXT lock marks again. Without this, only the first lock of a process
+    // would ever start a new conversation.
+    markedFreshThread.current = false;
     setLocked(false);
     setPassword('');
     setError(null);
     setShowPasswordEntry(false);
-  }, []);
+  }, [resetFinThread]);
 
   const tryBiometric = useCallback(async () => {
     setBusy(true);

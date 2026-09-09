@@ -147,9 +147,29 @@ describe('a subscription can be set up without a payment today', () => {
 
     it(`${screen} offers a first-payment choice`, () => {
       expect(src).toContain('onStartModeChange={setAutoRenewStart}');
-      expect(src).toContain("useState<AutoRenewStartMode>('now')");
-      // Defaults to today, so the existing behaviour is never changed silently underneath anyone.
-      expect(src).toMatch(/useState<AutoRenewStartMode>\('now'\)/);
+      /*
+       * The default follows the ENTRY POINT, which is the fix for the second report.
+       *
+       * Reached the ordinary way (Services → Cable TV) it stays 'now', so nothing changes
+       * underneath somebody who came to pay a bill. Reached from "Automate a bill" it is 'later',
+       * because tapping a row in a sheet titled "Pick what you want paid on repeat" has already
+       * said so — and making them find a switch to repeat it is how the journey ended in a
+       * checkout sheet whose only action was "Confirm & Pay".
+       */
+      expect(src).toMatch(/useState<AutoRenewStartMode>\(\s*(\/\/[^\n]*\n\s*)?automate \? 'later' : 'now',?\s*\)/);
+      expect(src).toContain("automateParam === '1'");
+      expect(src).toContain('useState(automate)');
+    });
+
+    it(`${screen} says why it is open when the customer came to automate`, () => {
+      /*
+       * Stated at the top, before anything can be tapped. The auto-renew switch is further down the
+       * form and hidden until there is something to repeat, so without this the screen gave no sign
+       * of the thing the customer had just asked for while presenting "Pay" as the primary action.
+       */
+      expect(src).toContain('automateBanner');
+      expect(src).toContain('Setting up a repeat payment');
+      expect(src).toContain('Nothing is charged today');
     });
 
     it(`${screen} takes no money on the schedule path`, () => {

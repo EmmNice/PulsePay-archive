@@ -270,10 +270,22 @@ describe('the app lock is untouched by any of this', () => {
     const gate = code('components', 'AppLockGate.tsx');
     const at = gate.indexOf('const finishUnlock');
     expect(at).toBeGreaterThan(-1);
-    // Bounded by the callback's own closing `}, []);` — a slice to the next `};` runs on
-    // past it into the neighbouring handlers, which DO navigate.
-    const body = gate.slice(at, gate.indexOf('}, []);', at));
+    /*
+     * Bounded by the callback's own dependency array — a slice to the next `};` runs on past it
+     * into the neighbouring handlers, which DO navigate.
+     *
+     * That terminator is `}, [resetFinThread]);` now, not `}, []);`: unlocking spends a pending Fin
+     * reset, because the customer's own lock timeout expiring and their authenticating again is the
+     * event a fresh conversation was actually asked for. Finding the end of the function by its
+     * exact dependency list is brittle by nature, so it is asserted rather than assumed — if it
+     * changes again this fails loudly instead of silently widening the slice and passing.
+     */
+    const end = gate.indexOf('}, [resetFinThread]);', at);
+    expect(end, 'finishUnlock must still be the callback this test thinks it is').toBeGreaterThan(at);
+    const body = gate.slice(at, end);
     expect(body).not.toContain('router.');
+    // The reset is fire-and-forget: an unlock must never wait on the assistant.
+    expect(body).toContain('void resetFinThread();');
   });
 });
 
@@ -422,7 +434,7 @@ describe('Fin comes back with a new conversation, not the old one', () => {
     const at = reset.indexOf('export async function resetFinThreadIfFlagged');
     const body = reset.slice(at);
     expect(body.indexOf('input.post()')).toBeLessThan(body.indexOf('input.invalidate()'));
-    expect(body).toContain('if (started) await input.invalidate()');
+    expect(body).toContain('if (started) {');
     // And the sign-in side still names the cache key it drops.
     expect(auth).toContain("queryKey: ['ai', 'fin', 'conversation']");
   });

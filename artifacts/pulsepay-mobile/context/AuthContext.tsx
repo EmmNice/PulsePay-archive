@@ -245,6 +245,18 @@ interface AuthContextType {
   enableBiometricLogin: () => Promise<BiometricLoginEnrolResult>;
   disableBiometricLogin: () => Promise<void>;
   refreshUser: () => Promise<void>;
+  /**
+   * Spend a pending Fin reset, if one is outstanding.
+   *
+   * Exposed for `AppLockGate`, which owns the moment the customer's own lock timeout expires and
+   * they authenticate again — the exact event this was reported against: "you know how you set 1
+   * minute, 5 minutes for your phone to lock, so when the time expires and you login again, if you
+   * open Fin it should open a new chat session instead of coming into the old one."
+   *
+   * The gate cannot do the work itself: closing the thread needs `api` and the query client, and
+   * the flag has to be spent in one place so the sign-in path and the unlock path cannot disagree.
+   */
+  resetFinThread: () => Promise<void>;
   verifyPin: (pin: string) => Promise<PinVerifyResult>;
 }
 
@@ -1301,6 +1313,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         enableBiometricLogin,
         disableBiometricLogin,
         refreshUser,
+        resetFinThread,
         verifyPin,
       }}
     >

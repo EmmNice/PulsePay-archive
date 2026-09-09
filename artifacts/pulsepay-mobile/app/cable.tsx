@@ -6,7 +6,7 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
-import { router } from 'expo-router';
+import { router, useLocalSearchParams } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Haptics from 'expo-haptics';
 import { Feather } from '@expo/vector-icons';
@@ -164,7 +164,17 @@ export default function CableScreen() {
    * Standing permission to buy this again on a schedule. Off by default and never remembered
    * between visits — a recurring debit must be chosen deliberately each time it is set up.
    */
-  const [autoRenew, setAutoRenew] = useState(false);
+  /*
+   * Did the customer arrive from "Automate a bill"?
+   *
+   * They tapped a row in a sheet whose title is the whole intent, so the screen should not make
+   * them find a switch to say it again — and it must not present "Pay" as the primary action for a
+   * journey that began with "pick what you want paid on repeat".
+   */
+  const { automate: automateParam } = useLocalSearchParams<{ automate?: string }>();
+  const automate = automateParam === '1';
+
+  const [autoRenew, setAutoRenew] = useState(automate);
   const [autoRenewFrequency, setAutoRenewFrequency] = useState<AutoRenewFrequency>('monthly');
   /*
    * Why the repeat did not get set up, when it did not. Shown on the receipt rather than
@@ -179,7 +189,10 @@ export default function CableScreen() {
    * take nothing today. The server always supported it — the create route only bills the first
    * cycle when `nextPaymentDate <= now` — the app just never offered a way to say it.
    */
-  const [autoRenewStart, setAutoRenewStart] = useState<AutoRenewStartMode>('now');
+  const [autoRenewStart, setAutoRenewStart] = useState<AutoRenewStartMode>(
+    // Arriving from "Automate a bill" means the customer came to schedule, not to pay today.
+    automate ? 'later' : 'now',
+  );
   /** The schedule-only flow: PIN step-up, then the mandate, and no payment at all. */
   const [scheduleStep, setScheduleStep] = useState<'idle' | 'pin' | 'done'>('idle');
   const [scheduleError, setScheduleError] = useState('');
@@ -515,6 +528,37 @@ export default function CableScreen() {
         bottomOffset={140}
         showsVerticalScrollIndicator={false}
       >
+        {/*
+          ── WHY THIS SCREEN IS OPEN ────────────────────────────────────────────
+          Shown only when the customer came from "Automate a bill". Without it they landed on an
+          ordinary bill screen with a "Pay" button and no sign of the thing they had just asked
+          for — the auto-renew switch is further down, and hidden until a package is chosen. So
+          the journey read as "I wanted to automate a bill and it made me pay instead", which is
+          exactly how it was reported, twice.
+
+          Stated at the top, before anything can be tapped, and it names the one fact that
+          matters: no money moves today.
+        */}
+        {automate ? (
+          <View
+            style={[
+              styles.automateBanner,
+              { backgroundColor: `${colors.primary}14`, borderColor: colors.primary, borderRadius: colors.radius },
+            ]}
+          >
+            <Feather name="repeat" size={16} color={colors.primary} />
+            <View style={{ flex: 1 }}>
+              <Text style={[styles.automateTitle, { color: colors.foreground }]}>
+                Setting up a repeat payment
+              </Text>
+              <Text style={[styles.automateBody, { color: colors.mutedForeground }]}>
+                Choose the provider, enter the smartcard number and pick a package. Nothing is charged today — the first payment is next month, and you can
+                switch it to today lower down.
+              </Text>
+            </View>
+          </View>
+        ) : null}
+
         <View style={{ gap: 8 }}>
           <Text style={[styles.sectionLabel, { color: colors.foreground }]}>Provider</Text>
           <View style={styles.providerRow}>
@@ -715,9 +759,16 @@ export default function CableScreen() {
           */
           title={
             scheduleOnly
-              ? `Schedule ₦${planAmount.toLocaleString()} ${
-                  autoRenewFrequency === 'weekly' ? 'weekly' : 'monthly'
-                }`
+              ? /*
+                 * No figure until there is one. Arriving from "Automate a bill" turns scheduling on
+                 * before a package exists, and "Schedule ₦0 monthly" is worse than no amount — it
+                 * states a commitment of nothing.
+                 */
+                planAmount > 0
+                ? `Schedule ₦${planAmount.toLocaleString()} ${
+                    autoRenewFrequency === 'weekly' ? 'weekly' : 'monthly'
+                  }`
+                : 'Select a package to schedule'
               : payableTotal !== null
                 ? `Pay ₦${payableTotal.toLocaleString()}`
                 : 'Pay'
@@ -772,6 +823,21 @@ export default function CableScreen() {
 }
 
 const styles = StyleSheet.create({
+  automateBanner: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 10,
+    padding: 14,
+    borderWidth: 1.5,
+  },
+  automateTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 14 },
+  automateBody: {
+    fontFamily: 'PlusJakartaSans_400Regular',
+    fontSize: 12,
+    lineHeight: 17,
+    marginTop: 2,
+  },
+
   autoRenewNotice: {
     width: '100%',
     padding: 14,
