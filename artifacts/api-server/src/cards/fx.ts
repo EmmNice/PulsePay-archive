@@ -278,6 +278,38 @@ export function quoteNgnToUsd(config: FxConfig, amountNgn: number): FxQuote {
 }
 
 /**
+ * The "quote" for funding a NAIRA card from a naira wallet: one to one, no conversion.
+ *
+ * ## Why a naira funding produces a quote at all
+ *
+ * So that there is ONE funding path instead of two. The naira and dollar card flows drifted
+ * apart precisely because they were separate code: the dollar path grew settlement
+ * classification, an indeterminate branch and a reconciler, and the naira path grew none of
+ * them — it never called a provider at all. Giving naira a degenerate quote lets both
+ * currencies share every step after this one.
+ *
+ * `amountUsd` is the amount in the CARD's currency, which for a naira card is naira. The field
+ * name is inherited from `FxQuote` and is wrong for this case; renaming it across the FX module
+ * and its tests is a larger change than this fix should carry, so it is documented here and at
+ * the funding call site instead.
+ *
+ * No rate, no spread, and `fxSpreadNgn: 0` — there is no currency crossed, so any figure other
+ * than zero would be inventing revenue. `nonCrossingQuote` in `cards/withdrawal.ts` already
+ * makes the same choice for the return leg; this is its inbound twin.
+ */
+export function passThroughNgnQuote(amountNgn: number): FxQuote {
+  const rounded = parseFloat(amountNgn.toFixed(2));
+  return {
+    amountNgn: rounded,
+    amountUsd: rounded,
+    baseRate: 1,
+    markupRate: 0,
+    effectiveRate: 1,
+    fxSpreadNgn: 0,
+  };
+}
+
+/**
  * Convert dollars back to naira at the FUNDING wholesale rate — no spread.
  *
  * Retained for REVERSALS, which must undo a conversion at the rate it originally

@@ -621,6 +621,17 @@ export const virtualCards = pgTable("virtual_cards", {
   providerStatus: text("provider_status"), // last status string the provider reported, verbatim
   statusSyncedAt: timestamp("status_synced_at"), // when provider status was last confirmed
   /**
+   * The EVENT time of the balance currently stored — the moment it describes, not the moment we
+   * heard about it.
+   *
+   * `status_synced_at` is a receipt clock: both Swerv webhook handlers set it to `new Date()`.
+   * That cannot order two deliveries against each other, and Swerv fire `card.updated` and
+   * `card.transaction` for one movement milliseconds apart with no ordering guarantee. Storing
+   * the provider's own `updated_at` here lets the balance write refuse a delivery that
+   * describes an older moment than the figure already held, instead of rolling it backwards.
+   */
+  balanceSyncedAt: timestamp("balance_synced_at"),
+  /**
    * The issuer that actually holds this card: `the issuer` | `swerv` | `psb`.
    *
    * Set at issuance and never changed afterwards. Before this column existed the

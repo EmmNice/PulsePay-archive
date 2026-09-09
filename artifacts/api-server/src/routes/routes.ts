@@ -12978,7 +12978,24 @@ export async function registerRoutes(
 
       const wallet = await getOrCreateWallet(userId);
 
-      if (card.currency === "NGN") {
+      /*
+       * ── ONE FUNDING PATH, BOTH CURRENCIES ──────────────────────────────────
+       *
+       * There used to be two. The naira branch returned early after crediting a local number
+       * and calling no provider; everything below — settlement classification, the
+       * indeterminate branch that keeps a debit rather than double-paying, the reconciliation
+       * queue — belonged to the dollar branch only. That is not an oversight in one function,
+       * it is what having two functions does: each grew the handling its own incidents taught
+       * it, and the naira one had no incidents because nothing it did could fail.
+       *
+       * The currency now differs in exactly two places: the quote (a conversion for USD, one
+       * to one for NGN) and the FX limit check, which is an FX gate and does not apply when no
+       * currency is crossed. Everything after that is shared.
+       */
+      const cardCurrency: "USD" | "NGN" =
+        (card.currency ?? "USD").toUpperCase() === "NGN" ? "NGN" : "USD";
+
+      if (cardCurrency === "NGN") {
         /*
          * CONTAINMENT — refused before the wallet is touched.
          *
@@ -13000,40 +13017,39 @@ export async function registerRoutes(
           res.status(NGN_CARD_MOVEMENT_HTTP_STATUS).json(ngnRefusal);
           return;
         }
-        // NGN card: fund 1:1 from wallet
-        const { amountNgn: credited } = await cardAdapter.fundCardNgn({ cardId, amountNgn: requestedFundNgn });
-        await storage.debitWallet(wallet.id, credited, `Fund NGN card ···${card.maskedNumber?.slice(-4)}`, "card_funding", { enforceLimitsForUserId: userId });
-        // Card balance is incremented in SQL, not computed in JS from the `card`
-        // row read further up. The previous form was a read-modify-write across
-        // three unsynchronised statements: two concurrent fundings both read the
-        // same starting balance and the second overwrote the first, so one credit
-        // silently vanished while both wallet debits stood. The card credit and its
-        // cardTransactions row are now one transaction, so a card can never gain
-        // balance without a matching ledger line.
-        const updated = await db.transaction(async (tx) => {
-          const [u] = await tx.update(virtualCards)
-            .set({ balance: sql`${virtualCards.balance} + ${credited.toFixed(2)}::numeric`, updatedAt: new Date() })
-            .where(eq(virtualCards.cardId, cardId))
-            .returning();
-          await tx.insert(cardTransactions).values({ cardId, userId, amount: String(credited), currency: "NGN", type: "CREDIT", status: "SUCCESS", description: `Fund NGN card from wallet` });
-          return u;
-        });
-        { res.json(toSafeCard(updated)); return; }
       }
 
       /*
-       * USD card. The conversion is computed HERE, from the operator's live
-       * configuration, and never from anything the client sent.
+       * The conversion is computed HERE, from the operator's live configuration, and never
+       * from anything the client sent.
        */
       // Already validated as a finite positive number at the top of the handler.
       const requestedNgn = requestedFundNgn;
       const fxConfig = await cardFx.getFxConfig(db);
-      const quote = cardFx.quoteNgnToUsd(fxConfig, requestedNgn);
+      /*
+       * `quote.amountUsd` is the amount in the CARD's currency — dollars for a USD card, naira
+       * for an NGN card, where the quote is one to one. The field name is inherited from
+       * `FxQuote`; see `passThroughNgnQuote` for why it is documented rather than renamed.
+       */
+      const quote =
+        cardCurrency === "NGN"
+          ? cardFx.passThroughNgnQuote(requestedNgn)
+          : cardFx.quoteNgnToUsd(fxConfig, requestedNgn);
 
-      const limits = cardFx.checkFundingLimits(fxConfig, requestedNgn, quote.amountUsd);
-      if (!limits.ok) {
-        res.status(400).json({ code: limits.code, message: limits.message });
-        return;
+      if (cardCurrency === "USD") {
+        /*
+         * The FX limit check is an FX gate — it refuses when the rate is inactive, and its
+         * refusals are worded about USD funding. A naira card crosses no currency, so gating
+         * it on the FX configuration would take naira cards offline whenever the dollar rate
+         * was paused, for a conversion that never happens. The naira amount is already
+         * validated as finite and positive at the top of the handler, and KYC and velocity
+         * limits apply to both currencies through `debitWallet`.
+         */
+        const limits = cardFx.checkFundingLimits(fxConfig, requestedNgn, quote.amountUsd);
+        if (!limits.ok) {
+          res.status(400).json({ code: limits.code, message: limits.message });
+          return;
+        }
       }
 
       /*
@@ -13079,20 +13095,30 @@ export async function registerRoutes(
        * refuses, we refund — the same shape as the issuance path, which charges
        * its fee first and calls `refundIssuanceFee()` on provider failure.
        */
-      const last4Usd = card.maskedNumber?.slice(-4) ?? "????";
+      const last4Card = card.maskedNumber?.slice(-4) ?? "????";
+      /*
+       * The statement line names the currency it actually moved. A naira funding has no rate to
+       * quote, and printing "at ₦1.00/$" on one would be a conversion the customer did not make.
+       */
+      const fundingNote =
+        cardCurrency === "NGN"
+          ? `Fund NGN card ···${last4Card} — ₦${quote.amountUsd.toLocaleString("en-NG")}`
+          : `Fund USD card ···${last4Card} — $${quote.amountUsd.toFixed(2)} at ₦${quote.effectiveRate.toFixed(2)}/$`;
       await storage.debitWallet(
         wallet.id,
         requestedNgn,
-        `Fund USD card ···${last4Usd} — $${quote.amountUsd.toFixed(2)} at ₦${quote.effectiveRate.toFixed(2)}/$`,
+        fundingNote,
         "card_funding",
         { enforceLimitsForUserId: userId },
       );
 
       let fundingReceipt: Awaited<ReturnType<typeof cardAdapter.fundCardUsdAtIssuer>>;
       try {
-        fundingReceipt = await cardAdapter.fundCardUsdAtIssuer({
+        fundingReceipt = await cardAdapter.fundCardAtIssuer({
           cardId,
-          amountUsd: quote.amountUsd,
+          // The card's own currency — naira for an NGN card. See passThroughNgnQuote.
+          amount: quote.amountUsd,
+          currency: cardCurrency,
           // The issuer that holds this card, not whoever the currency routes to now.
           issuedBy: (card as any).provider ?? null,
         });
@@ -13134,7 +13160,7 @@ export async function registerRoutes(
             userId,
             provider: (card as any).provider ?? null,
             amount: quote.amountUsd,
-            currency: "USD",
+            currency: cardCurrency,
             amountNgn: requestedNgn,
             walletTransactionId: null,
             providerTransactionId: settlement?.providerTransactionId ?? null,
@@ -13179,7 +13205,7 @@ export async function registerRoutes(
           await storage.creditWallet(
             wallet.id,
             requestedNgn,
-            `Refund — USD card funding failed at issuer (···${last4Usd})`,
+            `Refund — ${cardCurrency} card funding failed at issuer (···${last4Card})`,
             "reversal",
           );
         } catch (refundErr: any) {
@@ -13203,7 +13229,7 @@ export async function registerRoutes(
          * called. The diagnostics then showed zero failures for the issuer actually refusing
          * them, which is the exact blindness the provider-failure log exists to remove.
          */
-        recordProviderFailure(cardIssuer.cardIssuerName("USD"), "fundVirtualCard", issuerErr);
+        recordProviderFailure(cardIssuer.cardIssuerName(cardCurrency), "fundVirtualCard", issuerErr);
         res.status(502).json({
           code: "ISSUER_REFUSED",
           message: "The card issuer could not complete this funding. You have not been charged.",
@@ -13251,10 +13277,13 @@ export async function registerRoutes(
           cardId,
           userId,
           amount: String(quote.amountUsd),
-          currency: "USD",
+          currency: cardCurrency,
           type: "CREDIT",
           status: "SUCCESS",
-          description: `Fund from ₦${quote.amountNgn.toLocaleString("en-NG")} at ₦${quote.effectiveRate.toFixed(2)}/$`,
+          description:
+            cardCurrency === "NGN"
+              ? `Fund from wallet — ₦${quote.amountNgn.toLocaleString("en-NG")}`
+              : `Fund from ₦${quote.amountNgn.toLocaleString("en-NG")} at ₦${quote.effectiveRate.toFixed(2)}/$`,
           /*
            * The issuer's transaction id, so the FUNDING webhook does not credit this twice.
            *

@@ -357,9 +357,18 @@ describe("external transfer ledger row", () => {
     expect(routes).not.toContain('type: "bank_transfer",\n        status: settled,');
   });
 
-  it("enforces bill limits at all six wallet-debit call sites", () => {
+  it("enforces limits at every wallet-debit call site", () => {
+    /*
+     * Was six. Now five, and the reduction is the point: the naira and dollar card-funding
+     * branches were unified into one currency-aware path, so what used to be two guarded debits
+     * is one guarded debit serving both currencies. Nothing lost a guard — two call sites became
+     * one.
+     *
+     * Counted rather than spot-checked because the failure mode is a NEW debit path added
+     * without the guard, which no individual assertion would notice.
+     */
     const sites = routes.match(/enforceLimitsForUserId: userId/g) ?? [];
-    expect(sites.length).toBe(6);
+    expect(sites.length).toBe(5);
   });
 
   it("maps a limit breach to 400, not an opaque 500", () => {

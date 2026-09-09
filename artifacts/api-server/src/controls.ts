@@ -166,7 +166,19 @@ const DEFAULTS: BankControlDefaults = {
    * deployments where somebody remembered to close it. Same reasoning as
    * `referral_auto_payout` below: money does not move without an operator opting in.
    */
-  ngn_card_money_movement_enabled: false,
+  /*
+   * Now ON, because the reason it was off has been removed.
+   *
+   * It shipped closed while naira card funding was a local no-op that credited a figure no
+   * issuer stood behind. That path is gone: `fundCardAtIssuer` calls
+   * `POST /cards/{id}/fund` for both currencies, and a naira withdrawal reaches
+   * `POST /cards/{id}/withdraw` instead of fabricating a CONFIRMED settlement.
+   *
+   * It stays as a kill switch, in the same spirit as `SWERV_ALLOW_MONEY_MOVEMENT`: an FX
+   * misconfiguration or a mid-migration issuer change are both moments when an operator wants
+   * naira card movement stopped in seconds rather than in a deploy.
+   */
+  ngn_card_money_movement_enabled: true,
   vault_enabled: true,
   wallet_funding_enabled: true,
   maintenance_mode: false,

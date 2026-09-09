@@ -139,11 +139,22 @@ describe("withdrawFromCard", () => {
     expect(swervMock.calls("withdrawFromVirtualCard")).toHaveLength(1);
   });
 
-  it("NGN never calls a provider — local ledger only, as before the routing split", async () => {
+  it("NGN now DOES call its issuer, and routes to the one that holds the card", async () => {
+    /*
+     * INVERTED, deliberately. This asserted that a naira withdrawal called no provider — "local
+     * ledger only" — which is the defect, not the design: `withdrawFromCard` returned
+     * `{ settlement: "CONFIRMED" }` for any non-USD card without contacting anyone, so a card
+     * whose issuer held ₦1 could pay ₦2,002 into a wallet.
+     *
+     * PROVIDER VERIFIED 2026-09-09: `POST /cards/{id}/withdraw` works on an NGN/Verve card and
+     * moves the issuer's balance, so there was never a provider reason for the shortcut.
+     */
     process.env.NGN_CARDS_VIA_9PSB = "true";
+    psbMock.setResponse("withdrawFromVirtualCard", { providerTransactionId: "t1", providerReference: "r1" });
     await cardAdapter.withdrawFromCard({ cardId: "NGN-1", currency: "NGN", amount: 5000 });
+    // Routed by currency: the NGN issuer, not the USD one.
+    expect(psbMock.calls("withdrawFromVirtualCard")).toHaveLength(1);
     expect(swervMock.calls("withdrawFromVirtualCard")).toHaveLength(0);
-    expect(psbMock.calls("withdrawFromVirtualCard")).toHaveLength(0);
   });
 });
 
@@ -492,8 +503,14 @@ describe("issuer pinning on funding, withdrawal and merchant tokens", () => {
     expect(swervMock.calls("fundVirtualCard")).toHaveLength(0);
   });
 
-  it("does not call the issuer at all for an NGN withdrawal", async () => {
-    // NGN withdrawal has never called a provider; pinning must not change that.
+  it("pins an NGN withdrawal to the issuer recorded on the card", async () => {
+    /*
+     * INVERTED for the same reason as its sibling above: a naira withdrawal now reaches the
+     * issuer. What this test still protects is the PINNING — the call must go to the provider
+     * recorded on the card (`issuedBy`), not to whatever currency routing resolves to today, or
+     * flipping a routing variable would send one issuer's card id to another.
+     */
+    psbMock.setResponse("withdrawFromVirtualCard", { providerTransactionId: "t1", providerReference: "r1" });
     await cardAdapter.withdrawFromCard({
       cardId: "ngn-1",
       currency: "NGN",
@@ -501,9 +518,7 @@ describe("issuer pinning on funding, withdrawal and merchant tokens", () => {
       issuedBy: "psb",
     });
 
-    // FX now lives entirely in cards/fx.ts; this function only instructs the issuer,
-    // and for NGN there is no issuer call to make.
-    expect(psbMock.calls("withdrawFromVirtualCard")).toHaveLength(0);
+    expect(psbMock.calls("withdrawFromVirtualCard")).toHaveLength(1);
     expect(swervMock.calls("withdrawFromVirtualCard")).toHaveLength(0);
   });
 });

@@ -511,14 +511,31 @@ export class SwervAdapter implements IPaymentProvider {
    * The `SWERV_ALLOW_MONEY_MOVEMENT` gate is unchanged: it still fails closed, and it still
    * governs fund and withdraw together.
    */
-  async fundVirtualCard(cardId: string, amountUsd: number): Promise<CardFundingReceipt> {
+  /**
+   * Fund a card, in the CARD's own currency.
+   *
+   * The currency is a parameter because it decides the wire amount, and it used to be the
+   * literal `"USD"`. That was survivable only because `SWERV_AMOUNT_UNIT` is `major` on this
+   * account, which makes `toWireAmount` the identity — so the hardcoding was a latent
+   * hundred-fold error waiting for the day somebody set the unit to `minor`, at which point
+   * every naira funding would have been off by 100 in a way no test covered.
+   *
+   * PROVIDER VERIFIED 2026-09-09 on a fresh sandbox NGN/Verve card: `{"amount":500}` moved the
+   * balance from 1 to 501, so this field is the currency's MAJOR unit for NGN. USD fundings on
+   * the live sandbox card behave the same way. One endpoint, one shape, both currencies.
+   */
+  async fundVirtualCard(
+    cardId: string,
+    amount: number,
+    currency: string,
+  ): Promise<CardFundingReceipt> {
     this.assertMoneyMovementAllowed("fundVirtualCard");
     let settlement: FundSettlement;
     try {
       const res = await swervClient.request<SwervTransactionEnvelope>(
         "POST",
         `/cards/${encodeURIComponent(cardId)}/fund`,
-        { amount: toWireAmount(amountUsd, "USD") },
+        { amount: toWireAmount(amount, currency) },
       );
       settlement = classifyFundResponse(res);
     } catch (err) {
@@ -580,7 +597,19 @@ export class SwervAdapter implements IPaymentProvider {
    * customer wallet. Crediting the customer is a separate PulsePay ledger step, and it
    * happens after the confirming webhook — see `withdrawalSettlement` above.
    */
-  async withdrawFromVirtualCard(cardId: string, amountUsd: number): Promise<CardWithdrawalReceipt> {
+  /**
+   * Withdraw from a card, in the CARD's own currency. See `fundVirtualCard` on why the
+   * currency is a parameter rather than the literal `"USD"` it used to be.
+   *
+   * PROVIDER VERIFIED 2026-09-09: `POST /cards/{id}/withdraw {"amount":100}` on a sandbox
+   * NGN/Verve card holding 501 left it holding 401, with `total_funded` unchanged — so the
+   * endpoint, the unit and the direction are the same for naira as for dollars.
+   */
+  async withdrawFromVirtualCard(
+    cardId: string,
+    amount: number,
+    currency: string,
+  ): Promise<CardWithdrawalReceipt> {
     this.assertMoneyMovementAllowed("withdrawFromVirtualCard");
     try {
       /*
@@ -599,7 +628,7 @@ export class SwervAdapter implements IPaymentProvider {
       const res = await swervClient.request<SwervTransactionEnvelope>(
         "POST",
         `/cards/${encodeURIComponent(cardId)}/withdraw`,
-        { amount: toWireAmount(amountUsd, "USD") },
+        { amount: toWireAmount(amount, currency) },
       );
 
       /*

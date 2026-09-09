@@ -145,6 +145,10 @@ postal_code                   varchar
       archived_at timestamp,
       provider_status text,
       status_synced_at timestamp,
+      -- The EVENT time of the stored balance, guarding against a stale delivery rolling it
+      -- backwards. Nullable, matching the model: a card whose balance has never been synced
+      -- has no such moment, and the guard treats NULL as "anything is newer".
+      balance_synced_at timestamp,
       provider text,
       updated_at timestamp DEFAULT now()
     );
@@ -2048,6 +2052,14 @@ describe("the card balance follows the issuer, not our arithmetic", () => {
           amount: 2,
           charges: 0,
           card_balance: 7.5,
+          /*
+           * Dated AFTER the `card.updated` above. The shared fixture's default timestamp is
+           * 2026-08-31, which the stale-event guard now correctly rejects as older than the
+           * balance already stored — so the timestamp has to say what the test means: this
+           * decline is the newer word on the card.
+           */
+          created_at: "2026-09-09T19:00:00Z",
+          updated_at: "2026-09-09T19:00:00Z",
         }),
       ),
       makeRes().res,

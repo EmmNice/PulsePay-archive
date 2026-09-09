@@ -1072,13 +1072,13 @@ describe("fund and withdraw", () => {
   it("funds through Swerv in the smallest currency unit", async () => {
     // Swerv confirmed minor units: $10.00 goes on the wire as 1000.
     request.mockResolvedValueOnce(fundCompleted()).mockResolvedValueOnce(swervCard());
-    await adapter.fundVirtualCard("card_123456789", 10);
+    await adapter.fundVirtualCard("card_123456789", 10, "USD");
     expect(request).toHaveBeenCalledWith("POST", "/cards/card_123456789/fund", { amount: 1000 });
   });
 
   it("withdraws through Swerv in the smallest currency unit", async () => {
     request.mockResolvedValueOnce({ message: "ok" }).mockResolvedValueOnce(swervCard());
-    await adapter.withdrawFromVirtualCard("card_123456789", 10);
+    await adapter.withdrawFromVirtualCard("card_123456789", 10, "USD");
     expect(request).toHaveBeenCalledWith("POST", "/cards/card_123456789/withdraw", { amount: 1000 });
   });
 
@@ -1087,14 +1087,14 @@ describe("fund and withdraw", () => {
     // rate and fee. An adapter that converted currency would be a second rate authority.
     // Changing the UNIT of a USD figure is not that.
     request.mockResolvedValueOnce(fundCompleted()).mockResolvedValueOnce(swervCard());
-    await adapter.fundVirtualCard("card_123456789", 12.34);
+    await adapter.fundVirtualCard("card_123456789", 12.34, "USD");
     expect(request).toHaveBeenCalledWith("POST", "/cards/card_123456789/fund", { amount: 1234 });
   });
 
   it("honours the major-unit override", async () => {
     process.env.SWERV_AMOUNT_UNIT = "major";
     request.mockResolvedValueOnce({ message: "ok" }).mockResolvedValueOnce(swervCard());
-    await adapter.withdrawFromVirtualCard("card_123456789", 10);
+    await adapter.withdrawFromVirtualCard("card_123456789", 10, "USD");
     expect(request).toHaveBeenCalledWith("POST", "/cards/card_123456789/withdraw", { amount: 10 });
   });
 
@@ -1102,10 +1102,10 @@ describe("fund and withdraw", () => {
     // The kill switch: an FX misconfiguration or a mid-migration issuer change are both
     // situations where an operator wants funding stopped in seconds.
     process.env.SWERV_ALLOW_MONEY_MOVEMENT = "false";
-    await expect(adapter.fundVirtualCard("card_1", 10)).rejects.toBeInstanceOf(
+    await expect(adapter.fundVirtualCard("card_1", 10, "USD")).rejects.toBeInstanceOf(
       UnsupportedOperationError,
     );
-    await expect(adapter.withdrawFromVirtualCard("card_1", 10)).rejects.toBeInstanceOf(
+    await expect(adapter.withdrawFromVirtualCard("card_1", 10, "USD")).rejects.toBeInstanceOf(
       UnsupportedOperationError,
     );
     expect(request).not.toHaveBeenCalled();
@@ -1116,7 +1116,7 @@ describe("fund and withdraw", () => {
     async (value) => {
       process.env.SWERV_ALLOW_MONEY_MOVEMENT = value;
       request.mockResolvedValueOnce(fundCompleted()).mockResolvedValueOnce(swervCard());
-      await adapter.fundVirtualCard("card_123456789", 1);
+      await adapter.fundVirtualCard("card_123456789", 1, "USD");
       expect(request).toHaveBeenCalled();
     },
   );
@@ -1130,7 +1130,7 @@ describe("fund and withdraw", () => {
      * and no way to tell the synchronous credit and the webhook apart.
      */
     request.mockResolvedValueOnce(fundCompleted()).mockResolvedValueOnce(swervCard());
-    const receipt = await adapter.fundVirtualCard("card_123456789", 10);
+    const receipt = await adapter.fundVirtualCard("card_123456789", 10, "USD");
     expect(receipt.providerTransactionId).toBe("txn_fund_001");
     expect(receipt.providerReference).toBe("SWV-FUND-001");
     expect(receipt.providerStatus).toBe("COMPLETED");
@@ -1139,7 +1139,7 @@ describe("fund and withdraw", () => {
 
   it("accepts a lowercase status, because a status is not a case-sensitive protocol", async () => {
     request.mockResolvedValueOnce(fundCompleted({ status: "completed" })).mockResolvedValueOnce(swervCard());
-    await expect(adapter.fundVirtualCard("card_123456789", 10)).resolves.toMatchObject({
+    await expect(adapter.fundVirtualCard("card_123456789", 10, "USD")).resolves.toMatchObject({
       providerStatus: "COMPLETED",
     });
   });
@@ -1148,7 +1148,7 @@ describe("fund and withdraw", () => {
     "throws a DEFINITE failure on a %s funding, so the route refunds",
     async (status) => {
       request.mockResolvedValueOnce(fundCompleted({ status }));
-      const err = await adapter.fundVirtualCard("card_123456789", 10).catch((e) => e);
+      const err = await adapter.fundVirtualCard("card_123456789", 10, "USD").catch((e) => e);
       expect(err).toBeInstanceOf(SwervFundNotSettledError);
       expect((err as SwervFundNotSettledError).isDefiniteFailure).toBe(true);
     },
@@ -1158,7 +1158,7 @@ describe("fund and withdraw", () => {
     // One call, not two. A second round trip after a refusal is a wasted request, and reading
     // the card would invite treating its balance as evidence the funding worked.
     request.mockResolvedValueOnce(fundCompleted({ status: "FAILED" }));
-    await adapter.fundVirtualCard("card_123456789", 10).catch(() => {});
+    await adapter.fundVirtualCard("card_123456789", 10, "USD").catch(() => {});
     expect(request).toHaveBeenCalledTimes(1);
   });
 
@@ -1177,7 +1177,7 @@ describe("fund and withdraw", () => {
      * which is too broad for a decision about creating card balance.
      */
     request.mockResolvedValueOnce(fundCompleted({ status }));
-    const err = await adapter.fundVirtualCard("card_123456789", 10).catch((e) => e);
+    const err = await adapter.fundVirtualCard("card_123456789", 10, "USD").catch((e) => e);
     expect(err).toBeInstanceOf(SwervFundNotSettledError);
     expect((err as SwervFundNotSettledError).isDefiniteFailure).toBe(false);
   });
@@ -1190,7 +1190,7 @@ describe("fund and withdraw", () => {
      * existed at the issuer.
      */
     request.mockResolvedValueOnce({ message: "ok" });
-    const err = await adapter.fundVirtualCard("card_123456789", 10).catch((e) => e);
+    const err = await adapter.fundVirtualCard("card_123456789", 10, "USD").catch((e) => e);
     expect(err).toBeInstanceOf(SwervFundNotSettledError);
     expect((err as SwervFundNotSettledError).isDefiniteFailure).toBe(false);
   });
@@ -1198,7 +1198,7 @@ describe("fund and withdraw", () => {
   it("treats an entirely empty response as indeterminate", async () => {
     // SwervClient returns undefined for an empty 200.
     request.mockResolvedValueOnce(undefined);
-    const err = await adapter.fundVirtualCard("card_123456789", 10).catch((e) => e);
+    const err = await adapter.fundVirtualCard("card_123456789", 10, "USD").catch((e) => e);
     expect(err).toBeInstanceOf(SwervFundNotSettledError);
     expect((err as SwervFundNotSettledError).isDefiniteFailure).toBe(false);
   });
@@ -1210,7 +1210,7 @@ describe("fund and withdraw", () => {
      * that wraps the HTTP call.
      */
     request.mockRejectedValueOnce(new Error("socket hang up"));
-    const err = await adapter.fundVirtualCard("card_123456789", 10).catch((e) => e);
+    const err = await adapter.fundVirtualCard("card_123456789", 10, "USD").catch((e) => e);
     expect(fundingDefinitelyFailed(err)).toBe(false);
   });
 

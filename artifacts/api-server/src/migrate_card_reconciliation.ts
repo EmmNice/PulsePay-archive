@@ -106,6 +106,20 @@ export const CARD_RECONCILIATION_DDL: readonly string[] = [
   `CREATE UNIQUE INDEX IF NOT EXISTS card_funding_recon_provider_txn_idx
      ON card_funding_reconciliation (provider_transaction_id)
      WHERE provider_transaction_id IS NOT NULL`,
+
+  /*
+   * The EVENT time of the balance we last stored — not the time we received it.
+   *
+   * `status_synced_at` cannot do this job: both webhook handlers set it to `new Date()`, so it
+   * records when a delivery arrived rather than what moment the balance describes. Comparing a
+   * provider event's own `updated_at` against a receipt clock is meaningless, and out-of-order
+   * deliveries are ordinary — Swerv fire `card.updated` and `card.transaction` for one movement
+   * within milliseconds and there is no ordering guarantee between them.
+   *
+   * With this column the balance write is guarded: a delivery describing an OLDER moment than
+   * the balance already stored is recorded and ignored rather than rolling the figure backwards.
+   */
+  `ALTER TABLE virtual_cards ADD COLUMN IF NOT EXISTS balance_synced_at timestamp`,
 ];
 
 export async function runCardReconciliationMigrations(): Promise<void> {

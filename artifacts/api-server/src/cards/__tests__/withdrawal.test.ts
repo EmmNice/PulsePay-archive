@@ -227,6 +227,8 @@ postal_code                   varchar
       archived_at timestamp,
       provider_status text,
       status_synced_at timestamp,
+      -- See the note in swervWebhook.test.ts: the event time of the stored balance.
+      balance_synced_at timestamp,
       -- virtual_cards.provider: the issuer that holds this card.
       provider text,
       updated_at timestamp DEFAULT now()
@@ -510,14 +512,17 @@ describe("the race this closes", () => {
     expect(parseFloat(rows.rows[0].source_amount_ngn)).toBe(4875.75);
   });
 
-  it("refuses an NGN withdrawal by default, because the balance is not issuer-backed", async () => {
+  it("refuses an NGN withdrawal when an operator turns the kill switch off", async () => {
     /*
-     * Containment, asserted at the service rather than at the route — see
-     * `cards/ngnContainment.ts`. A naira withdrawal makes no provider call: it pays out
-     * against a balance the issuer never held. `ngn_card_money_movement_enabled` defaults
-     * to false, and this proves the default is what the service actually honours, with no
-     * `bank_controls` row present at all.
+     * The kill switch must actually kill. `ngn_card_money_movement_enabled` now DEFAULTS ON —
+     * naira funding and withdrawal reach the issuer, so the containment that shipped closed has
+     * served its purpose — but the switch remains, and an operator turning it off during a
+     * provider incident must stop naira movement at the service, not just in the UI.
      */
+    await client.query(
+      `INSERT INTO bank_controls (key, value) VALUES ('ngn_card_money_movement_enabled', 'false')
+       ON CONFLICT (key) DO UPDATE SET value = 'false'`,
+    );
     await client.query(
       `UPDATE virtual_cards SET currency = 'NGN', balance = '5000.00' WHERE card_id = '${CARD}'`,
     );

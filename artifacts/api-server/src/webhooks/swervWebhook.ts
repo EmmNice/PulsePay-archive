@@ -49,7 +49,7 @@
  */
 
 import type { Request, Response } from "express";
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, isNull, lte, or, sql } from "drizzle-orm";
 import { db } from "../db.js";
 import { virtualCards, cardTransactions } from "@workspace/db";
 import { paymentConfig } from "../payment/config/PaymentConfig.js";
@@ -612,7 +612,26 @@ async function backfillCardDetails(
 }
 
 /**
+ * The moment a provider event describes, for ordering two deliveries against each other.
+ *
+ * Falls back to `now` when the payload carries no usable timestamp — which makes an undated
+ * event the NEWEST rather than the oldest. That direction is deliberate: an undated event
+ * cannot be shown to be stale, and treating it as ancient would silently discard a real
+ * balance. The opposite risk, adopting a figure that is already current, costs nothing.
+ */
+function providerEventTime(raw: string | null | undefined): Date {
+  if (!raw) return new Date();
+  const parsed = new Date(raw);
+  return Number.isNaN(parsed.getTime()) ? new Date() : parsed;
+}
+
+/**
  * `card.updated` — fired when a card is funded, despite the name.
+ *
+ * It also fires on freeze and unfreeze — OBSERVED 2026-09-09, events 52 and 55 in the durable
+ * inbox, carrying `status: "FREEZE"` and `status: "ACTIVE"`. The note below used to say
+ * "funding only", and that misreading is part of why a balance overwrite during a freeze was
+ * unexpected.
  *
  * Records the provider's reported balance onto the local card. This is a
  * read-through of the issuer's own figure, not a ledger movement: no wallet is
@@ -634,15 +653,49 @@ async function handleCardUpdated(envelope: SwervWebhookEnvelope): Promise<Proces
   const currency = (card.currency ?? "USD").toUpperCase();
   const balance = fromWireAmount(data.balance, currency);
 
-  await db
+  /*
+   * Guarded on the EVENT's own time, so a late delivery cannot roll the balance backwards.
+   *
+   * Swerv fire `card.updated` and `card.transaction` for one movement within milliseconds and
+   * guarantee nothing about their order or their delivery order after a retry. Both carry an
+   * authoritative balance, so whichever lands last wins — and if the loser is the NEWER event,
+   * an absolute write would replace a current figure with a stale one and hold it until the next
+   * movement.
+   *
+   * `balance_synced_at` records what moment the stored balance describes; this write happens only
+   * if the incoming event describes that moment or later. `>=` rather than `>` because two events
+   * for the same movement legitimately share a timestamp and agree on the value.
+   */
+  const eventAt = providerEventTime(data.updated_at);
+  const [applied] = await db
     .update(virtualCards)
     .set({
       balance: balance.toFixed(2),
       providerStatus: data.status ?? null,
       statusSyncedAt: new Date(),
+      balanceSyncedAt: eventAt,
       updatedAt: new Date(),
     })
-    .where(eq(virtualCards.cardId, providerCardId));
+    .where(
+      and(
+        eq(virtualCards.cardId, providerCardId),
+        or(isNull(virtualCards.balanceSyncedAt), lte(virtualCards.balanceSyncedAt, eventAt)),
+      ),
+    )
+    .returning({ id: virtualCards.id });
+
+  if (!applied) {
+    /*
+     * Recorded, not silently dropped. A stale delivery is normal; a PERSISTENT stream of them
+     * means the provider is replaying or our clock handling is wrong, and that is only visible
+     * if each one leaves a trace.
+     */
+    console.warn(
+      `[Swerv Webhook] card.updated for ${providerCardId} describes ${eventAt.toISOString()}, ` +
+        `which is older than the balance already stored — ignored`,
+    );
+    return { status: "ignored", note: `stale balance event (${eventAt.toISOString()})` };
+  }
 
   console.log(`[Swerv Webhook] card.updated set ${providerCardId} balance to ${balance} ${currency}`);
   return { status: "processed", note: `balance := ${balance} ${currency}` };
@@ -973,14 +1026,32 @@ async function handleCardTransaction(envelope: SwervWebhookEnvelope): Promise<Pr
       : null;
 
   if (issuerBalance !== null) {
-    await db
+    /*
+     * Same ordering guard as `card.updated` — see the note there. This is the other half of the
+     * pair Swerv send for one movement, so it is the other half that has to refuse a stale write.
+     */
+    const eventAt = providerEventTime(data.updated_at ?? data.created_at);
+    const [applied] = await db
       .update(virtualCards)
       .set({
         balance: issuerBalance.toFixed(2),
         statusSyncedAt: new Date(),
+        balanceSyncedAt: eventAt,
         updatedAt: new Date(),
       })
-      .where(eq(virtualCards.cardId, providerCardId));
+      .where(
+        and(
+          eq(virtualCards.cardId, providerCardId),
+          or(isNull(virtualCards.balanceSyncedAt), lte(virtualCards.balanceSyncedAt, eventAt)),
+        ),
+      )
+      .returning({ id: virtualCards.id });
+    if (!applied) {
+      console.warn(
+        `[Swerv Webhook] card.transaction balance for ${providerCardId} describes ` +
+          `${eventAt.toISOString()}, older than the balance already stored — balance not changed`,
+      );
+    }
   } else if (settles && amount > 0) {
     // A reversal of a debit returns money to the card; a plain credit adds to it.
     const direction = type === "CREDIT" || status === "REVERSED" ? 1 : -1;
