@@ -65,7 +65,7 @@
  * is paid that figure even if an operator changes the rate mid-flight. The customer
  * supplies none of these numbers and cannot influence them.
  */
-import { and, asc, eq, lt, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, lt, sql } from "drizzle-orm";
 import { cardTransactions, cardWithdrawals, transactions, virtualCards, wallets } from "@workspace/db";
 
 import * as cardAdapter from "../card_provider_adapter";
@@ -108,6 +108,25 @@ export type WithdrawResult =
   | { ok: false; failure: WithdrawFailure };
 
 /** Statuses a withdrawal can hold. Mirrors the column comment in the schema. */
+/**
+ * The statuses from which a withdrawal can still be settled, either way.
+ *
+ * `PENDING` is the obvious one. `NEEDS_REVIEW` is here because the 60-minute sweeper parks a row it
+ * has no answer for WITHOUT releasing the hold — so a confirmation or a refusal arriving later is
+ * precisely the information that resolves it, and refusing to act on it strands the money in both
+ * places at once: absent from the wallet and frozen on the card.
+ *
+ * `CONFIRMED`, `FAILED` and `REVERSED` are terminal and deliberately absent. Every settle path claims
+ * with a single conditional UPDATE against this list, which is what keeps "exactly once" true no
+ * matter how many paths race.
+ */
+export const SETTLEABLE_STATUSES = ["PENDING", "NEEDS_REVIEW"] as const;
+
+/** Whether a withdrawal in this status can still be confirmed or failed. */
+export function isSettleable(status: string | null | undefined): boolean {
+  return !!status && (SETTLEABLE_STATUSES as readonly string[]).includes(status);
+}
+
 export type WithdrawalStatus =
   | "PENDING"
   | "CONFIRMED"
@@ -530,7 +549,25 @@ export async function confirmWithdrawal(args: {
       .from(cardWithdrawals)
       .where(eq(cardWithdrawals.id, args.withdrawalId));
     if (!target) return { ok: true, alreadyConfirmed: true };
-    if (target.status !== "PENDING") return { ok: true, alreadyConfirmed: true };
+    /*
+     * `NEEDS_REVIEW` is settleable, not terminal.
+     *
+     * This read `!== "PENDING"`, which made the sweeper's 60-minute escalation a POINT OF NO RETURN:
+     * once a row was parked, the only function that credits a wallet refused it for ever. Combined
+     * with the fact that nothing else credited — no poller, no reconciler, no admin action — a
+     * withdrawal whose confirmation was late by an hour could never be paid at all, and the customer's
+     * card stayed debited. That is the reported "I try to withdraw from my card to my wallet and it
+     * didn't go through".
+     *
+     * A late confirmation is the ordinary case for this, not an exotic one: the sweeper deliberately
+     * keeps the hold precisely because it does NOT know the withdrawal failed. Refusing to act on the
+     * answer when it finally arrives throws away the only information that could resolve the row.
+     *
+     * The claim below is still the real idempotency guard, and it is still a single conditional
+     * UPDATE — so two settlements racing for a `NEEDS_REVIEW` row behave exactly as two racing for a
+     * `PENDING` one. `CONFIRMED`, `FAILED` and `REVERSED` remain terminal.
+     */
+    if (!isSettleable(target.status)) return { ok: true, alreadyConfirmed: true };
 
     let wallet = await storage.getWallet(target.userId);
     if (!wallet) wallet = await storage.createWallet(target.userId);
@@ -551,7 +588,10 @@ export async function confirmWithdrawal(args: {
           updatedAt: new Date(),
         })
         .where(
-          and(eq(cardWithdrawals.id, args.withdrawalId), eq(cardWithdrawals.status, "PENDING")),
+          and(
+            eq(cardWithdrawals.id, args.withdrawalId),
+            inArray(cardWithdrawals.status, [...SETTLEABLE_STATUSES]),
+          ),
         )
         .returning();
       if (!claimed) return { claimed: false as const };
@@ -959,28 +999,62 @@ export async function matchPendingWithdrawal(args: {
     row = byCard;
   }
 
-  const expected = parseFloat(String(row.amount));
-  const tolerance = args.tolerance ?? 0.01;
-  const reported = Number.isFinite(args.amount) ? args.amount : expected;
+  const verdict = settlementAmountVerdict({
+    expected: parseFloat(String(row.amount)),
+    reported: args.amount,
+    tolerance: args.tolerance,
+  });
 
-  if (reported > expected + tolerance) {
+  if (!verdict.consistent) {
     console.error(
-      `[CardWithdraw] a WITHDRAW settlement for card ${args.cardId} reported ${reported} but ` +
-        `the pending withdrawal only took ${expected} from the card. More cannot come back ` +
-        `than went out — not confirming, leaving withdrawal ${row.id} for review.`,
+      `[CardWithdraw] a WITHDRAW settlement for card ${args.cardId} reported ${verdict.reported} ` +
+        `but the pending withdrawal only took ${verdict.expected} from the card. More cannot come ` +
+        `back than went out — not confirming, leaving withdrawal ${row.id} for review.`,
     );
     return { matched: false, reason: "AMOUNT_EXCEEDS_EXPECTED" };
   }
 
-  const providerFee = parseFloat(Math.max(0, expected - reported).toFixed(4));
-  if (providerFee > tolerance) {
+  if (verdict.providerFee > (args.tolerance ?? 0.01)) {
     console.log(
-      `[CardWithdraw] withdrawal ${row.id}: card was debited ${expected} and the provider ` +
-        `settled ${reported} — a provider withdrawal fee of ${providerFee}. The customer is ` +
-        `paid the quote for ${expected}, as authorised.`,
+      `[CardWithdraw] withdrawal ${row.id}: card was debited ${verdict.expected} and the provider ` +
+        `settled ${verdict.reported} — a provider withdrawal fee of ${verdict.providerFee}. The ` +
+        `customer is paid the quote for ${verdict.expected}, as authorised.`,
     );
   }
-  return { matched: true, row, providerFeeNgnEquivalent: providerFee };
+  return { matched: true, row, providerFeeNgnEquivalent: verdict.providerFee };
+}
+
+/**
+ * Is a reported settlement amount consistent with what left the card, and what is the shortfall?
+ *
+ * Extracted so the webhook path and the reconciler apply ONE rule. They arrive at the same question
+ * from different directions — a pushed event versus a polled ledger — and a second copy of this
+ * arithmetic is exactly the kind of near-duplicate that drifts: the tolerance in one place and not
+ * the other, or the provider-fee direction inverted, would either reject every real settlement or
+ * pay out more than left the card.
+ *
+ * The two directions are deliberately asymmetric, and the reasoning is in `matchPendingWithdrawal`'s
+ * docblock: less can legitimately come back (the provider deducts its own withdrawal fee en route);
+ * more cannot, and means this settlement is not the movement we think it is.
+ */
+export function settlementAmountVerdict(args: {
+  expected: number;
+  reported: number;
+  tolerance?: number;
+}): { consistent: boolean; expected: number; reported: number; providerFee: number } {
+  const tolerance = args.tolerance ?? 0.01;
+  const expected = args.expected;
+  const reported = Number.isFinite(args.reported) ? args.reported : expected;
+
+  if (reported > expected + tolerance) {
+    return { consistent: false, expected, reported, providerFee: 0 };
+  }
+  return {
+    consistent: true,
+    expected,
+    reported,
+    providerFee: parseFloat(Math.max(0, expected - reported).toFixed(4)),
+  };
 }
 
 // ── Reconciliation ───────────────────────────────────────────────────────────
@@ -1032,9 +1106,14 @@ export async function withdrawalsNeedingReview(limit = 100) {
 /**
  * Put the card balance back and mark the withdrawal failed, atomically.
  *
- * The claim on `PENDING` is what makes this safe to call from more than one place: a
- * webhook-reported failure and a synchronous refusal for the same withdrawal release the
- * hold once.
+ * The conditional claim is what makes this safe to call from more than one place: a
+ * webhook-reported failure, a synchronous refusal and a reconciler that polled the issuer's ledger
+ * release the hold once between them.
+ *
+ * `NEEDS_REVIEW` is claimable for the same reason it is claimable in `confirmWithdrawal` — an escalated
+ * row is one we have no answer for yet, so learning that the issuer refused it must be actionable.
+ * Before this, a parked row could never have its hold released either, so the dollars sat frozen on
+ * the card as well as absent from the wallet.
  */
 async function releaseHold(withdrawalId: number, reason: string): Promise<boolean> {
   try {
@@ -1047,7 +1126,12 @@ async function releaseHold(withdrawalId: number, reason: string): Promise<boolea
           failedAt: new Date(),
           updatedAt: new Date(),
         })
-        .where(and(eq(cardWithdrawals.id, withdrawalId), eq(cardWithdrawals.status, "PENDING")))
+        .where(
+          and(
+            eq(cardWithdrawals.id, withdrawalId),
+            inArray(cardWithdrawals.status, [...SETTLEABLE_STATUSES]),
+          ),
+        )
         .returning();
       if (!claimed) return true; // Already resolved; nothing to release.
 

@@ -26,6 +26,8 @@
  * nothing about whether the database actually enforces it.
  */
 import { describe, it, expect, beforeAll, beforeEach, afterAll, vi } from "vitest";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { PGlite } from "@electric-sql/pglite";
 import { drizzle } from "drizzle-orm/pglite";
 
@@ -51,7 +53,20 @@ const issuer = {
    * has its own describe block below.
    */
   settlement: "CONFIRMED" as "CONFIRMED" | "PENDING_CONFIRMATION",
+  /**
+   * The issuer transaction id the withdraw call reports back.
+   *
+   * `recordAuthorisationReceipt` stores it, and it is the ONLY key the reconciler will match on —
+   * `CardTransactionDTO` carries no category, so a withdrawal and a purchase both arrive as
+   * `"DEBIT"` and matching by amount would credit a customer for card spend.
+   */
+  providerTransactionId: "issuer-txn-1" as string | null,
+  /** Make the ledger read fail, to prove an unreachable issuer changes nothing. */
+  ledgerFails: false,
 };
+
+/** What the stubbed issuer's transaction list returns for the card. */
+let issuerLedger: Array<{ id: string; status: string; amount: number; type?: string }> = [];
 
 /*
  * The FX figures every assertion below is built from.
@@ -87,7 +102,24 @@ vi.mock("../../card_provider_adapter", () => ({
     providerCalls.push(`withdraw ${params.cardId} ${params.amount}`);
     if (issuer.shouldFail === "timeout") throw new Error("socket hang up");
     if (issuer.shouldFail) throw new Error("the issuer 503 Service Unavailable");
-    return { settlement: issuer.settlement, providerRef: null };
+    return {
+      settlement: issuer.settlement,
+      providerRef: null,
+      providerTransactionId: issuer.providerTransactionId,
+    };
+  },
+
+  /*
+   * The issuer's own transaction ledger — the second source of truth the reconciler reads.
+   *
+   * This method existed on the real adapter with ZERO non-test callers, which is why a withdrawal
+   * whose webhook was lost could never be resolved. Mocked here so the reconciler can be driven
+   * through every answer the issuer can give.
+   */
+  async getCardTransactions(cardId: string) {
+    providerCalls.push(`ledger ${cardId}`);
+    if (issuer.ledgerFails) throw new Error("the issuer 503 Service Unavailable");
+    return issuerLedger;
   },
 }));
 
@@ -97,6 +129,7 @@ vi.mock("../../securityTelemetry", () => ({
 }));
 
 const withdrawal = await import("../withdrawal");
+const reconciler = await import("../withdrawalReconciler");
 
 const CARD = "the issuer-card-1";
 const USER = "u1";
@@ -309,6 +342,9 @@ beforeEach(async () => {
   providerCalls.length = 0;
   issuer.shouldFail = false;
   issuer.settlement = "CONFIRMED";
+  issuer.providerTransactionId = "issuer-txn-1";
+  issuer.ledgerFails = false;
+  issuerLedger = [];
   await client.exec(`
     DELETE FROM card_obligation_recoveries; DELETE FROM card_obligations;
     DELETE FROM card_withdrawals;
@@ -1003,5 +1039,343 @@ describe("what the server refuses before touching any balance", () => {
     expect(result.ok).toBe(false);
     expect((result as any).failure.code).toBe("CURRENCY_MISMATCH");
     expect(providerCalls).toEqual([]);
+  });
+});
+
+
+/**
+ * ── THE WITHDRAWAL THAT NEVER LANDED ─────────────────────────────────────────
+ *
+ * > "I try to withdraw from my card to my wallet and it didn't go through"
+ *
+ * $1.00 off a USD card. The app said the withdrawal was on its way and the card balance already
+ * reflected it. The naira never arrived, and it never could have, because:
+ *
+ *   • every Swerv USD withdrawal is `PENDING_CONFIRMATION` by construction — the adapter decides
+ *     from a capability flag and never reads the status the withdraw response actually returned;
+ *   • `confirmWithdrawal` was reachable from exactly ONE place, the inbound webhook;
+ *   • the 60-minute sweeper parked the row as `NEEDS_REVIEW` and, by design, credited nothing;
+ *   • `confirmWithdrawal` then REFUSED a parked row outright (`status !== "PENDING"`), so the
+ *     escalation was a point of no return;
+ *   • `getCardTransactions` — the issuer's own ledger — sat on the adapter with zero callers, and
+ *     `withdrawalsNeedingReview()` had no route, so neither software nor a human could resolve it.
+ *
+ * These tests are the second source of truth. Every one of them drives a withdrawal into the state
+ * the customer's was in and then proves the reconciler gets the money to the right place.
+ */
+describe("reconciling a withdrawal the webhook never settled", () => {
+
+  /** Authorise a withdrawal that waits on a confirmation, exactly like a Swerv USD card. */
+  async function pendingWithdrawal(amountUsd = 1) {
+    issuer.settlement = "PENDING_CONFIRMATION";
+    const result = await withdrawal.withdrawFromCard({ userId: USER, cardId: CARD, amount: amountUsd });
+    expect(result.ok).toBe(true);
+    expect((result as any).pending).toBe(true);
+    const [row] = (await client.query(
+      `SELECT id, status, provider_transaction_id FROM card_withdrawals ORDER BY id DESC LIMIT 1`,
+    )).rows as any[];
+    return row as { id: number; status: string; provider_transaction_id: string | null };
+  }
+
+  const statusOf = async (id: number) =>
+    ((await client.query(`SELECT status FROM card_withdrawals WHERE id = ${id}`)).rows[0] as any).status;
+
+  it("credits the wallet when the issuer's ledger says the money left the card", async () => {
+    /*
+     * The headline case. Nothing about this withdrawal is unusual — the webhook simply never
+     * arrived, which before this change meant the customer was never paid.
+     */
+    const row = await pendingWithdrawal(1);
+    expect(await walletBalance()).toBe(0);
+
+    issuerLedger = [{ id: "issuer-txn-1", status: "SUCCESS", amount: 1 }];
+    const out = await reconciler.reconcileUnsettledWithdrawals({ olderThanMinutes: 0 });
+
+    expect(out.confirmed).toBe(1);
+    expect(await statusOf(row.id)).toBe("CONFIRMED");
+    expect(await walletBalance()).toBe(expectedNgn(1));
+  });
+
+  it("recovers a withdrawal the sweeper had already parked as NEEDS_REVIEW", async () => {
+    /*
+     * THE case that matches the report. By the time anybody looked, the row had been stale for over
+     * an hour and the sweeper had escalated it — and `confirmWithdrawal` refused anything that was
+     * not `PENDING`, so the escalation was terminal. The customer's dollars were gone from the card
+     * and the naira was unreachable in both directions at once.
+     */
+    const row = await pendingWithdrawal(1);
+    await client.query(
+      `UPDATE card_withdrawals SET created_at = now() - interval '3 hours' WHERE id = ${row.id}`,
+    );
+    const escalated = await withdrawal.sweepStalePendingWithdrawals();
+    expect(escalated).toContain(row.id);
+    expect(await statusOf(row.id)).toBe("NEEDS_REVIEW");
+
+    issuerLedger = [{ id: "issuer-txn-1", status: "SUCCESS", amount: 1 }];
+    const out = await reconciler.reconcileUnsettledWithdrawals();
+
+    expect(out.confirmed).toBe(1);
+    expect(await statusOf(row.id)).toBe("CONFIRMED");
+    expect(await walletBalance()).toBe(expectedNgn(1));
+  });
+
+  it("puts the money back on the card when the issuer says it was refused", async () => {
+    const row = await pendingWithdrawal(1);
+    expect(await cardBalance()).toBe(9);
+
+    issuerLedger = [{ id: "issuer-txn-1", status: "DECLINED", amount: 1 }];
+    const out = await reconciler.reconcileUnsettledWithdrawals({ olderThanMinutes: 0 });
+
+    expect(out.released).toBe(1);
+    expect(await statusOf(row.id)).toBe("FAILED");
+    expect(await cardBalance()).toBe(10);
+    expect(await walletBalance()).toBe(0);
+  });
+
+  it("releases a parked withdrawal too, so the hold is not frozen for ever either", async () => {
+    // The mirror of the recovery case. A refusal learned late must also be actionable.
+    const row = await pendingWithdrawal(1);
+    await client.query(
+      `UPDATE card_withdrawals SET status = 'NEEDS_REVIEW' WHERE id = ${row.id}`,
+    );
+
+    issuerLedger = [{ id: "issuer-txn-1", status: "FAILED", amount: 1 }];
+    await reconciler.reconcileUnsettledWithdrawals();
+
+    expect(await statusOf(row.id)).toBe("FAILED");
+    expect(await cardBalance()).toBe(10);
+  });
+
+  it("does nothing at all while the issuer still says PENDING", async () => {
+    const row = await pendingWithdrawal(1);
+    issuerLedger = [{ id: "issuer-txn-1", status: "PENDING", amount: 1 }];
+
+    const out = await reconciler.reconcileUnsettledWithdrawals({ olderThanMinutes: 0 });
+
+    expect(out.stillPending).toBe(1);
+    expect(out.confirmed).toBe(0);
+    expect(out.released).toBe(0);
+    expect(await statusOf(row.id)).toBe("PENDING");
+    expect(await walletBalance()).toBe(0);
+    expect(await cardBalance()).toBe(9);
+  });
+
+  it("treats an unreachable issuer as no information, not as a failure", async () => {
+    /*
+     * The rule the synchronous path already follows for an indeterminate result, and the reason it
+     * matters here: releasing the hold because we could not reach the issuer would hand back dollars
+     * the issuer may already have paid out.
+     */
+    const row = await pendingWithdrawal(1);
+    issuer.ledgerFails = true;
+
+    const out = await reconciler.reconcileUnsettledWithdrawals({ olderThanMinutes: 0 });
+
+    expect(out.errors).toBe(1);
+    expect(await statusOf(row.id)).toBe("PENDING");
+    expect(await cardBalance()).toBe(9);
+    expect(await walletBalance()).toBe(0);
+  });
+
+  it("leaves a withdrawal alone when its transaction is not in the ledger", async () => {
+    const row = await pendingWithdrawal(1);
+    issuerLedger = [{ id: "some-other-txn", status: "SUCCESS", amount: 1 }];
+
+    const out = await reconciler.reconcileUnsettledWithdrawals({ olderThanMinutes: 0 });
+
+    expect(out.notFound).toBe(1);
+    expect(out.confirmed).toBe(0);
+    expect(await statusOf(row.id)).toBe("PENDING");
+    expect(await walletBalance()).toBe(0);
+  });
+
+  it("never matches by amount when there is no transaction id", async () => {
+    /*
+     * The safety property that constrains the whole design. `CardTransactionDTO` has no category —
+     * the adapter folds it into `type` — so a withdrawal and an ordinary purchase both arrive as
+     * `"DEBIT"`. A reconciler that fell back to matching a debit of the right amount would pay a
+     * customer for money they SPENT at a merchant.
+     *
+     * Here the ledger contains a perfectly plausible successful debit for exactly the withdrawn
+     * amount. It must still not be credited.
+     */
+    issuer.providerTransactionId = null;
+    const row = await pendingWithdrawal(1);
+    expect(row.provider_transaction_id).toBeNull();
+
+    issuerLedger = [{ id: "a-purchase-at-a-merchant", status: "SUCCESS", amount: 1 }];
+    const out = await reconciler.reconcileUnsettledWithdrawals({ olderThanMinutes: 0 });
+
+    expect(out.unmatchable).toBe(1);
+    expect(out.confirmed).toBe(0);
+    expect(await statusOf(row.id)).toBe("PENDING");
+    expect(await walletBalance()).toBe(0);
+  });
+
+  it("refuses to credit when the issuer reports MORE than left the card", async () => {
+    // More cannot come back than went out; the id matching is not enough to make this our movement.
+    const row = await pendingWithdrawal(1);
+    issuerLedger = [{ id: "issuer-txn-1", status: "SUCCESS", amount: 5 }];
+
+    const out = await reconciler.reconcileUnsettledWithdrawals({ olderThanMinutes: 0 });
+
+    expect(out.confirmed).toBe(0);
+    expect(out.errors).toBe(1);
+    expect(await statusOf(row.id)).toBe("PENDING");
+    expect(await walletBalance()).toBe(0);
+  });
+
+  it("pays the quote for what left the card when the issuer settles net of its own fee", async () => {
+    /*
+     * Swerv settles net of any configured withdrawal fee, so a smaller figure is legitimate. The
+     * customer is paid the quote locked against what left THEIR card; the shortfall is our cost, and
+     * it is recorded for reconciliation rather than passed on.
+     */
+    const row = await pendingWithdrawal(1);
+    issuerLedger = [{ id: "issuer-txn-1", status: "SUCCESS", amount: 0.97 }];
+
+    await reconciler.reconcileUnsettledWithdrawals({ olderThanMinutes: 0 });
+
+    expect(await statusOf(row.id)).toBe("CONFIRMED");
+    expect(await walletBalance()).toBe(expectedNgn(1));
+    const [settled] = (await client.query(
+      `SELECT provider_settled_amount FROM card_withdrawals WHERE id = ${row.id}`,
+    )).rows as any[];
+    expect(parseFloat(settled.provider_settled_amount)).toBeCloseTo(0.97, 2);
+  });
+
+  it("credits once when the reconciler and the webhook both settle the same withdrawal", async () => {
+    /*
+     * The reconciler adds a second way to LEARN the outcome, not a second way to pay it. Both paths
+     * claim with the same conditional UPDATE, so whichever arrives first wins and the other is a
+     * no-op — which is what makes it safe to run this on a timer against a live webhook.
+     */
+    const row = await pendingWithdrawal(1);
+    issuerLedger = [{ id: "issuer-txn-1", status: "SUCCESS", amount: 1 }];
+
+    await Promise.all([
+      reconciler.reconcileUnsettledWithdrawals({ olderThanMinutes: 0 }),
+      withdrawal.confirmWithdrawal({ withdrawalId: row.id, providerRef: "issuer-txn-1" }),
+    ]);
+
+    expect(await walletBalance()).toBe(expectedNgn(1));
+    const [{ n }] = (await client.query(
+      `SELECT COUNT(*)::int AS n FROM transactions WHERE type = 'card_withdrawal'`,
+    )).rows as any[];
+    expect(n).toBe(1);
+  });
+
+  it("leaves a fresh withdrawal to the webhook, and does not call the issuer for it", async () => {
+    /*
+     * The webhook is the fast path and usually wins in seconds. Polling immediately would spend a
+     * provider call on every withdrawal to discover something that was about to arrive for free.
+     */
+    await pendingWithdrawal(1);
+    providerCalls.length = 0;
+
+    const out = await reconciler.reconcileUnsettledWithdrawals();
+
+    expect(out.examined).toBe(0);
+    expect(providerCalls.filter((c) => c.startsWith("ledger"))).toEqual([]);
+  });
+
+  it("still examines a fresh withdrawal when an operator forces it", async () => {
+    // An operator with a customer on the phone should not have to wait for a timer.
+    await pendingWithdrawal(1);
+    issuerLedger = [{ id: "issuer-txn-1", status: "PENDING", amount: 1 }];
+
+    const out = await reconciler.reconcileUnsettledWithdrawals({ olderThanMinutes: 0 });
+
+    expect(out.examined).toBe(1);
+  });
+});
+
+
+/**
+ * The reconciler is wired in, and the operator can see the rows it cannot fix.
+ *
+ * Behaviour tests prove the reconciler works. They cannot prove it RUNS — and "the capability was
+ * built and never called" is the precise shape of this whole defect. `getCardTransactions` had lived
+ * on the adapter with zero non-test callers, and `withdrawalsNeedingReview()` had been exported with
+ * no route and a docblock describing an operator queue that did not exist. Both would have passed
+ * every unit test ever written about them.
+ */
+describe("the reconciliation path is actually reachable", () => {
+  const routes = readFileSync(join(__dirname, "..", "..", "routes", "routes.ts"), "utf8");
+
+  it("runs on the same schedule as the stale sweeper", () => {
+    expect(routes).toMatch(/cardWithdrawalReconciler\.reconcileUnsettledWithdrawals\(\)/);
+    expect(routes).toMatch(/import \* as cardWithdrawalReconciler from "\.\.\/cards\/withdrawalReconciler"/);
+  });
+
+  it("reconciles BEFORE escalating, so a late confirmation is settled rather than parked", () => {
+    /*
+     * Ordering is the difference between `NEEDS_REVIEW` meaning "we asked and cannot tell" and it
+     * meaning "the webhook was slow". Asserted on position because both calls sit in the same
+     * function and either order compiles.
+     */
+    const sweeper = routes.slice(routes.indexOf("function startCardWithdrawalSweeper"));
+    const reconcileAt = sweeper.indexOf("reconcileUnsettledWithdrawals");
+    const sweepAt = sweeper.indexOf("sweepStalePendingWithdrawals");
+    expect(reconcileAt).toBeGreaterThan(-1);
+    expect(sweepAt).toBeGreaterThan(-1);
+    expect(reconcileAt, "the sweep escalates before the reconciler has asked the issuer").toBeLessThan(
+      sweepAt,
+    );
+  });
+
+  it("does not let a failing reconciler take the sweeper down with it", () => {
+    /*
+     * The safety net must survive the new fast path. If an unreachable issuer meant stale rows stopped
+     * being escalated and logged at all, this change would have made the position strictly worse.
+     */
+    const sweeper = routes.slice(routes.indexOf("function startCardWithdrawalSweeper"));
+    const upToSweep = sweeper.slice(0, sweeper.indexOf("sweepStalePendingWithdrawals"));
+    expect(upToSweep).toMatch(/try \{[\s\S]*reconcileUnsettledWithdrawals[\s\S]*\} catch/);
+  });
+
+  it("exposes the review queue the sweeper's own comment promised", () => {
+    expect(routes).toMatch(/"\/api\/admin\/card-withdrawals\/needs-review"/);
+    expect(routes).toMatch(/cardWithdrawal\.withdrawalsNeedingReview\(/);
+  });
+
+  it("lets an operator force a reconciliation, audited", () => {
+    expect(routes).toMatch(/"\/api\/admin\/card-withdrawals\/reconcile"/);
+    const at = routes.indexOf('"/api/admin/card-withdrawals/reconcile"');
+    const handler = routes.slice(at, at + 1200);
+    // Forced runs must ignore the head-start window, or the endpoint does nothing for a live case.
+    expect(handler).toMatch(/olderThanMinutes: 0/);
+    expect(handler, "an action that can move money must be audited").toMatch(
+      /auditLog\(req, "ADMIN_CARD_WITHDRAWAL_RECONCILE"/,
+    );
+  });
+
+  it("guards both endpoints as card-admin, like every other card admin route", () => {
+    for (const path of [
+      '"/api/admin/card-withdrawals/needs-review"',
+      '"/api/admin/card-withdrawals/reconcile"',
+    ]) {
+      const at = routes.indexOf(path);
+      expect(at, `${path} not registered`).toBeGreaterThan(-1);
+      const line = routes.slice(at, routes.indexOf("async (", at));
+      for (const guard of ["isAuthenticated", "isAdminMiddleware", "isCardAdminMiddleware"]) {
+        expect(line, `${path} is missing ${guard}`).toContain(guard);
+      }
+    }
+  });
+
+  it("shares one settlement-amount rule with the webhook path", () => {
+    /*
+     * Two callers arrive at the same question from opposite directions — a pushed event and a polled
+     * ledger. A second copy of the arithmetic is exactly the near-duplicate that drifts: the tolerance
+     * in one place and not the other, or the provider-fee direction inverted, would either reject
+     * every real settlement or pay out more than left the card.
+     */
+    const src = readFileSync(join(__dirname, "..", "withdrawal.ts"), "utf8");
+    expect(src).toMatch(/export function settlementAmountVerdict/);
+    const recon = readFileSync(join(__dirname, "..", "withdrawalReconciler.ts"), "utf8");
+    expect(recon).toMatch(/settlementAmountVerdict\(/);
+    // And the reconciler must not have grown its own copy.
+    expect(recon).not.toMatch(/expected \+ tolerance/);
   });
 });
