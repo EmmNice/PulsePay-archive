@@ -269,6 +269,87 @@ export interface IStorage {
   deletePushDevice(userId: string, token: string): Promise<void>;
 }
 
+/**
+ * The `transactions.gateway_transaction_reference` that belongs to a bank transfer.
+ *
+ * One expression, because it is a join key held in two tables and derived in three
+ * places: the transfer route stamps it onto the ledger row, `admin/transactionTrace.ts`
+ * reads it back, and the settlements below match on it. A second spelling of it would
+ * not fail — it would silently match nothing, which is precisely the bug this is used
+ * to fix.
+ */
+export function transferLedgerReference(transferId: number): string {
+  return `PP-XFER-${transferId}`;
+}
+
+/**
+ * Settle the ledger row that belongs to a bank transfer.
+ *
+ * ## What was wrong
+ *
+ * The transfer route writes its `transactions` row inside the debit transaction, as
+ * `pending`, and settles it once the provider has answered. Its comment states the
+ * intent plainly: "gatewayTransactionReference already carries the deterministic
+ * PP-XFER-<id> ... so this row is joinable to its bank_transfers row and **a later
+ * requery can settle both**."
+ *
+ * It could not. `updateBankTransferStatus` updated `bank_transfers` and nothing else,
+ * so every transfer settled by the reconciler or by an admin requery — rather than in
+ * the original request — left its ledger row `pending` for ever. Production had one:
+ * transfer 3, `transactions` 146, ₦1,050, still `pending` after the transfer itself
+ * had been marked `failed` and queued for refund.
+ *
+ * Two consequences, and the second is the one that matters:
+ *
+ *   1. The customer's statement shows a pending debit that never resolves — and after
+ *      an approved refund, it sits beside the reversal credit as though the money had
+ *      gone out and come back and also still be in flight.
+ *
+ *   2. `dailySpendScope` in limits.ts counts only `status = 'completed'`. A transfer
+ *      that really did leave, but was confirmed by the reconciler instead of by the
+ *      original request, therefore never counted towards the customer's KYC daily
+ *      limit. The money moved and the limit did not notice.
+ *
+ * ## Why it is guarded on `pending`
+ *
+ * Only a row that has not been settled may be settled, in SQL rather than by a
+ * read-then-write, for the same reason `updateBankTransferStatus` guards its own
+ * transition: a redelivery or a race must not walk a terminal row backwards.
+ *
+ * A no-op is legitimate and is not an error — the row may have been settled by the
+ * request that created it, which is the normal case.
+ */
+async function settleTransferLedgerRow(
+  transferId: number,
+  status: string,
+): Promise<void> {
+  if (status !== "completed" && status !== "failed") return;
+  try {
+    await db
+      .update(transactions)
+      .set({ status })
+      .where(
+        and(
+          eq(transactions.gatewayTransactionReference, transferLedgerReference(transferId)),
+          eq(transactions.type, "bank_transfer"),
+          eq(transactions.status, "pending"),
+        ),
+      );
+  } catch (e: any) {
+    /*
+     * Logged, not thrown. The caller has already settled `bank_transfers`, which is
+     * what the refund workflow and the admin views key off; failing the whole
+     * settlement because the statement line lagged would turn a cosmetic gap into a
+     * transfer stuck `pending` at the provider's word. The row stays `pending` and
+     * the next settlement attempt picks it up.
+     */
+    console.error(
+      `[Transfer] Ledger settle failed for transfer ${transferId} → ${status}:`,
+      e?.message,
+    );
+  }
+}
+
 export class DatabaseStorage implements IStorage {
   async getWallet(userId: string): Promise<Wallet | undefined> {
     const [wallet] = await db.select().from(wallets).where(eq(wallets.userId, userId));
@@ -1219,7 +1300,10 @@ export class DatabaseStorage implements IStorage {
         .where(eq(bankTransfers.id, id));
       if (!current) throw new Error(`Bank transfer ${id} not found`);
       if (current.status === status) {
-        // Idempotent redelivery of the same outcome — not an error.
+        // Idempotent redelivery of the same outcome — not an error. The ledger row
+        // is still settled, because a redelivery is exactly when the first attempt
+        // may have updated `bank_transfers` and then been interrupted.
+        await settleTransferLedgerRow(id, status);
         const [row] = await db.select().from(bankTransfers).where(eq(bankTransfers.id, id));
         return row;
       }
@@ -1227,6 +1311,7 @@ export class DatabaseStorage implements IStorage {
         `Bank transfer ${id} is already '${current.status}' and cannot be changed to '${status}'.`,
       );
     }
+    await settleTransferLedgerRow(id, status);
     return transfer;
   }
 
@@ -1258,6 +1343,22 @@ export class DatabaseStorage implements IStorage {
         .update(bankTransfers)
         .set({ status: "failed", refundStatus: "REQUESTED", refundReason: reason })
         .where(eq(bankTransfers.id, transferId));
+      /*
+       * In the SAME transaction as the flag, because these two rows are one fact.
+       * A statement showing a pending debit for a transfer the refund queue has
+       * already given up on is not a lesser version of the truth, it is a different
+       * claim — and it is the version the customer reads.
+       */
+      await tx
+        .update(transactions)
+        .set({ status: "failed" })
+        .where(
+          and(
+            eq(transactions.gatewayTransactionReference, transferLedgerReference(transferId)),
+            eq(transactions.type, "bank_transfer"),
+            eq(transactions.status, "pending"),
+          ),
+        );
       return { flagged: true };
     });
   }
