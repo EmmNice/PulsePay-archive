@@ -31,6 +31,7 @@ import {
   providerUrlWarnings,
   PROVIDER_URL_FALLBACKS,
 } from "./env";
+import { providerEnvironmentReport } from "./payment/config/providerEnvironment";
 import { recentProviderFailures } from "./providerDiag";
 
 /**
@@ -555,6 +556,20 @@ export interface ReadinessReport {
   /** Provider base URLs that look like sandbox hosts or use plaintext http. */
   providerUrlWarnings: string[];
   /**
+   * Which provider environment this deployment DECLARES it is talking to, and where each provider
+   * actually resolves.
+   *
+   * Reported because the alternative was inferring it, and the inference was wrong for the whole life
+   * of the deployment: `SWERV_BASE_URL` unset meant sandbox, and nothing distinguished
+   * sandbox-because-we-are-validating from sandbox-by-accident. Now the position is stated, so
+   * "we are deliberately on sandbox until the integration is proven" is a readable answer rather
+   * than something an operator has to reconstruct from four environment variables.
+   *
+   * `consistent: false` means a `live` declaration is being served by a sandbox host, which the
+   * provider clients refuse rather than silently honour.
+   */
+  providerEnvironment: ReturnType<typeof providerEnvironmentReport>;
+  /**
    * Which provider each bill kind would be routed to right now, and the breaker's view of each.
    *
    * Reported publicly because the failure it diagnoses was invisible from outside the container and
@@ -848,6 +863,7 @@ export function computeReadiness(env: NodeJS.ProcessEnv, flags: ProviderFlags): 
      * Non-empty here means do not go live.
      */
     providerUrlWarnings: providerUrlWarnings(env),
+    providerEnvironment: providerEnvironmentReport(env),
 
     /*
      * BILL ROUTING, VISIBLE FROM OUTSIDE.

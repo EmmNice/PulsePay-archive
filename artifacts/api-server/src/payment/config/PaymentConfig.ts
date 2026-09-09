@@ -1,3 +1,5 @@
+import { resolveProviderHost } from "./providerEnvironment";
+
 /**
  * Centralized Payment Configuration
  *
@@ -100,8 +102,14 @@ export const paymentConfig = Object.freeze({
     get publicKey() { return process.env.VTPASS_PUBLIC_KEY ?? ""; },
     /** POST requests: api-key + secret-key. */
     get secretKey() { return process.env.VTPASS_SECRET_KEY ?? ""; },
+    /*
+     * Resolved from the DECLARED provider environment (`PROVIDER_ENV`) rather than from a bare
+     * sandbox fallback. Identical behaviour while `PROVIDER_ENV` is unset or `sandbox`; with
+     * `PROVIDER_ENV=live` an unset `VTPASS_BASE_URL` now yields the LIVE host instead of the sandbox
+     * one, which is what makes going live a key swap. See `providerEnvironment.ts`.
+     */
     get baseUrl() {
-      return (process.env.VTPASS_BASE_URL ?? "https://sandbox.vtpass.com").replace(/\/+$/, "");
+      return resolveProviderHost("vtpass").url;
     },
     get enabled() { return !!(this.apiKey && this.publicKey && this.secretKey); },
     /**
@@ -183,7 +191,13 @@ export const paymentConfig = Object.freeze({
      * card against production credentials. Production must be set explicitly.
      */
     get baseUrl() {
-      return process.env.SWERV_BASE_URL ?? "https://sandbox.swervpay.co/api/v1";
+      /*
+       * Was `process.env.SWERV_BASE_URL ?? "https://sandbox.swervpay.co/api/v1"` — a bare fallback
+       * that never reached `resolveProviderBaseUrl`'s production guard, so an unset variable pointed
+       * production at the sandbox for the whole life of the deployment. Now resolved from the declared
+       * environment: unchanged under `sandbox`, and the live host under `live`.
+       */
+      return resolveProviderHost("swerv").url;
     },
     /** True once the base URL points at the production host. */
     get isLive() {
