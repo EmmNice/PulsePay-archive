@@ -29,6 +29,7 @@ import {
   mockCardsAllowedIn,
   mockCardsRefusedIn,
   providerUrlWarnings,
+  PROVIDER_URL_FALLBACKS,
 } from "./env";
 import { recentProviderFailures } from "./providerDiag";
 
@@ -287,7 +288,13 @@ export const READINESS_IMPACT: Record<ReadinessCheck, CheckImpact> = {
    * check passes outside production rather than nagging every developer.
    */
   providerHostsLive: {
-    envVars: ["PSB_BASE_URL", "PSB_VAS_BASE_URL", "SWERV_BASE_URL", "FLW_BASE_URL"],
+    /*
+     * `VTPASS_BASE_URL` was absent from this list while defaulting to `https://sandbox.vtpass.com`,
+     * so the provider that actually serves airtime, data, cable and electricity was never checked.
+     * The list is now derived from `PROVIDER_URL_FALLBACKS`, which a test verifies against
+     * `PaymentConfig`, so a provider added later cannot be omitted here by hand.
+     */
+    envVars: Object.keys(PROVIDER_URL_FALLBACKS),
     breaks:
       "A provider base URL points at a sandbox or plaintext host in production. Catalogue prices are fabricated and vends are refused, so bills are debited and refunded.",
     blocking: true,

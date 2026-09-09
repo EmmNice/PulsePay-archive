@@ -310,15 +310,82 @@ export function resolveProviderBaseUrl(
  * should not be. Used by the readiness endpoint so the problem is visible from
  * outside the container before anyone tries to go live.
  */
+/**
+ * The value each provider base URL falls back to when the variable is NOT set.
+ *
+ * ## Why this table has to exist
+ *
+ * `providerUrlWarnings` used to begin `if (!v) return;` — an unset variable was reported as no
+ * problem at all. That is only sound if an unset variable means "unused", and for one provider it
+ * does not: `PaymentConfig`'s Swerv getter is a bare
+ * `process.env.SWERV_BASE_URL ?? "https://sandbox.swervpay.co/api/v1"`, which never passes through
+ * `resolveProviderBaseUrl` and therefore never gets that function's production refusal.
+ *
+ * The consequence, found by probing the live API with the production credentials: `SWERV_BASE_URL`
+ * was unset in production, every card call went to `sandbox.swervpay.co`, and the readiness endpoint
+ * reported the card checks as `configured: true` with the only warning naming `PSB_BASE_URL`. A
+ * deployment issuing cards against a sandbox looked, from the outside, correctly configured — and
+ * that report was used to conclude the card path was healthy.
+ *
+ * So an unset variable is now judged by what the code will ACTUALLY use. `blank` marks the
+ * variables whose absence genuinely disables a provider rather than silently redirecting it.
+ *
+ * Kept beside the checker rather than imported from `PaymentConfig`, because `readiness.ts` documents
+ * at length why it must stay importable without the provider graph or a database.
+ * `providerUrlDefaults.test.ts` reads `PaymentConfig.ts` and fails if this table drifts from it.
+ */
+export const PROVIDER_URL_FALLBACKS: Record<string, string | null> = {
+  /* No fallback — an unset PSB_BASE_URL resolves to "" and the caller fails loudly. */
+  PSB_BASE_URL: null,
+  PSB_VAS_BASE_URL: null,
+  /* A SANDBOX host, applied in production with no guard. This is the one that hid. */
+  SWERV_BASE_URL: "https://sandbox.swervpay.co/api/v1",
+  /* A live host, so an unset variable here is correct rather than dangerous. */
+  FLW_BASE_URL: "https://api.flutterwave.com",
+  /*
+   * Also a SANDBOX default, and this one was not being checked at all — `providerUrlWarnings`
+   * iterated a hardcoded list of four names that never included it. Found by the test below, which
+   * scans `PaymentConfig` for every `?? "http…"` default rather than trusting this list to be
+   * complete. VTPass serves airtime, data, cable and electricity, so an unnoticed sandbox here means
+   * every bill vend is a test vend.
+   */
+  VTPASS_BASE_URL: "https://sandbox.vtpass.com",
+};
+
+/**
+ * Report, without throwing, whether any provider URL is pointing somewhere it
+ * should not be. Used by the readiness endpoint so the problem is visible from
+ * outside the container before anyone tries to go live.
+ *
+ * Judges the EFFECTIVE url — the one the code will use — not merely the one that was set.
+ */
 export function providerUrlWarnings(env: NodeJS.ProcessEnv = process.env): string[] {
   const warnings: string[] = [];
   const check = (name: string) => {
     const v = (env[name] ?? "").trim();
-    if (!v) return;
+
+    if (!v) {
+      /*
+       * Unset. Dangerous only when something takes its place: a fallback that is itself a sandbox
+       * host means production is talking to a test system while this variable reads as "not
+       * configured", which is precisely how it goes unnoticed.
+       */
+      const fallback = PROVIDER_URL_FALLBACKS[name];
+      if (fallback && looksLikeSandboxUrl(fallback)) {
+        warnings.push(
+          `${name} is NOT SET, so the code falls back to ${fallback} — a sandbox host. ` +
+            `Production is talking to a test system.`,
+        );
+      } else if (fallback && fallback.startsWith("http://")) {
+        warnings.push(`${name} is NOT SET, so the code falls back to ${fallback}, which is plaintext http://`);
+      }
+      return;
+    }
+
     if (looksLikeSandboxUrl(v)) warnings.push(`${name} points at what looks like a sandbox or local host`);
     else if (v.startsWith("http://")) warnings.push(`${name} uses plaintext http://`);
   };
-  for (const name of ["PSB_BASE_URL", "PSB_VAS_BASE_URL", "SWERV_BASE_URL", "FLW_BASE_URL"]) {
+  for (const name of Object.keys(PROVIDER_URL_FALLBACKS)) {
     check(name);
   }
   return warnings;
