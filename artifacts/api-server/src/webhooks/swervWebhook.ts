@@ -94,7 +94,37 @@ import { logSecurityEvent, getClientIp } from "../securityTelemetry.js";
 const PROVIDER = "swerv";
 
 /** Outcome recorded on the claimed `card_webhook_events` row. */
-type ProcessStatus = "processed" | "ignored" | "failed";
+/**
+ * `deferred` is the outcome added after the USD card lost a race with its own creation.
+ *
+ * `ignored` means "this event is not ours, or has nothing to do". `deferred` means "this event
+ * IS ours and we cannot act on it YET" — the card row does not exist because PulsePay's own
+ * INSERT has not committed. Those were the same status, and the difference is a card credit.
+ *
+ * EVIDENCE, 2026-09-07: `card.transaction` for `card_19LrkAY4mmCYwPAJ6qzz` carrying the $1.00
+ * creation funding (`txn_L61D66nXX4mhzTKxGqpo` / `ref_gSw6EwyGpCxcBJY3T1vh`) arrived at
+ * 17:19:35.283. `virtual_cards.created_at` for that card is 17:19:35.369 — the webhook won by
+ * **86 ms** and was dropped as terminal, so the card's ledger is $1.00 short to this day. The
+ * NGN card's identical creation event arrived 214 ms AFTER its row and was recorded normally.
+ * Same code, opposite outcome, decided by network timing.
+ */
+type ProcessStatus = "processed" | "ignored" | "failed" | "deferred";
+
+/**
+ * How long to keep retrying a deferred event, and how often.
+ *
+ * Ten attempts on a 30-second cadence is five minutes. The race being covered is milliseconds
+ * wide, so the first retry almost always wins; the long tail exists for the genuinely slow case
+ * (issuance that persists its row after a provider round-trip). Past that, an event still
+ * naming an unknown card is far more likely to belong to another environment sharing this Swerv
+ * business — which is what `ignored` is for.
+ */
+export const DEFERRED_EVENT_MAX_ATTEMPTS = 10;
+export const DEFERRED_EVENT_RETRY_SECONDS = 30;
+
+/** The note recorded on a deferral, in one place so the sweep can recognise its own rows. */
+export const deferredNote = (cardId: string, eventName: string): string =>
+  `card ${cardId} is not in virtual_cards YET — ${eventName} parked for replay`;
 
 export interface SwervWebhookResult {
   status: number;
@@ -342,12 +372,29 @@ async function releaseClaim(eventKey: string): Promise<void> {
   await db.execute(sql`DELETE FROM card_webhook_events WHERE event_key = ${eventKey}`);
 }
 
-/** Mark a claimed event row with its processing outcome. */
-async function finishEvent(
+/**
+ * Mark a claimed event row with its processing outcome.
+ *
+ * A `deferred` outcome additionally schedules the replay. `processed_at` is deliberately left
+ * NULL for a deferral: the event has not been processed, and setting it would make a parked
+ * event indistinguishable from a finished one in every report that reads this table.
+ */
+export async function finishEvent(
   eventKey: string,
   status: ProcessStatus,
   note?: string,
 ): Promise<void> {
+  if (status === "deferred") {
+    await db.execute(sql`
+      UPDATE card_webhook_events
+      SET process_status = 'deferred',
+          process_error = ${note ? note.slice(0, 500) : null},
+          next_attempt_at = now() + (${DEFERRED_EVENT_RETRY_SECONDS} || ' seconds')::interval,
+          processed_at = NULL
+      WHERE event_key = ${eventKey}
+    `);
+    return;
+  }
   await db.execute(sql`
     UPDATE card_webhook_events
     SET process_status = ${status},
@@ -464,14 +511,22 @@ async function handleCardStateEvent(
     return { status: "ignored", note: "event carried no card id" };
   }
 
-  const card = await findLocalCard(providerCardId);
-  if (!card) {
-    // A card we have never seen. Worth recording, not worth failing: it may
-    // belong to another environment sharing the Swerv business, or have been
-    // created outside PulsePay.
-    console.warn(`[Swerv Webhook] ${eventName} for unknown card ${providerCardId}`);
-    return { status: "ignored", note: `card ${providerCardId} is not in virtual_cards` };
+  const found = await locateLocalCard(providerCardId);
+  if (found.miss) {
+    /*
+     * DEFERRED when ABSENT — see the `ProcessStatus` note.
+     *
+     * "A card we have never seen" was the old reading, and for a `card.created` arriving
+     * milliseconds before our own INSERT commits it is simply wrong: it is our card, and the
+     * only thing missing is time. Dropping it here also skipped `backfillCardDetails`, which is
+     * the one moment a card's mask, expiry and PAN are readable.
+     */
+    if (found.miss === "ABSENT") {
+      console.warn(`[Swerv Webhook] ${eventName} for card ${providerCardId} not yet persisted — deferring`);
+    }
+    return missOutcome(found.miss, providerCardId, eventName);
   }
+  const card = found.card;
 
   // `card.created` is the only point at which a card's details become readable.
   // Backfill them BEFORE reconciling, so a card that was persisted as a pending
@@ -643,8 +698,14 @@ async function handleCardUpdated(envelope: SwervWebhookEnvelope): Promise<Proces
   const providerCardId = data.id;
   if (!providerCardId) return { status: "ignored", note: "event carried no card id" };
 
-  const card = await findLocalCard(providerCardId);
-  if (!card) return { status: "ignored", note: `card ${providerCardId} is not in virtual_cards` };
+  const found = await locateLocalCard(providerCardId);
+  /*
+   * DEFERRED when ABSENT: `card.updated` carries the issuer's AUTHORITATIVE balance, which is
+   * the figure this integration treats as the source of truth. Dropping one leaves the stored
+   * balance describing an older moment with nothing scheduled to correct it.
+   */
+  if (found.miss) return missOutcome(found.miss, providerCardId, "card.updated");
+  const card = found.card;
 
   if (typeof data.balance !== "number") {
     return { status: "ignored", note: "card.updated carried no numeric balance" };
@@ -717,8 +778,19 @@ async function handleCardTransaction(envelope: SwervWebhookEnvelope): Promise<Pr
   const providerCardId = data.card_id ?? data.id;
   if (!providerCardId) return { status: "ignored", note: "event carried no card id" };
 
-  const card = await findLocalCard(providerCardId);
-  if (!card) return { status: "ignored", note: `card ${providerCardId} is not in virtual_cards` };
+  const found = await locateLocalCard(providerCardId);
+  /*
+   * DEFERRED when the row is merely ABSENT. This is the site that lost the $1.00.
+   *
+   * `card.transaction` is the event that WRITES THE LEDGER. Returning `ignored` here threw away
+   * a completed provider money movement permanently, with no retry and nothing reading
+   * `process_status` to notice. The card row arrived 86 ms later and the credit was never
+   * recorded. Parking it costs one row and a 30-second wait.
+   *
+   * A card belonging to ANOTHER issuer is still ignored — see `missOutcome`.
+   */
+  if (found.miss) return missOutcome(found.miss, providerCardId, "card.transaction");
+  const card = found.card;
 
   const currency = (data.currency ?? card.currency ?? "USD").toUpperCase();
   const amount = fromWireAmount(data.amount, currency);
@@ -1366,8 +1438,13 @@ async function handleCardCharge(envelope: SwervWebhookEnvelope): Promise<Process
     return { status: "ignored", note: "event carried no card id" };
   }
 
-  const card = await findLocalCard(providerCardId);
-  if (!card) return { status: "ignored", note: `card ${providerCardId} is not in virtual_cards` };
+  const found = await locateLocalCard(providerCardId);
+  /*
+   * DEFERRED when ABSENT: a charge is money leaving the card, so losing one understates what
+   * the customer was billed. Same race as `card.transaction`.
+   */
+  if (found.miss) return missOutcome(found.miss, providerCardId, "card.charges");
+  const card = found.card;
 
   /*
    * The charge payload carries no `currency` of its own in Swerv's sample, so the card's is the
@@ -1510,11 +1587,39 @@ async function handleCardCharge(envelope: SwervWebhookEnvelope): Promise<Process
  * attributed and refusing them would strand legitimate events.
  */
 async function findLocalCard(providerCardId: string) {
+  return (await locateLocalCard(providerCardId)).card;
+}
+
+/**
+ * Why a card lookup failed — because the two reasons deserve opposite treatment.
+ *
+ * `findLocalCard` returned `null` for both "no such row" and "that row belongs to another
+ * issuer", and every caller treated the pair identically. That was harmless while both answers
+ * led to `ignored`. It stopped being harmless the moment "no such row" started DEFERRING:
+ *
+ *   · ABSENT — the row is not there. Usually PulsePay's own INSERT has not committed yet
+ *     (measured: a provider event beating it by 86 ms), so waiting is exactly right.
+ *   · OTHER_ISSUER — the row is there and `provider` names somebody else. Waiting cannot help,
+ *     because nothing about this card will ever change to make a Swerv event apply to it.
+ *     Deferring it would retry ten times and then raise a HIGH-severity "unrecorded provider
+ *     movement" alert about a card that is not Swerv's — which is how a genuine alert gets
+ *     trained into noise.
+ */
+type CardLookup =
+  | { card: NonNullable<Awaited<ReturnType<typeof selectCardRow>>>; miss: null }
+  | { card: null; miss: "ABSENT" | "OTHER_ISSUER" };
+
+async function selectCardRow(providerCardId: string) {
   const [card] = await db
     .select()
     .from(virtualCards)
     .where(eq(virtualCards.cardId, providerCardId));
-  if (!card) return null;
+  return card;
+}
+
+async function locateLocalCard(providerCardId: string): Promise<CardLookup> {
+  const card = await selectCardRow(providerCardId);
+  if (!card) return { card: null, miss: "ABSENT" };
 
   const issuer = (card as { provider?: string | null }).provider;
   if (issuer && issuer.trim().toLowerCase() !== PROVIDER) {
@@ -1522,9 +1627,28 @@ async function findLocalCard(providerCardId: string) {
       `[Swerv Webhook] card ${providerCardId} is recorded as issued by "${issuer}", ` +
         `not ${PROVIDER} — refusing to act on a Swerv event for another issuer's card`,
     );
-    return null;
+    return { card: null, miss: "OTHER_ISSUER" };
   }
-  return card;
+  return { card, miss: null };
+}
+
+/**
+ * The outcome for a lookup that found nothing: park it, or drop it.
+ *
+ * One place, so the four handlers cannot drift apart on the distinction — which is precisely
+ * what happened to the funding paths for the two currencies.
+ */
+function missOutcome(
+  miss: "ABSENT" | "OTHER_ISSUER",
+  providerCardId: string,
+  eventName: string,
+): ProcessOutcome {
+  return miss === "ABSENT"
+    ? { status: "deferred", note: deferredNote(providerCardId, eventName) }
+    : {
+        status: "ignored",
+        note: `card ${providerCardId} is recorded against another issuer — not Swerv's to act on`,
+      };
 }
 
 /**

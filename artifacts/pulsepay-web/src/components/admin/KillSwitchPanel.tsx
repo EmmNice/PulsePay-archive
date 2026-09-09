@@ -96,12 +96,13 @@ export const CONTROL_GROUPS: ControlGroup[] = [
        * docs/incident-2026-09-09-ngn-card-unbacked-balance.md.
        */
       /*
-       * Now defaults ON, matching the server. It shipped OFF while naira funding credited a
-       * figure the card provider did not hold; that path is gone — funding and withdrawal both
-       * call the provider now — so this is an ordinary kill switch again.
+       * Still defaults OFF, matching the server default. The funding path now genuinely calls
+       * the card provider, but that has only been proven in the provider's sandbox — not yet
+       * end-to-end through the deployed system. The operator who opens this is the one
+       * accepting that risk, so the switch must not arrive already open.
        */
-      { key: "ngn_card_money_movement_enabled", label: "Naira card top-ups and withdrawals", type: "boolean", fallback: true, destructive: true,
-        effect: "Off: naira card top-ups and withdrawals are refused at the API. Cards stay viewable and can still be frozen. Use this if the card provider is failing naira funding." },
+      { key: "ngn_card_money_movement_enabled", label: "Naira card top-ups and withdrawals", type: "boolean", fallback: false, destructive: true,
+        effect: "OFF until naira card funding has been verified end-to-end on the deployed system. The funding path now does reach the card provider, but that has only been proven in the provider's sandbox. Cards stay viewable and can still be frozen." },
       { key: "vault_enabled", label: "Pulse Vault", type: "boolean", fallback: true, destructive: true,
         effect: "Off: no new vaults. Existing vaults still mature and can still be withdrawn — never trap a customer's savings." },
     ],

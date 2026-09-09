@@ -166,7 +166,12 @@ postal_code                   varchar
       signature_verified boolean,
       process_status text,
       process_error text,
-      processed_at timestamp
+      processed_at timestamp,
+      -- The deferral counters. A provider event naming a card that is not in
+      -- virtual_cards YET is parked here rather than dropped: the USD card lost that
+      -- race by 86 ms and its $1.00 creation credit was lost with it.
+      deferred_attempts integer NOT NULL DEFAULT 0,
+      next_attempt_at timestamp
     );
 
     CREATE TABLE card_transactions (
@@ -999,14 +1004,27 @@ describe("transaction recording", () => {
     expect(failure.billability).toBe("BILLABLE");
   });
 
-  it("ignores an event for a card PulsePay has never seen", async () => {
+  it("DEFERS an event for a card that is not in virtual_cards, rather than dropping it", async () => {
+    /*
+     * This assertion used to be `ignored`, and that was the defect.
+     *
+     * A card id absent from `virtual_cards` is usually PulsePay's OWN card, mid-creation: the
+     * provider fires `card.transaction` for the creation minimum while our INSERT is still in
+     * flight. Measured in production, the webhook beat the row by 86 ms for
+     * `card_19LrkAY4mmCYwPAJ6qzz` and its $1.00 creation credit was dropped permanently.
+     *
+     * Still no ledger row and still a 200 — the change is that the event is PARKED for replay
+     * instead of retired. A card recorded against another issuer is a different case and is
+     * still ignored; see the cross-issuer describe below.
+     */
     const { res, captured } = makeRes();
     await handleSwervWebhook(makeReq(transactionEvent({ card_id: "card_unknown" })), res);
 
     expect(captured.status).toBe(200);
     expect(await rows("SELECT * FROM card_transactions")).toHaveLength(0);
     const [row] = await rows("SELECT * FROM card_webhook_events");
-    expect(row.process_status).toBe("ignored");
+    expect(row.process_status).toBe("deferred");
+    expect(row.next_attempt_at).not.toBeNull();
   });
 
   it("converts amounts from the smallest currency unit", async () => {
@@ -1197,12 +1215,23 @@ describe("a Swerv event must not act on another issuer's card", () => {
     `);
   });
 
-  it("refuses to record a transaction against another issuer's card", async () => {
+  it("refuses to record a transaction against another issuer's card, and does NOT defer it", async () => {
+    /*
+     * `ignored`, deliberately — NOT `deferred`.
+     *
+     * The distinction matters because the two lookup failures were the same `null` until this
+     * incident. An ABSENT row means "wait, our INSERT is in flight". A row that EXISTS and names
+     * another issuer means "this will never be ours", and deferring it would retry ten times and
+     * then raise a HIGH-severity "unrecorded provider movement" alert about a card Swerv does
+     * not hold. That is how a real alert gets trained into noise.
+     */
     await handleSwervWebhook(makeReq(transactionEvent({ card_id: "card_other_issuer_1" })), makeRes().res);
 
     expect(await rows("SELECT * FROM card_transactions")).toHaveLength(0);
     const [row] = await rows("SELECT * FROM card_webhook_events");
     expect(row.process_status).toBe("ignored");
+    expect(String(row.process_error)).toContain("another issuer");
+    expect(row.next_attempt_at).toBeNull();
   });
 
   it("refuses to reconcile another issuer's card", async () => {
@@ -2066,5 +2095,265 @@ describe("the card balance follows the issuer, not our arithmetic", () => {
     );
 
     expect(await balanceNow()).toBeCloseTo(7.5, 2);
+  });
+});
+
+
+// ── Ordering, duplication and staleness ──────────────────────────────────────
+/**
+ * The provider gives NO ordering guarantee, and two of its events carry a balance.
+ *
+ * `card.updated` and `card.transaction` are fired for one movement within milliseconds of each
+ * other, both carry an authoritative figure (`balance` and `card_balance` respectively), and a
+ * retry can redeliver either at any later moment. Production shows the pairs arriving in both
+ * orders and within the same millisecond — inbox rows 44/45 share a `received_at`.
+ *
+ * So every combination has to be harmless. These eight cases are that matrix: each ordering,
+ * each duplication, and each event arriving LATE — after a newer figure is already stored.
+ *
+ * The guard is `virtual_cards.balance_synced_at`, which holds the PROVIDER's event time rather
+ * than ours. A receipt clock cannot do this job: both handlers would stamp `new Date()`, so two
+ * deliveries that crossed in flight would be indistinguishable, and the later-arriving older
+ * event would win.
+ */
+describe("out-of-order, duplicate and stale balance events", () => {
+  const EARLY = "2026-09-09T18:00:00Z";
+  const LATE = "2026-09-09T18:05:00Z";
+
+  /** `card.updated` carries `balance`; wire values are minor units here (unit tests set 7525 = $75.25). */
+  const updated = (balance: number, at: string) => ({
+    event: "card.updated",
+    data: { id: CARD_ID, balance, status: "ACTIVE", updated_at: at },
+  });
+
+  /**
+   * `card.transaction` carries `card_balance` — the issuer's balance AFTER this movement — which
+   * the handler writes absolutely for a settled funding.
+   */
+  const funding = (cardBalance: number, at: string, over: Record<string, unknown> = {}) =>
+    transactionEvent({
+      id: `txn_${at}`,
+      reference: `ref_${at}`,
+      amount: 100,
+      type: "CREDIT",
+      category: "FUNDING",
+      status: "COMPLETED",
+      card_balance: cardBalance,
+      created_at: at,
+      updated_at: at,
+      ...over,
+    });
+
+  const deliver = async (body: unknown) => {
+    await handleSwervWebhook(makeReq(body), makeRes().res);
+  };
+  const balance = async (): Promise<number> => {
+    const [card] = await rows(`SELECT balance FROM virtual_cards WHERE card_id = '${CARD_ID}'`);
+    return Number(card.balance);
+  };
+  const syncedAt = async (): Promise<string | null> => {
+    const [card] = await rows(`SELECT balance_synced_at FROM virtual_cards WHERE card_id = '${CARD_ID}'`);
+    return card.balance_synced_at ? new Date(card.balance_synced_at as string).toISOString() : null;
+  };
+
+  // ── 1. updated BEFORE transaction ──────────────────────────────────────────
+  it("1. card.updated then card.transaction — the later figure stands", async () => {
+    await deliver(updated(5000, EARLY));
+    expect(await balance()).toBe(50);
+    await deliver(funding(6000, LATE));
+    expect(await balance()).toBe(60);
+  });
+
+  // ── 2. transaction BEFORE updated ──────────────────────────────────────────
+  it("2. card.transaction then card.updated — the later figure stands", async () => {
+    await deliver(funding(6000, EARLY));
+    expect(await balance()).toBe(60);
+    await deliver(updated(7000, LATE));
+    expect(await balance()).toBe(70);
+  });
+
+  // ── 3. duplicate updated ───────────────────────────────────────────────────
+  it("3. the same card.updated twice is harmless — one effect, second answered duplicate", async () => {
+    await deliver(updated(5000, EARLY));
+    const { res, captured } = makeRes();
+    await handleSwervWebhook(makeReq(updated(5000, EARLY)), res);
+
+    expect(captured.status).toBe(200);
+    expect((captured.body as any).duplicate).toBe(true);
+    expect(await balance()).toBe(50);
+    // And exactly one inbox row, because the event key is identical.
+    expect(await rows(`SELECT * FROM card_webhook_events WHERE event_type = 'card.updated'`)).toHaveLength(1);
+  });
+
+  // ── 4. duplicate transaction ───────────────────────────────────────────────
+  it("4. the same card.transaction twice writes ONE ledger row and credits once", async () => {
+    await deliver(funding(6000, EARLY));
+    await deliver(funding(6000, EARLY));
+
+    expect(await rows("SELECT * FROM card_transactions")).toHaveLength(1);
+    expect(await balance()).toBe(60);
+  });
+
+  // ── 5. DELAYED updated — arrives after a newer balance is stored ───────────
+  it("5. a stale card.updated does NOT roll the balance backwards", async () => {
+    await deliver(updated(7000, LATE));
+    expect(await balance()).toBe(70);
+
+    /*
+     * The same movement redelivered after a retry, describing 18:00 while 18:05 is stored.
+     * A different event key, so idempotency does not save us — only the event-time guard does.
+     */
+    await deliver(updated(5000, EARLY));
+    expect(await balance()).toBe(70);
+    expect(await syncedAt()).toBe(new Date(LATE).toISOString());
+  });
+
+  // ── 6. DELAYED transaction — same, through the other handler ──────────────
+  it("6. a stale card.transaction does NOT roll the balance backwards", async () => {
+    await deliver(updated(7000, LATE));
+    expect(await balance()).toBe(70);
+
+    await deliver(funding(5000, EARLY));
+    expect(await balance()).toBe(70);
+  });
+
+  // ── 7 & 8. freeze / unfreeze must not touch money, and a stale update after
+  //          one must not either ────────────────────────────────────────────
+  it("7. freeze then a stale card.updated leaves the monetary balance alone", async () => {
+    await deliver(updated(7000, LATE));
+    await deliver({ event: "card.freezed", data: { id: CARD_ID, card_id: CARD_ID } });
+
+    /*
+     * PROVIDER VERIFIED 2026-09-09 on a fresh NGN card: freeze and unfreeze moved the issuer
+     * balance not at all (501 before, 501 while frozen, 501 after). So a freeze changing a
+     * balance would be PulsePay's doing, not the issuer's — which is what the ₦3,000 → ₦1
+     * report looked like from the outside and was not.
+     */
+    expect(await balance()).toBe(70);
+
+    await deliver(updated(5000, EARLY));
+    expect(await balance()).toBe(70);
+  });
+
+  it("8. unfreeze then a stale card.updated leaves the monetary balance alone", async () => {
+    await deliver(updated(7000, LATE));
+    await deliver({ event: "card.unfreezed", data: { id: CARD_ID, card_id: CARD_ID } });
+    expect(await balance()).toBe(70);
+
+    await deliver(updated(5000, EARLY));
+    expect(await balance()).toBe(70);
+  });
+
+  it("an equal-timestamped event is still applied, because one movement fires both events", async () => {
+    /*
+     * `>=`, not `>`. Swerv fire `card.updated` and `card.transaction` for the same movement with
+     * the same `updated_at`, and inbox rows 44/45 in production share a `received_at` to the
+     * millisecond. A strict `>` would drop the second of the pair — which is the one that
+     * writes the LEDGER row.
+     */
+    await deliver(updated(6000, EARLY));
+    await deliver(funding(6000, EARLY));
+
+    expect(await balance()).toBe(60);
+    expect(await rows("SELECT * FROM card_transactions")).toHaveLength(1);
+  });
+});
+
+// ── The race that lost $1.00 ──────────────────────────────────────────────────
+/**
+ * A provider event naming a card PulsePay has not INSERTed yet is OURS, not a stranger's.
+ *
+ * EVIDENCE, production `card_webhook_events`:
+ *
+ *   row 18  card.transaction  card_19LrkAY4mmCYwPAJ6qzz  received 17:19:35.283
+ *           virtual_cards.created_at for that card         written  17:19:35.369   → webhook won by 86 ms
+ *           process_status 'ignored', process_error 'card … is not in virtual_cards'
+ *           payload: amount 1, category FUNDING, currency USD, ref_gSw6EwyGpCxcBJY3T1vh
+ *
+ *   row 19  card.transaction  card_nHfPo6M13UmSuaT7hR8f  received 19:32:42.182
+ *           virtual_cards.created_at for that card         written  19:32:41.967   → row won by 214 ms
+ *           process_status 'processed' → ledger row 11 exists
+ *
+ * The USD card's $1.00 creation credit is missing from its ledger to this day; the NGN card's
+ * ₦1 is present. Same code, opposite accounting, decided by network timing. These tests pin the
+ * fix: park it, retry it, and never silently drop a money-bearing event again.
+ */
+describe("a provider event for a card that is not persisted YET", () => {
+  const OTHER = "card_not_yet_inserted";
+
+  it("is DEFERRED, not ignored — the status distinguishes 'not ours' from 'not yet'", async () => {
+    await handleSwervWebhook(
+      makeReq(transactionEvent({ id: "txn_race", card_id: OTHER, reference: "ref_race" })),
+      makeRes().res,
+    );
+
+    const [event] = await rows(
+      `SELECT * FROM card_webhook_events WHERE card_id = '${OTHER}'`,
+    );
+    expect(event.process_status).toBe("deferred");
+    expect(String(event.process_error)).toContain("not in virtual_cards YET");
+  });
+
+  it("schedules a retry and leaves processed_at NULL, so it cannot read as finished", async () => {
+    await handleSwervWebhook(
+      makeReq(transactionEvent({ id: "txn_race2", card_id: OTHER, reference: "ref_race2" })),
+      makeRes().res,
+    );
+    const [event] = await rows(`SELECT * FROM card_webhook_events WHERE card_id = '${OTHER}'`);
+    expect(event.next_attempt_at).not.toBeNull();
+    expect(event.processed_at).toBeNull();
+    expect(Number(event.deferred_attempts)).toBe(0);
+  });
+
+  it("writes no ledger row while deferred, because the card is unknown", async () => {
+    await handleSwervWebhook(
+      makeReq(transactionEvent({ id: "txn_race3", card_id: OTHER, reference: "ref_race3" })),
+      makeRes().res,
+    );
+    expect(await rows(`SELECT * FROM card_transactions WHERE card_id = '${OTHER}'`)).toHaveLength(0);
+  });
+
+  it("defers card.updated too, since it carries the authoritative balance", async () => {
+    await handleSwervWebhook(
+      makeReq({ event: "card.updated", data: { id: OTHER, balance: 500, updated_at: "2026-09-09T18:00:00Z" } }),
+      makeRes().res,
+    );
+    const [event] = await rows(
+      `SELECT * FROM card_webhook_events WHERE card_id = '${OTHER}' AND event_type = 'card.updated'`,
+    );
+    expect(event.process_status).toBe("deferred");
+  });
+
+  it("processes normally once the card exists — the same payload, replayed, credits the ledger", async () => {
+    /*
+     * This is the whole point, stated as a test: the ONLY difference between the USD card losing
+     * its dollar and the NGN card keeping its naira was whether the row existed yet. With the
+     * card present the identical delivery records the credit, so the replay sweep turns the
+     * former into the latter.
+     */
+    await client.exec(
+      `INSERT INTO virtual_cards (user_id, card_id, currency, balance, status, provider)
+       VALUES ('${USER_ID}', '${OTHER}', 'USD', '0.00', 'active', 'swerv')`,
+    );
+    await handleSwervWebhook(
+      makeReq(
+        transactionEvent({
+          id: "txn_after",
+          card_id: OTHER,
+          reference: "ref_after",
+          amount: 100,
+          type: "CREDIT",
+          category: "FUNDING",
+          status: "COMPLETED",
+          card_balance: 100,
+        }),
+      ),
+      makeRes().res,
+    );
+
+    const ledger = await rows(`SELECT * FROM card_transactions WHERE card_id = '${OTHER}'`);
+    expect(ledger).toHaveLength(1);
+    expect(ledger[0].type).toBe("CREDIT");
+    expect(ledger[0].provider_ref).toBe("ref_after");
   });
 });

@@ -4,10 +4,16 @@
  * ## Why this exists
  *
  * A naira card's balance was never held by its issuer. `card_provider_adapter.fundCardNgn`
- * makes no provider call — it returns the amount it was given — and `withdrawFromCard`
- * returns `CONFIRMED` for any non-USD card without contacting anyone. So funding an NGN
+ * made no provider call — it returned the amount it was given — and `withdrawFromCard`
+ * returned `CONFIRMED` for any non-USD card without contacting anyone. So funding an NGN
  * card debited the customer's wallet and incremented a number in `virtual_cards.balance`
  * that no issuer stood behind.
+ *
+ * That is written in the past tense as of 2026-09-09: `fundCardNgn` is deleted,
+ * `fundCardAtIssuer` calls `POST /cards/{id}/fund` for both currencies, and naira withdrawal
+ * calls `POST /cards/{id}/withdraw`. This module is kept, and its default is still closed,
+ * for the reason set out under "Why the default is still CLOSED" below — the code defect is
+ * gone, but the deployed system has not yet been observed doing it correctly.
  *
  * PROVIDER VERIFIED, 2026-09-09: for card `card_nHfPo6M13UmSuaT7hR8f`, Swerv report
  * `balance: 1`, `total_funded: 1`, and exactly one transaction in the card's lifetime — the
@@ -27,16 +33,27 @@
  * that move no money, and a customer must not lose the ability to freeze a card because
  * PulsePay has a funding defect.
  *
- * ## Why the default is CLOSED
+ * ## Why the default is still CLOSED
  *
  * `ngn_card_money_movement_enabled` defaults to **false**. A containment flag that
  * defaults open is not containment: it protects only the deployments where somebody
  * remembered to close it. This follows the convention `referral_auto_payout` already sets
  * in controls.ts — "money must never move without an operator opting in".
  *
- * Re-enabling it is therefore a deliberate operator act, and it must not happen until NGN
- * funding either reaches the issuer or is redesigned as an explicitly separate,
- * non-issuer-backed product. Flipping this flag alone re-opens the defect.
+ * The original re-opening condition was "until NGN funding reaches the issuer". That
+ * condition is now MET in code, and the gate is still closed, deliberately. The condition was
+ * too weak: it could be satisfied by a diff, and a diff cannot show that the deployed
+ * webhook, event inbox, reconciler and balance sync agree with each other on real provider
+ * traffic. The naira path is verified in the provider's sandbox through this repository's own
+ * adapter — funding ₦250 moved the provider balance 401 → 651, withdrawing ₦100 moved it
+ * 651 → 551 — and that is a statement about the adapter, not about the deployed service.
+ *
+ * The condition for opening it is therefore: a single naira funding and a single naira
+ * withdrawal traced end-to-end on the deployed system, from wallet debit through the
+ * provider transaction, the webhook, the inbox row, the reconciliation verdict, the card
+ * balance, the card ledger and the API response. Until that trace exists, flipping this flag
+ * re-opens customer money movement on the strength of a test suite — which is the reasoning
+ * that produced the incident in the first place.
  *
  * ## Why it is pure
  *

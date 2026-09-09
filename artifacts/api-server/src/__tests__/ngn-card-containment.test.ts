@@ -127,18 +127,44 @@ describe("the control defaults to closed", () => {
     expect(CONTROLS).toContain("ngn_card_money_movement_enabled: boolean");
   });
 
-  it("now defaults to ON, because the unbacked funding path it contained is gone", () => {
+  it("still defaults to OFF, even though the funding path is now issuer-backed", () => {
     /*
-     * It shipped closed while naira funding credited a figure no issuer stood behind. That
-     * path has been removed — `fundCardAtIssuer` calls `POST /cards/{id}/fund` for both
-     * currencies — so keeping it closed would now be blocking a working product.
+     * This is the assertion that a reviewer should expect to be WRONG, so here is why it is not.
      *
-     * The flag itself stays as an operator kill switch, which is why the key and the gate are
-     * still asserted above and below. This test pins the DEFAULT only, and it is the line to
-     * revisit if naira funding is ever found to be unsound again.
+     * The code reason for containment is gone: `fundCardAtIssuer` calls `POST /cards/{id}/fund`
+     * for both currencies and naira withdrawal reaches the issuer, so nothing in the repository
+     * still credits a figure the provider does not hold. On that basis the default was flipped
+     * to `true` in an earlier revision of this work.
+     *
+     * It was flipped back. "The code is correct" and "the deployed system has been observed
+     * moving real customer money correctly" are different claims, and only the first is
+     * currently true: the naira path is verified against the provider's sandbox through this
+     * repository's adapter, and NOT yet end-to-end through the deployed stack where the
+     * webhook, the event inbox, the reconciler and the balance sync all take part.
+     *
+     * Reopening customer money movement on the strength of a passing test suite is the exact
+     * reasoning that produced the ₦2,998 incident. The default changes when the deployed
+     * end-to-end trace exists, not when the tests go green.
      */
     const live = codeOnly(CONTROLS);
-    expect(live).toMatch(/ngn_card_money_movement_enabled:\s*true/);
+    expect(live).toMatch(/ngn_card_money_movement_enabled:\s*false/);
+    expect(live).not.toMatch(/ngn_card_money_movement_enabled:\s*true/);
+  });
+
+  it("agrees with the admin panel's fallback, so the UI cannot imply it is open", () => {
+    /*
+     * The panel renders `fallback` before the control rows load. A `true` fallback next to a
+     * `false` server default shows an operator a switch that looks open on a system refusing
+     * the operation — and the copy on that switch is what tells them whether to touch it.
+     */
+    const panel = codeOnly(
+      fs.readFileSync(
+        path.resolve(__dirname, "../../../pulsepay-web/src/components/admin/KillSwitchPanel.tsx"),
+        "utf8",
+      ),
+    );
+    const entry = panel.slice(panel.indexOf('key: "ngn_card_money_movement_enabled"'));
+    expect(entry.slice(0, 300)).toMatch(/fallback: false/);
   });
 
   it("still refuses when an operator turns the switch off", () => {

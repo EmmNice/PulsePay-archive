@@ -514,10 +514,10 @@ describe("the race this closes", () => {
 
   it("refuses an NGN withdrawal when an operator turns the kill switch off", async () => {
     /*
-     * The kill switch must actually kill. `ngn_card_money_movement_enabled` now DEFAULTS ON —
-     * naira funding and withdrawal reach the issuer, so the containment that shipped closed has
-     * served its purpose — but the switch remains, and an operator turning it off during a
-     * provider incident must stop naira movement at the service, not just in the UI.
+     * The kill switch must actually kill. The control row is written explicitly here rather
+     * than relying on the default, so this test states the behaviour under test instead of
+     * inheriting it — and it keeps passing whichever way the default is set. The default is
+     * currently OFF, pending deployed end-to-end verification of naira funding.
      */
     await client.query(
       `INSERT INTO bank_controls (key, value) VALUES ('ngn_card_money_movement_enabled', 'false')

@@ -4893,3 +4893,80 @@ export const cardFundingReconciliation = pgTable("card_funding_reconciliation", 
 ]);
 
 export type CardFundingReconciliation = typeof cardFundingReconciliation.$inferSelect;
+
+
+/**
+ * Approved, ledger-derived reversals of card movement the issuer never took part in.
+ *
+ * ## Why a table and not just a wallet credit
+ *
+ * The ₦2,998 correction is a wallet credit, and a wallet credit is one INSERT. The reason it
+ * gets a table of its own is that every property that makes it safe is a property of a
+ * persisted row: the amount has to be derived and frozen before a human sees it, the human's
+ * approval has to be recorded separately from the execution, and the whole thing has to be
+ * impossible to run twice. None of that can live in the credit itself.
+ *
+ * ## The two independent guards against paying twice
+ *
+ *   1. `incident_ref` is UNIQUE. One incident, one proposal — a second `proposeReversal` for
+ *      the same incident collides and returns the existing row instead of adding another.
+ *   2. Execution CLAIMS the row with `SET status='EXECUTING' WHERE status='APPROVED'`. Two
+ *      concurrent approvals produce one execution and one no-op, because only one UPDATE can
+ *      match. See `cards/ledgerReversal.ts`.
+ *
+ * ## Why both derivations are stored
+ *
+ * `from_card_ledger` and `from_wallet_ledger` are computed by independent routes and must
+ * agree. Keeping both on the row means an auditor can see WHY the figure was believed, and
+ * execution can re-derive them and refuse if they have since diverged. A single stored total
+ * would be an assertion; two totals and a boolean are evidence.
+ */
+export const cardLedgerReversals = pgTable("card_ledger_reversals", {
+  id: serial("id").primaryKey(),
+  cardId: text("card_id").notNull(),
+  userId: varchar("user_id").notNull(),
+  /** The wallet that receives the credit. Null blocks execution rather than guessing. */
+  walletId: integer("wallet_id"),
+  currency: text("currency").notNull(),
+  /**
+   * The idempotency key, UNIQUE. Names the incident this reversal settles — e.g.
+   * `ngn-unbacked-2026-09-09:card_nHfPo6M13UmSuaT7hR8f`.
+   */
+  incidentRef: text("incident_ref").notNull(),
+  reason: text("reason").notNull(),
+  /** The ceiling, derived from the ledger at proposal time. */
+  refundableAmount: numeric("refundable_amount", { precision: 14, scale: 2 }).notNull(),
+  /** What will actually be credited. Never allowed to exceed `refundable_amount`. */
+  amount: numeric("amount", { precision: 14, scale: 2 }).notNull(),
+  // ── The two independent derivations, kept as evidence ─────────────────────
+  fromCardLedger: numeric("from_card_ledger", { precision: 14, scale: 2 }).notNull(),
+  fromWalletLedger: numeric("from_wallet_ledger", { precision: 14, scale: 2 }).notNull(),
+  routesAgree: boolean("routes_agree").notNull(),
+  /** The arithmetic in words, so the figure is reviewable without a database session. */
+  derivation: text("derivation").notNull(),
+  /** Comma-separated `card_transactions.id` values this reverses. */
+  relatedCardTransactionIds: text("related_card_transaction_ids"),
+  /** Comma-separated `transactions.id` values the cross-check used. */
+  relatedWalletTransactionIds: text("related_wallet_transaction_ids"),
+  /** PROPOSED | APPROVED | EXECUTING | EXECUTED | REJECTED | BLOCKED | FAILED */
+  status: text("status").notNull().default("PROPOSED"),
+  /** Why it cannot proceed — set when the two ledgers disagree, or nothing is refundable. */
+  blockedReason: text("blocked_reason"),
+  proposedBy: varchar("proposed_by"),
+  proposedAt: timestamp("proposed_at").defaultNow().notNull(),
+  approvedBy: varchar("approved_by"),
+  approvedAt: timestamp("approved_at"),
+  rejectedBy: varchar("rejected_by"),
+  rejectedAt: timestamp("rejected_at"),
+  executedBy: varchar("executed_by"),
+  executedAt: timestamp("executed_at"),
+  /** The wallet credit this produced — the link from correction back to money. */
+  walletTransactionId: integer("wallet_transaction_id"),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+}, (t) => [
+  uniqueIndex("card_ledger_reversals_incident_ref_key").on(t.incidentRef),
+  index("card_ledger_reversals_status_idx").on(t.status),
+  index("card_ledger_reversals_card_idx").on(t.cardId),
+]);
+
+export type CardLedgerReversal = typeof cardLedgerReversals.$inferSelect;

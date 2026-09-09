@@ -12,6 +12,7 @@ import { ProfileChangeQueue } from "@/components/admin/ProfileChangeQueue";
 import { BillReconciliationQueue } from "@/components/admin/BillReconciliationQueue";
 import { CardWithdrawalReviewQueue } from "@/components/admin/CardWithdrawalReviewQueue";
 import { InboundFundingReconciliation } from "@/components/admin/InboundFundingReconciliation";
+import { CardReconciliationPanel } from "@/components/admin/CardReconciliationPanel";
 import { LimitUpgradeQueue } from "@/components/admin/LimitUpgradeQueue";
 import { AdminStaffRoll } from "@/components/admin/AdminStaffRoll";
 import { FraudQueue } from "@/components/admin/FraudQueue";
@@ -6322,6 +6323,18 @@ export default function Admin() {
               components/admin/InboundFundingReconciliation.tsx for why it reports and does not credit.
             */}
             <InboundFundingReconciliation active={tab === "cards"} />
+
+            {/*
+              Card money integrity: the issuer's balance against ours, unresolved fundings, provider
+              events we could not match, and any reversal awaiting a decision.
+
+              Four tables recorded all of this and NOTHING could read them — the drift detector found
+              the ₦2,998 unbacked balance on its first production run and the only person who saw it
+              was whoever ran the SQL. Read-only apart from approving a reversal the server has
+              already derived from the ledger; there is deliberately no way to type a card balance.
+              See components/admin/CardReconciliationPanel.tsx.
+            */}
+            <CardReconciliationPanel active={tab === "cards"} />
 
             <div>
               <h2 className="text-lg font-bold text-foreground">USD Card FX</h2>

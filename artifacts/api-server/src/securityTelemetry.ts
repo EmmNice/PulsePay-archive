@@ -131,6 +131,40 @@ export type SecurityEventType =
    */
   | "card_funding_refund_required"
   /**
+   * A ledger-derived reversal has been PROPOSED. No money has moved.
+   *
+   * High, not critical: proposing is a read plus an INSERT, and the whole point of the two-step
+   * is that nothing happens until a finance admin approves. The event exists so that a proposal
+   * appearing out of nowhere is visible — a reversal that nobody remembers requesting is
+   * exactly as alarming as one that nobody approved.
+   */
+  | "card_ledger_reversal_proposed"
+  /**
+   * A reversal has EXECUTED — customer money has moved.
+   *
+   * Critical, and deliberately louder than the proposal: this is the only card-reconciliation
+   * event that credits a wallet. The details carry the amount, the wallet transaction id, both
+   * the approver and the executor, and the ledger rows stamped reversed, so the movement can be
+   * audited from the alert alone.
+   */
+  | "card_ledger_reversal_executed"
+  /**
+   * A provider event named a card PulsePay does not have YET, and has been parked for retry.
+   *
+   * Low on its own — this is the ordinary outcome of a webhook overtaking our own INSERT by a
+   * few milliseconds, and the replay sweep resolves it seconds later. It is recorded because
+   * the alternative (silently dropping it) is what lost the USD card's $1.00 creation credit.
+   */
+  | "card_webhook_deferred"
+  /**
+   * A deferred provider event has run out of retries and is being abandoned.
+   *
+   * High: at this point a real provider money movement exists that PulsePay has no record of,
+   * and the drift detector is the only thing that will still notice it. The details carry the
+   * provider's own reference so the movement can be found by hand.
+   */
+  | "card_webhook_deferred_expired"
+  /**
    * An unresolved funding has outlived its reconciliation SLA with no verdict from the issuer.
    *
    * High rather than critical, and the distinction is the point: nothing has been established.
@@ -701,6 +735,10 @@ export const SEVERITY_MAP: Record<SecurityEventType, Severity> = {
   profile_change_approved: "low",
   card_funding_indeterminate: "critical",
   card_funding_refund_required: "critical",
+  card_ledger_reversal_proposed: "high",
+  card_ledger_reversal_executed: "critical",
+  card_webhook_deferred: "low",
+  card_webhook_deferred_expired: "high",
   card_funding_reconciliation_sla_breached: "high",
   /*
    * The default for the type. `cards/driftSweep.ts` passes an explicit severity per finding —
