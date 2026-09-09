@@ -61,7 +61,44 @@ export const VTPASS_SERVICE_IDS: Readonly<Record<VtpassKind, Readonly<Record<str
     smile: "smile-direct",
     spectranet: "spectranet",
   },
+  /*
+   * ── KEYED ON THE DISCO IDS THIS PLATFORM ACTUALLY SENDS ────────────────────
+   *
+   * This table was written in VTpass's vocabulary and looked up with PulsePay's, so it matched
+   * NOTHING and electricity could not be vended by VTpass at all.
+   *
+   * The route builds `productKey` as `${input.disco}:${input.type}` (routes.ts:2263) where `disco`
+   * is one of the eight shared ids — `IKEJA`, `EKO`, `AEDC`, `PHED`, `KANO`, `ENUGU`, `IBEDC`,
+   * `BEDC` (lib/nigeria/src/discos.ts). `normaliseBillerKey("IKEJA")` is `"ikeja"`, and the only
+   * keys here were `ikejaelectric`, `ekoelectric`, … — so `serviceIdFor` returned null for every
+   * disco, every time. That null becomes `unconfigured`, which `bills.deliverBill` turns into a
+   * refund plus a 502 WITHOUT ANY HTTP CALL BEING MADE. Reported exactly as it behaves:
+   *
+   *   "VTpass electricity and cable is not paying, they are just refunding me. The loading happens
+   *    quick, I don't think the API is being called."
+   *
+   * The docblock above and the `VtpassProductMap.electricity` example both said the key would be
+   * `ikeja-electric:prepaid`, which is what made this look right in review. Nothing ever sent that.
+   *
+   * Both vocabularies are accepted now — the disco ids because they are what arrives, and the
+   * VTpass names as aliases because they are what the serviceID values are, so a future caller
+   * passing either resolves. `vtpassDiscoParity.test.ts` asserts every shared disco id resolves,
+   * which is the part that stops this class of mistake returning: the table can no longer be keyed
+   * on a vocabulary nothing uses without a test failing.
+   */
   electricity: {
+    // The eight ids the apps and the route enum actually use.
+    ikeja: "ikeja-electric",
+    eko: "eko-electric",
+    aedc: "abuja-electric",
+    phed: "portharcourt-electric",
+    kano: "kano-electric",
+    enugu: "enugu-electric",
+    ibedc: "ibadan-electric",
+    bedc: "benin-electric",
+
+    // Aliases: VTpass's own service names, normalised. Harmless, and they make a productKey built
+    // from a VTpass id — or from a disco's display name — resolve too.
     ikejaelectric: "ikeja-electric",
     ekoelectric: "eko-electric",
     kanoelectric: "kano-electric",

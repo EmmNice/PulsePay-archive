@@ -162,8 +162,13 @@ export type VtpassProductMap = {
   /** `{ "dstv:compact": "dstv:dstv79" }` — pins an exact bouquet when a price is ambiguous. */
   cable?: Record<string, string>;
   /**
-   * `{ "ikeja-electric:prepaid": "ikeja-electric" }` — only overrides the serviceID. Electricity has
-   * no package to pin: the customer chooses the amount and the variation is just the meter register.
+   * `{ "IKEJA:prepaid": "ikeja-electric" }`, or `{ "IKEJA": "ikeja-electric" }` to cover both
+   * registers — only overrides the serviceID. Electricity has no package to pin: the customer
+   * chooses the amount and the variation is just the meter register.
+   *
+   * The key is the `productKey` the ROUTE builds, which is `${disco}:${type}` using the shared disco
+   * ids. The example here used to read `ikeja-electric:prepaid`, which nothing has ever sent — the
+   * same wrong-vocabulary mistake that made the built-in table match nothing.
    */
   electricity?: Record<string, string>;
 };
@@ -187,6 +192,33 @@ const DEFAULT_AIRTIME_SERVICE_IDS: Readonly<Record<string, string>> = {
 };
 
 const normaliseKey = (s: string) => s.trim().toLowerCase();
+
+/**
+ * An operator-supplied electricity serviceID, if one covers this product.
+ *
+ * Looks for the full `productKey` first — `{"IKEJA:prepaid": "ikeja-electric"}` — then the biller
+ * half on its own — `{"IKEJA": "ikeja-electric"}` — so a single entry can cover both registers of a
+ * disco without repeating it. Returns null rather than an empty string so a blank value in the map
+ * falls through to the built-in table instead of disabling the product.
+ */
+function electricityServiceIdOverride(
+  map: VtpassProductMap,
+  productKey: string,
+): string | null {
+  const table = map.electricity;
+  if (!table) return null;
+
+  const full = normaliseKey(productKey);
+  const billerHalf = normaliseKey(String(productKey ?? "").split(":")[0] ?? "");
+
+  for (const [rawKey, rawValue] of Object.entries(table)) {
+    const key = normaliseKey(rawKey);
+    if (key !== full && key !== billerHalf) continue;
+    const value = String(rawValue ?? "").trim();
+    if (value) return value;
+  }
+  return null;
+}
 
 /**
  * Read the map, distinguishing ABSENT from CORRUPT.
@@ -441,7 +473,24 @@ async function resolveProductForKind(
   }
 
   const catalogueKind = kind as "electricity" | "cable";
-  const serviceID = serviceIdFor(catalogueKind, opts.productKey);
+
+  /*
+   * The operator override, consulted BEFORE the built-in table.
+   *
+   * `VtpassProductMap.electricity` has been documented as an override since it was introduced and
+   * was never actually read — electricity went straight to `serviceIdFor` and nothing else. So when
+   * the built-in table turned out to be keyed on a vocabulary nothing sends, there was no way to
+   * correct it from `/api/admin/bills/mapping` either: the only fix was a deploy. A documented
+   * escape hatch that does not exist is worse than none, because it is the first thing reached for.
+   *
+   * Matched on the full `productKey` (`IKEJA:prepaid`) and on the biller half alone (`IKEJA`), so an
+   * operator can pin one meter register or a whole disco. Case-insensitive, because the stored key
+   * is typed by a human.
+   */
+  const overrideServiceId =
+    catalogueKind === "electricity" ? electricityServiceIdOverride(map, opts.productKey) : null;
+
+  const serviceID = overrideServiceId ?? serviceIdFor(catalogueKind, opts.productKey);
   if (!serviceID) return null;
 
   if (catalogueKind === "electricity") {
