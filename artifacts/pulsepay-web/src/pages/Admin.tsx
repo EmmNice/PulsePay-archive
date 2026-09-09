@@ -10,6 +10,7 @@ import { SupportAiCentre } from "@/components/admin/SupportAiCentre";
 import { SecurityEventLog, type SecurityEventSummary } from "@/components/admin/SecurityEventLog";
 import { ProfileChangeQueue } from "@/components/admin/ProfileChangeQueue";
 import { BillReconciliationQueue } from "@/components/admin/BillReconciliationQueue";
+import { CardWithdrawalReviewQueue } from "@/components/admin/CardWithdrawalReviewQueue";
 import { LimitUpgradeQueue } from "@/components/admin/LimitUpgradeQueue";
 import { AdminStaffRoll } from "@/components/admin/AdminStaffRoll";
 import { FraudQueue } from "@/components/admin/FraudQueue";
@@ -6291,6 +6292,22 @@ export default function Admin() {
         */}
         {tab === "cards" && isSuperAdmin && (
           <div className="space-y-6">
+            {/*
+              ── STUCK WITHDRAWALS FIRST ─────────────────────────────────────────
+              
+              Above FX deliberately. Everything else on this tab is configuration; this is the only
+              block where each row is a customer whose money is currently in neither their card nor
+              their wallet, and it renders nothing at all when the queue is empty.
+              
+              It is here because the sweeper that produces these rows credits nothing by design, and
+              the server function listing them — `withdrawalsNeedingReview()` — had no route and no
+              caller for as long as it existed. Its docblock called it "withdrawals an operator needs
+              to look at" and the sweeper's comment said they "surface in the operator queue". There
+              was no operator queue, so a card debited with no wallet credit was resolvable only by
+              somebody noticing in the database. See components/admin/CardWithdrawalReviewQueue.tsx.
+            */}
+            <CardWithdrawalReviewQueue active={tab === "cards"} />
+
             <div>
               <h2 className="text-lg font-bold text-foreground">USD Card FX</h2>
               <p className="text-sm text-muted-foreground">

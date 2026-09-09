@@ -476,6 +476,7 @@ import * as cardFx from "../cards/fx";
 import { CARD_WITHDRAWAL_MINIMUM_USD } from "../cards/providerConstants.js";
 import { reverseCardTransaction } from "../cards/reversal";
 import * as cardWithdrawal from "../cards/withdrawal";
+import * as cardWithdrawalReconciler from "../cards/withdrawalReconciler";
 import * as cardObligations from "../cards/obligations";
 import { enforceRecoveryRestriction } from "../cards/obligations";
 import { registerOnboardingRoutes, onboardingComplete, buildOnboardingStatus, isCurrentProviderAccount } from "../onboarding";
@@ -16101,6 +16102,24 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
    * from an issuer is not evidence that money did not move, and handing the balance back
    * on a withdrawal Swerv actually executed would let the same dollars be spent twice.
    * Resolution needs the issuer's transaction list or a human — not a timer's guess.
+   *
+   * ── RECONCILE FIRST, THEN ESCALATE ────────────────────────────────────────
+   *
+   * "Needs the issuer's transaction list" was, until now, a sentence with nobody behind it.
+   * `getCardTransactions` sat on the adapter with zero non-test callers, so the only thing that
+   * ever ran was this timer — which by design credits nothing. A withdrawal whose webhook was
+   * lost therefore ended as a permanently unpaid `NEEDS_REVIEW` row, with the card still debited
+   * and no operator surface listing it. That is the reported "I try to withdraw from my card to
+   * my wallet and it didn't go through".
+   *
+   * So each pass now ASKS the issuer before it escalates anything. Ordering matters: reconciling
+   * first means a merely-late confirmation gets settled rather than parked, so `NEEDS_REVIEW`
+   * regains its intended meaning — "we asked and still cannot tell" — instead of "the webhook was
+   * slow".
+   *
+   * The reconciler is deliberately allowed to fail without stopping the sweep. If the issuer is
+   * unreachable we still want stale rows escalated and logged; losing the safety net because the
+   * new fast path is down would be a strictly worse position than before.
    */
   (function startCardWithdrawalSweeper() {
     let running = false;
@@ -16108,11 +16127,21 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
       if (running) return;
       running = true;
       try {
+        try {
+          await cardWithdrawalReconciler.reconcileUnsettledWithdrawals();
+        } catch (err: any) {
+          console.error(
+            `[CardWithdrawRecon] ${trigger} failed, continuing to the sweep:`,
+            err?.message ?? err,
+          );
+        }
+
         const escalated = await cardWithdrawal.sweepStalePendingWithdrawals();
         if (escalated.length > 0) {
           console.error(
-            `[CardWithdrawSweep] ${trigger}: ${escalated.length} withdrawal(s) never confirmed ` +
-              `by the issuer and now need review: ${escalated.join(", ")}`,
+            `[CardWithdrawSweep] ${trigger}: ${escalated.length} withdrawal(s) the issuer has not ` +
+              `confirmed and reconciliation could not resolve; they now need review: ` +
+              `${escalated.join(", ")}`,
           );
         }
       } catch (err: any) {
@@ -25121,6 +25150,86 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
       res.json(outcome);
     } catch (e: any) {
       if (e instanceof cardLifecycle.CardLifecycleError) { res.status(e.httpStatus).json({ code: e.code, message: e.message }); return; }
+      internalError(res, e);
+    }
+  });
+
+  /*
+   * ── `/api/admin/card-withdrawals/...`, NOT `/api/admin/cards/withdrawals/...` ──
+   *
+   * The obvious path nests under `cards`, and it is unusable. `/api/admin/cards/:cardId/reconcile`
+   * is registered above, so Express would match `POST /api/admin/cards/withdrawals/reconcile` against
+   * it with `cardId = "withdrawals"` — and that handler calls `retryPendingCard("withdrawals")`.
+   * The withdrawal reconciler would never have run, and the failure would have been a confusing
+   * error about a card that does not exist.
+   *
+   * Found by `pulsepay-web/src/__tests__/admin-wiring-audit.test.ts`, which noticed that adding these
+   * routes made an unrelated OPS_ONLY entry look wired — a shadowed route is indistinguishable from a
+   * called one when you are matching patterns.
+   *
+   * Registering these two before the `:cardId` route would also work and is exactly the kind of fix
+   * that breaks the next time somebody reorders this file. A path that cannot collide does not depend
+   * on registration order at all.
+   */
+
+  /**
+   * GET /api/admin/card-withdrawals/needs-review — withdrawals nobody can currently resolve.
+   *
+   * ## Why this did not exist, and why that mattered
+   *
+   * `withdrawalsNeedingReview()` has been exported from `cards/withdrawal.ts` all along, with a
+   * docblock calling it "withdrawals an operator needs to look at". It had no route and no admin
+   * caller; its only caller was a test. The sweeper's own comment said these rows "surface in the
+   * operator queue" — there was no operator queue.
+   *
+   * The consequence is not cosmetic. A `NEEDS_REVIEW` withdrawal is a customer whose card was
+   * debited and whose wallet was never credited, and the ONLY automated job touching those rows
+   * credits nothing by design. So the sole route to resolution was a human with database access
+   * noticing unprompted. That is the reported "it didn't go through" with nobody able to see it.
+   *
+   * Read-only and counts-first, in the shape of `sync-health` above: the number is the alarm, the
+   * rows are the work.
+   */
+  app.get("/api/admin/card-withdrawals/needs-review", isAuthenticated, isAdminMiddleware, isCardAdminMiddleware, async (_req, res) => {
+    try {
+      const rows = await cardWithdrawal.withdrawalsNeedingReview(200);
+      res.json({
+        count: rows.length,
+        /*
+         * A row with no `providerTransactionId` is the subset reconciliation can never fix, because
+         * there is nothing safe to match on — matching a DEBIT by amount would credit a customer for
+         * card spend. Flagged so an operator can tell "waiting on the issuer" apart from "only a human
+         * can answer this".
+         */
+        unmatchable: rows.filter((r) => !r.providerTransactionId).length,
+        withdrawals: rows,
+      });
+    } catch (e: any) {
+      internalError(res, e);
+    }
+  });
+
+  /**
+   * POST /api/admin/card-withdrawals/reconcile — run the reconciler now, across the backlog.
+   *
+   * The scheduled pass runs every 15 minutes and leaves recent withdrawals alone for 10, so the
+   * webhook keeps its head start. `olderThanMinutes: 0` overrides that: an operator handling a live
+   * complaint should not have to wait for a timer, and the reconciler is safe to run repeatedly —
+   * every terminal action goes through a conditional claim, so a run that races the webhook is a
+   * no-op rather than a double credit.
+   *
+   * Audited like every other admin action that can move money. It does not decide anything itself;
+   * it asks the issuer and applies the answer through the same `confirmWithdrawal` the webhook uses.
+   */
+  app.post("/api/admin/card-withdrawals/reconcile", isAuthenticated, isAdminMiddleware, isCardAdminMiddleware, async (req: any, res) => {
+    try {
+      const outcome = await cardWithdrawalReconciler.reconcileUnsettledWithdrawals({
+        olderThanMinutes: 0,
+        limit: 200,
+      });
+      await auditLog(req, "ADMIN_CARD_WITHDRAWAL_RECONCILE", "card_withdrawal", "backlog", outcome);
+      res.json(outcome);
+    } catch (e: any) {
       internalError(res, e);
     }
   });
