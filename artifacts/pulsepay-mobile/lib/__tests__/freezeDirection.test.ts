@@ -97,7 +97,56 @@ describe('an unconfirmed action is not reported as done', () => {
 
   it('says so in the customer\'s terms, without claiming failure either', () => {
     // It is genuinely in between. Claiming it worked and claiming it failed are both wrong.
-    expect(code).toContain("title: freezing ? 'Freezing your card' : 'Unfreezing your card'");
-    expect(code).toMatch(/not confirmed yet/);
+    expect(code).toContain("title: freezing ? 'Blocked in PulsePay' : 'Unblocked in PulsePay'");
+    expect(code).toMatch(/waiting for your card provider to confirm/);
+  });
+
+  /*
+   * ── THE WORDING, WHICH WAS REPORTED TWICE ─────────────────────────────────────
+   *
+   * "again I don't like that wording". The message was factually correct and still read badly, and
+   * these assertions pin the specific things that made it so rather than the sentences themselves —
+   * a copy test that only compares strings blocks every future edit without protecting anything.
+   */
+  it('leads with what is already true, not with a system boundary', () => {
+    // The old opener was "This card is blocked inside PulsePay straight away."
+    expect(code).toMatch(/This card can no longer be used through PulsePay — that part is done/);
+  });
+
+  it('does not hand the customer a job to do', () => {
+    /*
+     * "treat the card as still chargeable" asked someone who had just frozen a card they believed
+     * compromised to go and manage the risk themselves. State the risk; do not delegate it.
+     */
+    expect(code).not.toMatch(/chargeable/);
+    expect(code).not.toMatch(/treat the card as/);
+  });
+
+  it('does not use network jargon', () => {
+    // "the card network" is not a thing the person holding the card can act on.
+    expect(code).not.toMatch(/card network/);
+  });
+
+  it('names no timeframe, because the provider does not give us one', () => {
+    /*
+     * The provider accepts the freeze and then leaves the card ACTIVE — verified against the issuer's
+     * own API. Any duration here would be invented, and an invented "a few minutes" is how a delay
+     * becomes a second report. Same rule as the withdrawal copy.
+     */
+    const dialog = code.slice(code.indexOf("title: freezing ? 'Blocked in PulsePay'"));
+    const body = dialog.slice(0, dialog.indexOf('});'));
+    expect(body).not.toMatch(/few minutes|shortly|moments|within \d/);
+  });
+
+  it('still says plainly that a payment could go through, because it could', () => {
+    // The honesty the old copy had must survive the rewrite. This is the whole reason for the dialog.
+    expect(code).toMatch(/a payment could still go through/);
+  });
+
+  it('offers deletion as the certain option without leading with it', () => {
+    const idx = code.indexOf('delete it instead');
+    expect(idx, 'the certain option is gone').toBeGreaterThan(-1);
+    // It comes after the reassurance that we are still working on it, not instead of it.
+    expect(code.indexOf('We keep checking')).toBeLessThan(idx);
   });
 });

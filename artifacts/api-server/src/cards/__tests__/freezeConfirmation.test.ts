@@ -162,17 +162,26 @@ describe("what the customer is told while it is unconfirmed", () => {
     "utf8",
   );
 
-  it("says the card should still be treated as chargeable", () => {
+  it("says a payment could still go through, because it could", () => {
     /*
      * The honest version of a half-applied freeze. PulsePay's own block is immediate and stops
      * anything moving through PulsePay; the issuer's block is what stops a merchant charging the
      * card. Only one of those is confirmed at this point, and the customer needs to know which.
+     *
+     * The wording changed — it used to read "treat the card as still chargeable until this screen
+     * shows Frozen" — but the property being defended is the same and is the reason the dialog
+     * exists. What was removed was the instruction to the customer to manage the risk themselves;
+     * what stays is the statement of the risk. `freezeDirection.test.ts` on the mobile side pins the
+     * rest of the rewrite.
      */
-    expect(screen).toMatch(/still chargeable until this screen shows Frozen/);
+    expect(screen).toMatch(/a payment could still go through/);
+    expect(screen, "the customer must be told who we are waiting for").toMatch(
+      /waiting for your card provider to confirm/,
+    );
   });
 
   it("names the action that cannot half-apply", () => {
     // If they need it stopped for certain, terminating is the one that is not asynchronous.
-    expect(screen).toMatch(/delete the card instead/i);
+    expect(screen).toMatch(/delete it instead/i);
   });
 });

@@ -27,13 +27,17 @@
  *
  * ## The only provider operations that exist
  *
- * Verified against the issuer's own client and `docs/card-issuer-integration-gap.md`. Nothing
- * here invents an endpoint:
+ * Probed against the provider this deployment actually talks to — a GET returns 405 for a route that
+ * exists and 404 for one that does not:
  *
- *   freeze      → POST /cards/{cardId}/block      (freezeCard)
- *   unfreeze    → POST /cards/{cardId}/unblock    (unfreezeCard)
- *   terminate   → DELETE /cards/{cardId}          (terminateCard)
- *   status read → GET /cards/{cardId}             (getCard)
+ *   freeze      → POST /cards/{cardId}/freeze      (405, exists)
+ *   unfreeze    → POST /cards/{cardId}/unfreeze    (405, exists)
+ *   terminate   → POST /cards/{cardId}/terminate   (405, exists)
+ *   status read → GET  /cards/{cardId}             (200)
+ *
+ * This list previously said `/block` and `/unblock` and claimed to have been verified. Both are
+ * **404 page not found** at the provider, and the adapter never called them — see the note on
+ * `PROVIDER_OPERATION`.
  *
  * The issuer has NO close, cancel, deactivate or reactivate operation, and no
  * separate "delete" distinct from termination. Termination is therefore
@@ -89,11 +93,32 @@ export const CARD_PIN_ATTEMPT_LIMIT = 3;
 export type LifecycleAction = "FREEZE" | "UNFREEZE" | "TERMINATE";
 export type ActorType = "CUSTOMER" | "ADMIN" | "FRAUD_ENGINE" | "SYSTEM" | "ISSUER_WEBHOOK";
 
-/** Exact provider operation strings, for the audit trail. */
+/**
+ * Exact provider operation strings, for the audit trail.
+ *
+ * ## These were all three wrong, and the audit trail is the wrong place to be wrong
+ *
+ * They read `POST /cards/{id}/block`, `POST /cards/{id}/unblock` and `DELETE /cards/{id}`, under a
+ * docblock asserting they had been "verified against the issuer's own client" and that "nothing here
+ * invents an endpoint". Every `card_lifecycle_events` row written since then names a request that was
+ * never sent.
+ *
+ * What the adapter actually issues is `POST /cards/{id}/{operation}` for `freeze` | `unfreeze` |
+ * `terminate` — see `SwervAdapter.cardStateCall`. Probed against the provider the deployment really
+ * talks to: `/freeze`, `/unfreeze` and `/terminate` answer 405 to a GET, so they exist; `/block` and
+ * `/unblock` answer **404 page not found**.
+ *
+ * This matters precisely when it is read. An engineer investigating a stuck freeze — which is exactly
+ * what happened — starts from these rows, goes looking for a `/block` endpoint, finds a 404, and now
+ * has a false lead pointing at our request path instead of at the provider's behaviour.
+ *
+ * `cardLifecycleOperationLabels.test.ts` derives the expected strings from `SwervAdapter`'s own
+ * template so the two cannot drift again.
+ */
 const PROVIDER_OPERATION: Record<LifecycleAction, (cardId: string) => string> = {
-  FREEZE: (id) => `POST /cards/${id}/block`,
-  UNFREEZE: (id) => `POST /cards/${id}/unblock`,
-  TERMINATE: (id) => `DELETE /cards/${id}`,
+  FREEZE: (id) => `POST /cards/${id}/freeze`,
+  UNFREEZE: (id) => `POST /cards/${id}/unfreeze`,
+  TERMINATE: (id) => `POST /cards/${id}/terminate`,
 };
 
 const PENDING_FOR: Record<LifecycleAction, PendingCardStatus> = {
