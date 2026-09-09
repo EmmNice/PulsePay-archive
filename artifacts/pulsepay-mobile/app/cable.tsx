@@ -526,7 +526,6 @@ export default function CableScreen() {
         onBiometricAuthorized={(nonce) => void submitSchedule(undefined, nonce)}
         error={scheduleError}
         loading={scheduling}
-        presentation="sheet"
       />
     );
   }

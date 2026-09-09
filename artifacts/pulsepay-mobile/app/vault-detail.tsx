@@ -8,7 +8,7 @@ import * as Haptics from 'expo-haptics';
 import { useColors } from '@/hooks/useColors';
 import { useAuth } from '@/context/AuthContext';
 import { api, formatNaira, newIdempotencyKey } from '@/lib/api';
-import { PinPad } from '@/components/PinPad';
+import { PinStepUp } from '@/components/PinStepUp';
 import { ProcessingOverlay } from '@/components/ProcessingOverlay';
 import { CurrencyInput } from '@/components/CurrencyInput';
 import { Button } from '@/components/Button';
@@ -296,6 +296,14 @@ export default function VaultDetailScreen() {
         contentContainerStyle={[
           styles.content,
           { paddingBottom: Math.max(insets.bottom, 12) + 16 },
+          /*
+            The PIN steps get the whole viewport. `PinStepUp` is a bottom-anchored sheet and pushes
+            its panel down with `flexGrow`, which needs a parent that has height — a ScrollView's
+            content container collapses to its children, so without this the panel would sit
+            mid-screen. The page padding is dropped so the panel reaches both edges and owns its own
+            bottom clearance. Same reasoning, and the same style, as `app/card-detail.tsx`.
+          */
+          step === 'pin' && styles.pinStepContent,
         ]}
         showsVerticalScrollIndicator={false}
       >
@@ -463,11 +471,23 @@ export default function VaultDetailScreen() {
 
         {mode === 'deposit' && step === 'pin' && (
           <>
-            <View style={[styles.amountSummary, { backgroundColor: colors.card, borderColor: colors.border, borderRadius: colors.radius }]}>
-              <Text style={[styles.summaryLabel, { color: colors.mutedForeground }]}>Depositing</Text>
-              <Text style={[styles.summaryValue, { color: colors.foreground }]}>{formatNaira(depositValue)}</Text>
-            </View>
-            <PinPad label="Enter PIN to deposit" onComplete={handleDeposit} error={pinError} loading={loading} />
+            {/*
+              The bottom sheet a transfer asks in, not a bare `PinPad` in the page.
+
+              This was `<PinPad label="Enter PIN to deposit">` inside an amount card, mid-scroll —
+              the fourth distinct appearance of the transaction PIN in the app, and it was
+              authorising a real debit. "use the one thats on transfer for all pin on the platform"
+              includes this one; a vault deposit moves money exactly as a transfer does.
+
+              The amount card above it is gone because `PinStepUp` renders its own summary. Keeping
+              both would state the figure twice on one screen.
+            */}
+            <PinStepUp
+              summary={`Move ${formatNaira(depositValue)} from your wallet into this vault.`}
+              onComplete={handleDeposit}
+              error={pinError}
+              loading={loading}
+            />
             {/* Feedback while the debit is in flight, so the screen never looks frozen. */}
             <ProcessingOverlay visible={loading} summary={`Saving ${formatNaira(depositValue)} to ${vault?.name ?? 'your vault'}`} />
           </>
@@ -563,16 +583,18 @@ export default function VaultDetailScreen() {
 
         {mode === 'withdraw' && step === 'pin' && (
           <>
-            <View style={[styles.amountSummary, { backgroundColor: colors.card, borderColor: colors.border, borderRadius: colors.radius }]}>
-              <Text style={[styles.summaryLabel, { color: colors.mutedForeground }]}>Withdrawing</Text>
-              <Text style={[styles.summaryValue, { color: colors.foreground }]}>
-                {formatNaira(quote?.payout ?? 0)}
-              </Text>
-              <Text style={[styles.summaryFine, { color: colors.mutedForeground }]}>
-                Arrives in about {holdMinutes} minutes — cancellable until then
-              </Text>
-            </View>
-            <PinPad label="Enter PIN to withdraw" onComplete={handleWithdraw} error={pinError} loading={loading} />
+            {/*
+              Same sheet as the deposit above and as a transfer. The hold window moves into `note`
+              rather than being dropped: "cancellable until then" is the one thing that makes this
+              different from every other debit, and the PIN step is the last place to say it.
+            */}
+            <PinStepUp
+              summary={`Move ${formatNaira(quote?.payout ?? 0)} from this vault to your wallet.`}
+              note={`Arrives in about ${holdMinutes} minutes — cancellable until then.`}
+              onComplete={handleWithdraw}
+              error={pinError}
+              loading={loading}
+            />
             <ProcessingOverlay
               visible={loading}
               summary={`Withdrawing ${formatNaira(quote?.payout ?? 0)} from ${vault?.name ?? 'your vault'}`}
@@ -599,6 +621,11 @@ const styles = StyleSheet.create({
   headerTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 17 },
   /* `paddingBottom` comes from the safe-area inset at the call site, not a constant here. */
   content: { paddingHorizontal: 20, paddingTop: 20, gap: 16, flexGrow: 1 },
+  /*
+   * The PIN steps, where the sheet needs the screen edges and its own bottom clearance. `flexGrow`
+   * is already on `content` here, so this only has to clear the padding and the gap.
+   */
+  pinStepContent: { paddingHorizontal: 0, paddingTop: 0, paddingBottom: 0, gap: 0 },
   statsRow: { flexDirection: 'row', padding: 16, borderWidth: StyleSheet.hairlineWidth },
   stat: { flex: 1, alignItems: 'center', gap: 4 },
   statLabel: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12 },
@@ -607,13 +634,17 @@ const styles = StyleSheet.create({
   actionRow: { flexDirection: 'row', gap: 12 },
   halfBtn: { flex: 1 },
   closedNote: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 13, textAlign: 'center' },
-  amountSummary: { padding: 16, borderWidth: StyleSheet.hairlineWidth, alignItems: 'center', gap: 4 },
   /* `FormInput`'s wrapper and label, reproduced so the field reads identically to before. */
   field: { gap: 6 },
   fieldLabel: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 13, letterSpacing: 0.2 },
-  summaryLabel: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12 },
-  summaryValue:{ fontFamily: 'PlusJakartaSans_700Bold', fontSize: 22 },
-  summaryFine: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 11.5, textAlign: 'center' },
+  /*
+   * `amountSummary`, `summaryLabel`, `summaryValue` and `summaryFine` were removed here.
+   *
+   * They styled the "Depositing / ₦5,000" card that sat above the bare `PinPad` on the two PIN
+   * steps. `PinStepUp` renders its own summary, so the card would have stated the figure twice —
+   * and four unused styles left behind is how the next reader concludes the old card is still
+   * wanted somewhere.
+   */
   inlineHint: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 12.5, lineHeight: 18, marginTop: -4 },
 
   // Pending payout panel — the "where is my money" answer.

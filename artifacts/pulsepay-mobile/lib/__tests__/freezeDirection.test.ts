@@ -62,8 +62,18 @@ describe('a card mid-transition is not a dead end', () => {
     expect(code).toContain("'Retry freeze'");
   });
 
-  it('says what it is waiting for', () => {
-    expect(code).toContain('Waiting on your card issuer');
+  it('says something is still in progress', () => {
+    /*
+     * This asserted "Waiting on your card issuer". The hint still has to tell the customer that the
+     * previous tap has not finished — that is the property, and a card offering "Retry freeze" with
+     * no explanation is the dead end this describe block exists to prevent.
+     *
+     * What changed is whose problem it sounds like. Naming the supplier we are blocked on was part of
+     * the reported "don't make us look like third party" — a tier-one bank says "still being applied",
+     * not "waiting on our vendor". `firstPersonBankVoice.test.ts` now bans the construction outright.
+     */
+    expect(code).toContain('Still being applied');
+    expect(code, 'the hint must still invite the retry it sits on').toMatch(/tap to try again/);
   });
 
   it('leaves a terminating card alone', () => {

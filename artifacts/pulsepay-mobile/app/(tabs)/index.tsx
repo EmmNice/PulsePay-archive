@@ -26,6 +26,7 @@ import {
 import { BalanceCard } from '@/components/BalanceCard';
 import { DashboardSkeleton } from '@/components/DashboardSkeleton';
 import { PromoBanner } from '@/components/PromoBanner';
+import { UpdateReadyNotice } from '@/components/UpdateReadyNotice';
 import { DASHBOARD_QUERIES } from '@/lib/dashboardQueries';
 import {
   describeCacheAge,
@@ -407,6 +408,22 @@ export default function HomeScreen() {
             once it knows there is nothing to show. See components/PromoBanner.tsx.
           */}
           <PromoBanner />
+
+          {/*
+            "Update ready — Restart", when a newer bundle is downloaded and waiting.
+
+            Renders nothing at all in the ordinary case, so it costs no layout. It exists because a
+            published update is applied only at the next COLD start — backgrounding and resuming is
+            not one — and nothing told the customer that. A change that had shipped, been published
+            and was sitting downloaded on the phone was reported as not having happened, which from
+            the outside is indistinguishable from the fix not working.
+
+            Below the balance rather than above it: this is a nicety, and the balance is why anybody
+            opens the app. On Home rather than in the root layout because an overlay at the root
+            would sit over every screen including a PIN keypad, and that keypad's last row has
+            already been covered twice by other means. See components/UpdateReadyNotice.tsx.
+          */}
+          <UpdateReadyNotice />
 
       {/* Quick actions — one row of four, expanding to all eight on request. */}
       <View style={styles.actions}>

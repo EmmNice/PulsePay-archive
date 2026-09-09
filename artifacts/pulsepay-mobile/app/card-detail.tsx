@@ -225,6 +225,7 @@ export default function CardDetailScreen() {
   const fundAmountValid =
     Number.isFinite(fundNgn) && fundNgn > 0 && (!isUsd || (!!fxQ.data && !!fundPreview?.acceptable));
 
+
   const refreshCard = async () => {
     await queryClient.invalidateQueries({ queryKey: ['cards'] });
     await queryClient.invalidateQueries({ queryKey: ['wallet'] });
@@ -436,9 +437,10 @@ export default function CardDetailScreen() {
               tone: 'info',
               title: 'Withdrawal on its way',
               message:
-                `We've asked your card issuer to release ${formatCardAmount(amount, card?.currency ?? 'USD')}.` +
-                (naira ? ` ${naira} will land in your wallet once they confirm` : ' Your wallet will be credited once they confirm') +
-                ' — usually within a few minutes. Your card balance already reflects it.',
+                `We're moving ${formatCardAmount(amount, card?.currency ?? 'USD')} off your card.` +
+                (naira ? ` ${naira} will land in your wallet shortly` : ' Your wallet will be credited shortly') +
+                ' — usually within a few minutes. Your card balance is already updated, and we\'ll ' +
+                'notify you the moment the money arrives.',
             }
           : {
               tone: 'success',
@@ -573,12 +575,12 @@ export default function CardDetailScreen() {
             stopped for certain, terminating is the action that cannot half-apply.
           */
           message: freezing
-            ? "We've blocked this card inside PulsePay straight away, and we've asked your card " +
-              'issuer to freeze it. Their confirmation is still outstanding, so treat the card as ' +
-              'still chargeable until this screen shows Frozen. If you need it stopped for ' +
-              'certain, delete the card instead.'
-            : "We've asked your card issuer to release this card. It is not confirmed yet — " +
-              'reopen this screen in a moment and it will be settled.',
+            ? 'This card is blocked inside PulsePay straight away. The freeze is still being ' +
+              'applied on the card network, so treat the card as ' +
+              'still chargeable until this screen shows Frozen. ' +
+              'If you need it stopped for certain, delete the card instead.'
+            : 'We\'re unfreezing this card. It is not confirmed yet — reopen this screen in a ' +
+              'moment and it will be settled.',
         });
         return;
       }
@@ -658,7 +660,7 @@ export default function CardDetailScreen() {
         title: 'Card PIN set',
         message: atIssuer
           ? 'Use this PIN for ATM, POS and online card payments. It is separate from your PulsePay transaction PIN.'
-          : "This PIN secures card actions inside PulsePay. Your card issuer doesn't hold a PIN for this card type, so a card machine won't ask for it. It is separate from your PulsePay transaction PIN.",
+          : "This PIN secures card actions inside PulsePay. This card type doesn't use a PIN at cash machines or card terminals, so you won't be asked for it there. It is separate from your PulsePay transaction PIN.",
       });
     } catch (err: any) {
       if (handlePinFailure(err)) return;
@@ -693,7 +695,7 @@ export default function CardDetailScreen() {
       setDialog({
         tone: 'success',
         title: 'Card terminated',
-        message: 'The card was permanently cancelled with the issuer and can no longer be used.',
+        message: 'The card was permanently cancelled and can no longer be used.',
         actions: [{ label: 'Done', onPress: () => router.replace('/(tabs)/cards') }],
       });
     } catch (err: any) {
@@ -820,6 +822,30 @@ export default function CardDetailScreen() {
   const balance = card ? (typeof card.balance === 'string' ? parseFloat(card.balance) : card.balance) : 0;
   const last4 = (card?.maskedNumber ?? '').replace(/\D/g, '').slice(-4) || '••••';
 
+  /**
+   * The same thing for a withdrawal, which had no equivalent — so its Continue button had no
+   * `disabled` prop while funding's did.
+   *
+   * ## Why the unknown-minimum case returns true
+   *
+   * `minimumUsd` comes from the preview, and the preview is only fetched once an amount has been
+   * typed. Treating "not loaded yet" as invalid would grey out the button in the ordinary case of a
+   * customer who has typed a perfectly good amount a moment before the request lands — a button that
+   * flickers between disabled and enabled while somebody types is worse than one that is
+   * occasionally optimistic.
+   *
+   * So the rule is: block what we KNOW is too small, and let the server refuse what we cannot yet
+   * judge. `onPress` keeps its own copy of the check for that second case.
+   *
+   * `meetsMinimum` is preferred over comparing against `minimumUsd` ourselves where the server has
+   * supplied it — it is the same decision made once, on the side that owns the number.
+   */
+  const withdrawAmountAcceptable =
+    Number.isFinite(withdrawAmountNum) &&
+    withdrawAmountNum > 0 &&
+    withdrawAmountNum <= balance &&
+    withdrawPreview.data?.meetsMinimum !== false;
+
   /*
    * ── Card state, read off the server's derived field ────────────────────────
    *
@@ -896,6 +922,22 @@ export default function CardDetailScreen() {
     'terminate-pin': 'Terminate Card',
   };
   const headerTitle = HEADER_TITLES[mode];
+
+  /**
+   * True while a `PinStepUp` is on screen, so the ScrollView can hand it the whole viewport.
+   *
+   * Derived from the mode rather than tracked in its own state: every PIN mode is named `*-pin`
+   * except the card-PIN flow, whose LAST step authorises with the transaction PIN while its earlier
+   * steps are a `PinPad` choosing a new POS PIN. A separate boolean would be one more thing to keep
+   * in sync with `setMode`, and forgetting it would silently restore the old top-aligned layout on
+   * one screen — which is precisely how this defect survived five fixes.
+   *
+   * The card-PIN CHOOSING steps are deliberately excluded. They are a form field, not an
+   * authorisation: the customer is picking a secret, not approving a debit, and `PinPad` is the
+   * right control for that. Only the step that asks for the transaction PIN becomes a sheet.
+   */
+  const isPinStep =
+    mode.endsWith('-pin') && !(mode === 'card-pin' && cardPinStep !== 'authorise');
 
   /** Abandon the card-PIN flow outright, discarding the chosen PIN. */
   const discardCardPin = () => {
@@ -995,8 +1037,30 @@ export default function CardDetailScreen() {
         <View style={{ width: 32 }} />
       </View>
 
+      {/*
+        ── PIN STEPS GET THE WHOLE SCREEN ────────────────────────────────────────
+        
+        `PinStepUp` is a bottom-anchored sheet — the one a transfer asks in — and it anchors itself
+        with `flexGrow` on the space above the panel. That needs a parent with real height. A
+        ScrollView's content container has none: it collapses to the height of its children, so the
+        panel would sit directly under the summary in the middle of the screen, which is exactly the
+        old top-aligned layout the customer has now reported six times.
+        
+        `flexGrow: 1` on the content container gives the sheet the viewport to push against, and the
+        page padding is dropped so the panel reaches both edges the way `CheckoutSheet` does — its
+        own `paddingHorizontal: 20` supplies the inset, and 20 of page padding on top of that would
+        inset the panel from the screen edges and give away that it is not a real sheet.
+        
+        `paddingBottom` goes to 0 for the same reason: the panel reserves its own bottom clearance
+        from `useScreenLayout`, and adding the page's `insets.bottom + 32` underneath would lift the
+        keypad off the floor by an inch.
+      */}
       <ScrollView
-        contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + 32 }]}
+        contentContainerStyle={[
+          styles.content,
+          { paddingBottom: insets.bottom + 32 },
+          isPinStep && styles.pinStepContent,
+        ]}
         showsVerticalScrollIndicator={false}
         keyboardShouldPersistTaps="handled"
       >
@@ -1492,8 +1556,8 @@ export default function CardDetailScreen() {
                   >
                     <Feather name="info" size={15} color={colors.warning} />
                     <Text style={[styles.noticeText, { color: colors.warning }]}>
-                      Your card provider won't move less than $
-                      {withdrawPreview.data.minimumUsd.toFixed(2)} off a card
+                      The smallest amount you can move off a card is $
+                      {withdrawPreview.data.minimumUsd.toFixed(2)}
                       {balance < withdrawPreview.data.minimumUsd
                         ? `, and this card holds ${formatCardAmount(balance, 'USD')}. Add funds first.`
                         : '.'}
@@ -1548,6 +1612,24 @@ export default function CardDetailScreen() {
                   title="Continue"
                   variant="outline"
                   size="lg"
+                  /*
+                   * ── DISABLED, not merely refused on tap ───────────────────────────────────
+                   *
+                   * This had no `disabled` prop at all. The minimum was enforced inside `onPress`,
+                   * so with $0.50 entered the screen showed a red "the smallest amount you can move
+                   * off a card is $1.00" AND a fully lit Continue button directly beneath it. The
+                   * customer taps a live-looking button and the same error re-appears; nothing about
+                   * the screen says which control is the one that is stuck.
+                   *
+                   * Reported as "I try to withdraw from my card to my wallet and it didn't go
+                   * through", with a screenshot of exactly that state.
+                   *
+                   * The `onPress` guards below are KEPT rather than replaced. They are the last line
+                   * for the case this expression cannot cover: if the preview has not loaded there is
+                   * no `minimumUsd` to compare against, so the button stays enabled and the server's
+                   * refusal is the backstop. Two checks, one visible and one authoritative.
+                   */
+                  disabled={!withdrawAmountAcceptable}
                   onPress={() => {
                     const amount = parseFloat(withdrawAmount);
                     if (!Number.isFinite(amount) || amount <= 0) {
@@ -1555,12 +1637,12 @@ export default function CardDetailScreen() {
                       return;
                     }
                     /*
-                     * The issuer's floor, checked before the PIN rather than after it.
+                     * The floor, checked before the PIN rather than after it.
                      *
-                     * Swerv refuses anything under $1 off a card. Two live $0.50 attempts came
-                     * back "minimum withdrawal amount is 1 USD" — the reported "withdrawing from
-                     * your card is not working". The form accepted the amount, took the PIN, and
-                     * only then met a relayed provider error.
+                     * Anything under $1 is refused off a card. Two live $0.50 attempts came back
+                     * "minimum withdrawal amount is 1 USD" — the reported "withdrawing from your
+                     * card is not working". The form accepted the amount, took the PIN, and only
+                     * then met a relayed provider error.
                      *
                      * Stopping here means the customer is not asked to authorise something that
                      * cannot happen — and does not spend one of four PIN attempts on it. The
@@ -1635,7 +1717,7 @@ export default function CardDetailScreen() {
                     label={isFrozen ? 'Unfreeze Card' : 'Freeze Card'}
                     hint={
                       cardTransitioning
-                        ? 'Waiting on your card issuer — tap to try again'
+                        ? 'Still being applied — tap to try again'
                         : isFrozen
                           ? 'Re-enable your card for transactions'
                           : 'Temporarily block all transactions on this card'
@@ -1777,8 +1859,8 @@ export default function CardDetailScreen() {
                           title: 'Withdraw your balance first',
                           message:
                             `${label} still holds ${formatCardAmount(balance, card.currency)}.\n\n` +
-                            'Terminating does NOT move this money for you. The card is cancelled at ' +
-                            'the issuer and the balance can only be recovered by contacting support.\n\n' +
+                            'Terminating does NOT move this money for you. Once the card is ' +
+                            'cancelled the balance can only be recovered by contacting us.\n\n' +
                             'Withdraw it to your PulsePay wallet, then terminate.',
                           actions: [
                             { label: 'Cancel', quiet: true },
@@ -1795,7 +1877,7 @@ export default function CardDetailScreen() {
                         title: 'Terminate this card?',
                         message:
                           `${label}\nBalance: ${formatCardAmount(balance, card.currency)}\n\n` +
-                          'It will be cancelled with our card issuer and stop working immediately — ' +
+                          'It will be cancelled and stop working immediately — ' +
                           'including for any merchant that bills it on a subscription.\n\n' +
                           'This cannot be undone. A terminated card can never be reactivated, and you ' +
                           'will need to create a new one.',
@@ -1848,7 +1930,7 @@ export default function CardDetailScreen() {
                       */}
                       Your <Text style={{ fontFamily: 'PlusJakartaSans_700Bold' }}>Card PIN</Text>{' '}
                       {card.issuerHoldsPin === false
-                        ? "secures card actions inside PulsePay. Your card issuer doesn't hold a PIN for this card type, so a card machine won't ask for it."
+                        ? "secures card actions inside PulsePay. This card type doesn't use a PIN at cash machines or card terminals, so you won't be asked for it there."
                         : 'is for shop, POS and ATM payments.'}
                       {'\n'}
                       Your <Text style={{ fontFamily: 'PlusJakartaSans_700Bold' }}>Transaction PIN</Text>{' '}
@@ -2271,7 +2353,7 @@ export default function CardDetailScreen() {
                 <View style={[styles.notice, { backgroundColor: `${colors.destructive}14`, borderRadius: 14 }]}>
                   <Feather name="alert-triangle" size={16} color={colors.destructive} />
                   <Text style={[styles.noticeText, { color: colors.destructive }]}>
-                    This cancels the card with our issuer immediately and permanently. A terminated
+                    This cancels the card immediately and permanently. A terminated
                     card can never be reactivated.
                   </Text>
                 </View>
@@ -2501,6 +2583,13 @@ const styles = StyleSheet.create({
   back: { padding: 4 },
   headerTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 17 },
   content: { padding: 20, gap: 14 },
+  /*
+   * Applied on top of `content` for the PIN steps only. `flexGrow` is what lets the sheet anchor
+   * itself to the bottom; the zeroed padding lets the panel meet the screen edges. `gap: 0` because
+   * the sheet is the only child in every PIN step but two, and in those two the notice above it
+   * carries its own spacing.
+   */
+  pinStepContent: { flexGrow: 1, padding: 0, paddingBottom: 0, gap: 0 },
   h2: { fontFamily: 'Outfit_700Bold', fontSize: 21, letterSpacing: -0.3 },
   /*
    * The label that `FormInput` used to draw for the amount fields. `CurrencyInput` owns the

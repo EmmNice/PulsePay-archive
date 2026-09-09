@@ -241,7 +241,7 @@ export default function OnboardingProfileScreen() {
         title={editing ? 'Address and postcode' : 'About you'}
         subtitle={
           editing
-            ? 'Used for your card. Your postcode is what a card issuer checks.'
+            ? 'Used for your card. Your postcode is checked when a card is issued.'
             : 'Step 3 of 4 — required by Nigerian banking rules'
         }
       />

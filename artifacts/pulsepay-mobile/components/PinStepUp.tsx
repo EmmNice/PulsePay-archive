@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { ActivityIndicator, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { ActivityIndicator, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
 import { useScreenLayout } from '@/hooks/useScreenLayout';
@@ -55,7 +55,6 @@ export function PinStepUp({
   footer,
   biometricScope,
   onBiometricAuthorized,
-  presentation = 'inline',
   sheetContext = 'payment',
 }: {
   /**
@@ -105,34 +104,47 @@ export function PinStepUp({
    */
   onBiometricAuthorized?: (nonce: string) => void;
   /**
-   * How the prompt is laid out. `inline` (default) is the in-flow version the money screens
-   * use, where the PIN is one step of a screen the customer is already on.
+   * What this prompt is standing in front of.
    *
-   * ## Why `sheet` exists
+   * ## There is no longer a `presentation` prop
    *
-   * Reported three times, most recently as: *"for the card session pin … I don't [like] that UI,
-   * use the current pin flow that transfers and bill payments uses."*
+   * There was: `'inline' | 'sheet'`, defaulting to `inline` — a top-aligned version in the
+   * caller's scroll view, and a bottom-anchored panel in `CheckoutSheet`'s chrome. The same
+   * complaint has now been filed six times, and the last one settles it:
    *
-   * The first two attempts read that as a styling problem and fixed styling — `PinStepUp` was
-   * moved onto `PinKeypad`, then `PinKeypad` was changed to draw `CheckoutSheet`'s boxes. Both
-   * were correct and neither was the complaint. By then the boxes, the keys, the pressed state
-   * and the delete glyph were identical; `pinPromptsAreIdentical.test.ts` proves it.
+   * > "The pin is still inconsistent use the one thats on transfer for all pin on the platform"
    *
-   * What was still different was WHERE THE KEYPAD IS. A transfer or a bill asks for the PIN in a
-   * bottom sheet: the keys sit at the bottom of the screen, under the customer's thumb, in a
-   * rounded panel that reads as a distinct surface. The card gate rendered the same parts
-   * top-aligned in a full-screen scroll view, so the keypad finished around 60% down and left a
-   * large empty area beneath it. Same components, different object on screen — which is exactly
-   * the shape of the previous two misses, one level up.
+   * Every previous fix moved ONE caller onto `sheet` and left the default alone: the card gate,
+   * then the bill schedule. So the six PIN prompts in `app/card-detail.tsx` — fund, reveal,
+   * withdraw, card controls, card PIN and terminate — were all still `inline`, which is the
+   * screenshot that came back: a title card at the top, the keypad ending around 60% down, and a
+   * void beneath it. Fixing them one at a time had already failed five times, and a default that
+   * is wrong for every caller is not a default.
    *
-   * `sheet` anchors the whole prompt to the bottom in the same chrome `CheckoutSheet` uses. It is
-   * NOT a modal: the gate has to leave the tab bar tappable so a customer can navigate away
-   * instead of being trapped by a PIN they cannot remember. The chrome values are matched to
-   * `CheckoutSheet` deliberately rather than approximately, and the parity test compares them.
-   */
-  presentation?: 'inline' | 'sheet';
-  /**
-   * What the `sheet` presentation is standing in front of. Ignored by `inline`.
+   * So the option is gone rather than re-pointed. `sheet` is not the default now — it is the only
+   * layout, and the old appearance is unreachable rather than merely unused. An enum with one
+   * legitimate value is a prop that exists to be set wrongly.
+   *
+   * `sheetContext` remains, because it distinguishes two things that genuinely differ (see below).
+   * It does not reintroduce a choice about the SHAPE of the prompt.
+   *
+   * ## What the sheet is
+   *
+   * The keys sit at the bottom of the screen under the customer's thumb, in a rounded panel that
+   * reads as a distinct surface — the same chrome, radius, grabber and padding `CheckoutSheet`
+   * draws for a transfer or a bill. `pinPromptsAreIdentical.test.ts` compares them value by value
+   * rather than by eye, because "similar" is how this survived five fixes.
+   *
+   * It is deliberately NOT a `Modal`. A gate has to leave the tab bar tappable so a customer who
+   * cannot remember their PIN can navigate away instead of being trapped.
+   *
+   * ## Callers must give it height
+   *
+   * The panel is anchored by `flexGrow` on the space above it, so the prompt needs a parent with
+   * real height. Inside a `ScrollView` that means `contentContainerStyle` needs `flexGrow: 1`, or
+   * the container collapses to content height and the panel floats mid-screen — which is the old
+   * `inline` bug arriving through the back door. `app/card-detail.tsx` and `app/vault-detail.tsx`
+   * do exactly that for their PIN steps; `pinPromptsAreIdentical.test.ts` asserts it.
    *
    * ## Why a second axis instead of a second look
    *
@@ -427,9 +439,8 @@ export function PinStepUp({
   const sheetBottomInset =
     sheetContext === 'gate' ? tabBarClearance : bottomPad + SHEET_BOTTOM_BREATHING_ROOM;
 
-  if (presentation === 'sheet') {
-    return (
-      <View style={styles.sheetFill}>
+  return (
+    <View style={styles.sheetFill}>
         {/*
           ── The space above the panel ────────────────────────────────────────────
 
@@ -465,33 +476,27 @@ export function PinStepUp({
             },
           ]}
         >
-          <View style={[styles.grabber, { backgroundColor: colors.border }]} />
-          {reason}
-          {biometricRow}
-          {body}
-        </View>
+        <View style={[styles.grabber, { backgroundColor: colors.border }]} />
+        {reason}
+        {biometricRow}
+        {body}
       </View>
-    );
-  }
-
-  return (
-    <ScrollView
-      contentContainerStyle={styles.wrap}
-      keyboardShouldPersistTaps="handled"
-      showsVerticalScrollIndicator={false}
-    >
-      {reason}
-      {biometricRow}
-      {body}
-    </ScrollView>
+    </View>
   );
 }
 
+/*
+ * The `inline` branch that used to follow is gone: a `ScrollView` with `contentContainerStyle`
+ * `{ gap: 24, paddingBottom: 24 }` that laid the same parts out top-aligned. It was the DEFAULT, so
+ * every caller that did not opt into `sheet` got it — which after five rounds of fixing individual
+ * callers still meant all six PIN prompts in `app/card-detail.tsx`.
+ *
+ * Deleted rather than left unreferenced. An unused layout that the whole app used to render is the
+ * most likely thing in this file to come back by accident, and its `wrap` style went with it for the
+ * same reason.
+ */
+
 const styles = StyleSheet.create({
-  // 24px between each block, so the "Send ₦x to …" summary card and the PIN dots below it are
-  // clearly separated rather than crowding together at the moment the customer is concentrating
-  // on four digits.
-  wrap: { gap: 24, paddingBottom: 24 },
   /*
    * ── SHEET CHROME, COPIED FROM CheckoutSheet ─────────────────────────────────
    *

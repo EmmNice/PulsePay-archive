@@ -1,6 +1,8 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { AppState, type AppStateStatus } from 'react-native';
 import * as Updates from 'expo-updates';
+
+import { notifyUpdateReady } from '@/lib/updateReady';
 
 /**
  * Apply over-the-air updates while the app is running, instead of two cold starts later.
@@ -45,9 +47,36 @@ const FOREGROUND_CHECK_COOLDOWN_MS = 60_000;
  * Deferring costs nothing, because a fetched bundle is only ever applied at the NEXT cold
  * start (see the long note below on why this hook must never reload).
  */
-export function useOtaUpdates({ enabled = true }: { enabled?: boolean } = {}): void {
+export interface OtaUpdateState {
+  /**
+   * A newer bundle is downloaded and sitting on disk, waiting for a restart.
+   *
+   * ## Why this is returned rather than acted on
+   *
+   * The hook used to fetch silently and tell nobody, and `expo-updates` applies a fetched bundle
+   * only at the next COLD start. So the sequence for a customer was: open the app (downloads),
+   * keep using it (nothing changes), background it, come back (still nothing — resuming is not a
+   * cold start), and eventually fully kill and reopen it, at which point the update appears.
+   *
+   * Nothing in the app said any of that was happening. The reported symptom was simply "the
+   * subscription have not changed" about a change that had shipped, been published, and was sitting
+   * downloaded on the device — which is indistinguishable, from the outside, from the fix not
+   * working. It also cost a round trip of investigation on a bug that did not exist.
+   *
+   * Reloading automatically is NOT the answer and the long note below explains why at length: it
+   * tears down `/api/auth/me` mid-flight and reads as being logged out. The answer is to make the
+   * pending update VISIBLE and let the customer choose the moment. A restart somebody asked for is
+   * a different thing from one imposed on them.
+   */
+  updateReady: boolean;
+  /** Restart into the downloaded bundle. Only ever call this from an explicit customer action. */
+  applyUpdate: () => Promise<void>;
+}
+
+export function useOtaUpdates({ enabled = true }: { enabled?: boolean } = {}): OtaUpdateState {
   const checking = useRef(false);
   const lastCheck = useRef(0);
+  const [updateReady, setUpdateReady] = useState(false);
   /*
    * There is deliberately no `isLaunchCheck` ref any more.
    *
@@ -107,8 +136,20 @@ export function useOtaUpdates({ enabled = true }: { enabled?: boolean } = {}): v
       try {
         const result = await Updates.checkForUpdateAsync();
         if (result.isAvailable) {
-          // Downloaded and left for `expo-updates` to run at the next launch.
-          await Updates.fetchUpdateAsync();
+          /*
+           * Downloaded, then ANNOUNCED. `expo-updates` will run it at the next cold start on its
+           * own; `updateReady` is what lets the UI offer to bring that forward.
+           *
+           * `isNew` guards the flag rather than the fetch: a bundle already downloaded on a previous
+           * run returns `isNew: false`, and flipping the flag for it would offer a restart that
+           * changes nothing the customer can see.
+           */
+          const fetched = await Updates.fetchUpdateAsync();
+          if (fetched.isNew) {
+            setUpdateReady(true);
+            // And tell the Home tab, which is not a descendant of the layout this runs in.
+            notifyUpdateReady();
+          }
         }
       } catch {
         // Offline, mid-deploy, or the server briefly unreachable. The built-in
@@ -127,4 +168,30 @@ export function useOtaUpdates({ enabled = true }: { enabled?: boolean } = {}): v
     return () => sub.remove();
     // `enabled` flips once, from false to true, when the launch has settled.
   }, [enabled]);
+
+  return { updateReady, applyUpdate: applyPendingUpdate };
+}
+
+/**
+ * Restart into the downloaded bundle. The ONLY place `reloadAsync` is called, and only ever from an
+ * explicit customer action.
+ *
+ * Everything the long note above says about automatic reloads still holds — it is exactly why this is
+ * not called on launch or on foreground. What makes it safe here is consent and timing: the customer
+ * has tapped a prompt that says the app will restart, so a fresh `AppLockGate` or a re-run `initAuth`
+ * is an expected consequence rather than an unexplained logout.
+ *
+ * A standalone function rather than a hook member so `UpdateReadyNotice` can call it without
+ * mounting a second `useOtaUpdates` — two instances would each run their own check-and-fetch.
+ */
+export async function applyPendingUpdate(): Promise<void> {
+  try {
+    await Updates.reloadAsync();
+  } catch {
+    /*
+     * Nothing to do and nothing to say. A failed reload leaves the app exactly as it was, with the
+     * bundle still on disk, and `expo-updates` will apply it at the next cold start regardless — so
+     * the customer loses the immediacy, not the update.
+     */
+  }
 }

@@ -1,5 +1,5 @@
 import React from "react";
-import { Text, View } from "react-native";
+import { ScrollView, Text, View } from "react-native";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { CardItem } from "@/components/CardItem";
 import { PinStepUp } from "@/components/PinStepUp";
@@ -87,7 +87,6 @@ function PinGateScene() {
               title="Your cards are protected"
               summary="Enter your transaction PIN to see your card numbers, balances and spending controls."
               onComplete={() => {}}
-              presentation="sheet"
               sheetContext="gate"
             />
           </View>
@@ -114,6 +113,90 @@ function PinGateScene() {
         </View>
       </ThemeProvider>
     </SafeAreaProvider>
+  );
+}
+
+/**
+ * ── SCENE: the card-detail PIN step, inside its ScrollView ────────────────────
+ *
+ * The one scene that reproduces the SIXTH filing of the PIN complaint: "use the one thats on
+ * transfer for all pin on the platform". All six PIN prompts in `app/card-detail.tsx` were the
+ * top-aligned layout, because it was `PinStepUp`'s DEFAULT and the five previous fixes each moved
+ * one caller instead of the default.
+ *
+ * Removing the default is only half the fix, and this scene exists for the other half. `card-detail`
+ * renders inside a `ScrollView`, and a ScrollView's content container has no height of its own — it
+ * collapses to its children. A bottom sheet that anchors itself with `flexGrow` therefore does
+ * NOTHING in there: the panel sits directly beneath the summary, mid-screen, which is visually the
+ * very layout being removed. `contentContainerStyle: { flexGrow: 1 }` is what fixes it.
+ *
+ * That is a claim about a layout engine, not about source text, so it is rendered and measured
+ * rather than asserted. The scene mirrors card-detail exactly: a real header, the real ScrollView,
+ * and `pinStepContent` applied on top of the page padding the way the screen applies it.
+ */
+function CardPinStepScene() {
+  return (
+    <SafeAreaProvider initialMetrics={FRAME}>
+      <ThemeProvider>
+        <Label>Card withdraw PIN · inside card-detail&apos;s ScrollView · the sixth report</Label>
+        {/*
+          The body is a separate component because `useColors` reads `ThemeContext`, so it has to be
+          called BELOW the provider rather than in the scene that renders it.
+        */}
+        <CardPinStepBody />
+      </ThemeProvider>
+    </SafeAreaProvider>
+  );
+}
+
+function CardPinStepBody() {
+  const colors = useColors();
+  return (
+        <View
+          dataSet={{ harness: 'phone-frame' }}
+          style={{ width: PHONE.width, height: PHONE.height, position: 'relative', overflow: 'hidden' }}
+        >
+          <View style={{ flex: 1, backgroundColor: colors.background }}>
+            {/* card-detail's header, so the space the sheet has to fill is the real one. */}
+            <View
+              style={{
+                flexDirection: 'row',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                paddingTop: INSETS.top + 12,
+                paddingHorizontal: 16,
+                paddingBottom: 12,
+                borderBottomWidth: 1,
+                borderBottomColor: colors.border,
+              }}
+            >
+              <Feather name="arrow-left" size={22} color={colors.foreground} />
+              <Text style={{ fontFamily: 'Outfit_600SemiBold', fontSize: 16, color: colors.foreground }}>
+                Withdraw to Wallet
+              </Text>
+              <View style={{ width: 32 }} />
+            </View>
+
+            {/*
+              `styles.content` then `styles.pinStepContent`, in the order card-detail composes them.
+              Written out rather than imported because a screen's StyleSheet is private to it; the
+              VALUES are what matter and they are copied verbatim.
+            */}
+            <ScrollView
+              contentContainerStyle={[
+                { padding: 20, gap: 14, paddingBottom: INSETS.bottom + 32 },
+                { flexGrow: 1, padding: 0, paddingBottom: 0, gap: 0 },
+              ]}
+              showsVerticalScrollIndicator={false}
+            >
+              <PinStepUp
+                summary="Move $1.00 from your card ending 6637 to your wallet — ₦1,379.00."
+                onComplete={() => {}}
+                biometricScope="card_withdraw"
+              />
+            </ScrollView>
+          </View>
+        </View>
   );
 }
 
@@ -145,7 +228,6 @@ function PinPaymentScene() {
               summary="Repeat DStv DStv Padi every 2 weeks"
               note="First payment 23 September. Nothing is charged today."
               onComplete={() => {}}
-              presentation="sheet"
             />
           </View>
         </View>
@@ -324,6 +406,19 @@ export function Harness() {
       <div style={{ display: 'flex', flexDirection: 'row', alignItems: 'flex-start' }}>
         <PinPaymentScene />
         <PinGateScene />
+      </div>
+    );
+  }
+  /*
+   * The card PIN inside its ScrollView, next to the pushed-route payment PIN it must now match.
+   * If the ScrollView fix is wrong, the left frame's panel sits mid-screen and the right one does
+   * not — which is the entire complaint, visible in one image.
+   */
+  if (process.env.HARNESS_SCENE === 'pin-scrollview') {
+    return (
+      <div style={{ display: 'flex', flexDirection: 'row', alignItems: 'flex-start' }}>
+        <CardPinStepScene />
+        <PinPaymentScene />
       </div>
     );
   }

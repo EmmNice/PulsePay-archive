@@ -63,7 +63,16 @@ describe('the postcode is collected on the Tier 2 address step', () => {
   it('explains itself, because no Nigerian bank has ever asked for one', () => {
     const identity = read('app/kyc/identity.tsx');
     expect(identity).toMatch(/not your street/i);
-    expect(identity).toMatch(/card provider requires it/i);
+    /*
+     * The reason, in PulsePay's own voice.
+     *
+     * This asserted "card provider requires it". The requirement is real, but naming a supplier as
+     * the party imposing it was part of the reported "don't make us look like third party … use a
+     * tier one bank wording" — a bank states its own requirements. The property being tested is
+     * unchanged: the field must say WHY it is being asked for, because a Nigerian customer has no
+     * prior reason to expect a postcode. See `firstPersonBankVoice.test.ts`.
+     */
+    expect(identity).toMatch(/required to issue a card/i);
   });
 
   it('sends it OUTSIDE the 9PSB document bundle', () => {

@@ -527,7 +527,7 @@ export default function IdentityScreen() {
               onChangeText={(t) => set('postalCode', t.replace(/[^0-9]/g, '').slice(0, 6))}
               keyboardType="number-pad"
               maxLength={6}
-              help="Six digits, for your area — not your street. Your card provider requires it, so entering it now means you won't be asked again when you create a card."
+              help="Six digits, for your area — not your street. It's required to issue a card, so entering it now means you won't be asked again when you create one."
               error={err('postalCode')}
             />
             <FormInput

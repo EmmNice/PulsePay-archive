@@ -123,14 +123,48 @@ describe('the device id survives a reinstall', () => {
 describe('an OTA update does not restart the app under the customer', () => {
   const ota = code('hooks/useOtaUpdates.ts');
 
-  it('never calls reloadAsync', () => {
+  it('never restarts on its own — only when the customer asks', () => {
     /*
      * The reported "it logs me out when an update ships". `reloadAsync` at launch tore down the
      * JS context while `AuthContext.initAuth`'s GET /api/auth/me was in flight, and the fresh
      * mount re-armed `AppLockGate`, which fails closed. The customer saw the retry screen, the
      * biometric lock, or the login form — all of which read as a logout.
+     *
+     * ## Narrowed from "never calls reloadAsync"
+     *
+     * A blanket ban was the right first move and the wrong long-term rule, because it also banned
+     * the one restart that is safe — and the absence of that restart produced its own report: "the
+     * subscription have not changed", about a change that had shipped, been published, and was
+     * sitting downloaded on the phone. `expo-updates` applies a fetched bundle only at the next COLD
+     * start, resuming from background is not one, and nothing on screen said so. Invisible is
+     * indistinguishable from broken.
+     *
+     * What made the old call unsafe was that it was UNREQUESTED and badly timed, not the API. So the
+     * property is now stated precisely: the launch and foreground path must not restart the app, and
+     * `reloadAsync` may appear exactly once, in the exported function a customer's tap calls.
+     * `updateReady.test.ts` covers the prompt, the consent and the single-fire latch.
      */
-    expect(ota).not.toMatch(/reloadAsync/);
+    const runStart = ota.indexOf('const run = async ()');
+    const runEnd = ota.indexOf('void run();');
+    expect(runStart, 'the launch/foreground path has moved — re-check this assertion').toBeGreaterThan(-1);
+    expect(runEnd).toBeGreaterThan(runStart);
+    expect(
+      ota.slice(runStart, runEnd),
+      'the automatic path restarts the app — this is the "it logged me out" regression',
+    ).not.toMatch(/reloadAsync/);
+
+    expect((ota.match(/reloadAsync/g) ?? []).length, 'reloadAsync must exist in exactly one place').toBe(1);
+    expect(ota, 'the one call must be behind an explicitly-named, customer-invoked function').toMatch(
+      /export async function applyPendingUpdate/,
+    );
+  });
+
+  it('tells the customer a downloaded update is waiting', () => {
+    /*
+     * The other half. Downloading silently and applying at some future cold start is what made a
+     * shipped fix look like a fix that had not happened.
+     */
+    expect(ota).toMatch(/notifyUpdateReady\(\)/);
   });
 
   it('still downloads, so the update lands on the very next launch', () => {

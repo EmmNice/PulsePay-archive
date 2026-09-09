@@ -468,7 +468,6 @@ export default function ElectricityScreen() {
         onBiometricAuthorized={(nonce) => void submitSchedule(undefined, nonce)}
         error={scheduleError}
         loading={scheduling}
-        presentation="sheet"
       />
     );
   }
