@@ -101,6 +101,10 @@ export type ReadinessCheck =
   | "cardIssuing"
   | "flutterwave"
   | "flutterwaveWebhookSecret"
+  /** Card withdrawals settle from a webhook that fails closed without this secret. */
+  | "swervWebhookSecret"
+  /** Whether the provider base URLs are the real hosts, not sandboxes. Production only. */
+  | "providerHostsLive"
   | "email"
   | "inboundEmail"
   | "sms"
@@ -225,6 +229,67 @@ export const READINESS_IMPACT: Record<ReadinessCheck, CheckImpact> = {
   flutterwaveWebhookSecret: {
     envVars: ["FLW_SECRET_HASH"],
     breaks: "Flutterwave webhooks are rejected, so card funding never settles.",
+    blocking: true,
+  },
+  /**
+   * The Swerv counterpart, which was missing — and its absence is why a real incident could not
+   * be diagnosed from outside the container.
+   *
+   * A customer withdrew $1.00 from a USD card to their wallet. The card was debited and the naira
+   * never arrived. Card withdrawals settle from the `card.transaction` webhook, and
+   * `verifySharedSecret` fails CLOSED: with `SWERV_WEBHOOK_SECRET` unset, `handleSwervWebhook`
+   * answers **401 to every delivery**, so no withdrawal can ever settle.
+   *
+   * `flutterwaveWebhookSecret` above has existed all along, with the reasoning spelled out — "card
+   * funding never settles". The identical failure on the withdrawal side had no check, so
+   * `/api/diag/readiness` reported a deployment where every card withdrawal was silently unsettleable
+   * as fully configured, `blockingCount: 0`. `PaymentConfig` does log a startup warning and exposes
+   * `swerv.webhookUnverifiable`, but a log line in a container nobody can read is not a diagnostic.
+   *
+   * Blocking, on the same grounds as its Flutterwave twin: money moves out of the customer's card and
+   * cannot be credited back to their wallet. That is worse than a feature being unavailable.
+   *
+   * `SWERV_WEBHOOK_SIGNING_KEY` is deliberately NOT required here. It is only used to verify the
+   * contactless-activation event, which moves no money; the shared secret is what gates settlement.
+   */
+  swervWebhookSecret: {
+    envVars: ["SWERV_WEBHOOK_SECRET"],
+    breaks:
+      "Swerv webhooks are rejected, so card withdrawals never settle — the card is debited and the wallet is never credited.",
+    blocking: true,
+  },
+  /**
+   * Whether the provider hosts this deployment talks to are the real ones.
+   *
+   * ## Why this is blocking rather than a warning
+   *
+   * It WAS only a warning: `providerUrlWarnings` has always reported "PSB_BASE_URL points at what
+   * looks like a sandbox or local host", and it was reported alongside `blockingCount: 0` and twenty
+   * checks all saying `configured: true`. A production deployment can therefore look entirely
+   * healthy while pointing at a sandbox — and on this platform that is not a degraded mode, it is a
+   * wrong one, in two compounding ways:
+   *
+   *   1. **Every price a customer sees is fabricated.** `billerCatalogue.ts` builds the entire
+   *      cable and electricity catalogue from 9PSB's VAS host, so the displayed price AND the price
+   *      the wallet is debited are whatever the sandbox says. Measured gap: 9PSB sandbox ₦19,000 vs
+   *      VTpass ₦7,900 for the same DStv Compact bouquet.
+   *   2. **The fallback cannot save it.** VTpass refuses any bouquet whose price differs from the
+   *      debit by more than ₦1, precisely so PulsePay can never debit for one package and vend
+   *      another. Fed a sandbox price, that guard refuses every real bouquet — so the vend fails at
+   *      9PSB and is then declined by the healthy provider too.
+   *
+   * The observable result is a 100% refund rate on cable with the platform reporting itself ready.
+   * `fabricatedDataSwitches` already treats "is anything here fake right now?" as a question that
+   * must be answerable in one unauthenticated request; a sandbox provider host is the same class of
+   * fact and was the one instance of it left as prose.
+   *
+   * Only blocking in production. A sandbox URL is the CORRECT configuration everywhere else, so the
+   * check passes outside production rather than nagging every developer.
+   */
+  providerHostsLive: {
+    envVars: ["PSB_BASE_URL", "PSB_VAS_BASE_URL", "SWERV_BASE_URL", "FLW_BASE_URL"],
+    breaks:
+      "A provider base URL points at a sandbox or plaintext host in production. Catalogue prices are fabricated and vends are refused, so bills are debited and refunded.",
     blocking: true,
   },
   /*
@@ -570,6 +635,25 @@ export function computeReadiness(env: NodeJS.ProcessEnv, flags: ProviderFlags): 
     cardIssuing: CARD_ISSUER_FLAGS.some((k) => flags[k]),
     flutterwave: flags.flutterwaveEnabled,
     flutterwaveWebhookSecret: !!env.FLW_SECRET_HASH,
+    swervWebhookSecret: !!env.SWERV_WEBHOOK_SECRET,
+    /*
+     * Production-only, and computed from the SAME function that produces the human-readable
+     * `providerUrlWarnings` list, so the boolean and the prose can never disagree — a report that
+     * printed a sandbox warning while its own check said "configured" would be worse than either
+     * alone.
+     *
+     * Production is decided from the passed `env` rather than the module-level `isProduction`, to keep
+     * this function pure over its argument the way every other check here is. `hostedDeployment` is
+     * included because Railway does not set NODE_ENV for you — `railway.toml` pins it now, and the
+     * platform marker is the backstop for a deployment where somebody has cleared it.
+     */
+    providerHostsLive: (() => {
+      const nodeEnv = (env.NODE_ENV ?? "").trim().toLowerCase();
+      const hosted = !!(env.RAILWAY_ENVIRONMENT || env.RAILWAY_SERVICE_ID || env.RAILWAY_PROJECT_ID);
+      const productionish = nodeEnv === "production" || (nodeEnv === "" && hosted);
+      if (!productionish) return true;
+      return providerUrlWarnings(env).length === 0;
+    })(),
     email: flags.emailConfigured,
     inboundEmail: flags.inboundEmailConfigured,
     sms: flags.smsConfigured,
