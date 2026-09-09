@@ -571,6 +571,13 @@ export default function CableScreen() {
           firstPaymentAt ? describeDate(firstPaymentAt) : describeFirstRenewal(new Date(), autoRenewFrequency)
         }. Nothing is charged today.`}
         onComplete={(pin) => void submitSchedule(pin)}
+        /*
+         * Back to the form, keeping the package and the cadence. This is a pushed route with no
+         * header, so before this the only way out of the PIN step on iOS was to kill the app —
+         * reported as "some pad no back arrow". Nothing has been charged yet at this point, so
+         * leaving is free.
+         */
+        onBack={() => setScheduleStep('idle')}
         biometricScope="transfer"
         onBiometricAuthorized={(nonce) => void submitSchedule(undefined, nonce)}
         error={scheduleError}

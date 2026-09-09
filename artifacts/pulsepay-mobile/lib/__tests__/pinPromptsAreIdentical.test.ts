@@ -284,6 +284,33 @@ describe('the header, and the way out on iOS', () => {
     );
   });
 
+  it('EVERY prompt a customer can back out of actually passes a handler', () => {
+    /*
+     * The assertion that was missing, and its absence is instructive. `PinPromptHeader` renders the
+     * arrow when `onBack` is supplied, and the tests above prove that thoroughly — but NO CALLER
+     * SUPPLIED IT. `PinStepUp` accepted the prop and every screen omitted it, so the arrow existed
+     * only in `CheckoutSheet` and the reported defect, "some pad no back arrow", survived a change
+     * whose entire purpose was to fix it.
+     *
+     * A capability with no caller is not a feature. This walks the screens instead of the component.
+     */
+    const callers = [
+      'app/card-detail.tsx',
+      'app/vault-detail.tsx',
+      'app/cable.tsx',
+      'app/electricity.tsx',
+    ] as const;
+    for (const screen of callers) {
+      const src = codeOnly(read(screen));
+      /* Every <PinStepUp ... /> block on the screen, so one wired site cannot cover an unwired one. */
+      const blocks = src.match(/<PinStepUp[\s\S]*?\/>/g) ?? [];
+      expect(blocks.length, `${screen} renders no PinStepUp`).toBeGreaterThan(0);
+      blocks.forEach((block, i) => {
+        expect(block, `${screen}: PinStepUp #${i + 1} has no way back`).toMatch(/onBack=\{/);
+      });
+    }
+  });
+
   it('the card gate deliberately has none', () => {
     /*
      * `SectionPinGate` has no previous step — its way out is the tab bar, which is why that prompt is

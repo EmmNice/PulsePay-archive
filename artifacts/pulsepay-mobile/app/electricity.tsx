@@ -465,6 +465,8 @@ export default function ElectricityScreen() {
           firstPaymentAt ? describeDate(firstPaymentAt) : describeFirstRenewal(new Date(), autoRenewFrequency)
         }. Nothing is charged today.`}
         onComplete={(pin) => void submitSchedule(pin)}
+        /* Back to the form, keeping the meter and the amount — see the same note in cable.tsx. */
+        onBack={() => setScheduleStep('idle')}
         biometricScope="transfer"
         onBiometricAuthorized={(nonce) => void submitSchedule(undefined, nonce)}
         error={scheduleError}
