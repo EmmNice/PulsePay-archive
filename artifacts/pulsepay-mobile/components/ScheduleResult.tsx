@@ -4,6 +4,7 @@ import { router } from 'expo-router';
 import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
 import { Button } from '@/components/Button';
+import { cadencePhrase, type AutoRenewFrequency } from '@/lib/autoRenew';
 
 /**
  * "It's scheduled, and you were not charged."
@@ -38,7 +39,7 @@ export function ScheduleResult({
   summary: string;
   amount: number;
   firstPayment: string;
-  cadence: 'weekly' | 'monthly';
+  cadence: AutoRenewFrequency;
 }) {
   const colors = useColors();
   const money = `\u20a6${amount.toLocaleString('en-NG', {
@@ -62,7 +63,7 @@ export function ScheduleResult({
         <Text style={[styles.body, { color: colors.mutedForeground }]}>
           We'll pay {money} for {summary} on{' '}
           <Text style={{ color: colors.foreground }}>{firstPayment}</Text>, and{' '}
-          {cadence === 'weekly' ? 'every week' : 'every month'} after that.
+          {cadencePhrase(cadence)} after that.
         </Text>
 
         {/*

@@ -1,8 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+  AUTO_RENEW_FREQUENCIES,
   AUTO_RENEW_SCHEDULABLE_KINDS,
   buildAutoRenewPayload,
+  cadencePhrase,
+  cadenceShort,
   createAutoRenewSubscription,
+  describeDate,
   describeFirstRenewal,
   firstRenewalDate,
 } from '../autoRenew';
@@ -336,5 +340,101 @@ describe('createAutoRenewSubscription', () => {
     expect(r.ok).toBe(false);
     expect((r as { reason: string }).reason).toBeTruthy();
     expect((r as { reason: string }).reason).toMatch(/payment went through/i);
+  });
+});
+
+
+/* ── Intervals between a week and a month, and a date the customer chooses ────── */
+
+describe('the intervals a bill actually falls on', () => {
+  /*
+   * Reported as: "why did you compulsory make subscription just a month, some people may want to set
+   * a few days before their current expires, weeks like 2 week 3 week."
+   *
+   * Nothing forced monthly. The server's `advanceDueDate` handled daily/weekly/monthly/yearly, the
+   * API contract allowed weekly/monthly/yearly, and the app offered weekly/monthly — so each layer
+   * was narrower than the one beneath it and the two intervals customers asked for existed nowhere.
+   */
+  it('offers four, shortest to longest', () => {
+    expect([...AUTO_RENEW_FREQUENCIES]).toEqual(['weekly', 'every_2_weeks', 'every_3_weeks', 'monthly']);
+  });
+
+  it('advances a day-based interval by whole days, with no month drift', () => {
+    /*
+     * "Every two weeks" means fourteen days to the person who chose it — 26 charges a year, always on
+     * the same weekday. Implementing it as half a month would drift the weekday and produce 24, which
+     * is a different commitment from the one they agreed to.
+     */
+    const from = new Date('2026-03-10T09:00:00Z');
+    expect(firstRenewalDate(from, 'every_2_weeks').toISOString().slice(0, 10)).toBe('2026-03-24');
+    expect(firstRenewalDate(from, 'every_3_weeks').toISOString().slice(0, 10)).toBe('2026-03-31');
+  });
+
+  it('rolls a day-based interval over a month end without clamping', () => {
+    // `setDate` past the end of the month rolls over correctly; only the monthly case needs clamping.
+    expect(firstRenewalDate(new Date('2026-01-25T09:00:00Z'), 'every_2_weeks').toISOString().slice(0, 10))
+      .toBe('2026-02-08');
+    expect(firstRenewalDate(new Date('2026-02-20T09:00:00Z'), 'every_3_weeks').toISOString().slice(0, 10))
+      .toBe('2026-03-13');
+  });
+
+  it('describes each one in words, from one place', () => {
+    /*
+     * One function rather than a ternary per screen. A ternary that knew only weekly and monthly is
+     * exactly how "every 2 weeks" rendered as "every month" on the button that authorises the debit.
+     */
+    expect(cadencePhrase('weekly')).toBe('every week');
+    expect(cadencePhrase('every_2_weeks')).toBe('every 2 weeks');
+    expect(cadencePhrase('every_3_weeks')).toBe('every 3 weeks');
+    expect(cadencePhrase('monthly')).toBe('every month');
+
+    expect(cadenceShort('weekly')).toBe('weekly');
+    expect(cadenceShort('every_2_weeks')).toBe('every 2 weeks');
+    expect(cadenceShort('monthly')).toBe('monthly');
+  });
+});
+
+describe('a first payment date the customer chooses', () => {
+  const base = {
+    billerKind: 'cable' as const,
+    name: 'DStv Padi',
+    amount: 4400,
+    frequency: 'monthly' as const,
+    params: { provider: 'DSTV', planName: 'padi', smartcardNumber: '1234567890' },
+    purchasedAt: new Date('2026-03-10T09:00:00Z'),
+  };
+
+  it('overrides the computed date', () => {
+    /*
+     * The commonest reason to schedule a bill: the current subscription expires on a particular day
+     * and the money should move shortly before it. Neither "today" nor "one interval from today" is
+     * that day, and the server has ALWAYS accepted a free nextPaymentDate — only the client insisted
+     * on computing it.
+     */
+    const chosen = new Date('2026-10-09T00:00:00Z');
+    const p = buildAutoRenewPayload({ ...base, firstPaymentAt: chosen })!;
+    expect(p.nextPaymentDate).toBe(chosen.toISOString());
+  });
+
+  it('falls back to the computed date when none is chosen', () => {
+    // Keeps every existing caller behaving exactly as before, which is what makes the picker additive.
+    const p = buildAutoRenewPayload({ ...base, firstPaymentAt: null })!;
+    expect(p.nextPaymentDate.slice(0, 10)).toBe('2026-04-10');
+    expect(buildAutoRenewPayload(base)!.nextPaymentDate.slice(0, 10)).toBe('2026-04-10');
+  });
+
+  it('still refuses a payload that cannot describe a renewal', () => {
+    // A chosen date does not rescue a missing amount or biller parameter.
+    expect(buildAutoRenewPayload({ ...base, amount: 0, firstPaymentAt: new Date() })).toBeNull();
+  });
+
+  it('formats a chosen date in Lagos time', () => {
+    /*
+     * 23:30 UTC on 8 October is already 00:30 on the 9th in Lagos. Rendered in UTC the customer would
+     * be told the 8th for a payment scheduled on the 9th — a date one day off, on the one figure they
+     * check against their own calendar.
+     */
+    expect(describeDate(new Date('2026-10-08T23:30:00Z'))).toBe('9 October');
+    expect(describeDate(new Date('2026-10-09T12:00:00Z'))).toBe('9 October');
   });
 });

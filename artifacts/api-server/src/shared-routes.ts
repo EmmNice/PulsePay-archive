@@ -233,7 +233,15 @@ export const api = {
          * repeated it every cycle.
          */
         amount: z.string().regex(/^\d+(\.\d{1,2})?$/),
-        frequency: z.enum(['weekly', 'monthly', 'yearly']),
+        /*
+         * Kept in step with SUPPORTED_FREQUENCIES in subscriptions/policy.ts, which is what
+         * `advanceDueDate` can actually advance. This enum used to be the narrower of the two, so
+         * `daily` was advanceable and unrequestable — and the two intervals customers asked for
+         * most, every two and every three weeks, existed nowhere.
+         *
+         * `yearly` stays even though no client offers it: existing rows carry it.
+         */
+        frequency: z.enum(['daily', 'weekly', 'every_2_weeks', 'every_3_weeks', 'monthly', 'yearly']),
         /*
          * The one field that decides whether the customer is charged NOW.
          *

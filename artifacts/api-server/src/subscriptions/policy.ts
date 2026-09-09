@@ -159,6 +159,27 @@ export function advanceDueDate(from: Date, frequency: string): Date {
     case "weekly":
       next.setUTCDate(next.getUTCDate() + 7);
       return next;
+    /*
+     * ── THE INTERVALS BETWEEN A WEEK AND A MONTH ──────────────────────────────
+     *
+     * Added because the offered set was `weekly | monthly` and a great many real bills sit between
+     * the two. Reported as: "some people may want to set a few days before their current expires,
+     * weeks like 2 week 3 week."
+     *
+     * Expressed in DAYS rather than as fractions of a month, deliberately. "Every two weeks" means
+     * fourteen days to the person who chose it — 26 charges a year, always on the same weekday.
+     * Implementing it as "half a month" would drift the weekday and produce 24, which is a different
+     * commitment from the one they agreed to.
+     *
+     * `setUTCDate` past the end of the month rolls over correctly, so no clamping is needed here —
+     * unlike the monthly case, which has to survive 31 January.
+     */
+    case "every_2_weeks":
+      next.setUTCDate(next.getUTCDate() + 14);
+      return next;
+    case "every_3_weeks":
+      next.setUTCDate(next.getUTCDate() + 21);
+      return next;
     case "monthly":
       next.setUTCMonth(next.getUTCMonth() + 1);
       return next;
@@ -181,7 +202,25 @@ export function advanceDueDate(from: Date, frequency: string): Date {
 export const PRE_DEBIT_WARNING_HOURS = 24;
 
 /** Frequencies the biller can advance. Used to validate at creation time. */
-export const SUPPORTED_FREQUENCIES = ["daily", "weekly", "monthly", "yearly"] as const;
+/**
+ * Every interval the biller can advance.
+ *
+ * Ordered shortest to longest, which is also the order the apps render them — a list that runs
+ * `daily, monthly, weekly` invites somebody to pick the wrong one at a glance.
+ *
+ * `every_2_weeks` and `every_3_weeks` are named by their length rather than as "fortnightly" and
+ * "triweekly": the first is unfamiliar to plenty of customers and the second is genuinely ambiguous
+ * (three times a week, or once every three weeks?). An identifier that appears in logs, in an admin
+ * screen and in a support conversation is worth spelling out.
+ */
+export const SUPPORTED_FREQUENCIES = [
+  "daily",
+  "weekly",
+  "every_2_weeks",
+  "every_3_weeks",
+  "monthly",
+  "yearly",
+] as const;
 
 export function isSupportedFrequency(value: string): boolean {
   return (SUPPORTED_FREQUENCIES as readonly string[]).includes(value);

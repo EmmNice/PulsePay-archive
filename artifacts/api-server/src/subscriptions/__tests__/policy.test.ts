@@ -173,3 +173,47 @@ describe("advancing the due date", () => {
     expect(isSupportedFrequency("fortnightly")).toBe(false);
   });
 });
+
+/* ── The intervals between a week and a month ─────────────────────────────────── */
+
+describe("every_2_weeks and every_3_weeks", () => {
+  /*
+   * Added because the offered set was weekly|monthly and plenty of real bills sit between them.
+   * Reported as: "some people may want to set a few days before their current expires, weeks like
+   * 2 week 3 week."
+   */
+  it("advances by whole days, so the weekday never drifts", () => {
+    /*
+     * Expressed in days rather than as a fraction of a month, deliberately. "Every two weeks" means
+     * fourteen days to whoever chose it — 26 charges a year on the same weekday. Half a month would
+     * drift the weekday and produce 24, which is a different commitment.
+     */
+    const from = new Date("2026-03-10T00:00:00.000Z");
+    expect(advanceDueDate(from, "every_2_weeks").toISOString()).toBe("2026-03-24T00:00:00.000Z");
+    expect(advanceDueDate(from, "every_3_weeks").toISOString()).toBe("2026-03-31T00:00:00.000Z");
+  });
+
+  it("rolls over a month end and a year end", () => {
+    expect(advanceDueDate(new Date("2026-01-25T00:00:00.000Z"), "every_2_weeks").toISOString())
+      .toBe("2026-02-08T00:00:00.000Z");
+    expect(advanceDueDate(new Date("2026-12-20T00:00:00.000Z"), "every_3_weeks").toISOString())
+      .toBe("2027-01-10T00:00:00.000Z");
+  });
+
+  it("is accepted by the frequency guard", () => {
+    /*
+     * The guard and advanceDueDate must agree exactly. An interval advanceDueDate can handle but the
+     * guard rejects is unrequestable; one the guard accepts and advanceDueDate cannot handle leaves
+     * the row permanently due, which is the defect that re-charged a subscription on every pass.
+     */
+    for (const f of SUPPORTED_FREQUENCIES) {
+      expect(isSupportedFrequency(f), f).toBe(true);
+      expect(() => advanceDueDate(new Date("2026-03-10T00:00:00.000Z"), f), f).not.toThrow();
+    }
+  });
+
+  it("still throws on an interval nobody can advance", () => {
+    // Silently returning the date unchanged is what left a row permanently due.
+    expect(() => advanceDueDate(new Date(), "every_5_weeks")).toThrow();
+  });
+});

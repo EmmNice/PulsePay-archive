@@ -18,7 +18,26 @@
  * month from now" without being told.
  */
 
-export type AutoRenewFrequency = 'weekly' | 'monthly';
+/**
+ * The intervals the auto-renew toggle offers.
+ *
+ * A subset of the server's `SUPPORTED_FREQUENCIES`: `daily` and `yearly` are advanceable and
+ * readable, but neither is an interval a cable bouquet or a meter top-up actually falls on, and
+ * offering six chips where four will do makes the common choice harder to find.
+ *
+ * The two middle values were the reported gap — "some people may want to set a few days before
+ * their current expires, weeks like 2 week 3 week."
+ */
+export const AUTO_RENEW_FREQUENCIES = ['weekly', 'every_2_weeks', 'every_3_weeks', 'monthly'] as const;
+
+export type AutoRenewFrequency = (typeof AUTO_RENEW_FREQUENCIES)[number];
+
+/** How many whole days each interval covers, for the ones that are a fixed number of days. */
+const INTERVAL_DAYS: Partial<Record<AutoRenewFrequency, number>> = {
+  weekly: 7,
+  every_2_weeks: 14,
+  every_3_weeks: 21,
+};
 
 /**
  * Whether the first payment is taken today or on the first renewal date.
@@ -57,6 +76,32 @@ export interface AutoRenewPayload {
 }
 
 /**
+ * The interval as a phrase that completes "we'll debit ₦X …".
+ *
+ * One function rather than a ternary at each call site: there are four intervals now and three
+ * screens that describe them, and a ternary that only knew about two is exactly how "every 2 weeks"
+ * would have rendered as "every month" on the confirmation while the schedule was correct.
+ */
+export function cadencePhrase(frequency: AutoRenewFrequency): string {
+  switch (frequency) {
+    case 'weekly':
+      return 'every week';
+    case 'every_2_weeks':
+      return 'every 2 weeks';
+    case 'every_3_weeks':
+      return 'every 3 weeks';
+    case 'monthly':
+    default:
+      return 'every month';
+  }
+}
+
+/** The short form for a button — "weekly", "every 2 weeks", "monthly". */
+export function cadenceShort(frequency: AutoRenewFrequency): string {
+  return frequency === 'monthly' ? 'monthly' : cadencePhrase(frequency).replace('every week', 'weekly');
+}
+
+/**
  * The next due date, one interval after the purchase just made.
  *
  * Month arithmetic is deliberately clamped rather than allowed to roll over: adding a month
@@ -65,8 +110,14 @@ export interface AutoRenewPayload {
  */
 export function firstRenewalDate(from: Date, frequency: AutoRenewFrequency): Date {
   const d = new Date(from.getTime());
-  if (frequency === 'weekly') {
-    d.setDate(d.getDate() + 7);
+
+  /*
+   * The day-based intervals, which need no clamping: `setDate` past the end of a month rolls over
+   * correctly. Only the monthly case below can overflow a short month.
+   */
+  const days = INTERVAL_DAYS[frequency];
+  if (days !== undefined) {
+    d.setDate(d.getDate() + days);
     return d;
   }
   const day = d.getDate();
@@ -96,6 +147,20 @@ export function buildAutoRenewPayload(input: {
   params: Record<string, string | null | undefined>;
   /** The moment of the purchase this renewal follows. */
   purchasedAt?: Date;
+  /**
+   * An explicit first payment date, chosen by the customer, which overrides the computed one.
+   *
+   * ## Why this exists
+   *
+   * The first date used to be derived entirely from the interval — one week or one month after the
+   * purchase — and that is wrong for the commonest reason anyone schedules a bill: their current
+   * subscription expires on a particular day and they want the money to move shortly before it.
+   * Reported as "some people may want to set a few days before their current expires".
+   *
+   * The server has always accepted a free `nextPaymentDate`; only the client insisted on computing
+   * it. So this is the field that was missing rather than a capability that had to be built.
+   */
+  firstPaymentAt?: Date | null;
 }): AutoRenewPayload | null {
   if (!Number.isFinite(input.amount) || input.amount <= 0) return null;
   const name = input.name.trim();
@@ -139,7 +204,14 @@ export function buildAutoRenewPayload(input: {
     // Two decimals as a string — the create route's regex is `^\d+(\.\d{1,2})?$`.
     amount: input.amount.toFixed(2),
     frequency: input.frequency,
-    nextPaymentDate: firstRenewalDate(input.purchasedAt ?? new Date(), input.frequency).toISOString(),
+    /*
+     * The customer's chosen date wins. Falling back to the computed one keeps every existing caller
+     * behaving exactly as before, which is what makes the picker additive rather than a change to
+     * the flows that do not use it.
+     */
+    nextPaymentDate: (
+      input.firstPaymentAt ?? firstRenewalDate(input.purchasedAt ?? new Date(), input.frequency)
+    ).toISOString(),
     billerKind: input.billerKind,
     billerParams: params,
   };
@@ -176,6 +248,17 @@ export function describeFirstRenewal(from: Date, frequency: AutoRenewFrequency):
   });
 }
 
+
+/**
+ * A date as a person reads it — "12 October". Lagos time, like `describeFirstRenewal`.
+ *
+ * Separate from `describeFirstRenewal` because that one COMPUTES a date from an interval and this one
+ * merely formats a date somebody already chose. Collapsing them would mean passing a frequency in
+ * order to format a date the frequency has nothing to do with.
+ */
+export function describeDate(date: Date): string {
+  return date.toLocaleDateString('en-NG', { day: 'numeric', month: 'long', timeZone: 'Africa/Lagos' });
+}
 
 /**
  * Create the subscription behind the auto-renew toggle, WITH the authorisation the create

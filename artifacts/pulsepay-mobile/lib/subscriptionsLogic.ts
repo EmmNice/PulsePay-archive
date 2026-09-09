@@ -8,7 +8,13 @@
  * never leaves on a request the server would have rejected.
  */
 
-export type SubscriptionFrequency = 'weekly' | 'monthly' | 'yearly';
+export type SubscriptionFrequency =
+  | 'daily'
+  | 'weekly'
+  | 'every_2_weeks'
+  | 'every_3_weeks'
+  | 'monthly'
+  | 'yearly';
 
 /**
  * Mirrors `SUBSCRIPTION_STATUS` in the server's `subscriptions/policy.ts`.
@@ -44,10 +50,30 @@ export interface BillingAttempt {
   at: string;
 }
 
-export const SUPPORTED_FREQUENCIES: SubscriptionFrequency[] = ['weekly', 'monthly', 'yearly'];
+/*
+ * Mirrors SUPPORTED_FREQUENCIES in api-server/src/subscriptions/policy.ts, shortest to longest.
+ * `daily` and `yearly` are readable here — existing rows can carry them — but the auto-renew
+ * toggle offers only the middle four, which are the ones a bill actually falls on.
+ */
+export const SUPPORTED_FREQUENCIES: SubscriptionFrequency[] = [
+  'daily',
+  'weekly',
+  'every_2_weeks',
+  'every_3_weeks',
+  'monthly',
+  'yearly',
+];
 
 export const FREQUENCY_LABELS: Record<SubscriptionFrequency, string> = {
+  daily: 'Daily',
   weekly: 'Weekly',
+  /*
+   * "Every 2 weeks", not "Fortnightly". The identifier is spelled out for the same reason on the
+   * server: a customer reading a subscription list should not have to know an unusual word, and
+   * "triweekly" is genuinely ambiguous about whether it means three times a week.
+   */
+  every_2_weeks: 'Every 2 weeks',
+  every_3_weeks: 'Every 3 weeks',
   monthly: 'Monthly',
   yearly: 'Yearly',
 };
