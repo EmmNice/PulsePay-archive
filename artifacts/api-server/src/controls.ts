@@ -13,6 +13,18 @@ export interface BankControlDefaults {
   electricity_enabled: boolean;
   cable_enabled: boolean;
   virtual_cards_enabled: boolean;
+  /**
+   * NGN card top-ups and withdrawals. **Defaults to false — this is a containment flag.**
+   *
+   * Naira card funding never reached the issuer: it debited the wallet and incremented
+   * `virtual_cards.balance`, a figure Swerv never stood behind. See
+   * `cards/ngnContainment.ts` and docs/incident-2026-09-09-ngn-card-unbacked-balance.md.
+   *
+   * Do not set this true to "unblock a customer". Flipping it re-opens the defect —
+   * NGN funding has to reach the issuer, or be redesigned as an explicitly separate
+   * product that does not present an issuer-backed card balance, before it means anything.
+   */
+  ngn_card_money_movement_enabled: boolean;
   vault_enabled: boolean;
   wallet_funding_enabled: boolean;
   maintenance_mode: boolean;
@@ -149,6 +161,12 @@ const DEFAULTS: BankControlDefaults = {
   electricity_enabled: true,
   cable_enabled: true,
   virtual_cards_enabled: true,
+  /*
+   * CLOSED by default. A containment flag that defaults open protects only the
+   * deployments where somebody remembered to close it. Same reasoning as
+   * `referral_auto_payout` below: money does not move without an operator opting in.
+   */
+  ngn_card_money_movement_enabled: false,
   vault_enabled: true,
   wallet_funding_enabled: true,
   maintenance_mode: false,

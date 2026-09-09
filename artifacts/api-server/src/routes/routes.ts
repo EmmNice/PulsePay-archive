@@ -206,6 +206,11 @@ import {
   logInboundWebhookStatus,
 } from "../webhooks/registry";
 import { getControlBool, getControlNumber, seedDefaultControls, isControlKey, validateControlValue, CONTROL_KEYS } from "../controls";
+import {
+  NGN_CARD_MOVEMENT_CONTROL,
+  NGN_CARD_MOVEMENT_HTTP_STATUS,
+  ngnCardMovementRefusal,
+} from "../cards/ngnContainment";
 import { applyTransferFee, previewTransferFee, getPricingTiers, seedDefaultPricingTiers, auditPricingTiers, logPricingTierAudit } from "../pricing";
 import { computeInboundFee, computeUtilityConvenienceFee, computeKycLookupFee } from "../fees";
 import { internalError } from "../http-errors";
@@ -12972,6 +12977,27 @@ export async function registerRoutes(
       const wallet = await getOrCreateWallet(userId);
 
       if (card.currency === "NGN") {
+        /*
+         * CONTAINMENT — refused before the wallet is touched.
+         *
+         * NGN card funding does not reach the issuer. `fundCardNgn` makes no provider call,
+         * so everything below this point debits a customer and credits a number Swerv does
+         * not stand behind. Proven for card_nHfPo6M13UmSuaT7hR8f, where the issuer reports
+         * `total_funded: 1` against a ₦2,999 card ledger — see
+         * docs/incident-2026-09-09-ngn-card-unbacked-balance.md.
+         *
+         * The currency comes from the CARD row, never from the request body: a
+         * client-supplied currency would let a caller relabel a naira card and walk through
+         * the gate. Placed before `debitWallet` so a refusal costs the customer nothing.
+         */
+        const ngnRefusal = ngnCardMovementRefusal({
+          currency: card.currency,
+          enabled: await getControlBool(NGN_CARD_MOVEMENT_CONTROL),
+        });
+        if (ngnRefusal) {
+          res.status(NGN_CARD_MOVEMENT_HTTP_STATUS).json(ngnRefusal);
+          return;
+        }
         // NGN card: fund 1:1 from wallet
         const { amountNgn: credited } = await cardAdapter.fundCardNgn({ cardId, amountNgn: requestedFundNgn });
         await storage.debitWallet(wallet.id, credited, `Fund NGN card ···${card.maskedNumber?.slice(-4)}`, "card_funding", { enforceLimitsForUserId: userId });
@@ -13554,6 +13580,17 @@ export async function registerRoutes(
             return;
           case "INSUFFICIENT_CARD_BALANCE":
             res.status(400).json({ message: "Insufficient card balance" });
+            return;
+          case "NGN_CARD_MOVEMENT_DISABLED":
+            /*
+             * 503, the same status and the same body the funding route returns. The
+             * capability is withdrawn, not the request malformed, and a customer who tries
+             * both screens must get one answer rather than two.
+             */
+            res.status(NGN_CARD_MOVEMENT_HTTP_STATUS).json({
+              code: result.failure.code,
+              message: result.failure.message,
+            });
             return;
           case "ISSUER_REFUSED":
             res.status(502).json({ code: "ISSUER_REFUSED", message: result.failure.message });

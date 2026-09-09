@@ -88,6 +88,15 @@ export const CONTROL_GROUPS: ControlGroup[] = [
         effect: "Off: cable subscriptions are refused before any debit." },
       { key: "virtual_cards_enabled", label: "Virtual cards", type: "boolean", fallback: true, destructive: true,
         effect: "Off: no new cards can be created. Cards already issued keep working." },
+      /*
+       * The only switch in this panel that ships OFF, and the only one an operator should
+       * not turn on to unblock a customer. Naira card funding never reached the issuer —
+       * it debited the wallet and credited a figure the card provider does not hold — so
+       * turning this on re-opens a defect that costs customers money. See
+       * docs/incident-2026-09-09-ngn-card-unbacked-balance.md.
+       */
+      { key: "ngn_card_money_movement_enabled", label: "Naira card top-ups and withdrawals", type: "boolean", fallback: false, destructive: true,
+        effect: "OFF while the naira card funding path is being rebuilt — money moved on it was not held by the card provider. Cards stay viewable and can still be frozen. Do not turn this on to unblock a customer: it restores the fault." },
       { key: "vault_enabled", label: "Pulse Vault", type: "boolean", fallback: true, destructive: true,
         effect: "Off: no new vaults. Existing vaults still mature and can still be withdrawn — never trap a customer's savings." },
     ],
