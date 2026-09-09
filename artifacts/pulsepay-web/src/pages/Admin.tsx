@@ -11,6 +11,7 @@ import { SecurityEventLog, type SecurityEventSummary } from "@/components/admin/
 import { ProfileChangeQueue } from "@/components/admin/ProfileChangeQueue";
 import { BillReconciliationQueue } from "@/components/admin/BillReconciliationQueue";
 import { CardWithdrawalReviewQueue } from "@/components/admin/CardWithdrawalReviewQueue";
+import { InboundFundingReconciliation } from "@/components/admin/InboundFundingReconciliation";
 import { LimitUpgradeQueue } from "@/components/admin/LimitUpgradeQueue";
 import { AdminStaffRoll } from "@/components/admin/AdminStaffRoll";
 import { FraudQueue } from "@/components/admin/FraudQueue";
@@ -6307,6 +6308,20 @@ export default function Admin() {
               somebody noticing in the database. See components/admin/CardWithdrawalReviewQueue.tsx.
             */}
             <CardWithdrawalReviewQueue active={tab === "cards"} />
+
+            {/*
+              Money coming IN, checked against 9PSB's own ledger.
+
+              Placed beside the card-withdrawal queue because it answers the mirror-image question and
+              the same operators handle both: card withdrawals are "we debited the card, did the wallet
+              get credited?", this is "the bank says money arrived, did we credit it at all?".
+
+              Inbound funding had no reconciliation of any kind — a lost webhook meant money in the
+              customer's 9PSB wallet, absent from our ledger, discovered by nobody. 9PSB's authoritative
+              list was already implemented and had zero callers. See
+              components/admin/InboundFundingReconciliation.tsx for why it reports and does not credit.
+            */}
+            <InboundFundingReconciliation active={tab === "cards"} />
 
             <div>
               <h2 className="text-lg font-bold text-foreground">USD Card FX</h2>

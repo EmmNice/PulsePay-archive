@@ -479,6 +479,8 @@ import * as cardWithdrawal from "../cards/withdrawal";
 import * as cardWithdrawalReconciler from "../cards/withdrawalReconciler";
 /* The pure matching rules, shared with the reconciler so the diagnostic cannot contradict it. */
 import * as issuerLedgerMatch from "../cards/issuerLedgerMatch";
+/* Inbound bank funding reconciliation — 9PSB's ledger versus ours. */
+import * as inboundFundingReconciler from "../inbound/fundingReconciler";
 import * as cardObligations from "../cards/obligations";
 import { enforceRecoveryRestriction } from "../cards/obligations";
 import { registerOnboardingRoutes, onboardingComplete, buildOnboardingStatus, isCurrentProviderAccount } from "../onboarding";
@@ -16158,6 +16160,50 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
     console.log("[CardWithdrawSweep] Started — checking every 15 minutes");
   })();
 
+  /**
+   * Inbound 9PSB funding reconciliation — the sweep this flow never had.
+   *
+   * ## Why it exists
+   *
+   * Every naira entering PulsePay by bank transfer depended on ONE inbound webhook. If that delivery
+   * was lost, rejected, or failed after 9PSB exhausted its ten retries, the money sat in the
+   * customer's 9PSB wallet, absent from our ledger, and nothing discovered it — no sweep, no report,
+   * no alert. `transactions.reconciliation_status` is written only by bill vends; the nightly
+   * reconciler reads Flutterwave rows and cannot compute amounts.
+   *
+   * 9PSB's own authoritative list was already available and had zero callers:
+   * `walletTransactions()` → `POST /api/v1/wallet_transactions`. Verified against the sandbox.
+   *
+   * ## It reports; it does not credit
+   *
+   * See the module docblock in `inbound/fundingReconciler.ts`. Crediting is only safe once a real
+   * sandbox inflow has proven which key on a `wallet_transactions` entry carries the same session
+   * reference the webhook path builds its idempotency marker from. Every sandbox account currently
+   * returns an empty list, so that key is an inference rather than a fact, and crediting on an
+   * inference is what this exercise exists to stop.
+   *
+   * Hourly rather than every 15 minutes: it costs one provider call per active account, and 9PSB's own
+   * retries cover the first several minutes. A lost credit is a serious problem discovered within the
+   * hour, not a race.
+   */
+  (function startInboundFundingReconciler() {
+    let running = false;
+    async function sweep(trigger: string): Promise<void> {
+      if (running) return;
+      running = true;
+      try {
+        await inboundFundingReconciler.reconcileInboundFunding();
+      } catch (err: any) {
+        console.error(`[InboundRecon] ${trigger} failed:`, err?.message ?? err);
+      } finally {
+        running = false;
+      }
+    }
+    void sweep("boot");
+    setInterval(() => void sweep("periodic"), 60 * 60 * 1000);
+    console.log("[InboundRecon] Started — comparing 9PSB's ledger against ours every hour");
+  })();
+
   // ── Card Maintenance Cron: recurring USD-card fee + non-payment pipeline ──────
 //
 // No figure in this banner. It said "$0.50/cycle" through two price changes ($1.50, then
@@ -25362,6 +25408,32 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
         issuer,
         verdict,
       });
+    } catch (e: any) {
+      return internalError(res, e);
+    }
+  });
+
+  /**
+   * GET /api/admin/inbound-funding/reconcile — ask 9PSB what landed, and compare.
+   *
+   * Read-only and credits nothing: it lists inbound credits 9PSB reports that PulsePay has no ledger
+   * row for. Each entry is a customer whose money is at 9PSB and not in their balance.
+   *
+   * A GET rather than a POST precisely because it moves no money — the card-withdrawal equivalent is a
+   * POST because it can settle. Kept behind the card-admin scope for now, since the same operators
+   * handle stuck money.
+   */
+  app.get("/api/admin/inbound-funding/reconcile", isAuthenticated, isAdminMiddleware, isCardAdminMiddleware, async (req: any, res) => {
+    try {
+      const lookbackDays = Math.min(Math.max(Number(req.query?.days ?? 2) || 2, 1), 30);
+      const outcome = await inboundFundingReconciler.reconcileInboundFunding({ lookbackDays });
+      await auditLog(req, "ADMIN_INBOUND_FUNDING_RECONCILE", "inbound_funding", "sweep", {
+        lookbackDays,
+        accountsExamined: outcome.accountsExamined,
+        unaccounted: outcome.unaccounted.length,
+        errors: outcome.errors.length,
+      });
+      return res.json(outcome);
     } catch (e: any) {
       return internalError(res, e);
     }
