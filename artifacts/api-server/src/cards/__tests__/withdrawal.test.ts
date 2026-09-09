@@ -66,7 +66,22 @@ const issuer = {
 };
 
 /** What the stubbed issuer's transaction list returns for the card. */
-let issuerLedger: Array<{ id: string; status: string; amount: number; type?: string }> = [];
+let issuerLedger: Array<{
+  id: string;
+  status: string;
+  amount: number;
+  type?: string;
+  /**
+   * The provider's own word for the kind of movement — WITHDRAW | FUNDING | Transaction.
+   *
+   * Present on `SwervCardTransaction` all along and dropped by `toCardTransactionDTO`, which is why
+   * the reconciler could not settle a withdrawal whose provider transaction id was absent. Carried
+   * through the DTO now, and it is what makes matching without an id safe.
+   */
+  category?: string | null;
+  /** ISO timestamp, so a withdrawal that predates the row under test can be ruled out. */
+  date?: string;
+}> = [];
 
 /*
  * The FX figures every assertion below is built from.
@@ -1189,15 +1204,16 @@ describe("reconciling a withdrawal the webhook never settled", () => {
     expect(await walletBalance()).toBe(0);
   });
 
-  it("never matches by amount when there is no transaction id", async () => {
+  it("never credits an unclassified debit, even for exactly the right amount", async () => {
     /*
-     * The safety property that constrains the whole design. `CardTransactionDTO` has no category —
-     * the adapter folds it into `type` — so a withdrawal and an ordinary purchase both arrive as
-     * `"DEBIT"`. A reconciler that fell back to matching a debit of the right amount would pay a
-     * customer for money they SPENT at a merchant.
+     * THE safety property, and it survives the reconciler learning to match without an id.
      *
-     * Here the ledger contains a perfectly plausible successful debit for exactly the withdrawn
-     * amount. It must still not be credited.
+     * The ledger holds a perfectly plausible successful debit for exactly the withdrawn amount, with
+     * no category — the shape an ordinary purchase has at a provider that does not classify its
+     * transactions. Crediting it would pay a customer for money they SPENT at a merchant.
+     *
+     * Absent category means "cannot tell", never "probably a withdrawal". The asymmetry is
+     * deliberate: a false negative costs a delay, a false positive creates money.
      */
     issuer.providerTransactionId = null;
     const row = await pendingWithdrawal(1);
@@ -1206,10 +1222,132 @@ describe("reconciling a withdrawal the webhook never settled", () => {
     issuerLedger = [{ id: "a-purchase-at-a-merchant", status: "SUCCESS", amount: 1 }];
     const out = await reconciler.reconcileUnsettledWithdrawals({ olderThanMinutes: 0 });
 
+    expect(out.confirmed).toBe(0);
+    expect(await statusOf(row.id)).toBe("PENDING");
+    expect(await walletBalance()).toBe(0);
+  });
+
+  it("never credits a debit the provider calls ordinary card spend", async () => {
+    // The same rule with the category present and explicitly NOT a withdrawal.
+    issuer.providerTransactionId = null;
+    const row = await pendingWithdrawal(1);
+
+    issuerLedger = [
+      { id: "netflix", status: "SUCCESS", amount: 1, category: "Transaction" },
+    ];
+    const out = await reconciler.reconcileUnsettledWithdrawals({ olderThanMinutes: 0 });
+
+    expect(out.confirmed).toBe(0);
+    expect(await statusOf(row.id)).toBe("PENDING");
+    expect(await walletBalance()).toBe(0);
+  });
+
+  it("DOES settle without a transaction id when the provider calls it a WITHDRAW", async () => {
+    /*
+     * The capability this reconciler was missing, and the reason a live withdrawal stayed stuck after
+     * it shipped.
+     *
+     * `providerTransactionId` is null whenever the provider's withdraw response carries no
+     * `transaction.id` — and `SwervClient.request` returns `undefined` for an empty 200, so that is
+     * not exotic. Every such withdrawal was counted `unmatchable` and parked for a human FOR EVER:
+     * the card stayed debited, the wallet stayed uncredited, and the job built to fix exactly that
+     * could not act.
+     *
+     * What makes it safe now is that `category` is carried through the DTO from the wire. It was
+     * always available on `SwervCardTransaction` and was being folded into `type` (DEBIT/CREDIT) and
+     * discarded — so the reconciler's own comment said "with no category on the DTO" and treated the
+     * DTO as immovable. Asking the provider what KIND of movement it was beats inferring it from an
+     * amount.
+     */
+    issuer.providerTransactionId = null;
+    const row = await pendingWithdrawal(1);
+    expect(row.provider_transaction_id).toBeNull();
+
+    issuerLedger = [
+      { id: "swerv-ledger-row-9", status: "SUCCESS", amount: 1, category: "WITHDRAW" },
+    ];
+    const out = await reconciler.reconcileUnsettledWithdrawals({ olderThanMinutes: 0 });
+
+    expect(out.confirmed).toBe(1);
+    expect(await statusOf(row.id)).toBe("CONFIRMED");
+    expect(await walletBalance()).toBe(expectedNgn(1));
+  });
+
+  it("refuses when two withdrawal entries could each be the one", async () => {
+    /*
+     * With no id there is nothing to tell two same-sized withdrawals apart, and guessing is how one
+     * credit gets applied to the wrong row. Refusing keeps the hold and escalates.
+     */
+    issuer.providerTransactionId = null;
+    const row = await pendingWithdrawal(1);
+
+    issuerLedger = [
+      { id: "w1", status: "SUCCESS", amount: 1, category: "WITHDRAW" },
+      { id: "w2", status: "SUCCESS", amount: 1, category: "WITHDRAW" },
+    ];
+    const out = await reconciler.reconcileUnsettledWithdrawals({ olderThanMinutes: 0 });
+
     expect(out.unmatchable).toBe(1);
     expect(out.confirmed).toBe(0);
     expect(await statusOf(row.id)).toBe("PENDING");
     expect(await walletBalance()).toBe(0);
+  });
+
+  it("will not settle from a withdrawal that predates this one", async () => {
+    /*
+     * Last month's ₦-equivalent withdrawal of the same size must not settle this month's. The stored
+     * authorisation time is the boundary, with a minute of clock skew allowed because the provider
+     * timestamps on its own side.
+     */
+    issuer.providerTransactionId = null;
+    const row = await pendingWithdrawal(1);
+
+    issuerLedger = [
+      {
+        id: "last-month",
+        status: "SUCCESS",
+        amount: 1,
+        category: "WITHDRAW",
+        date: new Date(Date.now() - 30 * 24 * 3600_000).toISOString(),
+      },
+    ];
+    const out = await reconciler.reconcileUnsettledWithdrawals({ olderThanMinutes: 0 });
+
+    expect(out.confirmed).toBe(0);
+    expect(await statusOf(row.id)).toBe("PENDING");
+    expect(await walletBalance()).toBe(0);
+  });
+
+  it("releases the hold from the category path too, not just the id path", async () => {
+    // A refusal learned without an id must be as actionable as one learned with it.
+    issuer.providerTransactionId = null;
+    const row = await pendingWithdrawal(1);
+    expect(await cardBalance()).toBe(9);
+
+    issuerLedger = [{ id: "w1", status: "DECLINED", amount: 1, category: "WITHDRAW" }];
+    const out = await reconciler.reconcileUnsettledWithdrawals({ olderThanMinutes: 0 });
+
+    expect(out.released).toBe(1);
+    expect(await statusOf(row.id)).toBe("FAILED");
+    expect(await cardBalance()).toBe(10);
+    expect(await walletBalance()).toBe(0);
+  });
+
+  it("carries the provider's category through the DTO at all", async () => {
+    /*
+     * The enabling change, asserted at the adapter boundary rather than only through its effect. If
+     * `toCardTransactionDTO` drops `category` again, every test above still passes on the mocked
+     * ledger while the real one goes back to being unmatchable — the exact gap that let this ship.
+     */
+    const dtos = readFileSync(join(__dirname, "..", "..", "payment", "types", "dtos.ts"), "utf8");
+    expect(dtos).toMatch(/category\?: string \| null;/);
+    const adapter = readFileSync(
+      join(__dirname, "..", "..", "payment", "adapters", "SwervAdapter.ts"),
+      "utf8",
+    );
+    expect(adapter, "the adapter must populate category from the wire").toMatch(
+      /category: nonEmpty\(t\.category\) \?\? null/,
+    );
   });
 
   it("refuses to credit when the issuer reports MORE than left the card", async () => {

@@ -452,6 +452,33 @@ export interface CardTransactionDTO {
   merchantName?: string;
   date: string;
   status: string;
+  /**
+   * What KIND of movement this is, verbatim from the provider — a withdrawal, a funding, or ordinary
+   * card spend.
+   *
+   * ## Why this had to be added
+   *
+   * It was dropped. `SwervCardTransaction.category` has always been on the wire (`FUNDING` |
+   * `WITHDRAW` | `Transaction`), and `toCardTransactionDTO` folded it into `type` — which is only
+   * `DEBIT`/`CREDIT` — and into `description` as the third item of a `??` chain. So a withdrawal and a
+   * purchase both arrived as `type: "DEBIT"`, indistinguishable.
+   *
+   * That cost more than tidiness. `cards/withdrawalReconciler.ts` reads this ledger to settle
+   * withdrawals the settlement webhook never confirmed, and with no category it could only match on
+   * the provider's transaction id. When that id is absent — the provider returned no
+   * `transaction.id`, or the row predates the column — the reconciler had no safe move left and
+   * parked the withdrawal for a human, because matching a bare `DEBIT` by amount would credit a
+   * customer for money they SPENT at a merchant. A customer's card stayed debited with their wallet
+   * uncredited, and the reconciler that exists to fix exactly that could not act.
+   *
+   * With the category carried through, "is this a withdrawal?" is answerable from the provider's own
+   * word for it rather than inferred, so the amount becomes corroboration instead of the key.
+   *
+   * Optional and nullable on purpose: a provider that does not classify its transactions must leave
+   * this absent rather than have something plausible invented for it, and the reconciler treats
+   * absent as "cannot tell" — never as "probably a withdrawal".
+   */
+  category?: string | null;
 }
 
 // ── Customer / KYC ────────────────────────────────────────────────────────────
