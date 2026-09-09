@@ -115,13 +115,19 @@ describe('exactly one keypad exists', () => {
   it('the transfer sheet and the step-up prompt both render the shared parts', () => {
     for (const caller of ['components/CheckoutSheet.tsx', 'components/PinStepUp.tsx'] as const) {
       const code = codeOnly(read(caller));
-      expect(code, `${caller} does not render PinKeypad`).toMatch(/<PinKeypad/);
-      expect(code, `${caller} does not render the shared header`).toMatch(/<PinPromptHeader/);
+      /*
+       * The trailing character class is not pedantry. `/<PinKeypad/` alone is satisfied by
+       * `<PinKeypadXX`, so a caller could render something else entirely — or a renamed local copy —
+       * and this assertion would still pass. Mutation-testing this file is what surfaced it: swapping
+       * the element for `<PinKeypadXX` left all 116 tests green.
+       */
+      expect(code, `${caller} does not render PinKeypad`).toMatch(/<PinKeypad[\s/>]/);
+      expect(code, `${caller} does not render the shared header`).toMatch(/<PinPromptHeader[\s/>]/);
     }
   });
 
   it('and PinSheet does too, so setting up face unlock looks the same', () => {
-    expect(codeOnly(read('components/PinSheet.tsx'))).toMatch(/<PinKeypad/);
+    expect(codeOnly(read('components/PinSheet.tsx'))).toMatch(/<PinKeypad[\s/>]/);
   });
 
   it('nothing raises the system keyboard for a transaction PIN', () => {
