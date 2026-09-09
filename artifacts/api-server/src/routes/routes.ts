@@ -3,7 +3,7 @@ import { createServer, type Server } from "http";
 import { createHash, randomBytes, timingSafeEqual, randomInt } from "crypto";
 import path from "path";
 import fs from "fs";
-import { storage, TRANSACTION_PAGE_DEFAULT, TRANSACTION_PAGE_MAX } from "../storage";
+import { storage, transferLedgerReference, TRANSACTION_PAGE_DEFAULT, TRANSACTION_PAGE_MAX } from "../storage";
 import { withCounterparties } from "../transactions/counterparty.js";
 import { db, executeRows, pool } from "../db";
 import { subscriptions, supportMessages, chatRooms, chatMessages, transactions, virtualAccounts, identityVerificationSessions, bankTransfers, virtualCards, vaultSavings, vaultPayouts, wallets, platformRevenue, webhookLogs, securityEvents, activeSessions, webhookQueue, reconciliationReports, notifications, disputes, type Dispute, type InsertDispute, adminPricingTiers, referrals } from "@workspace/db";
@@ -11125,7 +11125,14 @@ export async function registerRoutes(
           amount: total.toFixed(2),
           type: "bank_transfer",
           status: "pending",
-          gatewayTransactionReference: `PP-XFER-${t.id}`,
+          /*
+           * The join key, from the one function that spells it — see
+           * `transferLedgerReference`. `storage.updateBankTransferStatus` and
+           * `flagTransferForRefund` find this row by matching on it, and a second
+           * spelling would not fail loudly, it would match nothing and leave the
+           * statement line `pending` for ever. That was the bug.
+           */
+          gatewayTransactionReference: transferLedgerReference(t.id),
           note: `Bank transfer to ${accountName} (${accountNumber}) — ${narration || ""}`,
           ...runningBalance(updated.balance, total, "DEBIT"),
         }).returning({ id: transactions.id });
