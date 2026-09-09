@@ -69,6 +69,12 @@ import { and, asc, eq, inArray, lt, sql } from "drizzle-orm";
 import { cardTransactions, cardWithdrawals, transactions, virtualCards, wallets } from "@workspace/db";
 
 import * as cardAdapter from "../card_provider_adapter";
+/*
+ * Imported for use inside this module, and separately re-exported below for its existing callers.
+ * `export { x } from "…"` alone would not create a local binding, and this file applies the rule
+ * itself in `matchPendingWithdrawal`.
+ */
+import { settlementAmountVerdict } from "./issuerLedgerMatch";
 import { db } from "../db";
 import { recordProviderFailure } from "../providerDiag";
 import { emailWalletCredit } from "../email/walletAlerts";
@@ -261,14 +267,30 @@ export async function withdrawFromCard(params: {
    * inside the transaction below — because this read races and the index does not. See
    * the module docblock for why concurrent withdrawals on one card cannot be correlated.
    */
-  const inFlight = await pendingWithdrawalForCard(cardId);
+  /*
+   * Any UNRESOLVED withdrawal blocks, not just a `PENDING` one — see
+   * `unresolvedWithdrawalForCard`. A row parked in `NEEDS_REVIEW` still holds the customer's
+   * dollars, so allowing another withdrawal on top of it takes a second dollar for the same
+   * unanswered question. That is how a $1 withdrawal became $2.
+   */
+  const inFlight = await unresolvedWithdrawalForCard(cardId);
   if (inFlight) {
     return {
       ok: false,
       failure: {
         code: "WITHDRAWAL_ALREADY_PENDING",
         message:
-          "A withdrawal from this card is still being confirmed. Wait for it to complete before starting another.",
+          inFlight.status === "PENDING"
+            ? "A withdrawal from this card is still being confirmed. Wait for it to complete before starting another."
+            : /*
+               * Says where the money IS, because the previous behaviour taught customers to retry.
+               * Someone told "it didn't go through" with no further detail will try again, and before
+               * this change every retry silently took another dollar.
+               */
+              `An earlier withdrawal of ${inFlight.currency} ${inFlight.amount} from this card has not ` +
+              `settled yet. Those funds are still held on the card — they will either reach your wallet ` +
+              `or be returned to the card once the issuer answers, and we re-check every 15 minutes. ` +
+              `You can start another withdrawal once it resolves.`,
       },
     };
   }
@@ -867,6 +889,75 @@ export async function pendingWithdrawalForCard(cardId: string) {
 }
 
 /**
+ * The oldest withdrawal on this card that has NOT resolved — pending or parked for review.
+ *
+ * ## Why this exists, and why `pendingWithdrawalForCard` was not enough
+ *
+ * Because a customer lost two dollars to a one-dollar withdrawal, and it was this file's fault.
+ *
+ * The hold IS the card debit: `withdrawFromCard` decrements `virtual_cards.balance` at authorisation
+ * and there is no separate pending-balance column. Escalation to `NEEDS_REVIEW` deliberately KEEPS
+ * that hold — silence from the issuer is not evidence the money stayed put, so releasing it could let
+ * the same dollars be withdrawn twice.
+ *
+ * But the guard against starting a second withdrawal, and the partial unique index behind it, both
+ * looked only at `status = 'PENDING'`. So the moment the 60-minute sweeper moved a stuck row to
+ * `NEEDS_REVIEW`, the card was free to start another one — while the first one's dollars were still
+ * held. A customer who retries because "it didn't go through" loses another dollar per attempt, with
+ * no cap and no way to tell, because each attempt looks like the first.
+ *
+ * Reported as "I withdraw 1 dollar and 2 dollars was taken again". That was two unresolved holds,
+ * not an issuer double-charge.
+ *
+ * So an unresolved withdrawal now blocks a new one. The cost is real and accepted: a card with a row
+ * parked for review cannot withdraw again until it resolves. That is the correct trade — the
+ * reconciler retries every 15 minutes and `NEEDS_REVIEW` is settleable, so the normal case clears
+ * itself, and the abnormal case is one frozen dollar the customer can see rather than an unbounded
+ * series of them they cannot.
+ *
+ * Deliberately NOT enforced by widening the unique index in the same change: a card that already has
+ * both a `PENDING` and a `NEEDS_REVIEW` row — exactly the reported situation — would make
+ * `CREATE UNIQUE INDEX` fail on live data, and a migration that cannot run is worse than one that is
+ * narrower than its guard. The existing `PENDING`-only index still makes the genuine race
+ * (two taps at once) impossible; this read closes the retry-minutes-later case, where there is no
+ * race to lose.
+ */
+export async function unresolvedWithdrawalForCard(cardId: string) {
+  const [row] = await db
+    .select()
+    .from(cardWithdrawals)
+    .where(
+      and(
+        eq(cardWithdrawals.cardId, cardId),
+        inArray(cardWithdrawals.status, [...SETTLEABLE_STATUSES]),
+      ),
+    )
+    .orderBy(asc(cardWithdrawals.createdAt))
+    .limit(1);
+  return row ?? null;
+}
+
+/** Every unresolved withdrawal on a card, so an operator can see the total actually held. */
+export async function unresolvedWithdrawalsForCard(cardId: string) {
+  return db
+    .select()
+    .from(cardWithdrawals)
+    .where(
+      and(
+        eq(cardWithdrawals.cardId, cardId),
+        inArray(cardWithdrawals.status, [...SETTLEABLE_STATUSES]),
+      ),
+    )
+    .orderBy(asc(cardWithdrawals.createdAt));
+}
+
+/** One withdrawal, by id — for the issuer-view diagnostic. */
+export async function withdrawalById(id: number) {
+  const [row] = await db.select().from(cardWithdrawals).where(eq(cardWithdrawals.id, id)).limit(1);
+  return row ?? null;
+}
+
+/**
  * The confirmed withdrawal a provider reference belongs to, for a reversal.
  *
  * Keyed on the reference rather than the card, because a reversal arrives after the
@@ -1025,37 +1116,15 @@ export async function matchPendingWithdrawal(args: {
 }
 
 /**
- * Is a reported settlement amount consistent with what left the card, and what is the shortfall?
+ * The settlement-amount rule now lives in `./issuerLedgerMatch`, and is re-exported here.
  *
- * Extracted so the webhook path and the reconciler apply ONE rule. They arrive at the same question
- * from different directions — a pushed event versus a polled ledger — and a second copy of this
- * arithmetic is exactly the kind of near-duplicate that drifts: the tolerance in one place and not
- * the other, or the provider-fee direction inverted, would either reject every real settlement or
- * pay out more than left the card.
- *
- * The two directions are deliberately asymmetric, and the reasoning is in `matchPendingWithdrawal`'s
- * docblock: less can legitimately come back (the provider deducts its own withdrawal fee en route);
- * more cannot, and means this settlement is not the movement we think it is.
+ * It moved because it is pure arithmetic that two paths depend on, and this module imports `../db` —
+ * which throws at import time without `DATABASE_URL`. That made a money rule untestable without
+ * standing up Postgres, and it kept company with the ledger-matching decision that has the same
+ * property. Re-exported rather than relocated in name, so every existing importer and call site is
+ * unaffected.
  */
-export function settlementAmountVerdict(args: {
-  expected: number;
-  reported: number;
-  tolerance?: number;
-}): { consistent: boolean; expected: number; reported: number; providerFee: number } {
-  const tolerance = args.tolerance ?? 0.01;
-  const expected = args.expected;
-  const reported = Number.isFinite(args.reported) ? args.reported : expected;
-
-  if (reported > expected + tolerance) {
-    return { consistent: false, expected, reported, providerFee: 0 };
-  }
-  return {
-    consistent: true,
-    expected,
-    reported,
-    providerFee: parseFloat(Math.max(0, expected - reported).toFixed(4)),
-  };
-}
+export { settlementAmountVerdict } from "./issuerLedgerMatch";
 
 // ── Reconciliation ───────────────────────────────────────────────────────────
 

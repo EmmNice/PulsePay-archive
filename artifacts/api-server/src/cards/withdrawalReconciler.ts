@@ -65,17 +65,13 @@ import { db } from "../db";
 import { cardWithdrawals } from "@workspace/db";
 import * as cardAdapter from "../card_provider_adapter";
 /*
- * The SAME predicate the settlement webhook uses to decide whether an event is a withdrawal.
- * Importing it rather than re-testing the string is what keeps the pushed and polled paths from
- * disagreeing about what counts as a withdrawal.
+ * The matching decision and the settlement-amount rule, from the pure module that the admin
+ * issuer-view diagnostic also imports. Sharing the function — rather than the diagnostic keeping its
+ * own copy of the tiers — is what stops a screen telling an operator a withdrawal is matchable while
+ * this loop quietly disagrees.
  */
-import { isSwervWithdrawalCategory } from "../payment/adapters/swerv/status";
-import {
-  SETTLEABLE_STATUSES,
-  confirmWithdrawal,
-  failWithdrawal,
-  settlementAmountVerdict,
-} from "./withdrawal";
+import { analyseLedgerForWithdrawal, settlementAmountVerdict } from "./issuerLedgerMatch";
+import { SETTLEABLE_STATUSES, confirmWithdrawal, failWithdrawal } from "./withdrawal";
 
 /**
  * How long to let the webhook do its job before polling.
@@ -232,39 +228,26 @@ export async function reconcileUnsettledWithdrawals(opts?: {
      *   4. EXACTLY ONE candidate survives. Two indistinguishable withdrawals mean we genuinely
      *      cannot tell which settled, and guessing there is how one credit gets applied twice.
      */
-    let match = row.providerTransactionId
-      ? ledger.find((t) => (t?.id ?? "") === row.providerTransactionId)
-      : undefined;
-    let matchedBy: "id" | "category" = "id";
+    /*
+     * The tiers themselves live in `analyseLedgerForWithdrawal` below, so that the admin
+     * issuer-view diagnostic can explain a stuck withdrawal using THE SAME code that decides it.
+     * A diagnostic with its own copy of this logic would eventually reassure an operator that a
+     * withdrawal is matchable while the reconciler quietly disagrees.
+     */
+    const analysis = analyseLedgerForWithdrawal(row, ledger);
 
-    if (!match && !row.providerTransactionId) {
-      const authorisedAt = row.createdAt ? new Date(row.createdAt).getTime() : 0;
-      const candidates = ledger.filter((t) => {
-        if (!isSwervWithdrawalCategory(t?.category)) return false;
-        if (!settlementAmountVerdict({
-          expected: parseFloat(String(row.amount)),
-          reported: Number(t?.amount),
-        }).consistent) {
-          return false;
-        }
-        const at = t?.date ? new Date(t.date).getTime() : NaN;
-        // A minute of skew, because the provider timestamps on its side and clocks differ.
-        return !Number.isFinite(at) || at >= authorisedAt - 60_000;
-      });
-
-      if (candidates.length === 1) {
-        match = candidates[0];
-        matchedBy = "category";
-      } else if (candidates.length > 1) {
-        out.unmatchable += 1;
-        console.error(
-          `[CardWithdrawRecon] withdrawal ${row.id} on card ${row.cardId} has no ` +
-            `provider_transaction_id and ${candidates.length} withdrawal-category entries in the ` +
-            `issuer ledger match its amount. Refusing to guess which settled it — needs a human.`,
-        );
-        continue;
-      }
+    if (analysis.ambiguous) {
+      out.unmatchable += 1;
+      console.error(
+        `[CardWithdrawRecon] withdrawal ${row.id} on card ${row.cardId} has no ` +
+          `provider_transaction_id and ${analysis.candidates.length} withdrawal-category entries in the ` +
+          `issuer ledger match its amount. Refusing to guess which settled it — needs a human.`,
+      );
+      continue;
     }
+
+    const match = analysis.match;
+    const matchedBy = analysis.matchedBy;
 
     if (!match) {
       /*
@@ -361,3 +344,5 @@ export async function reconcileUnsettledWithdrawals(opts?: {
   }
   return out;
 }
+
+

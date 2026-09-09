@@ -477,6 +477,8 @@ import { CARD_WITHDRAWAL_MINIMUM_USD } from "../cards/providerConstants.js";
 import { reverseCardTransaction } from "../cards/reversal";
 import * as cardWithdrawal from "../cards/withdrawal";
 import * as cardWithdrawalReconciler from "../cards/withdrawalReconciler";
+/* The pure matching rules, shared with the reconciler so the diagnostic cannot contradict it. */
+import * as issuerLedgerMatch from "../cards/issuerLedgerMatch";
 import * as cardObligations from "../cards/obligations";
 import { enforceRecoveryRestriction } from "../cards/obligations";
 import { registerOnboardingRoutes, onboardingComplete, buildOnboardingStatus, isCurrentProviderAccount } from "../onboarding";
@@ -25231,6 +25233,137 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
       res.json(outcome);
     } catch (e: any) {
       internalError(res, e);
+    }
+  });
+
+  /**
+   * GET /api/admin/card-withdrawals/:withdrawalId/issuer-view — what does the ISSUER say?
+   *
+   * ## Why this exists
+   *
+   * Because the question that actually gets asked is "did Swerv approve the withdrawal or not", and
+   * until now nothing could answer it. `needs-review` shows OUR row — status, amount, whether an id
+   * was recorded — which tells you the withdrawal is stuck but not why. `reconcile` asks the issuer
+   * and then reports counters: a `notFound` or `unmatchable` says reconciliation failed without
+   * saying what the issuer actually returned. So the one thing an operator needs — the issuer's own
+   * verdict on this movement — was the one thing not visible anywhere.
+   *
+   * This reads the issuer's ledger for the card and returns it entry by entry, each with the reason
+   * it does or does not settle this withdrawal, computed by `analyseLedgerForWithdrawal` — the same
+   * function the reconciler uses to decide. That shared function is the point: a diagnostic with its
+   * own copy of the matching rules would eventually tell an operator a withdrawal is matchable while
+   * the reconciler quietly disagrees, which is worse than no diagnostic.
+   *
+   * ## It also shows every unresolved withdrawal on the card
+   *
+   * Reported as "I withdraw 1 dollar and 2 dollars was taken again". That was two unresolved holds on
+   * one card, each holding a dollar — not an issuer double-charge. `heldTotal` makes that legible
+   * immediately instead of requiring somebody to add up rows in the database.
+   *
+   * Strictly read-only: it settles nothing and moves nothing. Use `reconcile` to act on the answer.
+   *
+   * The path is `/api/admin/card-withdrawals/:withdrawalId/issuer-view` and NOT
+   * `/api/admin/cards/:cardId/withdrawals/...` for the reason documented above the other two: the
+   * latter collides with `POST /api/admin/cards/:cardId/reconcile`. The two-segment suffix here also
+   * keeps it clear of the sibling `needs-review` and `reconcile` paths, which are one segment.
+   */
+  app.get("/api/admin/card-withdrawals/:withdrawalId/issuer-view", isAuthenticated, isAdminMiddleware, isCardAdminMiddleware, async (req, res) => {
+    try {
+      const withdrawalId = Number(req.params.withdrawalId);
+      if (!Number.isInteger(withdrawalId) || withdrawalId <= 0) {
+        return res.status(400).json({ message: "withdrawalId must be a positive integer" });
+      }
+
+      const row = await cardWithdrawal.withdrawalById(withdrawalId);
+      if (!row) return res.status(404).json({ message: "No such withdrawal" });
+
+      const siblings = await cardWithdrawal.unresolvedWithdrawalsForCard(row.cardId);
+
+      let issuer: {
+        reachable: boolean;
+        error: string | null;
+        entryCount: number;
+        entries: issuerLedgerMatch.LedgerEntryVerdict[];
+      } = { reachable: false, error: null, entryCount: 0, entries: [] };
+      let verdict: Record<string, unknown> = { matched: false, reason: "issuer not read" };
+
+      try {
+        const ledger = await cardAdapter.getCardTransactions(
+          row.cardId,
+          row.currency as any,
+          (row as { provider?: string | null }).provider ?? null,
+        );
+        const analysis = issuerLedgerMatch.analyseLedgerForWithdrawal(row as any, ledger as any);
+        issuer = {
+          reachable: true,
+          error: null,
+          entryCount: ledger.length,
+          entries: analysis.entries,
+        };
+
+        const matchStatus = analysis.match ? String(analysis.match.status ?? "").toUpperCase() : null;
+        verdict = {
+          matched: !!analysis.match,
+          matchedBy: analysis.match ? analysis.matchedBy : null,
+          ambiguous: analysis.ambiguous,
+          issuerStatus: matchStatus,
+          /*
+           * What the next reconciler pass WILL do, in the customer's terms. This is the line an
+           * operator reads out loud, so it must correspond exactly to the reconciler's own branches:
+           * SUCCESS credits, DECLINED/FAILED/REVERSED releases the hold, anything else waits.
+           */
+          nextAction:
+            !analysis.match
+              ? analysis.ambiguous
+                ? "nothing — more than one issuer entry fits, so a human must decide"
+                : "nothing — the issuer's ledger has no entry that settles this withdrawal"
+              : matchStatus === "SUCCESS"
+                ? `credit the wallet ₦${row.netNgn} — the issuer approved it`
+                : ["DECLINED", "FAILED", "REVERSED"].includes(matchStatus ?? "")
+                  ? `release the hold and return ${row.currency} ${row.amount} to the card — the issuer refused it`
+                  : `wait — the issuer still reports this as ${matchStatus}`,
+        };
+      } catch (err: any) {
+        // An unreachable issuer is not evidence of anything, and is reported as itself.
+        issuer = { reachable: false, error: err?.message ?? String(err), entryCount: 0, entries: [] };
+        verdict = { matched: false, reason: "the issuer could not be reached" };
+      }
+
+      return res.json({
+        withdrawal: {
+          id: row.id,
+          cardId: row.cardId,
+          status: row.status,
+          amount: row.amount,
+          currency: row.currency,
+          netNgn: row.netNgn,
+          feeNgn: row.feeNgn,
+          providerTransactionId: row.providerTransactionId,
+          failureReason: (row as { failureReason?: string | null }).failureReason ?? null,
+          createdAt: row.createdAt,
+        },
+        card: {
+          /*
+           * Every unresolved withdrawal on this card and the dollars they hold between them. A card
+           * with two of these is the "$1 became $2" report, and it should not take a database query
+           * to see it.
+           */
+          unresolvedCount: siblings.length,
+          heldTotal: siblings.reduce((sum, w) => sum + parseFloat(String(w.amount)), 0).toFixed(2),
+          unresolved: siblings.map((w) => ({
+            id: w.id,
+            status: w.status,
+            amount: w.amount,
+            currency: w.currency,
+            providerTransactionId: w.providerTransactionId,
+            createdAt: w.createdAt,
+          })),
+        },
+        issuer,
+        verdict,
+      });
+    } catch (e: any) {
+      return internalError(res, e);
     }
   });
 

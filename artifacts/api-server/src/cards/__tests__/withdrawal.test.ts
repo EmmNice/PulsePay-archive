@@ -697,6 +697,76 @@ describe("an issuer that confirms asynchronously", () => {
     expect(second.ok).toBe(true);
   });
 
+  /*
+   * ── THE DOLLAR THAT BECAME TWO ────────────────────────────────────────────────
+   *
+   * Reported as "I withdraw 1 dollar and 2 dollars was taken again", and it was ours.
+   *
+   * The hold IS the card debit, and escalation to NEEDS_REVIEW deliberately keeps it — silence from
+   * the issuer is not evidence the money stayed put. But the guard against a second withdrawal, and
+   * the partial unique index behind it, both looked only at `status = 'PENDING'`. So the moment the
+   * 60-minute sweeper parked a stuck row, the card was free to start another one on top of it.
+   *
+   * A customer told "it didn't go through" retries. Every retry took another dollar, with no cap and
+   * nothing on screen to distinguish attempt two from attempt one.
+   *
+   * The whole 76-test suite passed while this was true, because every concurrency test used a row
+   * that was still PENDING. These cover the state the sweeper actually produces.
+   */
+  it("refuses a new withdrawal while an earlier one is parked for review, so holds cannot stack", async () => {
+    const first = await withdrawal.withdrawFromCard({ userId: USER, cardId: CARD, amount: 1 });
+    if (!first.ok) throw new Error("expected success");
+    expect(await cardBalance()).toBe(9);
+
+    // What the 60-minute sweeper does to a withdrawal the issuer never confirmed.
+    await client.query(`UPDATE card_withdrawals SET status = 'NEEDS_REVIEW' WHERE id = $1`, [
+      first.withdrawalId,
+    ]);
+
+    const retry = await withdrawal.withdrawFromCard({ userId: USER, cardId: CARD, amount: 1 });
+    expect(retry.ok).toBe(false);
+    expect((retry as any).failure.code).toBe("WITHDRAWAL_ALREADY_PENDING");
+
+    // The second dollar is still on the card, and no second row was created.
+    expect(await cardBalance()).toBe(9);
+    expect((await withdrawals()).length).toBe(1);
+  });
+
+  it("tells the customer where the held money actually is, rather than just refusing", async () => {
+    /*
+     * The message matters as much as the refusal. "A withdrawal is still being confirmed" is what
+     * taught people to retry; someone whose dollar has vanished needs to be told it is held and will
+     * either arrive or come back.
+     */
+    const first = await withdrawal.withdrawFromCard({ userId: USER, cardId: CARD, amount: 1 });
+    if (!first.ok) throw new Error("expected success");
+    await client.query(`UPDATE card_withdrawals SET status = 'NEEDS_REVIEW' WHERE id = $1`, [
+      first.withdrawalId,
+    ]);
+
+    const retry = await withdrawal.withdrawFromCard({ userId: USER, cardId: CARD, amount: 1 });
+    const message = (retry as any).failure.message as string;
+    expect(message).toMatch(/still held on the card/i);
+    expect(message).toMatch(/reach your wallet or be returned/i);
+    // And it names the amount, so two unresolved withdrawals are not confused with each other.
+    expect(message).toContain("USD 1");
+  });
+
+  it("allows a withdrawal again once the parked one is resolved", async () => {
+    // The cost of the fix is real — a parked row blocks the card — so it must genuinely clear.
+    const first = await withdrawal.withdrawFromCard({ userId: USER, cardId: CARD, amount: 1 });
+    if (!first.ok) throw new Error("expected success");
+    await client.query(`UPDATE card_withdrawals SET status = 'NEEDS_REVIEW' WHERE id = $1`, [
+      first.withdrawalId,
+    ]);
+    expect((await withdrawal.withdrawFromCard({ userId: USER, cardId: CARD, amount: 1 })).ok).toBe(false);
+
+    // The reconciler settling it is what unblocks the card.
+    await withdrawal.confirmWithdrawal({ withdrawalId: first.withdrawalId, providerRef: "r1" });
+
+    expect((await withdrawal.withdrawFromCard({ userId: USER, cardId: CARD, amount: 1 })).ok).toBe(true);
+  });
+
   it("releases the hold and credits nothing when the issuer refuses the pending withdrawal", async () => {
     const result = await withdrawal.withdrawFromCard({ userId: USER, cardId: CARD, amount: 3 });
     if (!result.ok) throw new Error("expected success");
@@ -1509,11 +1579,23 @@ describe("the reconciliation path is actually reachable", () => {
      * in one place and not the other, or the provider-fee direction inverted, would either reject
      * every real settlement or pay out more than left the card.
      */
+    /*
+     * The rule moved to `issuerLedgerMatch.ts` — a module with no database import — so that it and the
+     * ledger-matching decision beside it can be unit-tested without standing up Postgres. The
+     * property this test defends is unchanged: exactly ONE definition, wherever it lives.
+     */
+    const pure = readFileSync(join(__dirname, "..", "issuerLedgerMatch.ts"), "utf8");
+    expect(pure).toMatch(/export function settlementAmountVerdict/);
+    // Still reachable from where it always was, so no caller had to change.
     const src = readFileSync(join(__dirname, "..", "withdrawal.ts"), "utf8");
-    expect(src).toMatch(/export function settlementAmountVerdict/);
+    expect(src).toMatch(/export \{ settlementAmountVerdict \} from "\.\/issuerLedgerMatch"/);
     const recon = readFileSync(join(__dirname, "..", "withdrawalReconciler.ts"), "utf8");
     expect(recon).toMatch(/settlementAmountVerdict\(/);
-    // And the reconciler must not have grown its own copy.
-    expect(recon).not.toMatch(/expected \+ tolerance/);
+    // And nobody must have grown their own copy of the arithmetic.
+    for (const [name, text] of [["withdrawal.ts", src], ["withdrawalReconciler.ts", recon]] as const) {
+      expect(text, `${name} has its own copy of the tolerance rule`).not.toMatch(/expected \+ tolerance/);
+    }
+    // The pure module must not import the database, or it becomes untestable again.
+    expect(pure).not.toMatch(/from "\.\.\/db"/);
   });
 });
