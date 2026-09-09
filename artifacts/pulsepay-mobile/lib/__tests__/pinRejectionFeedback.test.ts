@@ -48,6 +48,8 @@ const code = (rel: string) =>
     .replace(/^[ \t]*\/\/.*$/gm, '');
 
 const SHEET = code('components/CheckoutSheet.tsx');
+/** The shared keypad, which owns key handling and its haptics for every prompt. */
+const KEYPAD = code('components/PinKeypad.tsx');
 
 describe('the sheet reacts to the attempt, not to the wording', () => {
   it('no longer clears the PIN from an effect that watches only the message', () => {
@@ -70,12 +72,60 @@ describe('the sheet reacts to the attempt, not to the wording', () => {
     expect(SHEET).toMatch(/if \(processing\) handledFailure\.current = false;/);
   });
 
-  it('empties the boxes and buzzes on failure', () => {
+  it('empties the boxes on failure, which is what the keypad reacts to', () => {
     const effect = SHEET.slice(
       SHEET.indexOf('if (processing || !error || handledFailure.current) return;'),
     ).slice(0, 400);
     expect(effect).toMatch(/setPin\(''\)/);
-    expect(effect).toMatch(/NotificationFeedbackType\.Error/);
+  });
+
+  it('does not buzz as well as the keypad, because one rejection is one buzz', () => {
+    /*
+     * The Error notification used to fire here AND in `PinKeypad`, which buzzed twice for a single
+     * wrong PIN once the sheet started using the shared keypad. The keypad is the right owner: it is
+     * the thing that shakes, and the buzz belongs with the animation rather than beside it.
+     */
+    expect(SHEET).not.toMatch(/NotificationFeedbackType\.Error/);
+    expect(KEYPAD).toMatch(/NotificationFeedbackType\.Error/);
+  });
+});
+
+describe('the keypad reacts to the attempt too, not to the wording', () => {
+  /*
+   * The same trap one level down, and the more dangerous version of it: the shake is shared by every
+   * PIN prompt in the app, so keying it on the message would have broken the feedback everywhere at
+   * once. `WRONG_PIN` resolves to one constant sentence, so `[error]` alone fires once per session.
+   */
+  it('does not shake from an effect that watches only the message', () => {
+    expect(KEYPAD).not.toMatch(/\}, \[error, shake\]\)/);
+  });
+
+  it('watches the digits, so every rejected attempt shakes', () => {
+    expect(KEYPAD).toMatch(/\}, \[value, error, shake\]\)/);
+  });
+
+  it('treats a full PIN going empty while an error shows as the rejection', () => {
+    /*
+     * The signal has to be per-attempt without asking the callers for a counter. The caller already
+     * clears the digits on a rejection, so the collapse from PIN_LENGTH to zero IS the attempt
+     * failing — derived from state that already exists rather than from a new convention.
+     */
+    expect(KEYPAD).toMatch(/previousLength/);
+    expect(KEYPAD).toMatch(/const wasFull = previousLength\.current >= PIN_LENGTH;/);
+    expect(KEYPAD).toMatch(/if \(!error \|\| !wasFull \|\| value\.length !== 0\) return;/);
+  });
+
+  it('and the step-up prompt clears per attempt, so a second wrong PIN is not a lockout', () => {
+    /*
+     * `PinStepUp` kept the exact bug `CheckoutSheet` had already been fixed for — `if (error)
+     * setPin('')` on `[error]` — because they were separate implementations. A second consecutive
+     * wrong PIN left four filled boxes and a keypad that refuses input at PIN_LENGTH: every press did
+     * nothing, which reads as the app hanging.
+     */
+    const stepUp = code('components/PinStepUp.tsx');
+    expect(stepUp).not.toMatch(/if \(error\) setPin\(''\);\s*\}, \[error\]\)/);
+    expect(stepUp).toMatch(/if \(loading\) handledFailure\.current = false;/);
+    expect(stepUp).toMatch(/if \(loading \|\| !error \|\| handledFailure\.current\) return;/);
   });
 });
 
@@ -84,20 +134,38 @@ describe('no haptic claims an outcome before there is one', () => {
     /*
      * Scoped to the key handler rather than the file, because a Success buzz elsewhere — driven by
      * a provider verdict — is correct and is what the screens do.
+     *
+     * The handler is `PinKeypad`'s `press` now; `CheckoutSheet`'s `handleKey` was deleted with its
+     * private keypad. Worth noting that the previous version of this test sliced from
+     * `indexOf('const handleKey')`, which returns -1 once that function is gone — `slice(-1, n)` then
+     * searches one trailing character and passes no matter what the code does. An assertion anchored
+     * to a name that can disappear is an assertion that silently stops looking.
      */
-    const handler = SHEET.slice(SHEET.indexOf('const handleKey'), SHEET.indexOf('const translateY'));
+    const press = KEYPAD.slice(KEYPAD.indexOf('const press = (key: string)'));
+    expect(press).not.toBe('');
+    const handler = press.slice(0, press.indexOf('return ('));
+    expect(handler).not.toBe('');
     expect(handler).not.toMatch(/NotificationFeedbackType\.Success/);
   });
 
   it('still gives per-key feedback, so the keypad does not go silent', () => {
-    const handler = SHEET.slice(SHEET.indexOf('const handleKey'), SHEET.indexOf('const translateY'));
-    expect(handler).toMatch(/ImpactFeedbackStyle\.Medium/);
-    expect(handler).toMatch(/ImpactFeedbackStyle\.Light/);
+    /*
+     * Asserted in `PinKeypad` now. `CheckoutSheet`'s `handleKey` was deleted when it stopped owning a
+     * keypad — the weighting it carried (Medium for a digit, Light for delete) moved with the keys, so
+     * every prompt gets it rather than only this one.
+     */
+    expect(KEYPAD).toMatch(/ImpactFeedbackStyle\.Medium/);
+    expect(KEYPAD).toMatch(/ImpactFeedbackStyle\.Light/);
   });
 
-  it('still submits on the fourth digit', () => {
-    // The delay exists so the fourth box paints before the sheet switches to processing.
-    expect(SHEET).toMatch(/setTimeout\(\(\) => onAuthorize\(next\), 140\)/);
+  it('still submits on the fourth digit, after the last box paints', () => {
+    /*
+     * The delay exists so the fourth box is visibly filled before the sheet switches to processing —
+     * without it the PIN appears to have been submitted on three digits. It moved into `PinKeypad`
+     * with the key handling; the sheet now supplies `onComplete` and the keypad chooses the moment.
+     */
+    expect(KEYPAD).toMatch(/next\.length === PIN_LENGTH/);
+    expect(KEYPAD).toMatch(/setTimeout\(\(\) => onComplete\(next\), \d+\)/);
   });
 });
 

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Animated,
@@ -10,13 +10,13 @@ import {
   Text,
   View,
 } from 'react-native';
-import * as Haptics from 'expo-haptics';
 import { router } from 'expo-router';
 import { Feather } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useColors } from '@/hooks/useColors';
 import { SHEET_BOTTOM_BREATHING_ROOM } from '@/lib/layout';
 import { Button } from '@/components/Button';
+import { PinKeypad, PinPromptHeader, PIN_LENGTH as SHARED_PIN_LENGTH } from '@/components/PinKeypad';
 import { ProviderMark } from '@/components/ProviderMark';
 import { formatNaira } from '@/lib/api';
 import { useTxnBiometricStepUp, type TxnBiometricScope } from '@/hooks/useTxnBiometricStepUp';
@@ -26,7 +26,12 @@ import { checkAffordability } from '@/lib/affordability';
 import { quoteDiscount, type BillKind as DiscountKind } from '@/lib/discountLogic';
 import type { BillerKind } from '@/lib/providerBrands';
 
-const PIN_LENGTH = 4;
+/*
+ * Re-exported from the keypad rather than declared, because it WAS declared — `= 4` here and `= 4`
+ * in `PinKeypad`. The boxes drawn by one and the completion test applied by the other would have
+ * diverged the moment either changed, and this file is the one that historically diverged.
+ */
+const PIN_LENGTH = SHARED_PIN_LENGTH;
 
 /**
  * Checkout: review → PIN → processing, all in ONE bottom sheet.
@@ -316,14 +321,17 @@ export function CheckoutSheet({
   useEffect(() => {
     if (processing || !error || handledFailure.current) return;
     handledFailure.current = true;
-    setPin('');
     /*
-     * The error buzz the brief asked for — and, more to the point, the one that replaces a buzz
-     * that actively lied. See `handleKey`: a Success notification used to fire the instant the
-     * fourth digit landed, before anything had been sent, so a wrong PIN was confirmed to the
-     * customer's hand as a completed payment.
+     * Clearing the digits here is what TRIGGERS the shake and the error buzz, which now live in
+     * `PinKeypad`: a full PIN collapsing to an empty one while an error is showing is how the keypad
+     * recognises a rejected attempt. So this line is load-bearing for the feedback, not just tidy-up.
+     *
+     * The `Haptics.notificationAsync(Error)` that used to follow it is gone — the keypad fires it,
+     * and leaving both in place buzzed twice for one rejection. Its rationale is preserved where the
+     * private keypad was deleted: the buzz that was REMOVED was a Success notification on the fourth
+     * keystroke, which told the customer's hand a payment had completed before anything was sent.
      */
-    void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+    setPin('');
   }, [processing, error]);
 
   /*
@@ -362,50 +370,32 @@ export function CheckoutSheet({
     return () => loop.stop();
   }, [processing, spin]);
 
-  const handleKey = useCallback(
-    (key: string) => {
-      if (processing) return;
-
-      if (key === 'del') {
-        setPin((p) => {
-          if (!p) return p;
-          void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-          return p.slice(0, -1);
-        });
-        return;
-      }
-
-      setPin((prev) => {
-        if (prev.length >= PIN_LENGTH) return prev;
-        const next = prev + key;
-        void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-        if (next.length === PIN_LENGTH) {
-          /*
-           * The fourth digit fires the payment immediately — no extra confirm button.
-           * The boxes are left FILLED and the processing state takes over the sheet, so
-           * there is never a frame that looks like nothing was entered. A short delay
-           * lets the fourth box paint first.
-           *
-           * ── NO SUCCESS HAPTIC HERE ─────────────────────────────────────────
-           *
-           * There was one, and it fired on the fourth keystroke — before the request was
-           * sent, before the PIN was checked, before anything was known. A wrong PIN and a
-           * completed payment produced the identical confirming buzz, so the one channel
-           * that reaches a customer who is not looking at the screen was telling them their
-           * money had moved when it had not.
-           *
-           * Success is signalled by the screens, from the provider's actual verdict
-           * (`shouldCelebrate` in lib/purchaseOutcome.ts); failure by the error effect
-           * above. Both know something. This point in the flow does not, and the Medium impact
-           * already fired for this keystroke is the right feedback for "key registered".
-           */
-          setTimeout(() => onAuthorize(next), 140);
-        }
-        return next;
-      });
-    },
-    [processing, onAuthorize],
-  );
+  /*
+   * ── `handleKey` IS GONE, AND SO IS THE KEYPAD IT DROVE ──────────────────────────
+   *
+   * This file used to carry a private `Keypad` component and a `handleKey` reducer that appended a
+   * digit, fired a haptic, and called `onAuthorize` on the fourth. `PinKeypad` does all three, and
+   * had done for some time — the two implementations were byte-identical in behaviour, which is
+   * precisely why nobody noticed they were two.
+   *
+   * The cost of that duplication was seven "the PIN still differs" reports. Each round moved one of
+   * the copies and left the other, so the parts that matched kept matching and the parts nobody
+   * thought to compare kept drifting: hollow circles here versus rounded boxes there, then a shield
+   * card here versus a plain header there.
+   *
+   * What survives from the old comment, because it is a real decision rather than a mechanism:
+   *
+   *   NO SUCCESS HAPTIC ON THE FOURTH KEYSTROKE. There was one, and it fired before the request was
+   *   sent, before the PIN was checked, before anything was known. A wrong PIN and a completed
+   *   payment produced the identical confirming buzz, so the one channel that reaches a customer who
+   *   is not looking at the screen was telling them their money had moved when it had not. Success is
+   *   signalled by the screens from the provider's actual verdict (`shouldCelebrate` in
+   *   lib/purchaseOutcome.ts); rejection by the keypad's own error shake. Both know something. The
+   *   fourth keystroke does not.
+   *
+   * `PinKeypad` fires an Impact per key and a Notification/Error only when `error` changes, so that
+   * property is preserved by construction rather than by remembering.
+   */
 
   const translateY = anim.interpolate({ inputRange: [0, 1], outputRange: [460, 0] });
   const rotate = spin.interpolate({ inputRange: [0, 1], outputRange: ['0deg', '360deg'] });
@@ -482,7 +472,9 @@ export function CheckoutSheet({
               pin={pin}
               error={error}
               colors={colors}
-              onKey={handleKey}
+              onChangePin={setPin}
+              onComplete={onAuthorize}
+              disabled={processing}
               onBack={() => {
                 setPin('');
                 setMode('review');
@@ -716,7 +708,9 @@ function PinStep({
   pin,
   error,
   colors,
-  onKey,
+  onChangePin,
+  onComplete,
+  disabled,
   onBack,
   biometricScope,
   biometricPrompt,
@@ -725,7 +719,9 @@ function PinStep({
   pin: string;
   error?: string;
   colors: ReturnType<typeof useColors>;
-  onKey: (key: string) => void;
+  onChangePin: (next: string) => void;
+  onComplete: (pin: string) => void;
+  disabled?: boolean;
   onBack: () => void;
   biometricScope?: TxnBiometricScope;
   biometricPrompt: string;
@@ -748,46 +744,20 @@ function PinStep({
 
   return (
     <View style={styles.pinWrap}>
-      <View style={styles.pinHeader}>
-        <Pressable
-          onPress={onBack}
-          hitSlop={12}
-          accessibilityRole="button"
-          accessibilityLabel="Back to summary"
-          testID="checkout-pin-back"
-        >
-          <Feather name="arrow-left" size={20} color={colors.mutedForeground} />
-        </Pressable>
-        <Text style={[styles.title, { color: colors.mutedForeground }]}>Enter PIN</Text>
-        <View style={{ width: 20 }} />
-      </View>
-
-      <View style={styles.boxes}>
-        {Array.from({ length: PIN_LENGTH }).map((_, i) => {
-          const filled = i < pin.length;
-          return (
-            <View
-              key={i}
-              style={[
-                styles.box,
-                {
-                  borderColor: filled ? colors.primary : colors.border,
-                  backgroundColor: filled ? `${colors.primary}14` : colors.card,
-                },
-              ]}
-            >
-              {filled ? <View style={[styles.boxDot, { backgroundColor: colors.primary }]} /> : null}
-            </View>
-          );
-        })}
-      </View>
-
-      {error ? <Text style={[styles.pinError, { color: colors.destructive }]}>{error}</Text> : null}
+      {/*
+        The header, from the keypad's module. It was drawn inline here, and `PinStepUp` drew its own
+        version — same three children, different style names, and the difference between them was
+        the last report. `onBack` returns to the review step, which is the case the arrow exists for.
+      */}
+      <PinPromptHeader onBack={onBack} testID="checkout-pin-back" />
 
       {/*
-        Biometric status, between the boxes and the keypad. While the OS sheet is up
-        this says so; if it failed or was cancelled it becomes a "try again" the
-        customer can press. `unavailable` renders nothing.
+        Biometric status, above the keypad. While the OS sheet is up this says so; if it failed or
+        was cancelled it becomes a "try again" the customer can press. `unavailable` renders nothing.
+
+        It sits between the header and the boxes now rather than between the boxes and the keys,
+        because the boxes and the keys are one component and cannot be parted — which is the point.
+        `PinStepUp` already ordered it this way, so the two prompts now agree on this too.
       */}
       {showBiometric && busy ? (
         <View style={styles.bioRow} testID="checkout-biometric-busy">
@@ -810,55 +780,18 @@ function PinStep({
         </Pressable>
       ) : null}
 
-      <Keypad onKey={onKey} colors={colors} />
-    </View>
-  );
-}
-
-/** The drawn keypad. In-sheet only — see the component docblock. */
-function Keypad({
-  onKey,
-  colors,
-}: {
-  onKey: (key: string) => void;
-  colors: ReturnType<typeof useColors>;
-}) {
-  const rows = [
-    ['1', '2', '3'],
-    ['4', '5', '6'],
-    ['7', '8', '9'],
-    ['', '0', 'del'],
-  ];
-  return (
-    <View style={styles.keypad}>
-      {rows.map((row, ri) => (
-        <View key={ri} style={styles.keyRow}>
-          {row.map((key, ki) =>
-            key === '' ? (
-              <View key={ki} style={styles.keySpacer} />
-            ) : (
-              <Pressable
-                key={ki}
-                onPress={() => onKey(key)}
-                accessibilityRole="button"
-                accessibilityLabel={key === 'del' ? 'Delete' : key}
-                testID={`checkout-key-${key}`}
-                style={({ pressed }) => [
-                  styles.key,
-                  key !== 'del' && { backgroundColor: colors.card, borderColor: colors.border },
-                  pressed && key !== 'del' && { backgroundColor: colors.muted, transform: [{ scale: 0.97 }] },
-                ]}
-              >
-                {key === 'del' ? (
-                  <Feather name="delete" size={22} color={colors.mutedForeground} />
-                ) : (
-                  <Text style={[styles.keyText, { color: colors.foreground }]}>{key}</Text>
-                )}
-              </Pressable>
-            ),
-          )}
-        </View>
-      ))}
+      {/*
+        The boxes, the error line and the keys — one control, shared with every other PIN prompt in
+        the app. `testIDPrefix="checkout"` keeps the existing `checkout-key-*` handles working.
+      */}
+      <PinKeypad
+        value={pin}
+        onChange={onChangePin}
+        onComplete={onComplete}
+        disabled={disabled}
+        error={error}
+        testIDPrefix="checkout"
+      />
     </View>
   );
 }
@@ -929,25 +862,20 @@ const styles = StyleSheet.create({
   footer: { paddingTop: 14 },
 
   // ── PIN mode ──────────────────────────────────────────────────────────────
+  /*
+   * TEN STYLE BLOCKS WERE DELETED HERE, and the deletion is the fix rather than tidying up after it.
+   *
+   * `pinHeader`, `boxes`, `box`, `boxDot`, `pinError`, `keypad`, `keyRow`, `key`, `keySpacer` and
+   * `keyText` all described a PIN control this file no longer draws. Every one of them had a
+   * counterpart in `PinKeypad` that it was supposed to match, and matching them by hand is what the
+   * previous six rounds of this bug consisted of — `box` agreed (54×60, radius 14), `key` did not
+   * (92×56 here against a circle there), and nothing in the codebase could tell the difference.
+   *
+   * Left behind, they would have been the next divergence already written: an unused `key: { ... }`
+   * in the file that historically diverged is an invitation for someone to render it again.
+   * `pinPromptsAreIdentical.test.ts` now fails if any component other than `PinKeypad` declares one.
+   */
   pinWrap: { paddingBottom: 4 },
-  pinHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  boxes: { flexDirection: 'row', justifyContent: 'center', gap: 14, marginTop: 26, marginBottom: 10 },
-  box: {
-    width: 54,
-    height: 60,
-    borderRadius: 14,
-    borderWidth: 1.5,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  boxDot: { width: 12, height: 12, borderRadius: 6 },
-  pinError: {
-    fontFamily: 'PlusJakartaSans_500Medium',
-    fontSize: 13,
-    textAlign: 'center',
-    marginTop: 6,
-    paddingHorizontal: 10,
-  },
   bioRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 9, marginTop: 12 },
   bioText: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 13 },
   bioRetry: {
@@ -963,18 +891,6 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
   },
   bioRetryText: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 12.5 },
-  keypad: { gap: 10, marginTop: 18 },
-  keyRow: { flexDirection: 'row', justifyContent: 'center', gap: 10 },
-  key: {
-    width: 92,
-    height: 56,
-    borderRadius: 14,
-    borderWidth: StyleSheet.hairlineWidth,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  keySpacer: { width: 92, height: 56 },
-  keyText: { fontFamily: 'Outfit_600SemiBold', fontSize: 24 },
 
   // ── Processing ────────────────────────────────────────────────────────────
   processing: { alignItems: 'center', justifyContent: 'center', paddingVertical: 54, gap: 14 },

@@ -294,7 +294,13 @@ describe('the transaction PIN is confirmed in a sheet, not inline', () => {
      * direction.
      */
     const stepUp = code('components/PinStepUp.tsx');
-    expect(stepUp).toMatch(/import \{ PinKeypad \}/);
+    /*
+     * Matched on the RENDER rather than the import line, which now also brings in `PinPromptHeader` —
+     * the header row that was inlined in two components until they were consolidated. Asserting the
+     * exact import statement made this test fail on a change that strengthened the very property it
+     * exists to protect.
+     */
+    expect(stepUp).toMatch(/<PinKeypad/);
     expect(stepUp, 'the OS keyboard does not belong beside a transaction PIN').not.toMatch(/<PinPad\b/);
   });
 

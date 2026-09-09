@@ -1,10 +1,10 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
 import { useScreenLayout } from '@/hooks/useScreenLayout';
 import { SHEET_BOTTOM_BREATHING_ROOM } from '@/lib/layout';
-import { PinKeypad } from '@/components/PinKeypad';
+import { PinKeypad, PinPromptHeader } from '@/components/PinKeypad';
 import { ProcessingOverlay } from '@/components/ProcessingOverlay';
 import { useTxnBiometricStepUp, type TxnBiometricScope } from '@/hooks/useTxnBiometricStepUp';
 
@@ -218,13 +218,40 @@ export function PinStepUp({
   const [pin, setPin] = useState('');
 
   /*
-   * A rejected PIN empties the boxes, so the next attempt starts clean rather than requiring
-   * four deletes. `PinPad` did this internally; keeping the behaviour is deliberate — losing
-   * it would be a regression dressed as a refactor.
+   * A rejected PIN empties the boxes, so the next attempt starts clean rather than requiring four
+   * deletes. `PinPad` did this internally; keeping the behaviour is deliberate — losing it would be a
+   * regression dressed as a refactor.
+   *
+   * ── KEYED ON THE ATTEMPT, NOT ON THE MESSAGE ────────────────────────────────────
+   *
+   * This was `useEffect(() => { if (error) setPin(''); }, [error])`, which cleared the boxes only
+   * when the error STRING changed. For a wrong PIN it does not: `describePinOutcome` resolves
+   * `WRONG_PIN` through `CODE_MESSAGES`, the same constant sentence every time.
+   *
+   * So the second consecutive wrong PIN left four filled boxes on screen with `pin` still four
+   * digits long — and `PinKeypad` refuses further input at `PIN_LENGTH`. Every key press did
+   * nothing: the customer could not retry, could not see why, and had no reason to guess that four
+   * presses of the delete key stood between them and a second attempt. It looks like the app has
+   * hung, which is how it gets reported.
+   *
+   * `CheckoutSheet` was fixed for exactly this and documents it; this prompt kept the bug because
+   * the two were separate implementations. Consolidating them is what surfaced it.
+   *
+   * `loading` rising marks a new attempt, and the first render after it falls with an error still
+   * set is the failure. The ref starts false so an error raised without any request going out — a
+   * client-side guard, say — still clears.
    */
+  const handledFailure = useRef(false);
+
   useEffect(() => {
-    if (error) setPin('');
-  }, [error]);
+    if (loading) handledFailure.current = false;
+  }, [loading]);
+
+  useEffect(() => {
+    if (loading || !error || handledFailure.current) return;
+    handledFailure.current = true;
+    setPin('');
+  }, [loading, error]);
 
   const biometric = useTxnBiometricStepUp(
     biometricScope ?? 'transfer',
@@ -270,29 +297,17 @@ export function PinStepUp({
    */
   const reason = (
     <>
-      <View style={styles.pinHeader}>
-        {/*
-          The arrow is rendered only when a caller can act on it, and the spacer is kept either way
-          so the title stays optically centred. `CheckoutSheet`'s back returns to its review step;
-          a gate has nowhere to go back to, and drawing a dead control on a screen whose whole
-          purpose is "you cannot pass" would be worse than drawing none.
-        */}
-        {onBack ? (
-          <TouchableOpacity
-            onPress={onBack}
-            hitSlop={12}
-            accessibilityRole="button"
-            accessibilityLabel="Back"
-            testID="stepup-pin-back"
-          >
-            <Feather name="arrow-left" size={20} color={colors.mutedForeground} />
-          </TouchableOpacity>
-        ) : (
-          <View style={{ width: 20 }} />
-        )}
-        <Text style={[styles.pinHeaderTitle, { color: colors.mutedForeground }]}>Enter PIN</Text>
-        <View style={{ width: 20 }} />
-      </View>
+      {/*
+        The header comes from the keypad's own module now, rather than being drawn here.
+
+        This row and `CheckoutSheet`'s were the same idea typed twice, and the difference between
+        them was the seventh "the PIN still differs" report: the arrow was `hitSlop={12}` here and
+        `12` there, the title took `styles.pinHeaderTitle` here and `styles.title` there, and the two
+        drifted because nothing tied them together. `PinPromptHeader` owns the arrow, the spacer and
+        the words, so a prompt cannot get the keys without also getting the header that belongs to
+        them.
+      */}
+      <PinPromptHeader onBack={onBack} testID="stepup-pin-back" />
 
       {/*
         What is being authorised, as one quiet line rather than a card.
@@ -660,21 +675,13 @@ const styles = StyleSheet.create({
    */
   reason: { flexDirection: 'row', marginTop: 2 },
   /*
-   * ── HEADER, MATCHED TO CheckoutSheet VALUE FOR VALUE ────────────────────────
-   *
-   * `pinHeader` and `pinHeaderTitle` are `CheckoutSheet`'s `pinHeader` and `title`, not
-   * approximations of them — a row that spaces its three children apart, and 13pt uppercase
-   * `PlusJakartaSans_600SemiBold` with 0.3 letter-spacing. `pinPromptsAreIdentical.test.ts` reads
-   * both files and compares these, which is the assertion the previous six rounds were missing:
-   * everything BELOW the boxes was already compared, and the difference was above them.
+   * `pinHeader` and `pinHeaderTitle` are GONE, along with the row they styled. They were
+   * `CheckoutSheet`'s two header styles copied here value for value, and the previous version of
+   * this comment described a test that "reads both files and compares these" — which is the
+   * workaround, not the fix. `PinPromptHeader` owns those values once, so there is nothing left to
+   * compare. Leaving the blocks behind would have been the next divergence already written: an
+   * unused `pinHeader: { ... }` in the file that historically diverged is an invitation.
    */
-  pinHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  pinHeaderTitle: {
-    fontFamily: 'PlusJakartaSans_600SemiBold',
-    fontSize: 13,
-    letterSpacing: 0.3,
-    textTransform: 'uppercase',
-  },
   /*
    * `shield` was removed with the card it belonged to — a 34pt tinted rounded square holding an
    * icon, and the single most prominent thing on the screen. It is the reason a card PIN and a

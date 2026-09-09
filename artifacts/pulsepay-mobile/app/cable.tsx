@@ -511,7 +511,19 @@ export default function CableScreen() {
       onToggle={setAutoRenew}
       frequency={autoRenewFrequency}
       onFrequencyChange={setAutoRenewFrequency}
-      amount={planAmount}
+      /*
+       * The TOTAL, so the banner and the button cannot disagree.
+       *
+       * This was `planAmount`, the bouquet price before the convenience fee — so the banner said
+       * "We'll debit N4,400.00 on 12 November" directly above a button reading "Schedule N4,600
+       * monthly". Two figures for one commitment, six lines apart, on the screen that sets up a
+       * recurring debit. The renewal charges base + fee every period, so the total is the honest
+       * number and `payableTotal` is where it already lives.
+       *
+       * Falls back to the base only when the fee cannot be quoted at all, which is exactly what the
+       * package list and the button do — so all three either state a total or none of them do.
+       */
+      amount={payableTotal ?? planAmount}
       firstRenewal={describeFirstRenewal(new Date(), autoRenewFrequency)}
       startMode={autoRenewStart}
       onStartModeChange={setAutoRenewStart}
@@ -530,7 +542,8 @@ export default function CableScreen() {
     return (
       <ScheduleResult
         summary={`${providerLabel} ${planLabel} on ${smartcardNumber}`}
-        amount={planAmount}
+        /* The same total the banner and the button quoted a moment ago — see the note on the toggle. */
+        amount={payableTotal ?? planAmount}
         firstPayment={
           firstPaymentAt ? describeDate(firstPaymentAt) : describeFirstRenewal(new Date(), autoRenewFrequency)
         }
