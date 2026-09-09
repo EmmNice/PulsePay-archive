@@ -621,12 +621,34 @@ export async function confirmWithdrawal(args: {
       const netNgn = parseFloat(String(claimed.netNgn));
       if (!(netNgn > 0)) throw new Error(`withdrawal ${claimed.id} has no payable amount`);
 
+      /*
+       * ── THE CARD THE CUSTOMER RECOGNISES, NOT THE ONE WE STORE ─────────────────
+       *
+       * This line read `claimed.cardId.slice(-4)`, which is the tail of the INTERNAL identifier —
+       * `card_19LrkAY4mmCYwPAJ6qzz` yields "6qzz". The card funding note, built in `routes.ts`, uses
+       * the masked PAN and yields "6637". Same card, two identities, side by side in one transaction
+       * list:
+       *
+       *     Fund USD card ···6637 — $1.41 at ₦1421.00/$
+       *     Withdraw from USD card ···6qzz
+       *
+       * Reported as "I am still getting debited 2 dollars when I only withdraw 1 dollar". The ledgers
+       * reconcile to the cent against the issuer, so nothing was debited twice — but a customer who
+       * funds 6637 and then sees a withdrawal from 6qzz has every reason to read it as a second card,
+       * and money leaving somewhere they did not authorise. A statement that names the same card two
+       * different ways is not a cosmetic problem; it is the statement failing at its only job.
+       *
+       * `cardId` is kept as the fallback for the case that motivated it — a row whose masked number
+       * was never stored — but it is no longer the first choice.
+       */
+      const cardLabel = await statementLast4(claimed.cardId, tx);
+
       // 2. The wallet credit. Enlisted in this transaction so the confirmation and the
       //    money are one atomic fact — never a row marked CONFIRMED without the credit.
       const credited = await storage.creditWallet(
         walletId,
         netNgn,
-        `Withdraw from ${claimed.currency} card ···${claimed.cardId.slice(-4)}`,
+        `Withdraw from ${claimed.currency} card ···${cardLabel}`,
         "card_withdrawal",
         { tx, gatewayReference: args.providerRef ?? undefined },
       );
@@ -816,7 +838,13 @@ export async function reverseConfirmedWithdrawal(args: {
       userId: claimed.userId,
       source: "WITHDRAWAL_REVERSAL",
       sourceRef: String(claimed.id),
-      reason: `Card withdrawal reversed by issuer — card ···${claimed.cardId.slice(-4)}: ${args.reason}`,
+      /*
+       * The masked PAN, for the same reason as the credit note above — and it matters more here.
+       * This reason is shown to a customer who is being asked to give money BACK, and identifying
+       * the card by a fragment of an internal database key ("6qzz") in that message invites exactly
+       * the "which card is this, and did I authorise it?" reaction the credit note already caused.
+       */
+      reason: `Card withdrawal reversed by issuer — card ···${await statementLast4(claimed.cardId)}: ${args.reason}`,
       amountNgn: netNgn,
       amountUsd: parseFloat(String(claimed.amount)),
       // The rate the original credit used. Recovery honours it rather than today's rate,
@@ -1316,4 +1344,48 @@ function isUniqueViolation(err: unknown): boolean {
   const code = (err as { code?: string })?.code;
   const causeCode = (err as { cause?: { code?: string } })?.cause?.code;
   return code === "23505" || causeCode === "23505";
+}
+
+
+/**
+ * The last four digits a customer would recognise for a card, for use in statement text.
+ *
+ * ## Why this is a function rather than an inline expression
+ *
+ * Because it was an inline expression twice, and both were wrong in the same way:
+ * `claimed.cardId.slice(-4)` returns the tail of the INTERNAL identifier, so
+ * `card_19LrkAY4mmCYwPAJ6qzz` printed as "6qzz" on a bank statement. Card funding, built in a
+ * different file, used the masked PAN and printed "6637" for the same card — so a customer's
+ * transaction list read:
+ *
+ *     Fund USD card ···6637 — $1.41 at ₦1421.00/$
+ *     Withdraw from USD card ···6qzz
+ *
+ * That was reported twice as money being taken from somewhere unexpected. The ledgers reconciled to
+ * the cent against the issuer both times; what was wrong was the statement.
+ *
+ * One function now, so a third statement string cannot reintroduce it, and so the fallback rule lives
+ * in one place: the internal id is used ONLY when no masked number was ever stored, because an empty
+ * label ("card ···") is worse than an odd one.
+ *
+ * Takes an optional transaction handle so it can run inside `confirmWithdrawal`'s claim without
+ * opening a second connection — the reversal path calls it outside one.
+ */
+async function statementLast4(
+  cardId: string,
+  /*
+   * Typed structurally — only `select` is used. A `typeof db` annotation does not accept a
+   * transaction handle: Drizzle's `PgTransaction` deliberately lacks `$client`, so naming the
+   * concrete type would force a cast at the one call site that has a real transaction.
+   */
+  tx?: { select: typeof db.select },
+): Promise<string> {
+  const runner = tx ?? db;
+  const [row] = await runner
+    .select({ maskedNumber: virtualCards.maskedNumber })
+    .from(virtualCards)
+    .where(eq(virtualCards.cardId, cardId))
+    .limit(1);
+  const digits = (row?.maskedNumber ?? "").replace(/\D/g, "").slice(-4);
+  return digits || cardId.slice(-4);
 }
