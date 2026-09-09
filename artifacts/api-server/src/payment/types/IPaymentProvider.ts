@@ -168,6 +168,18 @@ export interface IPaymentProvider {
     narration: string;
     destinationBankCode: string;
     destinationAccountNumber: string;
+    /**
+     * The beneficiary's name, from a name enquiry. REQUIRED.
+     *
+     * This field was missing from the provider-agnostic contract entirely, one layer
+     * above the defect that made every external transfer fail: 9PSB reject a
+     * disbursement with `"name is required"`, and a contract with nowhere to put the
+     * name guarantees that any route adopting this seam repeats that failure. It is
+     * required rather than optional because there is no such thing as a bank transfer
+     * with no beneficiary — every Nigerian payout carries the name a name enquiry
+     * returned, and an adapter that does not need it can ignore it.
+     */
+    destinationAccountName: string;
     currency?: string;
     sourceAccountNumber: string;
     idempotencyKey?: string;

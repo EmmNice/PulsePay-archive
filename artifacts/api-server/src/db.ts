@@ -1,5 +1,6 @@
 import { drizzle } from "drizzle-orm/node-postgres";
 import pg from "pg";
+import { rowsOf } from "./dbRows";
 import * as schema from "@workspace/db";
 import {
   assertParseableConnectionString,
@@ -107,3 +108,41 @@ pool.on("connect", () => {
 });
 
 export const db = drizzle(pool, { schema });
+
+/**
+ * Run a raw SQL query and return its ROWS.
+ *
+ * ## Why this exists
+ *
+ * `db.execute()` on `drizzle-orm/node-postgres` resolves to a **pg `QueryResult`** —
+ * an object with `rows`, `rowCount`, `fields` — not an array. Twenty call sites wrote
+ * the natural-looking thing instead:
+ *
+ *     const [countRow] = await db.execute(sql`SELECT COUNT(*) …`) as unknown as any[];
+ *     const rows       = await db.execute(sql`SELECT …`) as unknown as any[];  // rows.map(…)
+ *
+ * Both crash on the first request, every request:
+ *
+ *     TypeError: (intermediate value) is not iterable     ← array-destructuring an object
+ *     TypeError: rows.map is not a function               ← array method on an object
+ *
+ * PRODUCTION VERIFIED against the live database on 2026-09-09: `db.execute()` returns
+ * `{ command, rowCount, oid, rows, fields, … }`, `Array.isArray` is false, and it has
+ * no `Symbol.iterator`. Both errors above were reproduced verbatim.
+ *
+ * The reason this survived review, and the reason this helper is a function rather
+ * than a convention: `as unknown as any[]` does not describe the value, it silences
+ * the compiler's objection TO the value. The double cast exists precisely because a
+ * single `as any[]` is not permitted — the type system said "that is not an array"
+ * and was overruled twenty times. Every one of those endpoints was dead on arrival,
+ * and one of them was the fraud review queue.
+ *
+ * So the shape is decided here, once, and nothing downstream needs to know what
+ * driver is underneath. The shaping itself lives in `./dbRows` so it can be tested
+ * without a database — this module opens a pool at import time.
+ */
+export async function executeRows<T = Record<string, any>>(
+  query: Parameters<typeof db.execute>[0],
+): Promise<T[]> {
+  return rowsOf<T>(await db.execute(query));
+}

@@ -173,6 +173,7 @@ const dispatch = async (code: string) => {
     narration: "PulsePay Transfer",
     destinationBankCode: "000014",
     destinationAccountNumber: "0123456789",
+    destinationAccountName: "JOHN A DOE",
     sourceAccountNumber: "1100000001",
     idempotencyKey: "PP-XFER-1",
   });

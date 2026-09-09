@@ -168,3 +168,53 @@ describe('retrying with the same idempotency key', () => {
     expect(isSafeToRetryWithSameKey({ status: 403, code: 'KYC_REQUIRED' })).toBe(false);
   });
 });
+
+
+describe('a transfer the bank refused outright', () => {
+  /*
+   * The other half of the pair at the top of this file, and the reason it needs its
+   * own action rather than sharing one.
+   *
+   * `TRANSFER_NOT_SENT` arrives as a 502 and means the opposite of a timeout: the
+   * provider refused the request before creating a transaction, a status query
+   * confirmed the transfer does not exist, and the debit is queued to be returned.
+   * Nothing moved, and we know it.
+   *
+   * Before this classification existed the code fell through to the generic `retry`
+   * default — and on `send-external.tsx`, `retry` puts the message on the PIN pad and
+   * keeps the review sheet open. The customer would read "this did not go through"
+   * while looking at a live Send button.
+   */
+  it('classifies it as not-sent, not as a transient failure', () => {
+    const result = classifyRestriction({ status: 502, code: 'TRANSFER_NOT_SENT' });
+    expect(result.action).toBe('not-sent');
+  });
+
+  it('does not claim the money may have moved, because it provably did not', () => {
+    /*
+     * The distinction that matters to the customer: `mayHaveMoved` drives copy telling
+     * them to watch their history for a transfer that is never going to appear.
+     */
+    const result = classifyRestriction({ status: 502, code: 'TRANSFER_NOT_SENT' });
+    expect(result.mayHaveMoved).toBe(false);
+    expect(classifyRestriction({ status: 504 }).mayHaveMoved).toBe(true);
+  });
+
+  it('offers no same-key replay, which the backend would refuse for ever', () => {
+    /*
+     * Not a safety limit — nothing moved, so a second attempt cannot double-pay. The
+     * key is spent: the backend settled it with this refusal and replays the same
+     * answer. A genuine second attempt is a new payment with a new key.
+     */
+    expect(isSafeToRetryWithSameKey({ status: 502, code: 'TRANSFER_NOT_SENT' })).toBe(false);
+    expect(classifyRestriction({ status: 502, code: 'TRANSFER_NOT_SENT' }).retryable).toBe(false);
+  });
+
+  it('is still distinguishable from a bare 502 with no code', () => {
+    /*
+     * A 5xx with no code really is unknown, and must keep the transient treatment.
+     * Only the explicit code carries the "we asked, it does not exist" evidence.
+     */
+    expect(classifyRestriction({ status: 502 }).action).toBe('retry');
+  });
+});

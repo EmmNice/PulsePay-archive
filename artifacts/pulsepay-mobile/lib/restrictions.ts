@@ -37,6 +37,18 @@ export type RestrictionAction =
   | 'unconfirmed'
   /** Recipient is a PulsePay account; the internal rail should have been used. */
   | 'use-internal-rail'
+  /**
+   * Confirmed NOT to have happened. The provider refused the request outright, no
+   * money left, and the debit is queued to be returned.
+   *
+   * The opposite of `unconfirmed`, and it needs its own action for the same reason
+   * that one does: both arrive as a 5xx, and the honest sentence for each is the
+   * dangerous sentence for the other. "Nothing moved" must not be said about a
+   * payout that might be in flight, and "we are still checking" must not be said
+   * about one we have already confirmed dead — the second wording sends a customer
+   * to their history to watch for a transfer that is never going to appear.
+   */
+  | 'not-sent'
   /** Transient. A retry is reasonable. */
   | 'retry';
 
@@ -149,6 +161,18 @@ const ALREADY_DONE = new Set([
  * confirmed result, so the only safe UI is "we are checking, look at your
  * history" — never a retry button.
  */
+/**
+ * The provider refused the request before it created a transaction, and a status
+ * query confirmed it does not exist. Nothing moved.
+ *
+ * Separate from UNCONFIRMED above rather than folded into it: without this set,
+ * `TRANSFER_NOT_SENT` falls through to the generic `retry` default, and on the
+ * external-transfer screen `retry` puts the message on the PIN pad and leaves the
+ * review sheet open with a working Send button. A customer would be told the transfer
+ * failed while looking at the control that appears to send it again.
+ */
+const NOT_SENT = new Set(['TRANSFER_NOT_SENT']);
+
 const UNCONFIRMED = new Set([
   'PAYMENT_OUTCOME_UNCONFIRMED',
   'TRANSFER_IN_FLIGHT',
@@ -208,6 +232,7 @@ export function classifyRestriction(error: unknown): Restriction {
     if (SET_PIN.has(code)) return build(code, 'set-pin');
     if (STEP_UP.has(code)) return build(code, 'step-up');
     if (UNCONFIRMED.has(code)) return build(code, 'unconfirmed');
+    if (NOT_SENT.has(code)) return build(code, 'not-sent');
     if (ALREADY_DONE.has(code)) return build(code, 'already-done');
     if (BLOCKED.has(code)) return build(code, 'blocked');
     if (WAIT.has(code)) return build(code, 'wait');
