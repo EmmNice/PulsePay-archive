@@ -49,7 +49,7 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { apiRequest } from "@/lib/queryClient";
-import { AlertTriangle, Inbox, RefreshCw, UserSearch } from "lucide-react";
+import { AlertTriangle, Inbox, RefreshCw, Search, UserSearch } from "lucide-react";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Button } from "@/components/ui/button";
 
@@ -266,10 +266,156 @@ export function CardWithdrawalReviewQueue({ active }: { active: boolean }) {
               {w.failureReason ? (
                 <p className="text-muted-foreground">{w.failureReason}</p>
               ) : null}
+              <IssuerView withdrawalId={w.id} />
             </div>
           ))}
         </div>
       )}
+    </div>
+  );
+}
+
+export interface IssuerLedgerEntry {
+  id: string | null;
+  category: string | null;
+  status: string | null;
+  amount: number | null;
+  date: string | null;
+  verdict: "match" | "candidate" | "rejected";
+  reasons: string[];
+}
+
+export interface IssuerViewPayload {
+  withdrawal: { id: number; status: string; amount: string; currency: string; netNgn: string };
+  card: {
+    unresolvedCount: number;
+    heldTotal: string;
+    unresolved: Array<{ id: number; status: string; amount: string; currency: string }>;
+  };
+  issuer: { reachable: boolean; error: string | null; entryCount: number; entries: IssuerLedgerEntry[] };
+  verdict: {
+    matched?: boolean;
+    matchedBy?: string | null;
+    ambiguous?: boolean;
+    issuerStatus?: string | null;
+    nextAction?: string;
+    reason?: string;
+  };
+}
+
+/**
+ * "Did the provider approve this withdrawal, or not?"
+ *
+ * ## Why a per-row control and not more columns
+ *
+ * The question this answers is the one that actually gets asked when money is missing, and until now
+ * nothing in the console could answer it. The queue shows OUR row — amount, age, whether a provider
+ * transaction id was recorded — which establishes that a withdrawal is stuck without saying why.
+ * "Reconcile now" asks the provider but reports only counters, so a `notFound` or `unmatchable` told
+ * an operator that reconciliation failed without showing what the provider actually returned.
+ *
+ * It is collapsed by default and fetched on demand because it costs a provider API call per row. A
+ * queue that made one call per row on render would hammer the provider every 60 seconds on the
+ * auto-refetch, for rows nobody is looking at.
+ *
+ * Read-only. It settles nothing — "Reconcile now" is what acts on the answer.
+ */
+function IssuerView({ withdrawalId }: { withdrawalId: number }) {
+  const [open, setOpen] = useState(false);
+
+  const { data, isLoading, error } = useQuery<IssuerViewPayload>({
+    queryKey: [`/api/admin/card-withdrawals/${withdrawalId}/issuer-view`],
+    queryFn: async () =>
+      (await apiRequest("GET", `/api/admin/card-withdrawals/${withdrawalId}/issuer-view`)).json(),
+    enabled: open,
+    staleTime: 30 * 1000,
+  });
+
+  if (!open) {
+    return (
+      <Button
+        size="sm"
+        variant="ghost"
+        className="h-7 px-2 text-xs"
+        onClick={() => setOpen(true)}
+        data-testid={`issuer-view-open-${withdrawalId}`}
+      >
+        <Search className="h-3 w-3 mr-1.5" />
+        Ask the provider what happened
+      </Button>
+    );
+  }
+
+  if (isLoading) return <Skeleton className="h-16 w-full" data-testid={`issuer-view-loading-${withdrawalId}`} />;
+
+  if (error || !data) {
+    return (
+      <p className="text-red-500" data-testid={`issuer-view-error-${withdrawalId}`}>
+        Could not read the provider's answer. This is a failed read, not an all-clear.
+      </p>
+    );
+  }
+
+  return (
+    <div className="mt-2 rounded-md border bg-muted/20 p-2 space-y-2" data-testid={`issuer-view-${withdrawalId}`}>
+      {/*
+        The verdict first, in the customer's terms, because it is what gets read out on a call.
+        `nextAction` comes from the server so it corresponds exactly to the reconciler's own branches
+        rather than being re-derived here from a status string.
+      */}
+      <p className="font-semibold" data-testid={`issuer-view-next-${withdrawalId}`}>
+        {data.issuer.reachable
+          ? (data.verdict.nextAction ?? "—")
+          : `The provider could not be reached${data.issuer.error ? `: ${data.issuer.error}` : ""}`}
+      </p>
+
+      {/*
+        The "$1 became $2" line. Two unresolved withdrawals on one card each hold their own dollars,
+        and that is far more often the explanation for "it took double" than a provider double-charge.
+      */}
+      {data.card.unresolvedCount > 1 ? (
+        <p className="text-amber-600" data-testid={`issuer-view-held-${withdrawalId}`}>
+          This card has {data.card.unresolvedCount} unresolved withdrawals holding{" "}
+          {data.withdrawal.currency} {data.card.heldTotal} between them (#
+          {data.card.unresolved.map((u) => u.id).join(", #")}). That total — not a single withdrawal —
+          is what the customer is missing from the card.
+        </p>
+      ) : null}
+
+      {data.issuer.reachable ? (
+        data.issuer.entryCount === 0 ? (
+          <p className="text-muted-foreground">
+            The provider's ledger for this card is empty, so it has no record of this movement.
+          </p>
+        ) : (
+          <ul className="space-y-1">
+            {data.issuer.entries.map((e, i) => (
+              <li
+                key={e.id ?? i}
+                className={
+                  e.verdict === "match"
+                    ? "text-emerald-600"
+                    : e.verdict === "candidate"
+                      ? "text-amber-600"
+                      : "text-muted-foreground"
+                }
+                data-testid={`issuer-entry-${withdrawalId}-${i}`}
+              >
+                <span className="font-medium">
+                  {e.verdict === "match" ? "✓ settles this" : e.verdict === "candidate" ? "? could be this" : "· not this"}
+                </span>{" "}
+                — {e.category ?? "no category"} · {e.status ?? "no status"} · {e.amount ?? "?"} ·{" "}
+                {e.id ?? "no id"}
+                {/*
+                  Every reason, not just the first, so an operator does not fix one thing to discover
+                  the next. These strings come from the same function the reconciler decides with.
+                */}
+                {e.reasons.length ? <span> — {e.reasons.join("; ")}</span> : null}
+              </li>
+            ))}
+          </ul>
+        )
+      ) : null}
     </div>
   );
 }
