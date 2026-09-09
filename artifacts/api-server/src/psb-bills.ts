@@ -267,7 +267,21 @@ async function resolveBillerId(kind: "electricity" | "cable", productKey: string
   if (mapped && String(mapped).trim()) return String(mapped).trim();
 
   try {
-    return await catalogueBillerId(kind, productKey);
+    const fromCatalogue = await catalogueBillerId(kind, productKey);
+    if (!fromCatalogue) {
+      /*
+       * Distinguished from the throw below on purpose. This is "the catalogue answered, and it has
+       * no biller under this id" — a mapping problem. The catch is "we could not ask" — an outage.
+       * Both return null and both become `unconfigured`, so without this line the two are
+       * indistinguishable in the logs, and they need opposite responses: one is a config fix, the
+       * other is waiting for 9PSB.
+       */
+      console.warn(
+        `[9PsbBills] 9PSB's ${kind} catalogue has no biller matching "${String(productKey).split(":")[0]}" ` +
+          `— see clientBillerId in billerCatalogue.ts for how provider names are matched to these ids.`,
+      );
+    }
+    return fromCatalogue;
   } catch (err: any) {
     // The catalogue is a network read. Failing it must not look like a definitive
     // "9PSB does not sell this" — returning null reports `unconfigured`, so the chain
@@ -770,7 +784,31 @@ export async function deliverBill(opts: DeliverBillOpts): Promise<DeliverBillRes
 
   // ── Electricity / Cable → BILLS PAYMENT endpoints ───────────────────────
   const billerId = await resolveBillerId(opts.kind, opts.productKey);
-  if (!billerId) return { status: "unconfigured" };
+  if (!billerId) {
+    /*
+     * ── THE EXIT THAT USED TO SAY NOTHING ────────────────────────────────────
+     *
+     * This was a bare `return { status: "unconfigured" }`, and it is the most likely way 9PSB
+     * declines an electricity or cable payment. Silent, it made a real incident close to
+     * undiagnosable: the customer was debited and refunded in milliseconds, the chain moved to the
+     * next provider, and the logs recorded nothing about the primary provider having bowed out.
+     * Every OTHER refusal on this path — no bouquets published, a price mismatch, a missing meter
+     * register — already explains itself. This one is the reason the whole chain got investigated
+     * from the outside instead of being read off a log line.
+     *
+     * Logged at error level because it is a configuration fault, not traffic: 9PSB either does not
+     * publish this biller or the catalogue could not be reached, and both need a human. The two
+     * places that can fix it are named, because knowing WHICH knob to turn is most of the work.
+     */
+    console.error(
+      `[9PsbBills] ${opts.kind} "${opts.productKey}" (tx ${opts.transactionId}) — no 9PSB biller id: ` +
+        `absent from bank_controls['${PRODUCT_MAP_KEY}'] and unmatched in 9PSB's live catalogue. ` +
+        `Reporting unconfigured with nothing sent, so the chain tries the next provider. Fix by ` +
+        `mapping it under PUT /api/admin/bills/mapping, or check GET /api/admin/bills/catalog to see ` +
+        `what 9PSB is actually publishing for this kind.`,
+    );
+    return { status: "unconfigured" };
+  }
 
   /*
    * ── THE itemId 9PSB REQUIRES, RESOLVED BEFORE ANY REQUEST ────────────────

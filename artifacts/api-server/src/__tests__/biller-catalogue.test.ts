@@ -23,6 +23,7 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { DISCO_IDS } from "@workspace/nigeria";
 
 process.env.DATABASE_URL ??= "postgres://unused:unused@127.0.0.1:5432/unused";
 
@@ -174,6 +175,110 @@ describe("mapping provider biller names to the ids the clients already use", () 
     expect(clientBillerId("electricity", "Abuja Electricity Distribution")).toBe("AEDC");
     expect(clientBillerId("electricity", "PHED")).toBe("PHED");
     expect(clientBillerId("electricity", "Ibadan Electricity (IBEDC)")).toBe("IBEDC");
+  });
+
+  it("never resolves one disco's abbreviation to a DIFFERENT disco", () => {
+    /*
+     * ── THE COLLISION THAT WAS SENDING MONEY TO THE WRONG DISTRIBUTOR ────────
+     *
+     * `aedc` is a substring of `KAEDCO`, Kaduna's own abbreviation, and the Abuja pattern was
+     * unbounded and tested first — so "KAEDCO" resolved to **AEDC**. `fetchFromProvider` keeps the
+     * first biller per client id, so whichever 9PSB returned first claimed the AEDC slot: with
+     * Kaduna first, every Abuja payment would have gone to 9PSB's Kaduna biller id. Real money, real
+     * meter, wrong distributor, unrecoverable.
+     *
+     * `bedc` is likewise inside `IBEDC` (Ibadan), and that one was masked purely by line order.
+     *
+     * Asserted as "no name may match two patterns" rather than as two examples, because the property
+     * is what was broken. Any future abbreviation that overlaps an existing one fails here rather
+     * than after somebody reorders the list.
+     */
+    const abbreviations = [
+      ["IKEJA", "IKEJA"], ["EKEDC", null], ["EKO", "EKO"], ["AEDC", "AEDC"], ["PHED", "PHED"],
+      ["KEDCO", "KANO"], ["EEDC", "ENUGU"], ["IBEDC", "IBEDC"], ["BEDC", "BEDC"],
+      // 9PSB publishes these two; PulsePay does not sell them, so they resolve to nothing.
+      ["JEDC", null], ["KAEDCO", null],
+    ] as const;
+
+    for (const [name, expected] of abbreviations) {
+      expect(clientBillerId("electricity", name), `${name} must not resolve to another disco`).toBe(
+        expected,
+      );
+    }
+  });
+
+  it("has no two disco patterns that can match the same provider name", () => {
+    /*
+     * The generic form of the same property, read straight out of the source so it covers patterns
+     * this test does not know about. Every disco's own name and abbreviation is fed to every pattern;
+     * two hits on one input is the collision.
+     */
+    const src = readFileSync(join(SRC, "billerCatalogue.ts"), "utf8");
+    const table = src.slice(src.indexOf("const map: Array<[RegExp, string]> = ["));
+    const body = table.slice(0, table.indexOf("];"));
+    const patterns = [...body.matchAll(/\[\/(.+?)\/,\s*"([A-Z]+)"\]/g)].map(([, re, id]) => ({
+      re: new RegExp(re),
+      id,
+    }));
+    expect(patterns.length, "the disco pattern table could not be parsed").toBeGreaterThanOrEqual(8);
+
+    const candidates = [
+      "ikeja electric", "ekedc - eko", "eko electricity", "abuja electricity distribution", "aedc",
+      "port harcourt electric", "phed", "kano electricity", "kedco", "enugu electricity", "eedc",
+      "ibadan electricity (ibedc)", "ibedc", "benin electricity distribution", "bedc",
+      "jos electricity distribution", "jedc", "kaduna electric", "kaedco",
+    ];
+
+    for (const name of candidates) {
+      const hits = patterns.filter((p) => p.re.test(name)).map((p) => p.id);
+      const distinct = [...new Set(hits)];
+      expect(
+        distinct.length,
+        `"${name}" matches ${distinct.join(" and ")} — an ambiguous disco match sends money to ` +
+          `whichever pattern happens to be listed first`,
+      ).toBeLessThanOrEqual(1);
+    }
+  });
+
+  it("drops a disco 9PSB publishes but this platform does not sell", () => {
+    /*
+     * Jos and Kaduna are real 9PSB billers and are NOT in `DISCO_ID_TUPLE`, so
+     * `POST /api/electricity/pay` refuses them with a 400. They were being returned like any other
+     * id, which contradicted this function's own stated reason for dropping unknown billers — the
+     * catalogue advertised two distributors to the apps that the purchase route would reject, so a
+     * customer in Jos could pick their own disco from the tiles and be told it was invalid.
+     *
+     * The patterns are deliberately still there: the day either is added to the shared DISCOS list,
+     * it starts resolving with no edit to `clientBillerId`.
+     */
+    expect(clientBillerId("electricity", "Jos Electricity Distribution")).toBeNull();
+    expect(clientBillerId("electricity", "JEDC")).toBeNull();
+    expect(clientBillerId("electricity", "Kaduna Electric")).toBeNull();
+    expect(clientBillerId("electricity", "KAEDCO")).toBeNull();
+  });
+
+  it("only ever returns an id the payment route would accept", () => {
+    /*
+     * The general property, asserted against the same list the route's zod enum is built from. A
+     * mapping that resolves to an id the enum rejects is a dead end by construction, and this is the
+     * assertion that makes adding one impossible rather than merely discouraged.
+     *
+     * Names drawn from every disco in the shared list plus the two 9PSB extras, so the test exercises
+     * both branches — accepted and dropped — without hardcoding which is which.
+     */
+    const providerNames = [
+      "Ikeja Electric", "EKEDC - Eko", "Abuja Electricity Distribution", "Port Harcourt Electric",
+      "Kano Electricity Distribution", "Enugu Electricity Distribution", "Ibadan Electricity (IBEDC)",
+      "Benin Electricity Distribution", "Jos Electricity Distribution", "Kaduna Electric",
+    ];
+    for (const name of providerNames) {
+      const id = clientBillerId("electricity", name);
+      if (id === null) continue;
+      expect(
+        DISCO_IDS.includes(id),
+        `${name} resolved to "${id}", which POST /api/electricity/pay would reject`,
+      ).toBe(true);
+    }
   });
 
   it("drops an unrecognised biller rather than inventing an id", () => {
@@ -397,10 +502,18 @@ describe("the provider biller id comes from the catalogue that priced the purcha
 
 describe("the admin product map still wins over the catalogue", () => {
   const psbBills = readFileSync(join(SRC, "psb-bills.ts"), "utf8");
-  const resolver = psbBills.slice(
-    psbBills.indexOf("async function resolveBillerId"),
-    psbBills.indexOf("async function resolveBillerId") + 1200,
-  );
+  /*
+   * Bounded by the function's own closing brace rather than by a character budget.
+   *
+   * It was `+ 1200`, which silently stopped covering the catch block as soon as the function grew —
+   * and it grew when the "catalogue answered, and has no such biller" case was given its own log
+   * line, so the `return null;` this suite asserts on fell outside the window. A slice that can
+   * quietly stop containing the thing under test is worse than a long one.
+   */
+  const resolver = (() => {
+    const at = psbBills.indexOf("async function resolveBillerId");
+    return psbBills.slice(at, psbBills.indexOf("\n}", at));
+  })();
 
   it("reads the map first and returns early when it has an entry", () => {
     /*

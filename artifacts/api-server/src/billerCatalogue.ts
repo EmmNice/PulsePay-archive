@@ -55,6 +55,7 @@
  * for a ₦12,500 bouquet is not.
  */
 import { bankControls } from "@workspace/db";
+import { DISCO_IDS } from "@workspace/nigeria";
 import { eq } from "drizzle-orm";
 
 import { db } from "./db.js";
@@ -232,20 +233,72 @@ export function clientBillerId(kind: CatalogueKind, providerName: string): strin
    * that the purchase route's zod enum rejects, so an unrecognised disco is dropped
    * instead — a missing disco is visible, a disco that 400s on payment is not.
    */
+  /*
+   * ── EVERY ABBREVIATION IS WORD-BOUNDED, AND THAT IS NOT COSMETIC ───────────
+   *
+   * Two of these were substrings of another disco's abbreviation, so an unbounded match sent a
+   * payment to the wrong distributor — which is worse than not matching at all, because the money
+   * actually leaves and lands on a real meter somewhere else.
+   *
+   *   • `aedc` is inside `KAEDCO` — Kaduna's own abbreviation. `/abuja|aedc/` tested BEFORE the
+   *     Kaduna pattern, so "KAEDCO" resolved to **AEDC (Abuja)**. And `fetchFromProvider` keeps the
+   *     FIRST biller per client id, so whichever of the two 9PSB happened to return first took the
+   *     AEDC slot: with Kaduna first, every Abuja electricity payment would have been sent to
+   *     9PSB's Kaduna biller id.
+   *   • `bedc` is inside `IBEDC` — Ibadan. `/benin|bedc/` matches "IBEDC" happily; it was masked
+   *     only by `/ibadan|ibedc/` appearing one line earlier. A reorder, or an alphabetical tidy-up,
+   *     would silently have pointed Ibadan at Benin.
+   *
+   * Bounding all of them removes the order dependency entirely, so this list can be reordered or
+   * extended without thinking about collisions. `disco name collisions` in
+   * biller-catalogue.test.ts asserts no provider name can match two patterns, which is the property
+   * that was actually violated rather than the two instances of it.
+   *
+   * The full names need no bounding: "abuja", "benin", "ibadan" are not substrings of each other.
+   */
   const map: Array<[RegExp, string]> = [
     [/ikeja/, "IKEJA"],
     [/\beko\b/, "EKO"],
-    [/abuja|aedc/, "AEDC"],
-    [/port\s?harcourt|phed/, "PHED"],
-    [/kano|kedco/, "KANO"],
-    [/enugu|eedc/, "ENUGU"],
-    [/ibadan|ibedc/, "IBEDC"],
-    [/benin|bedc/, "BEDC"],
-    [/jos|jedc/, "JOS"],
-    [/kaduna|kaedco/, "KADUNA"],
+    [/abuja|\baedc\b/, "AEDC"],
+    [/port\s?harcourt|\bphed\b/, "PHED"],
+    [/kano|\bkedco\b/, "KANO"],
+    [/enugu|\beedc\b/, "ENUGU"],
+    [/ibadan|\bibedc\b/, "IBEDC"],
+    [/benin|\bbedc\b/, "BEDC"],
+    /*
+     * Jos and Kaduna: 9PSB publishes them and PulsePay does not sell them.
+     *
+     * Kept as patterns rather than deleted, because they are how these two provider names are
+     * recognised the day someone adds them to the shared DISCOS list — at which point they start
+     * resolving on their own, with no edit here.
+     *
+     * Until then `isSellableDisco` below drops them, and that guard is the point. These two used to
+     * be returned like any other id, which contradicted this function's own reasoning three lines
+     * up: "Returning the provider's own name when nothing matches would put an id on the wire that
+     * the purchase route's zod enum rejects". JOS and KADUNA are exactly such ids. They are absent
+     * from `DISCO_ID_TUPLE`, so the catalogue advertised two discos to the apps that
+     * `POST /api/electricity/pay` would refuse with a 400 — a customer in Jos could pick their own
+     * distributor from the list and be told it was invalid.
+     */
+    [/\bjos\b|\bjedc\b/, "JOS"],
+    [/kaduna|\bkaedco\b/, "KADUNA"],
   ];
-  for (const [pattern, id] of map) if (pattern.test(n)) return id;
+  for (const [pattern, id] of map) if (pattern.test(n)) return isSellableDisco(id) ? id : null;
   return null;
+}
+
+/**
+ * Whether a resolved disco id is one the payment route will actually accept.
+ *
+ * Checked against `DISCO_IDS` from `@workspace/nigeria` — the same list `DISCO_ID_TUPLE` builds the
+ * route's zod enum from, and the same list both apps render their tiles from. So the catalogue cannot
+ * offer a disco the purchase would reject: one source, three consumers.
+ *
+ * Deriving it rather than hardcoding a second list is the same lesson the VTpass serviceID table
+ * taught — a table maintained beside the thing it must agree with drifts from it, silently.
+ */
+function isSellableDisco(id: string): boolean {
+  return (DISCO_IDS as readonly string[]).includes(id);
 }
 
 /**
