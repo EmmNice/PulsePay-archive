@@ -238,7 +238,7 @@ import { adminWebauthnCredentials, adminWebauthnChallenges, adminPendingActions,
 import * as cardAdapter from "../card_provider_adapter";
 import * as cardIssuer from "../cards/issuer";
 import * as cardKycSync from "../cards/kycSync";
-import { logCapabilityRouting } from "../payment/config/ProviderCapabilities";
+import { logCapabilityRouting, primaryProviderFor, providerConfigured } from "../payment/config/ProviderCapabilities";
 import { adminClearDeviceBinding } from "../device-auth";
 import { PaymentService } from "../payment";
 import { logComplianceAudit, handleVerificationFailure, enforceComplianceLimits } from "../compliance";
@@ -13431,11 +13431,43 @@ export async function registerRoutes(
   // raw fetch calls here. The client only opens the returned hosted-checkout URL,
   // so no gateway SDK is embedded in the mobile/web app either.
 
-  app.post("/api/flutterwave/initialize", isAuthenticated, checkSuspension, financialLimiter, async (req: any, res) => {
+  /*
+   * ── The legacy funding route, hardened rather than deleted ──────────────────
+   *
+   * It is still live: `pulsepay-web/src/pages/AddFunds.tsx` posts here. (The web app has two
+   * funding pages on two different backends — `FundWallet.tsx` uses `/api/wallet/fund-card/*`, and
+   * mobile uses that one exclusively.) So this cannot go until AddFunds moves, and until then it
+   * must not be the weaker door.
+   *
+   * It WAS the weaker door, and the two routes' guard sets were disjoint rather than one being a
+   * superset of the other:
+   *
+   *   this route       isAuthenticated, checkSuspension, financialLimiter
+   *   fund-card/init   isAuthenticated, checkSuspension, enforceKycLimits,
+   *                    enforceComplianceLimits, enforceFraudControls("wallet.fundCard")
+   *
+   * So funding through the older page skipped KYC tier limits, compliance limits and fraud
+   * controls entirely, and it had NO UPPER BOUND on the amount where the newer route caps a single
+   * funding at ₦1,000,000. Meanwhile the newer route was the only one without a rate limiter.
+   * Two ways to do one thing, each missing a different half of the protection — and an attacker
+   * only ever needs the weaker one.
+   *
+   * Both routes now carry the union. `financialLimiter` was added to `/api/wallet/fund-card/
+   * initialize` in the same change; neither is now safer than the other, which is the only defensible
+   * arrangement while both exist.
+   */
+  app.post("/api/flutterwave/initialize", isAuthenticated, checkSuspension, financialLimiter, enforceKycLimits, enforceComplianceLimits, enforceFraudControls("wallet.fundCard"), async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const { amount } = req.body;
       if (!amount || parseFloat(amount) < 100) { res.status(400).json({ message: "Minimum amount is ₦100" }); return; }
+      /*
+       * The ₦1,000,000 ceiling the newer route always had and this one never did. Without it a
+       * single request could initialise an arbitrarily large charge, and the KYC balance cap is
+       * applied at CREDIT time — so the money would be taken at the gateway and then refused by
+       * `creditWallet`, leaving a customer paid-out-of-pocket and a manual reconciliation.
+       */
+      if (parseFloat(amount) > 1_000_000) { res.status(400).json({ message: "Maximum single card funding is ₦1,000,000" }); return; }
 
       const [user] = await db.select().from(users).where(eq(users.id, userId));
       if (!user?.email) { res.status(400).json({ message: "Email required for card payment" }); return; }
@@ -23668,7 +23700,9 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
   // ── Card / ATM Funding via Flutterwave ────────────────────────────────────
   // Step 1: Initialize — returns a testMode ref, or a real hosted-checkout URL.
   // Routed through PaymentService → FlutterwaveAdapter (no raw fetch calls here).
-  app.post("/api/wallet/fund-card/initialize", isAuthenticated, checkSuspension, enforceKycLimits, enforceComplianceLimits, enforceFraudControls("wallet.fundCard"), async (req: any, res) => {
+  // `financialLimiter` added: this route had KYC, compliance and fraud controls but was the only
+  // card-funding entry point with no rate limit. See the note above /api/flutterwave/initialize.
+  app.post("/api/wallet/fund-card/initialize", isAuthenticated, checkSuspension, financialLimiter, enforceKycLimits, enforceComplianceLimits, enforceFraudControls("wallet.fundCard"), async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const numAmount = parseFloat(req.body.amount);
@@ -23730,7 +23764,22 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
       if (!reference) { res.status(400).json({ message: "Reference required" }); return; }
       if (!String(reference).startsWith("PP-CARD-")) { res.status(400).json({ message: "Invalid reference format" }); return; }
 
-      const isTestMode = !flutterwave.flutterwaveEnabled;
+      /*
+       * "Is the card-funding provider callable?", asked of the registry rather than of one vendor.
+       *
+       * This read `!flutterwave.flutterwaveEnabled`. Identical today — `providerConfigured
+       * ("flutterwave")` returns exactly that flag — but it asked the wrong question. This branch
+       * decides whether to CREDIT A WALLET WITH NO PAYMENT BEHIND IT, and it was keyed on one
+       * specific vendor's credentials. Point `PROVIDER_CARD_FUNDING` at another provider, configure
+       * that provider properly, leave the Flutterwave variables unset, and this route would have
+       * declared test mode on a fully live deployment: `/initialize` charging real cards through the
+       * new provider while `/verify` credited whatever amount the client asked for.
+       *
+       * The `testModeAllowed` environment guard below is what stopped that being exploitable in
+       * production, and it stays. But it is the second line of defence, and the first one was
+       * pointed at the wrong thing.
+       */
+      const isTestMode = !providerConfigured(primaryProviderFor("card_funding"));
       let creditAmount = parseFloat(amount || "0");
       /*
        * The card Flutterwave tokenized, hoisted out of the verification branch so it can
@@ -23884,6 +23933,34 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
         });
         cardSaved = remembered.saved;
       }
+
+      /*
+       * Push + the in-app notification row.
+       *
+       * This is the route the MOBILE APP funds through (`app/add-money.tsx`), and it sent an email
+       * only. So the one card-funding path that pushed was the browser redirect
+       * (`/api/flutterwave/callback`) — the customer most likely to want a banner on their phone was
+       * the one guaranteed not to get one.
+       *
+       * `wallet-funded:${reference}` is the same dedupe key the callback and the webhook use, and it
+       * has to be character-identical, not merely similar. All three paths can credit one funding and
+       * `creditNoteTag` collapses them to a single `card_ref:<reference>` marker so exactly one wins;
+       * `notifyUser`'s `UNIQUE (dedupe_key)` is what makes the notification collapse the same way.
+       * A different prefix here would mean one credit and two banners.
+       *
+       * Placed after the credit committed and before the email, un-awaited. `notifyUser` cannot throw
+       * by contract, and the money is already in the wallet — nothing about a notification may
+       * influence this response.
+       */
+      void notifyUser({
+        userId,
+        title: "Wallet Funded",
+        body: `₦${creditAmount.toLocaleString("en-NG")} added to your wallet via card payment.`,
+        type: "success",
+        channelId: "transactions",
+        data: { url: "/" },
+        dedupeKey: `wallet-funded:${reference}`,
+      });
 
       // Email notification
       const [u] = await db.select({ email: users.email, firstName: users.firstName }).from(users).where(eq(users.id, userId));
@@ -24042,6 +24119,26 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
 
         // Ordering only, and it must not be able to fail a funding that succeeded.
         await touchFundingCard(userId, cardId);
+
+        /*
+         * Same push as /verify, on the same `wallet-funded:` key — see the comment there. One-tap
+         * funding is still a card funding, and the webhook for this same charge will arrive and try
+         * to notify for it, so the two must share a dedupe key or the customer gets two banners for
+         * one debit.
+         *
+         * The body names the card, because that is the one thing this path knows and /verify does
+         * not: the customer chose a specific saved card, and "your card ending 4821" confirms they
+         * charged the one they meant to.
+         */
+        void notifyUser({
+          userId,
+          title: "Wallet Funded",
+          body: `₦${creditAmount.toLocaleString("en-NG")} added to your wallet with your card ending ${saved.last4 ?? "••••"}.`,
+          type: "success",
+          channelId: "transactions",
+          data: { url: "/" },
+          dedupeKey: `wallet-funded:${reference}`,
+        });
 
         if (u.email) {
           sendEmail({

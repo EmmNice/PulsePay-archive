@@ -36,6 +36,9 @@ import { logSecurityEvent, getClientIp } from "../securityTelemetry";
 import { balanceCapFor } from "../limits";
 import { parsePsbUpgradedTier } from "../psb-format";
 import { billKindFromReference, transactionIdFromBillReference } from "../psb-bills";
+// Statically imported, unlike email/sms below: `notifyUser` pulls in only the two Drizzle tables it
+// writes, so there is no heavy transport client to defer, and it is on the hot path of every credit.
+import { notifyUser } from "../notifications/notifyUser";
 
 /**
  * The tier a successful 9PSB §6a `wallet_upgrade` grants when the provider does not
@@ -1336,7 +1339,30 @@ export async function applyAccountUpgrade(evt: NormalizedInboundEvent, tag: stri
   }
 }
 
-/** Best-effort user notification. Never blocks or fails the credit. */
+/**
+ * Best-effort user notification. Never blocks or fails the credit.
+ *
+ * ## Three channels, and why push was the missing one
+ *
+ * Money landing in a wallet is the single most notification-worthy event PulsePay has, and this
+ * function sent an email and an SMS and no push at all. So the only inbound path that pushed was
+ * `GET /api/flutterwave/callback` — the browser redirect. A customer funding from the mobile app,
+ * or receiving a bank transfer, got an email and nothing on their phone: no banner, and no row in
+ * the in-app notifications list either, because `notifyUser` writes that row and was never called.
+ *
+ * ## The dedupe key is load-bearing
+ *
+ * A single card funding can be credited by three paths — this webhook, `/api/wallet/fund-card/verify`
+ * and the browser callback — and `creditNoteTag` collapses all three onto one marker
+ * (`card_ref:<reference>`) precisely so only one of them wins. The notification has to collapse the
+ * same way, or the customer gets one credit and up to three identical banners.
+ *
+ * `notifyUser` enforces that through `UNIQUE (dedupe_key)`, so the key has to be IDENTICAL across
+ * the paths, not merely similar. `wallet-funded:${reference}` is the key the callback already used,
+ * and for a `card_credit` this event's `providerRef` IS that reference — `FlutterwaveInboundWebhook`
+ * sets `providerRef: evt.txRef`, our own `tx_ref`. Bank credits use a different prefix because they
+ * are a different event with no competing paths.
+ */
 async function notifyCredit(
   userId: string,
   amount: number,
@@ -1347,14 +1373,40 @@ async function notifyCredit(
     .select({ email: users.email, firstName: users.firstName, phone: users.phone })
     .from(users)
     .where(eq(users.id, userId));
+
+  const balance = updated?.wallet?.balance ?? updated?.balance ?? "0";
+  const fmtAmt = `₦${amount.toLocaleString("en-NG")}`;
+  const isCard = evt.kind === "card_credit";
+  const source = evt.senderName || evt.senderBank || "Bank Transfer";
+
+  /*
+   * Push and the in-app row FIRST, and above the email guard below.
+   *
+   * The guard is `if (!u?.email) return`, and it used to be the first statement in this function —
+   * so a customer with no email address on file received nothing at all for money arriving. Push
+   * needs no email, so putting it after that return would have inherited a bug that has nothing to
+   * do with push.
+   *
+   * `void`, not awaited: `notifyUser` cannot throw by contract, its result is advisory, and the
+   * credit has already committed by the time we are here. Awaiting it would only add latency to a
+   * webhook that providers retry aggressively on a slow ack.
+   */
+  void notifyUser({
+    userId,
+    title: isCard ? "Wallet Funded" : "Money Received",
+    body: isCard
+      ? `${fmtAmt} added to your wallet via card payment.`
+      : `${fmtAmt} received from ${source}.`,
+    type: "success",
+    channelId: "transactions",
+    data: { url: "/" },
+    dedupeKey: isCard ? `wallet-funded:${evt.providerRef}` : `wallet-credit:${evt.providerRef}`,
+  });
+
   if (!u?.email) return;
 
   const { sendEmail, depositReceivedEmailHtml } = await import("../email");
   const { sendSms, smsCreditAlert } = await import("../sms");
-
-  const balance = updated?.wallet?.balance ?? updated?.balance ?? "0";
-  const fmtAmt = `₦${amount.toLocaleString("en-NG")}`;
-  const source = evt.senderName || evt.senderBank || "Bank Transfer";
 
   await sendEmail({
     to: u.email,

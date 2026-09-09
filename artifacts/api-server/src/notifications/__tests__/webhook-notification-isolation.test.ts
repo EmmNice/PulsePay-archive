@@ -146,9 +146,22 @@ describe("every notification trigger is fire-and-forget", () => {
      * It went from 4 to 2 in routes.ts when the retired issuer's inline webhook handler was
      * deleted; the card-spend and card-status triggers moved out of this file's routes census
      * and into the card webhook module, where the census below counts them.
+     *
+     * Back to 4, and this is the census doing its job rather than a number being nudged. Two card
+     * funding triggers were added:
+     *
+     *   • `/api/wallet/fund-card/verify` — the route the MOBILE APP funds through, which sent an
+     *     email and no push at all.
+     *   • `/api/wallet/fund-card/charge-saved` — one-tap funding with a stored card, same gap.
+     *
+     * Both are `void`-ed, both sit AFTER `storage.creditWallet` has returned, and neither is inside
+     * a `db.transaction`. All three routes share the dedupe key `wallet-funded:${reference}` with
+     * the browser callback and with the webhook's `notifyCredit`, because `creditNoteTag` collapses
+     * every card-funding path onto one credit marker — so one funding must produce one banner, not
+     * three. That parity is asserted in `__tests__/card-funding-hardening.test.ts`.
      */
     const inRoutes = ROUTE_LINES.filter((l) => l.includes("void notifyUser({")).length;
-    expect(inRoutes).toBe(2);
+    expect(inRoutes).toBe(4);
 
     const inCardWebhook = LINES.filter((l) => l.includes("void notifyUser({")).length;
     expect(inCardWebhook).toBe(1);
@@ -175,6 +188,16 @@ describe("every notification trigger is fire-and-forget", () => {
     for (const [label, text] of [
       ["swervWebhook.ts", HANDLER],
       ["cards/failures.ts", readFileSync(join(__dirname, "..", "..", "cards", "failures.ts"), "utf8")],
+      /*
+       * The shared inbound money pipeline, added when `notifyCredit` gained push. It is the highest-
+       * stakes site in this sweep: it runs on every bank credit and every card funding that settles
+       * by webhook, and providers retry aggressively on a slow ack — so an awaited push there would
+       * turn a notification outage into duplicate webhook deliveries against a live credit path.
+       */
+      [
+        "webhooks/handleInboundWebhook.ts",
+        readFileSync(join(__dirname, "..", "..", "webhooks", "handleInboundWebhook.ts"), "utf8"),
+      ],
     ] as const) {
       const lines = text.split("\n");
       lines.forEach((line, i) => {
