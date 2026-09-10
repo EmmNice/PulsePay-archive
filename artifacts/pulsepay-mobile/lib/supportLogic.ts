@@ -10,11 +10,12 @@
 
 export type CustomerTicketStep =
   | 'submitted'
-  | 'received'
   | 'under_review'
-  | 'action_required'
+  | 'waiting_for_you'
+  | 'checking_provider'
+  | 'escalated'
   | 'resolved'
-  | 'closed';
+  | 'declined';
 
 export interface TicketMessage {
   id: number;
@@ -86,22 +87,30 @@ export interface SupportCategory {
   issues: SupportIssue[];
 }
 
-/** Customer-facing labels for each case step. */
+/**
+ * Customer-facing labels for each case step.
+ *
+ * The server sends `statusLabel` too and it is the source of truth; these mirror
+ * it so the progress tracker (which is drawn from the step, not the label) reads
+ * the same words. They must stay in step with the server's `customerFacing()`.
+ */
 export const STEP_LABELS: Record<CustomerTicketStep, string> = {
   submitted: 'Submitted',
-  received: 'Received',
-  under_review: 'Under review',
-  action_required: 'Action required',
+  under_review: 'Under Review',
+  waiting_for_you: 'Waiting for You',
+  checking_provider: 'Checking With Provider',
+  escalated: 'Escalated',
   resolved: 'Resolved',
-  closed: 'Closed',
+  declined: 'Declined',
 };
 
 /** The steps that mean "still being worked" — everything else is a past case. */
 const OPEN_STEPS: ReadonlySet<CustomerTicketStep> = new Set<CustomerTicketStep>([
   'submitted',
-  'received',
   'under_review',
-  'action_required',
+  'waiting_for_you',
+  'checking_provider',
+  'escalated',
 ]);
 
 export function isOpenTicket(step: CustomerTicketStep): boolean {
@@ -125,8 +134,10 @@ export type TicketTone = 'success' | 'warning' | 'info';
 
 /** Badge tone for a case step. `info` maps to the brand primary in the UI. */
 export function ticketStatusTone(step: CustomerTicketStep): TicketTone {
-  if (step === 'resolved' || step === 'closed') return 'success';
-  if (step === 'action_required') return 'warning';
+  if (step === 'resolved') return 'success';
+  // A decline is a completed-but-unfavourable outcome, and "waiting for you" needs
+  // the customer to act — both read as caution rather than the neutral brand tone.
+  if (step === 'declined' || step === 'waiting_for_you') return 'warning';
   return 'info';
 }
 
@@ -138,27 +149,50 @@ export interface ProgressStep {
 }
 
 /**
+ * The steps that all sit ON the "under review" point of the tracker.
+ *
+ * `waiting_for_you`, `checking_provider` and `escalated` are all "someone is
+ * dealing with it", just waiting on a different party. They are shown on the
+ * review dot rather than as extra dots, because a separate dot for each would
+ * imply forward progress that has not happened.
+ */
+const IN_REVIEW_STEPS: ReadonlySet<CustomerTicketStep> = new Set<CustomerTicketStep>([
+  'under_review',
+  'waiting_for_you',
+  'checking_provider',
+  'escalated',
+]);
+
+/**
  * The case tracker state.
  *
- * `action_required` is displayed ON the under-review step rather than as a fifth
- * dot: it is the same stage, just waiting on the customer, and a separate step
- * would imply progress that has not happened. A closed case reads as fully
- * complete (every step done), because showing the last dot as "active" implied
- * work still in progress on a case nobody is working.
+ * The interim states collapse onto the review dot (see `IN_REVIEW_STEPS`), and the
+ * dot's label shows which party we're waiting on, so a customer whose case is with
+ * the payment partner sees "Checking With Provider" on the middle step rather than
+ * a bare "Under Review". A finished case (resolved OR declined) reads as fully
+ * complete — every dot done — because showing the last dot as "active" implied work
+ * still in progress on a case nobody is working. A declined case shows its final
+ * dot as "Declined" rather than "Resolved".
  */
 export function computeProgress(
   current: CustomerTicketStep,
   journey: CustomerTicketStep[],
 ): { steps: ProgressStep[]; summary: string } {
-  const effective: CustomerTicketStep = current === 'action_required' ? 'under_review' : current;
-  const isFinished = current === 'closed';
+  const isDeclined = current === 'declined';
+  const isFinished = current === 'resolved' || isDeclined;
+  const effective: CustomerTicketStep = IN_REVIEW_STEPS.has(current) ? 'under_review' : current;
   const currentIndex = isFinished ? journey.length : journey.indexOf(effective);
 
   const steps: ProgressStep[] = journey.map((step, index) => {
     const done = index < currentIndex;
     const active = index === currentIndex;
-    const label =
-      active && current === 'action_required' ? STEP_LABELS.action_required : STEP_LABELS[step];
+    let label = STEP_LABELS[step];
+    // On the review dot, name the party we're waiting on.
+    if (active && IN_REVIEW_STEPS.has(current) && current !== 'under_review') {
+      label = STEP_LABELS[current];
+    }
+    // A declined case's final dot reads "Declined", not "Resolved".
+    if (step === 'resolved' && isDeclined) label = STEP_LABELS.declined;
     return { step, label, done, active };
   });
 

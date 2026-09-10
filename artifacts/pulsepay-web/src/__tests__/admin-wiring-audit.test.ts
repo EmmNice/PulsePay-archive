@@ -233,7 +233,7 @@ const OPS_ONLY: Record<string, string> = {
   "/api/admin/disputes": "dispute console not built yet",
   "/api/admin/pricing-tiers/audit": "pricing tab shows current tiers, not their history",
   "/api/admin/retention-policy": "reference data, read during a compliance request",
-  "/api/admin/support/resolution-outcomes": "support metrics screen not built yet",
+  // resolution-outcomes is now wired into SupportCenter's resolve/decline pickers.
   "/api/admin/support/sla": "support metrics screen not built yet",
   "/api/admin/fraud/users/:userId/alerts": "per-customer fraud history belongs on the controls desk, not built yet",
 

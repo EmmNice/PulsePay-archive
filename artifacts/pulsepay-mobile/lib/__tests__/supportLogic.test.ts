@@ -12,24 +12,30 @@ import {
   type SupportCategory,
 } from '../supportLogic';
 
-const JOURNEY: CustomerTicketStep[] = ['submitted', 'received', 'under_review', 'resolved'];
+const JOURNEY: CustomerTicketStep[] = ['submitted', 'under_review', 'resolved'];
 
 describe('isOpenTicket / partitionTickets', () => {
-  it('treats the four working steps as open', () => {
-    for (const s of ['submitted', 'received', 'under_review', 'action_required'] as CustomerTicketStep[]) {
+  it('treats the working steps as open', () => {
+    for (const s of [
+      'submitted',
+      'under_review',
+      'waiting_for_you',
+      'checking_provider',
+      'escalated',
+    ] as CustomerTicketStep[]) {
       expect(isOpenTicket(s), s).toBe(true);
     }
   });
-  it('treats resolved and closed as not open', () => {
+  it('treats resolved and declined as not open', () => {
     expect(isOpenTicket('resolved')).toBe(false);
-    expect(isOpenTicket('closed')).toBe(false);
+    expect(isOpenTicket('declined')).toBe(false);
   });
   it('splits a list into open and past, preserving order', () => {
     const tickets = [
       { status: 'submitted' as const, id: 1 },
       { status: 'resolved' as const, id: 2 },
-      { status: 'action_required' as const, id: 3 },
-      { status: 'closed' as const, id: 4 },
+      { status: 'waiting_for_you' as const, id: 3 },
+      { status: 'declined' as const, id: 4 },
     ];
     const { open, past } = partitionTickets(tickets);
     expect(open.map((t) => t.id)).toEqual([1, 3]);
@@ -38,41 +44,53 @@ describe('isOpenTicket / partitionTickets', () => {
 });
 
 describe('ticketStatusTone', () => {
-  it('maps resolved/closed to success', () => {
+  it('maps resolved to success', () => {
     expect(ticketStatusTone('resolved')).toBe('success');
-    expect(ticketStatusTone('closed')).toBe('success');
   });
-  it('maps action_required to warning', () => {
-    expect(ticketStatusTone('action_required')).toBe('warning');
+  it('maps declined and waiting_for_you to warning', () => {
+    expect(ticketStatusTone('declined')).toBe('warning');
+    expect(ticketStatusTone('waiting_for_you')).toBe('warning');
   });
   it('maps in-progress steps to info', () => {
     expect(ticketStatusTone('submitted')).toBe('info');
     expect(ticketStatusTone('under_review')).toBe('info');
+    expect(ticketStatusTone('checking_provider')).toBe('info');
+    expect(ticketStatusTone('escalated')).toBe('info');
   });
 });
 
 describe('computeProgress', () => {
   it('marks earlier steps done and the current step active', () => {
     const { steps } = computeProgress('under_review', JOURNEY);
-    expect(steps.map((s) => s.done)).toEqual([true, true, false, false]);
-    expect(steps.map((s) => s.active)).toEqual([false, false, true, false]);
+    expect(steps.map((s) => s.done)).toEqual([true, false, false]);
+    expect(steps.map((s) => s.active)).toEqual([false, true, false]);
   });
 
-  it('renders action_required on the under-review step with its own label', () => {
-    const { steps } = computeProgress('action_required', JOURNEY);
-    const active = steps.find((s) => s.active);
-    expect(active?.step).toBe('under_review');
-    expect(active?.label).toBe(STEP_LABELS.action_required);
+  it('renders the interim states on the under-review step with their own label', () => {
+    for (const step of ['waiting_for_you', 'checking_provider', 'escalated'] as CustomerTicketStep[]) {
+      const { steps } = computeProgress(step, JOURNEY);
+      const active = steps.find((s) => s.active);
+      expect(active?.step).toBe('under_review');
+      expect(active?.label).toBe(STEP_LABELS[step]);
+    }
   });
 
-  it('marks every step done for a closed case', () => {
-    const { steps } = computeProgress('closed', JOURNEY);
+  it('marks every step done for a resolved case', () => {
+    const { steps } = computeProgress('resolved', JOURNEY);
     expect(steps.every((s) => s.done)).toBe(true);
     expect(steps.some((s) => s.active)).toBe(false);
   });
 
+  it('marks a declined case finished and labels its final step Declined', () => {
+    const { steps } = computeProgress('declined', JOURNEY);
+    expect(steps.every((s) => s.done)).toBe(true);
+    expect(steps.some((s) => s.active)).toBe(false);
+    expect(steps[steps.length - 1].label).toBe(STEP_LABELS.declined);
+  });
+
   it('produces a screen-reader summary', () => {
     expect(computeProgress('resolved', JOURNEY).summary).toBe('Case status: Resolved');
+    expect(computeProgress('declined', JOURNEY).summary).toBe('Case status: Declined');
   });
 });
 

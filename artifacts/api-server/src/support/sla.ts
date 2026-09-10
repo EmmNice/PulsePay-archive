@@ -31,7 +31,7 @@
  * SLAs for low-priority queries, this is the one module that changes.
  */
 
-import type { TicketStatus } from "./status";
+import { isSettled, type TicketStatus } from "./status";
 
 export type TicketPriority = "low" | "normal" | "high" | "urgent";
 
@@ -127,7 +127,8 @@ export function evaluateSla(ticket: {
   const firstDue = d(ticket.firstResponseDueAt) ?? deadlinesFor(ticket.priority, new Date(ticket.createdAt)).firstResponseDueAt;
   const resDue = d(ticket.resolutionDueAt) ?? deadlinesFor(ticket.priority, new Date(ticket.createdAt)).resolutionDueAt;
   const responded = !!d(ticket.firstRespondedAt);
-  const settled = ticket.status === "RESOLVED" || ticket.status === "CLOSED";
+  // A disposition — resolved, declined or closed — stops the service clock.
+  const settled = isSettled(ticket.status as TicketStatus);
 
   const firstResponseBreached = !responded && now > firstDue;
   const resolutionBreached = !settled && now > resDue;
@@ -186,7 +187,11 @@ export function customerSlaMessage(ticket: Parameters<typeof evaluateSla>[0], no
 
   if (ticket.status === "RESOLVED") return "This case has been resolved.";
   if (ticket.status === "CLOSED") return "This case is closed.";
+  if (ticket.status === "REJECTED")
+    return "We reviewed your report and could not approve the requested resolution.";
   if (ticket.status === "ACTION_REQUIRED") return "We're waiting for your reply before we can continue.";
+  if (ticket.status === "AWAITING_PROVIDER")
+    return "We're checking this transaction with our payment partner. You'll see every update here.";
 
   /*
    * The internal SLA still exists and is still measured — `evaluateSla` and the breach

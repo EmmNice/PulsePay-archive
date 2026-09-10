@@ -5,6 +5,7 @@ import {
   canTransition,
   CUSTOMER_JOURNEY,
   customerFacing,
+  customerFacingForTicket,
   isTicketStatus,
   MAX_REOPENS,
   TICKET_STATUSES,
@@ -70,29 +71,122 @@ describe("ticket status transitions", () => {
 });
 
 describe("customer-facing status", () => {
-  it("presents an escalated case as under review", () => {
-    // The customer cannot act on "escalated", and telling them invites "why
-    // wasn't it handled first time". The internal status still drives the queue.
-    expect(customerFacing("ESCALATED").step).toBe("under_review");
-    expect(customerFacing("ESCALATED").label).toBe("Under review");
-  });
+  /*
+   * The customer vocabulary is the exact set the business specified. These pin the
+   * label AND the copy for each, because the copy is a commitment the customer
+   * reads, and pin the rule that every internal status maps to one of the seven.
+   */
+  const EXPECTED: Record<TicketStatus, { label: string; step: string; help: RegExp }> = {
+    SUBMITTED: { label: "Submitted", step: "submitted", help: /your report has been submitted/i },
+    RECEIVED: { label: "Submitted", step: "submitted", help: /your report has been submitted/i },
+    UNDER_REVIEW: { label: "Under Review", step: "under_review", help: /reviewing your report/i },
+    ACTION_REQUIRED: {
+      label: "Waiting for You",
+      step: "waiting_for_you",
+      help: /need some information from you to continue/i,
+    },
+    AWAITING_PROVIDER: {
+      label: "Checking With Provider",
+      step: "checking_provider",
+      help: /checking this transaction with our payment partner/i,
+    },
+    ESCALATED: {
+      label: "Escalated",
+      step: "escalated",
+      help: /escalated for further review/i,
+    },
+    RESOLVED: { label: "Resolved", step: "resolved", help: /your report has been resolved/i },
+    // A bare REJECTED reads as "Declined"; a CLOSED case defaults to resolved and is
+    // corrected to "Declined" by customerFacingForTicket when the outcome says so.
+    REJECTED: {
+      label: "Declined",
+      step: "declined",
+      help: /could not approve the requested resolution/i,
+    },
+    CLOSED: { label: "Resolved", step: "resolved", help: /your report has been resolved/i },
+  };
 
-  it("gives every internal status a customer label and a next step", () => {
+  it("maps every internal status to exactly one of the seven customer states, with the specified copy", () => {
     for (const status of TICKET_STATUSES) {
       const facing = customerFacing(status as TicketStatus);
-      expect(facing.label).toMatch(/\S/);
-      expect(facing.help).toMatch(/\S/);
+      const expected = EXPECTED[status as TicketStatus];
+      expect(facing.label).toBe(expected.label);
+      expect(facing.step).toBe(expected.step);
+      expect(facing.help).toMatch(expected.help);
     }
   });
 
-  it("keeps the journey to four steps", () => {
-    // A progress tracker with seven dots communicates less than one with four.
-    expect(CUSTOMER_JOURNEY).toEqual(["submitted", "received", "under_review", "resolved"]);
+  it("now SHOWS escalation to the customer, rather than hiding it as under review", () => {
+    // The business asked for "Escalated — your report has been escalated for
+    // further review" to be a visible, reassuring state.
+    expect(customerFacing("ESCALATED").step).toBe("escalated");
+    expect(customerFacing("ESCALATED").label).toBe("Escalated");
   });
 
-  it("says plainly when the case is waiting on the customer", () => {
-    expect(customerFacing("ACTION_REQUIRED").step).toBe("action_required");
-    expect(customerFacing("ACTION_REQUIRED").help).toMatch(/need something from you/i);
+  it("keeps the journey to three honest steps", () => {
+    // filed -> being looked at -> done. The interim states render ON the middle
+    // step; a dot each would imply progress that has not happened.
+    expect(CUSTOMER_JOURNEY).toEqual(["submitted", "under_review", "resolved"]);
+  });
+
+  it("exposes no internal workflow words to the customer", () => {
+    // Internal jargon the spec explicitly forbids showing, plus the underscore
+    // status tokens (UNDER_REVIEW, ACTION_REQUIRED, AWAITING_PROVIDER). Words that
+    // are ALSO legitimate customer language — "submitted", "resolved", "escalated"
+    // — are allowed; a customer label never contains an underscore.
+    const forbidden = [
+      "PENDING_PROVIDER",
+      "REFUND_REQUESTED",
+      "REFUND_APPROVED",
+      "INVESTIGATION",
+      "FRAUD_REVIEW",
+      "PROCESSING",
+      "UNDER_REVIEW",
+      "ACTION_REQUIRED",
+      "AWAITING_PROVIDER",
+    ];
+    for (const status of TICKET_STATUSES) {
+      const facing = customerFacing(status as TicketStatus);
+      const text = `${facing.label} ${facing.help}`.toUpperCase();
+      for (const term of forbidden) {
+        expect(text).not.toContain(term);
+      }
+      // No raw underscore token leaks into either the label or the help copy.
+      expect(facing.label).not.toContain("_");
+      expect(facing.help).not.toContain("_");
+    }
+  });
+
+  it("shows a closed case by its real disposition — declined when the outcome was not upheld", () => {
+    // CLOSED after a decline reads "Declined", not a bare "Closed" that hides the
+    // outcome. Derived purely from the stored resolutionCode.
+    const declined = customerFacingForTicket({ status: "CLOSED", resolutionCode: "NO_FAULT_FOUND" });
+    expect(declined.step).toBe("declined");
+    expect(declined.label).toBe("Declined");
+
+    const resolved = customerFacingForTicket({ status: "CLOSED", resolutionCode: "REFUNDED" });
+    expect(resolved.step).toBe("resolved");
+    expect(resolved.label).toBe("Resolved");
+  });
+
+  it("uses neutral wording for an open fraud report and never says 'fraud' before it is established", () => {
+    // "Do not tell the customer a transaction is fraudulent until the
+    // investigation has established it." While open, the wording stays neutral.
+    const fraudUnderReview = customerFacingForTicket({
+      status: "UNDER_REVIEW",
+      category: "security",
+      issueType: "unauthorised_transaction",
+    });
+    expect(fraudUnderReview.help).toMatch(/may contact you if we need more information/i);
+    expect(fraudUnderReview.help.toLowerCase()).not.toContain("fraud");
+
+    // A non-fraud case keeps the plain wording.
+    const ordinary = customerFacingForTicket({
+      status: "UNDER_REVIEW",
+      category: "transfer",
+      issueType: "delayed",
+    });
+    expect(ordinary.help).toMatch(/reviewing your report/i);
   });
 });
 
