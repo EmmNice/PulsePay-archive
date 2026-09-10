@@ -20,6 +20,7 @@
  * so the fields on a document customers use as evidence are unit-testable.
  */
 
+import { customerGatewayReference, sanitizeCustomerNote } from './customerFacing';
 import { formatNaira } from './formatMoney';
 import { receiptFieldsFromNote } from './receiptFields';
 import {
@@ -111,10 +112,17 @@ export function buildTransactionReceipt(
        * `Note: Data bundle (GLO 1GB · 30 days) for 08012345678` — every fact present, none of it
        * usable, and the number that was topped up the least prominent thing on the page.
        */
-      ...receiptFieldsFromNote(tx.note),
+      ...receiptFieldsFromNote(sanitizeCustomerNote(tx.note)),
       ...(tx.transferNote ? [{ label: 'Transfer note', value: tx.transferNote }] : []),
-      ...(tx.gatewayTransactionReference
-        ? [{ label: 'Gateway reference', value: tx.gatewayTransactionReference }]
+      /*
+       * The gateway reference, but only when it is one the customer can use. A reversal's
+       * gateway reference is `XFER-REFUND-<id>` — an internal reconciliation key — and printing
+       * it as "Gateway reference" put PulsePay's refund plumbing on a receipt. `customerGatewayReference`
+       * returns null for the internal schemes, so the row simply disappears and the receipt's main
+       * `reference` (the transaction's own id, set above) stands as the one reference on the page.
+       */
+      ...(customerGatewayReference(tx.gatewayTransactionReference)
+        ? [{ label: 'Gateway reference', value: tx.gatewayTransactionReference! }]
         : []),
     ],
   };

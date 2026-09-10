@@ -287,18 +287,31 @@ describe("the detail screen names the same reference the receipt does", () => {
   });
 
   it('gives the customer-facing reference the name "Reference"', () => {
-    const at = code.indexOf("tx.gatewayTransactionReference &&");
+    /*
+     * Reads `publicGatewayRef`, not `tx.gatewayTransactionReference` directly. That derived value is
+     * the gateway reference ONLY when it is not one of PulsePay's internal reconciliation keys — a
+     * reversal's gateway reference is `XFER-REFUND-<id>`, and showing it as "Reference" put internal
+     * refund plumbing on a customer's screen (reported). See `lib/customerFacing.ts`.
+     */
+    const at = code.indexOf("publicGatewayRef &&");
     expect(at).toBeGreaterThan(-1);
     expect(code.slice(at, at + 240)).toContain('label="Reference"');
+  });
+
+  it("derives the customer reference, hiding internal reconciliation keys", () => {
+    expect(code).toMatch(/const publicGatewayRef = customerGatewayReference\(tx\.gatewayTransactionReference\)/);
   });
 
   it("keeps the ledger UUID, but only claims the name when nothing else can", () => {
     /*
      * A transaction predating `public_reference` must not lose its only identifier, so the UUID
-     * still takes the name when there is no customer-facing reference to take it.
+     * still takes the name when there is no customer-facing reference to take it. Keyed off
+     * `publicGatewayRef` so a reversal — whose only gateway reference is the internal
+     * `XFER-REFUND-<id>` — shows its wallet reference AS "Reference", not as a "Transaction ID"
+     * sitting under an internal key.
      */
     expect(code).toMatch(
-      /label=\{tx\.gatewayTransactionReference \? 'Transaction ID' : 'Reference'\}/,
+      /label=\{publicGatewayRef \? 'Transaction ID' : 'Reference'\}/,
     );
   });
 });

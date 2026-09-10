@@ -1725,7 +1725,18 @@ export class DatabaseStorage implements IStorage {
         // the same CREDIT argument it uses to compute the snapshots — so the direction and the
         // arithmetic cannot disagree. Same convention as `debitWallet`.
         status: "completed",
-        note: `Refund (admin-approved) — transfer to ${transfer.recipientAccountName} (${transfer.recipientAccountNumber}) failed.`,
+        /*
+         * Customer-facing, so it says nothing about HOW it was approved.
+         *
+         * This read "Refund (admin-approved) — transfer to X (Y) failed." Two problems, both
+         * reported: "admin-approved" exposes internal operations wording on a receipt a customer
+         * keeps and forwards, and it is now often untrue — `autoReverseFailedTransfer` returns most
+         * of these automatically, with no admin involved. The note is written once and shown on the
+         * transaction detail and the shared receipt, so it must read as the bank statement line it
+         * is. Neutral on the mechanism, clear on the fact: the customer's transfer did not go
+         * through and the money came back.
+         */
+        note: `Refund for your transfer to ${transfer.recipientAccountName} (${transfer.recipientAccountNumber}), which could not be completed.`,
         /*
          * The deterministic refund reference, backed by a unique index.
          *

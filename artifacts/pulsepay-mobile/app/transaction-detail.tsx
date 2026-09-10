@@ -29,6 +29,7 @@ import { ShareReceipt } from '@/components/ShareReceipt';
 import { ViewFullReceipt } from '@/components/FullReceipt';
 import type { ReceiptData } from '@/lib/receipt';
 import { buildTransactionReceipt } from '@/lib/receiptFromTransaction';
+import { customerGatewayReference, sanitizeCustomerNote } from '@/lib/customerFacing';
 import { fullName } from '@/lib/profileLogic';
 import { useAuth } from '@/context/AuthContext';
 import { useAccountNumber } from '@/hooks/useAccountNumber';
@@ -138,6 +139,18 @@ function TransactionDetailScreen() {
   const status = statusPresentation(tx.status);
   const statusTint = toneColor(status.tone, colors);
   const amount = parseAmount(tx.amount);
+
+  /*
+   * The note and the reference, cleaned for the customer.
+   *
+   * `note` is stripped of internal parentheticals like "(admin-approved)" — reported on a reversal
+   * receipt. `publicGatewayRef` is the gateway reference ONLY when it is not one of PulsePay's
+   * internal reconciliation keys (`XFER-REFUND-<id>` on a reversal was showing as "Reference"); when
+   * it is internal this is null, so the wallet reference below claims the "Reference" label instead.
+   * See `lib/customerFacing.ts`.
+   */
+  const displayNote = sanitizeCustomerNote(tx.note);
+  const publicGatewayRef = customerGatewayReference(tx.gatewayTransactionReference);
 
   const failed = status.tone === 'destructive';
   /*
@@ -328,7 +341,7 @@ function TransactionDetailScreen() {
               onCopy={() => copy(tx.counterpartyAccountNumber!)}
             />
           )}
-          {!!tx.note && <DetailRow label="Note" value={tx.note} colors={colors} />}
+          {!!displayNote && <DetailRow label="Note" value={displayNote} colors={colors} />}
           {!!tx.transferNote && <DetailRow label="Transfer note" value={tx.transferNote} colors={colors} />}
           {/*
             ── ONE "REFERENCE", AND IT MATCHES THE RECEIPT ────────────────────────
@@ -347,12 +360,12 @@ function TransactionDetailScreen() {
             rather than competing for the same name. Both stay copyable, because support asks
             for whichever it has indexed.
           */}
-          {!!tx.gatewayTransactionReference && (
+          {!!publicGatewayRef && (
             <DetailRow
               label="Reference"
-              value={tx.gatewayTransactionReference}
+              value={publicGatewayRef}
               colors={colors}
-              onCopy={() => copy(tx.gatewayTransactionReference!)}
+              onCopy={() => copy(publicGatewayRef)}
             />
           )}
           {!!tx.walletTransactionReference && (
@@ -360,9 +373,11 @@ function TransactionDetailScreen() {
               /*
                * Only called "Reference" when there is no customer-facing one to claim the name,
                * which keeps a transaction that predates `public_reference` from losing its only
-               * identifier.
+               * identifier. `publicGatewayRef` — not the raw gateway reference — so a reversal whose
+               * only gateway reference is the internal `XFER-REFUND-<id>` shows its wallet reference
+               * AS "Reference" rather than as a secondary "Transaction ID" under an internal key.
                */
-              label={tx.gatewayTransactionReference ? 'Transaction ID' : 'Reference'}
+              label={publicGatewayRef ? 'Transaction ID' : 'Reference'}
               value={tx.walletTransactionReference}
               colors={colors}
               onCopy={() => copy(tx.walletTransactionReference)}
