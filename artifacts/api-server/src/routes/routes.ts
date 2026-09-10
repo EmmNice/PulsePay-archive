@@ -5,6 +5,7 @@ import path from "path";
 import fs from "fs";
 import { storage, transferLedgerReference, TRANSACTION_PAGE_DEFAULT, TRANSACTION_PAGE_MAX } from "../storage";
 import { generatePublicReference } from "../transfers/publicReference";
+import { resolveRecipientBankName } from "../transfers/bankName";
 import { withCounterparties } from "../transactions/counterparty.js";
 import { db, executeRows, pool } from "../db";
 import { subscriptions, supportMessages, chatRooms, chatMessages, transactions, virtualAccounts, identityVerificationSessions, bankTransfers, virtualCards, vaultSavings, vaultPayouts, wallets, platformRevenue, webhookLogs, securityEvents, activeSessions, webhookQueue, reconciliationReports, notifications, disputes, type Dispute, type InsertDispute, adminPricingTiers, referrals } from "@workspace/db";
@@ -11226,8 +11227,26 @@ export async function registerRoutes(
 
       // Daily limit now enforced by enforceKycLimits middleware upstream
 
-      // Get bank name from bank code
-      const bankName = req.body.bankName || accountNumber;
+      /*
+       * Get the bank name from the bank code — which is what the comment here always claimed and
+       * what the code never did.
+       *
+       * It was `req.body.bankName || accountNumber`: a display string taken from the client, and
+       * when the client did not send one, THE RECIPIENT'S ACCOUNT NUMBER. The mobile app does not
+       * send `bankName`, so every transfer from the phone recorded the recipient's bank as their
+       * account number — and then printed it on the emailed receipt directly above the same number
+       * masked to its last four digits. See `transfers/bankName.ts` for the full blast radius.
+       *
+       * Resolved from `bankCode` against the provider's own list now, with the client's string
+       * demoted to a hint and the account number out of scope entirely. Cannot throw and cannot
+       * delay this path materially — the list is cached, and the customer's own bank dropdown
+       * warmed that cache seconds ago.
+       */
+      const bankName = await resolveRecipientBankName({
+        bankCode,
+        clientSupplied: req.body.bankName,
+        loadBanks: transfers.getBanks,
+      });
 
       // Idempotency replaces the old "same account number + amount within 120s"
       // guard, which blocked paying the same person twice legitimately and, being
@@ -11576,7 +11595,10 @@ export async function registerRoutes(
             amount: parsed,
             fee: TRANSFER_FEE,
             accountName,
-            bankName: bankName || accountNumber,
+            // Already resolved, already non-empty. The `|| accountNumber` that used to be here was
+            // the second copy of the defect: even once `bankName` held a real name, this line was
+            // ready to replace it with an account number the moment it looked falsy.
+            bankName,
             accountNumber,
             narration: narration || "PulsePay Transfer",
             newBalance,
@@ -11592,8 +11614,19 @@ export async function registerRoutes(
       }
 
       // Upsert recipient as saved beneficiary (non-blocking)
-      db.insert(savedBeneficiaries).values({ userId, accountNumber, accountName, bankCode: bankCode || "external", bankName: bankName || accountNumber, transferType: "external", lastUsedAt: new Date(), useCount: 1 })
-        .onConflictDoUpdate({ target: [savedBeneficiaries.userId, savedBeneficiaries.accountNumber], set: { accountName, bankCode: bankCode || "external", bankName: bankName || accountNumber, transferType: "external", lastUsedAt: new Date(), useCount: sql`${savedBeneficiaries.useCount} + 1` } })
+      /*
+       * The customer's address book gets the resolved name too.
+       *
+       * This mattered more than it looks. `bankName: bankName || accountNumber` here taught the
+       * saved-beneficiary list the account number as the bank, the mobile transfer screen reads
+       * `recipientBankName` off a saved beneficiary when one is tapped, and the route then wrote
+       * that back — so a single bad label was self-perpetuating across future transfers.
+       *
+       * `onConflictDoUpdate` also means beneficiaries saved before this fix REPAIR THEMSELVES the
+       * next time the customer pays that person, which is why no migration rewrites them.
+       */
+      db.insert(savedBeneficiaries).values({ userId, accountNumber, accountName, bankCode: bankCode || "external", bankName, transferType: "external", lastUsedAt: new Date(), useCount: 1 })
+        .onConflictDoUpdate({ target: [savedBeneficiaries.userId, savedBeneficiaries.accountNumber], set: { accountName, bankCode: bankCode || "external", bankName, transferType: "external", lastUsedAt: new Date(), useCount: sql`${savedBeneficiaries.useCount} + 1` } })
         .catch(() => {});
 
       const externalRef = capturedExternalRef ?? `PP-XFER-${transfer.id}`;
@@ -11683,7 +11716,8 @@ export async function registerRoutes(
                 total: total,
                 status: settled,
                 recipient: accountName,
-                destination: bankName || accountNumber,
+                // The in-app success receipt's "Bank" row. Third copy of the same `|| accountNumber`.
+                destination: bankName,
                 timestamp: new Date().toISOString(),
               },
             },
