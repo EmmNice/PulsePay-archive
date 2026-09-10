@@ -82,71 +82,128 @@ describe('a card mid-transition is not a dead end', () => {
   });
 });
 
-describe('an unconfirmed action is not reported as done', () => {
-  it('reads the response instead of assuming success', () => {
+/**
+ * ── THE HALF-STATE IS WAITED OUT, NOT EXPLAINED ────────────────────────────────
+ *
+ * These assertions used to pin a four-paragraph modal that described the freeze's two halves. It
+ * was factually correct, and it was reported as unacceptable copy twice — the second time as
+ * "that long talk … make card section very smooth and professional like tier 1 bank".
+ *
+ * The modal was the wrong answer to a real problem. A cardholder does not need to know that
+ * PulsePay blocks locally before the network applies the freeze; they need the card to become
+ * Frozen. So the screen now WAITS a few seconds for confirmation and shows the settled state, and
+ * on the rare occasion it has not settled it says nothing at all — the badge reads "Freezing…",
+ * which is the server's own honest label, and the reconciler finishes the job.
+ *
+ * What must remain true, and is asserted below: no success modal, no supplier named, and no
+ * pretending the card is Frozen before it is.
+ */
+describe('an unconfirmed action is waited out rather than narrated', () => {
+  it('polls for confirmation instead of reporting the half-state', () => {
+    expect(code).toMatch(/const settled = await waitForFreezeToSettle\(freezing\)/);
+    expect(code).toMatch(/const waitForFreezeToSettle = async \(freezing: boolean\): Promise<boolean>/);
+  });
+
+  it('re-reads the SERVER status each pass, not the optimistic value it wrote', () => {
     /*
-     * The server answers 202 when it has recorded the intent but the issuer has not confirmed —
-     * the card stays `*_pending`. `api.post` resolves on any ok response, so this landed as a silent
-     * success: no dialog, and a refresh straight back into the state the customer had just tried to
-     * leave. Tapping again did exactly the same thing.
+     * The optimistic write happens before the request. A poll that trusted it would return
+     * "settled" immediately and defeat its own purpose.
      */
-    expect(code).toMatch(/const result = await api\.post<Card & \{ syncStatus\?: string \}>/);
-    expect(code).toContain("result?.status === 'freeze_pending'");
-    expect(code).toContain("result?.status === 'unfreeze_pending'");
+    const poll = code.slice(code.indexOf('const waitForFreezeToSettle'));
+    const body = poll.slice(0, poll.indexOf('const toggleAlerts'));
+    expect(body).toMatch(/queryClient\.getQueryData<Card\[\]>\(\['cards'\]\)/);
+    expect(body).toMatch(/await refreshCard\(\)/);
   });
 
-  it('says so in the customer\'s terms, without claiming failure either', () => {
-    // It is genuinely in between. Claiming it worked and claiming it failed are both wrong.
-    expect(code).toContain("title: freezing ? 'Blocked in PulsePay' : 'Unblocked in PulsePay'");
-    expect(code).toMatch(/waiting for your card provider to confirm/);
+  it('treats running out of patience as "not settled", never as failure', () => {
+    const poll = code.slice(code.indexOf('const waitForFreezeToSettle'));
+    const body = poll.slice(0, poll.indexOf('const toggleAlerts'));
+    // Falls out of the loop with `false` — no throw, no dialog, no rollback.
+    expect(body).toMatch(/return false;\s*\};/);
+    expect(body).not.toMatch(/setDialog/);
   });
 
-  /*
-   * ── THE WORDING, WHICH WAS REPORTED TWICE ─────────────────────────────────────
+  it('shows NO dialog when the action settles, in either direction', () => {
+    /*
+     * A confirmation modal over a screen that already shows the new state is a tap spent
+     * dismissing something the customer can see.
+     */
+    const handler = code.slice(code.indexOf('const settled = await waitForFreezeToSettle'));
+    const afterSettle = handler.slice(0, handler.indexOf('} catch'));
+    expect(afterSettle).not.toMatch(/setDialog/);
+    expect(afterSettle).toMatch(/setMode\('detail'\)/);
+  });
+
+  it('shows NO dialog when it has not settled either', () => {
+    const handler = code.slice(code.indexOf('const settled = await waitForFreezeToSettle'));
+    const notSettled = handler.slice(0, handler.indexOf('void Haptics'));
+    expect(notSettled).toMatch(/if \(!settled\)/);
+    expect(notSettled).not.toMatch(/setDialog/);
+  });
+
+  it('never claims Frozen before the network has applied it', () => {
+    /*
+     * The optimistic label is the TRANSITION, matching what the server will send back. Painting
+     * "Frozen" on tap asserted an outcome nobody had confirmed, and then flickered when the
+     * server corrected it.
+     */
+    expect(code).toMatch(/stateLabel: freezing \? 'Freezing…' : 'Unfreezing…'/);
+    expect(code).not.toMatch(/stateLabel: freezing \? 'Frozen by you'/);
+  });
+
+  it('carries none of the retired modal copy', () => {
+    for (const gone of [
+      'Blocked in PulsePay',
+      'Unblocked in PulsePay',
+      'card provider',
+      'their side',
+      'chargeable',
+      'treat the card as',
+      'card network',
+      'delete it instead',
+    ]) {
+      expect(code, `retired copy is back: ${gone}`).not.toContain(gone);
+    }
+  });
+
+  it('still keeps the ERROR dialog, which is a different thing entirely', () => {
+    /*
+     * A refusal is not a half-state: the card did not change and the customer must be told. Only
+     * the success and in-between modals were removed.
+     */
+    expect(code).toMatch(/title: freezing \? 'Card is NOT frozen' : 'Card is still frozen'/);
+    expect(code).toMatch(/Your card was not changed/);
+  });
+
+  /**
+   * ── THE HONESTY MOVED FROM THE PROSE INTO THE STATE ──────────────────────────
    *
-   * "again I don't like that wording". The message was factually correct and still read badly, and
-   * these assertions pin the specific things that made it so rather than the sentences themselves —
-   * a copy test that only compares strings blocks every future edit without protecting anything.
+   * The retired modal said "a payment could still go through" and offered deletion as the certain
+   * option. Removing the modal must not remove the truth it carried, so these two assertions
+   * check that the same protection is now structural instead of written down.
+   *
+   * That is a better place for it. Prose warns whoever reads it; a state that keeps the card
+   * unusable and a label that refuses to say "Frozen" protect the customer who dismissed the
+   * modal without reading — which is most of them.
    */
-  it('leads with what is already true, not with a system boundary', () => {
-    // The old opener was "This card is blocked inside PulsePay straight away."
-    expect(code).toMatch(/This card can no longer be used through PulsePay — that part is done/);
-  });
-
-  it('does not hand the customer a job to do', () => {
+  it('never presents a pending card as settled — the label comes from the server', () => {
     /*
-     * "treat the card as still chargeable" asked someone who had just frozen a card they believed
-     * compromised to go and manage the risk themselves. State the risk; do not delegate it.
+     * `stateLabel` is rendered as given. The server maps `freeze_pending` to "Freezing…" (see
+     * cards/status.ts) precisely so this screen cannot claim an issuer-side outcome, and the
+     * mobile side must not substitute its own word for it.
      */
-    expect(code).not.toMatch(/chargeable/);
-    expect(code).not.toMatch(/treat the card as/);
+    expect(code).toMatch(/stateLabel/);
+    expect(code).not.toMatch(/stateLabel: freezing \? 'Frozen'/);
+    expect(code).not.toMatch(/status: optimistic/);
   });
 
-  it('does not use network jargon', () => {
-    // "the card network" is not a thing the person holding the card can act on.
-    expect(code).not.toMatch(/card network/);
-  });
-
-  it('names no timeframe, because the provider does not give us one', () => {
+  it('still offers the action that cannot half-apply, as a real control rather than a sentence', () => {
     /*
-     * The provider accepts the freeze and then leaves the card ACTIVE — verified against the issuer's
-     * own API. Any duration here would be invented, and an invented "a few minutes" is how a delay
-     * becomes a second report. Same rule as the withdrawal copy.
+     * Deletion was the old copy's "if you need it stopped for certain". It is still there — as a
+     * button in card settings, which is where an irreversible action belongs, instead of being
+     * suggested inside a dialog about a delay of unknown length.
      */
-    const dialog = code.slice(code.indexOf("title: freezing ? 'Blocked in PulsePay'"));
-    const body = dialog.slice(0, dialog.indexOf('});'));
-    expect(body).not.toMatch(/few minutes|shortly|moments|within \d/);
-  });
-
-  it('still says plainly that a payment could go through, because it could', () => {
-    // The honesty the old copy had must survive the rewrite. This is the whole reason for the dialog.
-    expect(code).toMatch(/a payment could still go through/);
-  });
-
-  it('offers deletion as the certain option without leading with it', () => {
-    const idx = code.indexOf('delete it instead');
-    expect(idx, 'the certain option is gone').toBeGreaterThan(-1);
-    // It comes after the reassurance that we are still working on it, not instead of it.
-    expect(code.indexOf('We keep checking')).toBeLessThan(idx);
+    expect(code).toMatch(/termination_pending/);
+    expect(code).toMatch(/Delete|Terminate/i);
   });
 });

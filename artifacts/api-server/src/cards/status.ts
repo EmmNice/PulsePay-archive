@@ -457,7 +457,18 @@ export function cardStateLabel(state: CardState, status?: string | null): string
 
   switch (state) {
     case "ACTIVE": return "Active";
-    case "FROZEN_BY_CUSTOMER": return "Frozen by you";
+    /*
+     * "Frozen", not "Frozen by you".
+     *
+     * The distinction the old label was drawing — customer froze it vs PulsePay froze it — is real
+     * and it belongs in the SETTINGS copy that explains what to do next, not on a badge sitting
+     * over the customer's own balance. On the card face it read as an accusation, and it is
+     * information the cardholder already has: they are the one who tapped Freeze.
+     *
+     * `FROZEN_BY_PULSEPAY` also reads "Frozen", so the badge no longer discloses which side acted.
+     * Nothing downstream branches on this string — the state, not the label, drives every gate.
+     */
+    case "FROZEN_BY_CUSTOMER": return "Frozen";
     case "MAINTENANCE_DUE": return "Fee due";
     case "FROZEN_BY_PULSEPAY": return "Frozen";
     case "TERMINATED": return "Terminated";

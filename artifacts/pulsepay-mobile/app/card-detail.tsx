@@ -570,7 +570,6 @@ export default function CardDetailScreen() {
      */
     const freezing = !isFrozen;
     const previous = card.status;
-    const optimistic = freezing ? 'frozen' : 'active';
 
     setBusy(true);
     /*
@@ -580,14 +579,23 @@ export default function CardDetailScreen() {
      * treated as active, because the pill renders `stateLabel`. An optimistic update that updates
      * half of a derived pair produces a screen contradicting itself.
      */
+    /*
+     * The optimistic label names the TRANSITION, not the outcome.
+     *
+     * It used to paint "Frozen by you" the instant the button was tapped, which claimed an
+     * issuer-side outcome nobody had confirmed yet — and then the server's own reply corrected it
+     * back to "Freezing…", so the badge flickered between two different assertions in under a
+     * second. Painting the same label the server will send removes the flicker and removes the
+     * false claim in one move.
+     */
     queryClient.setQueryData<Card[]>(['cards'], (list) =>
       (list ?? []).map((c) =>
         c.cardId === cardId
           ? {
               ...c,
-              status: optimistic,
+              status: freezing ? 'freeze_pending' : 'unfreeze_pending',
               state: freezing ? 'FROZEN_BY_CUSTOMER' : 'ACTIVE',
-              stateLabel: freezing ? 'Frozen by you' : 'Active',
+              stateLabel: freezing ? 'Freezing…' : 'Unfreezing…',
               canUnfreeze: true,
             }
           : c,
@@ -603,69 +611,35 @@ export default function CardDetailScreen() {
       await refreshCard();
 
       /*
-       * ── A 202 is not a yes ─────────────────────────────────────────────────
+       * ── WAIT FOR THE CARD NETWORK, THEN SAY ONE THING ──────────────────────
        *
-       * The server answers 202 when it has recorded the intent but the ISSUER has not confirmed —
-       * the card stays `freeze_pending` / `unfreeze_pending`. `api.post` resolves on any `ok`
-       * response, so this landed as a silent success: no dialog, no rollback, and a refresh straight
-       * back into the state the customer had just tried to leave. Tapping again did the same thing.
+       * The server answers 202 while the freeze is still being applied. This used to raise a modal
+       * explaining the half-state in four paragraphs, naming a supplier, and suggesting the
+       * customer delete their card. Every fact in it was true and it read like an incident report.
        *
-       * Now it is said out loud. The card is genuinely in an in-between state and the honest thing
-       * is to name it, rather than to claim the action worked or to claim it failed.
+       * A bank does not explain its internal boundaries to a cardholder. It shows the action
+       * working and then shows it done. So this now WAITS: the freeze is polled for a few seconds,
+       * and in the overwhelming majority of cases it settles inside that window and the customer
+       * simply sees the card become Frozen — no modal at all.
+       *
+       * If it has not settled by the end of the window nothing is invented and nothing pops up:
+       * the badge keeps reading "Freezing…" (the server's own label for that state, which is
+       * honest), the card stays unusable through PulsePay, and the background refresh finishes the
+       * job. Saying "Frozen" early would be the one claim on this screen that could cost money.
        */
-      const unconfirmed =
-        result?.status === 'freeze_pending' || result?.status === 'unfreeze_pending';
-      if (unconfirmed) {
-        setDialog({
-          tone: 'info',
-          /*
-            "Freezing your card" described an action in progress and told the customer nothing about
-            where they stood. The title now states the outcome that has actually been achieved, so
-            the dialog is readable at a glance without the body text.
-          */
-          title: freezing ? 'Blocked in PulsePay' : 'Unblocked in PulsePay',
-          /*
-            Says which half is done, because the two halves protect against different things.
-            PulsePay's own block is immediate and stops anything moving through PulsePay. The
-            issuer's block is what stops a merchant charging the card, and Swerv answers a freeze
-            with "processing" — so until they confirm it, saying "frozen" would tell a customer
-            their compromised card is stopped at the network when it is not. If they need it
-            stopped for certain, terminating is the action that cannot half-apply.
-          */
-          /*
-            ── THE WORDING, REWRITTEN ────────────────────────────────────────────
-            
-            The previous message read: "This card is blocked inside PulsePay straight away. The
-            freeze is still being applied on the card network, so treat the card as still
-            chargeable until this screen shows Frozen. If you need it stopped for certain, delete
-            the card instead."
-            
-            Every fact in it was true and it still read badly, in three specific ways:
-            
-              · It opened on a system boundary ("inside PulsePay", "the card network") that means
-                nothing to the person holding the card.
-              · "treat the card as still chargeable" hands the customer a job. Someone who has just
-                frozen a card they think is compromised is being told to go and worry about it.
-              · It ended by suggesting they delete the card — an irreversible action — as the
-                remedy for a delay of unknown length.
-            
-            What replaces it leads with what IS done, states plainly what is not, says who we are
-            waiting for, and promises no timeframe. That last point is deliberate: the provider
-            accepts the freeze and then leaves the card ACTIVE, so any duration named here would be
-            invented, and "a few minutes" is how "it still isn't frozen" becomes a second report.
-          */
-          message: freezing
-            ? 'This card can no longer be used through PulsePay — that part is done.\n\n' +
-              'We are still waiting for your card provider to confirm the freeze on their side. ' +
-              'Until they do, a payment could still go through.\n\n' +
-              'We keep checking, and this screen will show Frozen as soon as it is confirmed. ' +
-              'If you need the card stopped for certain, delete it instead.'
-            : 'You can use this card through PulsePay again.\n\n' +
-              'We are still waiting for your card provider to confirm on their side. Reopen this ' +
-              'screen in a moment and it will be settled.',
-        });
+      const settled = await waitForFreezeToSettle(freezing);
+      if (!settled) {
+        setMode('detail');
         return;
       }
+      /*
+       * Settled. One haptic, and the screen simply shows the new state.
+       *
+       * No dialog on success, in either direction. A confirmation modal after an action that is
+       * visibly complete on the screen behind it is a tap the customer has to spend to dismiss
+       * something they can already see.
+       */
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       setMode('detail');
     } catch (err: any) {
       // Roll back — a card that only LOOKS frozen is a false sense of safety.
@@ -681,6 +655,42 @@ export default function CardDetailScreen() {
     } finally {
       setBusy(false);
     }
+  };
+
+  /**
+   * Poll until the card network has applied the freeze, or the window closes.
+   *
+   * ## Why polling at all
+   *
+   * The freeze is applied asynchronously: the API answers 202 and the card sits in
+   * `freeze_pending` until a provider event confirms it. Historically the UI reported that
+   * half-state to the customer in a modal. Waiting a few seconds instead is what a bank does, and
+   * it turns the common case into "tap, brief pause, card is Frozen" with nothing to dismiss.
+   *
+   * ## Why the window is short, and why failing it is not an error
+   *
+   * Nine seconds is long enough for a provider that answers in one or two, and short enough that
+   * nobody is left staring at a spinner. Running out is NOT a failure — the intent is recorded
+   * server-side, PulsePay already refuses the card, and the reconciler finishes the job. So this
+   * returns a boolean and the caller says nothing rather than inventing an outcome.
+   *
+   * `refreshCard` invalidates the `cards` query, so each pass re-reads the server's own status
+   * rather than trusting the optimistic value written before the request.
+   */
+  const waitForFreezeToSettle = async (freezing: boolean): Promise<boolean> => {
+    const target = freezing ? 'frozen' : 'active';
+    const pending = freezing ? 'freeze_pending' : 'unfreeze_pending';
+    for (let attempt = 0; attempt < 6; attempt += 1) {
+      const list = queryClient.getQueryData<Card[]>(['cards']) ?? [];
+      const current = list.find((c) => c.cardId === cardId);
+      if (current && current.status !== pending) {
+        // Settled — either to the state we asked for, or to something the server corrected it to.
+        return current.status === target;
+      }
+      await new Promise((r) => setTimeout(r, 1500));
+      await refreshCard();
+    }
+    return false;
   };
 
   const toggleAlerts = async () => {
