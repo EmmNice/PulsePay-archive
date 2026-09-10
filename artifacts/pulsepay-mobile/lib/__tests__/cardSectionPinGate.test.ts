@@ -140,8 +140,12 @@ describe('a read-only screen cannot be bricked by the money lockout', () => {
      */
     expect(GATE).toContain('autoPrompted');
     expect(GATE).toMatch(/autoPrompted\.current = true;/);
-    // Guarded, so an already-unlocked section does not prompt on every mount.
-    expect(GATE).toContain('if (!gated) return;');
+    /*
+     * Guarded on BOTH `gated` and `insideSection`. `gated` stops an already-unlocked section
+     * prompting on every mount; `insideSection` stops the reported bug where the sheet fired on
+     * Home — see the describe below. The two clauses are one guard now.
+     */
+    expect(GATE).toContain('if (!gated || !insideSection) return;');
   });
 
   it('tells a locked-out customer the route that still works', () => {
@@ -196,7 +200,7 @@ describe('the unlock is a session that survives navigation inside the section', 
 
   it('the gate reads the unlock from the session, not from its own state', () => {
     expect(GATE).toContain('useCardSession');
-    expect(GATE).toMatch(/const \{ unlocked, unlock \} = useCardSession\(\)/);
+    expect(GATE).toMatch(/const \{ unlocked, unlock, insideSection \} = useCardSession\(\)/);
     // See the note in "renders the section untouched" for why this is named rather than inline.
     expect(GATE).toContain('const gated = hasPin && !unlocked;');
     expect(GATE).toContain('if (!gated) return <>{children}</>;');
@@ -223,8 +227,14 @@ describe('the unlock is a session that survives navigation inside the section', 
      * the old `useFocusEffect` could not draw.
      */
     expect(SESSION).toContain('usePathname');
-    const effect = SESSION.slice(SESSION.indexOf('usePathname'));
-    expect(effect).toMatch(/if \(!isCardSectionRoute\(pathname\)\) lock\(\)/);
+    /*
+     * The route decides, via `isCardSectionRoute`. It is now read once into `insideSection` and the
+     * lock effect keys off that boolean — the same predicate, factored so the value the provider
+     * hands the gate and the value the lock effect uses cannot disagree.
+     */
+    expect(SESSION).toContain('const insideSection = isCardSectionRoute(pathname);');
+    const effect = SESSION.slice(SESSION.indexOf('const insideSection'));
+    expect(effect).toMatch(/if \(!insideSection\) lock\(\)/);
   });
 
   it('counts the two modals as inside the section, so opening a card does not re-lock', () => {
@@ -262,6 +272,57 @@ describe('the unlock is a session that survives navigation inside the section', 
     expect(auth).toBeGreaterThan(-1);
     expect(provider).toBeGreaterThan(auth);
     expect(nav).toBeGreaterThan(provider);
+  });
+});
+
+describe('the biometric prompt fires only while the section is on screen', () => {
+  /*
+   * ── The reported defect ──────────────────────────────────────────────────────
+   *
+   * "When I enter the Card section, it correctly asks for fingerprint. But after I leave Cards and
+   * return to Home, the fingerprint prompt appears again even though I am not entering the Card
+   * section."
+   *
+   * The Cards tab never unmounts (`(tabs)/_layout.tsx` sets no `unmountOnBlur`), so this gate stays
+   * mounted behind Home. On Cards → Home two things fire together: `CardSessionContext` re-locks
+   * (so `gated` is true again) and `useScreenInstance` remounts the gate to clear stale card state
+   * (so `autoPrompted` resets to false). A mount effect guarded only on `gated` then raised the OS
+   * sheet over Home. The fix requires the section to be the CURRENT route before auto-prompting.
+   *
+   * The behavioural proof — Cards → auth → Home (no prompt) → Cards → auth — is in
+   * `lib/__tests__/cardGateReprompt.test.ts` against the shared decision function. These are the
+   * wiring assertions that keep the guard in place.
+   */
+
+  it('gates the auto-prompt on insideSection, not just on being locked', () => {
+    // Both clauses, as one guard. Without insideSection the sheet fires on Home.
+    expect(GATE).toContain('if (!gated || !insideSection) return;');
+  });
+
+  it('depends on insideSection, so returning to the section re-prompts', () => {
+    /*
+     * If the effect depended only on `[gated, runBiometric]`, returning to Cards (insideSection
+     * false → true, gated unchanged) would NOT re-run it, and re-entry would silently fail to
+     * prompt. insideSection must be in the dependency array.
+     */
+    const effect = GATE.slice(GATE.indexOf('shouldAutoPromptBiometric'));
+    expect(effect).toMatch(/\}, \[gated, insideSection, runBiometric\]\);/);
+  });
+
+  it('routes the decision through the shared, tested predicate', () => {
+    expect(GATE).toContain('shouldAutoPromptBiometric');
+    expect(GATE).toContain("from '@/lib/cardGateLogic'");
+  });
+
+  it('reads insideSection from the session rather than recomputing the route here', () => {
+    /*
+     * The gate is inside the Cards tab where `usePathname()` returns the global route; the single
+     * source of "are we inside the section" is the context, which also drives the re-lock. Two
+     * copies of that predicate could disagree, and the disagreement would be exactly this bug.
+     */
+    expect(GATE).toMatch(/const \{ unlocked, unlock, insideSection \} = useCardSession\(\)/);
+    expect(SESSION).toContain('insideSection: boolean');
+    expect(SESSION).toContain('value={{ unlocked, unlock, lock, insideSection }}');
   });
 });
 
