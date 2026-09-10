@@ -40,6 +40,8 @@ import {
   type CardTransaction,
 } from '@/lib/cardMerchants';
 import type { Card, CardReveal, MerchantToken } from '@/lib/types';
+import { useScreenInstance } from '@/hooks/useScreenInstance';
+import { CARD_SECTION_ROUTES } from '@/context/CardSessionContext';
 
 /**
  * The withdraw response envelope.
@@ -135,7 +137,7 @@ function groupPan(pan?: string | null): string {
   return digits ? digits.replace(/(.{4})/g, '$1 ').trim() : '';
 }
 
-export default function CardDetailScreen() {
+function CardDetailScreen() {
   const colors = useColors();
   const insets = useSafeAreaInsets();
   const queryClient = useQueryClient();
@@ -2812,3 +2814,18 @@ const styles = StyleSheet.create({
   },
   revokeText: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 12 },
 });
+
+/*
+ * ── FRESH ON RE-ENTRY ────────────────────────────────────────────────────────
+ *
+ * The screen above is unchanged; it is simply no longer the default export. The wrapper keys it on
+ * `useScreenInstance`, so leaving the route discards the instance and coming back mounts a new one
+ * with no leftover error, no half-filled form, no open sheet and no stale spinner.
+ *
+ * A remount rather than a reset function, because a reset function is a hand-maintained list of
+ * fields and the day somebody adds one and forgets the list is the day the bug returns. See the
+ * hook's docblock for why the trigger is route departure and not blur.
+ */
+export default function CardDetailScreenRoute() {
+  return <CardDetailScreen key={useScreenInstance(CARD_SECTION_ROUTES)} />;
+}

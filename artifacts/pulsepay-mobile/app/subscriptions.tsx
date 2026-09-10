@@ -18,6 +18,7 @@ import { useScreenLayout } from '@/hooks/useScreenLayout';
 import { SHEET_BOTTOM_BREATHING_ROOM } from '@/lib/layout';
 import { Button } from '@/components/Button';
 import { api, formatDate, formatNaira } from '@/lib/api';
+import { useScreenInstance } from '@/hooks/useScreenInstance';
 import {
   frequencyLabel,
   subscriptionStatusPresentation,
@@ -35,7 +36,7 @@ function toneColor(tone: SubscriptionTone, colors: ReturnType<typeof useColors>)
 
 const SUBS_KEY = ['subscriptions'] as const;
 
-export default function SubscriptionsScreen() {
+function SubscriptionsScreen() {
   const colors = useColors();
   const { bottomPad } = useScreenLayout();
   const [showCreate, setShowCreate] = useState(false);
@@ -496,3 +497,18 @@ const styles = StyleSheet.create({
   chargeNote: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12, lineHeight: 17 },
   error: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 13 },
 });
+
+/*
+ * ── FRESH ON RE-ENTRY ────────────────────────────────────────────────────────
+ *
+ * The screen above is unchanged; it is simply no longer the default export. The wrapper keys it on
+ * `useScreenInstance`, so leaving the route discards the instance and coming back mounts a new one
+ * with no leftover error, no half-filled form, no open sheet and no stale spinner.
+ *
+ * A remount rather than a reset function, because a reset function is a hand-maintained list of
+ * fields and the day somebody adds one and forgets the list is the day the bug returns. See the
+ * hook's docblock for why the trigger is route departure and not blur.
+ */
+export default function SubscriptionsScreenRoute() {
+  return <SubscriptionsScreen key={useScreenInstance('/subscriptions')} />;
+}

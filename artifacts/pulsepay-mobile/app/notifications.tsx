@@ -20,6 +20,7 @@ import { ScreenHeader } from '@/components/ScreenHeader';
 import { useScreenLayout } from '@/hooks/useScreenLayout';
 import { api } from '@/lib/api';
 import { formatRelativeTime } from '@/lib/time';
+import { useScreenInstance } from '@/hooks/useScreenInstance';
 import {
   categoryForNotification,
   hasCallToAction,
@@ -66,7 +67,7 @@ const ICON_BY_TYPE: Record<string, keyof typeof Feather.glyphMap> = {
 
 type Filter = 'all' | NotificationCategory;
 
-export default function NotificationsScreen() {
+function NotificationsScreen() {
   const colors = useColors();
   const { bottomPad } = useScreenLayout();
   const qc = useQueryClient();
@@ -453,3 +454,18 @@ const styles = StyleSheet.create({
   dot: { width: 8, height: 8, borderRadius: 4, marginTop: 6 },
   dismiss: { padding: 2, marginTop: 2 },
 });
+
+/*
+ * ── FRESH ON RE-ENTRY ────────────────────────────────────────────────────────
+ *
+ * The screen above is unchanged; it is simply no longer the default export. The wrapper keys it on
+ * `useScreenInstance`, so leaving the route discards the instance and coming back mounts a new one
+ * with no leftover error, no half-filled form, no open sheet and no stale spinner.
+ *
+ * A remount rather than a reset function, because a reset function is a hand-maintained list of
+ * fields and the day somebody adds one and forgets the list is the day the bug returns. See the
+ * hook's docblock for why the trigger is route departure and not blur.
+ */
+export default function NotificationsScreenRoute() {
+  return <NotificationsScreen key={useScreenInstance('/notifications')} />;
+}

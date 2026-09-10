@@ -45,6 +45,7 @@ import { useColors } from '@/hooks/useColors';
 import { api, ApiError, formatNaira } from '@/lib/api';
 import { Button } from '@/components/Button';
 import { FormInput } from '@/components/FormInput';
+import { useScreenInstance } from '@/hooks/useScreenInstance';
 
 interface Option {
   id: string;
@@ -92,7 +93,7 @@ type Step = 'document' | 'income' | 'volume' | 'address' | 'review';
 
 const STEP_ORDER: Step[] = ['document', 'income', 'volume', 'address', 'review'];
 
-export default function LimitUpgradeScreen() {
+function LimitUpgradeScreen() {
   const colors = useColors();
   const insets = useSafeAreaInsets();
   const qc = useQueryClient();
@@ -642,3 +643,18 @@ const styles = StyleSheet.create({
   noticeBody: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13.5, lineHeight: 20 },
   error: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 13 },
 });
+
+/*
+ * ── FRESH ON RE-ENTRY ────────────────────────────────────────────────────────
+ *
+ * The screen above is unchanged; it is simply no longer the default export. The wrapper keys it on
+ * `useScreenInstance`, so leaving the route discards the instance and coming back mounts a new one
+ * with no leftover error, no half-filled form, no open sheet and no stale spinner.
+ *
+ * A remount rather than a reset function, because a reset function is a hand-maintained list of
+ * fields and the day somebody adds one and forgets the list is the day the bug returns. See the
+ * hook's docblock for why the trigger is route departure and not blur.
+ */
+export default function LimitUpgradeScreenRoute() {
+  return <LimitUpgradeScreen key={useScreenInstance('/limit-upgrade')} />;
+}

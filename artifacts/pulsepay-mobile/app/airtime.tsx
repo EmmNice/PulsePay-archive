@@ -29,6 +29,7 @@ import { recentRecipients, formatNgPhone } from '@/lib/recentRecipients';
 import { NETWORK_BRANDS } from '@/lib/providerBrands';
 import { UnconfirmedDebit } from '@/components/UnconfirmedDebit';
 import { PurchaseResult } from '@/components/PurchaseResult';
+import { useScreenInstance } from '@/hooks/useScreenInstance';
 import {
   describePurchaseOutcome,
   shouldCelebrate,
@@ -58,7 +59,7 @@ const NETWORKS = NETWORK_BRANDS;
 
 const QUICK_AMOUNTS = [100, 200, 500, 1000, 2000, 5000];
 
-export default function AirtimeScreen() {
+function AirtimeScreen() {
   const colors = useColors();
   const { user } = useAuth();
 
@@ -553,3 +554,18 @@ const styles = StyleSheet.create({
   successTitle: { fontFamily: 'Outfit_700Bold', fontSize: 26, letterSpacing: -0.5 },
   successSub: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 15, textAlign: 'center' },
 });
+
+/*
+ * ── FRESH ON RE-ENTRY ────────────────────────────────────────────────────────
+ *
+ * The screen above is unchanged; it is simply no longer the default export. The wrapper keys it on
+ * `useScreenInstance`, so leaving the route discards the instance and coming back mounts a new one
+ * with no leftover error, no half-filled form, no open sheet and no stale spinner.
+ *
+ * A remount rather than a reset function, because a reset function is a hand-maintained list of
+ * fields and the day somebody adds one and forgets the list is the day the bug returns. See the
+ * hook's docblock for why the trigger is route departure and not blur.
+ */
+export default function AirtimeScreenRoute() {
+  return <AirtimeScreen key={useScreenInstance('/airtime')} />;
+}

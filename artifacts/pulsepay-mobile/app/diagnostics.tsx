@@ -12,6 +12,7 @@ import { Feather } from '@expo/vector-icons';
 import { router } from 'expo-router';
 import { useSystemColors } from '@/hooks/useSystemColors';
 import { collectBuildInfo, runProbes, type BuildInfo } from '@/lib/diagnostics';
+import { useScreenInstance } from '@/hooks/useScreenInstance';
 import {
   classify,
   describeBundleAge,
@@ -44,7 +45,7 @@ import {
  * crashes when opened from an error state is worse than not having one — that exact mistake
  * once killed this app at launch (see components/DeviceIntegrityGate.tsx).
  */
-export default function Diagnostics() {
+function Diagnostics() {
   const colors = useSystemColors();
   const [info, setInfo] = useState<BuildInfo | null>(null);
   const [probes, setProbes] = useState<ProbeResult[] | null>(null);
@@ -273,3 +274,18 @@ const styles = StyleSheet.create({
   secondaryText: { fontFamily: 'Outfit_600SemiBold', fontSize: 14 },
   note: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 11.5, lineHeight: 17, textAlign: 'center', marginTop: 6 },
 });
+
+/*
+ * ── FRESH ON RE-ENTRY ────────────────────────────────────────────────────────
+ *
+ * The screen above is unchanged; it is simply no longer the default export. The wrapper keys it on
+ * `useScreenInstance`, so leaving the route discards the instance and coming back mounts a new one
+ * with no leftover error, no half-filled form, no open sheet and no stale spinner.
+ *
+ * A remount rather than a reset function, because a reset function is a hand-maintained list of
+ * fields and the day somebody adds one and forgets the list is the day the bug returns. See the
+ * hook's docblock for why the trigger is route departure and not blur.
+ */
+export default function DiagnosticsRoute() {
+  return <Diagnostics key={useScreenInstance('/diagnostics')} />;
+}

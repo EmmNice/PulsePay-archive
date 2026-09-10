@@ -33,6 +33,7 @@ import { fullName } from '@/lib/profileLogic';
 import { useAuth } from '@/context/AuthContext';
 import { useAccountNumber } from '@/hooks/useAccountNumber';
 import type { Transaction } from '@/lib/types';
+import { useScreenInstance } from '@/hooks/useScreenInstance';
 
 /** Maps the pure status tone to a palette colour. There is no `pending` token. */
 function toneColor(tone: StatusTone, colors: ReturnType<typeof useColors>): string {
@@ -62,7 +63,7 @@ function formatTime(iso?: string | null): string {
   return d.toLocaleTimeString('en-NG', { hour: 'numeric', minute: '2-digit' });
 }
 
-export default function TransactionDetailScreen() {
+function TransactionDetailScreen() {
   const colors = useColors();
   const { bottomPad } = useScreenLayout();
   const { id } = useLocalSearchParams<{ id: string }>();
@@ -553,3 +554,18 @@ const styles = StyleSheet.create({
     borderRadius: 14,
   },
 });
+
+/*
+ * ── FRESH ON RE-ENTRY ────────────────────────────────────────────────────────
+ *
+ * The screen above is unchanged; it is simply no longer the default export. The wrapper keys it on
+ * `useScreenInstance`, so leaving the route discards the instance and coming back mounts a new one
+ * with no leftover error, no half-filled form, no open sheet and no stale spinner.
+ *
+ * A remount rather than a reset function, because a reset function is a hand-maintained list of
+ * fields and the day somebody adds one and forgets the list is the day the bug returns. See the
+ * hook's docblock for why the trigger is route departure and not blur.
+ */
+export default function TransactionDetailScreenRoute() {
+  return <TransactionDetailScreen key={useScreenInstance('/transaction-detail')} />;
+}

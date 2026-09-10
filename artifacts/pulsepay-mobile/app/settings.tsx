@@ -32,6 +32,7 @@ import {
 import { api } from '@/lib/api';
 import { enablePush, getPushState } from '@/lib/notifications';
 import { describePushState, type PushState } from '@/lib/notificationsLogic';
+import { useScreenInstance } from '@/hooks/useScreenInstance';
 
 const APPEARANCE_OPTIONS: { value: ThemePreference; label: string; icon: keyof typeof Feather.glyphMap }[] = [
   { value: 'light', label: 'Light', icon: 'sun' },
@@ -39,7 +40,7 @@ const APPEARANCE_OPTIONS: { value: ThemePreference; label: string; icon: keyof t
   { value: 'system', label: 'System', icon: 'smartphone' },
 ];
 
-export default function SettingsScreen() {
+function SettingsScreen() {
   const colors = useColors();
   const insets = useSafeAreaInsets();
   const {
@@ -842,3 +843,18 @@ const styles = StyleSheet.create({
   navRowTitle: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 14.5 },
   navRowSub: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12, marginTop: 2 },
 });
+
+/*
+ * ── FRESH ON RE-ENTRY ────────────────────────────────────────────────────────
+ *
+ * The screen above is unchanged; it is simply no longer the default export. The wrapper keys it on
+ * `useScreenInstance`, so leaving the route discards the instance and coming back mounts a new one
+ * with no leftover error, no half-filled form, no open sheet and no stale spinner.
+ *
+ * A remount rather than a reset function, because a reset function is a hand-maintained list of
+ * fields and the day somebody adds one and forgets the list is the day the bug returns. See the
+ * hook's docblock for why the trigger is route departure and not blur.
+ */
+export default function SettingsScreenRoute() {
+  return <SettingsScreen key={useScreenInstance('/settings')} />;
+}

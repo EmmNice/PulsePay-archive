@@ -78,8 +78,9 @@ import {
   type ProofSourceId,
 } from '@/lib/proofPicker';
 import { queryClient } from '@/lib/queryClient';
+import { useScreenInstance } from '@/hooks/useScreenInstance';
 
-export default function NameChangeScreen() {
+function NameChangeScreen() {
   const colors = useColors();
   const { bottomPad } = useScreenLayout();
   const { user, refreshUser } = useAuth();
@@ -1058,3 +1059,18 @@ const styles = StyleSheet.create({
   inputLabel: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 12.5 },
   input: { borderWidth: 1.5, borderRadius: 12, paddingHorizontal: 14, height: 46, fontFamily: 'PlusJakartaSans_400Regular', fontSize: 15 },
 });
+
+/*
+ * ── FRESH ON RE-ENTRY ────────────────────────────────────────────────────────
+ *
+ * The screen above is unchanged; it is simply no longer the default export. The wrapper keys it on
+ * `useScreenInstance`, so leaving the route discards the instance and coming back mounts a new one
+ * with no leftover error, no half-filled form, no open sheet and no stale spinner.
+ *
+ * A remount rather than a reset function, because a reset function is a hand-maintained list of
+ * fields and the day somebody adds one and forgets the list is the day the bug returns. See the
+ * hook's docblock for why the trigger is route departure and not blur.
+ */
+export default function NameChangeScreenRoute() {
+  return <NameChangeScreen key={useScreenInstance('/name-change')} />;
+}

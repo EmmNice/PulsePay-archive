@@ -48,8 +48,17 @@ import { usePathname } from 'expo-router';
  * `/fund`, `/withdraw` and terminate remain the real controls and are untouched.
  */
 
-/** The pathname prefixes that make up the card management section. */
+/**
+ * The pathname prefixes that make up the card management section.
+ *
+ * Exported as `CARD_SECTION_ROUTES` so the three card screens can pass the SAME list to
+ * `useScreenInstance` when deciding whether the customer has left. That matters: those screens are
+ * remounted on departure to clear stale state, and if their idea of "the section" ever differed from
+ * this one, opening a card would look like leaving the list — which is precisely the defect this
+ * context was created to fix. One list, two consumers, no possibility of drift.
+ */
 const CARD_SECTION_PREFIXES = ['/cards', '/card-detail', '/create-card'] as const;
+export const CARD_SECTION_ROUTES = CARD_SECTION_PREFIXES;
 
 /**
  * Whether a route belongs to the card section.
