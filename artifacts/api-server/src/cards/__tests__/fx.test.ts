@@ -592,7 +592,15 @@ describe("USD card funding takes the money before it funds the card", () => {
   });
 
   it("records FX revenue from the naira spread, not the old USD figure", () => {
-    const revenueIdx = routes.indexOf('recordRevenue(\n        "fx_spread"');
+    /*
+     * Located on the revenue category rather than on the literal indentation of the call. The
+     * call is now nested inside a `cardCurrency !== "NGN"` guard — a naira funding crosses no
+     * currency and was booking a ₦0.00 row described as a conversion "at ₦1.00/$" — and this
+     * assertion was anchored to `recordRevenue(\n        "fx_spread"`, eight spaces exactly. It
+     * failed on the indentation change, which is the right time to learn that an assertion
+     * about WHICH FIGURE is booked was pinned to whitespace.
+     */
+    const revenueIdx = routes.indexOf('"fx_spread"');
     expect(revenueIdx).toBeGreaterThan(-1);
     const call = routes.slice(revenueIdx, revenueIdx + 400);
     expect(call).toMatch(/quote\.fxSpreadNgn/);

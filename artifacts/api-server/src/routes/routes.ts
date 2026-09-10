@@ -242,6 +242,7 @@ import {
 } from "../referral";
 import { computeReadiness, computeSecurityConfig, setBillsRoutingProvider } from "../readiness";
 import { toKobo, koboToNumber, addKobo, subKobo, sumKobo, percentOfKobo, runningBalance, decimalPlacesOf } from "../money";
+import { formatMoney, currencySymbolFor } from "../moneyFormat";
 import { issueAdminToken, verifyAdminToken, verifyAdminChallengeToken } from "../admin-token";
 import { rateLimitCounterSnapshot } from "../rateLimitStore.js";
 import { adminWebauthnCredentials, adminWebauthnChallenges, adminPendingActions, bankControls, appBanners, adminAuditTrails, cardSettings, cardTransactions, cardChargebacks, adminInvites, savedBeneficiaries, temporaryInvites, adminAuditLogs, guestSupportMessages, complianceAuditLogs, complianceDocuments, pushDevices, pushOutbox, passwordResetTokens, fraudAlerts, fraudAlertReviews, businessVerifications, subscriptionBillingAttempts, profileChangeRequests, limitUpgradeRequests, QR_TYPE_FIXED, QR_TYPE_DYNAMIC, billerBrands } from "@workspace/db";
@@ -13344,7 +13345,19 @@ export async function registerRoutes(
             ipAddress: getClientIp(req),
             endpoint: "/api/cards/:cardId/fund",
             details:
-              `Card ${cardId}: wallet debited ₦${requestedNgn} for $${quote.amountUsd.toFixed(2)} but the issuer ` +
+              /*
+               * The card's own currency, not a dollar sign.
+               *
+               * This read `for $${quote.amountUsd.toFixed(2)}`, and `quote.amountUsd` is the
+               * amount in the CARD's currency — naira for a naira card, per
+               * `passThroughNgnQuote`. Funding trace 1403 was a ₦1,000 naira funding, and the
+               * critical alert it raised said "wallet debited ₦1000 for $1000.00": it invited
+               * whoever answered it to look for a thousand dollars of issuer exposure that had
+               * never existed, on the one alert path whose entire job is to describe money
+               * whose location is unknown. See `moneyFormat.ts`.
+               */
+              `Card ${cardId}: wallet debited ${formatMoney(requestedNgn, "NGN")} for ` +
+              `${formatMoney(quote.amountUsd, cardCurrency)} but the issuer ` +
               `outcome is UNKNOWN (${settlement?.reason ?? issuerErr?.message ?? "no reason reported"}). ` +
               `The debit has been KEPT and the card was NOT credited locally, because a refund would ` +
               `double-pay if the issuer did apply it. ` +
@@ -13485,12 +13498,36 @@ export async function registerRoutes(
        * booked as ₦0.04, so reported FX income was low by roughly the exchange
        * rate itself.
        */
-      await storage.recordRevenue(
-        "fx_spread",
-        quote.fxSpreadNgn,
-        cardId,
-        `FX spread on ₦${quote.amountNgn.toLocaleString("en-NG")} → $${quote.amountUsd.toFixed(2)} at ₦${quote.effectiveRate.toFixed(2)}/$`,
-      );
+      /*
+       * Only when a currency was actually crossed.
+       *
+       * This ran for naira fundings too, writing a ₦0.00 `fx_spread` row described as
+       * "FX spread on ₦1,000 → $1000.00 at ₦1.00/$". Every part of that after the arrow is
+       * fabricated: `passThroughNgnQuote` sets `effectiveRate: 1` precisely BECAUSE no rate
+       * applies, and `amountUsd` on a naira card is naira. So the revenue table carried a
+       * record of a conversion that did not happen, at an exchange rate of one naira to the
+       * dollar, for every naira top-up.
+       *
+       * The statement line two blocks up already refuses to print "at ₦1.00/$" for this exact
+       * reason; the revenue row was the same lie told to the operator instead of the customer.
+       *
+       * Nothing is lost by skipping it: the conversion columns on the `card_transactions` row
+       * (`fxRate`, `fxBaseRate`, `fxMarkupRate`, `fxSpreadNgn`) are the audit trail for what
+       * was crossed, and `platform_revenue` is for revenue. A naira funding earns none.
+       *
+       * A USD funding with a zero markup DOES still get a row: a conversion happened and
+       * earned nothing, which is a fact worth recording.
+       */
+      if (cardCurrency !== "NGN") {
+        await storage.recordRevenue(
+          "fx_spread",
+          quote.fxSpreadNgn,
+          cardId,
+          `FX spread on ${formatMoney(quote.amountNgn, "NGN")} → ` +
+            `${formatMoney(quote.amountUsd, cardCurrency)} at ` +
+            `${formatMoney(quote.effectiveRate, "NGN")}/${currencySymbolFor(cardCurrency)}`,
+        );
+      }
 
       /*
        * The funding receipt, which `cardFundedEmailHtml` was written for and never sent.
@@ -13509,8 +13546,10 @@ export async function registerRoutes(
       void emailCardFunded({
         userId,
         cardId,
-        amountUsd: quote.amountUsd,
-        newCardBalanceUsd: parseFloat(String(updated?.balance ?? "0")),
+        // In the card's own currency, and named as such. `amountUsd` is naira for a naira card.
+        amount: quote.amountUsd,
+        currency: cardCurrency,
+        newCardBalance: parseFloat(String(updated?.balance ?? "0")),
         reference:
           fundingReceipt.providerTransactionId ??
           `${cardId}:${parseFloat(String(updated?.balance ?? "0")).toFixed(2)}`,
@@ -23725,15 +23764,34 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
     async function checkProviderFloat() {
       try {
         const thresholdUsd = await getControlNumber("float_alert_threshold_usd");
-        // Use existing float data: USD wallets act as our float proxy in dev mode.
-        // In production, replace with real card provider API balance call.
-        const usdWallets = await db.select({ balance: wallets.balance }).from(wallets);
+        /*
+         * USD wallets ONLY — the filter this query never had.
+         *
+         * `select({ balance }).from(wallets)` has no `where`, so `totalUsd` was the sum of
+         * EVERY wallet on the platform, naira included, compared against a threshold in
+         * dollars. Naira balances are three orders of magnitude larger numerically, so the
+         * total sat permanently above any plausible dollar threshold and the low-float alert
+         * could not fire. It is not a noisy alert; it is a silent one, and the branch below
+         * that emails every admin has therefore never run.
+         *
+         * The admin float endpoint a few lines above already filters on
+         * `w.currency === "USD"`. The two disagreed, and the one nobody reads was the wrong
+         * one.
+         *
+         * Still a proxy, as this monitor has always been: these are customer USD wallet
+         * balances, not a balance read from the card issuer. Fixing the filter makes the
+         * proxy measure what it claims to measure; it does not make it the issuer's float.
+         */
+        const usdWallets = await db
+          .select({ balance: wallets.balance })
+          .from(wallets)
+          .where(eq(wallets.currency, "USD"));
         // Exact kobo sum, then an exact comparison: this decides whether a
         // low-float alert fires, so a drifting total could suppress or spuriously
         // trigger it right at the threshold.
         const totalUsd = koboToNumber(sumKobo(usdWallets.map((w) => w.balance)));
         if (toKobo(totalUsd) < toKobo(thresholdUsd)) {
-          console.warn(`[FloatMonitor] ⚠ Provider float $${totalUsd.toFixed(2)} is below alert threshold $${thresholdUsd.toFixed(2)}`);
+          console.warn(`[FloatMonitor] ⚠ Provider float ${formatMoney(totalUsd, "USD")} is below alert threshold ${formatMoney(thresholdUsd, "USD")}`);
           // Get all admin emails and send alert
           const admins = await db.select({ email: users.email, firstName: users.firstName })
             .from(users).where(sql`${users.isAdmin} = true OR ${users.isSuperAdmin} = true`);
@@ -23741,7 +23799,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
             if (admin.email) {
               sendEmail({
                 to: admin.email,
-                subject: `LOW PROVIDER FLOAT — $${totalUsd.toFixed(2)} (below $${thresholdUsd.toFixed(2)})`,
+                subject: `LOW PROVIDER FLOAT — ${formatMoney(totalUsd, "USD")} (below ${formatMoney(thresholdUsd, "USD")})`,
                 html: lowFloatAlertEmailHtml({ adminName: admin.firstName || "Admin", currentBalance: totalUsd, threshold: thresholdUsd }),
               }).catch(() => {});
             }
@@ -23753,13 +23811,13 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
               await db.insert(notifications).values({
                 userId: adminUser.id,
                 title: "Provider Float Low",
-                body: `Card provider balance $${totalUsd.toFixed(2)} is below alert threshold $${thresholdUsd.toFixed(2)}. Top up immediately.`,
+                body: `Card provider balance ${formatMoney(totalUsd, "USD")} is below alert threshold ${formatMoney(thresholdUsd, "USD")}. Top up immediately.`,
                 type: "alert",
               }).catch(() => {});
             }
           }
         } else {
-          console.log(`[FloatMonitor] ✓ Provider float $${totalUsd.toFixed(2)} — above threshold $${thresholdUsd.toFixed(2)}`);
+          console.log(`[FloatMonitor] ✓ Provider float ${formatMoney(totalUsd, "USD")} — above threshold ${formatMoney(thresholdUsd, "USD")}`);
         }
       } catch (err: any) {
         console.error("[FloatMonitor] Cron error:", err.message);

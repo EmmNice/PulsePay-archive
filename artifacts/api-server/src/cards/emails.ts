@@ -36,6 +36,7 @@ import {
   cardSpendEmailHtml,
   cardUnfrozenEmailHtml,
 } from "../email.js";
+import { formatMoney } from "../moneyFormat.js";
 
 interface Recipient {
   email: string;
@@ -67,7 +68,7 @@ function lastFourFrom(maskedNumber: string | null | undefined): string {
 
 async function cardContext(
   cardId: string,
-): Promise<{ userId: string; last4: string; currency: string; balance: number } | null> {
+): Promise<{ userId: string; last4: string; currency: string | null; balance: number } | null> {
   const [row] = await db
     .select({
       userId: virtualCards.userId,
@@ -81,7 +82,15 @@ async function cardContext(
   return {
     userId: row.userId,
     last4: lastFourFrom(row.maskedNumber),
-    currency: row.currency ?? "USD",
+    /*
+     * NOT `?? "USD"`.
+     *
+     * `virtual_cards.currency` is nullable, and a naira card whose column was never written
+     * described itself to the customer in dollars — the default silently became a fact. An
+     * unrecorded currency is now carried as `null` and `formatMoney` names it as unrecorded,
+     * which is unlovely and true. See `moneyFormat.ts`.
+     */
+    currency: row.currency,
     balance: parseFloat(row.balance ?? "0"),
   };
 }
@@ -278,7 +287,10 @@ export async function emailCardDeclineFee(args: {
 export async function emailCardSpend(args: {
   userId: string;
   cardId: string;
-  amountUsd: number;
+  /** The amount charged, in the currency the issuer reported it in. */
+  amount: number;
+  /** That currency, taken from the webhook payload. Never defaulted. */
+  currency: string | null;
   merchant: string | null;
   reference: string;
   providerEventKey: string;
@@ -297,10 +309,11 @@ export async function emailCardSpend(args: {
       to: to.email,
       userId: args.userId,
       category: "card_spend",
-      subject: `Card charged $${args.amountUsd.toFixed(2)}${args.merchant ? ` at ${args.merchant}` : ""}`,
+      subject: `Card charged ${formatMoney(args.amount, args.currency)}${args.merchant ? ` at ${args.merchant}` : ""}`,
       html: cardSpendEmailHtml({
         firstName: to.firstName,
-        amount: args.amountUsd,
+        amount: args.amount,
+        currency: args.currency,
         merchant: args.merchant || "Online merchant",
         cardLast4: card?.last4 ?? "••••",
         reference: args.reference,
@@ -311,12 +324,23 @@ export async function emailCardSpend(args: {
   }
 }
 
-/** The card was topped up from the naira wallet. */
+/**
+ * The card was topped up from the naira wallet.
+ *
+ * `amount` and `newCardBalance` are in the CARD's currency, and `currency` says which that
+ * is. They were named `amountUsd`/`newCardBalanceUsd` and rendered with a hardcoded `$`, so a
+ * ₦1,000 top-up of a naira card sent the customer a receipt headed "Card funded — $1,000.00"
+ * with a new balance of "$1,001.00". The caller has always passed the card's own currency —
+ * see `passThroughNgnQuote` — so only the rendering was wrong, and only because the parameter
+ * name asserted a currency the value did not carry.
+ */
 export async function emailCardFunded(args: {
   userId: string;
   cardId: string;
-  amountUsd: number;
-  newCardBalanceUsd: number;
+  amount: number;
+  /** The card's currency, from the card row. Never defaulted. */
+  currency: string | null;
+  newCardBalance: number;
   reference: string;
 }): Promise<void> {
   try {
@@ -329,12 +353,13 @@ export async function emailCardFunded(args: {
       to: to.email,
       userId: args.userId,
       category: "card_funded",
-      subject: `Card funded — $${args.amountUsd.toFixed(2)}`,
+      subject: `Card funded — ${formatMoney(args.amount, args.currency)}`,
       html: cardFundedEmailHtml({
         firstName: to.firstName,
-        amount: args.amountUsd,
+        amount: args.amount,
+        currency: args.currency,
         cardLast4: card?.last4 ?? "••••",
-        newCardBalance: args.newCardBalanceUsd,
+        newCardBalance: args.newCardBalance,
       }),
     });
   } catch (err) {
