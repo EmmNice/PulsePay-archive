@@ -11,9 +11,10 @@ import {
 import { generateTicketReference } from "./reference.js";
 import {
   canTransition,
-  customerFacing,
+  customerFacingForTicket,
   isTicketStatus,
   MAX_REOPENS,
+  OPEN_STATUSES,
   type TicketStatus,
 } from "./status.js";
 import { defaultSubject, initialPriority, isSensitiveIssue } from "./taxonomy.js";
@@ -22,6 +23,7 @@ import {
   notifyAgentReply,
   notifyEscalated,
   notifyInformationRequested,
+  notifyRejected,
   notifyResolved,
   notifyTicketCreated,
 } from "./notify.js";
@@ -327,12 +329,16 @@ export const TicketService = {
 
     const now = new Date();
     const patch: Record<string, unknown> = { status: to, updatedAt: now };
-    if (to === "RESOLVED") {
+    // RESOLVED and REJECTED are both dispositions: they stamp the disposition time
+    // and carry the customer-facing explanation plus a structured outcome code, so
+    // disposals are countable rather than only readable. See support/resolution.ts.
+    if (to === "RESOLVED" || to === "REJECTED") {
       patch.resolvedAt = now;
       if (opts.resolution) patch.resolution = opts.resolution;
-      // Structured outcome alongside the free text, so disposals are countable
-      // rather than only readable. See support/resolution.ts.
       if (opts.resolutionCode) patch.resolutionCode = opts.resolutionCode;
+    }
+    // A refund is only ever recorded on RESOLVED — a decline returns no money.
+    if (to === "RESOLVED") {
       if (opts.refundIssued !== undefined) patch.refundIssued = opts.refundIssued;
       if (opts.refundAmount !== undefined && opts.refundAmount !== null) {
         patch.refundAmount = String(opts.refundAmount);
@@ -382,9 +388,11 @@ export const TicketService = {
           ? "escalated"
           : to === "RESOLVED"
             ? "resolved"
-            : to === "CLOSED"
-              ? "closed"
-              : "status_changed",
+            : to === "REJECTED"
+              ? "rejected"
+              : to === "CLOSED"
+                ? "closed"
+                : "status_changed",
       actor,
       fromStatus: from,
       toStatus: to,
@@ -399,6 +407,11 @@ export const TicketService = {
           issued: !!opts.refundIssued,
           amount: opts.refundAmount ?? null,
         }).catch(() => {});
+      } else if (to === "REJECTED") {
+        void notifyRejected(
+          updated as any,
+          opts.resolution ?? "We reviewed your report and could not approve the requested resolution.",
+        ).catch(() => {});
       } else if (to === "ESCALATED") {
         void notifyEscalated(updated as any).catch(() => {});
       } else if (to === "ACTION_REQUIRED") {
@@ -614,7 +627,11 @@ export const TicketService = {
   ): Promise<{ ok: true; ticket: any } | { ok: false; code: "NOT_REOPENABLE" | "LIMIT_REACHED" }> {
     const ticket = await this.getById(ticketId);
     if (!ticket) return { ok: false, code: "NOT_REOPENABLE" };
-    if (ticket.status !== "RESOLVED") return { ok: false, code: "NOT_REOPENABLE" };
+    // A resolved case OR a declined one can be pushed back on — both return to the
+    // review queue for a fresh look.
+    if (ticket.status !== "RESOLVED" && ticket.status !== "REJECTED") {
+      return { ok: false, code: "NOT_REOPENABLE" };
+    }
     if (ticket.reopenCount >= MAX_REOPENS) return { ok: false, code: "LIMIT_REACHED" };
 
     await db
@@ -687,7 +704,7 @@ export const TicketService = {
 
     return rows.map((r) => ({
       ...r.ticket,
-      customerFacingStatus: customerFacing(r.ticket.status as TicketStatus),
+      customerFacingStatus: customerFacingForTicket(r.ticket),
       customer: r.ticket.userId
         ? {
             name: [r.customerFirstName, r.customerLastName].filter(Boolean).join(" ").trim() || null,
@@ -709,8 +726,7 @@ export const TicketService = {
       .from(supportTickets)
       .groupBy(supportTickets.status);
     const byStatus = Object.fromEntries(rows.map((r) => [r.status, r.count]));
-    const open = (["SUBMITTED", "RECEIVED", "UNDER_REVIEW", "ACTION_REQUIRED", "ESCALATED"] as const)
-      .reduce((sum, s) => sum + (byStatus[s] ?? 0), 0);
+    const open = OPEN_STATUSES.reduce((sum, s) => sum + (byStatus[s] ?? 0), 0);
     return { byStatus, open };
   },
 

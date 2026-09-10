@@ -5,6 +5,7 @@ import { formatDate } from "@/lib/formatDate";
 import {
   CheckCircle2,
   Headset,
+  Info,
   Loader2,
   RotateCcw,
   Send,
@@ -162,8 +163,11 @@ export default function TicketDetail() {
     );
   }
 
-  const isClosed = ticket.status === "closed";
   const isResolved = ticket.status === "resolved";
+  const isDeclined = ticket.status === "declined";
+  // Resolved and declined are both concluded states: the case has a disposition
+  // and the thread is no longer open for free replies (the way back is Reopen).
+  const isFinished = isResolved || isDeclined;
 
   return (
     <Layout title={`Case ${ticket.reference}`}>
@@ -191,7 +195,13 @@ export default function TicketDetail() {
               </p>
             </div>
             <Badge
-              variant={isResolved || isClosed ? "success" : ticket.status === "action_required" ? "warning" : "info"}
+              variant={
+                isResolved
+                  ? "success"
+                  : isDeclined || ticket.status === "waiting_for_you"
+                    ? "warning"
+                    : "info"
+              }
               data-testid="badge-ticket-status"
             >
               {ticket.statusLabel}
@@ -249,24 +259,41 @@ export default function TicketDetail() {
           </Card>
         )}
 
-        {/* ── Resolution ──────────────────────────────────────────────────── */}
+        {/* ── Resolution / decision ──────────────────────────────────────── */}
         {ticket.resolution && (
-          <Card className="border-success/30 bg-success-surface px-card py-card" data-testid="ticket-resolution">
+          <Card
+            className={
+              isDeclined
+                ? "border-warning/30 bg-warning-surface px-card py-card"
+                : "border-success/30 bg-success-surface px-card py-card"
+            }
+            data-testid="ticket-resolution"
+          >
             <div className="flex items-start gap-3">
-              <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0 text-success" />
+              {isDeclined ? (
+                <Info className="mt-0.5 h-5 w-5 shrink-0 text-warning" />
+              ) : (
+                <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0 text-success" />
+              )}
               <div className="min-w-0 flex-1">
-                <p className="text-body-strong text-foreground">Resolution</p>
+                <p className="text-body-strong text-foreground">
+                  {isDeclined ? "Our decision" : "Resolution"}
+                </p>
                 <p className="mt-1 whitespace-pre-wrap text-sm text-foreground">{ticket.resolution}</p>
-                {isResolved && (
+                {isFinished && (
                   <div className="mt-4 flex flex-wrap gap-2">
-                    <Button
-                      size="sm"
-                      onClick={() => confirmResolution.mutate()}
-                      disabled={confirmResolution.isPending}
-                      data-testid="btn-confirm-resolution"
-                    >
-                      This is resolved
-                    </Button>
+                    {/* Only a resolution can be confirmed as correct; a decline is confirmed by
+                        simply not disputing it. */}
+                    {isResolved && (
+                      <Button
+                        size="sm"
+                        onClick={() => confirmResolution.mutate()}
+                        disabled={confirmResolution.isPending}
+                        data-testid="btn-confirm-resolution"
+                      >
+                        This is resolved
+                      </Button>
+                    )}
                     {ticket.canReopen && (
                       <Button
                         size="sm"
@@ -275,14 +302,14 @@ export default function TicketDetail() {
                         data-testid="btn-show-reopen"
                       >
                         <RotateCcw className="mr-1.5 h-3.5 w-3.5" />
-                        Still not resolved
+                        {isDeclined ? "I disagree — take another look" : "Still not resolved"}
                       </Button>
                     )}
                   </div>
                 )}
-                {isResolved && !ticket.canReopen && (
+                {isFinished && !ticket.canReopen && (
                   <p className="mt-3 text-micro text-muted-foreground">
-                    This case has been reopened the maximum number of times. If it is still wrong,
+                    This case has been reopened the maximum number of times. If you still need help,
                     create a new ticket and we'll take a fresh look.
                   </p>
                 )}
@@ -373,11 +400,12 @@ export default function TicketDetail() {
           </div>
 
           {/* Reply box, or an explanation of why there isn't one. */}
-          {isClosed ? (
+          {isFinished ? (
             <div className="border-t border-border/60 bg-muted/30 px-card py-4">
               <p className="text-sm text-muted-foreground">
-                This case is closed. Its history stays here for your records — create a new ticket if
-                you need anything else.
+                {isDeclined
+                  ? "We've completed our review of this case. Its history stays here for your records — if you have new information, use the button above to ask us to take another look."
+                  : "This case has been resolved. Its history stays here for your records — use the button above if it still isn't right, or create a new ticket for anything else."}
               </p>
             </div>
           ) : (

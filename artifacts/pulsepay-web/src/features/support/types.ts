@@ -9,11 +9,12 @@
 
 export type CustomerTicketStep =
   | "submitted"
-  | "received"
   | "under_review"
-  | "action_required"
+  | "waiting_for_you"
+  | "checking_provider"
+  | "escalated"
   | "resolved"
-  | "closed";
+  | "declined";
 
 export interface TicketMessage {
   id: number;

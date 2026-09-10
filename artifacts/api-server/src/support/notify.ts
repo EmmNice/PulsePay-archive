@@ -346,6 +346,40 @@ export async function notifyResolved(
   );
 }
 
+/**
+ * Declined.
+ *
+ * A disposition that did not go the customer's way, so the copy is careful: it
+ * states plainly that we could not approve the requested resolution, gives the
+ * reason the agent wrote, and — crucially — tells the customer they can push back,
+ * because a decline they cannot challenge is a dead end, not a decision. It never
+ * uses internal words like "rejected"; the customer reads "declined" and why.
+ */
+export async function notifyRejected(ticket: NotifiableTicket, reason: string): Promise<void> {
+  const title = "We've completed our review of your report";
+  await inApp(ticket, title, `${ticket.reference}: ${reason.slice(0, 160)}`);
+
+  await email(
+    ticket,
+    `PulsePay — an update on your report (${ticket.reference})`,
+    shell(
+      title,
+      paragraph(`Hi ${(await recipient(ticket)).name},`) +
+        paragraph(
+          `We've finished reviewing your report about "${ticket.subject}". We were not able to approve ` +
+            `the resolution you asked for. Here is what we found:`,
+        ) +
+        quoted(reason, "neutral") +
+        paragraph(
+          `If you have more information that could change this, open the case and choose ` +
+            `<strong>Still not resolved</strong> — it goes straight back to our team for another look.`,
+          { html: true },
+        ),
+      ticket.reference,
+    ),
+  );
+}
+
 /** Escalated to a specialist. */
 /**
  * Escalated to a specialist. In-app only, for the same reason as `notifyTicketCreated`.

@@ -11,9 +11,11 @@ import { normaliseTicketReference } from "./reference.js";
 import {
   allowedTransitions,
   customerFacing,
+  customerFacingForTicket,
   CUSTOMER_JOURNEY,
   isTicketStatus,
   MAX_REOPENS,
+  OPEN_STATUSES,
   TICKET_STATUSES,
   type TicketStatus,
 } from "./status.js";
@@ -48,7 +50,11 @@ interface Deps {
 
 /** The customer's own view of a ticket. Internal fields never cross this line. */
 function toCustomerTicket(ticket: any) {
-  const facing = customerFacing(ticket.status as TicketStatus);
+  // Ticket-aware: closes the CLOSED resolved-vs-declined ambiguity and applies the
+  // deliberately-neutral wording a fraud/unauthorised report gets while open. Still
+  // a pure projection of stored state (status + resolutionCode + category), never a
+  // manually-maintained display flag.
+  const facing = customerFacingForTicket(ticket);
   return {
     reference: ticket.reference,
     subject: ticket.subject,
@@ -66,7 +72,10 @@ function toCustomerTicket(ticket: any) {
     resolution: ticket.resolution,
     resolvedAt: ticket.resolvedAt,
     closedAt: ticket.closedAt,
-    canReopen: ticket.status === "RESOLVED" && ticket.reopenCount < MAX_REOPENS,
+    // A resolved case or a declined one can be pushed back on, up to the limit.
+    canReopen:
+      (ticket.status === "RESOLVED" || ticket.status === "REJECTED") &&
+      ticket.reopenCount < MAX_REOPENS,
     reopensRemaining: Math.max(0, MAX_REOPENS - ticket.reopenCount),
     /*
      * What the customer is told about timing.
@@ -598,12 +607,24 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
           .map((s) => s.trim().toUpperCase())
           .filter(isTicketStatus) as TicketStatus[];
       } else if (filter === "open") {
-        statuses = ["SUBMITTED", "RECEIVED", "UNDER_REVIEW", "ACTION_REQUIRED", "ESCALATED"];
+        statuses = [...OPEN_STATUSES];
+      } else if (filter === "under_review") {
+        statuses = ["UNDER_REVIEW"];
       } else if (filter === "waiting_customer") {
+        // "Awaiting Customer" bucket.
         statuses = ["ACTION_REQUIRED"];
+      } else if (filter === "awaiting_provider") {
+        statuses = ["AWAITING_PROVIDER"];
       } else if (filter === "escalated") {
         statuses = ["ESCALATED"];
+      } else if (filter === "resolved") {
+        // A resolved case that has since been closed still belongs in "Resolved".
+        statuses = ["RESOLVED", "CLOSED"];
+      } else if (filter === "rejected") {
+        statuses = ["REJECTED"];
       }
+      // filter "all" (or "mine", which constrains by assignee instead) applies no
+      // status filter.
 
       const tickets = await TicketService.adminList({
         status: statuses,
@@ -641,7 +662,9 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
     res.json({
       ticket: {
         ...ticket,
-        customerFacingStatus: customerFacing(ticket.status as TicketStatus),
+        // What the customer actually sees — ticket-aware so a closed-declined case
+        // and an open fraud report read correctly in the "Customer sees:" line.
+        customerFacingStatus: customerFacingForTicket(ticket),
         allowedTransitions: allowedTransitions(ticket.status as TicketStatus),
       },
       /*
@@ -840,7 +863,7 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
       const open = await db
         .select()
         .from(supportTickets)
-        .where(notInArray(supportTickets.status, ["RESOLVED", "CLOSED"]));
+        .where(notInArray(supportTickets.status, ["RESOLVED", "REJECTED", "CLOSED"]));
 
       const now = new Date();
       const assessed = open.map((t: any) => ({ ticket: t, sla: evaluateSla(t, now) }));
@@ -968,10 +991,11 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
       return;
     }
     const resolution = String(req.body?.resolution ?? "").trim();
-    if (to === "RESOLVED" && !resolution) {
-      // A resolution with no explanation is the commonest complaint about bank
-      // support: the case closes and the customer never learns what happened.
-      res.status(400).json({ message: "Explain the resolution — the customer will see this." });
+    if ((to === "RESOLVED" || to === "REJECTED") && !resolution) {
+      // A disposition with no explanation is the commonest complaint about bank
+      // support: the case concludes and the customer never learns what happened.
+      // A decline especially must say why, in words the customer reads.
+      res.status(400).json({ message: "Explain the outcome — the customer will see this." });
       return;
     }
 
@@ -985,13 +1009,29 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
      */
     const resolutionCode = req.body?.resolutionCode ? String(req.body.resolutionCode).trim() : "";
     let outcome = null;
-    if (to === "RESOLVED") {
+    if (to === "RESOLVED" || to === "REJECTED") {
       outcome = findResolutionOutcome(resolutionCode);
       if (!outcome) {
         res.status(400).json({
           code: "RESOLUTION_CODE_REQUIRED",
-          message: "Choose how this case was resolved.",
+          message: "Choose how this case was concluded.",
           outcomes: listResolutionOutcomes(),
+        });
+        return;
+      }
+      /*
+       * A decline and a resolution are not interchangeable dispositions. REJECTED
+       * means we could not approve what was asked, so its outcome must be one that
+       * neither upholds the complaint nor returns money — an outcome like "Refunded"
+       * or "Provider fault — resolved" is a RESOLVED. Keeping the two aligned is what
+       * lets the customer-facing "Declined" derive purely from stored state.
+       */
+      if (to === "REJECTED" && (outcome.upheld || outcome.refundIssued)) {
+        res.status(400).json({
+          code: "OUTCOME_NOT_A_DECLINE",
+          message:
+            'That outcome upholds the complaint — use Resolve for it. A decline needs an outcome such as "No fault found".',
+          outcomes: listResolutionOutcomes().filter((o) => !o.upheld && !o.refundIssued),
         });
         return;
       }
@@ -1041,7 +1081,9 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
       return;
     }
 
-    if (to === "RESOLVED") {
+    if (to === "RESOLVED" || to === "REJECTED") {
+      // The customer-facing explanation is posted to the thread so it sits in the
+      // conversation the customer reads, not only in the status metadata.
       await TicketService.addMessage({
         ticketId: ticket.id,
         authorType: "agent",

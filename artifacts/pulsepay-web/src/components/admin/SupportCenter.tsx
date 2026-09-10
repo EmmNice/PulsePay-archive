@@ -34,15 +34,31 @@ import { PulseAssistMark } from "@/components/brand/AssistMark";
  * contact submissions, with the source marked on each.
  */
 
-type QueueFilter = "open" | "escalated" | "waiting_customer" | "mine" | "resolved" | "closed" | "all";
+type QueueFilter =
+  | "open"
+  | "under_review"
+  | "waiting_customer"
+  | "awaiting_provider"
+  | "escalated"
+  | "resolved"
+  | "rejected"
+  | "mine"
+  | "all";
 
-const FILTERS: { key: QueueFilter; label: string; status?: string }[] = [
+/**
+ * The operational case buckets. Every key maps to a server-side `filter` (the
+ * server owns which internal statuses each bucket contains — see
+ * support/routes.ts), so the queue and the status model never drift.
+ */
+const FILTERS: { key: QueueFilter; label: string }[] = [
   { key: "open", label: "Open" },
+  { key: "under_review", label: "Under Review" },
+  { key: "waiting_customer", label: "Awaiting Customer" },
+  { key: "awaiting_provider", label: "Awaiting Provider" },
   { key: "escalated", label: "Escalated" },
-  { key: "waiting_customer", label: "Waiting on customer" },
+  { key: "resolved", label: "Resolved" },
+  { key: "rejected", label: "Rejected" },
   { key: "mine", label: "Assigned to me" },
-  { key: "resolved", label: "Resolved", status: "RESOLVED" },
-  { key: "closed", label: "Closed", status: "CLOSED" },
   { key: "all", label: "All" },
 ];
 
@@ -51,8 +67,10 @@ const STATUS_TONE: Record<string, "info" | "warning" | "success" | "muted" | "de
   RECEIVED: "info",
   UNDER_REVIEW: "info",
   ACTION_REQUIRED: "warning",
+  AWAITING_PROVIDER: "info",
   ESCALATED: "destructive",
   RESOLVED: "success",
+  REJECTED: "warning",
   CLOSED: "muted",
 };
 
@@ -61,6 +79,14 @@ const SOURCE_LABEL: Record<string, string> = {
   transaction: "Transaction",
   public: "Public contact",
 };
+
+interface ResolutionOutcome {
+  code: string;
+  label: string;
+  refundIssued: boolean;
+  upheld: boolean;
+  description: string;
+}
 
 interface QueueTicket {
   id: number;
@@ -90,10 +116,9 @@ export function SupportCenter({ adminUserId }: { adminUserId: string }) {
   const { data: queue, isLoading } = useQuery<{ tickets: QueueTicket[]; counts: any }>({
     queryKey: queueKey,
     queryFn: async () => {
-      const f = FILTERS.find((x) => x.key === filter);
       const params = new URLSearchParams();
-      if (f?.status) params.set("status", f.status);
-      else if (filter !== "all") params.set("filter", filter);
+      // Every bucket is a server-side filter; "all" applies none.
+      if (filter !== "all") params.set("filter", filter);
       if (search.trim()) params.set("search", search.trim());
       const res = await apiRequest("GET", `/api/admin/support/tickets?${params}`);
       return await res.json();
@@ -217,6 +242,22 @@ function TicketWorkspace({
   const queryClient = useQueryClient();
   const [reply, setReply] = useState("");
   const [resolution, setResolution] = useState("");
+  const [resolutionCode, setResolutionCode] = useState("");
+  const [refundAmount, setRefundAmount] = useState("");
+  const [declineReason, setDeclineReason] = useState("");
+  const [declineCode, setDeclineCode] = useState("");
+
+  // Served from the server so the picker can never offer a code the route rejects.
+  const { data: outcomeData } = useQuery<{ outcomes: ResolutionOutcome[] }>({
+    queryKey: ["/api/admin/support/resolution-outcomes"],
+    queryFn: async () =>
+      (await apiRequest("GET", "/api/admin/support/resolution-outcomes")).json(),
+    staleTime: 5 * 60_000,
+  });
+  const outcomes = outcomeData?.outcomes ?? [];
+  // A decline must use an outcome that neither upholds the complaint nor refunds.
+  const declineOutcomes = outcomes.filter((o) => !o.upheld && !o.refundIssued);
+  const selectedResolveOutcome = outcomes.find((o) => o.code === resolutionCode);
 
   const key = ["/api/admin/support/tickets", reference];
   const { data, isLoading } = useQuery<any>({
@@ -261,13 +302,24 @@ function TicketWorkspace({
   });
 
   const setStatus = useMutation({
-    mutationFn: async (status: string) =>
+    mutationFn: async (vars: {
+      status: string;
+      resolution?: string;
+      resolutionCode?: string;
+      refundAmount?: number;
+    }) =>
       apiRequest("PATCH", `/api/admin/support/tickets/${reference}/status`, {
-        status,
-        ...(status === "RESOLVED" ? { resolution: resolution.trim() } : {}),
+        status: vars.status,
+        ...(vars.resolution ? { resolution: vars.resolution } : {}),
+        ...(vars.resolutionCode ? { resolutionCode: vars.resolutionCode } : {}),
+        ...(vars.refundAmount !== undefined ? { refundAmount: vars.refundAmount } : {}),
       }),
     onSuccess: () => {
       setResolution("");
+      setResolutionCode("");
+      setRefundAmount("");
+      setDeclineReason("");
+      setDeclineCode("");
       refresh();
       toast({ title: "Status updated" });
     },
@@ -474,7 +526,32 @@ function TicketWorkspace({
               )}
 
               {allowed.includes("RESOLVED") && (
-                <div className="space-y-1.5 rounded-lg border border-border/60 p-2.5">
+                <div className="space-y-1.5 rounded-lg border border-success/40 bg-success-surface/40 p-2.5">
+                  <p className="text-micro font-semibold text-foreground">Resolve this case</p>
+                  <select
+                    value={resolutionCode}
+                    onChange={(e) => setResolutionCode(e.target.value)}
+                    className="w-full rounded-md border border-border bg-background px-2 py-1.5 text-sm text-foreground"
+                    data-testid="select-resolution-outcome"
+                  >
+                    <option value="">How was it resolved?</option>
+                    {outcomes.map((o) => (
+                      <option key={o.code} value={o.code}>
+                        {o.label}
+                      </option>
+                    ))}
+                  </select>
+                  {selectedResolveOutcome?.refundIssued && (
+                    <Input
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      value={refundAmount}
+                      onChange={(e) => setRefundAmount(e.target.value)}
+                      placeholder="Amount refunded (₦)"
+                      data-testid="input-refund-amount"
+                    />
+                  )}
                   <Textarea
                     value={resolution}
                     onChange={(e) => setResolution(e.target.value)}
@@ -485,8 +562,22 @@ function TicketWorkspace({
                   <Button
                     size="sm"
                     className="w-full"
-                    onClick={() => setStatus.mutate("RESOLVED")}
-                    disabled={!resolution.trim() || setStatus.isPending}
+                    onClick={() =>
+                      setStatus.mutate({
+                        status: "RESOLVED",
+                        resolution: resolution.trim(),
+                        resolutionCode,
+                        ...(selectedResolveOutcome?.refundIssued
+                          ? { refundAmount: Number(refundAmount) }
+                          : {}),
+                      })
+                    }
+                    disabled={
+                      !resolution.trim() ||
+                      !resolutionCode ||
+                      (selectedResolveOutcome?.refundIssued && !(Number(refundAmount) > 0)) ||
+                      setStatus.isPending
+                    }
                     data-testid="btn-resolve-ticket"
                   >
                     <CheckCircle2 className="mr-1.5 h-3.5 w-3.5" /> Mark resolved
@@ -494,15 +585,61 @@ function TicketWorkspace({
                 </div>
               )}
 
+              {allowed.includes("REJECTED") && (
+                <div className="space-y-1.5 rounded-lg border border-warning/40 bg-warning-surface/40 p-2.5">
+                  <p className="text-micro font-semibold text-foreground">
+                    Decline the requested resolution
+                  </p>
+                  <select
+                    value={declineCode}
+                    onChange={(e) => setDeclineCode(e.target.value)}
+                    className="w-full rounded-md border border-border bg-background px-2 py-1.5 text-sm text-foreground"
+                    data-testid="select-decline-outcome"
+                  >
+                    <option value="">Reason for the decision</option>
+                    {declineOutcomes.map((o) => (
+                      <option key={o.code} value={o.code}>
+                        {o.label}
+                      </option>
+                    ))}
+                  </select>
+                  <Textarea
+                    value={declineReason}
+                    onChange={(e) => setDeclineReason(e.target.value)}
+                    rows={2}
+                    placeholder="Explain the decision — the customer will see this. Keep it factual and clear."
+                    data-testid="input-decline-reason"
+                  />
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="w-full border-warning text-warning hover:bg-warning-surface"
+                    onClick={() =>
+                      setStatus.mutate({
+                        status: "REJECTED",
+                        resolution: declineReason.trim(),
+                        resolutionCode: declineCode,
+                      })
+                    }
+                    disabled={!declineReason.trim() || !declineCode || setStatus.isPending}
+                    data-testid="btn-decline-ticket"
+                  >
+                    Decline (customer sees "Declined")
+                  </Button>
+                </div>
+              )}
+
+              {/* The remaining lifecycle moves. RESOLVED and REJECTED have their own
+                  boxes above because each needs an explanation and a structured outcome. */}
               <div className="flex flex-wrap gap-1.5">
                 {allowed
-                  .filter((s) => s !== "RESOLVED")
+                  .filter((s) => s !== "RESOLVED" && s !== "REJECTED")
                   .map((s) => (
                     <Button
                       key={s}
                       size="sm"
                       variant="outline"
-                      onClick={() => setStatus.mutate(s)}
+                      onClick={() => setStatus.mutate({ status: s })}
                       disabled={setStatus.isPending}
                       data-testid={`btn-status-${s}`}
                     >

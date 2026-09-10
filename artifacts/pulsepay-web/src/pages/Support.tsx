@@ -29,11 +29,17 @@ import type { SupportTicket } from "@/features/support/types";
  * cannot see an account and its answers would be guesses.
  */
 
-const OPEN_STEPS = new Set(["submitted", "received", "under_review", "action_required"]);
+const OPEN_STEPS = new Set([
+  "submitted",
+  "under_review",
+  "waiting_for_you",
+  "checking_provider",
+  "escalated",
+]);
 
 function statusVariant(step: SupportTicket["status"]) {
-  if (step === "resolved" || step === "closed") return "success" as const;
-  if (step === "action_required") return "warning" as const;
+  if (step === "resolved") return "success" as const;
+  if (step === "declined" || step === "waiting_for_you") return "warning" as const;
   return "info" as const;
 }
 

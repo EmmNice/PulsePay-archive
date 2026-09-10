@@ -144,8 +144,10 @@ export default function TicketDetailScreen() {
 
   const tone = toneColor(ticketStatusTone(ticket.status), colors);
   const progress = computeProgress(ticket.status, ticket.journey);
-  const isClosed = ticket.status === 'closed';
   const isResolved = ticket.status === 'resolved';
+  const isDeclined = ticket.status === 'declined';
+  // Resolved and declined are both concluded dispositions.
+  const isFinished = isResolved || isDeclined;
 
   return (
     <View style={[styles.flex, { backgroundColor: colors.background }]}>
@@ -227,26 +229,42 @@ export default function TicketDetailScreen() {
           </View>
         )}
 
-        {/* Resolution */}
+        {/* Resolution / decision */}
         {ticket.resolution && (
-          <View style={[styles.card, { backgroundColor: `${colors.success}10`, borderColor: `${colors.success}40` }]}>
+          <View
+            style={[
+              styles.card,
+              isDeclined
+                ? { backgroundColor: `${colors.warning}10`, borderColor: `${colors.warning}40` }
+                : { backgroundColor: `${colors.success}10`, borderColor: `${colors.success}40` },
+            ]}
+          >
             <View style={styles.resolutionTop}>
-              <Feather name="check-circle" size={18} color={colors.success} />
-              <Text style={[styles.cardHeading, { color: colors.foreground }]}>Resolution</Text>
+              <Feather
+                name={isDeclined ? 'info' : 'check-circle'}
+                size={18}
+                color={isDeclined ? colors.warning : colors.success}
+              />
+              <Text style={[styles.cardHeading, { color: colors.foreground }]}>
+                {isDeclined ? 'Our decision' : 'Resolution'}
+              </Text>
             </View>
             <Text style={[styles.resolutionText, { color: colors.foreground }]}>{ticket.resolution}</Text>
-            {isResolved && (
+            {isFinished && (
               <View style={styles.resolutionActions}>
-                <Button
-                  title="This is resolved"
-                  size="sm"
-                  onPress={() => confirmResolution.mutate()}
-                  loading={confirmResolution.isPending}
-                  style={{ flex: 1 }}
-                />
+                {/* A resolution can be confirmed; a decline is accepted by not disputing it. */}
+                {isResolved && (
+                  <Button
+                    title="This is resolved"
+                    size="sm"
+                    onPress={() => confirmResolution.mutate()}
+                    loading={confirmResolution.isPending}
+                    style={{ flex: 1 }}
+                  />
+                )}
                 {ticket.canReopen && (
                   <Button
-                    title="Still not resolved"
+                    title={isDeclined ? 'I disagree' : 'Still not resolved'}
                     size="sm"
                     variant="outline"
                     onPress={() => setShowReopen((v) => !v)}
@@ -255,9 +273,9 @@ export default function TicketDetailScreen() {
                 )}
               </View>
             )}
-            {isResolved && !ticket.canReopen && (
+            {isFinished && !ticket.canReopen && (
               <Text style={[styles.footNote, { color: colors.mutedForeground }]}>
-                This case has been reopened the maximum number of times. If it is still wrong, create
+                This case has been reopened the maximum number of times. If you still need help, create
                 a new ticket and we'll take a fresh look.
               </Text>
             )}
@@ -321,8 +339,8 @@ export default function TicketDetailScreen() {
           */}
           <View style={[styles.closedNote, { borderTopColor: colors.border, backgroundColor: colors.muted }]}>
             <Text style={[styles.closedText, { color: colors.mutedForeground }]}>
-              {isClosed
-                ? 'This case is closed. Its history stays here for your records — open a new case if you need anything else.'
+              {isFinished
+                ? "We've completed our review of this case. Its history stays here for your records — use the button above if you need us to take another look, or open a new case for anything else."
                 : "You'll see every update on this case here. If we need anything from you, we'll ask in this thread."}
             </Text>
           </View>
