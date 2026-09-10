@@ -5,7 +5,7 @@ import { Feather } from '@expo/vector-icons';
 
 import { PulsePayMark } from '@/components/PulsePayMark';
 import { ShareReceipt } from '@/components/ShareReceipt';
-import { formatReceiptTimestamp, type ReceiptData } from '@/lib/receipt';
+import { formatReceiptTimestamp, RECEIPT_TAGLINE, type ReceiptData } from '@/lib/receipt';
 
 /**
  * The complete receipt, on screen, as a document.
@@ -132,10 +132,17 @@ export const FullReceiptDocument = forwardRef<View, { data: ReceiptData }>(
 
         <View style={styles.rule} />
 
-        <Text style={styles.foot}>
-          Computer-generated receipt. No signature is required.{'\n'}
-          PulsePay, operated by ENICE Group · pulsepay.com.ng
-        </Text>
+        {/*
+          The functional line stays, and the brand line is what changed.
+          
+          "Computer-generated receipt. No signature is required." is not decoration — a customer
+          presenting this to a landlord, an embassy or a supplier is being asked to prove a payment,
+          and that sentence is what stops the absence of a wet signature being treated as a defect.
+          Dropping it would make the receipt prettier and less useful, so it is kept, compact, above
+          the positioning line. See RECEIPT_TAGLINE for the claim it now carries.
+        */}
+        <Text style={styles.footNote}>Computer-generated receipt. No signature is required.</Text>
+        <Text style={styles.foot}>{RECEIPT_TAGLINE}</Text>
       </View>
     );
   },
@@ -339,5 +346,7 @@ const styles = StyleSheet.create({
   },
   refValue: { fontFamily: 'monospace', fontSize: 11.5, color: PAPER.ink, letterSpacing: 0.2 },
 
+  /* The functional no-signature note: smaller and quieter than the positioning line. */
+  footNote: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 9.5, lineHeight: 15, color: PAPER.faint, marginBottom: 6 },
   foot: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 10, lineHeight: 16, color: PAPER.faint },
 });

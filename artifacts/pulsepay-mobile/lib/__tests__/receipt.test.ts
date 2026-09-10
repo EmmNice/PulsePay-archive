@@ -11,6 +11,9 @@
  * claims a payment succeeded — assertable here instead of checked by eye on a handset.
  */
 import { describe, expect, it } from "vitest";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { RECEIPT_TAGLINE } from "../receipt";
 
 import {
   buildReceiptHtml,
@@ -266,5 +269,77 @@ describe("the document is self-contained", () => {
     expect(anon).not.toContain("Ada Obi");
     // And does not leave a stray separator behind.
     expect(anon).not.toMatch(/·\s*<\/div>/);
+  });
+});
+
+
+
+/**
+ * The receipt footer: one constant, both surfaces, and the functional line kept.
+ * ─────────────────────────────────────────────────────────────────────────────
+ * The footer used to read "Computer-generated receipt. No signature is required. / PulsePay,
+ * operated by ENICE Group · pulsepay.com.ng" and was replaced at the owner's request with a
+ * positioning line carrying a regulatory claim.
+ *
+ * Two properties are worth pinning. First, ONE constant: the string appears on the in-app receipt
+ * card and on the shareable HTML/PDF receipt, and two hand-typed copies of a sentence containing
+ * "NDIC insured" is two chances for one of them to drift. Second, the no-signature note survives —
+ * a customer presenting a receipt to a landlord or an embassy is proving a payment, and that
+ * sentence is what stops the absence of a wet signature being read as a defect.
+ */
+describe('the receipt footer', () => {
+  const read = (rel: string) =>
+    readFileSync(join(__dirname, '..', '..', rel), 'utf8');
+
+  it('is defined once and exported', () => {
+    expect(RECEIPT_TAGLINE).toContain('Instant payments.');
+    expect(RECEIPT_TAGLINE).toContain('Powered by a licensed financial institution.');
+    expect(RECEIPT_TAGLINE).toContain('NDIC insured.');
+  });
+
+  it('is used by the in-app receipt card, not retyped there', () => {
+    const card = read('components/FullReceipt.tsx');
+    expect(card).toContain('{RECEIPT_TAGLINE}');
+    // The literal must not be duplicated — that is the drift this constant prevents.
+    expect(card).not.toContain('Instant payments.');
+  });
+
+  it('is used by the shareable HTML receipt, and escaped', () => {
+    const html = read('lib/receipt.ts');
+    // Escaped like every other interpolation in that template: it is rendered into HTML.
+    expect(html).toContain('escapeHtml(RECEIPT_TAGLINE)');
+  });
+
+  it('drops the old operator footer', () => {
+    const card = read('components/FullReceipt.tsx');
+    expect(card).not.toContain('operated by ENICE Group · pulsepay.com.ng');
+  });
+
+  it('keeps the no-signature note, which is functional rather than decorative', () => {
+    /*
+     * Deliberately retained when the rest of the footer was replaced. A receipt is presented as
+     * proof of payment, and this is the sentence that pre-empts "where is the signature?".
+     */
+    const card = read('components/FullReceipt.tsx');
+    expect(card).toContain('No signature is required.');
+  });
+
+  it('does not put marketing copy on the shared email footer or the statement PDF', () => {
+    /*
+     * `emailWrapper` renders its footer for EVERY email including fraud alerts, and the statement
+     * footer is one pdfkit line with `lineBreak: false` inside a measured width. Neither is a
+     * receipt. Asserted so a later "make it consistent everywhere" pass has to read the reasoning
+     * first.
+     */
+    const email = readFileSync(
+      join(__dirname, '..', '..', '..', 'api-server', 'src', 'email.ts'),
+      'utf8',
+    );
+    const statements = readFileSync(
+      join(__dirname, '..', '..', '..', 'api-server', 'src', 'statements.ts'),
+      'utf8',
+    );
+    expect(email).not.toContain('Instant payments.');
+    expect(statements).not.toContain('Instant payments.');
   });
 });
