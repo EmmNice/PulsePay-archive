@@ -201,10 +201,12 @@ describe("charging a saved card is guarded like every other way money moves", ()
     expect(chargeRoute).not.toMatch(/creditAmount = numAmount/);
   });
 
-  it("goes through creditWallet with the marker and the KYC cap", () => {
-    // The exactly-once discipline every other inbound path uses.
+  it("goes through creditWallet with the marker and the balance cap (grant-aware)", () => {
+    // The exactly-once discipline every other inbound path uses. The cap is now resolved by
+    // `balanceCapForWallet`, which honours an Ultimate customer's uncapped balance where the
+    // tier-only `balanceCapFor(kycTier)` did not.
     expect(chargeRoute).toMatch(/creditNoteTag\(/);
-    expect(chargeRoute).toMatch(/balanceCapFor\(/);
+    expect(chargeRoute).toMatch(/balanceCapForWallet\(db, wallet\.id\)/);
     expect(chargeRoute).toMatch(/isDuplicateCreditMarker\(err\)/);
     expect(chargeRoute).toMatch(/CAP_EXCEEDED/);
   });

@@ -160,6 +160,12 @@ export interface GeneralAssistantContext {
   kycTier?: number | null;
   bvnVerified?: boolean | null;
   ninVerified?: boolean | null;
+  /**
+   * True when the customer has the compliance-approved Ultimate grant (raised limits on top of
+   * Tier 3). Without it the assistant told a granted customer they were "Tier 3 — Pro Tier" and
+   * would then quote the ₦2,000,000 tier limit they no longer have.
+   */
+  isPremiumVip?: boolean | null;
 }
 
 const TIER_NAMES: Record<number, string> = {
@@ -170,9 +176,12 @@ const TIER_NAMES: Record<number, string> = {
 };
 
 export function formatGeneralContext(ctx: GeneralAssistantContext): string {
+  const kyc = ctx.isPremiumVip
+    ? "Ultimate (Tier 3 with compliance-approved raised limits — up to ₦5,000,000 daily)"
+    : TIER_NAMES[ctx.kycTier ?? 0] ?? "Unverified";
   return [
     `User: ${ctx.firstName || "User"}`,
-    `KYC: ${TIER_NAMES[ctx.kycTier ?? 0] ?? "Unverified"}`,
+    `KYC: ${kyc}`,
     `BVN verified: ${ctx.bvnVerified ? "Yes" : "No"}`,
     `NIN verified: ${ctx.ninVerified ? "Yes" : "No"}`,
   ].join(" | ");

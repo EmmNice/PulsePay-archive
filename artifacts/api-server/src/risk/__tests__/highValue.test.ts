@@ -73,6 +73,11 @@ beforeAll(async () => {
       last_name varchar,
       kyc_tier integer NOT NULL DEFAULT 2,
       account_type text DEFAULT 'INDIVIDUAL',
+      -- The Premium VIP (Ultimate) grant. assessHighValue now reads these so a granted customer's
+      -- own allowance is measured at ₦5m, not ₦2m; their absence would fail the query.
+      premium_vip_daily_ngn numeric(14,2),
+      premium_vip_per_txn_ngn numeric(14,2),
+      premium_vip_balance_uncapped boolean NOT NULL DEFAULT false,
       risk_rating text DEFAULT 'LOW',
       is_suspended boolean NOT NULL DEFAULT false,
       pnd_restricted_at timestamp,

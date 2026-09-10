@@ -86,9 +86,12 @@ const EMPTY_AUDIENCE: AudienceDraft = {
  * and `emailBroadcastAudience.test.ts` asserts the two agree — a name shown to an operator that
  * differs from the one shown to a customer is worse than a digit.
  *
- * Note there is no "Ultimate" tier anywhere in the system. If that is the marketing name for the top
- * tier, the code calls it Pro Tier / Tier 3 and the two want reconciling in one direction or the
- * other.
+ * These are the four KYC TIERS, which is what this audience selector segments on. "Ultimate" is
+ * deliberately NOT one of them: it is a compliance-approved LIMITS grant that sits on top of Tier 3
+ * (see `ACCOUNT_UPGRADE_LABEL` in `api-server/src/limits.ts`), not a KYC tier a customer verifies
+ * into. A granted customer is still Tier 3 here, and segmenting a broadcast by "has the Ultimate
+ * grant" would need its own audience filter keyed on `premium_vip_*`, not a fifth row in this table.
+ * (An earlier version of this note claimed no "Ultimate" existed anywhere; it does now, as a grant.)
  */
 const TIER_LABELS: Record<number, string> = {
   0: "Basic",

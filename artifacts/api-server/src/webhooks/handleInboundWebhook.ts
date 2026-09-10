@@ -33,7 +33,7 @@ import { toKobo } from "../flutterwave";
 import { subKobo, koboToNumber } from "../money";
 import { computeInboundFee } from "../fees";
 import { logSecurityEvent, getClientIp } from "../securityTelemetry";
-import { balanceCapFor } from "../limits";
+import { balanceCapForWallet } from "../limits";
 import { parsePsbUpgradedTier } from "../psb-format";
 import { billKindFromReference, transactionIdFromBillReference } from "../psb-bills";
 // Statically imported, unlike email/sms below: `notifyUser` pulls in only the two Drizzle tables it
@@ -764,12 +764,16 @@ export async function handleInboundWebhook(
           return;
         }
 
-        // ── 7. Credit once, under lock, with the KYC cap enforced ──────────
-        const [capUser] = await db
-          .select({ kycTier: users.kycTier })
-          .from(users)
-          .where(eq(users.id, userId));
-        const capLimit = balanceCapFor(capUser?.kycTier);
+        // ── 7. Credit once, under lock, with the balance cap enforced ──────
+        /*
+         * Grant-aware, via the shared helper. This is the main inbound-transfer credit path, and it
+         * used `balanceCapFor(kycTier)` — the tier cap alone, which ignores an approved Ultimate
+         * customer's `premium_vip_balance_uncapped`. So a customer told (in the app and by email)
+         * that they have no maximum balance would still have an inbound credit rejected at
+         * `TIER_LIMITS[3].balanceCap`. `balanceCapForWallet` selects the grant columns itself, so
+         * this now resolves the same cap the debit path and the internal-transfer recipient leg do.
+         */
+        const capLimit = await balanceCapForWallet(db, wallet.id);
 
         let updated;
         try {

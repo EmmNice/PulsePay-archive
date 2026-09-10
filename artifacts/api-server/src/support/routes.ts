@@ -20,6 +20,7 @@ import {
 import { findCategory, findIssue, SUPPORT_CATEGORIES } from "./taxonomy.js";
 import { customerSlaMessage, evaluateSla, isTicketPriority, slaFor, TICKET_PRIORITIES } from "./sla.js";
 import { findResolutionOutcome, listResolutionOutcomes } from "./resolution.js";
+import { premiumVipGrantFrom } from "../limits.js";
 import { publicSupportLimiter, supportChatLimiter } from "../security";
 import { internalError } from "../http-errors";
 import { maskPhone } from "../piiMask.js";
@@ -288,9 +289,20 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
         2: "Tier 2 (Full KYC)",
         3: "Tier 3 (Premium)",
       };
+      /*
+       * Grant-aware, so the assistant does not tell an approved Ultimate customer they are on the
+       * standard tier. Without this the KYC line read "Tier 3 (Premium)" for a customer with a
+       * ₦5,000,000 grant, and the assistant would then "explain" the ₦2,000,000 tier limit to
+       * someone who does not have it. `premiumVipGrantFrom` reads the grant off the full user row
+       * this route already loaded.
+       */
+      const isPremiumVip = premiumVipGrantFrom(user) !== null;
+      const kycLine = isPremiumVip
+        ? "Ultimate (Tier 3 with compliance-approved raised limits — up to ₦5,000,000 daily)"
+        : (tierNames[(user as any).kycTier ?? 0] ?? "Unverified");
       const context = [
         `User: ${user.firstName || "User"}`,
-        `KYC: ${tierNames[(user as any).kycTier ?? 0] ?? "Unverified"}`,
+        `KYC: ${kycLine}`,
         `BVN verified: ${(user as any).bvnVerified ? "Yes" : "No"}`,
         `NIN verified: ${(user as any).ninVerified ? "Yes" : "No"}`,
       ].join(" | ");
