@@ -89,6 +89,38 @@ export const TRANSFER_REFERENCE_DDL: string[] = [
      WHERE type = 'bank_transfer' AND gateway_transaction_reference IS NOT NULL`,
 
   /*
+   * ── ONE REFUND CREDIT PER TRANSFER, ENFORCED BY THE DATABASE ────────────────
+   *
+   * The refund credit had no reference at all, so nothing here prevented a transfer being refunded
+   * twice — the guarantee was `approveTransferRefund` reading `refund_status = 'REQUESTED'` under a
+   * row lock and declining otherwise. That guard is correct and remains; it is simply not the kind
+   * of thing a refund should rest on alone, because the failure mode is paying a customer twice out
+   * of PulsePay's float and the bill path had already solved it properly with `uniq_bill_refund_ref`.
+   *
+   * The credit now carries `XFER-REFUND-<bank_transfers.id>` (see `transferRefundReference`), and
+   * this index makes a second one impossible regardless of what the application believes.
+   *
+   * ## Why this is safe to add to a live database
+   *
+   * The prefix is NEW, so no existing row matches the predicate and the index cannot fail on
+   * historical data. Refunds already made — the ₦2,250 replay credits among them — keep their NULL
+   * reference and are simply not in the index. That is deliberate: back-filling a reference onto a
+   * settled financial record would be rewriting history to satisfy a constraint, and those rows are
+   * already protected against double-claim by the UNIQUE `bank_transfers.refund_transaction_id`
+   * above. New refunds get the stronger guarantee; old ones keep the one they were made under.
+   *
+   * ## Why not reuse `uniq_bill_refund_ref`
+   *
+   * Its predicate is `LIKE 'REFUND-%'` and it keys on a `transactions.id`. Transfer refunds key on
+   * a `bank_transfers.id`, so sharing that namespace would make `REFUND-5` ambiguous between two id
+   * spaces and a collision between them would refuse a legitimate refund for the wrong reason.
+   * Disjoint prefix, disjoint index, distinct constraint name for error classification.
+   */
+  `CREATE UNIQUE INDEX IF NOT EXISTS uniq_transfer_refund_ref
+     ON transactions (gateway_transaction_reference)
+     WHERE gateway_transaction_reference LIKE 'XFER-REFUND-%'`,
+
+  /*
    * Length and alphabet enforced at the database, mirroring `isPublicReference`.
    *
    * NOT VALID so the constraint applies to every future write without scanning history — the same

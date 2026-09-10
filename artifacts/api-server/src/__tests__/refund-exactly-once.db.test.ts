@@ -98,13 +98,51 @@ beforeAll(async () => {
     CREATE UNIQUE INDEX uniq_bill_refund_ref
       ON transactions (gateway_transaction_reference)
       WHERE gateway_transaction_reference LIKE 'REFUND-%';
+
+    -- ── The bank-transfer refund path ────────────────────────────────────────
+    -- Mirrors bank_transfers as far as approveTransferRefund touches it, plus the two
+    -- guarantees that path rests on: the UNIQUE refund_transaction_id (one credit cannot be
+    -- claimed by two transfers) and uniq_transfer_refund_ref (one transfer cannot produce two
+    -- credits). The second is the one added by this pass, and it is why these tests exist:
+    -- a source assertion can confirm the reference string is written, but only Postgres can
+    -- confirm the index actually refuses the second insert.
+    -- NOTE: SQL comments, not JS block comments — a backticked identifier inside this
+    -- template literal would terminate the string. That has broken this repo's build twice.
+    CREATE TABLE bank_transfers (
+      id                      serial PRIMARY KEY,
+      user_id                 text NOT NULL,
+      wallet_id               integer NOT NULL,
+      amount                  numeric(10,2) NOT NULL,
+      fee                     numeric(10,2) NOT NULL DEFAULT 0,
+      recipient_bank_code     text,
+      recipient_bank_name     text,
+      recipient_account_number text,
+      recipient_account_name  text,
+      narration               text,
+      status                  text NOT NULL DEFAULT 'pending',
+      gateway_reference       text,
+      public_reference        text,
+      refund_transaction_id   integer,
+      refund_status           text,
+      refund_reason           text,
+      refund_actioned_by      varchar,
+      refund_actioned_at      timestamp,
+      created_at              timestamp NOT NULL DEFAULT now()
+    );
+    CREATE UNIQUE INDEX bank_transfers_refund_txn_key
+      ON bank_transfers (refund_transaction_id)
+      WHERE refund_transaction_id IS NOT NULL;
+    CREATE UNIQUE INDEX uniq_transfer_refund_ref
+      ON transactions (gateway_transaction_reference)
+      WHERE gateway_transaction_reference LIKE 'XFER-REFUND-%';
   `);
 });
 
 beforeEach(async () => {
-  await client.exec("DELETE FROM transactions; DELETE FROM wallets;");
+  await client.exec("DELETE FROM transactions; DELETE FROM bank_transfers; DELETE FROM wallets;");
   await client.exec("ALTER SEQUENCE transactions_id_seq RESTART WITH 1;");
   await client.exec("ALTER SEQUENCE wallets_id_seq RESTART WITH 1;");
+  await client.exec("ALTER SEQUENCE bank_transfers_id_seq RESTART WITH 1;");
 });
 
 afterAll(async () => {
@@ -307,5 +345,371 @@ describe("the row lock is still there", () => {
     const body = src.slice(at, at + 3000);
     expect(body).toMatch(/SELECT id FROM transactions WHERE id = \$\{txId\} FOR UPDATE/);
     expect(body).toMatch(/SELECT id FROM wallets WHERE id = \$\{orig\.fromWalletId\} FOR UPDATE/);
+  });
+});
+
+
+// ════════════════════════════════════════════════════════════════════════════
+// BANK TRANSFER REFUNDS
+// ════════════════════════════════════════════════════════════════════════════
+/*
+ * The transfer path reached the same guarantee later and by a different route, so it gets its own
+ * section rather than being folded into the bill assertions above.
+ *
+ * What changed in this pass: the refund credit had NO `gateway_transaction_reference` at all, so
+ * "no transfer is refunded twice" was enforced only by `approveTransferRefund` reading
+ * `refund_status = 'REQUESTED'` under a row lock. That guard is correct and is still asserted
+ * below — but it is a property of the code, and a refund is the one operation where that is not
+ * enough, because the failure mode is paying a customer twice out of PulsePay's own float.
+ *
+ * The credit now carries `XFER-REFUND-<transferId>` under `uniq_transfer_refund_ref`.
+ */
+
+/** A wallet plus a transfer already flagged for refund, i.e. awaiting an admin decision. */
+async function seedFlaggedTransfer(opts: {
+  balance: string;
+  amount: string;
+  fee?: string;
+  refundStatus?: string | null;
+}) {
+  const w = await client.query<{ id: number }>(
+    `INSERT INTO wallets (user_id, balance) VALUES ($1, $2) RETURNING id`,
+    [USER, opts.balance],
+  );
+  const walletId = w.rows[0]!.id;
+  const t = await client.query<{ id: number }>(
+    `INSERT INTO bank_transfers
+       (user_id, wallet_id, amount, fee, recipient_account_name, recipient_account_number,
+        status, refund_status, refund_reason)
+     VALUES ($1, $2, $3, $4, 'ADA OKAFOR', '0123456789', 'failed', $5, 'provider rejected')
+     RETURNING id`,
+    [
+      USER,
+      walletId,
+      opts.amount,
+      opts.fee ?? "0.00",
+      /*
+       * `in`, not `??`. An explicit `refundStatus: null` means "never flagged for refund", which
+       * is a case under test — and `null ?? "REQUESTED"` silently turned it into a flagged
+       * transfer, so that test passed against a fixture it had not asked for. Caught by the
+       * assertion failing rather than by reading it, which is the useful direction.
+       */
+      "refundStatus" in opts ? opts.refundStatus : "REQUESTED",
+    ],
+  );
+  return { walletId, transferId: t.rows[0]!.id };
+}
+
+const transferRefundCreditsFor = async (transferId: number): Promise<number> => {
+  const r = await client.query<{ n: string }>(
+    `SELECT count(*)::text AS n FROM transactions WHERE gateway_transaction_reference = $1`,
+    [`XFER-REFUND-${transferId}`],
+  );
+  return Number(r.rows[0]!.n);
+};
+
+describe("the transfer refund index", () => {
+  it("exists, and is both UNIQUE and PARTIAL", async () => {
+    const res = await client.query<{ indexdef: string }>(
+      `SELECT indexdef FROM pg_indexes
+        WHERE tablename = 'transactions' AND indexname = 'uniq_transfer_refund_ref'`,
+    );
+    const def = res.rows[0]?.indexdef ?? "";
+    expect(def, "uniq_transfer_refund_ref is missing").toMatch(/UNIQUE/i);
+    expect(def).toMatch(/gateway_transaction_reference/);
+    expect(def, "must be PARTIAL to 'XFER-REFUND-%'").toMatch(/WHERE/i);
+  });
+
+  it("is disjoint from the bill refund index, so the two id spaces cannot collide", async () => {
+    /*
+     * `REFUND-5` keys a `transactions.id`; `XFER-REFUND-5` keys a `bank_transfers.id`. Sharing a
+     * namespace would make one refuse the other for the wrong reason. Proven by inserting both and
+     * observing that neither index objects.
+     */
+    await client.exec(`
+      INSERT INTO transactions (amount, type, status, gateway_transaction_reference)
+        VALUES ('1.00', 'bill_refund', 'completed', 'REFUND-5');
+      INSERT INTO transactions (amount, type, status, gateway_transaction_reference)
+        VALUES ('1.00', 'reversal', 'completed', 'XFER-REFUND-5');
+    `);
+    const r = await client.query<{ n: string }>(
+      `SELECT count(*)::text AS n FROM transactions
+        WHERE gateway_transaction_reference IN ('REFUND-5', 'XFER-REFUND-5')`,
+    );
+    expect(Number(r.rows[0]!.n)).toBe(2);
+  });
+});
+
+describe("a transfer refund happens exactly once", () => {
+  it("credits amount PLUS fee and stamps the deterministic reference", async () => {
+    const { walletId, transferId } = await seedFlaggedTransfer({
+      balance: "0.00",
+      amount: "1000.00",
+      fee: "50.00",
+    });
+
+    const result = await storage.approveTransferRefund(transferId, "admin-1");
+
+    expect(result).toEqual({ refunded: 1050 });
+    // The fee is returned too: the customer paid it for a transfer that never happened.
+    expect(await balanceOf(walletId)).toBe("1050.00");
+    expect(await transferRefundCreditsFor(transferId)).toBe(1);
+  });
+
+  it("links the credit to the transfer in both directions", async () => {
+    const { transferId } = await seedFlaggedTransfer({ balance: "0.00", amount: "500.00" });
+    await storage.approveTransferRefund(transferId, "admin-1");
+
+    const bt = await client.query<{ refund_transaction_id: number; refund_status: string; refund_actioned_by: string }>(
+      `SELECT refund_transaction_id, refund_status, refund_actioned_by FROM bank_transfers WHERE id = $1`,
+      [transferId],
+    );
+    const row = bt.rows[0]!;
+    expect(row.refund_status).toBe("REFUNDED");
+    expect(row.refund_actioned_by).toBe("admin-1");
+    expect(row.refund_transaction_id).toBeGreaterThan(0);
+
+    // original → refund
+    const credit = await client.query<{ gateway_transaction_reference: string; type: string; direction: string }>(
+      `SELECT gateway_transaction_reference, type, direction FROM transactions WHERE id = $1`,
+      [row.refund_transaction_id],
+    );
+    expect(credit.rows[0]!.gateway_transaction_reference).toBe(`XFER-REFUND-${transferId}`);
+    expect(credit.rows[0]!.type).toBe("reversal");
+    expect(credit.rows[0]!.direction).toBe("CREDIT");
+
+    // refund → original, derivable from the reference alone with no join.
+    expect(Number(credit.rows[0]!.gateway_transaction_reference.split("-").pop())).toBe(transferId);
+  });
+
+  it("REFUSES a second approval and moves no money", async () => {
+    const { walletId, transferId } = await seedFlaggedTransfer({
+      balance: "0.00",
+      amount: "1000.00",
+      fee: "50.00",
+    });
+
+    expect(await storage.approveTransferRefund(transferId, "admin-1")).toEqual({ refunded: 1050 });
+    // Second attempt: the status guard sees REFUNDED and declines before reaching the insert.
+    expect(await storage.approveTransferRefund(transferId, "admin-2")).toBeNull();
+
+    expect(await balanceOf(walletId)).toBe("1050.00");
+    expect(await transferRefundCreditsFor(transferId)).toBe(1);
+  });
+
+  it("refuses when the transfer was never flagged for refund", async () => {
+    const { walletId, transferId } = await seedFlaggedTransfer({
+      balance: "0.00",
+      amount: "1000.00",
+      refundStatus: null,
+    });
+    expect(await storage.approveTransferRefund(transferId, "admin-1")).toBeNull();
+    expect(await balanceOf(walletId)).toBe("0.00");
+    expect(await transferRefundCreditsFor(transferId)).toBe(0);
+  });
+
+  it("refuses an already-REJECTED refund", async () => {
+    const { walletId, transferId } = await seedFlaggedTransfer({
+      balance: "0.00",
+      amount: "1000.00",
+      refundStatus: "REJECTED",
+    });
+    expect(await storage.approveTransferRefund(transferId, "admin-1")).toBeNull();
+    expect(await balanceOf(walletId)).toBe("0.00");
+  });
+});
+
+describe("the database refuses a duplicate even when the status guard is bypassed", () => {
+  /*
+   * THE POINT OF THIS PASS.
+   *
+   * The status guard is application logic. These tests reset `refund_status` back to `REQUESTED`
+   * behind the code's back — simulating a bug, a hand-written UPDATE, or a future refactor that
+   * loses the guard — and prove the money still cannot move twice, because the index refuses the
+   * second credit and the whole transaction rolls back with it.
+   *
+   * Before this change these two tests would have produced a SECOND credit and a double-paid
+   * customer.
+   */
+  it("does not double-credit when refund_status is forced back to REQUESTED", async () => {
+    const { walletId, transferId } = await seedFlaggedTransfer({
+      balance: "0.00",
+      amount: "1000.00",
+      fee: "50.00",
+    });
+    await storage.approveTransferRefund(transferId, "admin-1");
+    expect(await balanceOf(walletId)).toBe("1050.00");
+
+    // Re-arm the guard behind the application's back.
+    await client.exec(
+      `UPDATE bank_transfers SET refund_status = 'REQUESTED', refund_transaction_id = NULL WHERE id = ${transferId}`,
+    );
+
+    // The DB refuses. `approveTransferRefund` reads that refusal as "already refunded".
+    expect(await storage.approveTransferRefund(transferId, "admin-2")).toBeNull();
+
+    // Balance unchanged, and still exactly one credit.
+    expect(await balanceOf(walletId)).toBe("1050.00");
+    expect(await transferRefundCreditsFor(transferId)).toBe(1);
+  });
+
+  it("rolls back the whole transaction, leaving refund_status untouched by the failed attempt", async () => {
+    /*
+     * The refusal must not leave the transfer half-updated. The second attempt sets
+     * `refund_status = 'REFUNDED'` and credits the wallet BEFORE the insert fails, so if the
+     * rollback were incomplete the row would read REFUNDED with no second credit and a balance
+     * that had moved. Postgres rolls the statement group back atomically; this asserts it.
+     */
+    const { walletId, transferId } = await seedFlaggedTransfer({
+      balance: "0.00",
+      amount: "1000.00",
+    });
+    await storage.approveTransferRefund(transferId, "admin-1");
+    await client.exec(
+      `UPDATE bank_transfers SET refund_status = 'REQUESTED', refund_transaction_id = NULL WHERE id = ${transferId}`,
+    );
+
+    await storage.approveTransferRefund(transferId, "admin-2");
+
+    const bt = await client.query<{ refund_status: string }>(
+      `SELECT refund_status FROM bank_transfers WHERE id = $1`,
+      [transferId],
+    );
+    // Still REQUESTED — the forced value — because the failed attempt was rolled back entirely.
+    expect(bt.rows[0]!.refund_status).toBe("REQUESTED");
+    expect(await balanceOf(walletId)).toBe("1000.00");
+  });
+});
+
+describe("the transfer refund's ledger row reconciles", () => {
+  it("chains its balance snapshots exactly", async () => {
+    /*
+     * ₦1,000.10 + ₦0.20, where `1000.30 - 0.20` is `1000.0999999999999` in binary floating point.
+     *
+     * HONEST NOTE: `.toFixed(2)` rounds that back to `1000.10`, so this test passes with the old
+     * float arithmetic too — and at this column's ceiling (~1e8) double spacing is ~1.5e-8, far
+     * below the 0.005 that could shift a 2dp result. So the move to `runningBalance` is a
+     * consistency and validation improvement, NOT a fix for wrong production data. The property
+     * that the helper is actually used is asserted structurally below, because that is the real
+     * change; this test pins the values the chain must produce either way.
+     */
+    const { walletId, transferId } = await seedFlaggedTransfer({
+      balance: "1000.10",
+      amount: "0.20",
+    });
+    await storage.approveTransferRefund(transferId, "admin-1");
+
+    const credit = await client.query<{
+      available_balance_before: string;
+      available_balance_after: string;
+      amount: string;
+    }>(
+      `SELECT available_balance_before, available_balance_after, amount
+         FROM transactions WHERE gateway_transaction_reference = $1`,
+      [`XFER-REFUND-${transferId}`],
+    );
+    const row = credit.rows[0]!;
+    expect(row.available_balance_before).toBe("1000.10");
+    expect(row.available_balance_after).toBe("1000.30");
+    expect(await balanceOf(walletId)).toBe("1000.30");
+    // before + amount === after, exactly.
+    expect(Number(row.available_balance_before) + Number(row.amount)).toBeCloseTo(
+      Number(row.available_balance_after),
+      2,
+    );
+  });
+
+  it("settles the original debit's statement line rather than deleting it", async () => {
+    /*
+     * §10 of the refund brief: the customer must see BOTH rows. The original debit stays and is
+     * marked failed; the refund is a separate credit.
+     */
+    const { walletId, transferId } = await seedFlaggedTransfer({ balance: "0.00", amount: "500.00" });
+    await client.query(
+      `INSERT INTO transactions (from_wallet_id, amount, type, status, direction, gateway_transaction_reference)
+         VALUES ($1, '500.00', 'bank_transfer', 'pending', 'DEBIT', $2)`,
+      [walletId, `PP-XFER-${transferId}`],
+    );
+
+    await storage.approveTransferRefund(transferId, "admin-1");
+
+    const rows = await client.query<{ type: string; status: string; direction: string }>(
+      `SELECT type, status, direction FROM transactions ORDER BY id`,
+    );
+    // Both rows survive: the failed debit and the completed credit.
+    expect(rows.rows).toHaveLength(2);
+    expect(rows.rows[0]).toMatchObject({ type: "bank_transfer", status: "failed", direction: "DEBIT" });
+    expect(rows.rows[1]).toMatchObject({ type: "reversal", status: "completed", direction: "CREDIT" });
+  });
+});
+
+/**
+ * The CODE of `approveTransferRefundInner` — comments stripped, bounded by the next method.
+ *
+ * Two mistakes this function exists to have already made, both caught by the assertions failing on
+ * a correct file rather than by review:
+ *
+ * 1. **A fixed `slice(at, at + 4000)` window.** Adding a docblock pushed the code being asserted
+ *    past the end of the window. A source assertion whose scope depends on how much prose sits
+ *    above the code is not stable — and the temptation is then to widen the number until it passes,
+ *    which is how a source test quietly stops checking anything. Bounded by the next method instead.
+ *
+ * 2. **Asserting against prose.** The docblock deliberately QUOTES the arithmetic that was removed
+ *    (`balanceAfter - total`) in order to explain why, so `not.toMatch(/balanceAfter - total/)`
+ *    matched the explanation and failed. `refund-guard.test.ts` records this exact trap one file
+ *    away — "matching prose about a bug as though it were the bug is how a source-level test starts
+ *    lying" — and it caught its own author too. Comments are stripped before anything is asserted.
+ *
+ * The `[^:]` guard on the line-comment pattern is what stops a `https://` in a comment being read as
+ * the start of one.
+ */
+async function approveTransferRefundInnerSource(): Promise<string> {
+  const { readFileSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const src = readFileSync(join(__dirname, "..", "storage.ts"), "utf8");
+  const at = src.indexOf("async approveTransferRefundInner(");
+  expect(at, "approveTransferRefundInner not found").toBeGreaterThan(-1);
+  const end = src.indexOf("async rejectTransferRefund", at);
+  expect(end, "rejectTransferRefund not found — the end anchor moved").toBeGreaterThan(at);
+  return src
+    .slice(at, end)
+    .replace(/\/\*[\s\S]*?\*\//g, " ")
+    .replace(/(^|[^:])\/\/.*$/gm, "$1");
+}
+
+describe("the transfer refund's row locks are still there", () => {
+  it("takes FOR UPDATE on the transfer and on the wallet", async () => {
+    /*
+     * Same reasoning as the bill path: the index caps the number of credits, the locks serialise
+     * two callers before they get that far. A future edit that drops a lock because "the index
+     * handles it" must fail here.
+     */
+    const { readFileSync } = await import("node:fs");
+    const { join } = await import("node:path");
+    const body = await approveTransferRefundInnerSource();
+    expect(body).toMatch(/SELECT id FROM bank_transfers WHERE id = \$\{transferId\} FOR UPDATE/);
+    expect(body).toMatch(/SELECT id FROM wallets WHERE id = \$\{transfer\.walletId\} FOR UPDATE/);
+    // And the status guard, which the index is defence in depth for — not a replacement.
+    expect(body).toMatch(/refundStatus !== "REQUESTED"/);
+  });
+
+  it("builds its snapshots with the shared money helper, not hand-rolled arithmetic", async () => {
+    /*
+     * This is the honest assertion for the kobo change. A behavioural test cannot distinguish the
+     * two implementations for a `numeric(10,2)` balance — see the note on the snapshot test above —
+     * so the property under test is structural: this path uses the ONE audited helper rather than
+     * a fourth private copy of money arithmetic.
+     *
+     * That is not a lesser assertion than a value check. "Every path that moves money uses the same
+     * arithmetic" is precisely the invariant that stops the next hand-rolled copy from being the one
+     * that is wrong, and it is what `money.ts`'s own docblock asks for.
+     */
+    const body = await approveTransferRefundInnerSource();
+    expect(body, "the refund credit must use runningBalance(...)").toMatch(
+      /\.\.\.runningBalance\(w\.balance, total\.toFixed\(2\), "CREDIT"\)/,
+    );
+    // The hand-rolled version must be gone, in either of the spellings it appeared in.
+    expect(body).not.toMatch(/availableBalanceBefore:\s*\(/);
+    expect(body).not.toMatch(/balanceAfter - total/);
   });
 });
