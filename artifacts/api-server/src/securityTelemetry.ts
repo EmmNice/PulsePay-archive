@@ -138,6 +138,16 @@ export type SecurityEventType =
    * appearing out of nowhere is visible — a reversal that nobody remembers requesting is
    * exactly as alarming as one that nobody approved.
    */
+  /**
+   * No usable FX rate is configured, so card conversion is refusing rather than pricing.
+   *
+   * Critical, and it is a REVENUE-AND-AVAILABILITY alert rather than a loss alert: nothing can be
+   * mispriced while this is firing, because quoting throws. It is critical because the previous
+   * behaviour was the opposite — an unconfigured rate silently charged ₦1,650/$ against a
+   * configured ₦1,500/$, and the only signal was a `source: "fallback"` field nothing read. This
+   * exists so that the safe failure is also a visible one.
+   */
+  | "card_fx_unconfigured"
   | "card_ledger_reversal_proposed"
   /**
    * A reversal has EXECUTED — customer money has moved.
@@ -735,6 +745,7 @@ export const SEVERITY_MAP: Record<SecurityEventType, Severity> = {
   profile_change_approved: "low",
   card_funding_indeterminate: "critical",
   card_funding_refund_required: "critical",
+  card_fx_unconfigured: "critical",
   card_ledger_reversal_proposed: "high",
   card_ledger_reversal_executed: "critical",
   card_webhook_deferred: "low",

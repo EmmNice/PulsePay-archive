@@ -22,11 +22,58 @@ import { validateFailureSetting } from "./failurePolicy.js";
 import { validateCardPricingSetting } from "./fees.js";
 import { cardSettings } from "@workspace/db";
 
-/** Used when there is no operator setting and no env override. */
-export const FALLBACK_NGN_PER_USD = 1650;
+/*
+ * ── THE FALLBACK RATES ARE GONE ───────────────────────────────────────────────
+ *
+ * There used to be two constants here:
+ *
+ *     export const FALLBACK_NGN_PER_USD = 1650;
+ *     export const FALLBACK_MARKUP_RATE = 0.015;
+ *
+ * and `getFxConfig` resolved `operatorBase ?? envBase ?? FALLBACK_NGN_PER_USD`. In production
+ * both operator rows are set (`fx_base_rate = 1500`, `fx_markup_rate = 0.015`, audited to
+ * `card_settings.updated_by`), so neither constant was ever reached — which is exactly what made
+ * them dangerous rather than harmless.
+ *
+ * The failure they created was silent and it was mispricing. Delete the two rows, or lose the
+ * database read to a transient error, and card funding carried on quoting — at ₦1,650/$ against a
+ * configured ₦1,500/$, a 10% error in PulsePay's favour, applied to real customers, with nothing
+ * on any screen saying the operator's rate was not the rate being charged. `source: "fallback"`
+ * was reported, and nothing consumed it.
+ *
+ * A price nobody chose is not a default, it is a bug with a plausible value. So there is no
+ * fallback now: an unconfigured or unreadable rate makes FX INACTIVE, and `assertQuotable` makes
+ * quoting impossible rather than merely discouraged. Refusing to convert is recoverable in one
+ * admin edit; overcharging a thousand customers by 10% is not.
+ */
 
-/** Default spread if the operator has never set one. 1.5%. */
-export const FALLBACK_MARKUP_RATE = 0.015;
+/** Thrown when a quote is attempted without a usable operator rate. */
+export class FxNotConfiguredError extends Error {
+  readonly code = "FX_NOT_CONFIGURED";
+  constructor(readonly reason: string) {
+    super(`Cannot quote a card conversion: ${reason}`);
+    this.name = "FxNotConfiguredError";
+  }
+}
+
+/**
+ * Refuse to produce a quote from a configuration that is not usable.
+ *
+ * Called at the top of BOTH quote functions rather than left to callers. `checkFundingLimits`
+ * already refuses on `isActive`, and the funding route already calls it — but a guard that lives
+ * only in the caller protects only the callers that remember it, and there are four of them
+ * (funding route, withdrawal, the quote endpoint, the reversal path). This is the one place that
+ * cannot be forgotten.
+ */
+export function assertQuotable(config: FxConfig): void {
+  if (config.configError !== null) throw new FxNotConfiguredError(config.configError);
+  if (!Number.isFinite(config.baseRate) || config.baseRate <= 0) {
+    throw new FxNotConfiguredError(`base rate is not a usable number (${config.baseRate})`);
+  }
+  if (!Number.isFinite(config.markupRate) || config.markupRate < 0) {
+    throw new FxNotConfiguredError(`markup rate is not a usable number (${config.markupRate})`);
+  }
+}
 
 /**
  * Settings keys this module owns.
@@ -107,8 +154,20 @@ export interface FxConfig {
   minFundNgn: number | null;
   /** Optional funding ceiling in NGN. null = no ceiling. */
   maxFundNgn: number | null;
-  /** Where the base rate came from. Diagnostic — never a guess presented as fact. */
-  source: "operator" | "env" | "fallback";
+  /**
+   * Where the base rate came from. `"unconfigured"` replaces the old `"fallback"`.
+   *
+   * The rename is the point: `"fallback"` described a rate that was being charged, and this one
+   * describes the absence of a rate. Nothing is charged on it.
+   */
+  source: "operator" | "env" | "unconfigured";
+  /**
+   * Why this configuration cannot be quoted from, or null when it can.
+   *
+   * Non-null makes `isActive` false and makes `assertQuotable` throw. It carries the reason so the
+   * admin screen and the alert can say which key is missing instead of "FX unavailable".
+   */
+  configError: string | null;
   updatedAt: Date | null;
   updatedBy: string | null;
 
@@ -170,13 +229,19 @@ function parsePositive(raw: string | undefined | null): number | null {
 /**
  * Read the live FX configuration.
  *
- * Never throws. A database that cannot answer falls back through env to a
- * constant, because refusing to quote a rate would take down card funding
- * entirely — but `source` reports which one was used, so "the operator's rate is
- * not being applied" is visible rather than silent.
+ * Still never throws — a card screen must be able to render without a rate, so that a customer can
+ * see their balance and their transactions while conversion is unavailable. What it will not do is
+ * INVENT a rate. An unconfigured or unreadable rate yields `configError`, `isActive: false` and a
+ * `baseRate` of `NaN`, and `assertQuotable` turns any attempt to convert into a thrown error.
+ *
+ * NaN rather than 0 is deliberate. Zero divides to `Infinity` and multiplies to `0` — both of which
+ * are numbers that flow onward and land in a ledger looking like data. NaN poisons every
+ * expression it touches and fails every comparison, so a missed guard surfaces immediately instead
+ * of writing a plausible figure.
  */
 export async function getFxConfig(exec: Executor): Promise<FxConfig> {
   let rows: Array<{ key: string; value: string; updatedAt: Date | null; updatedBy: string | null }> = [];
+  let readFailed: string | null = null;
   try {
     rows = await exec
       .select({
@@ -191,31 +256,84 @@ export async function getFxConfig(exec: Executor): Promise<FxConfig> {
         'fx_withdrawal_base_rate', 'fx_withdrawal_markup_rate'
       )`);
   } catch (e: any) {
-    console.error("[CardFX] Could not read FX settings, falling back:", e?.message);
+    /*
+     * A failed read is now a REFUSAL, not a fallback.
+     *
+     * This logged "falling back" and carried on quoting at 1650. A transient database error
+     * therefore repriced every conversion by 10% for as long as it lasted, and the only trace was
+     * one console line.
+     */
+    readFailed = `the rate configuration could not be read (${e?.message ?? "unknown error"})`;
+    console.error("[CardFX] Could not read FX settings — conversion is DISABLED:", e?.message);
   }
 
   const get = (k: FxSettingKey) => rows.find((r) => r.key === k);
 
   const baseRow = get("fx_base_rate");
   const operatorBase = parsePositive(baseRow?.value);
+  /*
+   * The env override is retained, and it is retained as CONFIGURATION rather than as a fallback:
+   * it is an explicit deployment-level value an operator set on purpose. What is gone is the
+   * unconfigured third tier below it.
+   */
   const envBase = parsePositive(process.env.NGN_USD_RATE);
 
-  const baseRate = operatorBase ?? envBase ?? FALLBACK_NGN_PER_USD;
-  const source: FxConfig["source"] = operatorBase ? "operator" : envBase ? "env" : "fallback";
+  /*
+   * A markup of exactly 0 is legitimate — an operator may choose to pass the wholesale rate
+   * through — so this cannot use the positive-only parser. A negative markup would mean paying
+   * customers to convert, which is a misconfiguration rather than a policy, so it is rejected.
+   *
+   * ABSENT is now distinguished from ZERO. Previously both produced 0.015: a row explicitly set to
+   * `0` parsed fine, but a MISSING row also silently became 1.5%. Those are opposite operator
+   * intentions and they must not resolve to the same number.
+   */
+  const markupRaw = get("fx_markup_rate")?.value;
+  const parsedMarkup = markupRaw === undefined ? null : parseFloat(markupRaw);
+  const operatorMarkup =
+    parsedMarkup !== null && Number.isFinite(parsedMarkup) && parsedMarkup >= 0 ? parsedMarkup : null;
 
   /*
-   * A markup of exactly 0 is legitimate — an operator may choose to pass the
-   * wholesale rate through — so this cannot use the positive-only parser.
-   * A negative markup would mean paying customers to convert, which is a
-   * misconfiguration rather than a policy, so it is rejected.
+   * ── THE TWO KEYS ARE TREATED DIFFERENTLY, AND THAT IS THE WHOLE DESIGN ──────
+   *
+   * A first cut of this change required BOTH keys and refused otherwise. That was wrong, and the
+   * test suite said so: dozens of cases configure a base rate and nothing else, and under that rule
+   * a deployment with a rate but no spread could not convert at all. Turning a missing SPREAD into
+   * a funding outage trades one failure for a worse one.
+   *
+   * The two keys are not symmetrical:
+   *
+   *   · WITHOUT A BASE RATE there is no conversion to perform. Any number substituted here is a
+   *     price nobody chose, and the old constant (₦1,650/$ against a configured ₦1,500/$) was 10%
+   *     in PulsePay's favour. This REFUSES.
+   *
+   *   · WITHOUT A SPREAD there is still a perfectly good conversion — the wholesale one. The old
+   *     code substituted 1.5%, which charged customers a spread no operator had set. Resolving it
+   *     to ZERO removes that charge instead of inventing it.
+   *
+   * The asymmetry is chosen on which way each error hurts. A missing base rate stops conversion,
+   * which one admin edit fixes. A missing spread now forgoes PulsePay's own margin — visible
+   * immediately in the fx_spread revenue figures, and never at a customer's expense. Between
+   * silently overcharging a customer and silently under-charging ourselves, only one of those is
+   * ours to absorb.
    */
-  const rawMarkup = parseFloat(get("fx_markup_rate")?.value ?? "");
-  const markupRate = Number.isFinite(rawMarkup) && rawMarkup >= 0 ? rawMarkup : FALLBACK_MARKUP_RATE;
+  const configError =
+    readFailed ??
+    (operatorBase === null && envBase === null
+      ? "no operator base rate is configured (fx_base_rate is missing or not a positive number)"
+      : null);
 
-  // Absent means active: an existing deployment that has never set this key must
-  // keep working, and card funding was on before the flag existed.
+  const baseRate = configError ? Number.NaN : (operatorBase ?? envBase)!;
+  const markupRate = configError ? Number.NaN : (operatorMarkup ?? 0);
+  const source: FxConfig["source"] = configError ? "unconfigured" : operatorBase !== null ? "operator" : "env";
+
+  /*
+   * Absent `fx_is_active` still means active — an existing deployment that never set the key must
+   * keep working. But a configuration error forces it inactive regardless, so the one flag every
+   * caller already checks also covers "there is no rate".
+   */
   const activeRaw = get("fx_is_active")?.value?.trim().toLowerCase();
-  const isActive = activeRaw === undefined ? true : activeRaw !== "false" && activeRaw !== "0";
+  const operatorActive = activeRaw === undefined ? true : activeRaw !== "false" && activeRaw !== "0";
+  const isActive = configError === null && operatorActive;
 
   const updatedRow = baseRow ?? get("fx_markup_rate");
 
@@ -248,8 +366,17 @@ export async function getFxConfig(exec: Executor): Promise<FxConfig> {
     minFundNgn: parsePositive(get("fx_min_fund_ngn")?.value),
     maxFundNgn: parsePositive(get("fx_max_fund_ngn")?.value),
     source,
+    configError,
     updatedAt: updatedRow?.updatedAt ?? null,
     updatedBy: updatedRow?.updatedBy ?? null,
+    /*
+     * Inheritance is unchanged, and it inherits NaN too when there is nothing to inherit.
+     *
+     * That is correct rather than sloppy: a withdrawal rate that falls back to an unconfigured
+     * funding rate is also unconfigured, and `assertQuotable` catches it on the way into
+     * `quoteUsdToNgn`. Substituting a number here would reintroduce the fallback on the outbound
+     * side only, which is the harder half to notice.
+     */
     withdrawalBaseRate: operatorWithdrawalBase ?? baseRate,
     withdrawalMarkupRate: operatorWithdrawalMarkup ?? markupRate,
     withdrawalRateSource:
@@ -265,6 +392,7 @@ export async function getFxConfig(exec: Executor): Promise<FxConfig> {
  * do this arithmetic itself; that is how the four readers happened.
  */
 export function quoteNgnToUsd(config: FxConfig, amountNgn: number): FxQuote {
+  assertQuotable(config);
   const amountUsd = parseFloat((amountNgn / config.effectiveRate).toFixed(2));
   const wholesaleNgn = amountUsd * config.baseRate;
   return {
@@ -386,6 +514,12 @@ export interface UsdToNgnQuote {
  * pricing decision, recorded here so it is visible rather than discovered.
  */
 export function quoteUsdToNgn(config: FxConfig, amountUsd: number): UsdToNgnQuote {
+  /*
+   * Guarded on the same assertion as the inbound quote. The withdrawal rate inherits from the
+   * funding rate, so an unconfigured funding rate makes this one unconfigured too — and a
+   * withdrawal is the direction that pays a customer, so an invented rate here underpays them.
+   */
+  assertQuotable(config);
   const grossNgn = parseFloat((amountUsd * config.withdrawalBaseRate).toFixed(2));
   const feeNgn = parseFloat((grossNgn * config.withdrawalMarkupRate).toFixed(2));
   // Never hand back a negative amount: a markup above 100% would be a configuration

@@ -36,7 +36,7 @@
 
 import { sql } from "drizzle-orm";
 import { cardSettings } from "@workspace/db";
-import { getFxConfig } from "./fx.js";
+import { assertQuotable, getFxConfig } from "./fx.js";
 
 // ── Pricing ─────────────────────────────────────────────────────────────────
 
@@ -254,7 +254,13 @@ export function isCycleAlreadyCharged(
  * Re-exported for compatibility. The constant now lives in ./fx, which is the
  * single reader of the operator's rate.
  */
-export { FALLBACK_NGN_PER_USD } from "./fx.js";
+/*
+ * `FALLBACK_NGN_PER_USD` used to be re-exported from here. It is deleted, not renamed: a
+ * conversion rate nobody configured is not a default, and re-exporting it made a second module
+ * look like a legitimate source for one. Callers that need a rate call `ngnPerUsd`, which now
+ * throws `FxNotConfiguredError` rather than inventing ₦1,650/$.
+ */
+export { FxNotConfiguredError, assertQuotable } from "./fx.js";
 
 type Executor = { select: (...args: any[]) => any };
 
@@ -271,7 +277,18 @@ type Executor = { select: (...args: any[]) => any };
  * and funding disagree about what the rate is.
  */
 export async function ngnPerUsd(exec: Executor): Promise<number> {
-  return (await getFxConfig(exec)).baseRate;
+  /*
+   * Refuses rather than returning a fallback.
+   *
+   * This returned `config.baseRate`, which used to resolve to 1650 when nothing was configured.
+   * The caller is fee conversion — the naira PRICE of a dollar-denominated card fee — so an
+   * invented rate here overcharges a customer for issuance or maintenance, silently, at whatever
+   * the constant happened to be. `assertQuotable` is the same gate the customer-facing quotes use,
+   * so fees and conversions cannot disagree about whether a rate exists.
+   */
+  const config = await getFxConfig(exec);
+  assertQuotable(config);
+  return config.baseRate;
 }
 
 /** Round a naira amount to kobo. */
@@ -473,7 +490,7 @@ export interface IssuanceQuote {
    */
   baseRate: number | null;
   /** Whether that rate came from the operator, the environment, or the compiled fallback. */
-  rateSource: "operator" | "env" | "fallback" | null;
+  rateSource: "operator" | "env" | "unconfigured" | null;
   quotedAt: string;
   expiresAt: string;
   expiresInSeconds: number;
@@ -535,6 +552,15 @@ export async function issuanceQuote(
   }
 
   const fx = await getFxConfig(exec);
+  /*
+   * Guarded, because this quote is a PRICE shown to a customer before they commit.
+   *
+   * It reads `getFxConfig` directly rather than going through `ngnPerUsd`, so it did not inherit
+   * that function's refusal — with no rate configured it returned a quote whose `amountNgn` was
+   * `NaN` and whose `rateSource` was `"fallback"`, i.e. a card issuance price of "₦NaN" presented
+   * as though a rate had been applied. Found by this change's own test suite.
+   */
+  assertQuotable(fx);
   return {
     ...common,
     currency: "USD",

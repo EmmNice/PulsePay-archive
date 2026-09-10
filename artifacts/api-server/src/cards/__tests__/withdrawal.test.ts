@@ -86,10 +86,17 @@ let issuerLedger: Array<{
 /*
  * The FX figures every assertion below is built from.
  *
- * `card_settings` is emptied in beforeEach, so `getFxConfig` resolves to the compiled
- * fallbacks — base 1650, markup 0.015. The markup is now applied on the way OUT as the
- * configured conversion fee (it previously was not), so a withdrawal credits
- * `usd × base` MINUS that fee. Stated here once rather than recomputed per test.
+ * These used to be inherited SILENTLY: `card_settings` was emptied in `beforeEach`, so
+ * `getFxConfig` resolved to the compiled fallbacks and this file simply restated their values as
+ * constants. The fallbacks are gone — an unconfigured rate now refuses to quote — so the same two
+ * numbers are SEEDED into `card_settings` instead.
+ *
+ * Deliberately the same 1650 / 0.015: every expectation below was written against them, so
+ * configuring them explicitly keeps each assertion meaning what it meant, and the change is about
+ * where the rate comes from rather than what it is.
+ *
+ * The markup is applied on the way OUT as the configured conversion fee, so a withdrawal credits
+ * `usd × base` MINUS that fee.
  */
 const FX_BASE = 1650;
 const FX_MARKUP = 0.015;
@@ -378,6 +385,9 @@ beforeEach(async () => {
     DELETE FROM virtual_cards; DELETE FROM wallets; DELETE FROM users;
     DELETE FROM card_settings;
     DELETE FROM bank_controls;
+    -- The operator's rate, which quoting now requires rather than inventing.
+    INSERT INTO card_settings (key, value)
+      VALUES ('fx_base_rate', '${FX_BASE}'), ('fx_markup_rate', '${FX_MARKUP}');
     INSERT INTO users (id) VALUES ('${USER}');
     INSERT INTO wallets (user_id, balance) VALUES ('${USER}', '0.00');
     INSERT INTO virtual_cards (card_id, user_id, masked_number, currency, balance, status)
@@ -702,8 +712,16 @@ describe("an issuer that confirms asynchronously", () => {
     const result = await withdrawal.withdrawFromCard({ userId: USER, cardId: CARD, amount: 3 });
     if (!result.ok) throw new Error("expected success");
 
+    /*
+     * An UPSERT, because the rate is now seeded in `beforeEach` rather than absent.
+     *
+     * This was a bare INSERT, which worked only while `card_settings` started empty and the rate
+     * came from a compiled fallback. The intent — "the operator MOVES the rate mid-flight" — is an
+     * update, and writing it as one says so.
+     */
     await client.query(
-      `INSERT INTO card_settings (key, value) VALUES ('fx_base_rate', '900')`,
+      `INSERT INTO card_settings (key, value) VALUES ('fx_base_rate', '900')
+       ON CONFLICT (key) DO UPDATE SET value = '900'`,
     );
 
     await withdrawal.confirmWithdrawal({ withdrawalId: result.withdrawalId, providerRef: "r1" });
@@ -1158,7 +1176,10 @@ describe("what the server refuses before touching any balance", () => {
   it("refuses a withdrawal whose fee would consume the whole proceeds", async () => {
     // A markup of 100% leaves nothing. Taking the card balance and crediting ₦0 is
     // internally consistent and indefensible to the customer.
-    await client.query(`INSERT INTO card_settings (key, value) VALUES ('fx_markup_rate', '1')`);
+    await client.query(
+      `INSERT INTO card_settings (key, value) VALUES ('fx_markup_rate', '1')
+       ON CONFLICT (key) DO UPDATE SET value = '1'`,
+    );
     const result = await withdrawal.withdrawFromCard({ userId: USER, cardId: CARD, amount: 1 });
     expect(result.ok).toBe(false);
     expect((result as any).failure.code).toBe("PROCEEDS_TOO_SMALL");
