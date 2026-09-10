@@ -148,7 +148,12 @@ describe('the receipt builder uses it', () => {
       path.join(__dirname, '..', 'receiptFromTransaction.ts'),
       'utf8',
     );
-    expect(src).toMatch(/receiptFieldsFromNote\(tx\.note\)/);
+    /*
+     * The note is sanitised before it is parsed into rows, so an internal parenthetical like
+     * "(admin-approved)" never reaches a customer's receipt — see `lib/customerFacing.ts`. The
+     * parser still receives the note; it just receives the customer-facing version of it.
+     */
+    expect(src).toMatch(/receiptFieldsFromNote\(sanitizeCustomerNote\(tx\.note\)\)/);
     // And the old buried single row is gone.
     expect(src).not.toMatch(/label: 'Note', value: tx\.note/);
   });

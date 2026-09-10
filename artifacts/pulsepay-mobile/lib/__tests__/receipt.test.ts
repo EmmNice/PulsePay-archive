@@ -293,8 +293,15 @@ describe('the receipt footer', () => {
 
   it('is defined once and exported', () => {
     expect(RECEIPT_TAGLINE).toContain('Instant payments.');
-    expect(RECEIPT_TAGLINE).toContain('Powered by a licensed financial institution.');
-    expect(RECEIPT_TAGLINE).toContain('NDIC insured.');
+    /*
+     * The insurance is attributed to 9PSB, not PulsePay — corrected on instruction, because
+     * PulsePay holds no banking licence and it is 9PSB's deposits that carry NDIC cover. The
+     * subject of the claim must be the institution that actually carries it.
+     */
+    expect(RECEIPT_TAGLINE).toContain('Powered by 9PSB, a licensed financial institution.');
+    expect(RECEIPT_TAGLINE).toContain('Funds are held with 9PSB and NDIC insured.');
+    // The old wording implied PulsePay itself was an NDIC-insured bank.
+    expect(RECEIPT_TAGLINE).not.toContain('Powered by a licensed financial institution.');
   });
 
   it('is used by the in-app receipt card, not retyped there', () => {

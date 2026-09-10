@@ -284,23 +284,26 @@ export function receiptFileName(
  * Extending it to the emailed receipts specifically is a reasonable next step; it needs a
  * receipt-only footer slot in `emailWrapper` rather than a change to the shared one.
  *
- * ## The claim in it, and why that is recorded here
+ * ## The claim in it, and WHO it is attributed to
  *
- * "Powered by a licensed financial institution" is accurate: customer funds sit with 9PSB, a
- * licensed Payment Service Bank, and PulsePay operates on their rails rather than holding a licence
- * of its own.
+ * The insurance belongs to 9PSB, not to PulsePay, and the wording now says so — corrected on the
+ * owner's instruction: "9PSB is NDIC insured, not PulsePay; 9PSB is the one powering us."
  *
- * "NDIC insured" is a REGULATED claim and is the owner's to make, not this file's to invent. It is
- * printed here because it was explicitly requested. It is worth a compliance check against 9PSB
- * that customer balances held in the PSB deposit account genuinely fall within NDIC cover, and at
- * what limit, because a receipt is exactly where a customer would rely on it. This codebase spent
- * this week removing a fee row that said "Free" while charging ₦50; a footer that overstates
- * deposit protection is the same defect with a larger consequence.
+ * That is the accurate shape of the arrangement. PulsePay does not hold a banking licence; customer
+ * funds sit in a deposit account at 9PSB (9 Payment Service Bank), a licensed PSB, and it is 9PSB's
+ * deposits that fall under NDIC cover. So the receipt reads "Powered by 9PSB, a licensed financial
+ * institution. Funds are held with 9PSB and NDIC insured" — the protection is claimed for the
+ * institution that actually carries it. The earlier "Powered by a licensed financial institution.
+ * NDIC insured." left the subject of "NDIC insured" ambiguous, and on a receipt a customer reads it
+ * as PulsePay itself being an insured bank, which it is not.
  *
- * Recorded, not blocked — see `docs/receipt-tagline-compliance.md`.
+ * "NDIC insured" is still a REGULATED claim. It remains worth confirming with 9PSB that customer
+ * balances in the PSB deposit account genuinely fall within NDIC cover and at what limit, because a
+ * receipt is exactly where a customer would rely on it — but the attribution is now correct
+ * regardless. See `docs/receipt-tagline-compliance.md`.
  */
 export const RECEIPT_TAGLINE =
-  'Instant payments. Borderless commerce. Uncompromising security. PulsePay makes everyday banking fast, effortless, and dependable. Powered by a licensed financial institution. NDIC insured.';
+  'Instant payments. Borderless commerce. Uncompromising security. PulsePay makes everyday banking fast, effortless, and dependable. Powered by 9PSB, a licensed financial institution. Funds are held with 9PSB and NDIC insured.';
 
 export function formatReceiptTimestamp(iso?: string | null): string {
   if (!iso) return "—";
