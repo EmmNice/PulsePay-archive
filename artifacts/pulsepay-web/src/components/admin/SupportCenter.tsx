@@ -105,7 +105,14 @@ interface QueueTicket {
   customer: { name: string | null; email: string | null; phone: string | null };
 }
 
-export function SupportCenter({ adminUserId }: { adminUserId: string }) {
+export function SupportCenter({
+  adminUserId,
+  onOpenTrace,
+}: {
+  adminUserId: string;
+  /** Open the full forensic Transaction Trace for a case's linked transaction. */
+  onOpenTrace?: (txId: number) => void;
+}) {
   const { toast } = useToast();
   const queryClient = useQueryClient();
   const [filter, setFilter] = useState<QueueFilter>("open");
@@ -131,6 +138,7 @@ export function SupportCenter({ adminUserId }: { adminUserId: string }) {
       <TicketWorkspace
         reference={activeReference}
         adminUserId={adminUserId}
+        onOpenTrace={onOpenTrace}
         onBack={() => {
           setActiveReference(null);
           queryClient.invalidateQueries({ queryKey: ["/api/admin/support/tickets"] });
@@ -232,10 +240,12 @@ export function SupportCenter({ adminUserId }: { adminUserId: string }) {
 function TicketWorkspace({
   reference,
   adminUserId,
+  onOpenTrace,
   onBack,
 }: {
   reference: string;
   adminUserId: string;
+  onOpenTrace?: (txId: number) => void;
   onBack: () => void;
 }) {
   const { toast } = useToast();
@@ -343,7 +353,7 @@ function TicketWorkspace({
     );
   }
 
-  const { ticket, customer, messages, timeline } = data;
+  const { ticket, customer, messages, timeline, linkedTransaction } = data;
   const allowed: string[] = ticket.allowedTransitions ?? [];
 
   return (
@@ -494,7 +504,7 @@ function TicketWorkspace({
 
           {ticket.transactionReference && (
             <div className="rounded-xl border border-border/60 bg-card p-4">
-              <p className="text-sm font-semibold text-foreground">Transaction</p>
+              <p className="text-sm font-semibold text-foreground">Related transaction</p>
               <dl className="mt-2 space-y-1.5 text-xs">
                 <Row label="Reference" value={ticket.transactionReference} mono />
                 <Row label="Type" value={ticket.transactionType} />
@@ -502,10 +512,62 @@ function TicketWorkspace({
                   label="Amount"
                   value={ticket.transactionAmount ? formatNaira(Number(ticket.transactionAmount)) : null}
                 />
-                <Row label="Status" value={ticket.transactionStatus} />
+                {/* Live status where we have it, falling back to the snapshot taken at open. */}
+                <Row label="Status" value={linkedTransaction?.status ?? ticket.transactionStatus} />
                 <Row label="Other party" value={ticket.transactionCounterparty} />
                 <Row label="Provider ref" value={ticket.transactionProviderRef} mono />
               </dl>
+
+              {/* ── Provider investigation (live) ─────────────────────────── */}
+              {linkedTransaction && (
+                <div className="mt-3 border-t border-border/50 pt-2">
+                  <p className="text-micro font-semibold text-muted-foreground">Provider investigation</p>
+                  <dl className="mt-1.5 space-y-1.5 text-xs">
+                    <Row label="Provider status" value={linkedTransaction.providerStatus ?? "—"} />
+                    <Row label="Reconciliation" value={linkedTransaction.reconciliationStatus ?? "—"} />
+                    <Row
+                      label="Last requery"
+                      value={
+                        linkedTransaction.lastRequeryAt
+                          ? formatDate(linkedTransaction.lastRequeryAt, "d MMM, h:mm a")
+                          : "Not yet requeried"
+                      }
+                    />
+                  </dl>
+                </div>
+              )}
+
+              {/* ── Refund / reversal status (where applicable) ───────────── */}
+              {(ticket.refundIssued || ticket.resolutionCode) && (
+                <div className="mt-3 border-t border-border/50 pt-2">
+                  <p className="text-micro font-semibold text-muted-foreground">Refund / reversal</p>
+                  <dl className="mt-1.5 space-y-1.5 text-xs">
+                    <Row
+                      label="Refund"
+                      value={
+                        ticket.refundIssued
+                          ? ticket.refundAmount
+                            ? `Issued · ${formatNaira(Number(ticket.refundAmount))}`
+                            : "Issued"
+                          : "None recorded"
+                      }
+                    />
+                    <Row label="Outcome" value={ticket.resolutionCode ?? null} />
+                  </dl>
+                </div>
+              )}
+
+              {onOpenTrace && linkedTransaction?.id != null && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="mt-3 w-full"
+                  onClick={() => onOpenTrace(Number(linkedTransaction.id))}
+                  data-testid="btn-open-transaction-trace"
+                >
+                  <Search className="mr-1.5 h-3.5 w-3.5" /> Open transaction trace
+                </Button>
+              )}
             </div>
           )}
 

@@ -3,7 +3,7 @@ import { and, eq, notInArray, sql } from "drizzle-orm";
 
 import { AIService } from "../ai/index.js";
 import { db, executeRows } from "../db.js";
-import { supportTicketAttachments, supportTickets, users } from "@workspace/db";
+import { supportTicketAttachments, supportTickets, transactions, users } from "@workspace/db";
 import { activeEmailProviderName, inboundEmailEnabled } from "../email/send.js";
 import { activeEmailProvider } from "../email/registry.js";
 import { TicketService, type Actor } from "./TicketService.js";
@@ -659,6 +659,42 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
       ? await db.select().from(users).where(eq(users.id, ticket.userId))
       : [null];
 
+    /*
+     * The LIVE linked transaction — for the provider-investigation and refund/reversal view.
+     *
+     * The ticket carries a SNAPSHOT taken when the case was opened; that is what the case is
+     * about, but it goes stale. An operator working a payment dispute needs the CURRENT state:
+     * did the partner requery land, has it settled, what did the provider say. So this reads the
+     * authoritative `transactions` row afresh. Strictly read-only — no money moves here; the
+     * money actions live behind the finance-gated Transaction Trace, which this links to.
+     */
+    let linkedTransaction: Record<string, unknown> | null = null;
+    if (ticket.transactionId) {
+      const [tx] = await db
+        .select()
+        .from(transactions)
+        .where(eq(transactions.id, ticket.transactionId))
+        .limit(1);
+      if (tx) {
+        linkedTransaction = {
+          id: tx.id,
+          reference: (tx as any).walletTransactionReference ?? null,
+          providerReference: (tx as any).gatewayTransactionReference ?? null,
+          type: tx.type,
+          direction: (tx as any).direction ?? null,
+          amount: tx.amount,
+          status: tx.status,
+          // Provider investigation state — what our payment partner reports and where
+          // reconciliation stands.
+          providerStatus: (tx as any).providerStatus ?? null,
+          reconciliationStatus: (tx as any).reconciliationStatus ?? null,
+          lastRequeryAt: (tx as any).lastRequeryAt ?? null,
+          requeryAttempts: (tx as any).requeryAttempts ?? null,
+          createdAt: tx.createdAt,
+        };
+      }
+    }
+
     res.json({
       ticket: {
         ...ticket,
@@ -701,6 +737,9 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
         .select()
         .from(supportTicketAttachments)
         .where(eq(supportTicketAttachments.ticketId, ticket.id)),
+      // The live linked transaction (provider investigation + refund/reversal state). Null
+      // when the case is not attached to a transaction.
+      linkedTransaction,
       /*
        * DIAGNOSTIC ONLY.
        *
