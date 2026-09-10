@@ -151,6 +151,51 @@ export function shortReference(reference: string | null | undefined): string | n
   return s.length > 24 ? `${s.slice(0, 23)}…` : s;
 }
 
+/**
+ * A reference, grouped so a human can read it — for DISPLAY only.
+ * ─────────────────────────────────────────────────────────────────────────────
+ * ## What was reported
+ *
+ * "the reference don't make it special arrange it like the rest". On the receipt the transfer
+ * reference printed as one unbroken run — `PPMA3DWVB2FD1E` — next to references elsewhere in the app
+ * that come pre-grouped, like `TXN-20260910-0164`. Fourteen characters with no structure is the one
+ * field on the page nobody can check at a glance or read down a phone line without losing their place.
+ *
+ * ## Why the STORED value stays unbroken
+ *
+ * `publicReference.ts` chose an un-hyphenated form deliberately, and the reason is good: the reference
+ * "survives a copy-paste without a hyphen being eaten by a line break". Inserting separators into the
+ * value itself would mean the string a customer copies no longer matches the string in the database or
+ * in the provider's records — which is worse than an unreadable reference, because it makes a support
+ * lookup fail on an exact match.
+ *
+ * So this is presentation only, exactly as a card number is grouped into fours on screen while the PAN
+ * is stored as digits. The value copied and the value stored remain canonical; only the rendering is
+ * grouped.
+ *
+ * ## The grouping
+ *
+ * The `PP` prefix is separated, then the 12 random characters in threes: `PP MA3D WVB2 FD1E` becomes
+ * `PP MA3 DWV B2F D1E`. Threes rather than fours because 12 divides evenly by 3 with no short trailing
+ * group, and a ragged last group is the thing that makes a grouped identifier look mis-typed.
+ *
+ * A NARROW NO-BREAK SPACE (U+202F) is the separator, not a hyphen. A hyphen would be read back as part
+ * of the reference and typed into a support form; a space visibly groups without adding a character
+ * anybody would think belongs. Non-breaking so the reference never wraps mid-group.
+ *
+ * Anything that is not a `PP`-style reference is returned untouched: `TXN-20260910-0164` is already
+ * grouped, and a UUID is handled by `shortReference`.
+ */
+export function groupReferenceForDisplay(reference: string | null | undefined): string {
+  const s = String(reference ?? '').trim();
+  // The narrow no-break space. Named, because an invisible literal in a template is unmaintainable.
+  const NNBSP = '\u202F';
+  const match = /^(PP)([0-9A-HJKMNP-TV-Z]{12})$/.exec(s);
+  if (!match) return s;
+  const body = match[2]!.replace(/(.{3})(?=.)/g, `$1${NNBSP}`);
+  return `${match[1]}${NNBSP}${body}`;
+}
+
 /** Minimal, complete HTML escaping for text interpolated into the document. */
 export function escapeHtml(value: unknown): string {
   return String(value ?? "")
@@ -370,7 +415,37 @@ export function buildReceiptHtml(data: ReceiptData): string {
     background: radial-gradient(circle at 5px 10px, transparent 5.2px, ${BRAND.hairline} 5.2px, ${BRAND.hairline} 6.4px, transparent 6.4px) repeat-x;
     background-size: 12px 10px; }
 
-  .sheet { padding: 30px 40px 40px; }
+  /*
+    'position: relative' so the watermark can be positioned against the sheet rather than the page,
+    and 'overflow: hidden' so a rotated mark cannot extend past the paper's edge.
+  */
+  .sheet { padding: 30px 40px 40px; position: relative; overflow: hidden; }
+
+  /*
+    ── The watermark ──────────────────────────────────────────────────────
+    
+    Set in type, for the same reason nothing else here is an image: the document must render with no
+    network, and a broken-image icon on a receipt somebody is presenting as proof of payment is worse
+    than no mark at all.
+    
+    'z-index: 0' with the content above it, and 'pointer-events: none' so it cannot interfere with
+    selecting the reference. The opacity is the entire design judgement — faint enough that the figures
+    read cleanly, present enough to be seen when looked for.
+    
+    'print-color-adjust: exact' (both spellings) because print pipelines drop faint colour to save ink
+    by default, which would remove the watermark from the PDF — the copy that actually gets forwarded.
+  */
+  .watermark {
+    position: absolute; top: 50%; left: 50%;
+    transform: translate(-50%, -50%) rotate(-24deg);
+    font-size: 96px; font-weight: 700; letter-spacing: -3px; white-space: nowrap;
+    color: ${BRAND.primary}; opacity: 0.05;
+    z-index: 0; pointer-events: none; user-select: none;
+    -webkit-print-color-adjust: exact; print-color-adjust: exact;
+  }
+  /* Everything real sits above it. */
+  .masthead, .spine, .amount, .statusline, .what, .panel, .rows, .refbox, .foot,
+  .deckle-end, .totalrow { position: relative; z-index: 1; }
 
   /* ── Masthead ───────────────────────────────────────────────────────── */
   .masthead { display: flex; align-items: flex-start; justify-content: space-between; }
@@ -458,6 +533,17 @@ export function buildReceiptHtml(data: ReceiptData): string {
 <body>
   <div class="deckle"></div>
   <div class="sheet">
+    <!--
+      THE WATERMARK. Drawn first so it sits under the content, and set in TYPE rather than shipped as
+      an image — the receipt HTML has to render with no network, which is the same reason the deckle
+      edge above is a gradient rather than a PNG.
+
+      The print-color-adjust rule below is load-bearing: without it the print pipeline drops faint
+      backgrounds and coloured text as an ink-saving optimisation, so the watermark would appear on
+      screen and vanish from the PDF — which is the copy that gets forwarded and is the whole reason
+      it exists.
+    -->
+    <div class="watermark" aria-hidden="true">PulsePay</div>
 
     <div class="masthead">
       <div class="brand">
@@ -466,7 +552,7 @@ export function buildReceiptHtml(data: ReceiptData): string {
       </div>
       <div class="docmeta">
         <div class="label">Transaction receipt</div>
-        ${data.reference ? `<div class="docno">${escapeHtml(data.reference)}</div>` : ""}
+        ${data.reference ? `<div class="docno">${escapeHtml(groupReferenceForDisplay(data.reference))}</div>` : ""}
       </div>
     </div>
 

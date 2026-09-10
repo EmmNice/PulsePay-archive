@@ -284,6 +284,31 @@ export const users = pgTable("users", {
   // Transfer PIN security (bcrypt-hashed, 4-digit)
   transferPinHash: varchar("transfer_pin_hash"),
   pinAttempts: integer("pin_attempts").default(0).notNull(),
+  /**
+   * When the most recent wrong transaction PIN was entered.
+   *
+   * ## Why the attempt counter needed a clock
+   *
+   * `pinAttempts` had no expiry and was cleared in only three places: a correct PIN, the lock being
+   * written, and a PIN reset. Nothing else — no cron, no decay, and login did not touch it. So wrong
+   * attempts accumulated **indefinitely**.
+   *
+   * That is what locked a customer out who had not got a single transfer PIN wrong. The budget of
+   * four is shared by about fifteen endpoints, several of which move no money — opening the Cards tab
+   * fires `POST /api/pin/verify`, and setting a CARD PIN asks for the TRANSACTION PIN to authorise it.
+   * A mistype there last week, another today, and two while confirming a card PIN reaches four, and
+   * the customer is told "too many incorrect PIN attempts" about attempts they never associated with
+   * moving money.
+   *
+   * With this column the four attempts are a rolling 24-hour budget instead of a lifetime one. See
+   * `PIN_ATTEMPT_WINDOW_MS` in `pin.ts` for why the window is exactly 24 hours and why that concedes
+   * nothing to an attacker.
+   *
+   * NULL means no failure has been recorded since the column was added, which is treated as "no
+   * recent failures" — the safe reading, because the alternative would be to invent a timestamp and
+   * keep a stale count alive.
+   */
+  pinLastFailedAt: timestamp("pin_last_failed_at"),
   accountLockedUntil: timestamp("account_locked_until"),
   isManuallyLocked: boolean("is_manually_locked").default(false).notNull(),
   forcesPinReset: boolean("forces_pin_reset").default(false).notNull(),

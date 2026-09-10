@@ -10,6 +10,12 @@ export async function runMigrations() {
       "ALTER TABLE users ADD COLUMN IF NOT EXISTS is_compliance_admin boolean NOT NULL DEFAULT false",
       "ALTER TABLE users ADD COLUMN IF NOT EXISTS transfer_pin_hash varchar",
       "ALTER TABLE users ADD COLUMN IF NOT EXISTS pin_attempts integer NOT NULL DEFAULT 0",
+      // When the last WRONG transaction PIN was entered, so the four-attempt budget can be a rolling
+      // 24-hour window rather than a lifetime total. Nullable, and NULL reads as "no recent failures":
+      // customers who already carry accumulated attempts get a clean budget on the first deploy, which
+      // is the correct direction — those attempts were counted under a rule that had no expiry.
+      // See users.pinLastFailedAt and PIN_ATTEMPT_WINDOW_MS.
+      "ALTER TABLE users ADD COLUMN IF NOT EXISTS pin_last_failed_at timestamp",
       "ALTER TABLE users ADD COLUMN IF NOT EXISTS account_locked_until timestamp",
       "ALTER TABLE users ADD COLUMN IF NOT EXISTS is_manually_locked boolean NOT NULL DEFAULT false",
       "ALTER TABLE users ADD COLUMN IF NOT EXISTS forces_pin_reset boolean NOT NULL DEFAULT false",

@@ -47,7 +47,14 @@ vi.mock("../db", () => ({
   pool: {},
 }));
 
-const { verifyTransferPin, setTransferPin, checkLockout, MAX_PIN_ATTEMPTS, PIN_LOCK_DURATION_MS } =
+const {
+  verifyTransferPin,
+  setTransferPin,
+  checkLockout,
+  MAX_PIN_ATTEMPTS,
+  PIN_LOCK_DURATION_MS,
+  PIN_ATTEMPT_WINDOW_MS,
+} =
   await import("../pin");
 
 const USER = "u1";
@@ -59,6 +66,9 @@ beforeAll(async () => {
       id text PRIMARY KEY,
       transfer_pin_hash varchar,
       pin_attempts integer NOT NULL DEFAULT 0,
+      -- When the last WRONG PIN was entered. What turns the four attempts into a rolling 24-hour
+      -- budget instead of a lifetime total. See PIN_ATTEMPT_WINDOW_MS.
+      pin_last_failed_at timestamp,
       account_locked_until timestamp,
       is_manually_locked boolean NOT NULL DEFAULT false,
       -- Post No Debit. Mirrors migrate_pnd.ts. Present because assertSpendWithinLimits and
@@ -86,6 +96,16 @@ const attempts = async (): Promise<number> => {
     [USER],
   );
   return Number(r.rows[0].pin_attempts);
+};
+
+/** The recorded time of the last wrong PIN — what makes the budget a rolling window. */
+const lastFailedAt = async (): Promise<Date | null> => {
+  const r = await client.query<{ pin_last_failed_at: string | null }>(
+    `SELECT pin_last_failed_at FROM users WHERE id = $1`,
+    [USER],
+  );
+  const raw = r.rows[0]?.pin_last_failed_at ?? null;
+  return raw ? new Date(raw) : null;
 };
 
 describe("wrong PINs, one at a time", () => {
@@ -191,12 +211,21 @@ describe("the states that are not a wrong PIN", () => {
   });
 
   it("finishes a lock that a crashed process left half-written", async () => {
-    // Attempts spent, no lock recorded: without this the customer could never
-    // spend again and nothing would say why.
-    await client.query(`UPDATE users SET pin_attempts = $2 WHERE id = $1`, [
-      USER,
-      MAX_PIN_ATTEMPTS,
-    ]);
+    /*
+     * Attempts spent, no lock recorded: without this the customer could never spend again and nothing
+     * would say why.
+     *
+     * The fixture now also sets `pin_last_failed_at`, because that is what the real state looks like.
+     * The single claim statement writes the counter and the timestamp TOGETHER, so a process that dies
+     * after claiming the last attempt leaves both behind — attempts at the ceiling AND a failure time
+     * from moments ago. Setting only the counter described a state the code cannot produce, and it
+     * mattered once the lock became conditional on the failure being recent: an aged-out budget must
+     * NOT be completed into a lock, which is the reported bug and is covered separately below.
+     */
+    await client.query(
+      `UPDATE users SET pin_attempts = $2, pin_last_failed_at = now() WHERE id = $1`,
+      [USER, MAX_PIN_ATTEMPTS],
+    );
     const r = await verifyTransferPin(USER, REAL_PIN);
     expect(r.locked).toBe(true);
     expect(await checkLockout(USER)).toMatchObject({ locked: true });
@@ -209,5 +238,112 @@ describe("the states that are not a wrong PIN", () => {
     await setTransferPin(USER, "4321");
     expect(await checkLockout(USER)).toMatchObject({ locked: false });
     expect((await verifyTransferPin(USER, "4321")).valid).toBe(true);
+  });
+});
+
+// ════════════════════════════════════════════════════════════════════════════
+// THE ROLLING WINDOW — the reported bug
+// ════════════════════════════════════════════════════════════════════════════
+
+/**
+ * A customer was locked out of money-out without getting a single TRANSFER PIN wrong.
+ *
+ * They were right, and the mechanism was that the budget of four had no expiry. `pin_attempts` was
+ * cleared only by a correct PIN, by the lock being written, or by a PIN reset — so wrong attempts
+ * accumulated for the life of the account. And the budget is shared by about fifteen endpoints,
+ * several of which move no money: opening the Cards tab fires `POST /api/pin/verify`, and setting a
+ * CARD PIN is authorised with the TRANSACTION PIN.
+ *
+ * Their own timeline was: set a card PIN at 11:56, mistype the confirming transaction PIN, be told at
+ * 11:58 that money-out is paused. Add a stale mistype or two from previous days and four is reached
+ * without the customer ever associating an attempt with moving money.
+ */
+describe("the four attempts are a rolling 24-hour budget, not a lifetime total", () => {
+  /** Backdate the recorded failure time, which is how a "yesterday" attempt is simulated. */
+  const ageLastFailure = async (ms: number) =>
+    client.query(
+      `UPDATE users SET pin_last_failed_at = now() - (interval '1 millisecond' * $2) WHERE id = $1`,
+      [USER, ms],
+    );
+
+  it("does not carry a stale miss into today's budget", async () => {
+    /*
+     * THE REGRESSION TEST. Three wrong attempts, aged past the window, then a fourth: under the old
+     * rule that fourth was the lockout. It must now be treated as the first of a fresh budget.
+     */
+    for (let i = 0; i < 3; i++) await verifyTransferPin(USER, "0000");
+    expect(await attempts()).toBe(3);
+
+    await ageLastFailure(PIN_ATTEMPT_WINDOW_MS + 60_000);
+
+    const r = await verifyTransferPin(USER, "0000");
+    expect(r.locked).toBe(false);
+    expect(r.attemptsLeft).toBe(MAX_PIN_ATTEMPTS - 1);
+    // Restarted at 1 rather than continuing to 4.
+    expect(await attempts()).toBe(1);
+    expect(await checkLockout(USER)).toMatchObject({ locked: false });
+  });
+
+  it("lets a customer back in whose budget was spent but has since aged out", async () => {
+    /*
+     * The exact state the reported lockout left behind: attempts at the ceiling, no lock recorded,
+     * and the last failure long ago. Under the old rule `explainRefusal` completed the lock on the
+     * NEXT request — so a lock arrived with no failed attempt anywhere near it, which is the most
+     * confusing shape this bug had.
+     */
+    await client.query(`UPDATE users SET pin_attempts = $2 WHERE id = $1`, [USER, MAX_PIN_ATTEMPTS]);
+    await ageLastFailure(PIN_ATTEMPT_WINDOW_MS + 60_000);
+
+    expect((await verifyTransferPin(USER, REAL_PIN)).valid).toBe(true);
+    expect(await checkLockout(USER)).toMatchObject({ locked: false });
+  });
+
+  it("still locks on the fourth wrong PIN INSIDE the window", async () => {
+    /*
+     * The security half, and the reason the window is 24 hours rather than something friendlier. The
+     * lockout is the only thing making a 4-digit PIN safe, so the window must not become a way to
+     * keep guessing.
+     */
+    for (let i = 0; i < MAX_PIN_ATTEMPTS - 1; i++) {
+      const r = await verifyTransferPin(USER, "0000");
+      expect(r.locked).toBe(false);
+    }
+    expect((await verifyTransferPin(USER, "0000")).locked).toBe(true);
+    expect(await checkLockout(USER)).toMatchObject({ locked: true });
+  });
+
+  it("concedes nothing: the window is no shorter than the lock it replaces", () => {
+    /*
+     * Stated as an assertion because it is the whole safety argument, and a future "let us be kinder"
+     * edit would break it silently.
+     *
+     * `lockAccount` already resets `pin_attempts` to 0 and sets a 24-hour lock, so an attacker who
+     * spends all four ALREADY receives a fresh budget of four every 24 hours. A window equal to the
+     * lock therefore grants exactly the rate they had.
+     *
+     * A SHORTER window would be a real regression, and it would look like a kindness: an attacker who
+     * stops at three never trips the lock, so a 30-minute window would hand them three guesses per
+     * half hour — 144 a day against four — cutting the walk through a 4-digit space from years to
+     * weeks.
+     */
+    expect(PIN_ATTEMPT_WINDOW_MS).toBeGreaterThanOrEqual(PIN_LOCK_DURATION_MS);
+  });
+
+  it("clears the failure timestamp on a correct PIN, so no stale time survives a success", async () => {
+    await verifyTransferPin(USER, "0000");
+    expect(await lastFailedAt()).not.toBeNull();
+
+    expect((await verifyTransferPin(USER, REAL_PIN)).valid).toBe(true);
+    expect(await attempts()).toBe(0);
+    // A zero counter beside a recent failure time is a state nothing should have to interpret.
+    expect(await lastFailedAt()).toBeNull();
+  });
+
+  it("records the failure time on every wrong attempt, or the window cannot work", async () => {
+    const before = Date.now();
+    await verifyTransferPin(USER, "0000");
+    const at = await lastFailedAt();
+    expect(at).not.toBeNull();
+    expect(at!.getTime()).toBeGreaterThanOrEqual(before - 5_000);
   });
 });
