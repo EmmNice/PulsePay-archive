@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useColors } from '@/hooks/useColors';
@@ -176,27 +176,56 @@ export default function PinSetupScreen() {
         },
       ]}
     >
-      <Text style={[styles.title, { color: colors.foreground }]}>{title}</Text>
-      <Text style={[styles.subtitle, { color: colors.mutedForeground }]}>{subtitle}</Text>
+      {/*
+        ── THE COPY SCROLLS; THE KEYPAD NEVER DOES ──────────────────────────────────
+        
+        This screen had no scroll region at all, which was survivable only while `PinPad` was four
+        14px dots over a hidden input — about 60pt including its label. It now draws the shared
+        keypad, which is ~480pt: four 76pt rows with 18pt gaps, plus the 60pt boxes.
+        
+        Add that to this screen's worst case — 87pt of top inset and padding, a 26pt title, a
+        subtitle, the 12-hour pause Banner on a PIN CHANGE, the weak-PIN warning, the
+        one-attempt-left Banner, and 66pt of bottom inset — and the content is around 890pt on a
+        device with roughly 850 to work with. Without a ScrollView that overflow is not scrollable,
+        it is CLIPPED, and what gets clipped is the bottom of the keypad: the `['', '0', 'del']`
+        row. A PIN containing a zero could not be typed and there would be no way to delete a
+        mistake, on the screen that sets the PIN in the first place.
+        
+        That is not hypothetical — it is the fourth entry in `pinPromptsAreIdentical.test.ts`, where
+        a fixed bottom padding hid the same row behind the tab bar and locked people out.
+        
+        So the region that yields is the explanatory text, and the control stays put. Same ordering
+        `PinStepUp` uses and for the same reason: when there is not enough room, what gives must be
+        the words the customer has already read, never the thing they are trying to press.
+      */}
+      <ScrollView
+        style={styles.copyScroll}
+        contentContainerStyle={styles.copyContent}
+        showsVerticalScrollIndicator={false}
+        keyboardShouldPersistTaps="handled"
+      >
+        <Text style={[styles.title, { color: colors.foreground }]}>{title}</Text>
+        <Text style={[styles.subtitle, { color: colors.mutedForeground }]}>{subtitle}</Text>
 
-      {isChange && step === 'current' ? (
-        <Banner
-          tone="warning"
-          title="Outgoing payments pause for 12 hours"
-          message="Changing your PIN pauses transfers for 12 hours. This protects you if someone else ever gets into your account."
-        />
-      ) : null}
+        {isChange && step === 'current' ? (
+          <Banner
+            tone="warning"
+            title="Outgoing payments pause for 12 hours"
+            message="Changing your PIN pauses transfers for 12 hours. This protects you if someone else ever gets into your account."
+          />
+        ) : null}
 
-      {warning && step === 'confirm' ? (
-        <Banner tone="warning" message={warning} />
-      ) : null}
+        {warning && step === 'confirm' ? (
+          <Banner tone="warning" message={warning} />
+        ) : null}
 
-      {attemptsLeft !== null && attemptsLeft <= 1 && step === 'current' ? (
-        <Banner
-          tone="error"
-          message="One more wrong attempt will pause outgoing payments for 24 hours."
-        />
-      ) : null}
+        {attemptsLeft !== null && attemptsLeft <= 1 && step === 'current' ? (
+          <Banner
+            tone="error"
+            message="One more wrong attempt will pause outgoing payments for 24 hours."
+          />
+        ) : null}
+      </ScrollView>
 
       <View style={styles.padContainer}>
         <PinPad
@@ -219,6 +248,14 @@ export default function PinSetupScreen() {
 
 const styles = StyleSheet.create({
   container: { flex: 1, paddingHorizontal: 24, gap: 14, alignItems: 'center' },
+  /*
+   * `flexShrink: 1` with no `flexGrow`, so the copy takes only the height it needs on a tall phone
+   * and is the first thing to give on a short one. `flexGrow: 1` here would push the keypad to the
+   * bottom edge even when there is room to spare, which is a different screen from the one that was
+   * designed.
+   */
+  copyScroll: { flexGrow: 0, flexShrink: 1, width: '100%' },
+  copyContent: { gap: 14, alignItems: 'center' },
   title: {
     fontFamily: 'Outfit_700Bold',
     fontSize: 26,
@@ -231,5 +268,6 @@ const styles = StyleSheet.create({
     textAlign: 'center',
     lineHeight: 22,
   },
-  padContainer: { width: '100%', marginTop: 16 },
+  /* `flexShrink: 0`, so the keypad keeps its full height and the copy above is what yields. */
+  padContainer: { width: '100%', marginTop: 16, flexShrink: 0 },
 });

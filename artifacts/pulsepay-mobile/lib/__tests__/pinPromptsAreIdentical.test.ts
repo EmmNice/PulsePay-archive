@@ -130,21 +130,94 @@ describe('exactly one keypad exists', () => {
     expect(codeOnly(read('components/PinSheet.tsx'))).toMatch(/<PinKeypad[\s/>]/);
   });
 
-  it('nothing raises the system keyboard for a transaction PIN', () => {
+  it('nothing raises the system keyboard for a PIN, including the ones being CHOSEN', () => {
     /*
      * The OS keyboard puts a clipboard button — clipboard HISTORY on Samsung — a mic and an emoji
-     * picker beside a secret that authorises a debit. Every money prompt draws its own keys.
+     * picker beside a secret. Every prompt draws its own keys.
      *
-     * `components/PinPad.tsx` is deliberately excluded: it is a real `TextInput` and it is used for
-     * CHOOSING a PIN (pin-setup, the card-PIN chooser), not for authorising money. Converting it was
-     * tried once and reverted on instruction — see its docblock.
+     * ── ROUND 8, AND THE END OF THE EXEMPTION ────────────────────────────────────
+     *
+     * `components/PinPad.tsx` used to be excluded here, on the grounds that a real `TextInput` was
+     * right for CHOOSING a PIN (pin-setup, the card-PIN chooser) as opposed to authorising money,
+     * and that converting it had been tried once and reverted on instruction.
+     *
+     * The distinction is invisible to the person holding the phone, and the card-PIN flow is where
+     * it collapsed: choose a card PIN (OS keyboard), re-type it (OS keyboard), then authorise with
+     * the transaction PIN (drawn keypad). Two keypads in three consecutive screens of one flow.
+     * Reported as *"use the keyboard thats on transfer the normal key"*, which is round 6's
+     * instruction — *"use the one thats on transfer for all pin on the platform"* — restated after
+     * every previous round moved the money prompts and left this one behind.
+     *
+     * So the list is now every PIN surface, with no exemption to argue about. `TextInput` anywhere
+     * near a PIN is the defect.
      */
     for (const caller of [
       'components/PinKeypad.tsx',
       'components/CheckoutSheet.tsx',
       'components/PinStepUp.tsx',
+      'components/PinSheet.tsx',
+      'components/PinPad.tsx',
     ] as const) {
       expect(codeOnly(read(caller)), `${caller} uses a TextInput for a PIN`).not.toMatch(/TextInput/);
+    }
+  });
+
+  it('the PIN-choosing prompt renders the shared keypad too', () => {
+    /*
+     * The positive half of the assertion above. Removing the `TextInput` satisfies "no OS keyboard"
+     * on its own — a screen with no input at all would pass — so this pins that what replaced it is
+     * the SAME keypad the transfer prompt draws, rather than a third thing.
+     */
+    const code = codeOnly(read('components/PinPad.tsx'));
+    expect(code, 'PinPad does not render PinKeypad').toMatch(/<PinKeypad[\s/>]/);
+    // And no dots of its own: the 14px circles it used to draw are what looked "static".
+    expect(code, 'PinPad still draws its own indicator').not.toMatch(/borderRadius: 7/);
+  });
+
+  it('the PIN-setup screen can still fit the keypad it just grew', () => {
+    /*
+     * A drawn keypad is ~480pt where four dots over a hidden input were ~60pt: four 76pt rows with
+     * 18pt gaps, plus the 60pt boxes and a label. `pin-setup` had NO scroll region, because it never
+     * needed one.
+     *
+     * Its worst case is a PIN change on the `current` step: 87pt of top inset and padding, a 26pt
+     * title, a subtitle, the 12-hour pause Banner, the weak-PIN warning, the one-attempt-left Banner
+     * and 66pt of bottom inset. That is roughly 890pt of content on a device with about 850. Without
+     * a ScrollView the overflow is CLIPPED rather than scrollable, and what clips is the bottom
+     * keypad row — `['', '0', 'del']`. No zero, and no delete, on the screen that SETS the PIN.
+     *
+     * Entry 4 in the history above is the same row hidden behind a tab bar, reported as a lockout.
+     *
+     * The ordering is what makes this correct rather than merely different: the copy scrolls and the
+     * keypad does not, so what yields is the words the customer has already read. Asserted
+     * structurally, the same way `PinStepUp`'s version is, because "there is a ScrollView somewhere"
+     * would also be satisfied by putting the keypad inside it.
+     */
+    const src = read('app/(auth)/pin-setup.tsx');
+    const code = codeOnly(src);
+    const scrollClose = code.indexOf('</ScrollView>');
+    const padAt = code.indexOf('<PinPad');
+    expect(scrollClose, 'the copy is not in a scrollable region').toBeGreaterThan(-1);
+    expect(padAt).toBeGreaterThan(-1);
+    expect(padAt, 'the keypad must sit OUTSIDE the scrollable region').toBeGreaterThan(scrollClose);
+    // And the keypad must not be the thing that shrinks when the copy is long.
+    expect(src).toMatch(/padContainer: \{[^}]*flexShrink: 0/);
+    expect(src, 'the copy region must be allowed to yield').toMatch(
+      /copyScroll: \{[^}]*flexShrink: 1/,
+    );
+  });
+
+  it('both screens that CHOOSE a PIN go through it, so neither keeps a keyboard', () => {
+    /*
+     * A component being correct is not the same as the screens using it. Every previous round was
+     * lost in exactly this gap — the shared control was right and one caller had not been moved.
+     */
+    for (const screen of ['app/(auth)/pin-setup.tsx', 'app/card-detail.tsx'] as const) {
+      const code = codeOnly(read(screen));
+      expect(code, `${screen} does not render PinPad`).toMatch(/<PinPad[\s/>]/);
+      expect(code, `${screen} raises a keyboard for a PIN itself`).not.toMatch(
+        /keyboardType="number-pad"/,
+      );
     }
   });
 
@@ -243,17 +316,45 @@ describe('pressing and failing both feel like something', () => {
     expect(codeOnly(KEYPAD)).toMatch(/NotificationFeedbackType\.Error/);
   });
 
-  it('the digits are cleared by the caller, because the keypad is controlled', () => {
+  it('every prompt clears its digits through the one shared rule', () => {
     /*
-     * The keypad clearing its own input would fight the parent for ownership of it — and the parent is
-     * the one that knows a request came back. Both callers clear, and both key it on the ATTEMPT
-     * rather than on the error string; `pinRejectionFeedback.test.ts` pins that down.
+     * The keypad clearing its own input would fight the parent for ownership of it — and the parent
+     * is the one that knows a request came back. So each prompt owns the digits, and each therefore
+     * needs the rule about when to empty them.
+     *
+     * This used to assert that `PinStepUp` and `CheckoutSheet` each contained a `handledFailure`
+     * ref. That accepted four hand-written copies of one subtle rule as long as they looked alike,
+     * which is the arrangement this whole file argues against — and the rule was in fact WRONG in
+     * the copy nobody had asserted on (`PinSheet`), so enabling face unlock had the dead end that
+     * paying for airtime did not. See `usePinDigits`.
      */
-    for (const caller of ['components/PinStepUp.tsx', 'components/CheckoutSheet.tsx'] as const) {
+    for (const caller of [
+      'components/PinStepUp.tsx',
+      'components/CheckoutSheet.tsx',
+      'components/PinSheet.tsx',
+      'components/PinPad.tsx',
+    ] as const) {
       const code = codeOnly(read(caller));
-      expect(code, `${caller} does not clear the digits`).toMatch(/setPin\(''\)/);
-      expect(code, `${caller} clears on the message, not the attempt`).toMatch(/handledFailure/);
+      expect(code, `${caller} does not use the shared PIN-digit rule`).toMatch(
+        /usePinDigits\(\{[\s\S]{0,80}?error/,
+      );
+      /*
+       * And no local re-implementation alongside it. A caller that kept its own ref would drift
+       * from the hook silently, which is how three copies became four.
+       */
+      expect(code, `${caller} keeps a private copy of the rejection guard`).not.toMatch(
+        /handledFailure/,
+      );
     }
+  });
+
+  it('the rule lives in exactly one place', () => {
+    const owners = uiFiles().filter((f) => /handledFailure/.test(codeOnly(readFileSync(f, 'utf8'))));
+    expect(
+      owners.map((f) => f.slice(ROOT.length + 1)),
+      'a component is re-implementing the clear-on-rejection guard',
+    ).toEqual([]);
+    expect(codeOnly(read('hooks/usePinDigits.ts'))).toMatch(/handledFailure\.current = true;/);
   });
 });
 

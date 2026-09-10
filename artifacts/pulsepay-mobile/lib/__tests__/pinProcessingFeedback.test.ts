@@ -32,43 +32,89 @@ const read = (rel: string) => fs.readFileSync(path.join(MOBILE, rel), 'utf8');
 const code = (rel: string) =>
   read(rel).replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
 
-describe('the PIN dots survive submission', () => {
-  const pad = code('components/PinPad.tsx');
+/*
+ * ── WHERE THESE PROPERTIES LIVE NOW ─────────────────────────────────────────────
+ *
+ * All six assertions below used to read `components/PinPad.tsx`, when that file was a hidden
+ * `TextInput` behind four dots with its own completion, clearing and loading logic.
+ *
+ * It no longer has any of those: it renders `PinKeypad` like every other PIN prompt, on the
+ * instruction *"use the keyboard thats on transfer the normal key"* — the eighth report about PIN
+ * consistency, and the one that ended the "choosing a PIN is a form field" exemption. See
+ * `pinPromptsAreIdentical.test.ts` for the full sequence.
+ *
+ * The BEHAVIOUR these tests protect is unchanged and still worth pinning, so they follow it to its
+ * new home rather than being deleted: the submit delay and the disabled guard are `PinKeypad`'s, and
+ * the clearing rule is `hooks/usePinDigits.ts`. Deleting them would have quietly given up three
+ * properties that each came from a report.
+ */
+describe('the PIN boxes survive submission', () => {
+  const keypad = code('components/PinKeypad.tsx');
+  const hook = code('hooks/usePinDigits.ts');
 
   it('does not clear the pin at the moment it is handed over', () => {
-    // The exact shape of the bug: clearing the digits inside the completion path.
-    expect(pad).not.toMatch(/onComplete\(digits\);\s*setPin\(''\)/);
-    expect(pad).toMatch(/setTimeout\(\(\) => onComplete\(digits\), 100\)/);
+    /*
+     * The exact shape of the bug: clearing the digits inside the completion path. Blanking the
+     * boxes as the request goes out makes the prompt indistinguishable from an untouched one,
+     * which is what makes a customer retype and authorise twice.
+     */
+    expect(keypad).not.toMatch(/onComplete\(next\);\s*onChange\(''\)/);
+    // The beat before firing, so the fourth box is visibly filled before the screen changes.
+    expect(keypad).toMatch(/setTimeout\(\(\) => onComplete\(next\), \d+\)/);
   });
 
   it('clears only when the PIN was rejected, which is the one time retyping is right', () => {
-    expect(pad).toMatch(/if \(error\) \{\s*setPin\(''\)/);
+    /*
+     * A transport failure leaves the entered PIN perfectly valid, so the guard is an error AND a
+     * completed attempt — not any error at all.
+     */
+    expect(hook).toMatch(/if \(busy \|\| !error \|\| handledFailure\.current\) return;/);
+    expect(hook).toMatch(/setPin\(''\)/);
   });
 
-  it('still imports useEffect, so the clear-on-error actually runs', () => {
-    expect(read('components/PinPad.tsx')).toMatch(/import React, \{[^}]*useEffect/);
+  it('imports useEffect where the clear-on-rejection actually runs', () => {
+    expect(read('hooks/usePinDigits.ts')).toMatch(/import \{[^}]*useEffect/);
   });
 });
 
-describe('the PIN field is inert while a request is in flight', () => {
+describe('the keypad is inert while a request is in flight', () => {
   /*
-   * The pad now uses the phone's own number keyboard rather than a drawn keypad, so
-   * "inert" is a non-editable field plus a guarded handler, not a dimmed grid — but the
-   * property is the same: while a PIN is being checked, nothing new can be typed.
+   * "Inert" is a dimmed grid and a guarded handler now, rather than a non-editable field — but the
+   * property is the same one, from the same report: while a PIN is being checked, nothing new can
+   * be typed.
    */
+  const keypad = code('components/PinKeypad.tsx');
   const pad = code('components/PinPad.tsx');
 
-  it('marks the input non-editable while loading', () => {
-    expect(pad).toMatch(/editable=\{!loading\}/);
+  it('passes the in-flight flag down, so the keys actually go dead', () => {
+    // A guard in the keypad is no use if the prompt never tells it a request is in flight.
+    expect(pad).toMatch(/disabled=\{loading\}/);
   });
 
-  it('still swallows input in the handler, as defence in depth', () => {
-    expect(pad).toMatch(/if \(loading\) return;/);
+  it('swallows input in the handler, as defence in depth', () => {
+    const press = keypad.slice(keypad.indexOf('const press = (key: string)'));
+    expect(press).not.toBe('');
+    expect(press.slice(0, 120)).toMatch(/if \(disabled\) return;/);
   });
 
-  it('uses the native numeric keyboard, not a bespoke keypad', () => {
-    // The reported "PIN format is not standard" fix: raise the OS number pad.
-    expect(pad).toMatch(/keyboardType="number-pad"/);
+  it('and dims the grid, so it looks as dead as it behaves', () => {
+    /*
+     * Both halves matter. A keypad that silently ignores presses reads as a hung app — which is
+     * the same complaint the second-wrong-PIN dead end produced.
+     */
+    expect(keypad).toMatch(/disabled && styles\.keypadDisabled/);
+  });
+
+  it('draws the shared keypad rather than raising the OS keyboard', () => {
+    /*
+     * This assertion is inverted from what it was. It read
+     * `expect(pad).toMatch(/keyboardType="number-pad"/)` and was labelled "the reported 'PIN format
+     * is not standard' fix" — a real instruction, later superseded by the instruction to make every
+     * PIN match the transfer prompt. Inverted rather than removed so the reversal is visible here
+     * instead of being a silently absent test.
+     */
+    expect(pad).not.toMatch(/keyboardType/);
+    expect(pad).toMatch(/<PinKeypad[\s/>]/);
   });
 });
 

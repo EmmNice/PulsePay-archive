@@ -1,16 +1,8 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
-import {
-  Platform,
-  Pressable,
-  StyleSheet,
-  Text,
-  TextInput,
-  View,
-} from 'react-native';
-import * as Haptics from 'expo-haptics';
+import React from 'react';
+import { StyleSheet, Text, View } from 'react-native';
 import { useColors } from '@/hooks/useColors';
-
-const PIN_LENGTH = 4;
+import { usePinDigits } from '@/hooks/usePinDigits';
+import { PinKeypad } from './PinKeypad';
 
 interface PinPadProps {
   onComplete: (pin: string) => void;
@@ -20,170 +12,79 @@ interface PinPadProps {
 }
 
 /**
- * PIN entry, driven by the phone's own number keyboard.
+ * A full-screen PIN prompt for CHOOSING a PIN, drawn with the same keypad as everything else.
  *
- * ## Why the device keyboard, not a drawn keypad
+ * ## What this is
  *
- * This is settled and should not flip again: the pad uses the OS number pad. A
- * bespoke 3×4 grid was reported as non-standard — every other numeric field on the
- * phone raises the system keypad, and a drawn one is a second thing to learn and a
- * different place to look. The visible dots stay (they are the feedback that
- * matters) but the input is a real, focused `TextInput`.
+ * The uncontrolled adapter over `PinKeypad`. `PinKeypad` is controlled — the caller owns the
+ * digits — which is right for a money prompt that has to clear them when a request comes back,
+ * and needless ceremony for the two screens that just want four digits: `pin-setup` and the
+ * card-PIN chooser in `card-detail`. So this owns the digits (via `usePinDigits`, the one place
+ * the clearing rule lives) and keeps the old `onComplete` / `label` / `error` / `loading` shape.
  *
- * A custom keypad was briefly reinstated as part of a "Tier-1 polish" pass and
- * reverted on instruction. Recorded so the reasoning is not relitigated: the
- * premium feel is carried by the review sheet and the amount typography around this
- * component, not by drawing our own digits.
+ * There is no keypad drawn here. The boxes, the keys, the shake, the haptics and the submit
+ * delay are all `PinKeypad`'s, so this cannot drift away from the transfer prompt.
  *
- * The input is present but visually hidden behind the dots; tapping the dots (or
- * the automatic focus on mount) opens the keyboard. `secureTextEntry` keeps the
- * digits out of any predictive strip, and `caretHidden` stops a cursor showing
- * through the transparent field.
+ * ## Why it no longer raises the OS keyboard — the eighth report
+ *
+ * This file used to be a real `TextInput` behind four dots, and its docblock said the OS number
+ * pad was "settled and should not flip again", recording that a drawn keypad had been reverted on
+ * instruction. That note outlived its own truth and is worth replacing rather than deleting,
+ * because it misled a later reading of this component.
+ *
+ * What happened in between is that the drawn keypad became the standard everywhere else, on
+ * instruction, over seven reports — see `pinPromptsAreIdentical.test.ts`, which lists them. The
+ * sixth was *"use the one thats on transfer for all pin on the platform"*. Each round moved the
+ * money prompts and left this file alone on the grounds that CHOOSING a secret is a form field
+ * rather than an authorisation, so the OS keyboard was still defensible here.
+ *
+ * That distinction is invisible to the person holding the phone, and the card-PIN flow is where
+ * it broke down completely: choose a card PIN (OS keyboard), re-type it (OS keyboard), then
+ * authorise with the transaction PIN (drawn keypad). Two different keypads in three consecutive
+ * screens of ONE flow. Reported as *"use the keyboard thats on transfer the normal key"*.
+ *
+ * The original argument for the OS keyboard was that a real focused input is better for
+ * accessibility and for password managers. Neither half survives: no password manager fills a
+ * 4-digit PIN, and every key in `PinKeypad` carries an `accessibilityRole` and a label. Against
+ * that, the OS keyboard puts a clipboard button — with clipboard HISTORY on Samsung — a mic and
+ * an emoji picker directly beside a PIN being typed, and it took ~45% of the screen to collect
+ * four digits on the device this was reported from.
+ *
+ * The dots are gone with the input: `PinKeypad` draws 54×60 boxes, which is what the transfer
+ * sheet has always drawn. Matching them was the whole point.
  */
 export function PinPad({ onComplete, label = 'Enter your PIN', error, loading }: PinPadProps) {
   const colors = useColors();
-  const [pin, setPin] = useState('');
-  const inputRef = useRef<TextInput>(null);
-
-  const focusInput = useCallback(() => {
-    if (!loading) inputRef.current?.focus();
-  }, [loading]);
-
-  /*
-   * Raise the keyboard as soon as the pad appears. A short delay lets the screen's
-   * own transition settle first — focusing mid-transition is the classic way the
-   * keyboard fails to show on Android.
-   */
-  useEffect(() => {
-    const t = setTimeout(() => {
-      if (!loading) inputRef.current?.focus();
-    }, 350);
-    return () => clearTimeout(t);
-  }, [loading]);
-
-  const handleChange = useCallback(
-    (text: string) => {
-      if (loading) return;
-      const digits = text.replace(/\D/g, '').slice(0, PIN_LENGTH);
-      setPin(digits);
-      void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-      if (digits.length === PIN_LENGTH) {
-        /*
-         * The dots STAY FILLED until an error clears them (see the effect below).
-         * Handing the PIN over and then blanking the field would show four empty
-         * dots the instant the request went out — indistinguishable from an
-         * untouched prompt, which is what makes a customer retype and authorise
-         * twice. On success the screen navigates away.
-         */
-        setTimeout(() => onComplete(digits), 100);
-      }
-    },
-    [loading, onComplete],
-  );
-
-  /*
-   * Clear on a rejected PIN so the next attempt starts empty, and re-focus so the
-   * customer can type again without hunting for the field.
-   */
-  useEffect(() => {
-    if (error) {
-      setPin('');
-      const t = setTimeout(() => {
-        if (!loading) inputRef.current?.focus();
-      }, 50);
-      return () => clearTimeout(t);
-    }
-  }, [error, loading]);
+  const { pin, setPin } = usePinDigits({ busy: loading, error });
 
   return (
-    <Pressable style={styles.container} onPress={focusInput} accessibilityRole="button" accessibilityLabel={label}>
+    <View style={styles.container}>
       {label ? <Text style={[styles.label, { color: colors.foreground }]}>{label}</Text> : null}
-
-      {/* Dots — the visible state. The real input sits transparently on top. */}
-      <View style={styles.dotsWrap}>
-        <View style={styles.dots} pointerEvents="none">
-          {Array.from({ length: PIN_LENGTH }).map((_, i) => {
-            const filled = i < pin.length;
-            return (
-              <View
-                key={i}
-                style={[
-                  styles.dot,
-                  filled
-                    ? { backgroundColor: colors.primary, borderColor: colors.primary }
-                    : /*
-                       * Clearer inactive state. `colors.border` is nearly invisible on the true-
-                       * black canvas, so an empty slot read as "nothing there". A filled card
-                       * tint plus a mid-tone border makes the four slots legible before any digit
-                       * is typed, while the primary fill still makes "typed" unmistakable.
-                       */
-                      { backgroundColor: colors.card, borderColor: colors.mutedForeground },
-                ]}
-              />
-            );
-          })}
-        </View>
-        <TextInput
-          ref={inputRef}
-          value={pin}
-          onChangeText={handleChange}
-          keyboardType="number-pad"
-          inputMode="numeric"
-          maxLength={PIN_LENGTH}
-          secureTextEntry
-          caretHidden
-          autoFocus
-          editable={!loading}
-          textContentType={Platform.OS === 'ios' ? 'oneTimeCode' : 'none'}
-          style={styles.hiddenInput}
-          accessibilityLabel={label}
-          testID="pin-input"
-        />
-      </View>
-
-      {error ? (
-        <Text style={[styles.error, { color: colors.destructive }]}>{error}</Text>
-      ) : null}
-    </Pressable>
+      <PinKeypad
+        value={pin}
+        onChange={setPin}
+        onComplete={onComplete}
+        disabled={loading}
+        error={error}
+        /*
+         * A distinct prefix, so a test that means "the PIN being chosen" cannot accidentally
+         * match the transaction-PIN prompt that follows it in the card-PIN flow.
+         */
+        testIDPrefix="pin-choose"
+      />
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
   container: {
     alignItems: 'center',
-    gap: 24,
+    gap: 18,
     paddingVertical: 8,
   },
   label: {
     fontFamily: 'Outfit_600SemiBold',
     fontSize: 18,
-  },
-  dotsWrap: {
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  dots: {
-    flexDirection: 'row',
-    gap: 18,
-  },
-  dot: {
-    width: 14,
-    height: 14,
-    borderRadius: 7,
-    borderWidth: 1.5,
-  },
-  // Real input, laid over the dots and made invisible: it must keep real size so it
-  // reliably takes focus on Android (a 0×0 field often will not), so it covers the
-  // dots area at zero opacity with the caret hidden.
-  hiddenInput: {
-    ...StyleSheet.absoluteFillObject,
-    opacity: 0,
-    color: 'transparent',
-  },
-  error: {
-    fontFamily: 'PlusJakartaSans_400Regular',
-    fontSize: 13,
     textAlign: 'center',
-    marginTop: -12,
   },
 });

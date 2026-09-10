@@ -166,9 +166,27 @@ describe('an in-sheet PIN never uses the system keyboard', () => {
   });
 
   it('PinSheet clears the digits when a PIN is rejected, and on open', () => {
+    /*
+     * ── THIS TEST WAS PINNING THE BUG ────────────────────────────────────────────
+     *
+     * It asserted `if (error) setPin('')`, which is precisely the broken form: it clears only when
+     * the error STRING changes, and a wrong PIN is one constant sentence. So the SECOND consecutive
+     * wrong PIN left four filled boxes in a keypad that refuses input at PIN_LENGTH — every press
+     * inert, no way out but four presses of delete. `CheckoutSheet` and `PinStepUp` had both already
+     * been fixed for exactly this; `PinSheet` kept it, and this assertion is part of why, because it
+     * described the broken shape as the desired one.
+     *
+     * A test can hold a defect in place. The rule now lives once, in `usePinDigits`, keyed on the
+     * attempt rather than the message — and `pinRejectionFeedback.test.ts` owns that property in
+     * detail for every prompt.
+     */
     const sheet = code('components/PinSheet.tsx');
-    expect(sheet).toMatch(/if \(visible\) setPin\(''\)/);
-    expect(sheet).toMatch(/if \(error\) setPin\(''\)/);
+    expect(sheet, 'PinSheet must not re-implement the clearing rule').not.toMatch(
+      /if \(error\) setPin\(''\)/,
+    );
+    expect(sheet).toMatch(/usePinDigits\(\{ busy: loading, error \}\)/);
+    // Opening still starts clean, and re-arms so a rejection just before dismissal is not swallowed.
+    expect(sheet).toMatch(/if \(visible\) reset\(\)/);
   });
 });
 
