@@ -315,13 +315,73 @@ describe('the receipt footer', () => {
     expect(card).not.toContain('operated by ENICE Group · pulsepay.com.ng');
   });
 
-  it('keeps the no-signature note, which is functional rather than decorative', () => {
+  /**
+   * ── THE NO-SIGNATURE NOTE IS GONE FROM BOTH RENDERERS ────────────────────────────────
+   *
+   * This test previously asserted the OPPOSITE — that "No signature is required." was retained —
+   * with the reasoning that a customer presenting a receipt as proof of payment needs a sentence
+   * pre-empting "where is the signature?".
+   *
+   * The owner asked for it removed, twice. The argument above is recorded in `FullReceipt.tsx` and
+   * is not the point of this test any more.
+   *
+   * The point of THIS test is the bug it would have caught. The line lived in TWO renderers — the
+   * on-screen card and the shareable HTML built in `lib/receipt.ts` — and the first removal only
+   * covered the card. It was then reported as still present, correctly, because the screenshot was
+   * of the shared document. So both files are asserted, by name, in one test: whichever renderer a
+   * future change touches, the other one is checked too.
+   */
+  it('has dropped the no-signature note from BOTH receipt renderers', () => {
     /*
-     * Deliberately retained when the rest of the footer was replaced. A receipt is presented as
-     * proof of payment, and this is the sentence that pre-empts "where is the signature?".
+     * Asserted on what each file RENDERS, not on whether it mentions the sentence. Both files
+     * discuss the removal in a docblock — deliberately, because the instruction was given twice
+     * and the reasoning is worth keeping — so a bare `not.toContain` on the phrase would fail on
+     * its own explanation. That is exactly the mistake this test made on its first run.
+     *
+     * For the card, the tell is the StyleSheet entry: `footNote` existed only to style that line,
+     * so no `styles.footNote` means no element renders it.
      */
     const card = read('components/FullReceipt.tsx');
-    expect(card).toContain('No signature is required.');
+    expect(card).not.toContain('styles.footNote');
+    expect(card).not.toContain('footNote:');
+
+    /*
+     * For the HTML the tell is the interpolation. The sentence was welded to a generated-on
+     * timestamp, and `formatReceiptTimestamp(new Date()` appearing anywhere in this module means
+     * something is stamping a SECOND date onto the document — the transaction's own timestamp is a
+     * field, and two dates on a receipt is a question nobody should have to answer.
+     */
+    const html = read('lib/receipt.ts');
+    expect(html).not.toContain('. No signature is required.\n');
+    expect(html).not.toContain('formatReceiptTimestamp(new Date()');
+  });
+
+  /**
+   * The watermark is the replacement, and it has to be on every receipt surface rather than the
+   * one that happened to get looked at. Three renderers, all asserted here:
+   *
+   *   - `FullReceipt.tsx`   — the full document on the transaction detail screen
+   *   - `ReceiptCard.tsx`   — the card on the success screen, ALSO the view `captureRef`
+   *                           photographs for the shared image, and the one missed first time
+   *   - `lib/receipt.ts`    — the HTML that becomes the shared PDF
+   *
+   * `receiptRestraint.test.ts` already pins the opacity on the full receipt; this pins PRESENCE,
+   * which is the property that was actually wrong.
+   */
+  it('puts the brand mark as a watermark on every receipt renderer', () => {
+    for (const file of ['components/FullReceipt.tsx', 'components/ReceiptCard.tsx']) {
+      const src = read(file);
+      expect(src, `${file} draws the mark`).toContain('<PulsePayMark');
+      expect(src, `${file} styles a watermark`).toContain('styles.watermark');
+      // Decoration must not intercept a tap on the selectable reference.
+      expect(src, `${file} makes it non-interactive`).toContain('pointerEvents="none"');
+    }
+
+    const html = read('lib/receipt.ts');
+    // The LOGO, not the word "PulsePay" set large — see lib/brandMark.ts for why that changed.
+    expect(html).toContain('pulsePayMarkSvg({ size: 300');
+    expect(html).toContain('<div class="watermark">');
+    expect(html).not.toContain('<div class="watermark" aria-hidden="true">PulsePay</div>');
   });
 
   it('does not put marketing copy on the shared email footer or the statement PDF', () => {

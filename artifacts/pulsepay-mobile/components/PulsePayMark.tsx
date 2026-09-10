@@ -1,5 +1,7 @@
 import Svg, { Path } from 'react-native-svg';
 
+import { PULSEPAY_MARK_PATHS, PULSEPAY_MARK_VIEWBOX } from '@/lib/brandMark';
+
 /**
  * The PulsePay mark, in any single colour.
  *
@@ -15,7 +17,13 @@ import Svg, { Path } from 'react-native-svg';
  * contract. The card wants it white at low opacity as a watermark; the receipt letterhead
  * wants it in ink on white paper.
  *
- * If the web mark's path data ever changes, this is the single file to update.
+ * ## The geometry moved out of this file
+ *
+ * The coordinates now live in `lib/brandMark.ts`, because the HTML/PDF receipt needs the same
+ * mark as `<svg>` markup rather than as React elements and a third hand-copy of the path data
+ * was the alternative. This component is still the only way to draw the mark in the app; it just
+ * no longer OWNS the shape. If the web mark's path data changes, `lib/brandMark.ts` is the file
+ * to update, and `lib/__tests__/brandMarkParity.test.ts` fails until the web copy matches.
  */
 export function PulsePayMark({
   size = 22,
@@ -27,18 +35,15 @@ export function PulsePayMark({
   opacity?: number;
 }) {
   return (
-    <Svg width={size} height={size} viewBox="0 0 64 64" fill="none">
-      <Path
-        d="M32 5.5 L48.5 22 A11 11 0 0 1 52 29.9 V37 A11 11 0 0 1 48.5 45 L37.5 56 V39.4 L43.6 33.3 A2.6 2.6 0 0 0 43.6 29.6 L32 18 Z"
-        fill={color}
-        fillOpacity={opacity}
-      />
-      <Path
-        d="M32 5.5 L15.5 22 A11 11 0 0 0 12 29.9 V40.6 L32 20.6 Z"
-        fill={color}
-        fillOpacity={opacity}
-      />
-      <Path d="M12 47.2 L32 27.2 V43.8 L12 63.8 Z" fill={color} fillOpacity={opacity} />
+    <Svg width={size} height={size} viewBox={PULSEPAY_MARK_VIEWBOX} fill="none">
+      {/*
+        One colour for all three faces. The web mark shades the left and right planes from
+        different gradient stops; here the colour is the caller's single choice, because every
+        mobile usage is either white-on-a-card or ink-on-paper.
+      */}
+      {PULSEPAY_MARK_PATHS.map((p) => (
+        <Path key={p.d} d={p.d} fill={color} fillOpacity={opacity} />
+      ))}
     </Svg>
   );
 }

@@ -31,6 +31,8 @@
  * view the payer's narration is attacker-controlled.
  */
 
+import { pulsePayMarkSvg } from "@/components/brand/markPaths";
+
 const BRAND = {
   primary: "#D0472F",
   ink: "#151A21",
@@ -97,7 +99,19 @@ export function formatReceiptTimestamp(value?: string | number | Date | null): s
   const d = value instanceof Date ? value : new Date(value);
   if (Number.isNaN(d.getTime())) return "—";
   const date = d.toLocaleDateString("en-NG", { day: "numeric", month: "long", year: "numeric" });
-  const time = d.toLocaleTimeString("en-NG", { hour: "numeric", minute: "2-digit" });
+  /*
+   * `hour12: true` EXPLICITLY, and this was a live defect until a rendered receipt was looked at.
+   *
+   * Without it ICU decides, and for `en-NG` it picks the 24-hour clock — so this document printed
+   * "10 September 2026 at 16:32" while the mobile receipt for the SAME payment printed "4:32 pm"
+   * and every screen in both products says "4:32 PM".
+   *
+   * `lib/receipt.ts` on mobile fixed this and recorded why: "a receipt is the artifact people
+   * compare against a bank alert, and two clock conventions for the same payment is exactly the kind
+   * of detail that makes somebody doubt the document". A customer can share the same transaction
+   * from a phone and from a laptop, so the two documents have to agree.
+   */
+  const time = d.toLocaleTimeString("en-NG", { hour: "numeric", minute: "2-digit", hour12: true });
   return `${date} at ${time}`;
 }
 
@@ -151,18 +165,63 @@ export function buildReceiptHtml(data: ReceiptDocumentData): string {
     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
     color: ${BRAND.ink}; background: #fff;
   }
-  .sheet { max-width: 520px; margin: 0 auto; }
+  /*
+    'position: relative' so the watermark positions against the sheet rather than the page, and
+    'overflow: hidden' so a rotated mark cannot extend past the paper's edge.
+  */
+  .sheet { max-width: 520px; margin: 0 auto; position: relative; overflow: hidden; }
+
+  /*
+    ── The watermark ──────────────────────────────────────────────────────
+    
+    The logo, faint, behind the content. Requested on ALL transaction receipts; this document had
+    none at all, which made the web download the odd one out against both mobile surfaces.
+    
+    Inline SVG from 'markPaths.ts', so it needs nothing fetched — this document is written into a
+    print iframe with 'document.write' and has no origin to resolve a relative URL against, so an
+    image reference here would be a broken-image icon on a document somebody is filing as proof of
+    payment.
+    
+    'print-color-adjust: exact' (both spellings) is load-bearing rather than decorative: print
+    pipelines drop faint colour to save ink by default, and this document exists to be printed. The
+    watermark would show on screen and vanish from the PDF — the only copy that matters.
+  */
+  .watermark {
+    position: absolute; top: 50%; left: 50%;
+    transform: translate(-50%, -50%) rotate(-24deg);
+    /* 'line-height: 0' or the inline SVG sits on a text baseline and the descender gap offsets it. */
+    width: 260px; height: 260px; line-height: 0;
+    opacity: 0.05; z-index: 0; pointer-events: none; user-select: none;
+    -webkit-print-color-adjust: exact; print-color-adjust: exact;
+  }
+  .watermark svg { width: 100%; height: 100%; display: block; }
+  /* Everything real sits above it. */
+  .head, .rule, .amount-block, table, .refbox, .foot { position: relative; z-index: 1; }
+
   .head { display: flex; align-items: center; justify-content: space-between; }
   .brand { display: flex; align-items: center; gap: 10px; }
-  .mark { width: 30px; height: 30px; border-radius: 9px; background: ${BRAND.primary};
-          display: flex; align-items: center; justify-content: center; color: #fff;
-          font-weight: 700; font-size: 16px; line-height: 1; }
+  /*
+    The letterhead mark: the real logo in a 30px box. This was a coral rounded tile with the letter
+    "P" set in it — a stand-in that read as a placeholder the moment the watermark became the actual
+    mark, because the header then showed an imitation directly above a faint copy of the real thing.
+  */
+  .mark { width: 30px; height: 30px; line-height: 0; }
+  .mark svg { width: 100%; height: 100%; display: block; }
   .wordmark { font-size: 19px; font-weight: 700; letter-spacing: -0.4px; }
   .doctype { font-size: 10.5px; text-transform: uppercase; letter-spacing: 1.1px; color: ${BRAND.muted}; }
   .rule { height: 1px; background: ${BRAND.hairline}; margin: 20px 0 24px; }
   .amount-block { text-align: center; padding: 4px 0 20px; }
   .caption { font-size: 11.5px; text-transform: uppercase; letter-spacing: 1px; color: ${BRAND.muted}; }
   .amount { font-size: 38px; font-weight: 700; letter-spacing: -1.2px; margin: 8px 0 12px; color: ${amountColour}; }
+  /*
+    The sign opts OUT of the figure's negative tracking and takes a deliberate gap.
+    
+    The tightening is what pulled the minus into the naira sign's crossbars and made the amount look
+    struck through; it belongs on the digits, where it is doing something useful and where there is
+    nothing to collide with. 'letter-spacing: normal' rather than 0 so it cannot inherit a change to
+    the rule above.
+  */
+  .amount .sign { letter-spacing: normal; margin-right: 9px; }
   .pill { display: inline-block; padding: 5px 13px; border-radius: 999px; font-size: 12px; font-weight: 600;
           color: ${tint}; background: ${tint}1A; border: 1px solid ${tint}40; }
   .title { font-size: 14px; font-weight: 600; margin-top: 14px; }
@@ -181,9 +240,12 @@ export function buildReceiptHtml(data: ReceiptDocumentData): string {
 </head>
 <body>
   <div class="sheet">
+    <!-- Drawn first so it sits under every figure on the page. -->
+    <div class="watermark">${pulsePayMarkSvg({ size: 260, color: BRAND.primary })}</div>
+
     <div class="head">
       <div class="brand">
-        <div class="mark">P</div>
+        <div class="mark">${pulsePayMarkSvg({ size: 30, color: BRAND.primary })}</div>
         <div>
           <div class="wordmark">PulsePay</div>
           ${data.accountName ? `<div class="when">${escapeHtml(data.accountName)}</div>` : ""}
@@ -196,7 +258,26 @@ export function buildReceiptHtml(data: ReceiptDocumentData): string {
 
     <div class="amount-block">
       <div class="caption">${data.incoming ? "Amount received" : "Amount sent"}</div>
-      <div class="amount">${escapeHtml(sign)}${escapeHtml(data.amount)}</div>
+      <!--
+        THE SIGN IS ITS OWN ELEMENT, and that is a bug fix rather than tidying.
+
+        This was one string, and it rendered looking STRUCK THROUGH — the minus sign welding onto the
+        naira sign's crossbars to form a single continuous stroke across "-₦". On a receipt for a
+        completed payment, an amount that looks cancelled is about the worst available misreading.
+
+        ReceiptCard.tsx on mobile carries the measurement, having had this reported three times:
+        the hyphen's bar sits inside the naira glyph's vertical range, the painted gap between them
+        is under 4px, and the negative tracking on the figure closes it. Same typography, same
+        collision, and this document's letter-spacing of -1.2px is tighter than mobile's -0.6px.
+
+        Found by rendering the document and looking at it. No assertion on this file would have
+        caught it, because the markup was correct and the STRING was correct — only the drawn result
+        was wrong.
+
+        (No backticks in this comment: it lives inside a template literal, and a backtick here
+        terminates the string rather than quoting a filename.)
+      -->
+      <div class="amount"><span class="sign">${escapeHtml(sign)}</span>${escapeHtml(data.amount)}</div>
       <div class="pill">${escapeHtml(data.statusLabel)}</div>
       <div class="title">${escapeHtml(data.title)}</div>
       <div class="when">${escapeHtml(formatReceiptTimestamp(data.timestamp))}</div>
@@ -229,9 +310,20 @@ export function buildReceiptHtml(data: ReceiptDocumentData): string {
               : "Generated from your PulsePay transaction history."
       }
       <br />
-      Generated by PulsePay on ${escapeHtml(formatReceiptTimestamp(new Date()))}.
-      <br />
-      Keep the reference above if you need to contact support about this transaction.
+      ${/*
+         * ── THE "GENERATED BY PULSEPAY ON <date>" LINE IS REMOVED ──────────────────────
+         *
+         * It was the web half of the "Computer-generated receipt. No signature is required."
+         * footer the owner asked to be taken off the receipts. It came off mobile's on-screen card
+         * first, then mobile's shared HTML, and this document was the third copy — same sentence,
+         * three renderers, and the instruction was given once.
+         *
+         * Its content was also actively unhelpful: it stamped TODAY'S date onto a receipt for a
+         * transaction that may have happened months ago, two lines under that transaction's own
+         * timestamp. Two dates on one receipt is a discrepancy somebody has to explain.
+         *
+         * The watermark is the answer to "is this document genuine" now.
+         */ ""}Keep the reference above if you need to contact support about this transaction.
     </div>
   </div>
 </body>

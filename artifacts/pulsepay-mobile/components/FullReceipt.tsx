@@ -405,7 +405,10 @@ const styles = StyleSheet.create({
   },
   refValue: { fontFamily: 'monospace', fontSize: 11.5, color: PAPER.ink, letterSpacing: 0.2 },
 
-  /* The functional no-signature note: smaller and quieter than the positioning line. */
-  footNote: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 9.5, lineHeight: 15, color: PAPER.faint, marginBottom: 6 },
+  /*
+   * `footNote` is GONE, not commented out. It styled the "Computer-generated receipt. No signature
+   * is required." line, which was removed above — a StyleSheet entry no element references is dead
+   * weight that reads as though the note is coming back.
+   */
   foot: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 10, lineHeight: 16, color: PAPER.faint },
 });

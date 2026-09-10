@@ -32,6 +32,13 @@
  * note is attacker-controlled from the payee's point of view.
  */
 
+/*
+ * The only import in this module, and it keeps the file pure: `brandMark` is path strings and a
+ * function that concatenates them. No React, no react-native, nothing platform-bound — so this
+ * module stays testable in plain node and the receipt HTML stays renderable without a device.
+ */
+import { pulsePayMarkSvg } from "./brandMark";
+
 /**
  * Brand colours, duplicated as literals because a PDF cannot read the RN palette.
  *
@@ -424,9 +431,18 @@ export function buildReceiptHtml(data: ReceiptData): string {
   /*
     ── The watermark ──────────────────────────────────────────────────────
     
-    Set in type, for the same reason nothing else here is an image: the document must render with no
-    network, and a broken-image icon on a receipt somebody is presenting as proof of payment is worse
-    than no mark at all.
+    THE LOGO, as inline SVG. This was the word "PulsePay" set at 96px, justified by "the document
+    must render with no network, and a broken-image icon on a receipt somebody is presenting as
+    proof of payment is worse than no mark at all".
+    
+    That constraint is real and inline SVG satisfies it: there is no src to fetch, nothing to 404,
+    and the geometry travels inside the document. The old conclusion only held for an image element
+    pointing at a URL. See 'lib/brandMark.ts' — the same coordinates the on-screen receipt draws, so
+    the two surfaces cannot disagree about what the logo looks like.
+    
+    NB: everything in this stylesheet's comments ships inside the receipt, because the whole block
+    is interpolated into the document. Writing an image tag by name in here is what turned the
+    "references no remote asset" test red, on a document that references no remote asset.
     
     'z-index: 0' with the content above it, and 'pointer-events: none' so it cannot interfere with
     selecting the reference. The opacity is the entire design judgement — faint enough that the figures
@@ -438,11 +454,17 @@ export function buildReceiptHtml(data: ReceiptData): string {
   .watermark {
     position: absolute; top: 50%; left: 50%;
     transform: translate(-50%, -50%) rotate(-24deg);
-    font-size: 96px; font-weight: 700; letter-spacing: -3px; white-space: nowrap;
-    color: ${BRAND.primary}; opacity: 0.05;
+    /*
+      Sized in the element rather than on the <svg> so the mark scales with the box and the
+      rotation has a square to spin. 'line-height: 0' because an inline <svg> otherwise sits on a
+      text baseline and the descender gap pushes the mark off centre.
+    */
+    width: 300px; height: 300px; line-height: 0;
+    opacity: 0.05;
     z-index: 0; pointer-events: none; user-select: none;
     -webkit-print-color-adjust: exact; print-color-adjust: exact;
   }
+  .watermark svg { width: 100%; height: 100%; display: block; }
   /* Everything real sits above it. */
   .masthead, .spine, .amount, .statusline, .what, .panel, .rows, .refbox, .foot,
   .deckle-end, .totalrow { position: relative; z-index: 1; }
@@ -450,10 +472,16 @@ export function buildReceiptHtml(data: ReceiptData): string {
   /* ── Masthead ───────────────────────────────────────────────────────── */
   .masthead { display: flex; align-items: flex-start; justify-content: space-between; }
   .brand { display: flex; align-items: center; gap: 9px; }
-  .mark {
-    width: 26px; height: 26px; border-radius: 8px; background: ${BRAND.primary};
-    color: #fff; font-size: 14px; font-weight: 700; line-height: 26px; text-align: center;
-  }
+  /*
+    The letterhead mark. A 26px box holding the real logo — no background fill and no border
+    radius, because the mark is a shape in its own right and putting it inside a coral tile was
+    what made the old letter-P stand-in look like a placeholder.
+    
+    'line-height: 0' for the same reason as the watermark: an inline SVG otherwise sits on a text
+    baseline, and the descender space under it pushes the mark up against the wordmark's cap line.
+  */
+  .mark { width: 26px; height: 26px; line-height: 0; }
+  .mark svg { width: 100%; height: 100%; display: block; }
   .wordmark { font-size: 17px; font-weight: 700; letter-spacing: -0.35px; }
   .docmeta { text-align: right; }
   .label { font-size: 8.5px; text-transform: uppercase; letter-spacing: 1.5px; color: ${BRAND.faint}; }
@@ -534,20 +562,32 @@ export function buildReceiptHtml(data: ReceiptData): string {
   <div class="deckle"></div>
   <div class="sheet">
     <!--
-      THE WATERMARK. Drawn first so it sits under the content, and set in TYPE rather than shipped as
-      an image — the receipt HTML has to render with no network, which is the same reason the deckle
-      edge above is a gradient rather than a PNG.
+      THE WATERMARK. Drawn first so it sits under the content, and the LOGO rather than the word
+      "PulsePay" — inline SVG, so it still renders with no network, which is the same reason the
+      deckle edge above is a gradient rather than a PNG.
 
-      The print-color-adjust rule below is load-bearing: without it the print pipeline drops faint
-      backgrounds and coloured text as an ink-saving optimisation, so the watermark would appear on
-      screen and vanish from the PDF — which is the copy that gets forwarded and is the whole reason
-      it exists.
+      The print-color-adjust rule in the stylesheet is load-bearing: without it the print pipeline
+      drops faint colour as an ink-saving optimisation, so the watermark would appear on screen and
+      vanish from the PDF — which is the copy that gets forwarded and is the whole reason it exists.
     -->
-    <div class="watermark" aria-hidden="true">PulsePay</div>
+    <div class="watermark">${pulsePayMarkSvg({ size: 300, color: BRAND.primary })}</div>
 
     <div class="masthead">
       <div class="brand">
-        <div class="mark">P</div>
+        <!--
+          THE REAL MARK, not a coral box with a letter P in it.
+          
+          This was '<div class="mark">P</div>' — a 26px rounded square, brand fill, one character of
+          Helvetica. It was a defensible stand-in while the whole document was drawn in CSS, and it
+          stopped being defensible the moment the watermark became the actual logo: the letterhead
+          then showed a typographic imitation of the mark sitting directly above a faint copy of the
+          real one. Rendering the page is what made that obvious; no assertion was ever going to
+          notice.
+          
+          Same source as the watermark and the same source as the on-screen receipt's lockup, which
+          has drawn the real mark at 26px all along.
+        -->
+        <div class="mark">${pulsePayMarkSvg({ size: 26, color: BRAND.primary })}</div>
         <div class="wordmark">PulsePay</div>
       </div>
       <div class="docmeta">
@@ -627,9 +667,21 @@ export function buildReceiptHtml(data: ReceiptData): string {
               : "Generated from your PulsePay transaction history."
       }</span>
       <br />
-      Generated by PulsePay on ${escapeHtml(formatReceiptTimestamp(new Date().toISOString()))}. No signature is required.
-      <br />
-      Quote the reference above if you contact support about this transaction.
+      ${/*
+         * ── "No signature is required." IS REMOVED ────────────────────────────────
+         *
+         * On instruction, and this is the SECOND surface it had to come off. It was taken out of
+         * the on-screen receipt card (`FullReceipt.tsx`) and reported as still present, because
+         * the screenshot was of THIS document — the one that gets shared and saved — and the
+         * change had only covered the other one. Two receipt renderers, one instruction, one of
+         * them missed.
+         *
+         * The generation timestamp goes with it. It was only ever there to prop up the sentence
+         * about the signature, it is not the transaction's timestamp (that is a field above), and
+         * two different dates on a receipt is a question nobody should have to answer.
+         *
+         * The watermark is the stronger answer to "is this genuine" than a disclaimer was.
+         */ ""}Quote the reference above if you contact support about this transaction.
       <br />
       <span style="display:inline-block;margin-top:10px;">${escapeHtml(RECEIPT_TAGLINE)}</span>
     </div>

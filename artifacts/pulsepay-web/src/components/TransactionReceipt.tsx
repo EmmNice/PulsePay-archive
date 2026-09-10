@@ -8,6 +8,8 @@ import {
 import { useToast } from "@/hooks/use-toast";
 
 import { copyText } from "@/lib/clipboard";
+import { PulsePayMark } from "@/components/brand/PulsePayMark";
+
 interface TxReceiptProps {
   tx: any | null;
   open: boolean;
@@ -107,19 +109,55 @@ export function TransactionReceipt({ tx, open, onOpenChange }: TxReceiptProps) {
 
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
-      <SheetContent side="bottom" className="rounded-t-3xl pb-10 px-5 [&>button]:hidden">
+      <SheetContent
+        side="bottom"
+        className="relative overflow-hidden rounded-t-3xl pb-10 px-5 [&>button]:hidden"
+      >
         <SheetTitle className="sr-only">Transaction Receipt</SheetTitle>
 
-        <div className="mx-auto w-10 h-1.5 bg-muted rounded-full mb-5 mt-1" />
+        {/*
+          ── THE WATERMARK ───────────────────────────────────────────────────────────
+          
+          Requested on all transaction receipts. This sheet is the web equivalent of the mobile
+          transaction-detail receipt, and it is the surface a customer screenshots when support asks
+          them to prove a payment — so it needs the mark for the same reason the exported PDF does.
+          
+          `overflow-hidden` on the sheet above is what keeps a rotated 190px mark inside the rounded
+          top corners instead of bleeding over them.
+          
+          Every sibling below carries `relative z-10`: an absolutely positioned element paints above
+          its static siblings whatever the source order, so without it the mark would tint the amount
+          rather than sit behind it.
+        */}
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 z-0 grid place-items-center opacity-[0.05] text-foreground"
+        >
+          <PulsePayMark size={190} variant="mono" className="-rotate-[24deg]" />
+        </div>
 
-        <div className="flex flex-col items-center mb-6 text-center select-none">
+        <div className="relative z-10 mx-auto w-10 h-1.5 bg-muted rounded-full mb-5 mt-1" />
+
+        <div className="relative z-10 flex flex-col items-center mb-6 text-center select-none">
           <div className={`w-16 h-16 rounded-2xl flex items-center justify-center mb-3 shadow-sm ${
             isCredit ? "bg-money-in-surface" : "bg-muted"
           }`}>
             <Icon className={`w-8 h-8 ${isCredit ? "text-money-in" : "text-muted-foreground"}`} />
           </div>
+          {/*
+            The sign is its own element with its own tracking, for the reason `ReceiptCard.tsx` on
+            mobile documents at length: a minus set immediately before ₦ welds onto the naira sign's
+            crossbars and the amount renders looking STRUCK THROUGH. It was reported three times
+            there before the cause was found, and the same defect was live on the printable web
+            receipt until the document was rendered and looked at.
+
+            Monospace makes it less likely here — each glyph gets its own cell — but `tracking-tight`
+            is pulling in the wrong direction and "less likely" is not a property worth relying on
+            for an amount on a receipt. `tracking-normal` plus a small explicit gap costs nothing.
+          */}
           <p className={`text-3xl font-bold font-mono tracking-tight ${isCredit ? "text-money-in" : "text-foreground"}`}>
-            {isCredit ? "+" : "−"}₦{Number(tx.amount).toLocaleString("en-NG")}
+            <span className="tracking-normal mr-1">{isCredit ? "+" : "−"}</span>
+            ₦{Number(tx.amount).toLocaleString("en-NG")}
           </p>
           <p className="text-sm text-muted-foreground mt-1 font-medium">{label}</p>
           <span className={`mt-2 inline-flex items-center gap-1 text-xs font-semibold px-3 py-1 rounded-full ${
@@ -134,7 +172,7 @@ export function TransactionReceipt({ tx, open, onOpenChange }: TxReceiptProps) {
           </span>
         </div>
 
-        <div className="bg-muted/40 rounded-2xl divide-y divide-border/50 mb-5 overflow-hidden select-none">
+        <div className="relative z-10 bg-muted/40 rounded-2xl divide-y divide-border/50 mb-5 overflow-hidden select-none">
           <Row label="Date">
             {format(dateObj, "EEE, MMM d, yyyy")}
           </Row>
@@ -159,7 +197,7 @@ export function TransactionReceipt({ tx, open, onOpenChange }: TxReceiptProps) {
           </Row>
         </div>
 
-        <div className="flex gap-3">
+        <div className="relative z-10 flex gap-3">
           <Button
             variant="outline"
             className="flex-1 gap-2 rounded-xl h-11"

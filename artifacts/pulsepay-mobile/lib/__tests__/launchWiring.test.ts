@@ -238,14 +238,25 @@ describe('the auth screens receive the hand-off', () => {
 
 describe('every copy of the mark still draws the same logo', () => {
   /*
-   * The mark exists in four places: the two mobile components, the web component, and
-   * the web pre-React shell (which cannot import anything, because it paints before the
-   * bundle runs). That duplication is structural — React Native cannot import the web
-   * component and the shell cannot import at all — and it has already gone wrong once:
-   * mobile drew a lightning bolt while web drew this P, two unrelated marks under one
-   * name, for months.
+   * The mark exists in five places, and the duplication is structural rather than sloppy: React
+   * Native cannot import the web component, and the web pre-React shell cannot import ANYTHING
+   * because it paints before the bundle runs. It has already gone wrong once — mobile drew a
+   * lightning bolt while web drew this P, two unrelated marks under one name, for months.
    *
-   * So the geometry is asserted identical across all four rather than trusted.
+   * So the geometry is asserted identical across all of them rather than trusted.
+   *
+   * ## Two of the five now read from a data module, and this test had to learn that
+   *
+   * When the receipts needed the mark as an HTML STRING — the shareable mobile receipt and the
+   * printable web one are built by concatenating markup, so they cannot render a component — the
+   * coordinates moved out of the two `PulsePayMark` components into `lib/brandMark.ts` and
+   * `web/src/components/brand/markPaths.ts`. The alternative was a sixth and seventh hand-copy, on
+   * the surface where being wrong matters most: a receipt a customer forwards as proof of payment.
+   *
+   * This test failed on that refactor, which is exactly what it is for. It is fixed by pointing at
+   * where the geometry LIVES rather than by loosening the assertion — and the two components are
+   * separately checked to still import it, so neither can quietly re-inline a divergent copy and go
+   * back to passing.
    */
   const PATHS = {
     bowl: 'M32 5.5 L48.5 22 A11 11 0 0 1 52 29.9 V37 A11 11 0 0 1 48.5 45 L37.5 56 V39.4 L43.6 33.3 A2.6 2.6 0 0 0 43.6 29.6 L32 18 Z',
@@ -255,18 +266,15 @@ describe('every copy of the mark still draws the same logo', () => {
 
   const sources: Array<[string, string]> = [
     ['mobile Logo.tsx', read('components/Logo.tsx')],
-    /*
-     * Added when the full receipt needed the mark in ink on a white sheet. `Logo` is
-     * theme-driven and would render its wordmark in light grey on that paper in dark mode, so
-     * the receipt letterhead uses this single-colour mark instead — and it joins the list
-     * rather than being trusted, which is the whole point of this test.
-     *
-     * It also replaced a FIFTH copy that was sitting unguarded inside `CardItem.tsx`.
-     */
-    ['mobile PulsePayMark.tsx', read('components/PulsePayMark.tsx')],
     ['mobile AnimatedPulsePayMark.tsx', read('components/brand/AnimatedPulsePayMark.tsx')],
-    ['web PulsePayMark.tsx', readFileSync(resolve(WEB, 'src/components/brand/PulsePayMark.tsx'), 'utf8')],
     ['web pre-React shell', readFileSync(resolve(WEB, 'shell/shells.mjs'), 'utf8')],
+    /*
+     * The single source for each app. `PulsePayMark.tsx` on both sides used to appear in this list
+     * with the paths written out; they now import from these two files, which is where the drift
+     * would happen if it happened.
+     */
+    ['mobile lib/brandMark.ts', read('lib/brandMark.ts')],
+    ['web markPaths.ts', readFileSync(resolve(WEB, 'src/components/brand/markPaths.ts'), 'utf8')],
   ];
 
   it.each(sources)('%s carries all three planes verbatim', (_name, source) => {
@@ -276,6 +284,48 @@ describe('every copy of the mark still draws the same logo', () => {
   });
 
   it.each(sources)('%s draws on the same 64x64 viewBox', (_name, source) => {
-    expect(source).toMatch(/viewBox=(?:"0 0 64 64"|\{`0 0 \$\{VIEWBOX\} \$\{VIEWBOX\}`\})/);
+    expect(source).toMatch(
+      /viewBox=(?:"0 0 64 64"|\{`0 0 \$\{VIEWBOX\} \$\{VIEWBOX\}`\})|MARK_VIEWBOX = ['"]0 0 64 64['"]/,
+    );
+  });
+
+  /*
+   * The components that stopped owning the geometry must still be reading it from the file that
+   * does. Without this, deleting the import and pasting the paths back in would satisfy every
+   * assertion above while restoring the exact duplication they exist to prevent.
+   */
+  it.each([
+    // Mobile resolves through the `@/` alias; web uses a relative sibling import.
+    ['mobile', read('components/PulsePayMark.tsx'), '@/lib/brandMark'],
+    [
+      'web',
+      readFileSync(resolve(WEB, 'src/components/brand/PulsePayMark.tsx'), 'utf8'),
+      './markPaths',
+    ],
+  ])('%s PulsePayMark reads the geometry rather than restating it', (_name, source, from) => {
+    expect(source).toContain('PULSEPAY_MARK_PATHS');
+    expect(source).toContain(from);
+    // No path data of its own — that is the property being protected.
+    for (const d of Object.values(PATHS)) expect(source).not.toContain(d);
+  });
+
+  /*
+   * `face` decides which gradient stop fills each plane on web, so swapping two moves the implied
+   * light source. That renders as a subtle fault rather than an obvious one, and it is the kind of
+   * thing nobody reports precisely — so the assignment is pinned alongside the coordinates.
+   */
+  it('agrees on which plane is which, not just on the coordinates', () => {
+    const mobile = read('lib/brandMark.ts');
+    const web = readFileSync(resolve(WEB, 'src/components/brand/markPaths.ts'), 'utf8');
+    expect(mobile).toContain("face: 'right',");
+    expect(web).toContain('face: "right",');
+    /*
+     * The trailing comma is required, and that is not pedantry: both files end with a
+     * `satisfies ReadonlyArray<{ d: string; face: 'left' | 'right' }>` annotation, and
+     * `face: 'left'` matches inside that union type too. Counting without the comma returns three
+     * where two is correct — which is how this assertion failed on its first run.
+     */
+    expect((mobile.match(/face: 'left',/g) ?? []).length).toBe(2);
+    expect((web.match(/face: "left",/g) ?? []).length).toBe(2);
   });
 });
