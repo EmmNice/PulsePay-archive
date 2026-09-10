@@ -146,6 +146,8 @@ postal_code                   varchar
       archived_at timestamp,
       provider_status text,
       status_synced_at timestamp,
+      -- See the note in swervWebhook.test.ts: the event time of the stored balance.
+      balance_synced_at timestamp,
       -- virtual_cards.provider: the issuer that holds this card.
       provider text,
       updated_at timestamp DEFAULT now()

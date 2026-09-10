@@ -264,7 +264,19 @@ export interface IPaymentProvider {
    * Implementations MUST treat a non-settled provider answer as a throw, not as a quiet
    * success — a 200 whose body says `FAILED` is a failed funding.
    */
-  fundVirtualCard(cardId: string, amountUsd: number): Promise<CardFundingReceipt>;
+  /**
+   * Fund a card in the CARD's own currency.
+   *
+   * `currency` is REQUIRED, and that is the point: this used to take `amountUsd` and the Swerv
+   * adapter hardcoded `"USD"` when converting to the wire amount. A naira card funded through
+   * it therefore had a dollar unit rule applied to a naira figure. Making the currency an
+   * argument means the compiler asks every caller which currency it is moving.
+   */
+  fundVirtualCard(
+    cardId: string,
+    amount: number,
+    currency: string,
+  ): Promise<CardFundingReceipt>;
 
   /**
    * Instruct the issuer to move funds off the card.
@@ -275,7 +287,12 @@ export interface IPaymentProvider {
    *
    * An adapter that has no identifier to give returns nulls; it must not invent one.
    */
-  withdrawFromVirtualCard(cardId: string, amountUsd: number): Promise<CardWithdrawalReceipt>;
+  /** Withdraw from a card in the CARD's own currency. See `fundVirtualCard` on the currency. */
+  withdrawFromVirtualCard(
+    cardId: string,
+    amount: number,
+    currency: string,
+  ): Promise<CardWithdrawalReceipt>;
 
   /**
    * Push a card PIN to the issuer, for issuers that hold one.

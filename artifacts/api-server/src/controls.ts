@@ -166,6 +166,26 @@ const DEFAULTS: BankControlDefaults = {
    * deployments where somebody remembered to close it. Same reasoning as
    * `referral_auto_payout` below: money does not move without an operator opting in.
    */
+  /*
+   * STILL CLOSED — and deliberately not opened by the commit that made naira funding real.
+   *
+   * The code reason for closing it is gone: `fundCardAtIssuer` calls `POST /cards/{id}/fund`
+   * for both currencies, and a naira withdrawal reaches `POST /cards/{id}/withdraw` instead of
+   * fabricating a CONFIRMED settlement. It would be defensible to open it on that basis, and an
+   * earlier revision of this branch did.
+   *
+   * It is closed anyway, because "the code is correct" and "the deployed system has been
+   * observed moving real money correctly" are different claims and only the first one is true
+   * today. The naira path has been verified against the issuer's sandbox through this
+   * repository's own adapter; it has NOT yet been verified end-to-end through the deployed
+   * stack, where the webhook, the inbox, the reconciler and the balance sync all participate.
+   * Opening this on a deploy would reopen customer money movement on the strength of a test
+   * suite, which is precisely the reasoning that produced the ₦2,998 incident.
+   *
+   * Flipping the ROW (not this default) is how the deployed verification gets run: an operator
+   * opens it deliberately, the end-to-end trace is captured, and only then does this default
+   * change. See docs/incident-2026-09-09-ngn-card-unbacked-balance.md.
+   */
   ngn_card_money_movement_enabled: false,
   vault_enabled: true,
   wallet_funding_enabled: true,

@@ -106,6 +106,92 @@ export const CARD_RECONCILIATION_DDL: readonly string[] = [
   `CREATE UNIQUE INDEX IF NOT EXISTS card_funding_recon_provider_txn_idx
      ON card_funding_reconciliation (provider_transaction_id)
      WHERE provider_transaction_id IS NOT NULL`,
+
+  /*
+   * The EVENT time of the balance we last stored — not the time we received it.
+   *
+   * `status_synced_at` cannot do this job: both webhook handlers set it to `new Date()`, so it
+   * records when a delivery arrived rather than what moment the balance describes. Comparing a
+   * provider event's own `updated_at` against a receipt clock is meaningless, and out-of-order
+   * deliveries are ordinary — Swerv fire `card.updated` and `card.transaction` for one movement
+   * within milliseconds and there is no ordering guarantee between them.
+   *
+   * With this column the balance write is guarded: a delivery describing an OLDER moment than
+   * the balance already stored is recorded and ignored rather than rolling the figure backwards.
+   */
+  `ALTER TABLE virtual_cards ADD COLUMN IF NOT EXISTS balance_synced_at timestamp`,
+
+  /*
+   * ── Approved reversals of card movement the issuer never took part in ───────
+   *
+   * The ₦2,998 correction and anything like it. Every safety property of a reversal is a
+   * property of a persisted row: the amount is derived and frozen before a human sees it, the
+   * approval is recorded separately from the execution, and the whole thing must be impossible
+   * to run twice.
+   *
+   * `amount <= refundable_amount` is a database CHECK rather than a code guard, because code
+   * guards are bypassable by the next caller and this one decides how much customer money
+   * moves. `refundable_amount` is itself derived from the ledger — see cards/ledgerReversal.ts.
+   */
+  `CREATE TABLE IF NOT EXISTS card_ledger_reversals (
+     id serial PRIMARY KEY,
+     card_id text NOT NULL,
+     user_id varchar NOT NULL,
+     wallet_id integer,
+     currency text NOT NULL,
+     incident_ref text NOT NULL,
+     reason text NOT NULL,
+     refundable_amount numeric(14,2) NOT NULL,
+     amount numeric(14,2) NOT NULL,
+     from_card_ledger numeric(14,2) NOT NULL,
+     from_wallet_ledger numeric(14,2) NOT NULL,
+     routes_agree boolean NOT NULL,
+     derivation text NOT NULL,
+     related_card_transaction_ids text,
+     related_wallet_transaction_ids text,
+     status text NOT NULL DEFAULT 'PROPOSED',
+     blocked_reason text,
+     proposed_by varchar,
+     proposed_at timestamp NOT NULL DEFAULT now(),
+     approved_by varchar,
+     approved_at timestamp,
+     rejected_by varchar,
+     rejected_at timestamp,
+     executed_by varchar,
+     executed_at timestamp,
+     wallet_transaction_id integer,
+     updated_at timestamp NOT NULL DEFAULT now(),
+     CONSTRAINT card_ledger_reversals_amount_within_refundable
+       CHECK (amount <= refundable_amount AND amount >= 0)
+   )`,
+
+  /*
+   * ONE proposal per incident, enforced by the database.
+   *
+   * This is the outer of the two guards against paying twice; the inner one is the conditional
+   * status claim in `executeApprovedReversal`. A unique index alone would not stop a second
+   * execution of the SAME row, and the claim alone would not stop two rows being proposed for
+   * one incident. Both are needed.
+   */
+  `CREATE UNIQUE INDEX IF NOT EXISTS card_ledger_reversals_incident_ref_key
+     ON card_ledger_reversals (incident_ref)`,
+  `CREATE INDEX IF NOT EXISTS card_ledger_reversals_status_idx ON card_ledger_reversals (status)`,
+  `CREATE INDEX IF NOT EXISTS card_ledger_reversals_card_idx ON card_ledger_reversals (card_id)`,
+
+  /*
+   * ── The webhook inbox learns to WAIT ───────────────────────────────────────
+   *
+   * `process_status = 'deferred'` plus a retry counter. A `card.transaction` naming a card that
+   * is not in `virtual_cards` yet is not a foreign card — it is usually PulsePay's own card,
+   * mid-creation. USD card `card_19LrkAY4mmCYwPAJ6qzz` lost that race by 86 ms and its $1.00
+   * creation credit was dropped as terminal; the NGN card won the same race by 214 ms and was
+   * recorded. Same code, opposite outcome, decided by network timing.
+   */
+  `ALTER TABLE card_webhook_events ADD COLUMN IF NOT EXISTS deferred_attempts integer NOT NULL DEFAULT 0`,
+  `ALTER TABLE card_webhook_events ADD COLUMN IF NOT EXISTS next_attempt_at timestamp`,
+  `CREATE INDEX IF NOT EXISTS card_webhook_events_deferred_idx
+     ON card_webhook_events (process_status, next_attempt_at)
+     WHERE process_status = 'deferred'`,
 ];
 
 export async function runCardReconciliationMigrations(): Promise<void> {

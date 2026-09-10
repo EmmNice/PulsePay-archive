@@ -127,27 +127,74 @@ describe("the control defaults to closed", () => {
     expect(CONTROLS).toContain("ngn_card_money_movement_enabled: boolean");
   });
 
-  it("defaults to false", () => {
+  it("still defaults to OFF, even though the funding path is now issuer-backed", () => {
     /*
-     * The whole point. A containment flag that defaults open protects only the deployments
-     * where somebody remembered to close it — and this one has to hold on a database with
-     * no `bank_controls` row for it at all, which is every deployment right now.
+     * This is the assertion that a reviewer should expect to be WRONG, so here is why it is not.
+     *
+     * The code reason for containment is gone: `fundCardAtIssuer` calls `POST /cards/{id}/fund`
+     * for both currencies and naira withdrawal reaches the issuer, so nothing in the repository
+     * still credits a figure the provider does not hold. On that basis the default was flipped
+     * to `true` in an earlier revision of this work.
+     *
+     * It was flipped back. "The code is correct" and "the deployed system has been observed
+     * moving real customer money correctly" are different claims, and only the first is
+     * currently true: the naira path is verified against the provider's sandbox through this
+     * repository's adapter, and NOT yet end-to-end through the deployed stack where the
+     * webhook, the event inbox, the reconciler and the balance sync all take part.
+     *
+     * Reopening customer money movement on the strength of a passing test suite is the exact
+     * reasoning that produced the ₦2,998 incident. The default changes when the deployed
+     * end-to-end trace exists, not when the tests go green.
      */
     const live = codeOnly(CONTROLS);
     expect(live).toMatch(/ngn_card_money_movement_enabled:\s*false/);
     expect(live).not.toMatch(/ngn_card_money_movement_enabled:\s*true/);
+  });
+
+  it("agrees with the admin panel's fallback, so the UI cannot imply it is open", () => {
+    /*
+     * The panel renders `fallback` before the control rows load. A `true` fallback next to a
+     * `false` server default shows an operator a switch that looks open on a system refusing
+     * the operation — and the copy on that switch is what tells them whether to touch it.
+     */
+    const panel = codeOnly(
+      fs.readFileSync(
+        path.resolve(__dirname, "../../../pulsepay-web/src/components/admin/KillSwitchPanel.tsx"),
+        "utf8",
+      ),
+    );
+    const entry = panel.slice(panel.indexOf('key: "ngn_card_money_movement_enabled"'));
+    expect(entry.slice(0, 300)).toMatch(/fallback: false/);
+  });
+
+  it("still refuses when an operator turns the switch off", () => {
+    // The kill switch must actually kill, whatever the default is.
+    expect(ngnCardMovementRefusal({ currency: "NGN", enabled: false })).toEqual(
+      NGN_CARD_MOVEMENT_REFUSAL,
+    );
   });
 });
 
 // ── 3. Both money paths are gated, before money moves ────────────────────────
 
 describe("the funding route", () => {
+  /**
+   * The WHOLE funding handler, not just the naira branch.
+   *
+   * The two funding branches were unified into one currency-aware path, so the naira-specific
+   * part is now only the gate — an early return — and everything it protects (`debitWallet`,
+   * the issuer call, the card credit) lives in the shared body after it. Measuring the ordering
+   * inside a slice of the branch would therefore find the gate and none of the things it comes
+   * before, which is exactly the wrong half.
+   */
   const ngnBranch = (() => {
     const start = ROUTES.indexOf('app.post("/api/cards/:cardId/fund"');
     expect(start, "the card funding route was not found").toBeGreaterThan(-1);
-    const branch = ROUTES.indexOf('if (card.currency === "NGN")', start);
-    expect(branch, "the NGN funding branch was not found").toBeGreaterThan(-1);
-    return codeOnly(ROUTES.slice(branch, branch + 2500));
+    const end = ROUTES.indexOf('app.post("/api/cards/:cardId/withdraw"', start);
+    expect(end, "could not find the end of the funding handler").toBeGreaterThan(start);
+    const block = codeOnly(ROUTES.slice(start, end));
+    expect(block, "the NGN containment branch was not found").toContain('if (cardCurrency === "NGN")');
+    return block;
   })();
 
   it("consults the gate inside the NGN branch", () => {
@@ -162,7 +209,8 @@ describe("the funding route", () => {
      * of the defect it exists to stop.
      */
     const gate = ngnBranch.indexOf("ngnCardMovementRefusal(");
-    for (const later of ["debitWallet", "fundCardNgn", "update(virtualCards)"]) {
+    // `fundCardAtIssuer` replaced `fundCardNgn`: naira funding now reaches the provider.
+    for (const later of ["debitWallet", "fundCardAtIssuer", "update(virtualCards)"]) {
       const at = ngnBranch.indexOf(later);
       expect(at, `${later} not found in the NGN branch`).toBeGreaterThan(-1);
       expect(at, `${later} runs before the containment gate`).toBeGreaterThan(gate);
@@ -246,7 +294,7 @@ describe("the unbacked primitives have no ungated caller", () => {
     expect(sourceFiles.length).toBeGreaterThan(100);
   });
 
-  it("calls fundCardNgn from exactly one place, and that place is gated", () => {
+  it("calls the issuer funding path from exactly one place, and that place is gated", () => {
     /*
      * This is the assertion that makes the containment complete rather than merely
      * present. `fundCardNgn` credits a card with no provider involvement; a second caller
@@ -255,7 +303,7 @@ describe("the unbacked primitives have no ungated caller", () => {
     const callers = sourceFiles.filter(
       (f) =>
         !f.endsWith("card_provider_adapter.ts") &&
-        /\bfundCardNgn\s*\(/.test(codeOnly(fs.readFileSync(f, "utf8"))),
+        /\bfundCardAtIssuer\s*\(/.test(codeOnly(fs.readFileSync(f, "utf8"))),
     );
     expect(callers.map((f) => path.relative(SRC, f))).toEqual(["routes/routes.ts"]);
   });
@@ -279,10 +327,17 @@ describe("the unbacked primitives have no ungated caller", () => {
      * signal to revisit the containment rather than leave it blocking a path that has since
      * become sound.
      */
-    const fund = ADAPTER.slice(
-      ADAPTER.indexOf("export async function fundCardNgn"),
-      ADAPTER.indexOf("export async function fundCardNgn") + 400,
-    );
-    expect(codeOnly(fund)).toMatch(/return\s*\{\s*amountNgn:\s*params\.amountNgn\s*\}/);
+    /*
+     * Inverted, deliberately, now that the defect is fixed.
+     *
+     * This used to assert that `fundCardNgn` made no provider call, so that the containment
+     * could not be quietly left blocking a path that had since become sound. The path IS sound
+     * now: `fundCardNgn` is gone and `fundCardAtIssuer` calls the issuer for both currencies.
+     * So the assertion becomes the opposite — the local no-op must not come back.
+     */
+    const live = codeOnly(ADAPTER);
+    expect(live).not.toMatch(/export async function fundCardNgn/);
+    expect(live).toMatch(/export async function fundCardAtIssuer/);
+    expect(live).toMatch(/fundVirtualCard\(\s*params\.cardId,\s*params\.amount,\s*params\.currency/);
   });
 });

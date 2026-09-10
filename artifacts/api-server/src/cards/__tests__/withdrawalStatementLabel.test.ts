@@ -82,6 +82,12 @@ describe("the withdrawal statement names the customer's card", () => {
      * The property that was broken: two notes about one card, produced by two files, must identify it
      * the same way. Funding already used the masked PAN — that is how the mismatch became visible.
      */
-    expect(ROUTES).toMatch(/Fund USD card ···\$\{last4Usd\}/);
+    /*
+     * The funding note is now built per currency (`fundingNote`), because a naira funding has no
+     * rate to quote. Both branches still identify the card by its masked PAN, which is the
+     * property under test — the label the customer recognises, not the internal card id.
+     */
+    expect(ROUTES).toMatch(/Fund NGN card ···\$\{last4Card\}/);
+    expect(ROUTES).toMatch(/Fund USD card ···\$\{last4Card\}/);
   });
 });

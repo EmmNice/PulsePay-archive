@@ -307,6 +307,53 @@ export async function fundCardUsdAtIssuer(params: {
   return await getCardProvider("USD", params.issuedBy).fundVirtualCard(
     params.cardId,
     params.amountUsd,
+    "USD",
+  );
+}
+
+/**
+ * Fund a card at its issuer, in the card's own currency.
+ *
+ * ## Why this replaces `fundCardNgn`
+ *
+ * `fundCardNgn` made no provider call at all — it returned the amount it was given:
+ *
+ *     export async function fundCardNgn(params) { return { amountNgn: params.amountNgn }; }
+ *
+ * So a naira card's balance was local arithmetic no issuer stood behind. A customer funded one
+ * three times, the issuer was never told, and ₦2,998 existed only in PulsePay's records. See
+ * docs/incident-2026-09-09-ngn-card-unbacked-balance.md.
+ *
+ * The reason given for the local path was that no provider documented a naira card funding
+ * call. That was checked and is not true of the issuer actually holding these cards:
+ *
+ * PROVIDER VERIFIED 2026-09-09, fresh sandbox NGN/Verve card `card_nNSy5DDHL4m3NpCkHAci`:
+ *
+ *     POST /cards/{id}/fund {"amount":500}   → 200 PROCESSING, then balance 1 → 501
+ *     POST /cards/{id}/withdraw {"amount":100} → 200 PROCESSING, then balance 501 → 401
+ *     GET  /cards/{id}                        → currency "NGN", issuer "Verve"
+ *
+ * Same endpoint, same shape, same MAJOR unit as USD.
+ *
+ * ## One function for both currencies
+ *
+ * Deliberately not a second naira-shaped function beside the dollar one. Two functions is how
+ * the currencies drifted in the first place: the USD path grew settlement classification, an
+ * indeterminate branch and a reconciler, and the NGN path grew none of it because it was not
+ * the same code. The currency is a parameter; everything else is shared.
+ */
+export async function fundCardAtIssuer(params: {
+  cardId: string;
+  /** Amount in the CARD's currency — dollars for a USD card, naira for an NGN card. */
+  amount: number;
+  currency: "USD" | "NGN";
+  /** `virtual_cards.provider` — the issuer that holds this card. */
+  issuedBy?: string | null;
+}): Promise<CardFundingReceipt> {
+  return await getCardProvider(params.currency, params.issuedBy).fundVirtualCard(
+    params.cardId,
+    params.amount,
+    params.currency,
   );
 }
 
@@ -320,25 +367,18 @@ export async function fundCardUsdAtIssuer(params: {
  * turns out to require an explicit funding call once their docs arrive, this
  * is the one place to add it — see docs/9psb-card-issuance-open-questions.md.
  */
-export async function fundCardNgn(params: {
-  cardId: string;
-  amountNgn: number;
-}): Promise<{ amountNgn: number }> {
-  return { amountNgn: params.amountNgn };
-}
-
-/**
- * Withdraw from card back to wallet.
- * USD card → converts at the wholesale rate (no markup on the way out), and
- * calls the issuer.
- * NGN card → 1:1, and — same reasoning as `fundCardNgn` above — does NOT call
- * the issuer. This was true before the 9PSB routing split (NGN withdrawal has
- * never called the issuer either) and stays true after it, pending 9PSB's actual
- * card API contract.
+/*
+ * `fundCardNgn` was REMOVED, and this note is deliberately left where it stood.
  *
- * The rate is passed in rather than read here, because `cards/fx.ts` is the only
- * module that reads it.
+ * It returned `{ amountNgn: params.amountNgn }` and called no provider, which is how a naira
+ * card's balance became a number with nothing behind it. Anyone reaching for it should use
+ * `fundCardAtIssuer({ currency: "NGN" })` above — one funding path, both currencies, with the
+ * settlement classification and the reconciliation the naira path never had.
+ *
+ * Three tests assert it does not come back: `__tests__/card-currency-separation.test.ts`,
+ * `__tests__/ngn-card-containment.test.ts` and `cards/__tests__/fx.test.ts`.
  */
+
 /**
  * Tell the issuer to release funds from the card. No FX, no arithmetic.
  *
@@ -348,8 +388,11 @@ export async function fundCardNgn(params: {
  * the single rate authority, so the caller quotes there and this function does exactly
  * one thing: instruct the issuer.
  *
- * NGN cards make no provider call, unchanged: nothing in either issuer's documented API
- * describes releasing funds from an NGN card, and this does not invent one.
+ * BOTH currencies reach the issuer. The previous version of this note said "NGN cards make
+ * no provider call, unchanged: nothing in either issuer's documented API describes releasing
+ * funds from an NGN card" — that claim was never checked against the issuer actually holding
+ * these cards, and it is false. It is left quoted here because it is the sentence that made a
+ * fabricated settlement look deliberate for three weeks.
  */
 export async function withdrawFromCard(params: {
   cardId: string;
@@ -358,17 +401,21 @@ export async function withdrawFromCard(params: {
   /** `virtual_cards.provider` — the issuer that holds this card. */
   issuedBy?: string | null;
 }): Promise<CardWithdrawalOutcome> {
-  if (params.currency !== "USD") {
-    /*
-     * NGN makes no provider call, so there is nothing to confirm and nothing that could
-     * arrive later. The movement is settled by definition the moment PulsePay's own
-     * ledger records it.
-     */
-    return { settlement: "CONFIRMED", providerTransactionId: null, providerRef: null };
-  }
-
-  const provider = getCardProvider("USD", params.issuedBy);
-  const receipt = await provider.withdrawFromVirtualCard(params.cardId, params.amount);
+  /*
+   * Both currencies reach the issuer now.
+   *
+   * This used to return `CONFIRMED` for any non-USD card without calling anyone — "the movement
+   * is settled by definition the moment PulsePay's own ledger records it". That is what let a
+   * card whose issuer held ₦1 pay ₦2,002 back into a wallet: self-consistent inside PulsePay,
+   * and unrelated to anything the issuer knew.
+   *
+   * PROVIDER VERIFIED 2026-09-09: `POST /cards/{id}/withdraw` works on an NGN/Verve card and
+   * moves the issuer's balance. So there is no reason to fabricate a settlement, and every
+   * reason not to.
+   */
+  const currency = params.currency === "NGN" ? "NGN" : "USD";
+  const provider = getCardProvider(currency, params.issuedBy);
+  const receipt = await provider.withdrawFromVirtualCard(params.cardId, params.amount, currency);
 
   /*
    * The provider declares when its withdrawals settle; this shim does not guess.

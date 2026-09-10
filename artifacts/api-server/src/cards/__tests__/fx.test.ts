@@ -410,9 +410,16 @@ describe("the client preview must agree with the server", () => {
  */
 describe("USD card funding takes the money before it funds the card", () => {
   it("debits the wallet before calling the issuer", () => {
-    const debitIdx = routes.indexOf("Fund USD card ···${last4Usd}");
-    const issuerIdx = routes.indexOf("cardAdapter.fundCardUsdAtIssuer");
-    expect(debitIdx, "the USD wallet debit must exist").toBeGreaterThan(-1);
+    /*
+     * The markers moved when the two funding branches were unified into one currency-aware
+     * path: the debit note is now built per currency (`fundingNote`) and the issuer call is
+     * `fundCardAtIssuer`. The invariant under test is unchanged and now covers BOTH currencies,
+     * which is the point of the unification — there is no longer a naira path that could take
+     * the money in a different order, or without calling anyone at all.
+     */
+    const debitIdx = routes.indexOf("storage.debitWallet(");
+    const issuerIdx = routes.indexOf("cardAdapter.fundCardAtIssuer");
+    expect(debitIdx, "the wallet debit must exist").toBeGreaterThan(-1);
     expect(issuerIdx, "the issuer funding call must exist").toBeGreaterThan(-1);
     expect(debitIdx, "the wallet debit must come BEFORE the issuer call").toBeLessThan(issuerIdx);
   });
@@ -423,7 +430,7 @@ describe("USD card funding takes the money before it funds the card", () => {
     // refund keeps growing because that gap IS the indeterminate handling. It now also
     // enqueues the funding for reconciliation (`recordIndeterminateFunding`), which is what
     // finally resolves the state this test's sibling below protects.
-    const issuerIdx = routes.indexOf("cardAdapter.fundCardUsdAtIssuer");
+    const issuerIdx = routes.indexOf("cardAdapter.fundCardAtIssuer");
     const after = routes.slice(issuerIdx, issuerIdx + 8000);
     expect(after).toMatch(/creditWallet/);
     expect(after).toMatch(/ISSUER_REFUSED/);
@@ -442,7 +449,7 @@ describe("USD card funding takes the money before it funds the card", () => {
      * guard has to come BEFORE the refund, or the refund is unconditional and this whole
      * distinction is decorative — which is why the position is asserted and not just the presence.
      */
-    const issuerIdx = routes.indexOf("cardAdapter.fundCardUsdAtIssuer");
+    const issuerIdx = routes.indexOf("cardAdapter.fundCardAtIssuer");
     const guardIdx = routes.indexOf("fundingDefinitelyFailed(issuerErr)", issuerIdx);
     const refundIdx = routes.indexOf("creditWallet", issuerIdx);
     expect(guardIdx, "the indeterminate guard must exist").toBeGreaterThan(-1);
@@ -463,7 +470,8 @@ describe("USD card funding takes the money before it funds the card", () => {
      * RELATIVE delta and arrives after the synchronous credit. Without a correlation key on the
      * row the route writes, the same dollars are added twice.
      */
-    const insertIdx = routes.indexOf("description: `Fund from ₦");
+    // The description is now built per currency, so the marker is the ledger insert itself.
+    const insertIdx = routes.indexOf("insert(cardTransactions).values({\n          cardId,\n          userId,\n          amount: String(quote.amountUsd)");
     expect(insertIdx).toBeGreaterThan(-1);
     const row = routes.slice(insertIdx, insertIdx + 1600);
     expect(row).toMatch(/providerRef: fundingReceipt\.providerTransactionId/);
@@ -473,7 +481,15 @@ describe("USD card funding takes the money before it funds the card", () => {
     // Keeping `fundCardUsd` around would let the ordering bug be reintroduced by
     // anyone who called the convenient-looking helper.
     expect("fundCardUsd" in cardAdapterModule).toBe(false);
-    expect(typeof (cardAdapterModule as any).fundCardUsdAtIssuer).toBe("function");
+    /*
+     * `fundCardAtIssuer` is the currency-aware successor. `fundCardUsdAtIssuer` is retained as
+     * the USD-named wrapper the payment seam still uses, so both are expected to exist — what
+     * must NOT exist is `fundCardNgn`, the local no-op that credited a card the issuer knew
+     * nothing about. Asserted here as well as in the containment test, because this is the file
+     * a reader lands in when asking how funding is shaped.
+     */
+    expect(typeof (cardAdapterModule as any).fundCardAtIssuer).toBe("function");
+    expect("fundCardNgn" in cardAdapterModule).toBe(false);
   });
 
   it("records FX revenue from the naira spread, not the old USD figure", () => {

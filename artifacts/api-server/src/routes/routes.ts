@@ -213,6 +213,8 @@ import {
 } from "../cards/ngnContainment";
 import * as cardFundingReconciler from "../cards/fundingReconciler";
 import { sweepCardBalanceDrift } from "../cards/driftSweep";
+import { replayDeferredCardEvents } from "../cards/deferredCardEvents";
+import * as cardLedgerReversal from "../cards/ledgerReversal";
 import { applyTransferFee, previewTransferFee, getPricingTiers, seedDefaultPricingTiers, auditPricingTiers, logPricingTierAudit } from "../pricing";
 import { computeInboundFee, computeUtilityConvenienceFee, computeKycLookupFee } from "../fees";
 import { internalError } from "../http-errors";
@@ -5430,6 +5432,167 @@ export async function registerRoutes(
       res.json({ success: true, refunded: r.refunded, message: `Refund of ₦${r.refunded.toLocaleString("en-NG")} credited to the customer.` });
     } catch (e: any) {
       internalError(res, e, "Failed to approve refund");
+    }
+  });
+
+  /*
+   * ── CARD RECONCILIATION, one read-only screen ───────────────────────────────
+   *
+   * Everything the card-money-integrity machinery records, in one answer: balance drift,
+   * indeterminate fundings, provider events parked for replay, and proposed reversals. Before
+   * this, all four tables existed and NOTHING could read them without a database session — the
+   * drift detector found the ₦2,998 discrepancy and the only person who saw it was whoever ran
+   * the SQL.
+   *
+   * Deliberately READ-ONLY. There is no endpoint anywhere that lets an administrator type a
+   * card balance, and there must not be: the balance is the issuer's figure, and a correction to
+   * PulsePay's side goes through the proposal/approval/execution workflow below so that the
+   * amount is derived from the ledger rather than from a person.
+   */
+  app.get("/api/admin/cards/reconciliation", isAuthenticated, isAdminMiddleware, async (_req: any, res) => {
+    try {
+      const drift = await executeRows(sql`
+        SELECT d.*, vc.masked_number
+        FROM card_balance_drift d
+        LEFT JOIN virtual_cards vc ON vc.card_id = d.card_id
+        ORDER BY (d.status = 'OPEN') DESC, d.last_checked_at DESC LIMIT 200`);
+      const funding = await executeRows(sql`
+        SELECT * FROM card_funding_reconciliation
+        ORDER BY (status IN ('PENDING','REFUND_REQUIRED','NEEDS_REVIEW')) DESC, created_at DESC
+        LIMIT 200`);
+      /*
+       * Deferred and abandoned provider events — "unmatched provider money movements".
+       *
+       * Both states are shown, because they mean different things: `deferred` is a race in
+       * progress and resolves itself, while an abandoned one may be a real provider movement
+       * PulsePay never recorded. The provider's own transaction id and reference are projected
+       * out of the payload so an operator can search for the movement at the provider.
+       */
+      const unmatched = await executeRows(sql`
+        SELECT id, event_key, event_type, card_id, process_status, process_error,
+               deferred_attempts, next_attempt_at, received_at,
+               raw_payload->'data'->>'transaction_id' AS provider_transaction_id,
+               raw_payload->'data'->>'reference'      AS provider_reference,
+               raw_payload->'data'->>'amount'         AS amount,
+               raw_payload->'data'->>'currency'       AS currency,
+               raw_payload->'data'->>'category'       AS category
+        FROM card_webhook_events
+        WHERE process_status = 'deferred'
+           OR process_error ILIKE '%abandoned%'
+           OR process_error ILIKE '%not in virtual_cards%'
+        ORDER BY received_at DESC LIMIT 200`);
+      const reversals = await executeRows(sql`
+        SELECT * FROM card_ledger_reversals
+        ORDER BY (status IN ('PROPOSED','APPROVED')) DESC, proposed_at DESC LIMIT 200`);
+      const alerts = await executeRows(sql`
+        SELECT id, type, severity, user_id, endpoint, details, created_at, acknowledged_at
+        FROM security_events
+        WHERE type IN ('card_funding_refund_required','card_funding_reconciliation_sla_breached',
+                       'card_balance_drift_detected','card_ledger_reversal_proposed',
+                       'card_ledger_reversal_executed','card_webhook_deferred_expired')
+        ORDER BY id DESC LIMIT 100`);
+
+      res.json({ drift, funding, unmatchedProviderEvents: unmatched, reversals, alerts });
+    } catch (e: any) {
+      internalError(res, e, "Failed to load card reconciliation");
+    }
+  });
+
+  /*
+   * PROPOSE a reversal. Moves no money — it derives the amount and records it for approval.
+   *
+   * There is no `amount` in the request body, on purpose. An operator-supplied figure is
+   * indistinguishable from a typo, and this credits a customer wallet. The amount comes from
+   * `computeUnbackedRefund`, which derives it twice from two independent ledgers and refuses if
+   * they disagree. See cards/ledgerReversal.ts.
+   */
+  app.post("/api/admin/cards/:cardId/propose-reversal", isAuthenticated, isAdminMiddleware, isFinanceAdminMiddleware, async (req: any, res) => {
+    try {
+      const cardId = String(req.params.cardId);
+      const reason = String(req.body?.reason ?? "").trim();
+      if (reason.length < 10) {
+        res.status(400).json({ message: "Give a reason of at least 10 characters — it is part of the audit trail." });
+        return;
+      }
+      const incidentRef = String(req.body?.incidentRef ?? "").trim() || `manual:${cardId}`;
+      const result = await cardLedgerReversal.proposeReversal({
+        cardId,
+        incidentRef,
+        reason,
+        proposedBy: getUserId(req),
+      });
+      if (!result) { res.status(404).json({ message: "No such card." }); return; }
+      await auditLog(req, "CARD_REVERSAL_PROPOSED", "card", cardId, {
+        reversalId: result.id, refundable: result.refundable, incidentRef,
+      });
+      res.json({
+        success: true,
+        reversalId: result.id,
+        refundable: result.refundable,
+        blocked: result.blocked,
+        message: result.blocked
+          ? `Proposal recorded but BLOCKED: ${result.blocked}. No money can be moved on it.`
+          : `Proposal recorded for ${result.refundable}. It requires approval before any money moves.`,
+      });
+    } catch (e: any) {
+      internalError(res, e, "Failed to propose a reversal");
+    }
+  });
+
+  /*
+   * APPROVE and execute. The only path in this codebase that credits a wallet for unbacked card
+   * movement, and it recomputes the ledger inside its own transaction before paying anything.
+   */
+  app.post("/api/admin/cards/reversals/:id/approve", isAuthenticated, isAdminMiddleware, isFinanceAdminMiddleware, async (req: any, res) => {
+    try {
+      const id = Number(req.params.id);
+      const adminId = getUserId(req);
+      /*
+       * APPROVED is written as its own state before execution, rather than folding the two
+       * together. `executeApprovedReversal` claims `APPROVED → EXECUTING` with a conditional
+       * UPDATE, so this is what makes a double-click one payment: the second request finds no
+       * row in `PROPOSED` and stops here.
+       */
+      const approved = await executeRows(sql`
+        UPDATE card_ledger_reversals
+        SET status = 'APPROVED', approved_by = ${adminId}, approved_at = now(), updated_at = now()
+        WHERE id = ${id} AND status = 'PROPOSED'
+        RETURNING id`);
+      if (approved.length === 0) {
+        res.status(409).json({ message: "This reversal is not awaiting approval — it may already have been actioned, rejected or blocked." });
+        return;
+      }
+      const outcome = await cardLedgerReversal.executeApprovedReversal({ reversalId: id, executedBy: adminId });
+      await auditLog(req, "CARD_REVERSAL_APPROVED", "card_reversal", String(id), outcome as any);
+      if (!outcome.ok) { res.status(409).json({ code: outcome.code, message: outcome.message }); return; }
+      res.json({
+        success: true,
+        credited: outcome.credited,
+        walletTransactionId: outcome.walletTransactionId,
+        message: `Reversal executed — ${outcome.credited} credited to the customer's wallet.`,
+      });
+    } catch (e: any) {
+      internalError(res, e, "Failed to approve the reversal");
+    }
+  });
+
+  /** REJECT a proposal → no money moves, and the row records who declined it. */
+  app.post("/api/admin/cards/reversals/:id/reject", isAuthenticated, isAdminMiddleware, isFinanceAdminMiddleware, async (req: any, res) => {
+    try {
+      const id = Number(req.params.id);
+      const rejected = await executeRows(sql`
+        UPDATE card_ledger_reversals
+        SET status = 'REJECTED', rejected_by = ${getUserId(req)}, rejected_at = now(), updated_at = now()
+        WHERE id = ${id} AND status IN ('PROPOSED','BLOCKED')
+        RETURNING id`);
+      if (rejected.length === 0) {
+        res.status(409).json({ message: "This reversal is not awaiting a decision." });
+        return;
+      }
+      await auditLog(req, "CARD_REVERSAL_REJECTED", "card_reversal", String(id), {});
+      res.json({ success: true, message: "Reversal rejected. No money was moved." });
+    } catch (e: any) {
+      internalError(res, e, "Failed to reject the reversal");
     }
   });
 
@@ -12978,7 +13141,24 @@ export async function registerRoutes(
 
       const wallet = await getOrCreateWallet(userId);
 
-      if (card.currency === "NGN") {
+      /*
+       * ── ONE FUNDING PATH, BOTH CURRENCIES ──────────────────────────────────
+       *
+       * There used to be two. The naira branch returned early after crediting a local number
+       * and calling no provider; everything below — settlement classification, the
+       * indeterminate branch that keeps a debit rather than double-paying, the reconciliation
+       * queue — belonged to the dollar branch only. That is not an oversight in one function,
+       * it is what having two functions does: each grew the handling its own incidents taught
+       * it, and the naira one had no incidents because nothing it did could fail.
+       *
+       * The currency now differs in exactly two places: the quote (a conversion for USD, one
+       * to one for NGN) and the FX limit check, which is an FX gate and does not apply when no
+       * currency is crossed. Everything after that is shared.
+       */
+      const cardCurrency: "USD" | "NGN" =
+        (card.currency ?? "USD").toUpperCase() === "NGN" ? "NGN" : "USD";
+
+      if (cardCurrency === "NGN") {
         /*
          * CONTAINMENT — refused before the wallet is touched.
          *
@@ -13000,40 +13180,39 @@ export async function registerRoutes(
           res.status(NGN_CARD_MOVEMENT_HTTP_STATUS).json(ngnRefusal);
           return;
         }
-        // NGN card: fund 1:1 from wallet
-        const { amountNgn: credited } = await cardAdapter.fundCardNgn({ cardId, amountNgn: requestedFundNgn });
-        await storage.debitWallet(wallet.id, credited, `Fund NGN card ···${card.maskedNumber?.slice(-4)}`, "card_funding", { enforceLimitsForUserId: userId });
-        // Card balance is incremented in SQL, not computed in JS from the `card`
-        // row read further up. The previous form was a read-modify-write across
-        // three unsynchronised statements: two concurrent fundings both read the
-        // same starting balance and the second overwrote the first, so one credit
-        // silently vanished while both wallet debits stood. The card credit and its
-        // cardTransactions row are now one transaction, so a card can never gain
-        // balance without a matching ledger line.
-        const updated = await db.transaction(async (tx) => {
-          const [u] = await tx.update(virtualCards)
-            .set({ balance: sql`${virtualCards.balance} + ${credited.toFixed(2)}::numeric`, updatedAt: new Date() })
-            .where(eq(virtualCards.cardId, cardId))
-            .returning();
-          await tx.insert(cardTransactions).values({ cardId, userId, amount: String(credited), currency: "NGN", type: "CREDIT", status: "SUCCESS", description: `Fund NGN card from wallet` });
-          return u;
-        });
-        { res.json(toSafeCard(updated)); return; }
       }
 
       /*
-       * USD card. The conversion is computed HERE, from the operator's live
-       * configuration, and never from anything the client sent.
+       * The conversion is computed HERE, from the operator's live configuration, and never
+       * from anything the client sent.
        */
       // Already validated as a finite positive number at the top of the handler.
       const requestedNgn = requestedFundNgn;
       const fxConfig = await cardFx.getFxConfig(db);
-      const quote = cardFx.quoteNgnToUsd(fxConfig, requestedNgn);
+      /*
+       * `quote.amountUsd` is the amount in the CARD's currency — dollars for a USD card, naira
+       * for an NGN card, where the quote is one to one. The field name is inherited from
+       * `FxQuote`; see `passThroughNgnQuote` for why it is documented rather than renamed.
+       */
+      const quote =
+        cardCurrency === "NGN"
+          ? cardFx.passThroughNgnQuote(requestedNgn)
+          : cardFx.quoteNgnToUsd(fxConfig, requestedNgn);
 
-      const limits = cardFx.checkFundingLimits(fxConfig, requestedNgn, quote.amountUsd);
-      if (!limits.ok) {
-        res.status(400).json({ code: limits.code, message: limits.message });
-        return;
+      if (cardCurrency === "USD") {
+        /*
+         * The FX limit check is an FX gate — it refuses when the rate is inactive, and its
+         * refusals are worded about USD funding. A naira card crosses no currency, so gating
+         * it on the FX configuration would take naira cards offline whenever the dollar rate
+         * was paused, for a conversion that never happens. The naira amount is already
+         * validated as finite and positive at the top of the handler, and KYC and velocity
+         * limits apply to both currencies through `debitWallet`.
+         */
+        const limits = cardFx.checkFundingLimits(fxConfig, requestedNgn, quote.amountUsd);
+        if (!limits.ok) {
+          res.status(400).json({ code: limits.code, message: limits.message });
+          return;
+        }
       }
 
       /*
@@ -13079,20 +13258,30 @@ export async function registerRoutes(
        * refuses, we refund — the same shape as the issuance path, which charges
        * its fee first and calls `refundIssuanceFee()` on provider failure.
        */
-      const last4Usd = card.maskedNumber?.slice(-4) ?? "????";
+      const last4Card = card.maskedNumber?.slice(-4) ?? "????";
+      /*
+       * The statement line names the currency it actually moved. A naira funding has no rate to
+       * quote, and printing "at ₦1.00/$" on one would be a conversion the customer did not make.
+       */
+      const fundingNote =
+        cardCurrency === "NGN"
+          ? `Fund NGN card ···${last4Card} — ₦${quote.amountUsd.toLocaleString("en-NG")}`
+          : `Fund USD card ···${last4Card} — $${quote.amountUsd.toFixed(2)} at ₦${quote.effectiveRate.toFixed(2)}/$`;
       await storage.debitWallet(
         wallet.id,
         requestedNgn,
-        `Fund USD card ···${last4Usd} — $${quote.amountUsd.toFixed(2)} at ₦${quote.effectiveRate.toFixed(2)}/$`,
+        fundingNote,
         "card_funding",
         { enforceLimitsForUserId: userId },
       );
 
       let fundingReceipt: Awaited<ReturnType<typeof cardAdapter.fundCardUsdAtIssuer>>;
       try {
-        fundingReceipt = await cardAdapter.fundCardUsdAtIssuer({
+        fundingReceipt = await cardAdapter.fundCardAtIssuer({
           cardId,
-          amountUsd: quote.amountUsd,
+          // The card's own currency — naira for an NGN card. See passThroughNgnQuote.
+          amount: quote.amountUsd,
+          currency: cardCurrency,
           // The issuer that holds this card, not whoever the currency routes to now.
           issuedBy: (card as any).provider ?? null,
         });
@@ -13134,7 +13323,7 @@ export async function registerRoutes(
             userId,
             provider: (card as any).provider ?? null,
             amount: quote.amountUsd,
-            currency: "USD",
+            currency: cardCurrency,
             amountNgn: requestedNgn,
             walletTransactionId: null,
             providerTransactionId: settlement?.providerTransactionId ?? null,
@@ -13179,7 +13368,7 @@ export async function registerRoutes(
           await storage.creditWallet(
             wallet.id,
             requestedNgn,
-            `Refund — USD card funding failed at issuer (···${last4Usd})`,
+            `Refund — ${cardCurrency} card funding failed at issuer (···${last4Card})`,
             "reversal",
           );
         } catch (refundErr: any) {
@@ -13203,7 +13392,7 @@ export async function registerRoutes(
          * called. The diagnostics then showed zero failures for the issuer actually refusing
          * them, which is the exact blindness the provider-failure log exists to remove.
          */
-        recordProviderFailure(cardIssuer.cardIssuerName("USD"), "fundVirtualCard", issuerErr);
+        recordProviderFailure(cardIssuer.cardIssuerName(cardCurrency), "fundVirtualCard", issuerErr);
         res.status(502).json({
           code: "ISSUER_REFUSED",
           message: "The card issuer could not complete this funding. You have not been charged.",
@@ -13251,10 +13440,13 @@ export async function registerRoutes(
           cardId,
           userId,
           amount: String(quote.amountUsd),
-          currency: "USD",
+          currency: cardCurrency,
           type: "CREDIT",
           status: "SUCCESS",
-          description: `Fund from ₦${quote.amountNgn.toLocaleString("en-NG")} at ₦${quote.effectiveRate.toFixed(2)}/$`,
+          description:
+            cardCurrency === "NGN"
+              ? `Fund from wallet — ₦${quote.amountNgn.toLocaleString("en-NG")}`
+              : `Fund from ₦${quote.amountNgn.toLocaleString("en-NG")} at ₦${quote.effectiveRate.toFixed(2)}/$`,
           /*
            * The issuer's transaction id, so the FUNDING webhook does not credit this twice.
            *
@@ -23823,6 +24015,17 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
   (function startCardReconciliation() {
     const FUNDING_INTERVAL_MS = 2 * 60 * 1000;
     const DRIFT_INTERVAL_MS = 30 * 60 * 1000;
+    /*
+     * Deferred webhook replay runs every 20 seconds, far tighter than the others.
+     *
+     * It is covering a race measured in MILLISECONDS — a provider event overtaking PulsePay's
+     * own INSERT by 86 ms is what lost the USD card's $1.00 creation credit — and the work per
+     * pass is a single indexed SELECT that is empty almost always. There is no provider call in
+     * this sweep, so a tight loop costs nothing at the provider's rate limit, and the payoff is
+     * that a customer's first funding is recorded seconds after issuance rather than at the next
+     * half-hour drift pass.
+     */
+    const DEFERRED_INTERVAL_MS = 20 * 1000;
 
     const runFunding = (label: string) =>
       cardFundingReconciler
@@ -23834,14 +24037,23 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
         console.error(`[CardDrift] ${label} failed:`, e?.message),
       );
 
+    const runDeferred = (label: string) =>
+      replayDeferredCardEvents().catch((e: any) =>
+        console.error(`[DeferredCardEvents] ${label} failed:`, e?.message),
+      );
+
     setTimeout(() => void runFunding("Boot run"), 60_000);
     setInterval(() => void runFunding("Scheduled run"), FUNDING_INTERVAL_MS);
 
     setTimeout(() => void runDrift("Boot run"), 120_000);
     setInterval(() => void runDrift("Scheduled run"), DRIFT_INTERVAL_MS);
 
+    setTimeout(() => void runDeferred("Boot run"), 30_000);
+    setInterval(() => void runDeferred("Scheduled run"), DEFERRED_INTERVAL_MS);
+
     console.log(
-      "[CardRecon] funding reconciliation every 2 min; balance drift detection every 30 min.",
+      "[CardRecon] funding reconciliation every 2 min; balance drift detection every 30 min; " +
+        "deferred webhook replay every 20 s.",
     );
   })();
 

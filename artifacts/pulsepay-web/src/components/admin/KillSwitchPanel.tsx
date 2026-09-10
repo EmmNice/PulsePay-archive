@@ -95,8 +95,14 @@ export const CONTROL_GROUPS: ControlGroup[] = [
        * turning this on re-opens a defect that costs customers money. See
        * docs/incident-2026-09-09-ngn-card-unbacked-balance.md.
        */
+      /*
+       * Still defaults OFF, matching the server default. The funding path now genuinely calls
+       * the card provider, but that has only been proven in the provider's sandbox — not yet
+       * end-to-end through the deployed system. The operator who opens this is the one
+       * accepting that risk, so the switch must not arrive already open.
+       */
       { key: "ngn_card_money_movement_enabled", label: "Naira card top-ups and withdrawals", type: "boolean", fallback: false, destructive: true,
-        effect: "OFF while the naira card funding path is being rebuilt — money moved on it was not held by the card provider. Cards stay viewable and can still be frozen. Do not turn this on to unblock a customer: it restores the fault." },
+        effect: "OFF until naira card funding has been verified end-to-end on the deployed system. The funding path now does reach the card provider, but that has only been proven in the provider's sandbox. Cards stay viewable and can still be frozen." },
       { key: "vault_enabled", label: "Pulse Vault", type: "boolean", fallback: true, destructive: true,
         effect: "Off: no new vaults. Existing vaults still mature and can still be withdrawn — never trap a customer's savings." },
     ],
