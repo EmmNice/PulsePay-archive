@@ -15952,8 +15952,24 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
    * absent for the same reason it is absent from the withdraw route: being locked out of moving
    * money must not lock somebody out of stopping an automatic debit.
    */
+  /*
+   * ── PLAIN `:action`, VALIDATED IN THE HANDLER — NOT AN INLINE REGEX ──────────────
+   *
+   * This path was `/api/vault/auto-fund/:id/:action(pause|resume|cancel)`. That inline-regex
+   * param is Express-4 / path-to-regexp-v6 syntax, and this server runs Express 5 (path-to-regexp
+   * 8), which REJECTS it at route-registration time with
+   * `TypeError: Unexpected ( at index 32`. Registration runs during boot, the throw is uncaught,
+   * and the process exits — so EVERY deploy carrying this route crashed on startup and Railway kept
+   * the last healthy build online. It is the whole reason production sat frozen on an old commit
+   * while auto-fund 404'd: the routes existed in the code but the code could never boot.
+   *
+   * The set of valid actions is now enforced in the handler instead. Behaviour is identical: only
+   * pause, resume and cancel are accepted; anything else 404s exactly as an unmatched path did. The
+   * guard is load-bearing in a second way — the resume logic is the fall-through below, so without
+   * it an unknown action would silently RESUME a schedule.
+   */
   app.post(
-    "/api/vault/auto-fund/:id/:action(pause|resume|cancel)",
+    "/api/vault/auto-fund/:id/:action",
     isAuthenticated,
     checkSuspension,
     financialLimiter,
@@ -15963,6 +15979,10 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
         const scheduleId = parseInt(String(req.params.id), 10);
         const action = String(req.params.action);
         if (!Number.isFinite(scheduleId)) { res.status(400).json({ message: "Invalid schedule id" }); return; }
+        if (action !== "pause" && action !== "resume" && action !== "cancel") {
+          res.status(404).json({ message: "Endpoint not found" });
+          return;
+        }
 
         const updated = await db.transaction(async (tx) => {
           const [existing] = await tx
