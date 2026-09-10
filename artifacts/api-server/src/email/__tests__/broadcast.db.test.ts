@@ -640,6 +640,8 @@ describe("validateBroadcast", () => {
 describe("List-Unsubscribe is added to broadcasts and to nothing else", () => {
   const WORKER = readFileSync(join(import.meta.dirname, "..", "worker.ts"), "utf8");
   const EMAIL_TS = readFileSync(join(import.meta.dirname, "..", "..", "email.ts"), "utf8");
+  /** The shared footer, which is where the visible unsubscribe copy lives now. */
+  const FOOTER_SOURCE = readFileSync(join(import.meta.dirname, "..", "components.ts"), "utf8");
 
   it("keys the header on the broadcast category rather than on a stored column", () => {
     /*
@@ -678,14 +680,41 @@ describe("List-Unsubscribe is added to broadcasts and to nothing else", () => {
 
   it("puts a visible unsubscribe route in the broadcast template and only there", () => {
     /*
-     * The header is invisible to a customer whose client does not surface it, so the footer carries
-     * the same route in prose. It must live in the broadcast template, NOT in the shared
-     * `emailWrapper` footer — a transactional email has nothing to unsubscribe from, and offering
-     * it on a receipt would imply a customer can switch off the notice that their money moved.
+     * The header is invisible to a customer whose client does not surface it, so the message carries
+     * the same route visibly. Only the broadcast asks for one: a transactional email has nothing to
+     * unsubscribe from, and offering it on a receipt would imply a customer can switch off the notice
+     * that their money moved.
+     *
+     * ── THE ROUTE MOVED FROM THE BODY INTO THE SHARED FOOTER ─────────────────────
+     *
+     * This template used to draw its own paragraph above the footer: "To stop receiving
+     * announcements, email support@pulsepay.com.ng with the subject 'Unsubscribe'." The footer
+     * underneath then said "Questions? Email support@pulsepay.com.ng." — the same address twice,
+     * three sentences apart, which on a two-line announcement was most of the message.
+     *
+     * So the template now PASSES the mailto to `emailWrapper` and the footer renders a three-word
+     * link in its legal part. The rule is unchanged and is still enforceable the same way: the footer
+     * grows an unsubscribe only when a caller supplies one, and this is the only caller that does.
+     * `?subject=Unsubscribe` is preserved because the receiving inbox filters on it.
      */
-    const template = EMAIL_TS.slice(EMAIL_TS.indexOf("export function broadcastEmailHtml"));
+    /*
+     * Comments stripped before the negative assertion. The first version of this test checked the
+     * raw slice for the removed instruction and FAILED — on the prose two paragraphs above, which
+     * quotes the sentence it is asserting the absence of. A rule that cannot be written down without
+     * breaking itself is a rule somebody deletes; `pinPromptsAreIdentical.test.ts` hit the identical
+     * trap and records it.
+     */
+    const raw = EMAIL_TS.slice(EMAIL_TS.indexOf("export function broadcastEmailHtml"));
+    const template = raw.replace(/\/\*[\s\S]*?\*\//g, " ").replace(/^\s*\/\/.*$/gm, " ");
     expect(template).toContain("mailto:${unsubscribeAddress}?subject=Unsubscribe");
-    expect(template).toMatch(/announcements/i);
+    // Passed to the wrapper, not drawn inline — otherwise the duplication comes straight back.
+    expect(template).toMatch(
+      /emailWrapper\([\s\S]*mailto:\$\{unsubscribeAddress\}\?subject=Unsubscribe`,\s*\);/,
+    );
+    expect(template, "the instruction paragraph must not return").not.toMatch(
+      /To stop receiving\s+announcements/,
+    );
+    expect(FOOTER_SOURCE).toMatch(/announcements/i);
   });
 
   it("keeps the unsubscribe OUT of transactional mail, asserted on rendered output", async () => {
@@ -730,8 +759,16 @@ describe("List-Unsubscribe is added to broadcasts and to nothing else", () => {
   });
 
   it("tells the customer what an opt-out does NOT switch off", () => {
-    // The one thing customers misunderstand about unsubscribing from a bank.
-    const template = EMAIL_TS.slice(EMAIL_TS.indexOf("export function broadcastEmailHtml"));
-    expect(template).toMatch(/Alerts about your account and your money will continue/);
+    /*
+     * The one thing customers misunderstand about unsubscribing from a bank, and the reason it must
+     * be said: `users.broadcastOptOutAt` does not touch account or money alerts, so a customer who
+     * believes otherwise is a customer who unsubscribes from their own debit alerts.
+     *
+     * Read from the shared footer now rather than from the broadcast template — the sentence moved
+     * there when the template's inline unsubscribe paragraph was removed for duplicating the footer's
+     * support line. The tense tightened with the move ("continue", not "will continue"), so the
+     * assertion is on the promise rather than on the exact clause.
+     */
+    expect(FOOTER_SOURCE).toMatch(/Alerts about your account and your money continue/);
   });
 });

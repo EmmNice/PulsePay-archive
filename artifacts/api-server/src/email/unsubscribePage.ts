@@ -33,7 +33,7 @@
  * one.
  */
 import { EMAIL_BRAND, FONT, RADIUS, SURFACE, TEXT } from "./theme.js";
-import { escapeHtml } from "./components.js";
+import { escapeHtml, OPERATING_COMPANY } from "./components.js";
 
 export function unsubscribeLandingHtml(opts: { token: string; state: "confirm" | "done" }): string {
   const { token, state } = opts;
@@ -114,7 +114,12 @@ export function unsubscribeLandingHtml(opts: { token: string; state: "confirm" |
   <div class="card">
     <div class="mark">PulsePay</div>${body}
   </div>
-  <p class="footer">Operated by ENICE Group. Questions?
+  <!--
+    The entity name comes from the same constant the email footer uses. It was written out as
+    "ENICE Group" here and in the footer independently, which is two places for one legal disclosure
+    to be wrong in.
+  -->
+  <p class="footer">Operated by ${OPERATING_COMPANY}. Need assistance?
     <a href="mailto:support@pulsepay.com.ng">support@pulsepay.com.ng</a></p>
 </body>
 </html>`;

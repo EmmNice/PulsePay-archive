@@ -216,7 +216,13 @@ describe("the footer says how to reach a human without a link", () => {
     /*
      * The line that makes the no-links rule usable: it tells the customer what a real
      * PulsePay email will never do, which is what lets them recognise one that is not.
+     *
+     * The wording changed with the footer rebuild — it was "We will never ask you for your PIN,
+     * password or a one-time code by email", tacked onto the end of a sentence about the message
+     * being automated, where it read as boilerplate. It is now the FIRST of the footer's three
+     * parts, set in 600 weight, in the owner's own words. The property is the same and the
+     * assertion follows the copy rather than being deleted with it.
      */
-    expect(CODE).toMatch(/never ask you[\s\S]{0,80}PIN, password or a one-time code/);
+    expect(CODE).toMatch(/never request your transaction PIN, password, or OTP/);
   });
 });

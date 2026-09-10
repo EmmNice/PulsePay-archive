@@ -135,3 +135,5 @@ artifacts/api-server/statement-preview.pdf
 **/.verify/
 .exportcheck/
 **/.exportcheck/
+.email-gallery/
+**/.email-gallery/
