@@ -47,6 +47,7 @@ import { useReceiptOwner } from '@/hooks/useReceiptOwner';
 import { buildTransferReceipt, type TransferReceiptPayload } from '@/lib/receiptFromTransaction';
 import type { ReceiptData } from '@/lib/receipt';
 import type { Bank, Wallet } from '@/lib/types';
+import { useScreenInstance } from '@/hooks/useScreenInstance';
 
 /*
  * No `'pin'` step any more.
@@ -68,7 +69,7 @@ type Step = 'form' | 'success' | 'outcome';
  */
 const AMOUNT_PRESETS = [1000, 5000, 10000] as const;
 
-export default function SendExternalScreen() {
+function SendExternalScreen() {
   const colors = useColors();
   const insets = useSafeAreaInsets();
   const { verifyPin } = useAuth();
@@ -1857,3 +1858,18 @@ const styles = StyleSheet.create({
   successContainer: { alignItems: 'center', gap: 12, paddingTop: 40, paddingHorizontal: 24 },
   /* The disc, heading and subtitle for this screen now come from `SuccessHeader`. */
 });
+
+/*
+ * ── FRESH ON RE-ENTRY ────────────────────────────────────────────────────────
+ *
+ * The screen above is unchanged; it is simply no longer the default export. The wrapper keys it on
+ * `useScreenInstance`, so leaving the route discards the instance and coming back mounts a new one
+ * with no leftover error, no half-filled form, no open sheet and no stale spinner.
+ *
+ * A remount rather than a reset function, because a reset function is a hand-maintained list of
+ * fields and the day somebody adds one and forgets the list is the day the bug returns. See the
+ * hook's docblock for why the trigger is route departure and not blur.
+ */
+export default function SendExternalScreenRoute() {
+  return <SendExternalScreen key={useScreenInstance('/send-external')} />;
+}

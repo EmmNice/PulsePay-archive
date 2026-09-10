@@ -15,6 +15,7 @@ import { Button } from '@/components/Button';
 import { VaultItem } from '@/components/VaultItem';
 import { VaultAutoFundForm } from '@/components/VaultAutoFundForm';
 import { toUserMessage } from '@/lib/errors';
+import { useScreenInstance } from '@/hooks/useScreenInstance';
 import {
   cadenceSentence,
   checkDraft,
@@ -63,7 +64,7 @@ interface WithdrawQuote {
   message: string;
 }
 
-export default function VaultDetailScreen() {
+function VaultDetailScreen() {
   const colors = useColors();
   const insets = useSafeAreaInsets();
   const { verifyPin } = useAuth();
@@ -1088,3 +1089,18 @@ const styles = StyleSheet.create({
   warnTitle: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 13 },
   warnText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12.5, lineHeight: 18 },
 });
+
+/*
+ * ── FRESH ON RE-ENTRY ────────────────────────────────────────────────────────
+ *
+ * The screen above is unchanged; it is simply no longer the default export. The wrapper keys it on
+ * `useScreenInstance`, so leaving the route discards the instance and coming back mounts a new one
+ * with no leftover error, no half-filled form, no open sheet and no stale spinner.
+ *
+ * A remount rather than a reset function, because a reset function is a hand-maintained list of
+ * fields and the day somebody adds one and forgets the list is the day the bug returns. See the
+ * hook's docblock for why the trigger is route departure and not blur.
+ */
+export default function VaultDetailScreenRoute() {
+  return <VaultDetailScreen key={useScreenInstance('/vault-detail')} />;
+}

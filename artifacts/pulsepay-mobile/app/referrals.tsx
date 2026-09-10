@@ -17,6 +17,7 @@ import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
 import { Button } from '@/components/Button';
 import { api } from '@/lib/api';
+import { useScreenInstance } from '@/hooks/useScreenInstance';
 import {
   howItWorksSteps,
   paidTotalLabel,
@@ -54,7 +55,7 @@ import {
  * The amounts are read from the API rather than hardcoded for the same reason: the page
  * must not promise a figure the server will not pay.
  */
-export default function ReferralsScreen() {
+function ReferralsScreen() {
   const colors = useColors();
   const insets = useSafeAreaInsets();
   const [copied, setCopied] = useState(false);
@@ -259,3 +260,18 @@ const styles = StyleSheet.create({
   errorText: { fontFamily: 'Outfit_600SemiBold', fontSize: 15 },
   retry: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 14 },
 });
+
+/*
+ * ── FRESH ON RE-ENTRY ────────────────────────────────────────────────────────
+ *
+ * The screen above is unchanged; it is simply no longer the default export. The wrapper keys it on
+ * `useScreenInstance`, so leaving the route discards the instance and coming back mounts a new one
+ * with no leftover error, no half-filled form, no open sheet and no stale spinner.
+ *
+ * A remount rather than a reset function, because a reset function is a hand-maintained list of
+ * fields and the day somebody adds one and forgets the list is the day the bug returns. See the
+ * hook's docblock for why the trigger is route departure and not blur.
+ */
+export default function ReferralsScreenRoute() {
+  return <ReferralsScreen key={useScreenInstance('/referrals')} />;
+}

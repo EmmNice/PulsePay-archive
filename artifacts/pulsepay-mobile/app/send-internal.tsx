@@ -42,6 +42,7 @@ import {
   type Beneficiary,
 } from '@/lib/transferLogic';
 import type { ReceiptData } from '@/lib/receipt';
+import { useScreenInstance } from '@/hooks/useScreenInstance';
 
 /*
  * `'pin'` is gone from this union.
@@ -62,7 +63,7 @@ interface RecipientInfo {
   email?: string;
 }
 
-export default function SendInternalScreen() {
+function SendInternalScreen() {
   const colors = useColors();
   const insets = useSafeAreaInsets();
   const { verifyPin } = useAuth();
@@ -813,3 +814,18 @@ const styles = StyleSheet.create({
   successContainer: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 12, paddingHorizontal: 24 },
   /* The disc, heading and subtitle for this screen now come from `SuccessHeader`. */
 });
+
+/*
+ * ── FRESH ON RE-ENTRY ────────────────────────────────────────────────────────
+ *
+ * The screen above is unchanged; it is simply no longer the default export. The wrapper keys it on
+ * `useScreenInstance`, so leaving the route discards the instance and coming back mounts a new one
+ * with no leftover error, no half-filled form, no open sheet and no stale spinner.
+ *
+ * A remount rather than a reset function, because a reset function is a hand-maintained list of
+ * fields and the day somebody adds one and forgets the list is the day the bug returns. See the
+ * hook's docblock for why the trigger is route departure and not blur.
+ */
+export default function SendInternalScreenRoute() {
+  return <SendInternalScreen key={useScreenInstance('/send-internal')} />;
+}

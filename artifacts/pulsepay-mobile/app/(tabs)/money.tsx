@@ -61,6 +61,7 @@ interface MoneySummary {
   };
 }
 import { FinMark } from '@/components/brand/FinMark';
+import { useScreenInstance } from '@/hooks/useScreenInstance';
 
 /**
  * Money — where the customer's money went.
@@ -96,7 +97,7 @@ function monthNameFor(key: MonthKey): string {
   return `${MONTH_NAMES[key.month - 1]} ${key.year}`;
 }
 
-export default function MoneyScreen() {
+function MoneyScreen() {
   const colors = useColors();
   const { topPad, tabBarClearance } = useScreenLayout();
 
@@ -504,3 +505,18 @@ const styles = StyleSheet.create({
   linkLabel: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 14 },
   linkDesc: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12, marginTop: 1 },
 });
+
+/*
+ * ── FRESH ON RE-ENTRY ────────────────────────────────────────────────────────
+ *
+ * The screen above is unchanged; it is simply no longer the default export. The wrapper keys it on
+ * `useScreenInstance`, so leaving the route discards the instance and coming back mounts a new one
+ * with no leftover error, no half-filled form, no open sheet and no stale spinner.
+ *
+ * A remount rather than a reset function, because a reset function is a hand-maintained list of
+ * fields and the day somebody adds one and forgets the list is the day the bug returns. See the
+ * hook's docblock for why the trigger is route departure and not blur.
+ */
+export default function MoneyScreenRoute() {
+  return <MoneyScreen key={useScreenInstance('/money')} />;
+}

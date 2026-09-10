@@ -16,6 +16,8 @@ import { isValidNigerianPostcode } from '@/lib/kycTier2';
 import { toUserMessage } from '@/lib/errors';
 import type { Card, CardPricing, IssuanceQuote } from '@/lib/types';
 import { MastercardMark, VisaMark } from '@/components/CardItem';
+import { useScreenInstance } from '@/hooks/useScreenInstance';
+import { CARD_SECTION_ROUTES } from '@/context/CardSessionContext';
 
 /**
  * Create a virtual card — a close port of web's create screen.
@@ -64,7 +66,7 @@ const MIN_CARD_TIER = 2;
 const naira = (amount: number, dp = 2) =>
   `₦${amount.toLocaleString('en-NG', { minimumFractionDigits: dp, maximumFractionDigits: dp })}`;
 
-export default function CreateCardScreen() {
+function CreateCardScreen() {
   const colors = useColors();
   const insets = useSafeAreaInsets();
   const queryClient = useQueryClient();
@@ -1069,3 +1071,18 @@ const styles = StyleSheet.create({
 
   pricingLoading: { flexDirection: 'row', alignItems: 'center', gap: 8, justifyContent: 'center' },
 });
+
+/*
+ * ── FRESH ON RE-ENTRY ────────────────────────────────────────────────────────
+ *
+ * The screen above is unchanged; it is simply no longer the default export. The wrapper keys it on
+ * `useScreenInstance`, so leaving the route discards the instance and coming back mounts a new one
+ * with no leftover error, no half-filled form, no open sheet and no stale spinner.
+ *
+ * A remount rather than a reset function, because a reset function is a hand-maintained list of
+ * fields and the day somebody adds one and forgets the list is the day the bug returns. See the
+ * hook's docblock for why the trigger is route departure and not blur.
+ */
+export default function CreateCardScreenRoute() {
+  return <CreateCardScreen key={useScreenInstance(CARD_SECTION_ROUTES)} />;
+}

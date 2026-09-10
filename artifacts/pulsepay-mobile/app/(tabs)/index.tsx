@@ -47,6 +47,7 @@ import {
   visibleQuickActions,
 } from '@/lib/homeActions';
 import type { Transaction, Wallet } from '@/lib/types';
+import { useScreenInstance } from '@/hooks/useScreenInstance';
 
 /*
  * The quick-action list, the collapsed count and the recent-activity limit all live in
@@ -67,7 +68,7 @@ import type { Transaction, Wallet } from '@/lib/types';
  * that the screen answered nobody's first question. Four is one row.
  */
 
-export default function HomeScreen() {
+function HomeScreen() {
   const colors = useColors();
   const { topPad, tabBarClearance } = useScreenLayout();
   const { user, hydratedCacheAgeMs } = useAuth();
@@ -733,3 +734,18 @@ const styles = StyleSheet.create({
   empty: { alignItems: 'center', gap: 8, paddingVertical: 32 },
   emptyText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 14 },
 });
+
+/*
+ * ── FRESH ON RE-ENTRY ────────────────────────────────────────────────────────
+ *
+ * The screen above is unchanged; it is simply no longer the default export. The wrapper keys it on
+ * `useScreenInstance`, so leaving the route discards the instance and coming back mounts a new one
+ * with no leftover error, no half-filled form, no open sheet and no stale spinner.
+ *
+ * A remount rather than a reset function, because a reset function is a hand-maintained list of
+ * fields and the day somebody adds one and forgets the list is the day the bug returns. See the
+ * hook's docblock for why the trigger is route departure and not blur.
+ */
+export default function HomeScreenRoute() {
+  return <HomeScreen key={useScreenInstance('/')} />;
+}

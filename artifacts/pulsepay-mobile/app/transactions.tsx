@@ -38,6 +38,7 @@ import {
   type TxCategory,
 } from '@/lib/transactionsLogic';
 import type { Transaction, Wallet } from '@/lib/types';
+import { useScreenInstance } from '@/hooks/useScreenInstance';
 
 const MONTHS = [
   'January', 'February', 'March', 'April', 'May', 'June',
@@ -46,7 +47,7 @@ const MONTHS = [
 
 type CategoryFilter = TxCategory | 'all';
 
-export default function TransactionsScreen() {
+function TransactionsScreen() {
   const colors = useColors();
   const { bottomPad } = useScreenLayout();
   const { user } = useAuth();
@@ -590,3 +591,18 @@ const styles = StyleSheet.create({
   doneTitle: { fontFamily: 'Outfit_700Bold', fontSize: 19 },
   doneText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 14, textAlign: 'center', lineHeight: 20, marginBottom: 8 },
 });
+
+/*
+ * ── FRESH ON RE-ENTRY ────────────────────────────────────────────────────────
+ *
+ * The screen above is unchanged; it is simply no longer the default export. The wrapper keys it on
+ * `useScreenInstance`, so leaving the route discards the instance and coming back mounts a new one
+ * with no leftover error, no half-filled form, no open sheet and no stale spinner.
+ *
+ * A remount rather than a reset function, because a reset function is a hand-maintained list of
+ * fields and the day somebody adds one and forgets the list is the day the bug returns. See the
+ * hook's docblock for why the trigger is route departure and not blur.
+ */
+export default function TransactionsScreenRoute() {
+  return <TransactionsScreen key={useScreenInstance('/transactions')} />;
+}

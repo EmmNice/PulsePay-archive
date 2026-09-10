@@ -41,6 +41,7 @@ import {
 } from '@/lib/purchaseOutcome';
 import { useAuth } from '@/context/AuthContext';
 import { recentRecipients, formatNgPhone } from '@/lib/recentRecipients';
+import { useScreenInstance } from '@/hooks/useScreenInstance';
 
 /*
  * `id` is the BACKEND ENUM VALUE and must stay exactly as the server validates
@@ -120,7 +121,7 @@ interface PlanCatalogue {
   buckets?: PlanBucket[];
 }
 
-export default function DataPlansScreen() {
+function DataPlansScreen() {
   const colors = useColors();
   const insets = useSafeAreaInsets();
   const queryClient = useQueryClient();
@@ -814,3 +815,18 @@ const styles = StyleSheet.create({
   successTitle: { fontFamily: 'Outfit_700Bold', fontSize: 26, letterSpacing: -0.5 },
   successSub: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 15, textAlign: 'center' },
 });
+
+/*
+ * ── FRESH ON RE-ENTRY ────────────────────────────────────────────────────────
+ *
+ * The screen above is unchanged; it is simply no longer the default export. The wrapper keys it on
+ * `useScreenInstance`, so leaving the route discards the instance and coming back mounts a new one
+ * with no leftover error, no half-filled form, no open sheet and no stale spinner.
+ *
+ * A remount rather than a reset function, because a reset function is a hand-maintained list of
+ * fields and the day somebody adds one and forgets the list is the day the bug returns. See the
+ * hook's docblock for why the trigger is route departure and not blur.
+ */
+export default function DataPlansScreenRoute() {
+  return <DataPlansScreen key={useScreenInstance('/data-plans')} />;
+}

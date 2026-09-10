@@ -17,6 +17,7 @@ import { useColors } from '@/hooks/useColors';
 import { useAccountNumber } from '@/hooks/useAccountNumber';
 import { api } from '@/lib/api';
 import { Button } from '@/components/Button';
+import { useScreenInstance } from '@/hooks/useScreenInstance';
 import {
   canonicalAmountLabel,
   groupAmountInput,
@@ -58,7 +59,7 @@ interface FundingCard {
   expired: boolean;
 }
 
-export default function AddMoneyScreen() {
+function AddMoneyScreen() {
   const colors = useColors();
   const insets = useSafeAreaInsets();
   const [tab, setTab] = useState<'bank' | 'card'>('bank');
@@ -742,3 +743,18 @@ const styles = StyleSheet.create({
 
   errorText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13 },
 });
+
+/*
+ * ── FRESH ON RE-ENTRY ────────────────────────────────────────────────────────
+ *
+ * The screen above is unchanged; it is simply no longer the default export. The wrapper keys it on
+ * `useScreenInstance`, so leaving the route discards the instance and coming back mounts a new one
+ * with no leftover error, no half-filled form, no open sheet and no stale spinner.
+ *
+ * A remount rather than a reset function, because a reset function is a hand-maintained list of
+ * fields and the day somebody adds one and forgets the list is the day the bug returns. See the
+ * hook's docblock for why the trigger is route departure and not blur.
+ */
+export default function AddMoneyScreenRoute() {
+  return <AddMoneyScreen key={useScreenInstance('/add-money')} />;
+}
