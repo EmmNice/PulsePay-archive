@@ -149,8 +149,23 @@ export async function resolveCounterparties(
   rows: readonly CounterpartySource[],
   myWalletId: number,
 ): Promise<Map<number, Counterparty>> {
+  return (await resolveCounterpartiesAndReferences(rows, myWalletId)).counterparties;
+}
+
+/**
+ * Counterparties AND customer-facing references, from the same two queries.
+ *
+ * `resolveCounterparties` is kept as the narrow wrapper above because it is the published surface
+ * several tests drive directly. This is the wider one, added rather than duplicated so the
+ * `bank_transfers` page load happens once — the whole reason this module batches at all.
+ */
+export async function resolveCounterpartiesAndReferences(
+  rows: readonly CounterpartySource[],
+  myWalletId: number,
+): Promise<{ counterparties: Map<number, Counterparty>; publicReferences: Map<number, string> }> {
   const out = new Map<number, Counterparty>();
-  if (!rows.length) return out;
+  const publicRefByTx = new Map<number, string>();
+  if (!rows.length) return { counterparties: out, publicReferences: publicRefByTx };
 
   /* ── Wallet-to-wallet: one query for every counterparty wallet on the page ── */
   const walletIdByTx = new Map<number, number>();
@@ -205,17 +220,39 @@ export async function resolveCounterparties(
         name: bankTransfers.recipientAccountName,
         bank: bankTransfers.recipientBankName,
         accountNumber: bankTransfers.recipientAccountNumber,
+        /*
+         * The customer-facing reference, fetched on the query that is ALREADY loading this row.
+         *
+         * `gateway_transaction_reference` is `PP-XFER-<id>` — the row's own primary key — and both
+         * clients render it, with a copy button on mobile. That disclosed the platform's cumulative
+         * transfer count to the sender, and the same value goes to the provider as the transfer
+         * reference, which typically lands on the RECIPIENT's bank statement.
+         *
+         * Substituted here rather than in each client for two reasons: one place instead of two, and
+         * the internal value then never leaves the API at all — so a future client cannot reintroduce
+         * the leak by rendering a field it was handed.
+         */
+        publicReference: bankTransfers.publicReference,
       })
       .from(bankTransfers)
       .where(inArray(bankTransfers.id, wanted))
       .catch((err: any) => {
         console.warn(`[Counterparty] could not resolve bank transfers: ${err?.message}`);
-        return [] as { id: number; name: string; bank: string; accountNumber: string }[];
+        return [] as {
+          id: number;
+          name: string;
+          bank: string;
+          accountNumber: string;
+          publicReference: string | null;
+        }[];
       });
 
     const byId = new Map(details.map((d) => [d.id, d]));
     for (const [txId, transferId] of transferIdByTx) {
       const d = byId.get(transferId);
+      const publicReference = String(d?.publicReference ?? "").trim() || null;
+      if (publicReference) publicRefByTx.set(txId, publicReference);
+
       const name = String(d?.name ?? "").trim();
       if (!name) continue;
       out.set(txId, {
@@ -226,7 +263,7 @@ export async function resolveCounterparties(
     }
   }
 
-  return out;
+  return { counterparties: out, publicReferences: publicRefByTx };
 }
 
 /**
@@ -248,19 +285,42 @@ export async function withCounterparties<T extends CounterpartySource>(
   counterpartyBank?: string | null;
   counterpartyAccountNumber?: string | null;
 })[]> {
-  const resolved = await resolveCounterparties(rows, myWalletId).catch((err: any) => {
+  const enriched = await resolveCounterpartiesAndReferences(rows, myWalletId).catch((err: any) => {
     console.warn(`[Counterparty] enrichment failed, serving raw rows: ${err?.message}`);
-    return new Map<number, Counterparty>();
+    return {
+      counterparties: new Map<number, Counterparty>(),
+      publicReferences: new Map<number, string>(),
+    };
   });
 
   return rows.map((row) => {
-    const c = resolved.get(row.id);
-    if (!c) return row;
+    const c = enriched.counterparties.get(row.id);
+    const publicReference = enriched.publicReferences.get(row.id);
+
+    /*
+     * ── THE INTERNAL REFERENCE IS REPLACED, NOT SUPPLEMENTED ──────────────────
+     *
+     * Sending both would leave the sequential value in the payload, and a client that renders
+     * `gatewayTransactionReference` — which is what both of them did — would keep leaking it. So the
+     * field the clients already read is OVERWRITTEN with the random one, and no client change is
+     * needed for the fix to take effect.
+     *
+     * Only when a public reference exists. A transfer predating the column keeps its old reference
+     * rather than losing the only identifier the customer can quote to support.
+     */
+    if (!c && !publicReference) return row;
     return {
       ...row,
-      counterpartyName: c.name,
-      ...(c.bank !== undefined ? { counterpartyBank: c.bank } : {}),
-      ...(c.accountNumber !== undefined ? { counterpartyAccountNumber: c.accountNumber } : {}),
+      ...(publicReference ? { gatewayTransactionReference: publicReference } : {}),
+      ...(c
+        ? {
+            counterpartyName: c.name,
+            ...(c.bank !== undefined ? { counterpartyBank: c.bank } : {}),
+            ...(c.accountNumber !== undefined
+              ? { counterpartyAccountNumber: c.accountNumber }
+              : {}),
+          }
+        : {}),
     };
   });
 }

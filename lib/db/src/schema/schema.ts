@@ -483,6 +483,30 @@ export const bankTransfers = pgTable("bank_transfers", {
   narration: text("narration"),
   status: text("status").default("pending").notNull(), // pending | completed | failed
   gatewayReference: text("gateway_reference"),
+  /**
+   * The reference a CUSTOMER sees — random, not sequential.
+   *
+   * `PP-XFER-<id>` is this row's primary key and it was being shown to customers with a copy
+   * button, printed in statements, and sent to the provider as the transfer reference (which lands
+   * on the recipient's bank statement). So every transfer disclosed the platform's cumulative
+   * transfer count, including to people who are not customers.
+   *
+   * This is added ALONGSIDE `PP-XFER-<id>`, not instead of it: that value is still the join key,
+   * the provider idempotency key and the requery identifier, and being stable and derivable is
+   * what makes it good at those. One value per job. See `transfers/publicReference.ts`.
+   */
+  publicReference: text("public_reference"),
+  /**
+   * The wallet credit that refunded this transfer, when one exists.
+   *
+   * A refund credit had no reference back to its transfer, so "no transfer is refunded twice" could
+   * not be checked structurally. Attempting it by AMOUNT reported a double refund that had not
+   * happened — transfers 3 and 4 are both ₦1,050 on one wallet, so each matched both credits, and a
+   * ±2-second window failed the same way because the two refunds landed 23 ms apart.
+   *
+   * UNIQUE, so one credit cannot be claimed as the refund for two transfers.
+   */
+  refundTransactionId: integer("refund_transaction_id"),
   // Refund approval workflow: money is NEVER auto-credited. A failed transfer is
   // flagged REQUESTED and an admin must approve before the wallet is credited.
   refundStatus: text("refund_status"), // null | REQUESTED | REFUNDED | REJECTED
@@ -495,6 +519,17 @@ export const bankTransfers = pgTable("bank_transfers", {
   byUser: index("bank_transfers_user_created_idx").on(t.userId, t.createdAt.desc()),
   /** The stale-pending reconciliation sweep, which runs on a timer over the whole table. */
   statusAge: index("bank_transfers_status_created_idx").on(t.status, t.createdAt),
+  /**
+   * Both partial, because both columns are nullable and only the present values must be unique.
+   * A plain unique index would treat every NULL as distinct anyway on Postgres, but saying
+   * `WHERE … IS NOT NULL` states the intent rather than relying on that.
+   */
+  uniquePublicReference: uniqueIndex("bank_transfers_public_reference_key")
+    .on(t.publicReference)
+    .where(sql`public_reference IS NOT NULL`),
+  uniqueRefundTransaction: uniqueIndex("bank_transfers_refund_txn_key")
+    .on(t.refundTransactionId)
+    .where(sql`refund_transaction_id IS NOT NULL`),
 }));
 
 // ── Virtual Cards (the issuer) ──────────────────────────────────────────────────
