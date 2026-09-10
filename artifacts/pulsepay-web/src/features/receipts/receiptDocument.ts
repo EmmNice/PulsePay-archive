@@ -191,7 +191,7 @@ export function buildReceiptHtml(data: ReceiptDocumentData): string {
     transform: translate(-50%, -50%) rotate(-24deg);
     /* 'line-height: 0' or the inline SVG sits on a text baseline and the descender gap offsets it. */
     width: 260px; height: 260px; line-height: 0;
-    opacity: 0.05; z-index: 0; pointer-events: none; user-select: none;
+    opacity: 0.10; z-index: 0; pointer-events: none; user-select: none;
     -webkit-print-color-adjust: exact; print-color-adjust: exact;
   }
   .watermark svg { width: 100%; height: 100%; display: block; }

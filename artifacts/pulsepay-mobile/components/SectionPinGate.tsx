@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { Text, TouchableOpacity, View } from 'react-native';
 import { Feather } from '@expo/vector-icons';
 import { useAuth } from '@/context/AuthContext';
@@ -6,7 +6,6 @@ import { useCardSession } from '@/context/CardSessionContext';
 import { PinStepUp } from '@/components/PinStepUp';
 import { api } from '@/lib/api';
 import { attemptBiometricUnlock, checkBiometricAvailability } from '@/lib/appLock';
-import { shouldAutoPromptBiometric } from '@/lib/cardGateLogic';
 import { useColors } from '@/hooks/useColors';
 import { toUserMessage } from '@/lib/errors';
 
@@ -57,40 +56,25 @@ import { toUserMessage } from '@/lib/errors';
  *   also means a wrong entry costs one of four attempts, which is why the prompt surfaces the
  *   server's own message: it carries the remaining count and the 24-hour lock warning.
  *
- * ## The device biometric comes FIRST, and that is a correction
+ * ## The PIN is the door; the biometric is an OPTIONAL side entrance
  *
- * The bullet above used to be the whole story, and it had a consequence nobody had followed
- * through: a customer who mistyped four times on a screen that only LOOKS at data lost access to
- * their own card list, card details and card transactions for twenty-four hours. Reported as
- * exactly that — *"I can't still access transactions"* — with a screenshot of this gate reading
- * "Your PIN is locked for 24 hours".
+ * Entering the section shows the transaction PIN pad, which is what was asked for. The device
+ * biometric is NOT raised automatically — that auto-prompt was reported twice as unwanted, because
+ * on a Samsung handset it is the OS "Powered by Knox" dialog and it appeared, unbidden, every time
+ * the section opened. It is now a button under the keypad: the OS sheet appears only if the
+ * customer taps it.
  *
- * That is the money lockout doing a privacy screen's work. The two have different jobs:
+ * The button still matters, and it is why the biometric is not removed outright. A customer who
+ * mistypes the transaction PIN four times has it locked for 24 hours by the server — a rule that
+ * exists so a thief cannot brute-force four digits and MOVE money. On this READ-ONLY screen that
+ * lockout is pure cost: it buys no protection (the real controls are the server gates on `/reveal`,
+ * `/fund`, `/withdraw` and card termination, which this gate is explicitly not a substitute for),
+ * and it would lock the customer out of merely LOOKING at their own cards. The biometric button is
+ * their way in when that happens — being locked out of MOVING money must not mean being locked out
+ * of SEEING it. A failed or cancelled biometric costs nothing: no request, no attempt consumed.
  *
- *   - The **24-hour PIN lock** exists so a thief cannot brute-force four digits and MOVE money.
- *     Spending its budget on a read-only screen is pure cost — it buys no protection against the
- *     attacker it was designed for, because that attacker is stopped by the server gates on
- *     `/reveal`, `/fund`, `/withdraw` and card termination, which this gate is explicitly not a
- *     substitute for.
- *   - This gate's actual threat, per the paragraph above, is *"somebody holding the customer's
- *     unlocked phone, or looking over their shoulder"*. The defence against a person holding the
- *     handset is the handset's own biometric. It is precisely the right instrument, and the PIN
- *     never was — a shoulder-surfer watching a four-digit PIN being typed is the one attacker a
- *     typed PIN cannot stop.
- *
- * So the biometric is attempted on entry and the PIN is the fallback. The argument that this is
- * sufficient is not mine: `AppLockGate` already unlocks the ENTIRE app with this same primitive
- * (`lib/appLock.ts`). Anything strong enough to open the whole application is strong enough to
- * open a privacy screen inside it.
- *
- * Two properties follow, and both are the point:
- *
- *   1. A failed or cancelled biometric costs **nothing** — no request, no attempt consumed.
- *   2. A customer whose PIN is already locked can still get in with their face or fingerprint.
- *      Being locked out of MOVING money must not mean being locked out of LOOKING at it.
- *
- * The PIN path is unchanged for devices with no enrolled biometric, and it still consumes an
- * attempt there — that is the server's rule about its own PIN and not this screen's to bend.
+ * So: PIN by default (as requested), biometric available on demand (as an escape hatch), and no OS
+ * sheet ever appears unless the customer summons it.
  */
 export function SectionPinGate({
   children,
@@ -111,7 +95,7 @@ export function SectionPinGate({
    * to outlive this gate losing focus to a card-detail modal, which is exactly the event the
    * old local `useState` + `useFocusEffect` re-lock could not survive.
    */
-  const { unlocked, unlock, insideSection } = useCardSession();
+  const { unlocked, unlock } = useCardSession();
 
   const colors = useColors();
 
@@ -129,15 +113,6 @@ export function SectionPinGate({
    */
   const [biometric, setBiometric] = useState<{ available: boolean; kind?: string } | null>(null);
   const [biometricRunning, setBiometricRunning] = useState(false);
-
-  /**
-   * One automatic prompt per mount, not per render.
-   *
-   * A customer who cancels the OS sheet has chosen the PIN, and re-raising it from an effect would
-   * make the gate impossible to get past by any route — the sheet would reappear the moment it was
-   * dismissed. Re-prompting after that is a deliberate tap on the button below.
-   */
-  const autoPrompted = useRef(false);
 
   const runBiometric = useCallback(async () => {
     setBiometricRunning(true);
@@ -191,26 +166,22 @@ export function SectionPinGate({
   const gated = hasPin && !unlocked;
 
   /*
-   * ── THE AUTO-PROMPT ONLY FIRES WHILE THE SECTION IS ACTUALLY ON SCREEN ──────────
+   * ── DETECT the biometric; never AUTO-FIRE it ────────────────────────────────
    *
-   * `insideSection` is the fix for a reported bug: the fingerprint sheet appeared on Home after
-   * leaving Cards. This gate lives inside the Cards TAB, which never unmounts — so it stays mounted
-   * behind Home. On the Cards → Home transition, `CardSessionContext` re-locks (so `gated` is true
-   * again) and `useScreenInstance` remounts this gate to clear stale card state (so `autoPrompted`
-   * resets to false). A mount effect guarded only on `gated` then fired the OS sheet over Home.
+   * The card section asks for the transaction PIN, as originally requested. It no longer raises the
+   * device biometric sheet on its own. That auto-prompt was reported twice as unwanted: on a Samsung
+   * handset it is the OS "Powered by Knox" dialog, and it appeared unbidden every time the section
+   * opened. So the PIN pad is shown directly, and the biometric is offered as an OPTIONAL button
+   * below it — the OS sheet appears only when the customer chooses it.
    *
-   * The prompt now also requires the card section to be the CURRENT route. So:
-   *   - entering Cards prompts (gated, insideSection, first mount);
-   *   - leaving to Home does NOT (insideSection is false, even though gated and freshly remounted);
-   *   - returning to Cards prompts again — `insideSection` is in the dependency array, so the
-   *     effect re-runs when it flips false → true, on the still-mounted gate whose `autoPrompted`
-   *     was cleared by the remount that happened on the way out.
-   *
-   * The sync guard skips the device probe entirely when off-section; `shouldAutoPromptBiometric`
-   * is the single decision, tested in `lib/__tests__/cardGateReprompt.test.ts`.
+   * Availability is still checked here, once, for two reasons: to know WHETHER to show that button,
+   * and because for a customer whose transaction PIN is locked for 24h the button is their only way
+   * to VIEW their cards (a read-only screen must not inherit the money-PIN lockout). Nothing in this
+   * effect calls `runBiometric` — the "fires on the wrong screen" bug cannot happen when nothing
+   * fires automatically at all.
    */
   useEffect(() => {
-    if (!gated || !insideSection) return;
+    if (!gated) return;
     let cancelled = false;
     void (async () => {
       const availability = await checkBiometricAvailability();
@@ -220,22 +191,11 @@ export function SectionPinGate({
           ? { available: true, kind: availability.kind }
           : { available: false },
       );
-      if (
-        shouldAutoPromptBiometric({
-          gated,
-          insideSection,
-          biometricAvailable: availability.available,
-          alreadyPromptedThisMount: autoPrompted.current,
-        })
-      ) {
-        autoPrompted.current = true;
-        await runBiometric();
-      }
     })();
     return () => {
       cancelled = true;
     };
-  }, [gated, insideSection, runBiometric]);
+  }, [gated]);
 
   const submit = async (pin: string) => {
     setBusy(true);
@@ -299,14 +259,15 @@ export function SectionPinGate({
   if (!gated) return <>{children}</>;
 
   /*
-   * Hold the screen quiet until the device has been asked what it can do.
+   * Hold the screen quiet ONLY while a biometric the customer chose is running.
    *
-   * This window is short but it is not nothing: rendering the keypad first means a customer with
-   * Face ID sees a PIN pad appear and then get covered by the OS sheet, which reads as the app
-   * changing its mind about what it wants. An empty canvas with the section's own title makes no
-   * claim either way.
+   * The PIN pad is now shown immediately on entry — there is no auto-biometric to cover it, so
+   * there is nothing to wait for. This branch is reached only after the customer taps "Use …
+   * instead" and the OS sheet is up, where hiding the keypad behind the sheet is the nicety it
+   * always was. (It no longer keys on `biometric === null`: that would blank the screen during the
+   * one-off availability check, delaying the PIN pad for no reason now that entry does not prompt.)
    */
-  if (biometric === null || biometricRunning) {
+  if (biometricRunning) {
     return (
       <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', gap: 12, padding: 32 }}>
         <View

@@ -1,5 +1,9 @@
 /**
- * Biometric first, PIN always reachable. One rule, asserted across every surface that uses it.
+ * Biometric first, PIN always reachable. One rule, asserted across every surface that uses it —
+ * with ONE documented exception: the card privacy gate is PIN-FIRST (biometric optional, never
+ * auto-fired), because its auto-prompt raised the OS "Powered by Knox" sheet unbidden on a read-only
+ * screen. The invariant this file actually guards — the credential is never gated behind biometric
+ * success — holds there too, and its own describe block below spells the exception out.
  *
  * ## The instruction
  *
@@ -102,21 +106,43 @@ describe('the money step-up prompts biometrics first, then falls back', () => {
   });
 });
 
-describe('the card privacy gate follows the same rule', () => {
-  it('prompts the biometric on entry', () => {
-    expect(GATE).toContain('attemptBiometricUnlock');
-    expect(GATE).toContain('autoPrompted.current = true;');
+describe('the card privacy gate keeps the PIN reachable — PIN-first, biometric optional', () => {
+  /*
+   * The one deliberate DEPARTURE from "biometric first". Everywhere else prompts the sheet
+   * automatically; the card gate does not, and must not. Reported twice: the auto-prompt raised the
+   * OS "Powered by Knox" sheet unbidden every time the read-only section opened. The instruction was
+   * to ask for the transaction PIN on entry, so entry now shows the PIN pad and the biometric is a
+   * button the customer taps. The rule the FILE enforces — the credential is always reachable — is
+   * unchanged and is what makes this safe: PIN by default, biometric on demand.
+   */
+  it('does not auto-fire the biometric on entry', () => {
+    // The old auto-prompt is gone: no `autoPrompted` latch, and the mount effect only DETECTS the
+    // biometric — nothing in it calls `runBiometric`, so no sheet can appear unbidden.
+    expect(GATE).not.toContain('autoPrompted');
+    const effect = GATE.slice(GATE.indexOf('let cancelled = false'), GATE.indexOf('}, [gated]'));
+    expect(effect).toContain('checkBiometricAvailability');
+    expect(effect).not.toContain('runBiometric');
   });
 
-  it('always renders the PIN pad once the biometric has resolved', () => {
+  it('still offers the biometric as an optional escape hatch, fired only by a tap', () => {
     /*
-     * Unconditional: `<PinStepUp` is not inside a `biometric.available` branch. The retry LINK is
+     * Not removed outright: a customer whose transaction PIN is locked for 24h needs a way to VIEW
+     * their read-only cards, and this button is it — being locked out of MOVING money must not mean
+     * being locked out of SEEING it. It runs only from an explicit press.
+     */
+    expect(GATE).toContain('attemptBiometricUnlock');
+    expect(GATE).toContain('onPress={() => void runBiometric()}');
+  });
+
+  it('always renders the PIN pad, with the biometric button after it and never gating it', () => {
+    /*
+     * Unconditional: `<PinStepUp` is not inside a `biometric.available` branch. The biometric LINK is
      * conditional — an unlock button that cannot work is worse than none — but the pad never is.
      */
     const padAt = GATE.indexOf('<PinStepUp');
     expect(padAt).toBeGreaterThan(-1);
     const retryAt = GATE.indexOf('{biometric?.available ? (');
-    expect(retryAt, 'the retry affordance must come after the pad, not gate it').toBeGreaterThan(padAt);
+    expect(retryAt, 'the biometric affordance must come after the pad, not gate it').toBeGreaterThan(padAt);
   });
 
   it('cannot strand the customer if the OS sheet never answers', () => {

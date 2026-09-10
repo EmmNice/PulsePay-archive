@@ -131,7 +131,7 @@ export function TransactionReceipt({ tx, open, onOpenChange }: TxReceiptProps) {
         */}
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute inset-0 z-0 grid place-items-center opacity-[0.05] text-foreground"
+          className="pointer-events-none absolute inset-0 z-0 grid place-items-center opacity-[0.10] text-foreground"
         >
           <PulsePayMark size={190} variant="mono" className="-rotate-[24deg]" />
         </div>

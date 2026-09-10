@@ -323,7 +323,7 @@ const styles = StyleSheet.create({
    * The watermark sits behind the content, centred, rotated and very faint.
    *
    * `position: 'absolute'` with all four edges pinned rather than a fixed size, so it centres itself
-   * on any sheet width. `opacity` is the whole design decision here — 0.04 is legible as a mark when
+   * on any sheet width. `opacity` is the whole design decision here — 0.08 is legible as a mark when
    * you look for it and invisible when reading the figures, which is what separates a watermark from a
    * background image. The rotation is what stops it reading as a mis-placed logo.
    */
@@ -335,7 +335,7 @@ const styles = StyleSheet.create({
     left: 0,
     alignItems: 'center',
     justifyContent: 'center',
-    opacity: 0.04,
+    opacity: 0.08,
     transform: [{ rotate: '-22deg' }],
   },
   head: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
