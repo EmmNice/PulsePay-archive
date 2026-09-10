@@ -30,7 +30,7 @@
  * would pass or fail on jsdom's focus emulation rather than on the thing that matters.
  */
 import { describe, expect, it } from "vitest";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 
 const SRC = join(import.meta.dirname, "..");
@@ -150,5 +150,74 @@ describe("the dead cable and electricity discount inputs are gone", () => {
     expect(panel).toContain("Utility fees — per biller");
     expect(panel).toContain("Charge a utility convenience fee");
     expect(panel).toContain("Kill Switches");
+  });
+});
+
+
+/**
+ * The same bug, forbidden across the WHOLE admin surface.
+ *
+ * The tests above pin `BrandsPanel` specifically, because that is where the reported focus
+ * loss was. But the defect is not specific to that file — it is a general React hazard, and
+ * the admin console is a dozen panels of forms maintained by whoever touched them last. The
+ * next person to write a small helper component inside a panel body reintroduces it, and the
+ * symptom (a keyboard that closes after every character on a phone) is far enough from the
+ * cause (element identity) that it will not be diagnosed quickly a second time.
+ *
+ * So: no capitalised arrow-function component may be declared inside another function in any
+ * admin panel. Module scope is fine; that is the fix.
+ */
+describe("no admin panel declares a component inside a render body", () => {
+  const ADMIN_DIR = join(SRC, "components", "admin");
+
+  /** Every admin panel source file. */
+  function panelFiles(): string[] {
+    return readdirSync(ADMIN_DIR)
+      .filter((f) => f.endsWith(".tsx"))
+      .map((f) => join(ADMIN_DIR, f));
+  }
+
+  it("found the admin panels to scan", () => {
+    // A scan that silently matches nothing is worse than no scan: it reports success.
+    expect(panelFiles().length).toBeGreaterThan(3);
+  });
+
+  it("declares every component at module scope", () => {
+    const offenders: string[] = [];
+
+    for (const file of [...panelFiles(), join(SRC, "pages", "Admin.tsx")]) {
+      const src = readFileSync(file, "utf8");
+      /*
+       * An INDENTED `const Capitalised = (` or `const Capitalised = props =>`.
+       *
+       * Indentation is the signal: at module scope these start at column 0. Inside a
+       * component body they are indented, and that is exactly the case where the identity
+       * changes on every render and React remounts the subtree.
+       *
+       * Capitalised only, because a lowercase `const handleThing = (` is an ordinary
+       * callback — those are fine and there are hundreds of them.
+       */
+      const pattern = /\n(\s+)const ([A-Z]\w*)\s*=\s*(?:\(|\w+\s*=>)/g;
+      for (const match of src.matchAll(pattern)) {
+        const [, indent, name] = match;
+        if (indent.replace(/\n/g, "").length === 0) continue;
+        /*
+         * Only flag it if it actually renders JSX or is used as an element. A capitalised
+         * non-component local — a class, a schema, a lookup table — is not this bug.
+         */
+        const usedAsElement = new RegExp(`<${name}[\\s/>]`).test(src);
+        if (usedAsElement) {
+          const line = src.slice(0, match.index).split("\n").length;
+          offenders.push(`${file.split("/src/")[1]}:${line} — <${name}/> declared inside a function`);
+        }
+      }
+    }
+
+    expect(
+      offenders,
+      "A component declared in a render body gets a new identity every render, so React " +
+        "treats it as a different element TYPE and remounts its whole subtree — destroying " +
+        "the focused input on every keystroke. Move it to module scope.",
+    ).toEqual([]);
   });
 });
