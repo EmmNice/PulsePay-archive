@@ -26,6 +26,7 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 
 import { buildTransactionReceipt, buildTransferReceipt, receiptShowsSender } from '../receiptFromTransaction';
+import { groupReferenceForDisplay } from '../receipt';
 import { buildReceiptHtml, shortReference } from '../receipt';
 
 const MOBILE = path.resolve(__dirname, '..', '..');
@@ -460,9 +461,82 @@ describe('the full receipt can be shown to somebody on the spot', () => {
      * The card prints the first group because thirty-six characters of hex spoiled its
      * composition. Here there is a page to spend, and this is the copy somebody may be asked
      * to match exactly.
+     *
+     * The claim is COMPLETENESS, so the assertion is that nothing truncates it — `shortReference` must
+     * not appear. It used to also pin the literal `{data.reference}`, which conflated "complete" with
+     * "unformatted" and failed when the reference was grouped for reading on instruction: it printed
+     * as one run of fourteen characters, `PPMA3DWVB2FD1E`, beside references elsewhere that arrive
+     * pre-grouped like `TXN-20260910-0164`.
+     *
+     * `groupReferenceForDisplay` inserts narrow no-break spaces and removes nothing, so every character
+     * is still on the page and still selectable. The value STORED and COPIED stays unbroken, which is
+     * the property that matters for an exact match — see that function for why the stored form must not
+     * gain separators.
      */
-    expect(full).toMatch(/\{data\.reference\}/);
+    expect(full).toMatch(/data\.reference/);
     expect(full).not.toContain('shortReference');
+    expect(full, 'the reference must be grouped for reading, not truncated').toContain(
+      'groupReferenceForDisplay(data.reference)',
+    );
+  });
+
+  it('groups the reference for reading without changing what gets copied', () => {
+    /*
+     * Reported as "the reference don't make it special arrange it like the rest".
+     *
+     * The requirement pulls two ways. A reference is read aloud to support and typed into forms, so it
+     * needs structure — but `publicReference.ts` chose an un-hyphenated form on purpose, because the
+     * reference has to "survive a copy-paste without a hyphen being eaten by a line break", and a
+     * copied value that no longer matches the database is worse than an ugly one.
+     *
+     * Resolved the way a card number is: grouped on screen, canonical underneath. The separator is a
+     * narrow no-break space, which groups visually while adding no character anybody would read back.
+     */
+    const grouped = groupReferenceForDisplay('PPMA3DWVB2FD1E');
+
+    // Every character survives, in order — grouping, not truncation or transformation.
+    expect(grouped.replace(/\u202F/g, '')).toBe('PPMA3DWVB2FD1E');
+    // And it is actually grouped.
+    expect(grouped).toContain('\u202F');
+    expect(grouped).toBe('PP\u202FMA3\u202FDWV\u202FB2F\u202FD1E');
+    // A hyphen would be read back as part of the reference and typed into a support form.
+    expect(grouped).not.toContain('-');
+  });
+
+  it('leaves an already-grouped reference alone', () => {
+    /*
+     * `TXN-20260910-0164` and a UUID both arrive with their own structure. Regrouping them would
+     * produce a third format for the same job, which is the inconsistency being fixed rather than a
+     * fix for it.
+     */
+    for (const ref of ['TXN-20260910-0164', 'cd5ff015-53a8-4a0a-9f21-4b0e2d6a1c77', 'PP-XFER-6', '']) {
+      expect(groupReferenceForDisplay(ref)).toBe(ref);
+    }
+    // Null and undefined degrade to an empty string rather than "null" on a receipt.
+    expect(groupReferenceForDisplay(null)).toBe('');
+    expect(groupReferenceForDisplay(undefined)).toBe('');
+  });
+
+  it('carries the brand mark as a watermark, behind the content', () => {
+    /*
+     * Requested: "for the receipt put outer logo as watermark". It is also the better answer to the
+     * question the removed "Computer-generated receipt" line was trying to answer — whether a forwarded
+     * document is genuine — because it is part of the artwork rather than a sentence anyone can retype.
+     *
+     * Asserted as a property: absolutely positioned so it sits behind, faint enough not to compete with
+     * the figures, and non-interactive so it cannot swallow a tap on the reference.
+     */
+    expect(full).toContain('styles.watermark');
+    expect(full).toContain('pointerEvents="none"');
+
+    const wm = full.slice(full.indexOf('  watermark: {'));
+    expect(wm).toMatch(/position:\s*'absolute'/);
+    // A watermark that competes with the numbers has stopped being a watermark.
+    const opacity = Number(/opacity:\s*([\d.]+)/.exec(wm)?.[1]);
+    expect(opacity).toBeGreaterThan(0);
+    expect(opacity).toBeLessThan(0.12);
+    // Clipped by the sheet, or a rotated mark bleeds past the paper's edge on a narrow phone.
+    expect(full.slice(full.indexOf('  sheet: {'))).toMatch(/overflow:\s*'hidden'/);
   });
 
   it('carries every field the card drops, plus the account', () => {

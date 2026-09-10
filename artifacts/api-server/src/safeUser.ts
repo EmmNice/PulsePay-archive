@@ -243,6 +243,25 @@ export const NON_SECRET_SENSITIVE_LOOKING = [
   "txnBiometricTokenExpiresAt",
   "txnBiometricTokenIssuedAt",
   /*
+   * WHEN the last wrong transaction PIN was entered — safe, and worth showing.
+   *
+   * A timestamp, not a credential and not an input to one. It says nothing about what the PIN is; it
+   * says when somebody last got it wrong.
+   *
+   * Deliberately on the ALLOWED side rather than denied, because it is the missing half of an
+   * explanation. `pinAttempts` itself is stripped (it is a live security counter), and the effect was
+   * that a customer locked out of money-out could be told "too many incorrect PIN attempts" with no
+   * way to see WHEN any of them happened. That is exactly the confusion behind the reported lockout:
+   * the four-attempt budget is shared by about fifteen endpoints including ones that move no money —
+   * opening the Cards tab, setting a card PIN — so the attempts a customer remembers are a subset of
+   * the attempts counted. A date they can look at is how "I never got my transfer PIN wrong" stops
+   * being an argument and becomes something checkable.
+   *
+   * It is also the anchor of the rolling 24-hour window, so surfacing it lets a client say when the
+   * budget refreshes rather than leaving the customer to guess. See `PIN_ATTEMPT_WINDOW_MS`.
+   */
+  "pinLastFailedAt",
+  /*
    * When the current request-signing secret was issued. Safe for the same
    * reason the biometric issuedAt timestamps above are: it says WHEN, not
    * WHAT — knowing that a secret exists and when it was minted helps redeem

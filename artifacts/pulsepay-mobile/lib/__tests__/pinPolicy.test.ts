@@ -32,10 +32,22 @@ describe('weak PIN detection', () => {
    * birth is on file from their BVN check, so it is not a secret from anyone who
    * has compromised an account or seen an ID.
    */
-  it('flags plausible birth years', () => {
-    expect(describePinWeakness('1990')).toMatch(/year/);
-    expect(describePinWeakness('1975')).toMatch(/year/);
-    expect(describePinWeakness('2024')).toMatch(/year/);
+  it('says NOTHING about a year, which is no longer our call to make', () => {
+    /*
+     * The inverse of the assertion that used to be here. The birth-year advisory was removed on the
+     * owner's instruction — "we don't have to decide that" — and this pins the removal so it is not
+     * reintroduced by somebody reading the old comment.
+     *
+     * The reasoning it replaces argued that a birth year is on file from the BVN check and therefore
+     * not a secret. That is true, and it did not justify the rule: the check was ADVISORY, so its only
+     * effect was a warning banner above the keypad on a screen that already carried two explanatory
+     * panels — and it flagged 1900–2035, which is 136 of the 10,000 possible PINs, including many
+     * chosen for reasons unrelated to a birth year.
+     */
+    for (const pin of ['1990', '1975', '2024', '1930', '2035']) {
+      expect(describePinWeakness(pin), pin).toBeNull();
+      expect(isWeakPin(pin), pin).toBe(false);
+    }
   });
 
   it('accepts a PIN with no obvious pattern', () => {

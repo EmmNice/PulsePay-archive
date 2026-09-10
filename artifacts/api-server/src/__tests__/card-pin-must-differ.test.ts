@@ -111,7 +111,6 @@ describe("weak PINs are advised against, not refused", () => {
     ["an ascending run", "1234"],
     ["a descending run", "9876"],
     ["a repeated pair", "1212"],
-    ["a birth year", "1994"],
   ])("flags %s", (_label, pin) => {
     expect(isWeakPin(pin)).toBe(true);
     expect(describePinWeakness(pin)).toBeTruthy();
@@ -120,6 +119,26 @@ describe("weak PINs are advised against, not refused", () => {
   it.each([["4820"], ["7391"], ["6053"]])("does not flag %s", (pin) => {
     expect(describePinWeakness(pin)).toBeNull();
   });
+
+  it.each([["1994"], ["1990"], ["2024"], ["1930"], ["2035"]])(
+    "no longer comments on %s, because a year is not our call",
+    (pin) => {
+      /*
+       * `["a birth year", "1994"]` was in the flagged list above. Removed on instruction — the owner's
+       * words were "I saw I cant use my year as pin that not proper we don't have to decided that".
+       *
+       * The rule was ADVISORY, never a refusal, so its only effect was a warning banner on the screen
+       * where somebody was choosing a PIN — and on the card-PIN screen it sat above two explanatory
+       * panels and helped push the keypad off the bottom of the display. It also flagged 1900–2035,
+       * which is 136 of the 10,000 possible PINs.
+       *
+       * Asserted as an inversion rather than deleted, so the removal is deliberate and visible instead
+       * of being quietly reintroduced by somebody reading the old reasoning.
+       */
+      expect(isWeakPin(pin)).toBe(false);
+      expect(describePinWeakness(pin)).toBeNull();
+    },
+  );
 });
 
 describe("the shared policy is the single source of the wording", () => {

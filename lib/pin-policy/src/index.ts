@@ -43,17 +43,29 @@ function isRepeatedPair(pin: string): boolean {
   return pin.length === 4 && pin[0] === pin[2] && pin[1] === pin[3];
 }
 
-/**
- * A plausible year, 19xx or 20xx.
+/*
+ * ── THE BIRTH-YEAR WARNING IS REMOVED, ON INSTRUCTION ─────────────────────────
  *
- * People pick their birth year, which is frequently guessable from a stolen ID or
- * a social profile — and on this product the customer's date of birth is on file
- * from their BVN check.
+ * It read: "This looks like a year. Birth years are easy to guess — consider a different PIN." The
+ * owner's objection was that PulsePay should not be telling a customer their own choice of PIN is
+ * wrong: "we don't have to decide that."
+ *
+ * Two things make that the right call rather than a concession:
+ *
+ *   • It was ADVISORY, never a block — so its only effect was to put a warning banner on the screen
+ *     while somebody was trying to set a PIN. A warning nobody has to act on is pure friction, and it
+ *     sat above the keypad on the card-PIN screen where the customer already had two explanatory
+ *     panels to read.
+ *   • It was BROAD. `n >= 1930 && n <= 2035` plus anything starting "19" flags 1900–2035, which is 136
+ *     of the 10,000 possible PINs — including plenty a customer picked for reasons that have nothing
+ *     to do with a birth year.
+ *
+ * The three rules that remain — four identical digits, digits in a row, a repeating pair — are the
+ * patterns that genuinely top every guessing list, and they are still advisory too.
+ *
+ * The one rule that BLOCKS is unchanged and is not a strength rule at all: a card PIN may not equal the
+ * transaction PIN. See `CARD_PIN_MUST_DIFFER_MESSAGE` for why that one is worth enforcing.
  */
-function looksLikeYear(pin: string): boolean {
-  const n = Number(pin);
-  return (n >= 1930 && n <= 2035) || pin.startsWith("19");
-}
 
 /** A human-readable reason this PIN is weak, or null when it is fine. */
 export function describePinWeakness(pin: string): string | null {
@@ -67,9 +79,6 @@ export function describePinWeakness(pin: string): string | null {
   }
   if (isRepeatedPair(pin)) {
     return "A repeating pattern like this is easy to guess. Consider a different one.";
-  }
-  if (looksLikeYear(pin)) {
-    return "This looks like a year. Birth years are easy to guess — consider a different PIN.";
   }
   return null;
 }

@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { ActivityIndicator, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
 import { useScreenLayout } from '@/hooks/useScreenLayout';
@@ -583,8 +583,40 @@ export function PinStepUp({
           ]}
         >
         <View style={[styles.grabber, { backgroundColor: colors.border }]} />
-        {reason}
-        {biometricRow}
+        {/*
+          ── THE KEYPAD IS NEVER PUSHED OFF THE SCREEN ──────────────────────────────
+          
+          Reported with a screenshot: the final step of the card-PIN flow rendered rows 1–6 and then a
+          strip of unreadable glyph fragments where 7-8-9 should be. Those fragments were the TOP EDGE
+          of the last keypad row, sliced by the bottom of the display — the panel had overflowed and
+          the row was half off-screen.
+          
+          The cause is in the styles rather than the keypad. `sheetSpacer` shrinks (`flexShrink: 1`),
+          so the panel is pushed down correctly, but `sheetPanel` had no `flexShrink` and no
+          `maxHeight` — so once the spacer reached zero the panel simply kept its intrinsic height and
+          ran past the edge. Any caller with enough copy above the dots triggered it, and that step is
+          the wordiest in the app: a title, a summary, a note, and on the card screen two explanatory
+          panels above all of it.
+          
+          The fix separates what MAY be lost from what MUST NOT. The explanatory block scrolls and is
+          allowed to shrink; the dots and the keypad never do. That ordering is the whole point — copy
+          the customer has already read is worth sacrificing, and the control they are trying to use
+          is not. Trimming the copy (done separately on the card screen) makes it rarer; this makes it
+          impossible, including on a small display, at a large system font size, or in a language with
+          longer words.
+          
+          `scrollEnabled` is driven by nothing — the ScrollView only scrolls when its content exceeds
+          the space it was given, which is exactly the condition being handled.
+        */}
+        <ScrollView
+          style={styles.sheetCopy}
+          contentContainerStyle={styles.sheetCopyContent}
+          showsVerticalScrollIndicator={false}
+          keyboardShouldPersistTaps="handled"
+        >
+          {reason}
+          {biometricRow}
+        </ScrollView>
         {body}
       </View>
     </View>
@@ -638,7 +670,22 @@ const styles = StyleSheet.create({
     paddingTop: 10,
     borderTopWidth: StyleSheet.hairlineWidth,
     gap: 18,
+    /*
+     * `flexShrink: 1` is the fix for the clipped keypad, and its absence was the bug.
+     *
+     * `sheetSpacer` above already shrinks, so the panel gets pushed to the bottom correctly — but
+     * with no `flexShrink` here the panel kept its full intrinsic height once the spacer hit zero
+     * and simply ran off the bottom of the display, taking the last keypad row with it. Allowing the
+     * panel to shrink is what makes the ScrollView around the copy able to give ground.
+     */
+    flexShrink: 1,
   },
+  /*
+   * The explanatory copy: allowed to shrink and scroll, so the keypad below it cannot be displaced.
+   * `flexGrow: 0` so it never claims space the keypad needs when the copy is short.
+   */
+  sheetCopy: { flexGrow: 0, flexShrink: 1 },
+  sheetCopyContent: { gap: 18 },
   grabber: { alignSelf: 'center', width: 40, height: 4, borderRadius: 2, marginBottom: 10 },
   biometricRow: {
     flexDirection: 'row',
