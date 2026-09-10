@@ -156,12 +156,30 @@ Nothing below is a code change I can safely make alone.
    on its first production sweep. Whether to credit the customer, and from which
    account, is a money decision for you — the detector preserves the evidence and
    patches nothing.
-3. **The unexplained ₦5,000 "System Adjustment" (wallet txn 115).** Distinct from
-   item 2; still unexplained. Needs a decision on whether it stands.
-4. **9PSB sandbox float is empty** (`responseCode 51`), so no transfer can
-   actually succeed end-to-end in sandbox. Blocks final transfer verification;
-   needs the provider relationship, not code.
-5. **Vault early-break penalty (2.5%) stays deploy-configured, deliberately.**
+3. **~~The unexplained ₦5,000 "System Adjustment" (wallet txn 115).~~ RESOLVED
+   2026-09-10.** The owner confirmed this was their own test self-credit, not an
+   anomaly. It is distinct from the wallet-1 drift gap in item 2 (a ₦5,000
+   *decrease* between two rows, not a credit). No action needed.
+4. **9PSB inbound webhook — code conforms; the block is provider-side.** On
+   2026-09-10 9PSB confirmed the inbound-webhook contract in writing, and the
+   handler (`webhooks/PsbInboundWebhook.ts` + `handleInboundWebhook.ts`) already
+   matches it: the exact ack body `{success:true, status:"success", code:"00",
+   message:"Acknowledged"}` (lowercase `status`), both the SHORT and LONG
+   `event=transfer` shapes, the reversal event (RVSL narration), the meter-token
+   event, and account-upgrade — with the authoritative reference taken from
+   `nipsessionid` (SHORT) / `transaction.externalreference` (LONG). Their verbatim
+   samples are now pinned as regression fixtures in
+   `__tests__/psb-documented-payloads.test.ts` so the handler cannot drift from
+   the confirmed contract. What remains is **not code**: 9PSB must register the
+   callback URL against the sandbox WAAS client; their sandbox appears to fire
+   webhooks only for genuine third-party NIP inflows, not the self-credits used in
+   testing; and `wallet_transactions` is production-only (the empty sandbox
+   `message: []` is expected, not a defect). Full inbound end-to-end verification
+   is therefore provider-gated.
+5. **9PSB sandbox disbursement float is empty** (`responseCode 51`), so an
+   outbound transfer cannot succeed end-to-end in sandbox. Separate from the
+   inbound item above; also needs the provider, not code.
+6. **Vault early-break penalty (2.5%) stays deploy-configured, deliberately.**
    Making it a live control would reintroduce cross-client mis-selling drift (the
    rate is mirrored into the mobile bundle and AI prompts, which cannot read a
    server control live). If you want it tunable without a deploy, that is a larger

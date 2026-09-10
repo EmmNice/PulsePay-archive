@@ -84,6 +84,58 @@ const CREDIT = {
   orderref: "A220301192204",
 };
 
+/**
+ * Inbound credit, LONG format — 9PSB's "WAAS LONG format Webhook Notification Sample",
+ * supplied verbatim on 2026-09-10 alongside the ack contract below.
+ *
+ * The same transfer event as CREDIT above, but nested. Pinned separately because the SHORT
+ * fixture only exercises the flat branch, and the LONG branch takes its authoritative
+ * reference from `transaction.externalreference` and its amount from `order.amountpaid` — two
+ * fields that do not exist on the SHORT shape. A reversal exercises the nested shape too, but
+ * a reversal is deliberately routed AWAY from the credit path, so it cannot stand in for a
+ * long-format inflow that must actually credit.
+ */
+const CREDIT_LONG = {
+  transaction: { externalreference: "A22030116283" },
+  order: { amount: "19990.0", status: "PAID", currency: "NGN", amountpaid: "19990.0" },
+  customer: {
+    account: {
+      number: "1100055551",
+      bank: "9PSB",
+      senderbankname: "9PSB",
+      type: "WALLET",
+      senderaccountnumber: "1100011303",
+      sendername: "FATAI GANIU",
+    },
+  },
+  code: "00",
+  message: "SUCCESS",
+  amount: "19990.0",
+  merchant: "CAPSULE",
+  sourcebank: "9PSB",
+  accountnumber: "1100055551",
+  narration: "TEST/CREDIT_WALLET/1100055551//CPS_9q51jtyk9822bs4",
+  orderref: "1100055551",
+};
+
+/**
+ * VAS meter-token notification — 9PSB's `eventType=meterToken` sample, supplied 2026-09-10.
+ *
+ * The documented sample uses the literal placeholder `"string"` for every field; filled here
+ * with realistic values so the assertions mean something, but the SHAPE (the exact key set) is
+ * theirs unchanged. This event carries no amount and no destination account, which is why it
+ * has to be classified before every money shape or it falls through to `unrecognised`.
+ */
+const METER_TOKEN = {
+  eventType: "meterToken",
+  billerId: "IKEDC",
+  customerId: "45300012345",
+  customerName: "ADA OKAFOR",
+  reference: "PPMTR1788973680999",
+  tokenDetails: "1234-5678-9012-3456-7890",
+  debitAccount: "1100062533",
+};
+
 /** Reversal of an outbound payout. Nested, and the original ref is in the narration. */
 const REVERSAL = {
   transaction: { externalreference: "DCB063302906562011000" },
@@ -331,6 +383,66 @@ describe("the credit payload", () => {
     const evt = provider.parse(ctx(CREDIT));
     expect(evt.providerRef).toBeTruthy();
     expect(provider.parse(ctx({ ...CREDIT })).providerRef).toBe(evt.providerRef);
+  });
+});
+
+describe("the LONG-format credit payload", () => {
+  it("is normalised to bank_credit, not mistaken for a reversal or an upgrade", () => {
+    // Nested shape, but the narration is an ordinary credit (no RVSL), so it must credit.
+    const evt = provider.parse(ctx(CREDIT_LONG));
+    expect(evt.kind).toBe("bank_credit");
+  });
+
+  it("takes its authoritative reference from transaction.externalreference", () => {
+    /*
+     * §15: for the LONG format the requery sessionID equivalent is `externalreference`. This is
+     * the field 9PSB confirmed uniquely identifies the inflow — the answer to their own
+     * "which field would be used to reconcile" question — so a reconciler must key on it and
+     * not on `orderref` (which here is just the destination account number).
+     */
+    const evt = provider.parse(ctx(CREDIT_LONG));
+    expect(evt.providerRef).toBe("A22030116283");
+    expect(evt.providerRef).not.toBe(CREDIT_LONG.orderref);
+  });
+
+  it("credits the destination account, not the sender", () => {
+    // `customer.account.number` / top-level `accountnumber` is the payee; `senderaccountnumber`
+    // is the payer. They differ here, so a swap would be visible.
+    const evt = provider.parse(ctx(CREDIT_LONG));
+    expect(evt.accountNumber).toBe("1100055551");
+    expect(evt.senderAccountNumber).toBe("1100011303");
+    expect(evt.accountNumber).not.toBe(evt.senderAccountNumber);
+  });
+
+  it("prices the credit from order.amountpaid", () => {
+    const evt = provider.parse(ctx(CREDIT_LONG));
+    expect(evt.amount).toBe("19990.0");
+  });
+
+  it("carries a stable providerRef across their retries", () => {
+    const evt = provider.parse(ctx(CREDIT_LONG));
+    expect(provider.parse(ctx({ ...CREDIT_LONG })).providerRef).toBe(evt.providerRef);
+  });
+});
+
+describe("the meter-token notification", () => {
+  it("is classified as a meter token, ahead of every money shape", () => {
+    // It carries no amount and no destination, so if it were checked after the transfer/credit
+    // shapes it would fall through to `unrecognised` and raise a false high-severity alert.
+    const evt = provider.parse(ctx(METER_TOKEN));
+    expect(evt.kind).toBe("meter_token");
+  });
+
+  it("carries the token and namespaces its idempotency ref on the reference", () => {
+    const evt = provider.parse(ctx(METER_TOKEN));
+    expect(evt.meterToken).toBe("1234-5678-9012-3456-7890");
+    expect(evt.providerRef).toBe("metertoken:PPMTR1788973680999");
+  });
+
+  it("has no amount — it is a notification about a vend we already debited", () => {
+    // Inventing a zero here would put a money field on an event that moves none.
+    const evt = provider.parse(ctx(METER_TOKEN));
+    expect(evt.amount).toBeUndefined();
   });
 });
 
