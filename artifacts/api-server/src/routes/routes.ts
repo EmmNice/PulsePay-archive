@@ -5433,7 +5433,35 @@ export async function registerRoutes(
 
   // Admin APPROVES a refund → the ONLY path that credits a wallet for a failed transfer.
   // Requires finance-admin authority and is idempotent (cannot double-credit).
-  app.post("/api/admin/transfers/:id/approve-refund", isAuthenticated, isAdminMiddleware, isFinanceAdminMiddleware, requirePermission("refunds.approve"), async (req: any, res) => {
+  /*
+   * ── IDEMPOTENT AT THE EDGE, AS WELL AS AT THE DATABASE ──────────────────────
+   *
+   * Stated precisely, because it would be easy to oversell: this is NOT what stops a customer
+   * being refunded twice. That is P1's `uniq_transfer_refund_ref` index plus the `refund_status`
+   * check under a row lock, and both hold whether or not this middleware is here.
+   *
+   * What it fixes is what a person SEES, which on a refund console matters more than it sounds. A
+   * double-clicked Approve currently credits once — correctly — and then answers the second click
+   * with `409 This refund is not awaiting approval (already actioned or not flagged)`. An operator
+   * reading that has been told their refund did not happen, when it did. The most likely reaction
+   * to an apparent failure on a money screen is to try again, or to escalate a completed refund as
+   * broken. With the key claimed here, the second click replays the original `200 refunded`.
+   *
+   * It also moves concurrent double-submits off the database: two simultaneous clicks used to both
+   * open a transaction and contend on `SELECT ... FOR UPDATE`, and now the second is refused at the
+   * edge with a 409 that says a request is already in flight.
+   *
+   * Placed AFTER the permission gates so a request that is going to be refused 403 does not consume
+   * a key. Scoped separately from `refund.reject` below, and this is not cosmetic: one shared scope
+   * would mean an admin who rejected a refund and then approved a re-requested one within the
+   * 120-second derived-key window received a replay of the REJECTION — the wrong answer, cached.
+   *
+   * The window is `DERIVED_KEY_TTL_MS` (120s) because no client sends an Idempotency-Key here, so
+   * the key is derived from the transfer id. That bound is what makes deriving from the id safe: a
+   * refund legitimately rejected, re-requested and approved days later is a new operation, not a
+   * replay of the old one.
+   */
+  app.post("/api/admin/transfers/:id/approve-refund", isAuthenticated, isAdminMiddleware, isFinanceAdminMiddleware, requirePermission("refunds.approve"), idempotent("refund.approve", fingerprintOf({ params: ["id"] })), async (req: any, res) => {
     try {
       const id = Number(req.params.id);
       const adminId = getUserId(req);
@@ -5622,8 +5650,17 @@ export async function registerRoutes(
     }
   });
 
-  // Admin REJECTS a refund request → no money moves.
-  app.post("/api/admin/transfers/:id/reject-refund", isAuthenticated, isAdminMiddleware, isFinanceAdminMiddleware, requirePermission("refunds.approve"), async (req: any, res) => {
+  /*
+   * Admin REJECTS a refund request → no money moves.
+   *
+   * Idempotent for the same reason as approval, and it is worth saying why a route that moves no
+   * money gets the treatment: rejecting CLOSES a customer's refund claim, and the second click on
+   * it returns the same misleading `409 not awaiting approval`. The operational hazard is identical
+   * — an operator who believes a rejection failed will look for another way to make it stick.
+   *
+   * Its own scope, so a rejection's cached response can never be served to an approval.
+   */
+  app.post("/api/admin/transfers/:id/reject-refund", isAuthenticated, isAdminMiddleware, isFinanceAdminMiddleware, requirePermission("refunds.approve"), idempotent("refund.reject", fingerprintOf({ params: ["id"] })), async (req: any, res) => {
     try {
       const id = Number(req.params.id);
       const adminId = getUserId(req);

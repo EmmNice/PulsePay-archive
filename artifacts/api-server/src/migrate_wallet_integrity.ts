@@ -52,6 +52,18 @@ export interface IntegrityConstraint {
   check: string;
   /** Why it exists, for the operator reading a constraint violation in a log. */
   reason: string;
+  /**
+   * Column to report the offending DISTINCT values of, when violations exist.
+   *
+   * A count alone tells an operator that a problem exists and nothing about what it is. That is
+   * particularly unhelpful for the state-column constraints below, where the whole question is
+   * "which unexpected value is in there" — and where the answer determines whether the right
+   * response is to correct the rows or to widen the constraint.
+   *
+   * Values only, never whole rows: this runs at boot and logs, and a `bank_transfers` row carries
+   * an account number.
+   */
+  reportColumn?: string;
 }
 
 export const CONSTRAINTS: IntegrityConstraint[] = [
@@ -69,6 +81,43 @@ export const CONSTRAINTS: IntegrityConstraint[] = [
     check: "amount <> 'NaN'::numeric AND amount > 0",
     reason:
       "A subscription amount is charged on every cycle. A negative one is a standing credit; a NaN one poisons the wallet balance.",
+  },
+  /*
+   * ── THE TWO COLUMNS THE REFUND WORKFLOW IS BUILT ON ─────────────────────────
+   *
+   * Both are `text` with no constraint, and both are state machines that decide whether money
+   * moves. `updateBankTransferStatus`'s own docblock says it outright: "Since `bank_transfers.status`
+   * is free text with no CHECK constraint, the database would not have objected either."
+   *
+   * Why that is worth a database constraint and not just careful code:
+   *
+   *   • `approveTransferRefund` gates on `refund_status !== 'REQUESTED'`. A typo'd or unexpected
+   *     value does not fail loudly — it silently means "not awaiting approval", so a customer's
+   *     refund becomes unapprovable and the endpoint answers a truthful-sounding 409 forever.
+   *   • `status` drives the reconciler, the pending-transfer queue and the requery job, all of
+   *     which filter on `= 'pending'`. A row with an unexpected status is invisible to every one of
+   *     them: not queued, not requeried, not reconciled, and not surfaced as stuck.
+   *
+   * In both cases a bad value produces SILENCE rather than an error, which is the failure mode that
+   * survives longest in production. The set is small, closed, and has been the same three values
+   * since the table was created — the schema itself documents `pending | completed | failed`.
+   */
+  {
+    table: "bank_transfers",
+    name: "bank_transfers_status_is_known",
+    check: "status IN ('pending', 'completed', 'failed')",
+    reportColumn: "status",
+    reason:
+      "Every query that finds stuck or unsettled transfers filters on status = 'pending'. A row holding any other value is invisible to the reconciler, the requery job and the pending queue at once — a debited customer nothing will ever look at again.",
+  },
+  {
+    table: "bank_transfers",
+    name: "bank_transfers_refund_status_is_known",
+    // NULL is the honest, and by far the most common, state: most transfers are never refunded.
+    check: "refund_status IS NULL OR refund_status IN ('REQUESTED', 'REFUNDED', 'REJECTED')",
+    reportColumn: "refund_status",
+    reason:
+      "approveTransferRefund treats anything other than 'REQUESTED' as 'not awaiting approval'. An unexpected value therefore does not raise an error, it makes the refund permanently unapprovable while the endpoint reports a plausible 409.",
   },
 ];
 
@@ -137,9 +186,39 @@ export function addConstraintSql(c: IntegrityConstraint): string {
   `;
 }
 
-/** Counts rows that would violate the constraint, so they can be reported. */
+/**
+ * Counts rows that would violate the constraint, so they can be reported.
+ *
+ * `IS NOT TRUE` rather than `NOT (...)`, which is what this was. The two differ only when the check
+ * evaluates to NULL — a three-valued-logic result that `NOT` propagates, so `NOT NULL` is NULL, is
+ * not TRUE, and the row goes uncounted while Postgres would still reject it. Being precise: NO
+ * constraint in this file can currently produce NULL (every column involved is NOT NULL, and the
+ * refund-status check handles NULL explicitly), so this fixes no live miscount. It is changed so the
+ * count cannot disagree with `violatingValuesSql` below, and so adding a constraint on a nullable
+ * column later does not quietly report zero violations.
+ */
 export function violationCountSql(c: IntegrityConstraint): string {
-  return `SELECT count(*)::int AS n FROM ${c.table} WHERE NOT (${c.check})`;
+  return `SELECT count(*)::int AS n FROM ${c.table} WHERE (${c.check}) IS NOT TRUE`;
+}
+
+/**
+ * The distinct offending values, so a violation report is actionable.
+ *
+ * `NOT (check)` alone misses NULL: for `refund_status IS NULL OR refund_status IN (...)` a NULL
+ * makes the check TRUE, so it is correctly excluded — but for a check like `status IN (...)` a NULL
+ * makes the expression NULL, and `NOT NULL` is NULL, which is not TRUE, so the row is NOT counted by
+ * `violationCountSql` even though it violates the constraint. `IS NOT TRUE` is the form that treats
+ * unknown as a violation, matching what Postgres itself does when enforcing a CHECK.
+ *
+ * Capped, because this string goes into a log line at boot.
+ */
+export function violatingValuesSql(c: IntegrityConstraint): string {
+  return `
+    SELECT DISTINCT ${c.reportColumn} AS value
+      FROM ${c.table}
+     WHERE (${c.check}) IS NOT TRUE
+     LIMIT 20
+  `;
 }
 
 export async function runWalletIntegrityMigration(): Promise<void> {
@@ -150,9 +229,32 @@ export async function runWalletIntegrityMigration(): Promise<void> {
       const { rows } = await pool.query(violationCountSql(c));
       const n = Number(rows[0]?.n ?? 0);
       if (n > 0) {
+        /*
+         * The offending VALUES, where the constraint names a column to report.
+         *
+         * Because the next sentence of this warning matters more than it reads: a `NOT VALID`
+         * constraint skips the initial scan, but it is enforced on every subsequent UPDATE — so a
+         * pre-existing violating row cannot be modified at all until it is corrected or the
+         * constraint is widened. On `bank_transfers` that means a stuck transfer could not be
+         * settled or refunded. An operator who is told only "3 rows violate" has to go and find
+         * out which values before they can decide; being told the values makes that a two-minute
+         * decision instead of a database session.
+         */
+        let found = "";
+        if (c.reportColumn) {
+          try {
+            const { rows: vals } = await pool.query(violatingValuesSql(c));
+            const list = vals.map((r: any) => JSON.stringify(r.value)).join(", ");
+            if (list) found = ` Offending ${c.reportColumn} value(s): ${list}.`;
+          } catch {
+            // Reporting is best-effort; the warning below is the important part.
+          }
+        }
         console.error(
-          `[WalletIntegrity] CRITICAL: ${n} row(s) in ${c.table} violate ${c.name}. ${c.reason} ` +
-            `These rows predate the constraint and need manual review — they are NOT being rewritten.`,
+          `[WalletIntegrity] CRITICAL: ${n} row(s) in ${c.table} violate ${c.name}. ${c.reason}` +
+            `${found} These rows predate the constraint and need manual review — they are NOT being ` +
+            `rewritten. Note the constraint is NOT VALID, so it does not reject them now but WILL ` +
+            `reject any future UPDATE to them until they are corrected.`,
         );
       }
     } catch (e: any) {
@@ -187,6 +289,7 @@ export async function runWalletIntegrityMigration(): Promise<void> {
   }
 
   console.log(
-    `[WalletIntegrity] ${CONSTRAINTS.length} money-column constraint(s) in place (balance/amount must be real, non-negative numbers).`,
+    `[WalletIntegrity] ${CONSTRAINTS.length} integrity constraint(s) in place ` +
+      `(money columns must be real non-negative numbers; transfer status and refund status must be known values).`,
   );
 }
