@@ -19178,9 +19178,31 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
               "them up.",
             "Send the URL and username to 9PSB (JanetKalu), and the password by a separate " +
               "channel — not the shared integration thread.",
-            "Ask 9PSB for the source IP addresses their callbacks come from. Our endpoint is " +
-              "IP-restricted ahead of Basic auth, so without them the callbacks would be " +
-              "rejected before the credential is checked.",
+            /*
+             * CORRECTED. This previously read: "Ask 9PSB for the source IP addresses their
+             * callbacks come from. Our endpoint is IP-restricted ahead of Basic auth, so without
+             * them the callbacks would be rejected before the credential is checked."
+             *
+             * That is only true when the allowlist is switched ON, and it is OFF by default.
+             * `webhookIpAllowlist` returns `next()` immediately unless
+             * `WEBHOOK_IP_ALLOWLIST_ENABLED=true`, so on a deployment that has not set that flag
+             * there is no IP gate at all and the credential is the only control.
+             *
+             * Stating it unconditionally sent an operator — and the agent reading this text —
+             * chasing IPs from 9PSB that were not needed for a sandbox test. 9PSB confirmed on
+             * 2026-09-10 that their test environment egresses from any address, and offered their
+             * official production ranges separately. So the ask is real for production and noise
+             * for sandbox, and the text now says which.
+             */
+            process.env.WEBHOOK_IP_ALLOWLIST_ENABLED === "true"
+              ? "The webhook IP allowlist is ENABLED on this deployment, so 9PSB's callback source " +
+                "IPs must be in WEBHOOK_ALLOWED_IPS or their callbacks are rejected before the " +
+                "credential is checked."
+              : "The webhook IP allowlist is OFF on this deployment, so no source IPs are needed " +
+                "to test: Basic auth is the control. BEFORE PRODUCTION, get 9PSB's official " +
+                "callback IP ranges, set WEBHOOK_ALLOWED_IPS and WEBHOOK_IP_ALLOWLIST_ENABLED=true. " +
+                "Note the separate, opposite requirement: 9PSB must whitelist OUR egress IP on " +
+                "THEIR side for our outbound API calls.",
             "Until the endpoint is configured it rejects every webhook, which is the safe " +
               "direction — no callback is ever accepted unauthenticated.",
           ],
