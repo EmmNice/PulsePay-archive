@@ -48,6 +48,29 @@ export interface FeeResult {
   netMargin: number;
 }
 
+/**
+ * The smallest bank transfer PulsePay will accept, in naira.
+ *
+ * ## Why this is a named constant and why it lives beside the fee
+ *
+ * It was the literal `100` inside `if (isNaN(parsed) || parsed < 100)` in the transfer route, and
+ * the figure appeared nowhere else — not in the API, not in the app. So the ONLY way a customer
+ * could discover it was to enter an amount, enter their transfer PIN, and be refused. That is the
+ * defect: a rule known before the request began was disclosed after the customer had authorised.
+ *
+ * Worse than an inconvenience, because of what a PIN entry costs. Four wrong transaction PINs pause
+ * money-out for 24 hours, and the card funding screen already carries a comment about exactly this
+ * hazard — "an amount typo could cost a day of transfers" — after the same bug was fixed there. The
+ * transfer screen never got the fix.
+ *
+ * It sits next to the fee deliberately. At the floor the ₦50 fee is 50% of a ₦100 transfer, so the
+ * minimum and the fee are one disclosure, not two: a customer told "minimum ₦100" without being
+ * told "plus ₦50" has been told half of it. Both are now returned by
+ * `GET /api/pricing/fee-preview` so the client states the same numbers the server will enforce,
+ * rather than a copy that can drift from them.
+ */
+export const MINIMUM_TRANSFER_NGN = 100;
+
 // ─── Tier Loading ──────────────────────────────────────────────────────────────
 
 /**

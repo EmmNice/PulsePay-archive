@@ -217,7 +217,7 @@ import { sweepCardBalanceDrift } from "../cards/driftSweep";
 import { sweepWalletBalanceDrift } from "../wallet/driftSweep";
 import { replayDeferredCardEvents } from "../cards/deferredCardEvents";
 import * as cardLedgerReversal from "../cards/ledgerReversal";
-import { applyTransferFee, previewTransferFee, getPricingTiers, seedDefaultPricingTiers, auditPricingTiers, logPricingTierAudit } from "../pricing";
+import { applyTransferFee, previewTransferFee, getPricingTiers, seedDefaultPricingTiers, auditPricingTiers, logPricingTierAudit, MINIMUM_TRANSFER_NGN } from "../pricing";
 import { computeInboundFee, computeUtilityConvenienceFee, computeKycLookupFee } from "../fees";
 import { internalError } from "../http-errors";
 import {
@@ -11175,7 +11175,12 @@ export async function registerRoutes(
       }
 
       const parsed = parseFloat(amount);
-      if (isNaN(parsed) || parsed < 100) { res.status(400).json({ message: "Minimum transfer amount is ₦100" }); return; }
+      /*
+       * The same constant the fee preview reports, so the screen cannot state one floor while the
+       * server enforces another. This was a bare `100` here and nowhere else — see
+       * `MINIMUM_TRANSFER_NGN`.
+       */
+      if (isNaN(parsed) || parsed < MINIMUM_TRANSFER_NGN) { res.status(400).json({ code: "BELOW_MINIMUM_TRANSFER", minimumTransferNgn: MINIMUM_TRANSFER_NGN, message: `Minimum transfer amount is ₦${MINIMUM_TRANSFER_NGN}` }); return; }
 
       // Transfer PIN verification & lockout check.
       //
@@ -22111,7 +22116,29 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
       const amount = parseFloat(String(req.query.amount || "0"));
       if (isNaN(amount) || amount <= 0) { res.status(400).json({ message: "Valid amount required" }); return; }
       const result = await previewTransferFee(userId, amount);
-      res.json(result);
+      /*
+       * The MINIMUM and the TOTAL travel with the fee.
+       *
+       * The client had no way to learn either. The minimum was a bare `100` in the transfer
+       * handler, and the total was left for the caller to add up — so the confirm sheet showed an
+       * amount, hardcoded the fee row as "Free", and the customer discovered both the real fee and
+       * the floor only by being refused or debited.
+       *
+       * Returned from the server rather than duplicated in the app on purpose: an operator can
+       * change the fee tiers at any time with no redeploy, so a figure compiled into the bundle
+       * would be a second source of truth that silently disagrees with what is actually charged.
+       * The screen states what this endpoint says, and nothing else.
+       *
+       * `total` is summed in exact kobo — it is the figure the customer authorises and it must
+       * equal the debit to the kobo.
+       */
+      res.json({
+        ...result,
+        amount,
+        total: koboToNumber(addKobo(toKobo(amount), toKobo(result.fee))),
+        minimumTransferNgn: MINIMUM_TRANSFER_NGN,
+        belowMinimum: amount < MINIMUM_TRANSFER_NGN,
+      });
     } catch (e: any) { internalError(res, e); }
   });
 
