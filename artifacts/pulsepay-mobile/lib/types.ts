@@ -45,6 +45,21 @@ export interface User {
   profileImageUrl?: string | null;
   /** A one-time name edit granted by support; names are editable only when true. */
   allowNameEdit?: boolean;
+  /**
+   * The customer's EFFECTIVE limits and label, resolved server-side and grant-aware.
+   *
+   * This is how an approved Ultimate customer sees "Ultimate" and their real ₦5,000,000 figures
+   * instead of the hardcoded "Pro Tier / ₦2,000,000" tier row. Optional because an older app build
+   * predates the field and because the server only sets it on `GET /api/auth/user`; screens fall
+   * back to the local `TIER_DISPLAY` table when it is absent. `balanceCap` is `null` when the
+   * customer is uncapped.
+   */
+  effectiveLimits?: {
+    label: string;
+    perTransaction: number;
+    daily: number;
+    balanceCap: number | null;
+  };
   createdAt?: string;
 }
 

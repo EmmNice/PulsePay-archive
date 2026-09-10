@@ -33,7 +33,7 @@
 import { and, desc, eq, gte, inArray, sql } from "drizzle-orm";
 import { cardTransactions, highValueFlags, users, wallets } from "@workspace/db";
 import { db } from "../db.js";
-import { limitsFor, measureVelocity, normalizeTier } from "../limits.js";
+import { limitsFor, measureVelocity, normalizeTier, premiumVipGrantFrom } from "../limits.js";
 import { effectiveRiskThresholds, type RiskThresholds } from "./thresholds.js";
 
 export type HighValueTrigger =
@@ -99,6 +99,14 @@ export function evaluateHighValue(input: {
   thresholds: RiskThresholds;
   tier: number | null | undefined;
   accountType?: string | null;
+  /*
+   * The Premium VIP (Ultimate) grant, so `tierAllowance` — the figure that decides whether a large
+   * payment is WITHIN the customer's entitlement (`atTierCeiling`) — reflects the ₦5m grant rather
+   * than the ₦2m Tier 3 default. Without it, every large payment by a granted Ultimate customer was
+   * measured against a ceiling they no longer have, so their normal spending flagged as "beyond
+   * allowance". Optional so existing callers are unaffected.
+   */
+  premiumVip?: ReturnType<typeof premiumVipGrantFrom>;
   singleNgn?: number | null;
   dailyNgn?: number | null;
   monthlyNgn?: number | null;
@@ -106,7 +114,7 @@ export function evaluateHighValue(input: {
   monthlyUsd?: number | null;
 }): HighValueBreach[] {
   const { thresholds } = input;
-  const limits = limitsFor({ tier: input.tier, accountType: input.accountType });
+  const limits = limitsFor({ tier: input.tier, accountType: input.accountType, premiumVip: input.premiumVip });
   const breaches: HighValueBreach[] = [];
 
   const consider = (
@@ -214,7 +222,14 @@ export async function assessHighValue(args: {
     const thresholds = await effectiveRiskThresholds(db);
 
     const [profile] = await db
-      .select({ kycTier: users.kycTier, accountType: users.accountType })
+      .select({
+        kycTier: users.kycTier,
+        accountType: users.accountType,
+        // The grant, so a granted Ultimate customer's own allowance is measured at ₦5m, not ₦2m.
+        premiumVipDailyNgn: users.premiumVipDailyNgn,
+        premiumVipPerTxnNgn: users.premiumVipPerTxnNgn,
+        premiumVipBalanceUncapped: users.premiumVipBalanceUncapped,
+      })
       .from(users)
       .where(eq(users.id, args.userId));
 
@@ -238,6 +253,7 @@ export async function assessHighValue(args: {
       thresholds,
       tier: profile?.kycTier,
       accountType: profile?.accountType ?? null,
+      premiumVip: profile ? premiumVipGrantFrom(profile) : null,
       singleNgn: args.singleNgn ?? null,
       dailyNgn,
       monthlyNgn,

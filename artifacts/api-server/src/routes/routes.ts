@@ -431,8 +431,8 @@ import {
 } from "../limitUpgrade";
 import {
   getTierLimits,
-  balanceCapFor,
   balanceCapForWallet,
+  premiumVipGrantFrom,
   formatLimit,
   limitsFor,
   normalizeAccountType,
@@ -1657,8 +1657,33 @@ export async function registerRoutes(
         { transferHoldUntil: user.transferHoldUntil, transferHoldReason: user.transferHoldReason },
       );
 
+      /*
+       * The customer's EFFECTIVE limits and label, grant-aware.
+       *
+       * This is how "Ultimate" reaches the customer. The mobile profile, account and KYC screens
+       * previously read a hardcoded `TIER_DISPLAY[tier]` table, so a customer granted Ultimate saw
+       * "Tier 3 · Pro Tier / ₦2,000,000" — the tier default, not their actual limits. `limitsFor`
+       * with the grant returns `label: "Ultimate"` and the ₦5,000,000 figures for a granted
+       * customer, and the ordinary tier row for everyone else. The screens prefer this when present
+       * and fall back to their local table for an older app build.
+       *
+       * `balanceCap` is serialised as `null` when uncapped: JSON turns Infinity into null anyway,
+       * and null is what the client already reads as "No limit".
+       */
+      const effective = limitsFor({
+        tier: user.kycTier,
+        accountType: user.accountType,
+        premiumVip: premiumVipGrantFrom(user),
+      });
+
       res.json({
         ...safeUser,
+        effectiveLimits: {
+          label: effective.label,
+          perTransaction: effective.perTransaction,
+          daily: effective.daily,
+          balanceCap: Number.isFinite(effective.balanceCap) ? effective.balanceCap : null,
+        },
         isAccountLocked: isLocked,
         // Same instant as accountLockedUntil, named for what it actually gates.
         transfersRestrictedUntil: isLocked ? (user.accountLockedUntil ?? null) : null,
@@ -5157,18 +5182,20 @@ export async function registerRoutes(
       if (!wallet) wallet = await storage.createWallet(userId);
 
       if (parsed > 0) {
-        // KYC balance cap — admin cannot credit beyond tier limit
-        const [userRecord] = await db.select().from(users).where(eq(users.id, userId));
-        const kycTier: number = userRecord?.kycTier ?? 0;
-        // Cap comes from ../limits. This was a local ADMIN_BALANCE_CAPS table
-        // with a stray `?? 50_000` fallback, so an unrecognised tier silently
-        // got a 50k cap that matched no tier at all.
-        const balanceCap = getTierLimits(kycTier).balanceCap;
+        // Balance cap — admin cannot credit beyond the customer's ceiling.
+        /*
+         * Grant-aware, via the shared helper. This computed `getTierLimits(kycTier).balanceCap` —
+         * the tier figure alone — so an approved Ultimate customer (uncapped balance) was still
+         * held to the Tier 3 ceiling here, and the binding `capLimit` below had the same gap.
+         * `balanceCapForWallet` returns `undefined` when the customer is genuinely uncapped, so the
+         * pre-flight simply does not fire for them and the same value binds inside creditWallet.
+         */
+        const balanceCap = await balanceCapForWallet(db, wallet.id);
         const currentBalance = Number(wallet.balance);
-        if (currentBalance + parsed > balanceCap) {
+        if (balanceCap !== undefined && currentBalance + parsed > balanceCap) {
           const maxCredit = Math.max(0, balanceCap - currentBalance);
           { res.status(400).json({
-            message: `Credit would exceed user's KYC Tier ${kycTier} balance limit of ${formatLimit(balanceCap)}. ` +
+            message: `Credit would exceed the customer's balance limit of ${formatLimit(balanceCap)}. ` +
               `Current balance: ₦${currentBalance.toLocaleString("en-NG")}. Maximum credit allowed: ₦${maxCredit.toLocaleString("en-NG")}.`,
           }); return; }
         }
@@ -5184,7 +5211,8 @@ export async function registerRoutes(
           parsed,
           txNarrative,
           "credit",
-          { capLimit: balanceCapFor(kycTier) },
+          // The same grant-aware cap the pre-flight used; `undefined` means uncapped.
+          { capLimit: balanceCap },
         );
         await auditLog(req, "BALANCE_CREDIT", "user", userId, { amount: parsed, note: txNarrative });
         { res.json({ wallet: updated, transaction: tx }); return; }
@@ -14228,14 +14256,16 @@ export async function registerRoutes(
        * `SELECT ... WHERE note = <marker>` read.
        */
       const wallet = await getOrCreateWallet(userId);
-      const [capUser] = await db.select({ kycTier: users.kycTier }).from(users).where(eq(users.id, userId));
       const inboundFee = await computeInboundFee(amountNgn);
       const netCredit = koboToNumber(subKobo(toKobo(amountNgn), toKobo(inboundFee)));
 
       try {
         await storage.creditWallet(wallet.id, netCredit, noteTag, "card_funding", {
           gatewayReference: ref,
-          capLimit: balanceCapFor(capUser?.kycTier),
+          // Grant-aware cap: `balanceCapForWallet` honours an Ultimate customer's uncapped balance,
+          // where `balanceCapFor(kycTier)` capped them at the Tier 3 figure. See the same fix on the
+          // webhook credit path.
+          capLimit: await balanceCapForWallet(db, wallet.id),
         });
         /*
          * After creditWallet has committed, and not awaited. Gains push, which it
@@ -25503,8 +25533,9 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
        */
       const noteTag = creditNoteTag({ kind: "card_credit", provider: "flutterwave", reference });
       const wallet = await getOrCreateWallet(userId);
-      const [capUser] = await db.select({ kycTier: users.kycTier }).from(users).where(eq(users.id, userId));
-      const capLimit = balanceCapFor(capUser?.kycTier);
+      // Grant-aware, via the shared helper — an Ultimate customer's uncapped balance is honoured
+      // here too, not just on the debit path. Was `balanceCapFor(capUser?.kycTier)`.
+      const capLimit = await balanceCapForWallet(db, wallet.id);
 
       let result: { transaction?: { id: number }; wallet: { balance: string } };
       try {
@@ -25714,8 +25745,8 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
 
         const noteTag = creditNoteTag({ kind: "card_credit", provider: "flutterwave", reference });
         const wallet = await getOrCreateWallet(userId);
-        const [capUser] = await db.select({ kycTier: users.kycTier }).from(users).where(eq(users.id, userId));
-        const capLimit = balanceCapFor(capUser?.kycTier);
+        // Grant-aware, via the shared helper. Was `balanceCapFor(capUser?.kycTier)`.
+        const capLimit = await balanceCapForWallet(db, wallet.id);
 
         let credited: { transaction?: { id: number }; wallet: { balance: string } };
         try {
@@ -27660,11 +27691,23 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
         .limit(1);
 
       const [user] = await db
-        .select({ accountType: users.accountType, kycTier: users.kycTier })
+        .select({
+          accountType: users.accountType,
+          kycTier: users.kycTier,
+          // The grant, so a granted Ultimate customer sees their real limits here ("You are on
+          // {label} … {perTransaction}") rather than the Tier 3 "Pro Tier / ₦2,000,000".
+          premiumVipDailyNgn: users.premiumVipDailyNgn,
+          premiumVipPerTxnNgn: users.premiumVipPerTxnNgn,
+          premiumVipBalanceUncapped: users.premiumVipBalanceUncapped,
+        })
         .from(users)
         .where(eq(users.id, userId));
 
-      const effective = limitsFor({ tier: user?.kycTier, accountType: user?.accountType });
+      const effective = limitsFor({
+        tier: user?.kycTier,
+        accountType: user?.accountType,
+        premiumVip: user ? premiumVipGrantFrom(user) : null,
+      });
 
       res.json({
         accountType: normalizeAccountType(user?.accountType),

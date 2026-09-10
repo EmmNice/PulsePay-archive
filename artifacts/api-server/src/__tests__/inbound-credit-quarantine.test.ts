@@ -164,6 +164,13 @@ beforeAll(async () => {
       first_name text,
       last_name text,
       kyc_tier integer DEFAULT 2,
+      account_type text DEFAULT 'individual',
+      -- The Premium VIP (Ultimate) grant. The inbound-credit path resolves the balance cap via
+      -- balanceCapForWallet, which selects these, so their absence fails the query rather than the
+      -- behaviour under test. Mirrors lib/db users + migrate_limit_upgrade.ts.
+      premium_vip_daily_ngn numeric(14,2),
+      premium_vip_per_txn_ngn numeric(14,2),
+      premium_vip_balance_uncapped boolean NOT NULL DEFAULT false,
       onboarding_step text DEFAULT 'COMPLETE',
       -- Post No Debit. Mirrors migrate_pnd.ts. Present because the inbound credit path now
       -- reads it to decide whether to bank the money or hold it in escrow, so its absence

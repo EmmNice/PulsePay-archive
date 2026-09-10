@@ -3750,6 +3750,19 @@ export const limitUpgradeRequests = pgTable(
     /** The review queue. */
     statusIdx: index("limit_upgrade_requests_status_idx").on(t.status, t.submittedAt),
     userIdx: index("limit_upgrade_requests_user_idx").on(t.userId, t.submittedAt),
+    /*
+     * At most ONE open request per customer.
+     *
+     * This partial unique index is what `submitLimitUpgradeRequest` relies on: it inserts and
+     * catches the 23505 to answer ALREADY_PENDING, rather than reading-then-inserting (which races).
+     * It existed only in `migrate_limit_upgrade.ts` and was MISSING here — so an environment built
+     * from `drizzle push` rather than the migration silently lost the guarantee and allowed
+     * unlimited duplicate pending requests. Declared here so both paths produce the same schema, the
+     * same reason the CHECK constraints on other tables are duplicated in both places.
+     */
+    oneOpenIdx: uniqueIndex("limit_upgrade_requests_one_open_idx")
+      .on(t.userId)
+      .where(sql`status = 'PENDING_VIP_REVIEW'`),
   }),
 );
 

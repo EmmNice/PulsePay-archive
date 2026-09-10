@@ -89,7 +89,8 @@ function AccountScreen() {
   const { accountNumber } = useAccountNumber();
 
   const tier = (user?.kycTier ?? 0) as 0 | 1 | 2 | 3;
-  const tierLabel = TIER_DISPLAY[tier]?.label ?? `Tier ${tier}`;
+  // Grant-aware label ("Ultimate" for an approved customer), falling back to the local tier table.
+  const tierLabel = user?.effectiveLimits?.label ?? TIER_DISPLAY[tier]?.label ?? `Tier ${tier}`;
   const name = fullName(user ?? {});
 
   return (

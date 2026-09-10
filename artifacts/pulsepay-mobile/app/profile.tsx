@@ -115,7 +115,12 @@ function ProfileScreen() {
   const [error, setError] = useState<string | null>(null);
 
   const tier = (user?.kycTier ?? 0) as 0 | 1 | 2 | 3;
-  const tierLabel = TIER_DISPLAY[tier]?.label ?? `Tier ${tier}`;
+  /*
+   * Prefer the server's grant-aware label, so an approved Ultimate customer reads "Ultimate" rather
+   * than the hardcoded "Pro Tier". Falls back to the local tier table for an older app build that
+   * predates `effectiveLimits`. See `GET /api/auth/user`.
+   */
+  const tierLabel = user?.effectiveLimits?.label ?? TIER_DISPLAY[tier]?.label ?? `Tier ${tier}`;
   const name = fullName(user ?? {});
   const memberSince = memberSinceLabel(user?.createdAt);
 

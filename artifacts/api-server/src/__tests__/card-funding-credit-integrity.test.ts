@@ -196,14 +196,20 @@ describe("all three credit paths go through storage.creditWallet with a cap", ()
   const verify = handler('app.post("/api/wallet/fund-card/verify"');
   const callback = handler('app.get("/api/flutterwave/callback"');
 
-  it("fund-card/verify enforces the KYC balance cap", () => {
+  /*
+   * The cap is resolved by `balanceCapForWallet(db, wallet.id)`, not `balanceCapFor(kycTier)`.
+   * That is the grant-aware helper: it selects the customer's premium_vip_* columns and returns
+   * `undefined` (no ceiling) for an approved Ultimate customer, where the tier-only form capped
+   * them at the Tier 3 figure they no longer have. Same protection, now honouring the grant.
+   */
+  it("fund-card/verify enforces the balance cap (grant-aware)", () => {
     expect(verify).toContain("capLimit");
-    expect(verify).toContain("balanceCapFor(capUser?.kycTier)");
+    expect(verify).toContain("balanceCapForWallet(db, wallet.id)");
     expect(verify).toContain('err?.message === "CAP_EXCEEDED"');
   });
 
   it("the redirect callback enforces it too", () => {
-    expect(callback).toContain("balanceCapFor(capUser?.kycTier)");
+    expect(callback).toContain("balanceCapForWallet(db, wallet.id)");
     expect(callback).toContain('err?.message === "CAP_EXCEEDED"');
   });
 
