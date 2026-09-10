@@ -196,6 +196,14 @@ export type SecurityEventType =
    */
   | "card_balance_drift"
   /*
+   * WALLET_BALANCE_DRIFT — a wallet's stored balance disagrees with its own ledger: a
+   * continuity break in the running-balance snapshots, or a stored figure that is not where
+   * the chain ends. The wallet analogue of `card_balance_drift`, raised once per incident.
+   * `critical` when the wallet shows more than its records justify (unbacked, spendable),
+   * `high` otherwise — the ₦5,000 that vanished from wallet 1 is the high case.
+   */
+  | "wallet_balance_drift"
+  /*
    * The NSF cron refused to terminate a card because it still held a balance.
    *
    * High severity and not a warning: it means a customer is in arrears on a card that has their
@@ -757,6 +765,7 @@ export const SEVERITY_MAP: Record<SecurityEventType, Severity> = {
    * floor rather than the whole story.
    */
   card_balance_drift: "high",
+  wallet_balance_drift: "high",
   card_termination_blocked_balance: "high",
   /*
    * Medium, not high: a reveal is a legitimate, expected part of doing support work, and
