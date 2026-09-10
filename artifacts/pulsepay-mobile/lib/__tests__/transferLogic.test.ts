@@ -1,4 +1,6 @@
 import { describe, it, expect } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import {
   bankShortCode,
   beneficiaryDestination,
@@ -127,28 +129,83 @@ describe('maskAccountForDisplay', () => {
 });
 
 describe('validateTransferAmount', () => {
+  /*
+   * The server's real floor. Passed EXPLICITLY in every case below, because the parameter no
+   * longer has a default — it defaulted to 10 while the server refused anything under 100, and
+   * `send-external.tsx` never passed one. A ₦50 transfer therefore passed this check, opened the
+   * PIN sheet, and was refused by the server AFTER the customer had spent a PIN attempt (four
+   * wrong ones pause money-out for 24 hours).
+   *
+   * These tests previously omitted the argument and so asserted against the wrong floor while
+   * reading as though they proved the right one.
+   */
+  const MIN = 100;
+  const FEE = 50;
+
   it('accepts a valid amount within balance', () => {
-    expect(validateTransferAmount('5000', 20000)).toEqual({ ok: true });
+    expect(validateTransferAmount('5000', 20000, MIN)).toEqual({ ok: true });
   });
   it('rejects empty, zero and non-numbers', () => {
-    expect(validateTransferAmount('', 100).ok).toBe(false);
-    expect(validateTransferAmount('0', 100)).toMatchObject({ ok: false, code: 'not_a_number' });
-    expect(validateTransferAmount('abc', 100)).toMatchObject({ ok: false, code: 'not_a_number' });
+    expect(validateTransferAmount('', 100, MIN).ok).toBe(false);
+    expect(validateTransferAmount('0', 100, MIN)).toMatchObject({ ok: false, code: 'not_a_number' });
+    expect(validateTransferAmount('abc', 100, MIN)).toMatchObject({ ok: false, code: 'not_a_number' });
   });
   it('enforces the minimum, matching the server', () => {
-    expect(validateTransferAmount('5', 100)).toMatchObject({ ok: false, code: 'too_small' });
+    expect(validateTransferAmount('5', 100, MIN)).toMatchObject({ ok: false, code: 'too_small' });
+  });
+  it('refuses the ₦50 that reached the PIN pad in production', () => {
+    // The reported case: allowed by the old ₦10 default, refused by the server at ₦100.
+    const v = validateTransferAmount('50', 7085, MIN);
+    expect(v).toMatchObject({ ok: false, code: 'too_small' });
+    if (!v.ok) expect(v.message).toContain('₦100');
   });
   it('rejects more than two decimal places, matching the server', () => {
-    expect(validateTransferAmount('10.999', 100)).toMatchObject({ ok: false, code: 'too_precise' });
-    expect(validateTransferAmount('10.99', 100)).toEqual({ ok: true });
+    /*
+     * Both figures are ABOVE the ₦100 floor on purpose. `10.999` was used here before and now
+     * returns `too_small` instead — the floor is checked before the decimal rule — so the test
+     * would have passed for the wrong reason and stopped covering precision at all.
+     */
+    expect(validateTransferAmount('100.999', 5000, MIN)).toMatchObject({ ok: false, code: 'too_precise' });
+    expect(validateTransferAmount('100.99', 5000, MIN)).toEqual({ ok: true });
   });
   it('rejects more than the available balance', () => {
-    expect(validateTransferAmount('25000', 20000)).toMatchObject({ ok: false, code: 'insufficient' });
+    expect(validateTransferAmount('25000', 20000, MIN)).toMatchObject({ ok: false, code: 'insufficient' });
   });
   it('skips the balance check when balance is unknown', () => {
     // Balance not loaded yet must not block a legitimate amount — the server is the
     // real gate.
-    expect(validateTransferAmount('25000', null)).toEqual({ ok: true });
+    expect(validateTransferAmount('25000', null, MIN)).toEqual({ ok: true });
+  });
+
+  describe('the balance check covers the fee, not just the amount', () => {
+    it('refuses when amount fits but amount + fee does not', () => {
+      /*
+       * The second half of the same defect. ₦100 against a ₦120 balance passed — then the server
+       * needed ₦150 and refused for insufficient balance, again after the PIN.
+       */
+      const v = validateTransferAmount('100', 120, MIN, FEE);
+      expect(v).toMatchObject({ ok: false, code: 'insufficient' });
+      if (!v.ok) {
+        // The message must name the total and the fee, or the customer cannot act on it.
+        expect(v.message).toContain('150.00');
+        expect(v.message).toContain('50');
+      }
+    });
+
+    it('accepts when the balance covers amount + fee exactly', () => {
+      expect(validateTransferAmount('100', 150, MIN, FEE)).toEqual({ ok: true });
+    });
+
+    it('compares in kobo, so a customer is not refused their own balance', () => {
+      // `100.10 + 50` is 150.10000000000002 in float; a balance of exactly ₦150.10 must pass.
+      expect(validateTransferAmount('100.10', 150.1, MIN, FEE)).toEqual({ ok: true });
+    });
+
+    it('keeps the simpler message when there is genuinely no fee', () => {
+      const v = validateTransferAmount('25000', 20000, MIN, 0);
+      expect(v).toMatchObject({ ok: false, code: 'insufficient' });
+      if (!v.ok) expect(v.message).not.toContain('fee');
+    });
   });
 });
 
@@ -400,5 +457,95 @@ describe('where tapping a recipient goes', () => {
 
     expect(destination.pathname).toBe('/send-internal');
     expect(destination.params).toEqual({ account: '1100090640' });
+  });
+});
+
+
+
+/**
+ * The transfer screen states the terms BEFORE it asks for the PIN.
+ * ─────────────────────────────────────────────────────────────────────────────
+ * Source-level, because the property is about what the screen does before a network call and in
+ * which order — a rendering test would need the fee endpoint stubbed and would still not prove the
+ * PIN sheet is unreachable on an unknown fee.
+ *
+ * Three reported defects, one root cause: the customer authorised before being told the terms.
+ *
+ *   1. `{ label: 'Fee', value: 'Free' }` was hardcoded while a flat ₦50 was charged — ₦100
+ *      authorised, ₦150 debited.
+ *   2. The total was never shown, so the figure being authorised appeared nowhere.
+ *   3. `validateTransferAmount` was called without a minimum, taking its ₦10 default while the
+ *      server enforces ₦100 — so a ₦50 transfer reached the keypad and was refused after the PIN,
+ *      spending one of the four attempts that pause money-out for 24 hours.
+ */
+describe('send-external states the fee, the total and the floor before the PIN', () => {
+  const read = () =>
+    readFileSync(join(__dirname, '..', '..', 'app', 'send-external.tsx'), 'utf8');
+  /** Comments quote the old code to explain it; only code can break the rule. */
+  const codeOnly = (s: string) =>
+    s
+      .replace(/\{\/\*[\s\S]*?\*\/\}/g, ' ')
+      .replace(/\/\*[\s\S]*?\*\//g, ' ')
+      .replace(/(^|[^:])\/\/.*$/gm, '$1');
+
+  it('no longer hardcodes a "Free" fee row', () => {
+    // The exact string that lied. `lib/utilityFee.ts` documents the same fix for cable and
+    // electricity; this screen kept the bug.
+    expect(codeOnly(read())).not.toMatch(/label:\s*'Fee',\s*value:\s*'Free'/);
+  });
+
+  it('asks the server what the transfer costs', () => {
+    const code = codeOnly(read());
+    expect(code).toContain('/api/pricing/fee-preview');
+    // Never cached — an operator can change the fee tiers with no redeploy.
+    expect(code).toMatch(/staleTime:\s*0/);
+  });
+
+  it('shows the fee and the total from the quote, not from a literal', () => {
+    const code = codeOnly(read());
+    expect(code).toMatch(/feeQuote\.fee/);
+    expect(code).toMatch(/feeQuote\.total/);
+    expect(code).toMatch(/Total to be debited/);
+  });
+
+  it('passes the SERVER floor and the SERVER fee into validation', () => {
+    /*
+     * The whole point. A call with two arguments takes the removed default and re-creates the
+     * ₦10-versus-₦100 disagreement.
+     */
+    const code = codeOnly(read());
+    expect(code).toMatch(
+      /validateTransferAmount\(\s*amount,\s*availableBalance,\s*feeQuote\.minimumTransferNgn,\s*feeQuote\.fee,?\s*\)/,
+    );
+    expect(code, 'a two-argument call would silently take the old default').not.toMatch(
+      /validateTransferAmount\(amount,\s*availableBalance\)/,
+    );
+  });
+
+  it('refuses to open the PIN sheet before the fee is known', () => {
+    /*
+     * Ordering is the safety property: both guards must sit BEFORE `setReviewOpen(true)`, which is
+     * what puts the keypad on screen. Asking somebody to authorise a debit whose size we cannot
+     * state is the defect being fixed.
+     */
+    const code = codeOnly(read());
+    const errAt = code.indexOf('feeQuoteQ.isError');
+    const missingAt = code.indexOf('if (!feeQuote)');
+    const openAt = code.indexOf('setReviewOpen(true)');
+    expect(errAt, 'no guard for a failed fee lookup').toBeGreaterThan(-1);
+    expect(missingAt, 'no guard for an unloaded fee').toBeGreaterThan(-1);
+    expect(openAt).toBeGreaterThan(-1);
+    expect(errAt).toBeLessThan(openAt);
+    expect(missingAt).toBeLessThan(openAt);
+  });
+
+  it('does not hardcode the minimum in the bundle', () => {
+    /*
+     * The floor is operator-adjacent server policy. A literal here would be a second source of
+     * truth that disagrees the moment the server changes — which is exactly how the ₦10 default
+     * survived unnoticed.
+     */
+    const code = codeOnly(read());
+    expect(code).not.toMatch(/minimumTransferNgn\s*[:=]\s*\d+/);
   });
 });

@@ -257,6 +257,41 @@ export default function SendExternalScreen() {
   const availableBalance = parseAmount(walletQ.data?.balance);
 
   /*
+   * ── WHAT THIS TRANSFER ACTUALLY COSTS, FROM THE SERVER ──────────────────────
+   *
+   * The confirm sheet used to state `{ label: 'Fee', value: 'Free' }` as a hardcoded string while
+   * the server charged a flat ₦50 from `admin_pricing_tiers`. A customer authorised ₦100 and ₦150
+   * left their wallet. `lib/utilityFee.ts` documents this exact bug being fixed for cable and
+   * electricity — "was hardcoded and therefore said 'Free' while a fee was being charged" — and a
+   * test forbids it on those screens. This screen, the one that moves the most money, kept it.
+   *
+   * `GET /api/pricing/fee-preview` already existed and nothing called it. It reports the fee, the
+   * total, and the minimum the server will enforce. Read from the server rather than compiled in,
+   * because an operator can change the fee tiers at any time with no redeploy — a figure in the
+   * bundle would be a second source of truth that silently disagrees with the debit.
+   *
+   * `previewTransferFee` does NOT consume a free-transfer token, so asking is safe to repeat.
+   */
+  const quotedAmount = parseAmount(amount);
+  const feeQuoteQ = useQuery({
+    queryKey: ['transfer-fee-preview', quotedAmount],
+    queryFn: () =>
+      api.get<{ fee: number; total: number; minimumTransferNgn: number; belowMinimum: boolean }>(
+        `/api/pricing/fee-preview?amount=${encodeURIComponent(String(quotedAmount))}`,
+      ),
+    // Only once there is a real amount to price. Typing "1" must not fire a request per keystroke
+    // against an amount the customer is halfway through.
+    enabled: typeof quotedAmount === 'number' && quotedAmount > 0,
+    /*
+     * `staleTime: 0` — the operator can change the fee at any moment, and a cached quote would
+     * show a figure the server will not honour. Same reasoning as the card FX quote.
+     */
+    staleTime: 0,
+    retry: 1,
+  });
+  const feeQuote = feeQuoteQ.data ?? null;
+
+  /*
    * The typed amount, spelled out. Null while there is nothing worth saying, which renders as
    * no line at all rather than "Zero naira" under a field being typed into.
    */
@@ -459,10 +494,37 @@ export default function SendExternalScreen() {
       setError('We could not confirm this account. Check the number and bank.');
       return;
     }
-    // Catch bad amounts on the form, not after the PIN. Mirrors the server's floor
-    // and two-decimal rule, and adds a balance check so "more than you have" is said
-    // here rather than surfacing as a failed transfer.
-    const amountCheck = validateTransferAmount(amount, availableBalance);
+    /*
+     * ── NOTHING IS AUTHORISED UNTIL THE TERMS ARE KNOWN ────────────────────────
+     *
+     * The PIN sheet does not open until the server has told us the fee, the total and the floor.
+     *
+     * Refusing to proceed on an unknown fee is the whole point: asking somebody to authorise a
+     * debit whose size we cannot state is what produced "Fee — Free" against a ₦150 debit. The
+     * previous code validated against a ₦10 client-side default while the server enforced ₦100, so
+     * a ₦50 transfer reached the keypad and was refused after the PIN — spending one of the four
+     * attempts that pause money-out for 24 hours.
+     */
+    if (feeQuoteQ.isError) {
+      setError('We could not confirm the transfer fee just now. Check your connection and try again.');
+      return;
+    }
+    if (!feeQuote) {
+      setError('Confirming the fee — one moment.');
+      return;
+    }
+
+    /*
+     * The SERVER's floor and the SERVER's fee, so the form refuses exactly what the route would
+     * refuse. `validateTransferAmount` no longer has a default minimum precisely so this cannot
+     * silently drift again.
+     */
+    const amountCheck = validateTransferAmount(
+      amount,
+      availableBalance,
+      feeQuote.minimumTransferNgn,
+      feeQuote.fee,
+    );
     if (!amountCheck.ok) {
       setError(amountCheck.message);
       return;
@@ -1476,7 +1538,26 @@ export default function SendExternalScreen() {
           { label: 'Bank', value: bankName || '—' },
           { label: 'Account', value: accountNumber },
           ...(narration ? [{ label: 'Narration', value: narration }] : []),
-          { label: 'Fee', value: 'Free', muted: true },
+          /*
+           * The REAL fee and the REAL total, from the server.
+           *
+           * This row read `{ label: 'Fee', value: 'Free' }` — a hardcoded string — while a flat ₦50
+           * was charged. The customer authorised ₦100 and ₦150 left. "Free" is only printed when
+           * the server actually reports a zero fee, which is a real case (a free-transfer token),
+           * and is then the truth rather than a decoration.
+           *
+           * The TOTAL is stated as its own row because it is the figure being authorised. Showing
+           * an amount and a fee and leaving the customer to add them is how a ₦150 debit gets
+           * approved by somebody who read ₦100 — the sheet must name what leaves the wallet.
+           */
+          {
+            label: 'Fee',
+            value: feeQuote ? (feeQuote.fee > 0 ? formatNaira(feeQuote.fee) : 'Free') : '—',
+            muted: !feeQuote || feeQuote.fee === 0,
+          },
+          ...(feeQuote && feeQuote.fee > 0
+            ? [{ label: 'Total to be debited', value: formatNaira(feeQuote.total) }]
+            : []),
         ]}
         sourceBalance={availableBalance ?? undefined}
       />

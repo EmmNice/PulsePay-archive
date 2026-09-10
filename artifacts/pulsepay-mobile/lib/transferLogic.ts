@@ -234,10 +234,40 @@ export type AmountError =
  * turns a round-trip rejection into instant feedback, it does not replace the
  * server check.
  */
+/**
+ * @param minNgn   The floor, as reported by the SERVER. Required — see below.
+ * @param feeNgn   The fee the server will add, so the balance check covers what actually leaves.
+ *
+ * ## Why `minNgn` no longer has a default
+ *
+ * It defaulted to `10` while the server refuses anything under `₦100`, and
+ * `send-external.tsx` called this without passing one. So a ₦50 transfer passed here, the PIN
+ * sheet opened, the customer typed their transfer PIN, and only then did the server answer
+ * "Minimum transfer amount is ₦100". The comment at that call site claimed it "mirrors the
+ * server's floor"; it mirrored a number ten times smaller.
+ *
+ * A PIN entry is not free. Four wrong transaction PINs pause money-out for 24 hours, so a floor
+ * the client gets wrong spends the customer's attempt budget on a transfer that could never have
+ * succeeded. The card funding screen carries a comment about this exact hazard after the same bug
+ * was fixed there.
+ *
+ * There is no safe default: `10` disagreed with the server, and hardcoding `100` would put a
+ * second copy of an operator-changeable rule in a shipped bundle. So callers must pass the figure
+ * the server reported, and a caller that has not got it yet must not call this at all — it must
+ * wait, rather than validate against a guess.
+ *
+ * ## Why the balance check includes the fee
+ *
+ * It compared `value > availableBalance`, but what leaves the wallet is `value + fee`. A customer
+ * with ₦120 sending ₦100 passed here and was then refused by the server for insufficient balance
+ * — authorise first, refuse after, exactly like the floor. Compared in exact kobo, because this
+ * decides whether a customer is allowed to proceed and a rounding artefact must not.
+ */
 export function validateTransferAmount(
   raw: string,
   availableBalance: number | null | undefined,
-  minNgn = 10,
+  minNgn: number,
+  feeNgn = 0,
 ): AmountError {
   const trimmed = (raw ?? "").trim();
   if (!trimmed) return { ok: false, code: "empty", message: "Enter an amount." };
@@ -253,12 +283,34 @@ export function validateTransferAmount(
   if (decimals > 2) {
     return { ok: false, code: "too_precise", message: "Enter naira and kobo — at most two decimal places." };
   }
-  if (typeof availableBalance === "number" && value > availableBalance) {
-    return {
-      ok: false,
-      code: "insufficient",
-      message: `That is more than your balance of ₦${availableBalance.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}.`,
-    };
+  if (typeof availableBalance === "number") {
+    // Kobo integers: `100.10 + 50` in float is 150.10000000000002, and a customer holding exactly
+    // ₦150.10 must not be refused their own balance.
+    const needKobo = Math.round(value * 100) + Math.round(feeNgn * 100);
+    const haveKobo = Math.round(availableBalance * 100);
+    if (needKobo > haveKobo) {
+      const need = (needKobo / 100).toLocaleString("en-NG", {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2,
+      });
+      const have = availableBalance.toLocaleString("en-NG", {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2,
+      });
+      return {
+        ok: false,
+        code: "insufficient",
+        /*
+         * Names the TOTAL, not the amount. "That is more than your balance of ₦120.00" is
+         * bewildering when you typed ₦100 and hold ₦120 — the missing ₦50 is the fee, and the
+         * sentence has to say so or the customer cannot act on it.
+         */
+        message:
+          feeNgn > 0
+            ? `This costs ₦${need} including the ₦${feeNgn.toLocaleString("en-NG")} fee, which is more than your balance of ₦${have}.`
+            : `That is more than your balance of ₦${have}.`,
+      };
+    }
   }
   return { ok: true };
 }
