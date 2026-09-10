@@ -117,32 +117,42 @@ describe("every security-class email uses it", () => {
 /* ── The masthead ──────────────────────────────────────────────────────────────── */
 
 describe("the masthead needs nothing to load", () => {
-  const email = code("email.ts");
+  /*
+   * ── NOW READ FROM `email/components.ts` ────────────────────────────────────────
+   *
+   * The lock-up moved there with the rest of the design system, and was renamed `lockup` — it was
+   * only ever called by the shell, so leaving a copy in `email.ts` would have been a dead second
+   * masthead waiting to diverge. The assertions are unchanged in substance; only the file and the
+   * palette identifier differ, since `components.ts` imports `EMAIL_BRAND` directly rather than
+   * through `email.ts`'s local `BRAND` alias.
+   */
+  const components = code("email/components.ts");
+  const lockup = (() => {
+    const at = components.indexOf("function lockup");
+    expect(at, "the masthead lock-up is not where this test expects it").toBeGreaterThan(-1);
+    return components.slice(at, components.indexOf("\n}", at));
+  })();
 
   it("renders no remote image", () => {
     /*
      * The whole point. A blocked image left the masthead with a gap, and `alt=""` — correct
      * for avoiding a duplicated wordmark — meant there was not even a fallback word.
      */
-    const at = email.indexOf("function emailLockup");
-    const body = email.slice(at, email.indexOf("\n}", at));
-    expect(body).not.toContain("<img");
-    expect(body).not.toContain("BRAND_MARK_URL");
+    expect(lockup).not.toContain("<img");
+    expect(lockup).not.toContain("BRAND_MARK_URL");
+    // And the constant itself is gone from the layer, not merely unreferenced here.
+    expect(code("email.ts")).not.toContain('const BRAND_MARK_URL =');
   });
 
   it("is the brand coral, set in type", () => {
-    const at = email.indexOf("function emailLockup");
-    const body = email.slice(at, email.indexOf("\n}", at));
-    expect(body).toContain("BRAND.coral");
-    expect(body).toContain("PulsePay");
+    expect(lockup).toContain("EMAIL_BRAND.coral");
+    expect(lockup).toContain("PulsePay");
   });
 
   it("sets the colour as a bgcolor ATTRIBUTE as well as a style", () => {
     // Outlook renders through Word, which drops `background` on a table cell. Every filled
     // surface in these templates carries both for that reason.
-    const at = email.indexOf("function emailLockup");
-    const body = email.slice(at, email.indexOf("\n}", at));
-    expect(body).toMatch(/bgcolor="\$\{BRAND\.coral\}"/);
+    expect(lockup).toMatch(/bgcolor="\$\{EMAIL_BRAND\.coral\}"/);
   });
 });
 

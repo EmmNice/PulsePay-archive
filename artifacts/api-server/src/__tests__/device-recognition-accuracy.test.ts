@@ -290,9 +290,20 @@ describe("the CBN ceiling follows the reason the challenge was issued", () => {
     );
     expect(template).toContain("cbnCeiling");
     expect(template).toMatch(/const cbnNotice = cbnCeiling/);
-    // The notice text must live inside the conditional, not in the always-rendered body.
+    /*
+     * The notice text must live inside the conditional, not in the always-rendered body — telling
+     * somebody their account is about to be limited when it is not is the same error as not telling
+     * them when it is.
+     *
+     * Matched case-INSENSITIVELY on the wording, and on the ₦20,000 figure that is the substance of
+     * the notice. The email was rebuilt on the shared design system and the panel's title moved to
+     * sentence case ("CBN regulatory notice") along with every other heading in the layer, which broke
+     * an exact-case match on a claim that was never about capitalisation. The figure is the part a
+     * customer needs and the part that must not drift.
+     */
     const afterNotice = template.slice(template.indexOf("const cbnNotice"));
-    expect(afterNotice).toContain("CBN Regulatory Notice");
+    expect(afterNotice).toMatch(/CBN regulatory notice/i);
+    expect(afterNotice).toContain("20,000");
   });
 });
 

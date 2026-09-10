@@ -31,17 +31,70 @@ import { describe, it, expect } from "vitest";
 import fs from "node:fs";
 import path from "node:path";
 
-const EMAIL = fs.readFileSync(path.resolve(__dirname, "..", "email.ts"), "utf8");
+/**
+ * ── THE SWEEP NOW COVERS THE WHOLE EMAIL LAYER, NOT JUST `email.ts` ─────────────
+ *
+ * It read exactly one file. That was adequate while every template lived in `email.ts`, and it had
+ * two consequences — one that arrived with the design system, and one that had been live for a while
+ * and is the reason this list is now explicit.
+ *
+ * The design-system change moved the shared footer into `email/components.ts`, so the two footer
+ * assertions below started failing against strings that had not been deleted, only relocated.
+ *
+ * The pre-existing one is worse. **Three customer-facing anchors pointing into the product were
+ * already in the tree and this test could not see them**, because they are not in `email.ts`:
+ *
+ *   • `device-auth.ts` — the new-device verification OTP, the single most phishing-sensitive message
+ *     PulsePay sends, carried `<a href="https://pulsepay.com.ng/support">Contact support
+ *     immediately</a>`. An email that says "somebody signed in from a new device, click here" is the
+ *     exact shape of the attack the no-links rule exists to make recognisable.
+ *   • `support/notify.ts` — the customer ticket acknowledgement, same link.
+ *
+ * A policy enforced over one file out of five is not enforced; it just looks it. Every module that
+ * renders customer-facing email HTML is listed here, and adding a new one without listing it is
+ * caught by the vacuity guard at the end.
+ */
+const LAYER = [
+  "email.ts",
+  "email/components.ts",
+  "email/theme.ts",
+  "device-auth.ts",
+  "support/notify.ts",
+] as const;
 
-/** Comments stripped — this file's own docblocks quote the markup they replaced. */
-const CODE = EMAIL.replace(/\/\*[\s\S]*?\*\//g, "")
-  .replace(/^\s*\/\/.*$/gm, "")
-  .replace(/<!--[\s\S]*?-->/g, "");
+/**
+ * The one permitted product link, and why it is not an exception to the spirit.
+ *
+ * `support/notify.ts` also sends an ESCALATION email to the support team's own mailbox — staff, not
+ * customers — and it links to the admin queue. The rule protects account holders from being trained
+ * to click links in mail claiming to be from PulsePay; an operator opening their own console from an
+ * internal alert is not that. Pinned exactly, so widening it is a visible edit.
+ */
+const ALLOWED_INTERNAL_LINKS = ["https://pulsepay.com.ng/admin"] as const;
+
+/** Comments stripped — these files' own docblocks quote the markup they replaced. */
+function stripComments(source: string): string {
+  return source
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .replace(/^\s*\/\/.*$/gm, "")
+    .replace(/<!--[\s\S]*?-->/g, "");
+}
+
+const SOURCES = LAYER.map((rel) => ({
+  file: rel,
+  code: stripComments(fs.readFileSync(path.resolve(__dirname, "..", rel), "utf8")),
+}));
+
+/** The whole layer as one string, for the "does this phrase exist anywhere" assertions. */
+const CODE = SOURCES.map((s) => s.code).join("\n");
 
 describe("no email links into the web app or the mobile app", () => {
   it("contains no anchor pointing at pulsepay.com.ng", () => {
-    const offenders = [...CODE.matchAll(/<a href="(https:\/\/pulsepay\.com\.ng[^"]*)"/g)].map(
-      (m) => m[1],
+    const offenders = SOURCES.flatMap(({ file, code }) =>
+      [...code.matchAll(/<a href="(https:\/\/pulsepay\.com\.ng[^"]*)"/g)]
+        .map((m) => m[1]!)
+        .filter((href) => !ALLOWED_INTERNAL_LINKS.includes(href as (typeof ALLOWED_INTERNAL_LINKS)[number]))
+        .map((href) => `${file}: ${href}`),
     );
     expect(
       offenders,
@@ -78,24 +131,68 @@ describe("no email links into the web app or the mobile app", () => {
 });
 
 describe("the two functional links survive, and only those", () => {
-  it("password reset still carries its link", () => {
-    // Without it the email cannot do the one thing it exists for.
-    expect(CODE).toContain('<a href="${resetLink}"');
+  /*
+   * ── WAS A SOURCE GREP FOR `<a href="${resetLink}"`; NOW A RENDER ─────────────
+   *
+   * Both templates now build their anchor with the shared `button()` component, so the literal
+   * markup these two assertions matched no longer appears in `email.ts` — the href arrives as a
+   * parameter. The property under test never was "this file contains that string"; it is "these two
+   * emails still carry the link they exist to deliver", and a password-reset email that renders
+   * without its link is a customer who cannot get back into their account.
+   *
+   * Rendering also checks something the grep could not: that the URL survives INTO the anchor's
+   * href, rather than being escaped or dropped by the component.
+   */
+  it("password reset still carries its link", async () => {
+    const { passwordResetEmailHtml } = await import("../email.js");
+    const html = passwordResetEmailHtml("Ada", "https://pulsepay.com.ng/reset?token=t0ken");
+    expect(html).toContain('<a href="https://pulsepay.com.ng/reset?token=t0ken"');
   });
 
-  it("the admin invitation still carries its link", () => {
-    expect(CODE).toContain('<a href="${inviteLink}"');
+  it("the admin invitation still carries its link", async () => {
+    const { adminInviteEmailHtml } = await import("../email.js");
+    const html = adminInviteEmailHtml({
+      inviterName: "Emmanuel N.",
+      email: "ops@pulsepay.com.ng",
+      role: "admin",
+      inviteLink: "https://pulsepay.com.ng/admin/accept?token=t0ken",
+      expiresIn: "48 hours",
+    });
+    expect(html).toContain('<a href="https://pulsepay.com.ng/admin/accept?token=t0ken"');
   });
 
   it("every other anchor is a mailto", () => {
     /*
      * The complete inventory. A `mailto:` opens a mail client, not a browser, and the
      * address is the one the customer would reply to anyway.
+     *
+     * ── THE THREE INTERPOLATED FORMS, AND WHY EACH IS PERMITTED ─────────────────
+     *
+     * `${href}` is the parameter of the `button` / `secondaryButton` PRIMITIVES in
+     * `components.ts`. A primitive that renders an anchor has to accept a target, so it cannot be
+     * pinned to a literal here — and that is exactly why the component's own docblock says it is the
+     * easiest way to add a product link by accident. The policy is enforced on the CALL SITES
+     * instead, by the `https://pulsepay.com.ng` sweep at the top of this file, which now reads every
+     * file in the layer. Neither primitive is currently called with a product URL, and that sweep is
+     * what would notice.
+     *
+     * `${unsubscribeMailto}` is the shared footer's optional unsubscribe, only ever passed a
+     * `mailto:` — `broadcast.ts`'s `unsubscribeAddress()` is an address, not a URL. The body of a
+     * broadcast deliberately carries no https unsubscribe even though the `List-Unsubscribe` HEADER
+     * may: the header is consumed by the mail client's own chrome, so it teaches no click habit.
      */
-    const hrefs = [...CODE.matchAll(/<a href="([^"]*)"/g)].map((m) => m[1]!);
-    const unexpected = hrefs.filter(
-      (h) => !h.startsWith("mailto:") && h !== "${resetLink}" && h !== "${inviteLink}",
+    const ALLOWED_INTERPOLATIONS = ["${resetLink}", "${inviteLink}", "${href}", "${unsubscribeMailto}"];
+    const hrefs = SOURCES.flatMap(({ file, code }) =>
+      [...code.matchAll(/<a href="([^"]*)"/g)].map((m) => ({ file, href: m[1]! })),
     );
+    const unexpected = hrefs
+      .filter(
+        ({ href }) =>
+          !href.startsWith("mailto:") &&
+          !ALLOWED_INTERPOLATIONS.includes(href) &&
+          !ALLOWED_INTERNAL_LINKS.includes(href as (typeof ALLOWED_INTERNAL_LINKS)[number]),
+      )
+      .map(({ file, href }) => `${file}: ${href}`);
     expect(unexpected, `unexpected link targets: ${unexpected.join(", ")}`).toEqual([]);
   });
 

@@ -29,6 +29,16 @@ import { eq } from "drizzle-orm";
 import { notifications, supportTicketMessages, users } from "@workspace/db";
 import { db } from "../db";
 import { sendEmail, EMAIL_BRAND } from "../email";
+import {
+  escapeHtml,
+  headline,
+  infoRow,
+  infoTable,
+  notice,
+  paragraph,
+  section,
+  shell as emailShell,
+} from "../email/components.js";
 import { emailConfig } from "../email/config";
 import { lastOutboundMessageId } from "./threading";
 import { slaFor, customerSlaMessage } from "./sla";
@@ -49,24 +59,56 @@ export interface NotifiableTicket {
   firstRespondedAt?: Date | string | null;
 }
 
-/** Wrap support copy in the house email shell without importing the whole template set. */
+/**
+ * Wrap support copy in the house email shell.
+ * ─────────────────────────────────────────────────────────────────────────────
+ * ## Rebuilt on the shared design system
+ *
+ * The comment this replaces said "without importing the whole template set", and that instinct is
+ * what produced a third parallel design: its own `-apple-system` font stack, its own `max-width:560px`
+ * (a third width, alongside 520px and 540px elsewhere), an `<h2>` where every other email uses an
+ * `h1`, `#111827` for a headline where the palette says `#151A21`, no masthead, no preheader, and its
+ * own footer with no anti-phishing line matching the rest.
+ *
+ * It also carried `<a href="https://pulsepay.com.ng/support">`, which the no-links policy forbids and
+ * which the policy test could not see because it only read `email.ts`. The route to a human in a
+ * support email is the reply itself — these are the one email family that sets a real `Reply-To`, so
+ * the customer can simply answer it. Pointing them at a web page was worse than the mailto it now is.
+ *
+ * The signature is unchanged so the four call sites are untouched.
+ *
+ * @param bodyHtml PRE-BUILT markup. The callers assemble paragraphs and a quoted excerpt, and they
+ *   are responsible for escaping what they interpolate — which they now do.
+ */
 function shell(title: string, bodyHtml: string, reference: string): string {
-  return `
-    <div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;max-width:560px;margin:0 auto;color:#111827">
-      <h2 style="font-size:18px;margin:0 0 12px">${title}</h2>
-      ${bodyHtml}
-      <div style="margin:20px 0;padding:12px 14px;background:#F3F4F6;border-radius:10px">
-        <p style="margin:0;font-size:13px;color:#6B7280">Your reference</p>
-        <p style="margin:2px 0 0;font-size:16px;font-weight:700;letter-spacing:0.5px">${reference}</p>
-      </div>
-      <p style="font-size:13px;color:#6B7280;margin:16px 0 0">
-        You can follow this case any time at
-        <a href="https://pulsepay.com.ng/support" style="color:${EMAIL_BRAND.coralInk}">pulsepay.com.ng/support</a>.
-      </p>
-      <p style="font-size:12px;color:#9CA3AF;margin:14px 0 0">
-        PulsePay staff will never ask for your PIN, password or one-time codes.
-      </p>
-    </div>`;
+  return emailShell(
+    section(
+      headline(title) +
+        bodyHtml +
+        infoTable(infoRow("Your reference", reference, { mono: true })) +
+        paragraph(
+          `Just reply to this email to add to your case. PulsePay staff will never ask for your PIN, ` +
+            `password or one-time codes.`,
+        ),
+    ),
+    { preheader: `${title} — case ${reference}` },
+  );
+}
+
+/**
+ * A quoted excerpt: an agent's reply, a question, a resolution.
+ *
+ * One component for what were three hand-written `<blockquote>`s with three different accent colours
+ * (`coral`, `#F59E0B`, `#10B981`) and three different backgrounds. The tone now comes from the shared
+ * `TONE` set, so a "we need something from you" quote is the same amber as every other caution in the
+ * product.
+ *
+ * ESCAPES its content, which the `<blockquote>`s did not. The text here is an agent's typed reply and
+ * the customer's own ticket subject — a reply containing `<` used to corrupt the message from that
+ * point on.
+ */
+function quoted(text: string, tone: "neutral" | "caution" | "positive"): string {
+  return notice(tone, text);
 }
 
 async function recipient(ticket: NotifiableTicket): Promise<{ email: string | null; name: string }> {
@@ -224,9 +266,9 @@ export async function notifyAgentReply(ticket: NotifiableTicket, preview: string
     `PulsePay — an update on your case (${ticket.reference})`,
     shell(
       title,
-      `<p style="font-size:14px;line-height:1.6">Hi ${(await recipient(ticket)).name},</p>
-       <p style="font-size:14px;line-height:1.6">We've replied to your case about "${ticket.subject}":</p>
-       <blockquote style="margin:12px 0;padding:10px 14px;border-left:3px solid ${EMAIL_BRAND.coral};background:#F9FAFB;font-size:14px;line-height:1.6">${trimmed}</blockquote>`,
+      paragraph(`Hi ${(await recipient(ticket)).name},`) +
+        paragraph(`We have replied to your case about "${ticket.subject}":`) +
+        quoted(trimmed, "neutral"),
       ticket.reference,
     ),
   );
@@ -246,9 +288,9 @@ export async function notifyInformationRequested(ticket: NotifiableTicket, ask: 
     `PulsePay — action needed on your case (${ticket.reference})`,
     shell(
       title,
-      `<p style="font-size:14px;line-height:1.6">Hi ${(await recipient(ticket)).name},</p>
-       <p style="font-size:14px;line-height:1.6">We can't move your case forward until we hear back from you:</p>
-       <blockquote style="margin:12px 0;padding:10px 14px;border-left:3px solid #F59E0B;background:#FFFBEB;font-size:14px;line-height:1.6">${ask}</blockquote>`,
+      paragraph(`Hi ${(await recipient(ticket)).name},`) +
+        paragraph(`We cannot move your case forward until we hear back from you:`) +
+        quoted(ask, "caution"),
       ticket.reference,
     ),
   );
@@ -269,11 +311,20 @@ export async function notifyResolved(
   const title = "Your case has been resolved";
   await inApp(ticket, title, `${ticket.reference}: ${resolution.slice(0, 160)}`);
 
+  /*
+   * The refunded amount is stated when there is one, and stated as an amount.
+   *
+   * `html: true` here carries only `<strong>` around a number this function formatted itself — no
+   * customer- or agent-supplied text reaches it, which is the condition for using that flag.
+   */
   const refundLine =
     refund?.issued && refund.amount
-      ? `<p style="font-size:14px;line-height:1.6"><strong>₦${Number(refund.amount).toLocaleString("en-NG", { minimumFractionDigits: 2 })}</strong> has been returned to your wallet.</p>`
+      ? paragraph(
+          `<strong>₦${Number(refund.amount).toLocaleString("en-NG", { minimumFractionDigits: 2 })}</strong> has been returned to your wallet.`,
+          { html: true },
+        )
       : refund?.issued
-        ? `<p style="font-size:14px;line-height:1.6">A refund has been issued to your wallet.</p>`
+        ? paragraph("A refund has been issued to your wallet.")
         : "";
 
   await email(
@@ -281,11 +332,15 @@ export async function notifyResolved(
     `PulsePay — your case is resolved (${ticket.reference})`,
     shell(
       title,
-      `<p style="font-size:14px;line-height:1.6">Hi ${(await recipient(ticket)).name},</p>
-       <p style="font-size:14px;line-height:1.6">Here's what we found on "${ticket.subject}":</p>
-       <blockquote style="margin:12px 0;padding:10px 14px;border-left:3px solid #10B981;background:#ECFDF5;font-size:14px;line-height:1.6">${resolution}</blockquote>
-       ${refundLine}
-       <p style="font-size:14px;line-height:1.6">If this isn't right, open the case and choose <strong>Still not resolved</strong> — it goes straight back to our team.</p>`,
+      paragraph(`Hi ${(await recipient(ticket)).name},`) +
+        paragraph(`Here is what we found on "${ticket.subject}":`) +
+        quoted(resolution, "positive") +
+        refundLine +
+        paragraph(
+          `If this is not right, open the case and choose <strong>Still not resolved</strong> — it goes ` +
+            `straight back to our team.`,
+          { html: true },
+        ),
       ticket.reference,
     ),
   );

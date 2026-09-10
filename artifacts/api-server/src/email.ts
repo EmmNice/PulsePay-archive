@@ -26,6 +26,30 @@
  */
 import { maskAccountNumber } from "./piiMask.js";
 import { isNotABankName } from "./transfers/bankName.js";
+/*
+ * The design system. Templates in this file compose these rather than opening tables and choosing
+ * paddings — see the docblock at the top of `email/components.ts` for the four defects that motivated
+ * it (nothing responsive, `inline-flex` in nine templates, no button primitive, eleven ad-hoc panel
+ * palettes for four semantic states).
+ */
+import { EMAIL_BRAND as EMAIL_BRAND_TOKENS, type ToneName } from "./email/theme.js";
+import {
+  amountPanel,
+  button as ctaButton,
+  closingNote,
+  codePanel,
+  escapeHtml as escapeHtmlShared,
+  headline,
+  infoRow,
+  lede,
+  notice,
+  paragraph,
+  pill,
+  pillRow,
+  section,
+  securityNotice,
+  shell,
+} from "./email/components.js";
 import { formatMoney } from "./moneyFormat.js";
 
 export {
@@ -71,178 +95,80 @@ export type { OutboundEmail, SendResult } from "./email/types";
  * purple masthead with a different wordmark. A module that cannot import the palette writes
  * its own hexes, and the next retheme misses it exactly as this one did.
  */
-export const EMAIL_BRAND = {
-  /** #D86552 — Pulse Coral, the brand colour. */
-  coral: "#D86552",
-  /** Deeper coral, for text on a light surface where the brand colour is too pale. */
-  coralInk: "#B44430",
-  /** The masthead gradient's far end. Deep ink, not black. */
-  ink: "#151A21",
-  /** Warm page canvas, mirroring --background. */
-  canvas: "#FFF6F5",
-  /** Warm tint for panels, mirroring --primary-surface. */
-  surface: "#FBE8E5",
-  /** Warm border, mirroring --border. */
-  line: "#E7CAC5",
-  /**
-   * Coral lightened for a DARK surface.
-   *
-   * `coral` and `coralInk` are both tuned for the light card and neither is legible on the
-   * near-black panels two emails use — the admin OTP and the inline admin page. Those two
-   * previously reached for periwinkle `#818CF8` from the retired palette for exactly this
-   * reason: the brand had no on-dark variant, so they invented one off-brand.
-   */
-  coralOnDark: "#F0A090",
-} as const;
+/*
+ * ── THE PALETTE NOW LIVES IN `email/theme.ts`, AND IS RE-EXPORTED HERE ─────────
+ *
+ * Re-exported rather than moved outright, because `EMAIL_BRAND` is imported from `./email` by
+ * `device-auth.ts`, `support/notify.ts`, `routes.ts` and `brand-consistency.test.ts` — and that test
+ * exists precisely because a module which cannot import the palette writes its own hexes instead.
+ * Breaking those four imports to tidy a file would recreate the drift the palette was centralised
+ * to stop.
+ *
+ * `theme.ts` now also holds the type scale, the spacing steps, the four semantic tones and the
+ * layout widths — the values that were literals repeated across 46 templates, and the actual reason
+ * eleven emails looked like eleven products. A colour is easy to centralise because it has an
+ * obvious name; a padding is not, so nobody did.
+ */
+export { EMAIL_BRAND } from "./email/theme.js";
 
 /** Local alias, so the ~80 existing `BRAND.x` references are untouched. */
-const BRAND = EMAIL_BRAND;
+const BRAND = EMAIL_BRAND_TOKENS;
 
-/**
- * Where the brand mark is served from.
+/*
+ * `BRAND_MARK_URL` IS GONE.
  *
- * A raster PNG at a stable public URL, because that is the only image format email can rely on:
- * Gmail strips SVG entirely, and a data URI is dropped by Gmail and Outlook both. The file is
- * rendered from `public/brand/pulsepay-mark.svg` — the official symbol — so the raster cannot
- * drift from the vector it came from, and it is served by the WEB app rather than the API, so an
- * already-delivered email still renders if the API is down.
- *
- * 192px for a 36px slot: 4x keeps it sharp on every phone, at 7 KB.
+ * It pointed at a hosted PNG for a masthead that was reverted to live type two changes ago — see
+ * the note on the lock-up in `components.ts` for why an `<img>` was the wrong trade for
+ * transactional mail. Nothing has referenced it since; the only mention left in the repository was a
+ * test asserting a body does NOT contain it. A dead constant naming a remote image asset, sitting in
+ * the template layer, is an invitation to reintroduce exactly the dependency that was removed.
  */
-const BRAND_MARK_URL = "https://pulsepay.com.ng/brand/pulsepay-mark-192.png";
+
+/*
+ * ── `emailLockup` AND `preheaderBlock` MOVED TO `email/components.ts` ──────────
+ *
+ * Both were only ever called by the shell, and the shell is now `components.shell`. Left here they
+ * would be two dead private functions emitting a masthead and a preheader that nothing renders —
+ * which is exactly how a second, divergent masthead gets introduced by someone who finds the local
+ * one first.
+ *
+ * The reasoning they carried is preserved at the new definitions, because it is the kind that gets
+ * re-litigated: the wordmark is set in TYPE rather than shipped as an `<img>` (Gmail and Outlook
+ * block remote images for a first-time sender, so a logo image is precisely what a new customer does
+ * NOT see, and a security email must survive images-off), and `bgcolor` is duplicated as an
+ * attribute because Outlook renders through Word and drops `background` from a cell's style.
+ */
 
 /**
- * The masthead lock-up: the brand mark, then the wordmark.
+ * The message shell — now `components.shell`, which is RESPONSIVE.
  * ─────────────────────────────────────────────────────────────────────────────
- * ## The mark is an image; the wordmark is live text
+ * ## What this replaced, and why it was the biggest defect in the layer
  *
- * That split is the whole design, and each half is deliberate.
+ * The body of this function used to be the whole shell, and it opened with
+ * `<table width="540">`. There were no media queries anywhere in the email layer — `grep "@media"`
+ * over this file returned nothing — while a `viewport` meta tag sat in the head with nothing
+ * responsive to act on.
  *
- * The mark is a SHAPE. There is no way to draw the geometric P in email-safe HTML, so it has to be
- * an image, and it carries `alt=""` — empty, not the brand name. With images blocked, a populated
- * alt would render beside the wordmark and the header would read the name twice. Empty alt marks
- * it decorative, which is also right for a screen reader: the wordmark next to it already says it.
+ * A fixed 540px table in a 360px viewport does not reflow. The client either scales the entire
+ * message down, which renders 14px body copy at around 9px, or lets it scroll sideways. That was
+ * every PulsePay email, on every phone, and phones are where most of them are read.
  *
- * The wordmark is TEXT. A customer with images off still sees a properly set two-tone lock-up, it
- * is crisp at every pixel density with no asset to ship, and it can never become a broken-image
- * icon. Setting a wordmark in type is what most institutional senders do, for exactly that reason.
+ * `shell()` is fluid — `width="100%"` with `max-width:600px` — with an Outlook conditional supplying
+ * the fixed table that Outlook needs because it does not support `max-width`, and a media query that
+ * narrows the gutters and steps the type down below 620px.
  *
- * ## Two-tone, on white
+ * ## Kept as a wrapper rather than replaced at 44 call sites
  *
- * This is the real in-app lock-up — ink Pulse, coral Pay — not a contrast variant. It used to be
- * solid white on a coral-to-ink gradient slab, and the slab was the problem: a saturated rectangle
- * across the top of every message is the house style of a marketing blast, not of a bank. A white
- * masthead with the actual logo and a hairline rule under it is what a statement from a financial
- * institution looks like, and it frees the coral to do its real job — one accent, on the one thing
- * the customer is meant to press.
+ * Deliberate. Every template already calls `emailWrapper(content, preheader)` and passes `<tr>` rows,
+ * which is exactly `shell()`'s contract — so one edit here makes all 44 of them responsive at once,
+ * with no change to any template and nothing for a reviewer to check per template. Rewriting 44 call
+ * sites to say `shell` instead would be a large diff that changes no behaviour.
+ *
+ * `unsubscribeMailto` is threaded through for the broadcast templates, which are the only mail
+ * allowed to carry an unsubscribe control.
  */
-/**
- * ── BACK TO THE CORAL BANNER, ON INSTRUCTION — AND IT IS THE BETTER CHOICE ──────
- *
- * This was an `<img>` of the brand mark beside a two-tone live-text wordmark. The owner
- * asked for the older coral banner back, and having looked at why, they are right for a
- * reason worth writing down.
- *
- * The image was the weak part of the previous design, and I had already flagged the risk
- * when building it: Gmail, Outlook and most clients block remote images by default on a
- * first-time sender. The mark carried `alt=""` — empty on purpose, so a blocked image would
- * not render the word "PulsePay" twice beside the text wordmark — which means when it IS
- * blocked the masthead loses its only graphic and becomes a bare line of text with a gap
- * where the mark should be. That is exactly what a first-time recipient sees.
- *
- * A coral banner set in TYPE has no such failure mode. There is nothing to block, nothing
- * to load, no broken-image icon, no dependency on `pulsepay.com.ng` staying up or on a CDN
- * path surviving a deploy. It renders identically on the first open and the hundredth, in
- * dark mode and light, online and cached.
- *
- * So the trade I made in the redesign — a real logo at the cost of an image dependency —
- * was the wrong way round for transactional mail, where reliability beats polish. The
- * banner is the brand colour, full width, with the wordmark in white; `bgcolor` as an
- * ATTRIBUTE as well as a style because Outlook renders through Word and drops
- * `background` on a table cell.
- */
-function emailLockup(): string {
-  return `<table width="100%" cellpadding="0" cellspacing="0" border="0" role="presentation">
-    <tr>
-      <td bgcolor="${BRAND.coral}" align="center" style="background:${BRAND.coral};border-radius:12px;padding:22px 24px;">
-        <span style="font-family:'Inter','Segoe UI',Arial,sans-serif;font-size:26px;font-weight:800;letter-spacing:-0.5px;color:#ffffff;">PulsePay</span>
-      </td>
-    </tr>
-  </table>`;
-}
-
-// ─── Shared layout helpers ────────────────────────────────────────────────────
-
-/**
- * The hidden preview line, shown by the inbox next to the subject.
- *
- * Without one, Gmail and Apple Mail take the first readable text in the body — which
- * for every template here is the masthead — so an inbox full of PulsePay mail reads
- * "PulsePay", "PulsePay", "PulsePay" beside every subject, and the customer cannot
- * tell a ₦200 airtime receipt from a card being frozen without opening both.
- *
- * The trailing run of zero-width non-joiners is the standard trick, and it is load
- * bearing rather than decoration: it fills the remainder of the preview buffer so the
- * client does not append the start of the visible body onto the end of the preheader,
- * producing "Your card is ready PulsePay Hi Ada". Every property here is needed —
- * `display:none` alone is ignored by several clients, and the zero height, opacity and
- * off-screen `max-height` are what keep the text out of the rendered card.
- */
-function preheaderBlock(text: string): string {
-  if (!text) return "";
-  const filler = "&#8204;&nbsp;".repeat(60);
-  return `<div style="display:none;font-size:1px;line-height:1px;max-height:0;max-width:0;opacity:0;overflow:hidden;mso-hide:all;">${text}${filler}</div>`;
-}
-
-/**
- * @param preheader Inbox preview text. Optional so the ~30 existing callers are
- *   unchanged, but every new template supplies one.
- */
-function emailWrapper(content: string, preheader?: string): string {
-  return `<!DOCTYPE html>
-<html>
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>
-<body style="margin:0;padding:0;background:${BRAND.canvas};font-family:'Inter','Segoe UI',Arial,sans-serif;">${preheaderBlock(preheader ?? "")}
-  <table width="100%" cellpadding="0" cellspacing="0" style="background:${BRAND.canvas};padding:40px 0;">
-    <tr><td align="center">
-      <table width="540" cellpadding="0" cellspacing="0" style="background:#ffffff;border-radius:16px;overflow:hidden;border:1px solid ${BRAND.line};box-shadow:0 1px 3px rgba(21,26,33,0.05);">
-        <tr>
-          <td style="background:#ffffff;padding:26px 40px 22px;border-bottom:1px solid ${BRAND.line};">${emailLockup()}
-          </td>
-        </tr>${content}
-        <tr>
-          <td style="background:#ffffff;padding:22px 40px 26px;border-top:1px solid ${BRAND.line};">
-            <!--
-              ── The support line is a SENTENCE, not two links either side of a middot ──
-
-              It was: Questions? <email> &nbsp;&middot;&nbsp; <Help centre>. On a phone that
-              is wider than the column, so it wrapped — and because the separator sat at the
-              start of the second source line, what the customer saw was
-
-                  Questions? support@pulsepay.com.ng
-                  · Help centre
-
-              A middot opening a line reads as a bullet point, and the footer looked
-              half-finished. There is no CSS fix that survives every mail client here: a
-              separator between two inline links will always be able to land at a line
-              break, and "white-space:nowrap" on the pair just pushes the whole thing onto
-              its own line instead.
-
-              So the separator is gone. Prose wraps at word boundaries by definition, which
-              is exactly the property the middot did not have, and it reads better besides.
-            -->
-            <p style="margin:0 0 10px;font-size:12px;color:#6b7280;line-height:1.7;">Questions? Email <a href="mailto:support@pulsepay.com.ng" style="color:${BRAND.coralInk};text-decoration:none;font-weight:600;">support@pulsepay.com.ng</a>.
-            </p>
-            <p style="margin:0;font-size:11px;color:#9ca3af;line-height:1.7;">Automated notification from PulsePay, operated by ENICE Group. We will never ask you
-              for your PIN, password or a one-time code by email.
-            </p>
-          </td>
-        </tr>
-      </table>
-    </td></tr>
-  </table>
-</body>
-</html>`;
+function emailWrapper(content: string, preheader?: string, unsubscribeMailto?: string): string {
+  return shell(content, { preheader, unsubscribeMailto });
 }
 
 /**
@@ -261,12 +187,7 @@ function emailWrapper(content: string, preheader?: string): string {
  * now matches it.
  */
 function amountBadge(label: string, amount: string, _solid?: string, _gradient?: string): string {
-  return `<table width="100%" cellpadding="0" cellspacing="0" border="0" role="presentation" style="margin:24px 0;border:1px solid ${BRAND.line};border-radius:12px;background:#FFFBFA;">
-    <tr><td style="padding:22px 24px;text-align:center;">
-      <div style="font-size:11px;font-weight:700;letter-spacing:0.09em;text-transform:uppercase;color:#6b7280;">${label}</div>
-      <div style="font-size:31px;font-weight:800;color:${BRAND.ink};margin-top:7px;line-height:1.15;">${amount}</div>
-    </td></tr>
-  </table>`;
+  return amountPanel(label, amount);
 }
 
 /**
@@ -278,13 +199,25 @@ function amountBadge(label: string, amount: string, _solid?: string, _gradient?:
  * goes nowhere.
  */
 function detailRow(label: string, value: string, mono = false): string {
-  const face = mono
-    ? "font-family:'SFMono-Regular',Consolas,'Liberation Mono',Menlo,monospace;letter-spacing:0.02em;"
-    : "";
-  return `<tr>
-    <td style="padding:11px 0;border-bottom:1px solid ${BRAND.line};font-size:13px;color:#6b7280;">${label}</td>
-    <td style="padding:11px 0;border-bottom:1px solid ${BRAND.line};font-size:13px;font-weight:600;color:${BRAND.ink};text-align:right;${face}">${value}</td>
-  </tr>`;
+  /*
+   * `html: true` because ~30 existing call sites pass MARKUP as the value — a `statusPill(...)`, a
+   * `mailto:` anchor, a `<strong>`. Escaping it here would print the tags. The component escapes by
+   * default and this delegate opts out explicitly, which is the right way round: a new caller of
+   * `infoRow` is safe unless it says otherwise.
+   *
+   * ## `rawLabel`, and the bug that made it necessary
+   *
+   * The first version of this delegate let the component escape the LABEL while opting the value out.
+   * That double-escaped the labels that are already HTML: `detailRow("Date &amp; time", …)` became
+   * `Date &amp;amp; time`, so every receipt in production would have shown the customer the literal
+   * text "Date &amp; time". Caught by reading the rendered plain-text output, not by any assertion —
+   * which is the argument for rendering and looking.
+   *
+   * On a phone the two cells now stack into two lines (`.pp-rowlabel` / `.pp-rowvalue` in the media
+   * query) instead of squeezing a label and a right-aligned value into 360px, which is what made
+   * long references and bank names wrap mid-string.
+   */
+  return infoRow(label, value, { mono, html: true, rawLabel: true });
 }
 
 
@@ -297,15 +230,25 @@ function detailRow(label: string, value: string, mono = false): string {
  * emails looked like fourteen different products.
  */
 type PillTone = "credit" | "debit" | "pending" | "failed";
+/**
+ * The receipt vocabulary mapped onto the shared tones.
+ *
+ * The four tone triples used to live in a private map inside this function, which is why a "failed"
+ * PILL and a "failed" PANEL were different reds — the panels were hand-written per template. The
+ * colours now come from `TONE` in `theme.ts` and are shared with `notice()`, so the two agree by
+ * construction.
+ *
+ * The receipt-facing names are kept because they describe the LEDGER (money in, money out) rather
+ * than a sentiment, and that distinction is the reason a successful debit is deliberately not red.
+ */
+const PILL_TONES: Record<PillTone, ToneName> = {
+  credit: "positive",
+  debit: "neutral",
+  pending: "caution",
+  failed: "critical",
+};
 function statusPill(label: string, tone: PillTone): string {
-  const tones: Record<PillTone, { fg: string; bg: string; line: string }> = {
-    credit: { fg: "#047857", bg: "#ECFDF5", line: "#A7F3D0" },
-    debit: { fg: BRAND.ink, bg: "#F3F4F6", line: "#E5E7EB" },
-    pending: { fg: "#92400E", bg: "#FFFBEB", line: "#FDE68A" },
-    failed: { fg: "#B91C1C", bg: "#FEF2F2", line: "#FECACA" },
-  };
-  const t = tones[tone];
-  return `<span style="display:inline-block;padding:4px 11px;border:1px solid ${t.line};background:${t.bg};color:${t.fg};border-radius:999px;font-size:11px;font-weight:700;letter-spacing:0.05em;text-transform:uppercase;">${label}</span>`;
+  return pill(label, PILL_TONES[tone]);
 }
 
 /**
@@ -538,38 +481,36 @@ export function guestTicketAlertEmailHtml(opts: {
 }): string {
   const { fromEmail, type, subject, message } = opts;
   const badgeColors: Record<string, string> = {
-    info: BRAND.coral, success: "#16a34a", warning: "#d97706", alert: "#dc2626",
+    info: BRAND.coral, success: "#16a34a", warning: "#d97706", alert: "#B91C1C",
   };
   const badgeColor = badgeColors[type] ?? BRAND.coral;
   const typeLabel = type.charAt(0).toUpperCase() + type.slice(1);
   return emailWrapper(`
-  <tr><td style="padding:40px 48px 32px;">
-    <div style="display:inline-flex;align-items:center;gap:8px;background:#fef2f2;border:1px solid #fecaca;border-radius:8px;padding:6px 14px;margin-bottom:20px;">
-      <span style="font-size:12px;font-weight:700;color:#991b1b;text-transform:uppercase;letter-spacing:0.05em;">New External Support Ticket</span>
-    </div>
-    <h1 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#111827;">Landing Page Contact Received</h1>
+  <tr><td class="pp-gutter" style="padding:40px 40px 32px;">
+    ${pillRow("New external support ticket", "caution")}
+    <h1 style="margin:0 0 8px;font-size:22px;font-weight:700;color:${BRAND.ink};">Landing Page Contact Received</h1>
     <p style="margin:0 0 24px;font-size:15px;color:#6b7280;line-height:1.6;">A visitor submitted a message from the PulsePay landing page. This user may not have a registered account.
       Just hit <strong>Reply</strong> to respond to them directly.
     </p>
     <table width="100%" cellpadding="0" cellspacing="0" style="margin-bottom:24px;">
       <tr>
-        <td style="padding:10px 0;border-bottom:1px solid #f3f4f6;font-size:13px;color:#6b7280;">From</td>
-        <td style="padding:10px 0;border-bottom:1px solid #f3f4f6;font-size:13px;font-weight:600;color:#111827;text-align:right;">
+        <td style="padding:10px 0;border-bottom:1px solid ${BRAND.line};font-size:13px;color:#6b7280;">From</td>
+        <td style="padding:10px 0;border-bottom:1px solid ${BRAND.line};font-size:13px;font-weight:600;color:${BRAND.ink};text-align:right;">
           <a href="mailto:${fromEmail}" style="color:${BRAND.coralInk};text-decoration:none;">${fromEmail}</a>
         </td>
       </tr>
       <tr>
-        <td style="padding:10px 0;border-bottom:1px solid #f3f4f6;font-size:13px;color:#6b7280;">Priority</td>
-        <td style="padding:10px 0;border-bottom:1px solid #f3f4f6;text-align:right;">
+        <td style="padding:10px 0;border-bottom:1px solid ${BRAND.line};font-size:13px;color:#6b7280;">Priority</td>
+        <td style="padding:10px 0;border-bottom:1px solid ${BRAND.line};text-align:right;">
           <span style="display:inline-block;padding:3px 10px;background:${badgeColor};color:#ffffff;border-radius:20px;font-size:11px;font-weight:700;text-transform:uppercase;">${typeLabel}</span>
         </td>
       </tr>
       <tr>
-        <td style="padding:10px 0;border-bottom:1px solid #f3f4f6;font-size:13px;color:#6b7280;">Subject</td>
-        <td style="padding:10px 0;border-bottom:1px solid #f3f4f6;font-size:13px;font-weight:600;color:#111827;text-align:right;">${subject}</td>
+        <td style="padding:10px 0;border-bottom:1px solid ${BRAND.line};font-size:13px;color:#6b7280;">Subject</td>
+        <td style="padding:10px 0;border-bottom:1px solid ${BRAND.line};font-size:13px;font-weight:600;color:${BRAND.ink};text-align:right;">${subject}</td>
       </tr>
     </table>
-    <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:12px;padding:20px 24px;margin-bottom:28px;">
+    <div style="background:#F3F4F6;border:1px solid #E5E7EB;border-radius:12px;padding:20px 24px;margin-bottom:28px;">
       <p style="margin:0 0 8px;font-size:11px;font-weight:700;color:#94a3b8;text-transform:uppercase;letter-spacing:0.08em;">Message</p>
       <p style="margin:0;font-size:14px;color:#334155;line-height:1.7;white-space:pre-wrap;">${message}</p>
     </div>
@@ -581,24 +522,27 @@ export function guestTicketAlertEmailHtml(opts: {
 }
 
 export function otpEmailHtml(firstName: string, code: string): string {
-  return emailWrapper(`
-  <tr><td style="padding:48px 48px 32px;">
-    <h1 style="margin:0 0 8px;font-size:24px;font-weight:700;color:#111827;">Verify your email address</h1>
-    <p style="margin:0 0 28px;font-size:15px;color:#6b7280;line-height:1.6;">Hi ${firstName}, enter the code below to confirm your PulsePay account. This code expires in <strong>5 minutes</strong>.
-    </p>
-
-    <div style="text-align:center;margin:0 0 32px;">
-      <div style="display:inline-block;background:${BRAND.surface};border:2px dashed ${BRAND.coral};border-radius:16px;padding:24px 40px;">
-        <p style="margin:0 0 6px;font-size:12px;font-weight:600;color:#6b7280;letter-spacing:2px;text-transform:uppercase;">Your verification code</p>
-        <p style="margin:0;font-size:42px;font-weight:800;color:${BRAND.coralInk};letter-spacing:10px;font-family:monospace;">${code}</p>
-      </div>
-    </div>
-
-    <p style="margin:0 0 8px;font-size:13px;color:#9ca3af;text-align:center;">Do not share this code with anyone — PulsePay will never ask for it.
-    </p>
-    <p style="margin:0;font-size:13px;color:#9ca3af;text-align:center;">If you didn't create a PulsePay account, please ignore this email.
-    </p>
-  </td></tr>`);
+  /*
+   * The code panel is now the shared `codePanel`, and the change is not cosmetic.
+   *
+   * This template set the digits in `font-family:monospace` — a bare keyword, which resolves to
+   * Courier and looked unrelated to every other PulsePay message — inside a `2px dashed` border that
+   * appeared nowhere else in the system. It is the one email whose entire job is to be read off one
+   * screen and typed into another, so legibility of the digits is the whole design.
+   */
+  return emailWrapper(
+    section(
+      headline("Verify your email address") +
+        lede(`Hi ${escapeHtml(firstName)}, enter this code to confirm your PulsePay account.`) +
+        codePanel("Expires in 5 minutes", code) +
+        securityNotice(
+          "Do not share this code with anyone. PulsePay will never ask you for it — not by email, " +
+            "not by phone, and not in the app.",
+        ) +
+        closingNote("If you did not create a PulsePay account, you can ignore this email."),
+    ),
+    "Your PulsePay verification code expires in 5 minutes",
+  );
 }
 
 /**
@@ -610,49 +554,87 @@ export function otpEmailHtml(firstName: string, code: string): string {
 export const WELCOME_EMAIL_SUBJECT = "Welcome to PulsePay";
 
 export function welcomeEmailHtml(firstName: string): string {
-  return emailWrapper(`
-  <tr><td style="padding:48px 48px 32px;">
-    <h1 style="margin:0 0 8px;font-size:26px;font-weight:700;color:#111827;">Welcome aboard, ${firstName}!</h1>
-    <p style="margin:0 0 24px;font-size:15px;color:#6b7280;line-height:1.6;">Your PulsePay account is ready. You now have access to Nigeria's smartest digital wallet — pay bills, buy airtime, send money, and save towards your goals.
-    </p>
-    <!--
-      The feature list. Its emoji were emptied to """" when emoji left these templates, but
-      the 40px cell they sat in stayed — so every row was indented past an empty column and
-      the list read as misaligned against the paragraph above it. The icon column is gone
-      with the icons.
-    -->
-    <table width="100%" cellpadding="0" cellspacing="0" style="margin:0 0 32px;">${[
-        ["Airtime & Data", "Instant top-up with up to 5% discount"],
-        ["Pay Utility Bills", "Electricity, cable TV and more"],
-        ["Send Money", "Free transfers to other PulsePay users"],
-        ["Pulse Vault", "Save towards goals and earn 7% p.a."],
-      ].map(([title, desc]) => `
-      <tr><td style="padding:10px 0;border-bottom:1px solid #f3f4f6;">
-        <div style="font-size:14px;font-weight:600;color:#111827;">${title}</div>
-        <div style="font-size:13px;color:#9ca3af;">${desc}</div>
-      </td></tr>`).join("")}
-    </table>
-    <div style="background:#fef9ec;border:1px solid #fde68a;border-radius:10px;padding:16px 20px;">
-      <p style="margin:0;font-size:13px;color:#92400e;line-height:1.5;">
-        <strong>Verify your BVN</strong> to unlock transfers, bank withdrawals, and virtual USD cards. It only takes 2 minutes.
-      </p>
-    </div>
-  </td></tr>`);
+  /*
+   * ── THE FIRST MESSAGE A CUSTOMER EVER GETS FROM PULSEPAY ────────────────────
+   *
+   * Given its own attention because it sets the expectation every later email is read against, and
+   * because the previous version read like a product tour: four features in a bordered list, each
+   * with a benefit strapline, and an amber panel at the bottom. That is a SaaS onboarding email. A
+   * bank's first message says who it is, what has happened, and what the customer should do next —
+   * once.
+   *
+   * ## What changed, and why
+   *
+   *   • ONE next step, not four. The account exists; the thing standing between the customer and
+   *     using it is BVN verification, and everything else waits on that. Listing airtime discounts
+   *     beside it competes with the only instruction that matters.
+   *   • The feature list is gone. It was already carrying a scar — a comment records that its emoji
+   *     were blanked to `""` but the 40px icon column stayed, so every row sat indented past an
+   *     empty cell. Removed rather than realigned.
+   *   • `#f3f4f6` hairlines and `#FFFBEB` amber replaced by the shared tokens, so this email is the
+   *     same warm grey and the same single amber as every other.
+   *   • The name is ESCAPED. It was interpolated raw — the very first email PulsePay sends was the
+   *     one that would render a name containing `<` as markup.
+   *
+   * ## There is deliberately NO button
+   *
+   * The design brief asks for a prominent CTA "where required", and this is a case where the honest
+   * answer is that none is possible: `emailLinkPolicy` permits no link into the product, for the
+   * anti-phishing reason recorded there, and a welcome email is exactly the message a phishing kit
+   * imitates. So the next step is STATED rather than linked. That is a real constraint, not an
+   * omission, and it is the right trade for a first message from a financial institution.
+   */
+  return emailWrapper(
+    section(
+      headline(`Welcome to PulsePay, ${firstName}`) +
+        lede(
+          "Your account is open. PulsePay is operated by ENICE Group and powered by a licensed " +
+            "financial institution, so your money is held under the same protections as a bank account.",
+        ) +
+        notice(
+          "caution",
+          "Open the PulsePay app and verify your BVN. Until you do, you can receive money but not " +
+            "send transfers, withdraw to a bank, or create a USD card. It takes about two minutes.",
+          { title: "Your next step" },
+        ) +
+        securityNotice(
+          "PulsePay will never ask you for your PIN, your password or a one-time code — by email, " +
+            "by phone, or in a message. Nobody at PulsePay needs them.",
+        ) +
+        closingNote("We are glad you are here."),
+    ),
+    "Your PulsePay account is open — verify your BVN to start sending money",
+  );
 }
 
 export function passwordResetEmailHtml(firstName: string, resetLink: string): string {
-  return emailWrapper(`
-  <tr><td style="padding:48px 48px 40px;">
-    <h1 style="margin:0 0 8px;font-size:24px;font-weight:700;color:#111827;">Reset your password</h1>
-    <p style="margin:0 0 24px;font-size:15px;color:#6b7280;line-height:1.6;">Hi ${firstName || "there"}, we received a request to reset your PulsePay password. Click the button below — this link expires in <strong>1 hour</strong>.
-    </p>
-    <div style="text-align:center;margin:32px 0;">
-      <a href="${resetLink}" style="display:inline-block;padding:14px 36px;background:${BRAND.coral};color:#ffffff;border-radius:10px;text-decoration:none;font-size:15px;font-weight:600;">Reset Password →
-      </a>
-    </div>
-    <p style="margin:0;font-size:13px;color:#9ca3af;line-height:1.6;">If you didn't request this, you can safely ignore this email. Your password won't change.
-    </p>
-  </td></tr>`);
+  /*
+   * The one button in the transactional set, and it now carries `bgcolor`.
+   *
+   * The hand-written anchor this replaces set `background:` in a style attribute only. Outlook renders
+   * through Word, which drops `background` from a table cell — so in Outlook this was white text on
+   * white, i.e. an invisible button, on the single email that exists to have its button pressed. The
+   * masthead had always duplicated the colour as a `bgcolor` ATTRIBUTE for exactly this reason; the
+   * buttons never did.
+   *
+   * The `→` glyph is gone with it. It was one of three different button treatments and the only one
+   * with a trailing arrow — and an arrow inside a label is a decoration a screen reader reads aloud.
+   */
+  return emailWrapper(
+    section(
+      headline("Reset your password") +
+        lede(
+          `Hi ${escapeHtml(firstName || "there")}, we received a request to reset your PulsePay ` +
+            `password. Use the button below — the link expires in one hour.`,
+        ) +
+        ctaButton(resetLink, "Reset password") +
+        securityNotice(
+          "If you did not ask for this, ignore this email and your password will not change. " +
+            "PulsePay will never ask you for your password or a one-time code.",
+        ),
+    ),
+    "Reset your PulsePay password — this link expires in one hour",
+  );
 }
 
 /**
@@ -678,9 +660,9 @@ export function billPaidEmailHtml(opts: {
 }): string {
   const { firstName, type, amount, description, newBalance } = opts;
   return emailWrapper(`
-  <tr><td style="padding:40px 48px 32px;">
+  <tr><td class="pp-gutter" style="padding:40px 40px 32px;">
     <p style="margin:0 0 4px;font-size:15px;color:#6b7280;">Hi ${firstName},</p>
-    <h1 style="margin:0 0 24px;font-size:22px;font-weight:700;color:#111827;">${type} Payment Successful</h1>${/* Brand-coloured, unlike its neighbours: a successful bill payment has no
+    <h1 style="margin:0 0 24px;font-size:22px;font-weight:700;color:${BRAND.ink};">${type} Payment Successful</h1>${/* Brand-coloured, unlike its neighbours: a successful bill payment has no
           money-in/money-out polarity to signal, so this badge is PulsePay's own
           accent rather than a semantic red or green. The red/green/purple badges
           on the surrounding templates ARE semantic and are deliberately left. */
@@ -729,9 +711,9 @@ export function subscriptionTopUpEmailHtml(opts: {
 }): string {
   const { firstName, name, amount, balance, shortfall, dueAt, retryWindowHours } = opts;
   return emailWrapper(`
-  <tr><td style="padding:40px 48px 32px;">
+  <tr><td class="pp-gutter" style="padding:40px 40px 32px;">
     <p style="margin:0 0 4px;font-size:15px;color:#6b7280;">Hi ${firstName},</p>
-    <h1 style="margin:0 0 24px;font-size:22px;font-weight:700;color:#111827;">Top up for ${name}</h1>${/* Amber, not red: nothing has failed yet, and this is entirely avoidable. A red badge
+    <h1 style="margin:0 0 24px;font-size:22px;font-weight:700;color:${BRAND.ink};">Top up for ${name}</h1>${/* Amber, not red: nothing has failed yet, and this is entirely avoidable. A red badge
           for an upcoming charge reads as a decline that already happened. */
       amountBadge("Top up at least", formatNaira(shortfall), "#d97706")}
     <table width="100%" cellpadding="0" cellspacing="0">${detailRow("Subscription", name)}
@@ -773,9 +755,9 @@ export function subscriptionPausedEmailHtml(opts: {
 }): string {
   const { firstName, name, amount, attempts, windowHours } = opts;
   return emailWrapper(`
-  <tr><td style="padding:40px 48px 32px;">
+  <tr><td class="pp-gutter" style="padding:40px 40px 32px;">
     <p style="margin:0 0 4px;font-size:15px;color:#6b7280;">Hi ${firstName},</p>
-    <h1 style="margin:0 0 24px;font-size:22px;font-weight:700;color:#111827;">${name} is paused</h1>${/* Muted grey, not red. Nothing has gone wrong with the account — a scheduled payment simply
+    <h1 style="margin:0 0 24px;font-size:22px;font-weight:700;color:${BRAND.ink};">${name} is paused</h1>${/* Muted grey, not red. Nothing has gone wrong with the account — a scheduled payment simply
           stopped, and a red badge here would read as a decline or a penalty. */
       amountBadge("Could not collect", formatNaira(amount), "#6b7280")}
     <table width="100%" cellpadding="0" cellspacing="0">${detailRow("Subscription", name)}
@@ -808,9 +790,9 @@ export function limitUpgradeApprovedEmailHtml(opts: {
 }): string {
   const { firstName, dailyNgn, perTxnNgn } = opts;
   return emailWrapper(`
-  <tr><td style="padding:40px 48px 32px;">
+  <tr><td class="pp-gutter" style="padding:40px 40px 32px;">
     <p style="margin:0 0 4px;font-size:15px;color:#6b7280;">Hi ${firstName},</p>
-    <h1 style="margin:0 0 24px;font-size:22px;font-weight:700;color:#111827;">You are now Ultimate</h1>${amountBadge("New daily limit", formatNaira(dailyNgn), BRAND.coral)}
+    <h1 style="margin:0 0 24px;font-size:22px;font-weight:700;color:${BRAND.ink};">You are now Ultimate</h1>${amountBadge("New daily limit", formatNaira(dailyNgn), BRAND.coral)}
     <table width="100%" cellpadding="0" cellspacing="0">${detailRow("Daily transfer limit", formatNaira(dailyNgn))}
       ${detailRow("Per transaction", formatNaira(perTxnNgn))}
       ${detailRow("Maximum balance", "No limit")}
@@ -836,9 +818,9 @@ export function limitUpgradeApprovedEmailHtml(opts: {
 export function limitUpgradeRejectedEmailHtml(opts: { firstName: string; reason: string }): string {
   const { firstName, reason } = opts;
   return emailWrapper(`
-  <tr><td style="padding:40px 48px 32px;">
+  <tr><td class="pp-gutter" style="padding:40px 40px 32px;">
     <p style="margin:0 0 4px;font-size:15px;color:#6b7280;">Hi ${firstName},</p>
-    <h1 style="margin:0 0 24px;font-size:22px;font-weight:700;color:#111827;">About your limit upgrade request</h1>
+    <h1 style="margin:0 0 24px;font-size:22px;font-weight:700;color:${BRAND.ink};">About your limit upgrade request</h1>
     <p style="margin:0 0 20px;font-size:14px;color:#374151;line-height:1.7;">We were not able to approve a high-volume limit upgrade on this occasion.
     </p>
     <table width="100%" cellpadding="0" cellspacing="0">${detailRow("Reason", reason || "Additional verification required")}
@@ -875,7 +857,7 @@ export function transferSentEmailHtml(opts: {
   const { firstName, amount, recipientName, note, newBalance, transactionId, reference } = opts;
   return emailWrapper(
     `
-  <tr><td style="padding:36px 40px 32px;">
+  <tr><td class="pp-gutter" style="padding:36px 40px 32px;">
     <p style="margin:0 0 4px;font-size:15px;color:#6b7280;">Hi ${escapeHtml(firstName)},</p>
     <h1 style="margin:0 0 22px;font-size:21px;font-weight:700;color:${BRAND.ink};">Transfer sent</h1>${amountBadge("Amount sent", formatNaira(amount))}
     ${receiptDetails({
@@ -910,7 +892,7 @@ export function transferReceivedEmailHtml(opts: {
   const { firstName, amount, senderName, note, newBalance, transactionId, reference } = opts;
   return emailWrapper(
     `
-  <tr><td style="padding:36px 40px 32px;">
+  <tr><td class="pp-gutter" style="padding:36px 40px 32px;">
     <p style="margin:0 0 4px;font-size:15px;color:#6b7280;">Hi ${escapeHtml(firstName)},</p>
     <h1 style="margin:0 0 22px;font-size:21px;font-weight:700;color:${BRAND.ink};">Money received</h1>${amountBadge("Amount received", formatNaira(amount))}
     ${receiptDetails({
@@ -945,7 +927,7 @@ export function bankTransferEmailHtml(opts: {
   const { transactionId, reference } = opts;
   return emailWrapper(
     `
-  <tr><td style="padding:36px 40px 32px;">
+  <tr><td class="pp-gutter" style="padding:36px 40px 32px;">
     <p style="margin:0 0 4px;font-size:15px;color:#6b7280;">Hi ${escapeHtml(firstName)},</p>
     <h1 style="margin:0 0 22px;font-size:21px;font-weight:700;color:${BRAND.ink};">Bank transfer sent</h1>${amountBadge("Amount sent", formatNaira(amount))}
     ${receiptDetails({
@@ -987,13 +969,13 @@ export function bankTransferEmailHtml(opts: {
 
 export function bvnVerifiedEmailHtml(firstName: string): string {
   return emailWrapper(`
-  <tr><td style="padding:40px 48px 32px;">
-    <h1 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#111827;text-align:center;">BVN Verified Successfully</h1>
+  <tr><td class="pp-gutter" style="padding:40px 40px 32px;">
+    <h1 style="margin:0 0 8px;font-size:22px;font-weight:700;color:${BRAND.ink};text-align:center;">BVN Verified Successfully</h1>
     <p style="margin:0 0 24px;font-size:15px;color:#6b7280;line-height:1.6;text-align:center;">Hi ${firstName}, your Bank Verification Number (BVN) has been confirmed. Your account is now upgraded to <strong>Tier 1</strong>.
     </p>
-    <div style="background:#f0fdf4;border:1px solid #bbf7d0;border-radius:12px;padding:20px 24px;margin-bottom:24px;">
-      <p style="margin:0 0 10px;font-size:14px;font-weight:700;color:#166534;">Your new capabilities:</p>
-      <ul style="margin:0;padding-left:20px;font-size:14px;color:#166534;line-height:1.8;">
+    <div style="background:#ECFDF5;border:1px solid #A7F3D0;border-radius:12px;padding:20px 24px;margin-bottom:24px;">
+      <p style="margin:0 0 10px;font-size:14px;font-weight:700;color:#047857;">Your new capabilities:</p>
+      <ul style="margin:0;padding-left:20px;font-size:14px;color:#047857;line-height:1.8;">
         <li>Dedicated NUBAN bank account numbers generated</li>
         <li>Receive unlimited inbound bank transfers</li>
         <li>Daily transfer limit increased to ₦300,000</li>
@@ -1004,10 +986,10 @@ export function bvnVerifiedEmailHtml(firstName: string): string {
 
 export function bvnFailedEmailHtml(firstName: string, reason?: string): string {
   return emailWrapper(`
-  <tr><td style="padding:40px 48px 32px;">
-    <h1 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#111827;text-align:center;">BVN Verification Failed</h1>
+  <tr><td class="pp-gutter" style="padding:40px 40px 32px;">
+    <h1 style="margin:0 0 8px;font-size:22px;font-weight:700;color:${BRAND.ink};text-align:center;">BVN Verification Failed</h1>
     <p style="margin:0 0 24px;font-size:15px;color:#6b7280;line-height:1.6;text-align:center;">Hi ${firstName}, we were unable to verify your BVN at this time.
-    </p>${reason ? `<div style="background:#fef2f2;border:1px solid #fecaca;border-radius:10px;padding:14px 18px;margin-bottom:24px;"><p style="margin:0;font-size:13px;color:#991b1b;">Reason: ${reason}</p></div>` : ""}
+    </p>${reason ? `<div style="background:#FEF2F2;border:1px solid #FECACA;border-radius:10px;padding:14px 18px;margin-bottom:24px;"><p style="margin:0;font-size:13px;color:#B91C1C;">Reason: ${reason}</p></div>` : ""}
     <p style="margin:0 0 24px;font-size:14px;color:#6b7280;line-height:1.6;">Please double-check that your BVN matches the details on your PulsePay profile (full name and date of birth). You can try again from the <strong>Profile → KYC Verification</strong> section.
     </p>
   </td></tr>`);
@@ -1015,13 +997,13 @@ export function bvnFailedEmailHtml(firstName: string, reason?: string): string {
 
 export function ninVerifiedEmailHtml(firstName: string): string {
   return emailWrapper(`
-  <tr><td style="padding:40px 48px 32px;">
-    <h1 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#111827;text-align:center;">NIN Verified — Tier 2 Unlocked!</h1>
+  <tr><td class="pp-gutter" style="padding:40px 40px 32px;">
+    <h1 style="margin:0 0 8px;font-size:22px;font-weight:700;color:${BRAND.ink};text-align:center;">NIN Verified — Tier 2 Unlocked!</h1>
     <p style="margin:0 0 24px;font-size:15px;color:#6b7280;line-height:1.6;text-align:center;">Hi ${firstName}, your National Identification Number (NIN) has been verified. You're now a <strong>Tier 2</strong> account holder.
     </p>
-    <div style="background:#f0fdf4;border:1px solid #bbf7d0;border-radius:12px;padding:20px 24px;margin-bottom:24px;">
-      <p style="margin:0 0 10px;font-size:14px;font-weight:700;color:#166534;">Tier 2 benefits:</p>
-      <ul style="margin:0;padding-left:20px;font-size:14px;color:#166534;line-height:1.8;">
+    <div style="background:#ECFDF5;border:1px solid #A7F3D0;border-radius:12px;padding:20px 24px;margin-bottom:24px;">
+      <p style="margin:0 0 10px;font-size:14px;font-weight:700;color:#047857;">Tier 2 benefits:</p>
+      <ul style="margin:0;padding-left:20px;font-size:14px;color:#047857;line-height:1.8;">
         <li>Create virtual USD cards</li>
         <li>Daily transfer limit increased to ₦500,000</li>
         <li>Wallet balance up to ₦500,000</li>
@@ -1033,8 +1015,8 @@ export function ninVerifiedEmailHtml(firstName: string): string {
 
 export function ninFailedEmailHtml(firstName: string, reason?: string): string {
   return emailWrapper(`
-  <tr><td style="padding:40px 48px 32px;">
-    <h1 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#111827;">NIN Verification Failed</h1>
+  <tr><td class="pp-gutter" style="padding:40px 40px 32px;">
+    <h1 style="margin:0 0 8px;font-size:22px;font-weight:700;color:${BRAND.ink};">NIN Verification Failed</h1>
     <p style="margin:0 0 24px;font-size:15px;color:#6b7280;line-height:1.6;">Hi ${firstName}, we could not verify your NIN. ${reason ? `Reason: ${reason}.` : ""} Please ensure the NIN you provided exactly matches your NIMC records, then try again.
     </p>
   </td></tr>`);
@@ -1042,12 +1024,12 @@ export function ninFailedEmailHtml(firstName: string, reason?: string): string {
 
 export function kycDocReceivedEmailHtml(firstName: string): string {
   return emailWrapper(`
-  <tr><td style="padding:40px 48px 32px;">
-    <h1 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#111827;text-align:center;">Documents Received — Under Review</h1>
+  <tr><td class="pp-gutter" style="padding:40px 40px 32px;">
+    <h1 style="margin:0 0 8px;font-size:22px;font-weight:700;color:${BRAND.ink};text-align:center;">Documents Received — Under Review</h1>
     <p style="margin:0 0 24px;font-size:15px;color:#6b7280;line-height:1.6;text-align:center;">Hi ${firstName}, we've received your identity documents for <strong>Tier 3 verification</strong>. Our compliance team will review them within <strong>1–3 business days</strong>.
     </p>
-    <div style="background:#eff6ff;border:1px solid #bfdbfe;border-radius:12px;padding:20px 24px;margin-bottom:24px;">
-      <p style="margin:0;font-size:14px;color:#1e40af;line-height:1.6;">
+    <div style="background:#F3F4F6;border:1px solid #E5E7EB;border-radius:12px;padding:20px 24px;margin-bottom:24px;">
+      <p style="margin:0;font-size:14px;color:#151A21;line-height:1.6;">
         <strong>What happens next?</strong><br>You'll receive an email as soon as our team completes the review — usually within 1 business day. No action is required from you right now.
       </p>
     </div>
@@ -1056,13 +1038,13 @@ export function kycDocReceivedEmailHtml(firstName: string): string {
 
 export function kycApprovedEmailHtml(firstName: string): string {
   return emailWrapper(`
-  <tr><td style="padding:40px 48px 32px;">
-    <h1 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#111827;text-align:center;">Account Upgraded to Pro Tier (Tier 3)</h1>
+  <tr><td class="pp-gutter" style="padding:40px 40px 32px;">
+    <h1 style="margin:0 0 8px;font-size:22px;font-weight:700;color:${BRAND.ink};text-align:center;">Account Upgraded to Pro Tier (Tier 3)</h1>
     <p style="margin:0 0 24px;font-size:15px;color:#6b7280;line-height:1.6;text-align:center;">Hi ${firstName}, your identity documents have been reviewed and approved. Your account is now a <strong>Premium Tier 3</strong> account!
     </p>
-    <div style="background:#f0fdf4;border:1px solid #bbf7d0;border-radius:12px;padding:20px 24px;margin-bottom:24px;">
-      <p style="margin:0 0 10px;font-size:14px;font-weight:700;color:#166534;">Pro Tier benefits:</p>
-      <ul style="margin:0;padding-left:20px;font-size:14px;color:#166534;line-height:1.8;">
+    <div style="background:#ECFDF5;border:1px solid #A7F3D0;border-radius:12px;padding:20px 24px;margin-bottom:24px;">
+      <p style="margin:0 0 10px;font-size:14px;font-weight:700;color:#047857;">Pro Tier benefits:</p>
+      <ul style="margin:0;padding-left:20px;font-size:14px;color:#047857;line-height:1.8;">
         <li>Daily transfer limit up to ₦2,000,000</li>
         <li>Unlimited wallet balance</li>
         <li>Full access to all financial products</li>
@@ -1082,13 +1064,13 @@ export function kycApprovedEmailHtml(firstName: string): string {
  */
 export function profileChangeApprovedEmailHtml(firstName: string, summary: string): string {
   return emailWrapper(`
-  <tr><td style="padding:40px 48px 32px;">
-    <h1 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#111827;text-align:center;">Your details have been updated</h1>
+  <tr><td class="pp-gutter" style="padding:40px 40px 32px;">
+    <h1 style="margin:0 0 8px;font-size:22px;font-weight:700;color:${BRAND.ink};text-align:center;">Your details have been updated</h1>
     <p style="margin:0 0 24px;font-size:15px;color:#6b7280;line-height:1.6;text-align:center;">Hi ${firstName}, we have reviewed and applied the change you asked for.
     </p>
-    <div style="background:#f0fdf4;border:1px solid #bbf7d0;border-radius:12px;padding:20px 24px;margin-bottom:24px;">
-      <p style="margin:0 0 8px;font-size:13px;font-weight:700;color:#166534;">What changed</p>
-      <p style="margin:0;font-size:14px;color:#166534;line-height:1.7;">${summary}</p>
+    <div style="background:#ECFDF5;border:1px solid #A7F3D0;border-radius:12px;padding:20px 24px;margin-bottom:24px;">
+      <p style="margin:0 0 8px;font-size:13px;font-weight:700;color:#047857;">What changed</p>
+      <p style="margin:0;font-size:14px;color:#047857;line-height:1.7;">${summary}</p>
     </div>
     <p style="margin:0 0 8px;font-size:13px;color:#6b7280;line-height:1.6;">If you hold a PulsePay card, it will be updated with your new name automatically.
     </p>
@@ -1104,14 +1086,14 @@ export function profileChangeRejectedEmailHtml(
   reason: string,
 ): string {
   return emailWrapper(`
-  <tr><td style="padding:40px 48px 32px;">
-    <h1 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#111827;">We could not make that change</h1>
+  <tr><td class="pp-gutter" style="padding:40px 40px 32px;">
+    <h1 style="margin:0 0 8px;font-size:22px;font-weight:700;color:${BRAND.ink};">We could not make that change</h1>
     <p style="margin:0 0 16px;font-size:15px;color:#6b7280;line-height:1.6;">Hi ${firstName}, we reviewed your request to change the following and were not able to approve it:
     </p>
     <div style="background:#f9fafb;border:1px solid #e5e7eb;border-radius:12px;padding:16px 20px;margin-bottom:16px;">
       <p style="margin:0;font-size:14px;color:#374151;line-height:1.7;">${summary}</p>
     </div>
-    <div style="background:#fffbeb;border:1px solid #fde68a;border-radius:12px;padding:16px 20px;margin-bottom:24px;">
+    <div style="background:#fffbeb;border:1px solid #FDE68A;border-radius:12px;padding:16px 20px;margin-bottom:24px;">
       <p style="margin:0 0 6px;font-size:13px;font-weight:700;color:#92400E;">Why</p>
       <p style="margin:0;font-size:14px;color:#92400E;line-height:1.7;">${reason}</p>
     </div>
@@ -1123,12 +1105,12 @@ export function profileChangeRejectedEmailHtml(
 
 export function kycRejectedEmailHtml(firstName: string, reason: string): string {
   return emailWrapper(`
-  <tr><td style="padding:40px 48px 32px;">
-    <h1 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#111827;">Document Review — Additional Action Required</h1>
+  <tr><td class="pp-gutter" style="padding:40px 40px 32px;">
+    <h1 style="margin:0 0 8px;font-size:22px;font-weight:700;color:${BRAND.ink};">Document Review — Additional Action Required</h1>
     <p style="margin:0 0 16px;font-size:15px;color:#6b7280;line-height:1.6;">Hi ${firstName}, unfortunately we were unable to approve your Tier 3 document submission. Here's the feedback from our compliance team:
     </p>
-    <div style="background:#fef2f2;border:1px solid #fecaca;border-radius:10px;padding:16px 20px;margin-bottom:24px;">
-      <p style="margin:0;font-size:14px;color:#991b1b;line-height:1.6;">
+    <div style="background:#FEF2F2;border:1px solid #FECACA;border-radius:10px;padding:16px 20px;margin-bottom:24px;">
+      <p style="margin:0;font-size:14px;color:#B91C1C;line-height:1.6;">
         <strong>Reason:</strong>${reason}
       </p>
     </div>
@@ -1149,9 +1131,9 @@ export function depositReceivedEmailHtml(opts: {
 }): string {
   const { firstName, amount, bankName, accountNumber, reference, newBalance } = opts;
   return emailWrapper(`
-  <tr><td style="padding:40px 48px 32px;">
+  <tr><td class="pp-gutter" style="padding:40px 40px 32px;">
     <p style="margin:0 0 4px;font-size:15px;color:#6b7280;">Hi ${firstName},</p>
-    <h1 style="margin:0 0 24px;font-size:22px;font-weight:700;color:#111827;">Bank Deposit Received</h1>${amountBadge("Amount Credited", formatNaira(amount), "#16a34a")}
+    <h1 style="margin:0 0 24px;font-size:22px;font-weight:700;color:${BRAND.ink};">Bank Deposit Received</h1>${amountBadge("Amount Credited", formatNaira(amount), "#16a34a")}
     <table width="100%" cellpadding="0" cellspacing="0">${detailRow("Source Bank", bankName)}
       ${detailRow("Account Number", accountNumber)}
       ${detailRow("Reference", reference)}
@@ -1180,9 +1162,9 @@ export function cardFundedEmailHtml(opts: {
 }): string {
   const { firstName, amount, currency, cardLast4, newCardBalance } = opts;
   return emailWrapper(`
-  <tr><td style="padding:40px 48px 32px;">
+  <tr><td class="pp-gutter" style="padding:40px 40px 32px;">
     <p style="margin:0 0 4px;font-size:15px;color:#6b7280;">Hi ${firstName},</p>
-    <h1 style="margin:0 0 24px;font-size:22px;font-weight:700;color:#111827;">Virtual Card Funded</h1>${amountBadge("Amount Loaded", formatMoney(amount, currency), "#7c3aed")}
+    <h1 style="margin:0 0 24px;font-size:22px;font-weight:700;color:${BRAND.ink};">Virtual Card Funded</h1>${amountBadge("Amount Loaded", formatMoney(amount, currency), "#7c3aed")}
     <table width="100%" cellpadding="0" cellspacing="0">${detailRow("Card", `•••• •••• •••• ${cardLast4}`)}
       ${detailRow("Date & Time", formatDate())}
       ${detailRow("Status", "Funded")}
@@ -1204,17 +1186,17 @@ export function cardSpendEmailHtml(opts: {
 }): string {
   const { firstName, amount, currency, merchant, cardLast4, reference } = opts;
   return emailWrapper(`
-  <tr><td style="padding:40px 48px 32px;">
+  <tr><td class="pp-gutter" style="padding:40px 40px 32px;">
     <p style="margin:0 0 4px;font-size:15px;color:#6b7280;">Hi ${firstName},</p>
-    <h1 style="margin:0 0 24px;font-size:22px;font-weight:700;color:#111827;">Card Transaction Alert</h1>${amountBadge("Amount Charged", formatMoney(amount, currency), "#dc2626")}
+    <h1 style="margin:0 0 24px;font-size:22px;font-weight:700;color:${BRAND.ink};">Card payment</h1>${amountBadge("Amount Charged", formatMoney(amount, currency), "#B91C1C")}
     <table width="100%" cellpadding="0" cellspacing="0">${detailRow("Merchant", merchant)}
       ${detailRow("Card", `•••• •••• •••• ${cardLast4}`)}
       ${detailRow("Reference", reference)}
       ${detailRow("Date & Time", formatDate())}
       ${detailRow("Status", "Approved")}
     </table>
-    <div style="background:#fef9ec;border:1px solid #fde68a;border-radius:10px;padding:14px 18px;margin-top:24px;">
-      <p style="margin:0;font-size:13px;color:#92400e;">Not you? Contact support immediately to freeze your card.
+    <div style="background:#FFFBEB;border:1px solid #FDE68A;border-radius:10px;padding:14px 18px;margin-top:24px;">
+      <p style="margin:0;font-size:13px;color:#92400E;">Not you? Contact support immediately to freeze your card.
       </p>
     </div>
   </td></tr>`);
@@ -1244,9 +1226,9 @@ export function cardCreatedEmailHtml(opts: {
   const { firstName, cardLast4, currency, initialBalance, feeNgn } = opts;
   return emailWrapper(
     `
-  <tr><td style="padding:40px 48px 32px;">
+  <tr><td class="pp-gutter" style="padding:40px 40px 32px;">
     <p style="margin:0 0 4px;font-size:15px;color:#6b7280;">Hi ${firstName},</p>
-    <h1 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#111827;">Your virtual card is ready</h1>
+    <h1 style="margin:0 0 8px;font-size:22px;font-weight:700;color:${BRAND.ink};">Your virtual card is ready</h1>
     <p style="margin:0 0 24px;font-size:15px;color:#6b7280;line-height:1.6;">Your ${currency} card has been created and is active. You can use it for online payments
       anywhere ${currency} cards are accepted.
     </p>${amountBadge("Starting Balance", `$${parseFloat(String(initialBalance)).toFixed(2)}`, "#7c3aed", "linear-gradient(135deg,#7c3aed 0%,#a855f7 100%)")}
@@ -1287,9 +1269,9 @@ export function cardCreationFailedEmailHtml(opts: {
   const { firstName, refundedNgn, newBalance, reason } = opts;
   return emailWrapper(
     `
-  <tr><td style="padding:40px 48px 32px;">
+  <tr><td class="pp-gutter" style="padding:40px 40px 32px;">
     <p style="margin:0 0 4px;font-size:15px;color:#6b7280;">Hi ${firstName},</p>
-    <h1 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#111827;">We couldn't create your card — you've been refunded</h1>
+    <h1 style="margin:0 0 8px;font-size:22px;font-weight:700;color:${BRAND.ink};">We couldn't create your card — you've been refunded</h1>
     <p style="margin:0 0 24px;font-size:15px;color:#6b7280;line-height:1.6;">Your virtual card could not be created, so we have returned the full amount to your
       PulsePay wallet. You have not been charged anything.
     </p>${amountBadge("Refunded to Your Wallet", formatNaira(refundedNgn), "#16a34a", "linear-gradient(135deg,#16a34a 0%,#22c55e 100%)")}
@@ -1298,8 +1280,8 @@ export function cardCreationFailedEmailHtml(opts: {
       ${detailRow("Status", "Refunded in full")}
     </table>${
       reason
-        ? `<div style="background:#fef2f2;border:1px solid #fecaca;border-radius:10px;padding:16px 20px;margin-top:24px;">
-      <p style="margin:0;font-size:14px;color:#991b1b;line-height:1.6;"><strong>What went wrong:</strong>${escapeHtml(reason)}</p>
+        ? `<div style="background:#FEF2F2;border:1px solid #FECACA;border-radius:10px;padding:16px 20px;margin-top:24px;">
+      <p style="margin:0;font-size:14px;color:#B91C1C;line-height:1.6;"><strong>What went wrong:</strong>${escapeHtml(reason)}</p>
     </div>`
         : ""
     }
@@ -1328,18 +1310,18 @@ export function cardFrozenEmailHtml(opts: {
   const { firstName, cardLast4, cardBalanceUsd } = opts;
   return emailWrapper(
     `
-  <tr><td style="padding:40px 48px 32px;">
-    <div style="display:inline-block;background:#fff7ed;border:1px solid #fed7aa;border-radius:8px;padding:6px 14px;margin-bottom:20px;">
-      <span style="font-size:12px;font-weight:700;color:#9a3412;text-transform:uppercase;letter-spacing:0.05em;">Card Paused</span>
+  <tr><td class="pp-gutter" style="padding:40px 40px 32px;">
+    <div style="display:inline-block;background:#FFFBEB;border:1px solid #FDE68A;border-radius:8px;padding:6px 14px;margin-bottom:20px;">
+      <span style="font-size:12px;font-weight:700;color:#92400E;text-transform:uppercase;letter-spacing:0.05em;">Card Paused</span>
     </div>
     <p style="margin:0 0 4px;font-size:15px;color:#6b7280;">Hi ${firstName},</p>
-    <h1 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#111827;">We've paused your card to stop further fees</h1>
+    <h1 style="margin:0 0 8px;font-size:22px;font-weight:700;color:${BRAND.ink};">We've paused your card to stop further fees</h1>
     <p style="margin:0 0 24px;font-size:15px;color:#6b7280;line-height:1.6;">A payment on your card ending <strong>${cardLast4}</strong> was declined because the card
       balance was too low. Each declined attempt carries a fee, and a merchant will usually keep
       retrying — so we paused the card to stop that happening again.
     </p>
-    <div style="background:#f0fdf4;border:1px solid #bbf7d0;border-radius:10px;padding:16px 20px;margin-bottom:24px;">
-      <p style="margin:0;font-size:14px;color:#166534;line-height:1.6;">
+    <div style="background:#ECFDF5;border:1px solid #A7F3D0;border-radius:10px;padding:16px 20px;margin-bottom:24px;">
+      <p style="margin:0;font-size:14px;color:#047857;line-height:1.6;">
         <strong>Your money is safe.</strong>Nothing has been taken from your PulsePay wallet or
         your card balance${cardBalanceUsd === undefined ? "" : ` of $${parseFloat(String(cardBalanceUsd)).toFixed(2)}`},
         and your account is working normally.
@@ -1349,7 +1331,7 @@ export function cardFrozenEmailHtml(opts: {
       ${detailRow("Paused", formatDate())}
       ${detailRow("Reason", "Declined payment — low card balance")}
     </table>
-    <p style="margin:0 0 24px;font-size:15px;color:#111827;line-height:1.6;">
+    <p style="margin:0 0 24px;font-size:15px;color:${BRAND.ink};line-height:1.6;">
       <strong>To start using it again:</strong> top up your card balance in the app. It reactivates
       as soon as the card is funded.
     </p>
@@ -1367,9 +1349,9 @@ export function cardUnfrozenEmailHtml(opts: {
   const { firstName, cardLast4, cardBalanceUsd, automatic } = opts;
   return emailWrapper(
     `
-  <tr><td style="padding:40px 48px 32px;">
+  <tr><td class="pp-gutter" style="padding:40px 40px 32px;">
     <p style="margin:0 0 4px;font-size:15px;color:#6b7280;">Hi ${firstName},</p>
-    <h1 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#111827;">Your card is active again</h1>
+    <h1 style="margin:0 0 8px;font-size:22px;font-weight:700;color:${BRAND.ink};">Your card is active again</h1>
     <p style="margin:0 0 24px;font-size:15px;color:#6b7280;line-height:1.6;">${
         automatic
           ? `Your card ending <strong>${cardLast4}</strong> has been reactivated automatically now that it is funded. Online payments will go through as normal.`
@@ -1416,17 +1398,17 @@ export function cardDeclineFeeEmailHtml(opts: {
   const { firstName, cardLast4, merchant, attemptedAmount, attemptedCurrency, feeNgn, feeUsd, charged } = opts;
   return emailWrapper(
     `
-  <tr><td style="padding:40px 48px 32px;">
-    <div style="display:inline-block;background:#fef2f2;border:1px solid #fecaca;border-radius:8px;padding:6px 14px;margin-bottom:20px;">
-      <span style="font-size:12px;font-weight:700;color:#991b1b;text-transform:uppercase;letter-spacing:0.05em;">Payment Declined</span>
+  <tr><td class="pp-gutter" style="padding:40px 40px 32px;">
+    <div style="display:inline-block;background:#FEF2F2;border:1px solid #FECACA;border-radius:8px;padding:6px 14px;margin-bottom:20px;">
+      <span style="font-size:12px;font-weight:700;color:#B91C1C;text-transform:uppercase;letter-spacing:0.05em;">Payment Declined</span>
     </div>
     <p style="margin:0 0 4px;font-size:15px;color:#6b7280;">Hi ${firstName},</p>
-    <h1 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#111827;">A payment on your card was declined</h1>
+    <h1 style="margin:0 0 8px;font-size:22px;font-weight:700;color:${BRAND.ink};">A payment on your card was declined</h1>
     <p style="margin:0 0 24px;font-size:15px;color:#6b7280;line-height:1.6;">${merchant ? `<strong>${escapeHtml(merchant)}</strong> tried to charge` : "A payment was attempted on"}
       your card ending <strong>${cardLast4}</strong> and it was declined because the card balance
       was too low. The card network charges a fee for a declined attempt, which has been
       ${charged ? "taken from your wallet" : "added to your account"}.
-    </p>${amountBadge(charged ? "Decline Fee Charged" : "Decline Fee Owed", formatNaira(feeNgn), "#dc2626", "linear-gradient(135deg,#dc2626 0%,#ef4444 100%)")}
+    </p>${amountBadge(charged ? "Decline Fee Charged" : "Decline Fee Owed", formatNaira(feeNgn), "#B91C1C", "linear-gradient(135deg,#B91C1C 0%,#ef4444 100%)")}
     <table width="100%" cellpadding="0" cellspacing="0">${merchant ? detailRow("Merchant", escapeHtml(merchant)) : ""}
       ${
         /*
@@ -1446,8 +1428,8 @@ export function cardDeclineFeeEmailHtml(opts: {
     </table>${
       charged
         ? ""
-        : `<div style="background:#fffbeb;border:1px solid #fde68a;border-radius:10px;padding:16px 20px;margin-top:24px;">
-      <p style="margin:0;font-size:14px;color:#92400e;line-height:1.6;">Your wallet balance could not cover this fee, so it is recorded as outstanding. It will be
+        : `<div style="background:#fffbeb;border:1px solid #FDE68A;border-radius:10px;padding:16px 20px;margin-top:24px;">
+      <p style="margin:0;font-size:14px;color:#92400E;line-height:1.6;">Your wallet balance could not cover this fee, so it is recorded as outstanding. It will be
         collected automatically the next time you top up — your balance will not go negative.
       </p>
     </div>`
@@ -1491,8 +1473,8 @@ export function brandedNoticeEmailHtml(opts: {
   const { heading, bodyHtml, preheader } = opts;
   return emailWrapper(
     `
-  <tr><td style="padding:40px 48px 32px;">
-    <h1 style="margin:0 0 20px;font-size:22px;font-weight:700;color:#111827;line-height:1.35;">${heading}</h1>
+  <tr><td class="pp-gutter" style="padding:40px 40px 32px;">
+    <h1 style="margin:0 0 20px;font-size:22px;font-weight:700;color:${BRAND.ink};line-height:1.35;">${heading}</h1>
     <div style="font-size:15px;color:#374151;line-height:1.7;">${bodyHtml}
     </div>
   </td></tr>`,
@@ -1595,13 +1577,13 @@ export function broadcastEmailHtml(opts: {
 
   return emailWrapper(
     `
-  <tr><td style="padding:40px 48px 8px;">
-    <h1 style="margin:0 0 20px;font-size:22px;font-weight:700;color:#111827;line-height:1.35;">${heading}</h1>
+  <tr><td class="pp-gutter" style="padding:40px 40px 8px;">
+    <h1 style="margin:0 0 20px;font-size:22px;font-weight:700;color:${BRAND.ink};line-height:1.35;">${heading}</h1>
     <div style="font-size:15px;color:#374151;line-height:1.7;">
       ${bodyHtml}
     </div>
   </td></tr>
-  <tr><td style="padding:0 48px 32px;">
+  <tr><td class="pp-gutter" style="padding:0 40px 32px;">
     <p style="margin:0;padding-top:18px;border-top:1px solid ${BRAND.line};font-size:12px;color:#9ca3af;line-height:1.7;">You are receiving this announcement because you have a PulsePay account. To stop receiving
       announcements, email <a href="mailto:${unsubscribeAddress}?subject=Unsubscribe" style="color:${BRAND.coralInk};text-decoration:none;font-weight:600;">${unsubscribeAddress}</a> with the subject
       &ldquo;Unsubscribe&rdquo;. Alerts about your account and your money will continue.
@@ -1618,18 +1600,18 @@ export function lowFloatAlertEmailHtml(opts: {
 }): string {
   const { adminName, currentBalance, threshold } = opts;
   return emailWrapper(`
-  <tr><td style="padding:40px 48px 32px;">
-    <h1 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#dc2626;text-align:center;">LOW PROVIDER FLOAT — ACTION REQUIRED</h1>
+  <tr><td class="pp-gutter" style="padding:40px 40px 32px;">
+    <h1 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#B91C1C;text-align:center;">LOW PROVIDER FLOAT — ACTION REQUIRED</h1>
     <p style="margin:0 0 24px;font-size:15px;color:#6b7280;line-height:1.6;text-align:center;">Hi ${adminName}, the corporate card provider float balance has dropped below your alert threshold.
     </p>
-    <div style="background:#fef2f2;border:2px solid #fca5a5;border-radius:12px;padding:20px 24px;margin-bottom:24px;">
+    <div style="background:#FEF2F2;border:2px solid #fca5a5;border-radius:12px;padding:20px 24px;margin-bottom:24px;">
       <table width="100%" cellpadding="0" cellspacing="0">${detailRow("Current Balance", `$${currentBalance.toFixed(2)}`)}
         ${detailRow("Alert Threshold", `$${threshold.toFixed(2)}`)}
         ${detailRow("Shortfall", `$${(threshold - currentBalance).toFixed(2)}`)}
         ${detailRow("Time Detected", formatDate())}
       </table>
     </div>
-    <p style="margin:0 0 24px;font-size:14px;color:#dc2626;font-weight:600;text-align:center;">Top up the provider float immediately to prevent user card transactions from failing!
+    <p style="margin:0 0 24px;font-size:14px;color:#B91C1C;font-weight:600;text-align:center;">Top up the provider float immediately to prevent user card transactions from failing!
     </p>
   </td></tr>`);
 }
@@ -1642,11 +1624,11 @@ export function reconciliationAlertEmailHtml(opts: {
 }): string {
   const { adminName, date, discrepancyCount, discrepancyAmountNgn } = opts;
   return emailWrapper(`
-  <tr><td style="padding:40px 48px 32px;">
-    <h1 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#92400e;text-align:center;">Ledger Discrepancy Detected</h1>
+  <tr><td class="pp-gutter" style="padding:40px 40px 32px;">
+    <h1 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#92400E;text-align:center;">Ledger Discrepancy Detected</h1>
     <p style="margin:0 0 24px;font-size:15px;color:#6b7280;line-height:1.6;text-align:center;">Hi ${adminName}, the nightly reconciliation engine for <strong>${date}</strong> has detected mismatches between gateway settlements and wallet records.
     </p>
-    <div style="background:#fef9ec;border:2px solid #fde68a;border-radius:12px;padding:20px 24px;margin-bottom:24px;">
+    <div style="background:#FFFBEB;border:2px solid #FDE68A;border-radius:12px;padding:20px 24px;margin-bottom:24px;">
       <table width="100%" cellpadding="0" cellspacing="0">${detailRow("Discrepancies Found", discrepancyCount.toString())}
         ${detailRow("Total Mismatch Amount", formatNaira(discrepancyAmountNgn))}
         ${detailRow("Date Detected", date)}
@@ -1657,49 +1639,59 @@ export function reconciliationAlertEmailHtml(opts: {
 
 export function adminInviteEmailHtml(opts: { inviterName: string; email: string; role: string; inviteLink: string; expiresIn: string }): string {
   const { inviterName, email, role, inviteLink, expiresIn } = opts;
+  /*
+   * ── THE LAST TEMPLATE THAT HAND-ROLLED ITS OWN DOCUMENT ─────────────────────
+   *
+   * This was a complete second design system in one function, and it had drifted furthest of anything
+   * in the layer:
+   *
+   *   • A **navy `#1e2d4a` masthead** with a `Pulse<span>Pay</span>` wordmark whose span was
+   *     **periwinkle `#818cf8`** — both from a palette the product retired two rethemes ago. The
+   *     retired-colour sweep in `brand-consistency.test.ts` exempts `email.ts` so its own docblocks
+   *     can quote the old hexes, and that exemption is what let these survive as live CSS.
+   *   • A `.cta:hover{background:#4338ca}` — an indigo hover, from the same dead palette, in a
+   *     `<style>` block most clients strip and on a pseudo-class email clients do not support.
+   *   • Its own `-apple-system` font stack, its own `max-width:520px` (a third width), an `<h2>` as
+   *     the only heading, `#0f172a` for ink, and a third footer variant carrying none of the
+   *     anti-phishing wording every other email ends with.
+   *   • No preheader, so the inbox preview read "PulsePay" like everything else.
+   *
+   * Now the shared shell. The invitation link is one of the two anchors the link policy permits — it
+   * is the entire function of the message — and it goes through the shared button, so it finally
+   * carries `bgcolor` and is visible in Outlook.
+   *
+   * Every interpolated value is escaped. `inviterName` is an admin's display name and `email` is a
+   * typed address; both reached the markup raw.
+   */
   const roleName = role === "super_admin" ? "Super Administrator" : "Administrator";
-  const roleBadge = role === "super_admin" ? "Super Admin" : "Admin";
-  return `<!DOCTYPE html><html><head><meta charset="utf-8"/><style>
-    body{margin:0;padding:0;background:#f1f5f9;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;}
-    .wrap{max-width:520px;margin:40px auto;background:#fff;border-radius:16px;overflow:hidden;box-shadow:0 4px 24px rgba(0,0,0,.07);}
-    .hdr{background:#1e2d4a;padding:32px;text-align:center;}
-    .hdr-logo{color:#fff;font-size:20px;font-weight:700;letter-spacing:-.5px;}
-    .hdr-logo span{color:#818cf8;}
-    .body{padding:32px;}
-    .badge{display:inline-block;background:${BRAND.surface};color:${BRAND.coralInk};border-radius:999px;font-size:11px;font-weight:700;padding:4px 12px;letter-spacing:.5px;text-transform:uppercase;margin-bottom:18px;}
-    h2{margin:0 0 10px;font-size:22px;color:#0f172a;font-weight:700;}
-    p{margin:0 0 16px;color:#475569;font-size:15px;line-height:1.65;}
-    .cta{display:block;margin:24px 0;padding:15px 24px;background:${BRAND.coral};color:#fff !important;border-radius:12px;text-align:center;font-weight:700;font-size:15px;text-decoration:none;}
-    .cta:hover{background:#4338ca;}
-    .note{font-size:13px;color:#94a3b8;line-height:1.6;}
-    .ftr{padding:20px 32px;background:#f8fafc;border-top:1px solid #e2e8f0;font-size:12px;color:#94a3b8;text-align:center;}
-  </style></head><body>
-    <div class="wrap">
-      <div class="hdr"><div class="hdr-logo">Pulse<span>Pay</span></div></div>
-      <div class="body">
-        <div class="badge">${roleBadge} Invitation</div>
-        <h2>You've been invited to the Admin Console</h2>
-        <p>Hi there,</p>
-        <p><strong>${inviterName}</strong> has invited <strong>${email}</strong> to join the <strong>PulsePay Admin Console</strong> as a <strong>${roleName}</strong>.</p>
-        <p>Click the button below to set your password and activate your admin account:</p>
-        <a href="${inviteLink}" class="cta">Accept Invitation &amp; Set Password →</a>
-        <p class="note">This invitation expires in <strong>${expiresIn}</strong>. If you were not expecting this, you can safely ignore this email — no account will be created.</p>
-      </div>
-      <div class="ftr">PulsePay Admin · Secure Access · Sent to ${email}</div>
-    </div>
-  </body></html>`;
+  const roleBadge = role === "super_admin" ? "Super admin" : "Admin";
+  return emailWrapper(
+    section(
+      pillRow(`${roleBadge} invitation`, "neutral") +
+        headline("You have been invited to the Admin Console") +
+        paragraph(
+          `<strong>${escapeHtml(inviterName)}</strong> has invited <strong>${escapeHtml(email)}</strong> ` +
+            `to join the PulsePay Admin Console as a <strong>${escapeHtml(roleName)}</strong>.`,
+          { html: true },
+        ) +
+        paragraph("Use the button below to set your password and activate the account.") +
+        ctaButton(inviteLink, "Accept invitation") +
+        securityNotice(
+          `This invitation expires in ${escapeHtml(expiresIn)}. If you were not expecting it, ignore ` +
+            `this email — no account will be created.`,
+        ),
+    ),
+    `${roleBadge} invitation to the PulsePay Admin Console — expires in ${expiresIn}`,
+  );
 }
 
 export function loginAlertEmailHtml(firstName: string, userAgent: string, ip: string, time: string): string {
   return emailWrapper(`
-  <tr><td style="padding:40px 48px;">
-    <div style="display:inline-flex;align-items:center;gap:8px;background:#fff7ed;border:1px solid #fed7aa;border-radius:8px;padding:6px 14px;margin-bottom:20px;">
-      <span style="font-size:13px;">&#x1F6A8;</span>
-      <span style="font-size:12px;font-weight:700;color:#9a3412;text-transform:uppercase;letter-spacing:0.05em;">Security Alert</span>
-    </div>
-    <h2 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#111827;">New Login Detected</h2>
+  <tr><td class="pp-gutter" style="padding:40px 40px;">
+    ${pillRow("Security alert", "caution")}
+    <h1 class="pp-h1" style="margin:0 0 8px;font-size:22px;font-weight:700;color:${BRAND.ink};">New Login Detected</h1>
     <p style="margin:0 0 24px;color:#6b7280;font-size:15px;">Hi ${firstName}, we noticed a new sign-in to your PulsePay account.</p>
-    <div style="background:#fef3c7;border:2px solid #fde68a;border-radius:12px;padding:20px 24px;margin-bottom:24px;">
+    <div style="background:#FFFBEB;border:2px solid #FDE68A;border-radius:12px;padding:20px 24px;margin-bottom:24px;">
       <table width="100%" cellpadding="0" cellspacing="0">${detailRow("Time", time)}
         ${detailRow("Device / Browser", userAgent.slice(0, 80))}
         ${detailRow("IP Address", ip)}
@@ -1711,14 +1703,11 @@ export function loginAlertEmailHtml(firstName: string, userAgent: string, ip: st
 
 export function passwordChangedEmailHtml(firstName: string, time: string, method: string): string {
   return emailWrapper(`
-  <tr><td style="padding:40px 48px;">
-    <div style="display:inline-flex;align-items:center;gap:8px;background:#f0fdf4;border:1px solid #bbf7d0;border-radius:8px;padding:6px 14px;margin-bottom:20px;">
-      <span style="font-size:13px;">&#x2705;</span>
-      <span style="font-size:12px;font-weight:700;color:#166534;text-transform:uppercase;letter-spacing:0.05em;">Password Updated</span>
-    </div>
-    <h2 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#111827;">Password Changed Successfully</h2>
+  <tr><td class="pp-gutter" style="padding:40px 40px;">
+    ${pillRow("Password updated", "positive")}
+    <h1 class="pp-h1" style="margin:0 0 8px;font-size:22px;font-weight:700;color:${BRAND.ink};">Password Changed Successfully</h1>
     <p style="margin:0 0 24px;color:#6b7280;font-size:15px;">Hi ${firstName}, your PulsePay password was successfully changed.</p>
-    <div style="background:#f0fdf4;border:2px solid #bbf7d0;border-radius:12px;padding:20px 24px;margin-bottom:24px;">
+    <div style="background:#ECFDF5;border:2px solid #A7F3D0;border-radius:12px;padding:20px 24px;margin-bottom:24px;">
       <table width="100%" cellpadding="0" cellspacing="0">${detailRow("Changed At", time)}
         ${detailRow("Method", method)}
       </table>
@@ -1729,14 +1718,11 @@ export function passwordChangedEmailHtml(firstName: string, time: string, method
 
 export function accountLockedEmailHtml(firstName: string, reason: string, until: string): string {
   return emailWrapper(`
-  <tr><td style="padding:40px 48px;">
-    <div style="display:inline-flex;align-items:center;gap:8px;background:#fef2f2;border:1px solid #fecaca;border-radius:8px;padding:6px 14px;margin-bottom:20px;">
-      <span style="font-size:13px;">&#x1F6D1;</span>
-      <span style="font-size:12px;font-weight:700;color:#991b1b;text-transform:uppercase;letter-spacing:0.05em;">Account Locked</span>
-    </div>
-    <h2 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#dc2626;">Account Temporarily Locked</h2>
+  <tr><td class="pp-gutter" style="padding:40px 40px;">
+    ${pillRow("Account locked", "critical")}
+    <h1 class="pp-h1" style="margin:0 0 8px;font-size:22px;font-weight:700;color:#B91C1C;">Account Temporarily Locked</h1>
     <p style="margin:0 0 24px;color:#6b7280;font-size:15px;">Hi ${firstName}, your PulsePay account has been temporarily locked for your security.</p>
-    <div style="background:#fef2f2;border:2px solid #fecaca;border-radius:12px;padding:20px 24px;margin-bottom:24px;">
+    <div style="background:#FEF2F2;border:2px solid #FECACA;border-radius:12px;padding:20px 24px;margin-bottom:24px;">
       <table width="100%" cellpadding="0" cellspacing="0">${detailRow("Reason", reason)}
         ${detailRow("Locked Until", until)}
       </table>
@@ -1748,20 +1734,17 @@ export function accountLockedEmailHtml(firstName: string, reason: string, until:
 export function debitAlertEmailHtml(opts: { firstName: string; amount: number; description: string; newBalance: number; time?: string }): string {
   const { firstName, amount, description, newBalance, time } = opts;
   return emailWrapper(`
-  <tr><td style="padding:40px 48px;">
-    <div style="display:inline-flex;align-items:center;gap:8px;background:#fef2f2;border:1px solid #fecaca;border-radius:8px;padding:6px 14px;margin-bottom:20px;">
-      <span style="font-size:13px;">&#x1F4B8;</span>
-      <span style="font-size:12px;font-weight:700;color:#991b1b;text-transform:uppercase;letter-spacing:0.05em;">Debit Alert</span>
-    </div>
-    <h2 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#111827;">Debit Alert</h2>
-    <p style="margin:0 0 24px;color:#6b7280;font-size:15px;">Hi ${firstName}, a debit has been made on your PulsePay wallet.</p>${amountBadge("Amount Debited", formatNaira(amount), "#dc2626", "linear-gradient(135deg,#dc2626 0%,#ef4444 100%)")}
+  <tr><td class="pp-gutter" style="padding:40px 40px;">
+    ${pillRow("Debit alert", "neutral")}
+    <h1 class="pp-h1" style="margin:0 0 8px;font-size:22px;font-weight:700;color:${BRAND.ink};">Money left your wallet</h1>
+    <p style="margin:0 0 24px;color:#6b7280;font-size:15px;">Hi ${firstName}, a debit has been made on your PulsePay wallet.</p>${amountBadge("Amount Debited", formatNaira(amount), "#B91C1C", "linear-gradient(135deg,#B91C1C 0%,#ef4444 100%)")}
     <table width="100%" cellpadding="0" cellspacing="0" style="margin:0 0 24px;">${detailRow("Description", description)}
       ${detailRow("New Balance", formatNaira(newBalance))}
       ${detailRow("Time", time || formatDate())}
     </table>
-    <div style="background:#fffbeb;border:1px solid #fde68a;border-radius:8px;padding:14px 18px;margin-bottom:16px;">
-      <p style="margin:0;font-size:13px;color:#92400e;line-height:1.5;">
-        <strong>Didn't authorise this?</strong>If you did not make this transaction, please contact our support team immediately or freeze your account from the app.
+    <div style="background:#fffbeb;border:1px solid #FDE68A;border-radius:8px;padding:14px 18px;margin-bottom:16px;">
+      <p style="margin:0;font-size:13px;color:#92400E;line-height:1.5;">
+        <strong>Didn&rsquo;t authorise this?</strong> If you did not make this transaction, please contact our support team immediately or freeze your account from the app.
       </p>
     </div>
   </td></tr>`);
@@ -1770,19 +1753,16 @@ export function debitAlertEmailHtml(opts: { firstName: string; amount: number; d
 export function creditAlertEmailHtml(opts: { firstName: string; amount: number; description: string; newBalance: number; time?: string }): string {
   const { firstName, amount, description, newBalance, time } = opts;
   return emailWrapper(`
-  <tr><td style="padding:40px 48px;">
-    <div style="display:inline-flex;align-items:center;gap:8px;background:#f0fdf4;border:1px solid #bbf7d0;border-radius:8px;padding:6px 14px;margin-bottom:20px;">
-      <span style="font-size:13px;">&#x1F4B0;</span>
-      <span style="font-size:12px;font-weight:700;color:#166534;text-transform:uppercase;letter-spacing:0.05em;">Credit Alert</span>
-    </div>
-    <h2 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#111827;">Credit Alert</h2>
+  <tr><td class="pp-gutter" style="padding:40px 40px;">
+    ${pillRow("Credit alert", "positive")}
+    <h1 class="pp-h1" style="margin:0 0 8px;font-size:22px;font-weight:700;color:${BRAND.ink};">Money came into your wallet</h1>
     <p style="margin:0 0 24px;color:#6b7280;font-size:15px;">Hi ${firstName}, your PulsePay wallet has been credited.</p>${amountBadge("Amount Credited", formatNaira(amount), "#16a34a", "linear-gradient(135deg,#16a34a 0%,#22c55e 100%)")}
     <table width="100%" cellpadding="0" cellspacing="0" style="margin:0 0 24px;">${detailRow("Description", description)}
       ${detailRow("New Balance", formatNaira(newBalance))}
       ${detailRow("Time", time || formatDate())}
     </table>
-    <div style="background:#f0fdf4;border:1px solid #bbf7d0;border-radius:8px;padding:14px 18px;margin-bottom:16px;">
-      <p style="margin:0;font-size:13px;color:#166534;line-height:1.5;">
+    <div style="background:#ECFDF5;border:1px solid #A7F3D0;border-radius:8px;padding:14px 18px;margin-bottom:16px;">
+      <p style="margin:0;font-size:13px;color:#047857;line-height:1.5;">
         <strong>Not expecting this credit?</strong>If you are unsure about this transaction, please contact our support team for clarification.
       </p>
     </div>
@@ -1791,14 +1771,14 @@ export function creditAlertEmailHtml(opts: { firstName: string; amount: number; 
 
 export function largeTxAlertEmailHtml(opts: { firstName: string; amount: number; type: "debit" | "credit"; description: string; newBalance: number }): string {
   const { firstName, amount, type, description, newBalance } = opts;
-  const solid = type === "debit" ? "#dc2626" : "#16a34a";
+  const solid = type === "debit" ? "#B91C1C" : "#16a34a";
   const gradient =
     type === "debit"
-      ? "linear-gradient(135deg,#dc2626 0%,#ef4444 100%)"
+      ? "linear-gradient(135deg,#B91C1C 0%,#ef4444 100%)"
       : "linear-gradient(135deg,#16a34a 0%,#22c55e 100%)";
   const label = type === "debit" ? "Large Debit" : "Large Credit";
   return emailWrapper(`
-  <tr><td style="padding:40px 48px;">
+  <tr><td class="pp-gutter" style="padding:40px 40px;">
     <!--
       Two emoji lived here as HTML ENTITIES — "&#x26A0;&#xFE0F;" in the pill and
       "&#9888;&#65039;" in the heading — which is why the sweep that removed emoji from
@@ -1806,17 +1786,15 @@ export function largeTxAlertEmailHtml(opts: { firstName: string; amount: number;
       ampersands and digits, not a warning sign. The pill's own amber and the word
       "Large Transaction" already say what the glyph said.
     -->
-    <div style="display:inline-flex;align-items:center;gap:8px;background:#fff7ed;border:1px solid #fed7aa;border-radius:8px;padding:6px 14px;margin-bottom:20px;">
-      <span style="font-size:12px;font-weight:700;color:#9a3412;text-transform:uppercase;letter-spacing:0.05em;">Large Transaction</span>
-    </div>
-    <h2 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#111827;">Large Transaction Alert</h2>
+    ${pillRow("Large transaction", "caution")}
+    <h1 class="pp-h1" style="margin:0 0 8px;font-size:22px;font-weight:700;color:${BRAND.ink};">Please confirm this transaction</h1>
     <p style="margin:0 0 24px;color:#6b7280;font-size:15px;">Hi ${firstName}, a large transaction occurred on your account. Please verify this was authorised by you.</p>${amountBadge(label, formatNaira(amount), solid, gradient)}
     <table width="100%" cellpadding="0" cellspacing="0" style="margin:0 0 24px;">${detailRow("Description", description)}
       ${detailRow("New Balance", formatNaira(newBalance))}
       ${detailRow("Time", formatDate())}
     </table>
-    <div style="background:#fef2f2;border:1px solid #fecaca;border-radius:8px;padding:14px 18px;margin-bottom:20px;">
-      <p style="margin:0;font-size:13px;color:#991b1b;line-height:1.5;">
+    <div style="background:#FEF2F2;border:1px solid #FECACA;border-radius:8px;padding:14px 18px;margin-bottom:20px;">
+      <p style="margin:0;font-size:13px;color:#B91C1C;line-height:1.5;">
         <strong>Important:</strong>If you did not authorise this transaction, report it immediately using the button below.
       </p>
     </div>
@@ -1876,18 +1854,18 @@ export function accountStatementEmailHtml(opts: {
     const incoming = isCredit(t);
     const amt = parseFloat(String(t.amount));
     const sign = incoming ? "+" : "-";
-    const amountColor = incoming ? "#16a34a" : "#dc2626";
+    const amountColor = incoming ? "#16a34a" : "#B91C1C";
     const dateStr = t.createdAt ? new Date(t.createdAt as string).toLocaleDateString("en-NG", { day: "numeric", month: "short", year: "numeric" }) : "";
     const statusLabel = (t.status || "completed").replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
 
-    return `<tr style="border-bottom:1px solid #f3f4f6;">
+    return `<tr style="border-bottom:1px solid ${BRAND.line};">
       <td style="padding:12px 8px;font-size:12px;color:#6b7280;text-align:center;">${i + 1}</td>
       <td style="padding:12px 8px;font-size:12px;color:#374151;">${dateStr}</td>
       <td style="padding:12px 8px;font-size:12px;color:#374151;font-weight:500;">${formatTxType(t.type)}</td>
       <td style="padding:12px 8px;font-size:12px;color:#6b7280;">${t.note || "-"}</td>
       <td style="padding:12px 8px;font-size:13px;color:${amountColor};font-weight:700;text-align:right;">${sign}${formatNaira(amt)}</td>
       <td style="padding:12px 8px;font-size:11px;text-align:center;">
-        <span style="display:inline-block;padding:2px 8px;border-radius:12px;background:${statusLabel.toLowerCase() === "completed" || statusLabel.toLowerCase() === "success" ? "#dcfce7" : "#fef3c7"};color:${statusLabel.toLowerCase() === "completed" || statusLabel.toLowerCase() === "success" ? "#166534" : "#92400e"};font-weight:600;font-size:10px;text-transform:uppercase;">${statusLabel}</span>
+        <span style="display:inline-block;padding:2px 8px;border-radius:12px;background:${statusLabel.toLowerCase() === "completed" || statusLabel.toLowerCase() === "success" ? "#dcfce7" : "#FFFBEB"};color:${statusLabel.toLowerCase() === "completed" || statusLabel.toLowerCase() === "success" ? "#047857" : "#92400E"};font-weight:600;font-size:10px;text-transform:uppercase;">${statusLabel}</span>
       </td>
     </tr>`;
   }).join("");
@@ -1895,31 +1873,29 @@ export function accountStatementEmailHtml(opts: {
   const emptyState = `<tr><td colspan="6" style="padding:40px 8px;text-align:center;color:#9ca3af;font-size:14px;">No transactions found for this period.</td></tr>`;
 
   const content = `
-  <tr><td style="padding:40px 48px 24px;">
-    <div style="display:inline-flex;align-items:center;gap:8px;background:#eff6ff;border:1px solid #bfdbfe;border-radius:8px;padding:6px 14px;margin-bottom:20px;">
-      <span style="font-size:12px;font-weight:700;color:#1e40af;text-transform:uppercase;letter-spacing:0.05em;">Account Statement</span>
-    </div>
-    <h1 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#111827;">Statement for ${monthName} ${year}</h1>
+  <tr><td class="pp-gutter" style="padding:40px 40px 24px;">
+    ${pillRow("Account statement", "neutral")}
+    <h1 style="margin:0 0 8px;font-size:22px;font-weight:700;color:${BRAND.ink};">Statement for ${monthName} ${year}</h1>
     <p style="margin:0 0 24px;font-size:15px;color:#6b7280;line-height:1.6;">Hi ${firstName}, here is your account statement for the requested period.
     </p>
 
     <!-- Account details -->
-    <table width="100%" cellpadding="0" cellspacing="0" style="margin-bottom:24px;background:#f8fafc;border-radius:10px;padding:4px;">
+    <table width="100%" cellpadding="0" cellspacing="0" style="margin-bottom:24px;background:#F3F4F6;border-radius:10px;padding:4px;">
       <tr>
         <td style="padding:12px 16px;font-size:13px;color:#6b7280;">Account Holder</td>
-        <td style="padding:12px 16px;font-size:13px;font-weight:600;color:#111827;text-align:right;">${firstName}</td>
+        <td style="padding:12px 16px;font-size:13px;font-weight:600;color:${BRAND.ink};text-align:right;">${firstName}</td>
       </tr>
       <tr>
-        <td style="padding:12px 16px;font-size:13px;color:#6b7280;border-top:1px solid #e2e8f0;">Email</td>
-        <td style="padding:12px 16px;font-size:13px;color:#111827;text-align:right;border-top:1px solid #e2e8f0;">${accountEmail}</td>
+        <td style="padding:12px 16px;font-size:13px;color:#6b7280;border-top:1px solid #E5E7EB;">Email</td>
+        <td style="padding:12px 16px;font-size:13px;color:${BRAND.ink};text-align:right;border-top:1px solid #E5E7EB;">${accountEmail}</td>
       </tr>
       <tr>
-        <td style="padding:12px 16px;font-size:13px;color:#6b7280;border-top:1px solid #e2e8f0;">Period</td>
-        <td style="padding:12px 16px;font-size:13px;font-weight:600;color:#111827;text-align:right;border-top:1px solid #e2e8f0;">${monthName} ${year}</td>
+        <td style="padding:12px 16px;font-size:13px;color:#6b7280;border-top:1px solid #E5E7EB;">Period</td>
+        <td style="padding:12px 16px;font-size:13px;font-weight:600;color:${BRAND.ink};text-align:right;border-top:1px solid #E5E7EB;">${monthName} ${year}</td>
       </tr>
       <tr>
-        <td style="padding:12px 16px;font-size:13px;color:#6b7280;border-top:1px solid #e2e8f0;">Generated</td>
-        <td style="padding:12px 16px;font-size:13px;color:#111827;text-align:right;border-top:1px solid #e2e8f0;">${formatDate()}</td>
+        <td style="padding:12px 16px;font-size:13px;color:#6b7280;border-top:1px solid #E5E7EB;">Generated</td>
+        <td style="padding:12px 16px;font-size:13px;color:${BRAND.ink};text-align:right;border-top:1px solid #E5E7EB;">${formatDate()}</td>
       </tr>
     </table>
 
@@ -1927,21 +1903,21 @@ export function accountStatementEmailHtml(opts: {
     <table width="100%" cellpadding="0" cellspacing="0" style="margin-bottom:24px;">
       <tr>
         <td width="33%" style="padding:0 4px 0 0;">
-          <div style="background:#f0fdf4;border:1px solid #bbf7d0;border-radius:10px;padding:16px;text-align:center;">
-            <div style="font-size:11px;color:#166534;font-weight:600;text-transform:uppercase;margin-bottom:4px;">Total Credits</div>
+          <div style="background:#ECFDF5;border:1px solid #A7F3D0;border-radius:10px;padding:16px;text-align:center;">
+            <div style="font-size:11px;color:#047857;font-weight:600;text-transform:uppercase;margin-bottom:4px;">Total Credits</div>
             <div style="font-size:16px;font-weight:800;color:#16a34a;">${formatNaira(totalCredits)}</div>
           </div>
         </td>
         <td width="33%" style="padding:0 4px;">
-          <div style="background:#fef2f2;border:1px solid #fecaca;border-radius:10px;padding:16px;text-align:center;">
-            <div style="font-size:11px;color:#991b1b;font-weight:600;text-transform:uppercase;margin-bottom:4px;">Total Debits</div>
-            <div style="font-size:16px;font-weight:800;color:#dc2626;">${formatNaira(totalDebits)}</div>
+          <div style="background:#FEF2F2;border:1px solid #FECACA;border-radius:10px;padding:16px;text-align:center;">
+            <div style="font-size:11px;color:#B91C1C;font-weight:600;text-transform:uppercase;margin-bottom:4px;">Total Debits</div>
+            <div style="font-size:16px;font-weight:800;color:#B91C1C;">${formatNaira(totalDebits)}</div>
           </div>
         </td>
         <td width="33%" style="padding:0 0 0 4px;">
-          <div style="background:#eff6ff;border:1px solid #bfdbfe;border-radius:10px;padding:16px;text-align:center;">
-            <div style="font-size:11px;color:#1e40af;font-weight:600;text-transform:uppercase;margin-bottom:4px;">Net Change</div>
-            <div style="font-size:16px;font-weight:800;color:${netChange >= 0 ? "#16a34a" : "#dc2626"};">${netChange >= 0 ? "+" : "-"}${formatNaira(Math.abs(netChange))}</div>
+          <div style="background:#F3F4F6;border:1px solid #E5E7EB;border-radius:10px;padding:16px;text-align:center;">
+            <div style="font-size:11px;color:#151A21;font-weight:600;text-transform:uppercase;margin-bottom:4px;">Net Change</div>
+            <div style="font-size:16px;font-weight:800;color:${netChange >= 0 ? "#16a34a" : "#B91C1C"};">${netChange >= 0 ? "+" : "-"}${formatNaira(Math.abs(netChange))}</div>
           </div>
         </td>
       </tr>
@@ -1951,7 +1927,7 @@ export function accountStatementEmailHtml(opts: {
     <div style="border:1px solid #e5e7eb;border-radius:12px;overflow:hidden;">
       <table width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;">
         <thead>
-          <tr style="background:#f8fafc;">
+          <tr style="background:#F3F4F6;">
             <th style="padding:12px 8px;text-align:center;font-size:11px;color:#6b7280;font-weight:600;border-bottom:1px solid #e5e7eb;">#</th>
             <th style="padding:12px 8px;text-align:left;font-size:11px;color:#6b7280;font-weight:600;border-bottom:1px solid #e5e7eb;">Date</th>
             <th style="padding:12px 8px;text-align:left;font-size:11px;color:#6b7280;font-weight:600;border-bottom:1px solid #e5e7eb;">Type</th>
@@ -1986,16 +1962,14 @@ export function accountStatementEmailHtml(opts: {
  */
 export function accountClosureRequestedEmailHtml(firstName: string, effectiveDate: string): string {
   return emailWrapper(`
-  <tr><td style="padding:40px 48px;">
-    <div style="display:inline-flex;align-items:center;gap:8px;background:#fffbeb;border:1px solid #fde68a;border-radius:8px;padding:6px 14px;margin-bottom:20px;">
-      <span style="font-size:12px;font-weight:700;color:#92400e;text-transform:uppercase;letter-spacing:0.05em;">Closure Scheduled</span>
-    </div>
-    <h2 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#111827;">Your account is scheduled to close</h2>
+  <tr><td class="pp-gutter" style="padding:40px 40px;">
+    ${pillRow("Closure scheduled", "caution")}
+    <h1 class="pp-h1" style="margin:0 0 8px;font-size:22px;font-weight:700;color:${BRAND.ink};">Your account is scheduled to close</h1>
     <p style="margin:0 0 20px;color:#6b7280;font-size:15px;">Hi ${firstName}, we received a request to close your PulsePay account.
-      It will remain open until <strong style="color:#111827;">${effectiveDate}</strong>.
+      It will remain open until <strong style="color:${BRAND.ink};">${effectiveDate}</strong>.
     </p>
-    <div style="background:#fef2f2;border:2px solid #fecaca;border-radius:12px;padding:20px 24px;margin-bottom:24px;">
-      <p style="margin:0 0 8px;font-size:15px;font-weight:700;color:#991b1b;">Didn't ask for this?</p>
+    <div style="background:#FEF2F2;border:2px solid #FECACA;border-radius:12px;padding:20px 24px;margin-bottom:24px;">
+      <p style="margin:0 0 8px;font-size:15px;font-weight:700;color:#B91C1C;">Didn't ask for this?</p>
       <p style="margin:0;color:#7f1d1d;font-size:14px;line-height:1.6;">Sign in and choose <strong>Keep my account</strong> to cancel immediately, then
         change your password. If you cannot sign in, contact support straight away.
       </p>
@@ -2042,11 +2016,11 @@ export function vaultWithdrawalScheduledEmailHtml(opts: {
 }): string {
   const { firstName, vaultName, gross, penalty, net, holdMinutes, arrivesAt } = opts;
   return emailWrapper(`
-  <tr><td style="padding:40px 48px 32px;">
+  <tr><td class="pp-gutter" style="padding:40px 40px 32px;">
     <p style="margin:0 0 4px;font-size:15px;color:#6b7280;">Hi ${escapeHtml(firstName) || "there"},</p>
-    <h1 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#111827;">Vault withdrawal on its way</h1>
-    <p style="margin:0 0 4px;font-size:15px;color:#6b7280;line-height:1.6;">We've started a withdrawal from your <strong style="color:#111827;">${escapeHtml(vaultName)}</strong> vault.
-      It will reach your wallet in about <strong style="color:#111827;">${holdMinutes} minutes</strong> — around ${escapeHtml(arrivesAt)}.
+    <h1 style="margin:0 0 8px;font-size:22px;font-weight:700;color:${BRAND.ink};">Vault withdrawal on its way</h1>
+    <p style="margin:0 0 4px;font-size:15px;color:#6b7280;line-height:1.6;">We've started a withdrawal from your <strong style="color:${BRAND.ink};">${escapeHtml(vaultName)}</strong> vault.
+      It will reach your wallet in about <strong style="color:${BRAND.ink};">${holdMinutes} minutes</strong> — around ${escapeHtml(arrivesAt)}.
     </p>${amountBadge("Arriving in your wallet", formatNaira(net), BRAND.coral)}
     <table width="100%" cellpadding="0" cellspacing="0">${detailRow("Vault", escapeHtml(vaultName))}
       ${detailRow("Amount taken from vault", formatNaira(gross))}
@@ -2055,8 +2029,8 @@ export function vaultWithdrawalScheduledEmailHtml(opts: {
       ${detailRow("Requested", formatDate())}
       ${detailRow("Expected arrival", escapeHtml(arrivesAt))}
     </table>
-    <div style="background:#fef2f2;border:2px solid #fecaca;border-radius:12px;padding:20px 24px;margin:24px 0 0;">
-      <p style="margin:0 0 8px;font-size:15px;font-weight:700;color:#991b1b;">Didn't do this? You can still stop it.</p>
+    <div style="background:#FEF2F2;border:2px solid #FECACA;border-radius:12px;padding:20px 24px;margin:24px 0 0;">
+      <p style="margin:0 0 8px;font-size:15px;font-weight:700;color:#B91C1C;">Didn't do this? You can still stop it.</p>
       <p style="margin:0;color:#7f1d1d;font-size:14px;line-height:1.6;">The money has left the vault but has <strong>not</strong> been paid out yet. Open PulsePay,
         go to <strong>Vault</strong> and tap <strong>Cancel withdrawal</strong> — the full
         ${formatNaira(gross)} goes straight back into your vault and no penalty is charged.
@@ -2079,9 +2053,9 @@ export function vaultWithdrawalSettledEmailHtml(opts: {
 }): string {
   const { firstName, vaultName, gross, penalty, net, newBalance } = opts;
   return emailWrapper(`
-  <tr><td style="padding:40px 48px 32px;">
+  <tr><td class="pp-gutter" style="padding:40px 40px 32px;">
     <p style="margin:0 0 4px;font-size:15px;color:#6b7280;">Hi ${escapeHtml(firstName) || "there"},</p>
-    <h1 style="margin:0 0 24px;font-size:22px;font-weight:700;color:#111827;">Your vault money has arrived</h1>${amountBadge("Credited to your wallet", formatNaira(net), "#16a34a")}
+    <h1 style="margin:0 0 24px;font-size:22px;font-weight:700;color:${BRAND.ink};">Your vault money has arrived</h1>${amountBadge("Credited to your wallet", formatNaira(net), "#16a34a")}
     <table width="100%" cellpadding="0" cellspacing="0">${detailRow("Vault", escapeHtml(vaultName))}
       ${detailRow("Amount from vault", formatNaira(gross))}
       ${penalty > 0 ? detailRow("Early-break penalty", `− ${formatNaira(penalty)}`) : ""}
@@ -2106,9 +2080,9 @@ export function vaultWithdrawalCancelledEmailHtml(opts: {
 }): string {
   const { firstName, vaultName, gross, bySupport } = opts;
   return emailWrapper(`
-  <tr><td style="padding:40px 48px 32px;">
+  <tr><td class="pp-gutter" style="padding:40px 40px 32px;">
     <p style="margin:0 0 4px;font-size:15px;color:#6b7280;">Hi ${escapeHtml(firstName) || "there"},</p>
-    <h1 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#111827;">Vault withdrawal cancelled</h1>
+    <h1 style="margin:0 0 8px;font-size:22px;font-weight:700;color:${BRAND.ink};">Vault withdrawal cancelled</h1>
     <p style="margin:0 0 4px;font-size:15px;color:#6b7280;line-height:1.6;">${bySupport
         ? "Our support team stopped this withdrawal before it was paid out."
         : "You stopped this withdrawal before it was paid out."}
@@ -2118,8 +2092,8 @@ export function vaultWithdrawalCancelledEmailHtml(opts: {
       ${detailRow("Amount restored", formatNaira(gross))}
       ${detailRow("Cancelled", formatDate())}
       ${detailRow("Penalty charged", "None")}
-    </table>${bySupport ? `<div style="background:#fef2f2;border:2px solid #fecaca;border-radius:12px;padding:20px 24px;margin:24px 0 0;">
-      <p style="margin:0 0 8px;font-size:15px;font-weight:700;color:#991b1b;">Why did support stop it?</p>
+    </table>${bySupport ? `<div style="background:#FEF2F2;border:2px solid #FECACA;border-radius:12px;padding:20px 24px;margin:24px 0 0;">
+      <p style="margin:0 0 8px;font-size:15px;font-weight:700;color:#B91C1C;">Why did support stop it?</p>
       <p style="margin:0;color:#7f1d1d;font-size:14px;line-height:1.6;">Usually because the withdrawal looked like it might not have come from you. If you
         <strong>did</strong> mean to withdraw, sign in and try again. If you did not, change your
         password now and contact us.
@@ -2131,19 +2105,15 @@ export function vaultWithdrawalCancelledEmailHtml(opts: {
 /**
  * Escape a value that is about to be interpolated into an email body.
  *
- * The customer's name and address come from the database, where they are whatever
- * the customer typed. Interpolating them raw into HTML lets a name containing
- * `<img onerror=...>` become markup in whatever renders the message — including the
- * support inbox and any admin view that displays a sent email.
+ * The customer's name and address come from the database, where they are whatever the customer
+ * typed. Interpolating them raw into HTML lets a name containing `<img onerror=...>` become markup in
+ * whatever renders the message — including the support inbox and any admin view that displays a sent
+ * email.
+ *
+ * Now the shared implementation from `components.ts`, which had an identical private copy. Two
+ * escapers is one escaper that can fall behind the other, and this one is a security control.
  */
-function escapeHtml(value: string | null | undefined): string {
-  return String(value ?? "")
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#39;");
-}
+const escapeHtml = escapeHtmlShared;
 
 /**
  * The email that carries a Statement of Account.
@@ -2189,7 +2159,7 @@ export function statementDeliveryEmailHtml(opts: {
     </div>
 
     <div style="padding:28px 30px">
-      <p style="margin:0 0 6px;color:#111827;font-size:15px">Hi ${escapeHtml(opts.customerName)},</p>
+      <p style="margin:0 0 6px;color:${BRAND.ink};font-size:15px">Hi ${escapeHtml(opts.customerName)},</p>
       <p style="margin:0 0 20px;color:#374151;font-size:14px;line-height:1.6">Your statement of account for <strong>${escapeHtml(opts.periodLabel)}</strong> is attached
         as a PDF.${opts.accountNumber ? ` It covers account ${escapeHtml(opts.accountNumber)}.` : ""}
       </p>
