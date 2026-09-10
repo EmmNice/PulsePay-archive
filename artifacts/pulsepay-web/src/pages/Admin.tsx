@@ -4142,26 +4142,40 @@ export default function Admin() {
   };
 
   const navGroups: { label: string; items: typeof tabs }[] = [
-    { label: "Dashboard", items: tabs.filter(t => t.key === "overview") },
-    { label: "Users", items: tabs.filter(t => ["users", "customer-360", "customer-controls", "admin-members", "kyc", "profile-changes", "limit-upgrades"].includes(t.key)) },
-    { label: "Financial", items: tabs.filter(t => ["transactions", "bill-reconciliation", "revenue", "biller-pricing", "pricing", "referrals", "cards"].includes(t.key)) },
-    { label: "Operations", items: tabs.filter(t => ["support", "support-ai"].includes(t.key)) },
     /*
-     * `risk` was missing from this list, and had been. The tab was declared, its badge counted open
-     * unusual-activity cases, and `RiskPanel` rendered correctly — but no group named it, so nothing in
-     * the sidebar opened it and the screen was reachable only by restoring a URL. Found by
-     * admin-tabs-are-reachable.test.ts, which now fails if it happens again to any tab.
-     */
-    /*
-     * EMAIL is its own group rather than five more entries under System.
+     * The sidebar is organised around the operational workflow of a banking ops desk, not
+     * around which table a screen happens to read. A staff member starts from a customer, a
+     * transaction, a case, a card or a reference and moves to the related records, so the
+     * groups are named for those jobs.
      *
-     * The five screens are one workflow — compose, watch it go out, check who it reached, manage
-     * consent, read what came back — and burying them among sixteen unrelated System entries is how
-     * the profile-change queue ended up unreachable. `admin-tabs-are-reachable.test.ts` enforces that
-     * every declared tab is named by some group; this is that group.
+     * Every declared tab must appear in exactly one group — admin-tabs-are-reachable.test.ts
+     * fails if a tab is declared but named by no group (which is how a screen ends up reachable
+     * only by restoring a URL). Empty groups are dropped by the filter below, so role-gated tabs
+     * that are absent for this admin simply collapse their heading.
+     */
+    { label: "Dashboard", items: tabs.filter(t => t.key === "overview") },
+    // Customers — find a customer, work their record, and the customer-lifecycle queues.
+    { label: "Customers", items: tabs.filter(t => ["customer-360", "customer-controls", "users", "kyc", "profile-changes", "limit-upgrades"].includes(t.key)) },
+    { label: "Transactions", items: tabs.filter(t => ["transactions"].includes(t.key)) },
+    // Cases & Disputes — reported transactions and the live-handoff queue, kept distinct from chat.
+    { label: "Cases & Disputes", items: tabs.filter(t => ["support", "support-ai"].includes(t.key)) },
+    // Fraud & Security — the dedicated investigation and monitoring surfaces.
+    { label: "Fraud & Security", items: tabs.filter(t => ["fraud", "risk", "security", "compliance", "tx-monitor", "doc-vault", "str-report"].includes(t.key)) },
+    { label: "Cards", items: tabs.filter(t => ["cards"].includes(t.key)) },
+    // Refunds & Approvals — the money-correction dual-control workflow (refunds, reversals,
+    // balance adjustments, restrictions) all land here for a second pair of eyes.
+    { label: "Refunds & Approvals", items: tabs.filter(t => ["approvals"].includes(t.key)) },
+    // Providers & Reconciliation — partner-bank/provider integration and vend reconciliation.
+    { label: "Providers & Reconciliation", items: tabs.filter(t => ["bill-reconciliation", "psb-integration", "biller-pricing"].includes(t.key)) },
+    { label: "Finance", items: tabs.filter(t => ["revenue", "pricing", "referrals"].includes(t.key)) },
+    /*
+     * EMAIL is its own group: the five screens are one workflow — compose, watch it go out, check
+     * who it reached, manage consent, read what came back.
      */
     { label: "Email", items: tabs.filter(t => ["email-compose", "email-campaigns", "email-audiences", "email-subscribers", "email-inbound", "email-broadcast"].includes(t.key)) },
-    { label: "System", items: tabs.filter(t => ["bill-catalogue", "controls", "banners", "brands", "notifications", "security", "audit", "audit-log", "approvals", "compliance", "fraud", "risk", "tx-monitor", "doc-vault", "str-report", "psb-integration"].includes(t.key)) },
+    // Audit — the immutable trails, given their own heading rather than buried under System.
+    { label: "Audit", items: tabs.filter(t => ["audit", "audit-log"].includes(t.key)) },
+    { label: "Staff & System", items: tabs.filter(t => ["admin-members", "controls", "banners", "brands", "notifications", "bill-catalogue"].includes(t.key)) },
   ].filter(g => g.items.length > 0);
 
   const filteredUsers = (allUsers ?? []).filter(u =>

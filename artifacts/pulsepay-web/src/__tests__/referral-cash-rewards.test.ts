@@ -138,7 +138,7 @@ describe("admin referrals surface", () => {
     // A tab missing from navGroups renders nothing in the sidebar.
     expect(adminPage).toMatch(/type AdminTab =[^;]*"referrals"/);
     expect(adminPage).toMatch(/\{ key: "referrals", label: "Referrals", icon: Gift/);
-    expect(adminPage).toMatch(/label: "Financial", items: tabs\.filter\(t => \[[^\]]*"referrals"/);
+    expect(adminPage).toMatch(/label: "Finance", items: tabs\.filter\(t => \[[^\]]*"referrals"/);
     expect(adminPage).toMatch(/\{tab === "referrals" &&/);
   });
 

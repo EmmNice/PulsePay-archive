@@ -94,7 +94,7 @@ describe("the Account Controls desk is where a customer is acted on", () => {
     // the union, the tabs array and a nav group.
     expect(ADMIN).toContain('"customer-controls"');
     expect(ADMIN).toContain('{ key: "customer-controls", label: "Account Controls"');
-    expect(ADMIN).toMatch(/label: "Users", items: tabs\.filter\(t => \[[^\]]*"customer-controls"/);
+    expect(ADMIN).toMatch(/label: "Customers", items: tabs\.filter\(t => \[[^\]]*"customer-controls"/);
   });
 
   it("says nothing is open rather than showing a stale customer", () => {
