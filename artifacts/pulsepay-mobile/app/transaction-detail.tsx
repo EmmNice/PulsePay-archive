@@ -305,20 +305,42 @@ export default function TransactionDetailScreen() {
           )}
           {!!tx.note && <DetailRow label="Note" value={tx.note} colors={colors} />}
           {!!tx.transferNote && <DetailRow label="Transfer note" value={tx.transferNote} colors={colors} />}
-          {!!tx.walletTransactionReference && (
-            <DetailRow
-              label="Reference"
-              value={tx.walletTransactionReference}
-              colors={colors}
-              onCopy={() => copy(tx.walletTransactionReference)}
-            />
-          )}
+          {/*
+            ── ONE "REFERENCE", AND IT MATCHES THE RECEIPT ────────────────────────
+            
+            These two rows read "Reference: 4fd17eda-7bcf-…" and "Gateway ref: PP0BJDQ7JYRDRX"
+            for a transfer whose success screen said "Reference: PP-XFER-6". Three identifiers for
+            one transfer, and the one labelled "Reference" was not the one on the receipt — so a
+            customer quoting it to support quotes a value that does not appear on their own
+            receipt.
+            
+            "Gateway ref" was also mislabelled. Since #493 that field carries PulsePay's OWN
+            customer-facing reference, not the provider's, so the label named the wrong party.
+            
+            Now: the customer-facing reference is "Reference" — the same string the receipt
+            prints — and the ledger UUID keeps its place as an honestly-labelled internal id
+            rather than competing for the same name. Both stay copyable, because support asks
+            for whichever it has indexed.
+          */}
           {!!tx.gatewayTransactionReference && (
             <DetailRow
-              label="Gateway ref"
+              label="Reference"
               value={tx.gatewayTransactionReference}
               colors={colors}
               onCopy={() => copy(tx.gatewayTransactionReference!)}
+            />
+          )}
+          {!!tx.walletTransactionReference && (
+            <DetailRow
+              /*
+               * Only called "Reference" when there is no customer-facing one to claim the name,
+               * which keeps a transaction that predates `public_reference` from losing its only
+               * identifier.
+               */
+              label={tx.gatewayTransactionReference ? 'Transaction ID' : 'Reference'}
+              value={tx.walletTransactionReference}
+              colors={colors}
+              onCopy={() => copy(tx.walletTransactionReference)}
             />
           )}
           <DetailRow label="Date" value={formatDateLong(tx.createdAt)} colors={colors} />
