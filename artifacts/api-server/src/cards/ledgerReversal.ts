@@ -47,8 +47,9 @@
  * the wallet, after which the derived ledger figure and the stored balance agree by
  * construction.
  */
-import { and, eq, inArray, isNull, or, sql } from "drizzle-orm";
+import { and, eq, isNull, sql } from "drizzle-orm";
 import { db } from "../db";
+import { rowsOf } from "../dbRows";
 import {
   cardLedgerReversals,
   cardTransactions,
@@ -167,6 +168,38 @@ export function computeUnbackedRefund(input: {
   };
 }
 
+/**
+ * The wallet rows belonging to ONE card, as a single SQL predicate.
+ *
+ * ## Why this is extracted, and what it cost not to be
+ *
+ * `refundBasisForCard` scoped its wallet query to the card (by the last four digits in the
+ * note); `executeApprovedReversal` recomputed the basis with the same TYPE filter but **no card
+ * filter**. On a wallet holding one card the two agree, which is why every test passed.
+ *
+ * On the real wallet they did not. Wallet 9 funds both a naira card and a dollar card, so the
+ * recomputation summed ₦11,000 of USD-card fundings and ₦7,289 of USD-card withdrawals into a
+ * figure that was supposed to describe the naira card alone. The routes diverged and execution
+ * refused with `LEDGERS_DISAGREE`.
+ *
+ * OBSERVED IN PRODUCTION 2026-09-10: the ₦2,998 reversal was proposed at ₦2,998 by both routes,
+ * approved, and then declined at execution. **No money moved and no row was stamped** — the
+ * guard did exactly what it exists for. But the disagreement was manufactured by this
+ * duplication, not by the ledger, so the guard was protecting against a defect of its own
+ * making.
+ *
+ * One predicate, used by both paths, is the fix. A cross-check whose two halves are computed by
+ * two different queries is not a cross-check.
+ */
+function walletRowsForCardSql(walletId: number, last4: string) {
+  return sql`
+    SELECT id, type, amount, status FROM transactions
+    WHERE (from_wallet_id = ${walletId} OR to_wallet_id = ${walletId})
+      AND type IN ('card_funding','card_withdrawal')
+      AND note ILIKE ${"%" + last4 + "%"}
+  `;
+}
+
 /** Read the basis for one card straight from the database. */
 export async function refundBasisForCard(cardId: string): Promise<
   (RefundBasis & { userId: string; walletId: number | null; currency: string }) | null
@@ -191,26 +224,8 @@ export async function refundBasisForCard(cardId: string): Promise<
    * ledger remains the authority for the amount.
    */
   const last4 = (card.maskedNumber ?? "").slice(-4);
-  const walletRows = wallet
-    ? await db
-        .select()
-        .from(transactions)
-        .where(
-          and(
-            or(
-              eq(transactions.fromWalletId, wallet.id),
-              eq(transactions.toWalletId, wallet.id),
-            ),
-            /*
-             * Only the two card money-movement types, so an airtime purchase whose note happens
-             * to contain the same four digits cannot join in. `computeUnbackedRefund` filters
-             * these again by type; narrowing here as well keeps the row set small and makes the
-             * intent legible at the query.
-             */
-            inArray(transactions.type, ["card_funding", "card_withdrawal"]),
-            sql`${transactions.note} ILIKE ${"%" + last4 + "%"}`,
-          ),
-        )
+  const walletRows: any[] = wallet
+    ? rowsOf(await db.execute(walletRowsForCardSql(wallet.id, last4)))
     : [];
 
   const basis = computeUnbackedRefund({
@@ -366,11 +381,18 @@ export async function executeApprovedReversal(input: {
       sql`SELECT id, type, amount, status, provider_ref, reversed_at
           FROM card_transactions WHERE card_id = ${row.cardId}`,
     );
-    const walletRows: any = await tx.execute(
-      sql`SELECT id, type, amount, status FROM transactions
-          WHERE (from_wallet_id = ${row.walletId} OR to_wallet_id = ${row.walletId})
-            AND type IN ('card_funding','card_withdrawal')`,
+    /*
+     * Scoped to THIS CARD, through the same predicate the proposal used.
+     *
+     * This query used to omit the card filter, so on a wallet funding more than one card it
+     * summed every card's movements into a figure meant to describe one. See
+     * `walletRowsForCardSql`.
+     */
+    const [cardRow]: any[] = rowsOf(
+      await tx.execute(sql`SELECT masked_number FROM virtual_cards WHERE card_id = ${row.cardId}`),
     );
+    const last4 = String(cardRow?.masked_number ?? "").slice(-4);
+    const walletRows: any = await tx.execute(walletRowsForCardSql(row.walletId, last4));
     const recomputed = computeUnbackedRefund({
       ledger: (ledgerRows.rows ?? ledgerRows).map((r: any) => ({
         id: r.id,
