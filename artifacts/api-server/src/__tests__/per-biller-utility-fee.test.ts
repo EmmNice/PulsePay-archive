@@ -24,8 +24,13 @@ process.env.DATABASE_URL ??= "postgres://unused:unused@127.0.0.1:5432/unused";
 
 const { feeForBiller, parseUtilityFees } = await import("../fees.js");
 const { validateControlValue } = await import("../controls.js");
+const { MANDATE_MIN_HEADROOM_NGN } = await import("../subscriptions/mandate.js");
 
 const SRC = join(import.meta.dirname, "..");
+
+/** Strip comments, so a source assertion checks code and not the docblock describing it. */
+const codeOnly = (s: string): string =>
+  s.replace(/\/\*[\s\S]*?\*\//g, " ").replace(/(^|[^:])\/\/.*$/gm, "$1");
 
 const TABLE = parseUtilityFees(
   JSON.stringify({ cable: { DSTV: 200, GOTV: 200, Startimes: 100 }, electricity: {} }),
@@ -137,6 +142,46 @@ describe("the write path is strict where the read path is lenient", () => {
 
   it("accepts an empty table, which is how every fee is turned off", () => {
     expect(validateControlValue("vas_convenience_fees", "{}").ok).toBe(true);
+  });
+
+  /*
+   * The upper bound, coupled to the subscription mandate headroom.
+   *
+   * This fee is added to every charge, including a subscription's automated debit. A
+   * subscription's authorised ceiling is `amount + max(10%, ₦MANDATE_MIN_HEADROOM_NGN)`, and
+   * the flat floor is the only part guaranteed present on a small subscription — so a fee above
+   * it can push a fee-bearing subscription past what its owner authorised and suspend it on the
+   * next cycle. The write path caps the fee against the SAME constant the headroom is built
+   * from, so the two cannot drift.
+   */
+  it("refuses a fee above the mandate headroom floor, with the reason", () => {
+    const over = MANDATE_MIN_HEADROOM_NGN + 1;
+    const result = validateControlValue("vas_convenience_fees", `{"cable":{"DSTV":${over}}}`);
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error).toContain(String(MANDATE_MIN_HEADROOM_NGN));
+      // The message must connect the fee to the subscription it would break.
+      expect(result.error).toMatch(/subscription/i);
+    }
+  });
+
+  it("accepts a fee exactly at the floor — that is always covered by the headroom", () => {
+    const atFloor = validateControlValue(
+      "vas_convenience_fees",
+      `{"electricity":{"IKEDC":${MANDATE_MIN_HEADROOM_NGN}}}`,
+    );
+    expect(atFloor.ok).toBe(true);
+  });
+
+  it("is bounded by the mandate constant itself, not a re-typed number", () => {
+    /*
+     * Guards the coupling: the cap must be the imported `MANDATE_MIN_HEADROOM_NGN`, so raising
+     * the headroom raises the cap. A hardcoded literal here would be a second source of truth
+     * that silently disagrees the day the headroom changes.
+     */
+    const controls = codeOnly(readFileSync(join(SRC, "controls.ts"), "utf8"));
+    expect(controls).toContain("MANDATE_MIN_HEADROOM_NGN");
+    expect(controls).toMatch(/n > MANDATE_MIN_HEADROOM_NGN/);
   });
 });
 
