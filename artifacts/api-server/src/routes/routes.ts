@@ -214,6 +214,7 @@ import {
 } from "../cards/ngnContainment";
 import * as cardFundingReconciler from "../cards/fundingReconciler";
 import { sweepCardBalanceDrift } from "../cards/driftSweep";
+import { sweepWalletBalanceDrift } from "../wallet/driftSweep";
 import { replayDeferredCardEvents } from "../cards/deferredCardEvents";
 import * as cardLedgerReversal from "../cards/ledgerReversal";
 import { applyTransferFee, previewTransferFee, getPricingTiers, seedDefaultPricingTiers, auditPricingTiers, logPricingTierAudit } from "../pricing";
@@ -24116,9 +24117,22 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
     setTimeout(() => void runDeferred("Boot run"), 30_000);
     setInterval(() => void runDeferred("Scheduled run"), DEFERRED_INTERVAL_MS);
 
+    /*
+     * The wallet-balance drift sweep, on the same cadence as the card one and for the same
+     * reason: it detects a wallet whose stored balance disagrees with its own ledger — the
+     * ₦5,000 that left wallet 1 with no transaction. Detection only; it writes no balance.
+     * Off the boot's critical path by a minute, like the card sweep.
+     */
+    const runWalletDrift = (label: string) =>
+      sweepWalletBalanceDrift().catch((e: any) =>
+        console.error(`[WalletDrift] ${label} failed:`, e?.message),
+      );
+    setTimeout(() => void runWalletDrift("Boot run"), 150_000);
+    setInterval(() => void runWalletDrift("Scheduled run"), DRIFT_INTERVAL_MS);
+
     console.log(
       "[CardRecon] funding reconciliation every 2 min; balance drift detection every 30 min; " +
-        "deferred webhook replay every 20 s.",
+        "deferred webhook replay every 20 s; wallet drift detection every 30 min.",
     );
   })();
 

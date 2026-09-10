@@ -44,6 +44,7 @@ import { runPerformanceIndexMigration } from "./migrate_performance_indexes";
 import { runCardFxMigrations } from "./migrate_card_fx";
 import { runSwervMigrations } from "./migrate_swerv";
 import { runCardReconciliationMigrations } from "./migrate_card_reconciliation";
+import { runWalletDriftMigrations } from "./migrate_wallet_drift";
 import { runTransferReferenceMigration } from "./migrate_transfer_reference";
 import { runOnboardingMigrations } from "./migrate_onboarding";
 import { runRevenueMarginMigrations } from "./migrate_revenue_margin";
@@ -722,6 +723,7 @@ app.use("/api/", generalApiLimiter);
    */
   try {
     await runCardReconciliationMigrations();
+    await runWalletDriftMigrations();
     await runTransferReferenceMigration();
   } catch (e) {
     logger.error(

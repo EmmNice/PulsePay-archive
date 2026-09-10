@@ -4852,6 +4852,57 @@ export const cardBalanceDrift = pgTable("card_balance_drift", {
 export type CardBalanceDrift = typeof cardBalanceDrift.$inferSelect;
 
 /**
+ * WALLET_BALANCE_DRIFT — a wallet whose stored balance disagrees with its own ledger.
+ *
+ * The wallet analogue of `cardBalanceDrift`, and it exists for the ₦5,000 that left wallet 1
+ * on 2026-08-01 with no transaction to account for it. A wallet has no external authority, so
+ * the disagreement is between the stored balance and the running-balance snapshots on its own
+ * ledger rows. See `wallet/balanceDrift.ts` for the rules and `wallet/driftSweep.ts` for the
+ * I/O. Detection only: nothing here writes a balance or moves money.
+ */
+export const walletBalanceDrift = pgTable("wallet_balance_drift", {
+  id: serial("id").primaryKey(),
+  walletId: integer("wallet_id").notNull(),
+  userId: varchar("user_id").notNull(),
+  currency: text("currency").notNull(),
+  /** Every kind on the latest observation, comma-separated. See `WalletDriftKind`. */
+  kinds: text("kinds").notNull(),
+  severity: text("severity").notNull(),
+  // ── The figures, as observed. Never adjusted to agree. ─────────────────────
+  storedBalance: numeric("stored_balance", { precision: 14, scale: 2 }).notNull(),
+  /** Where the snapshot chain ends — the balance the ledger implies. */
+  ledgerHead: numeric("ledger_head", { precision: 14, scale: 2 }),
+  storedMinusLedgerHead: numeric("stored_minus_ledger_head", { precision: 14, scale: 2 }),
+  /** Net money the ledger cannot explain, signed. Positive: unbacked surplus. */
+  netUnexplained: numeric("net_unexplained", { precision: 14, scale: 2 }),
+  /** How many continuity breaks were found on the latest observation. */
+  breakCount: integer("break_count").notNull().default(0),
+  /** How many rows had inconsistent internal arithmetic. */
+  arithmeticFaultCount: integer("arithmetic_fault_count").notNull().default(0),
+  /** Plain-language statement of every disagreement found. */
+  detail: text("detail"),
+  /** Ids of the ledger rows straddling each break, for the investigator. Never amounts. */
+  relatedTransactionIds: text("related_transaction_ids"),
+  /** OPEN | RESOLVED. There is no automatic transition to RESOLVED. */
+  status: text("status").default("OPEN").notNull(),
+  checkCount: integer("check_count").default(1).notNull(),
+  firstDetectedAt: timestamp("first_detected_at").defaultNow().notNull(),
+  lastCheckedAt: timestamp("last_checked_at").defaultNow().notNull(),
+  resolvedAt: timestamp("resolved_at"),
+  resolvedBy: varchar("resolved_by"),
+  resolutionNote: text("resolution_note"),
+}, (t) => [
+  /*
+   * One OPEN incident per wallet, enforced by the database. The sweep runs on an interval
+   * and can overlap itself, so "check then insert" would produce duplicates for one finding.
+   */
+  uniqueIndex("wallet_balance_drift_open_idx").on(t.walletId).where(sql`status = 'OPEN'`),
+  index("wallet_balance_drift_status_idx").on(t.status, t.severity),
+]);
+
+export type WalletBalanceDrift = typeof walletBalanceDrift.$inferSelect;
+
+/**
  * A card funding whose outcome the issuer did not state at the time.
  *
  * Written only when the funding call leaves the outcome unresolved — this is a reconciliation
