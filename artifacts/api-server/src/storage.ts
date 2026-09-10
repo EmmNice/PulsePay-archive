@@ -1372,14 +1372,35 @@ export class DatabaseStorage implements IStorage {
   // IMPORTANT: this NEVER credits the wallet. Money is only returned after an
   // admin explicitly approves via approveTransferRefund. Idempotent: a transfer
   // that is no longer "pending" is left untouched.
-  async flagTransferForRefund(transferId: number, reason: string): Promise<{ flagged: boolean } | null> {
+  /**
+   * @param requestedBy The admin who asked for this refund, or `null` for system-initiated.
+   *
+   * `null` is not "unknown" — it is the honest record for the reconciler cron, the transfer route
+   * on a confirmed provider failure, and 9PSB reversal webhooks, none of which involve a person.
+   * `approveTransferRefund` reads it to enforce approver ≠ requester, and treats NULL as "no human
+   * to separate from", so automatic detections stay approvable by anyone authorised.
+   *
+   * Callers that ARE a person must pass their id. Omitting it there would silently downgrade a
+   * human request to a system one and hand back the self-approval it exists to prevent.
+   */
+  async flagTransferForRefund(
+    transferId: number,
+    reason: string,
+    requestedBy: string | null = null,
+  ): Promise<{ flagged: boolean } | null> {
     return await db.transaction(async (tx) => {
       await tx.execute(sql`SELECT id FROM bank_transfers WHERE id = ${transferId} FOR UPDATE`);
       const [transfer] = await tx.select().from(bankTransfers).where(eq(bankTransfers.id, transferId));
       if (!transfer || transfer.status !== "pending") return null;
       await tx
         .update(bankTransfers)
-        .set({ status: "failed", refundStatus: "REQUESTED", refundReason: reason })
+        .set({
+          status: "failed",
+          refundStatus: "REQUESTED",
+          refundReason: reason,
+          refundRequestedBy: requestedBy,
+          refundRequestedAt: new Date(),
+        })
         .where(eq(bankTransfers.id, transferId));
       /*
        * In the SAME transaction as the flag, because these two rows are one fact.
@@ -1443,6 +1464,31 @@ export class DatabaseStorage implements IStorage {
       await tx.execute(sql`SELECT id FROM bank_transfers WHERE id = ${transferId} FOR UPDATE`);
       const [transfer] = await tx.select().from(bankTransfers).where(eq(bankTransfers.id, transferId));
       if (!transfer || transfer.refundStatus !== "REQUESTED") return null;
+
+      /*
+       * ── APPROVER ≠ REQUESTER, checked INSIDE the transaction ─────────────────
+       *
+       * Enforced here rather than only in a route guard, and after the `FOR UPDATE` lock, so it
+       * holds for every caller and cannot be raced. A middleware check protects one route; this
+       * protects the operation. If a second refund route is added later, or a script calls this
+       * directly, the rule still applies — which is the whole difference between an authorisation
+       * check and a UI convention.
+       *
+       * `refundRequestedBy === null` is system-initiated and is NOT a self-approval: the
+       * reconciler, the transfer route and the reversal webhook have no human to separate from,
+       * and refusing them would strand every automatically-detected failed transfer with nobody
+       * able to release it. The rule bites exactly when a person asked.
+       *
+       * Thrown rather than returned, so it cannot be confused with the `null` that means "not
+       * awaiting approval". Those are different answers and deserve different status codes — 403
+       * versus 409 — and a caller that conflated them would report a refused self-approval as
+       * "already actioned", which is both wrong and unfalsifiable from the outside. The string
+       * sentinel matches this file's existing convention (`CAP_EXCEEDED`,
+       * `BANK_TRANSFER_REFUND_BLOCKED`).
+       */
+      if (transfer.refundRequestedBy && transfer.refundRequestedBy === adminId) {
+        throw new Error("REFUND_SELF_APPROVAL");
+      }
 
       const amount = parseFloat(transfer.amount);
       const fee = parseFloat(transfer.fee ?? "0");

@@ -511,6 +511,20 @@ export const bankTransfers = pgTable("bank_transfers", {
   // flagged REQUESTED and an admin must approve before the wallet is credited.
   refundStatus: text("refund_status"), // null | REQUESTED | REFUNDED | REJECTED
   refundReason: text("refund_reason"),
+  /**
+   * Who ASKED for the refund. NULL means system-initiated.
+   *
+   * The counterpart to `refundActionedBy` (who approved), and what makes "the approver must not
+   * be the requester" enforceable — before this column that rule could not be checked at all,
+   * because only the approver was ever recorded.
+   *
+   * NULL is a meaningful value, not a gap: the reconciler cron, the transfer route on a confirmed
+   * provider failure, and 9PSB reversal webhooks all flag refunds with no human involved. Those
+   * are approvable by any authorised admin, because there is nobody to separate them from.
+   * See `approveTransferRefund`.
+   */
+  refundRequestedBy: varchar("refund_requested_by"),
+  refundRequestedAt: timestamp("refund_requested_at"),
   refundActionedBy: varchar("refund_actioned_by"),
   refundActionedAt: timestamp("refund_actioned_at"),
   createdAt: timestamp("created_at").defaultNow(),

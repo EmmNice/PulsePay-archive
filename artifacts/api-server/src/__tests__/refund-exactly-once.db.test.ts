@@ -125,6 +125,13 @@ beforeAll(async () => {
       refund_transaction_id   integer,
       refund_status           text,
       refund_reason           text,
+      -- refund_requested_by / _at are the four-eyes counterpart to refund_actioned_by.
+      -- They MUST be here even though this file asserts nothing about them: drizzle SELECTs
+      -- every column in the model, so a column present in the schema and absent from this DDL
+      -- fails every query in this file with "column does not exist". That is what happened when
+      -- they were added, and it is why the repo convention is that test DDL mirrors the model.
+      refund_requested_by     varchar,
+      refund_requested_at     timestamp,
       refund_actioned_by      varchar,
       refund_actioned_at      timestamp,
       created_at              timestamp NOT NULL DEFAULT now()
