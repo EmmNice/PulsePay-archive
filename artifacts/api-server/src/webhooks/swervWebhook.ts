@@ -49,7 +49,7 @@
  */
 
 import type { Request, Response } from "express";
-import { and, eq, isNull, lte, or, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, lte, or, sql } from "drizzle-orm";
 import { db } from "../db.js";
 import { virtualCards, cardTransactions } from "@workspace/db";
 import { paymentConfig } from "../payment/config/PaymentConfig.js";
@@ -875,14 +875,36 @@ async function handleCardTransaction(envelope: SwervWebhookEnvelope): Promise<Pr
    * NO id (an issuer that returns no envelope) cannot be matched and falls through to
    * the old behaviour, which is what happened before this existed.
    */
-  if (isFundingCategory(data.category) && providerTxnId) {
+  /*
+   * ── MATCHED ON EITHER IDENTIFIER, BECAUSE THE TWO ARE NOT THE SAME FIELD ───
+   *
+   * This compared `provider_ref` against `providerTxnId` alone, and `providerTxnId` prefers
+   * `data.transaction_id` while the INSERT below writes `providerRef`, which prefers
+   * `data.reference`. For any payload carrying both — which is every real funding — the dedupe
+   * looked for `txn_…` in a column that had just been written `ref_…`, so it never matched.
+   *
+   * PROVEN 2026-09-10: replaying the USD card's creation funding twice produced TWO $1.00 CREDIT
+   * rows, both carrying `ref_gSw6EwyGpCxcBJY3T1vh` (rows 34 and 35), taking the card's derived
+   * figure to $3.34 against a stored $2.34.
+   *
+   * It never bit in normal operation for two reasons, both accidental: `card_webhook_events`
+   * dedupes provider REDELIVERIES on `event_key`, and the funding route stores the issuer's
+   * `transaction.id` in `provider_ref`, which is the one value this comparison did match. The
+   * hole only became reachable when a replay path was added — and a dedupe that depends on no
+   * caller ever replaying is not a dedupe.
+   *
+   * Both identifiers are now checked, so a row written by the route (transaction id) and a row
+   * written by an earlier delivery (reference) are each recognised.
+   */
+  const dedupeKeys = [providerTxnId, providerRef].filter((v): v is string => Boolean(v));
+  if (isFundingCategory(data.category) && dedupeKeys.length > 0) {
     const [alreadyRecorded] = await db
       .select({ id: cardTransactions.id })
       .from(cardTransactions)
       .where(
         and(
           eq(cardTransactions.cardId, providerCardId),
-          eq(cardTransactions.providerRef, providerTxnId),
+          inArray(cardTransactions.providerRef, dedupeKeys),
         ),
       )
       .limit(1);

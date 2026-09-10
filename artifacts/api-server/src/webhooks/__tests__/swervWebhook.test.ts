@@ -2357,3 +2357,107 @@ describe("a provider event for a card that is not persisted YET", () => {
     expect(ledger[0].provider_ref).toBe("ref_after");
   });
 });
+
+
+// ── The funding dedupe, on the field it actually writes ──────────────────────
+/**
+ * A replayed funding must not credit twice, whichever identifier the row was written with.
+ *
+ * ## The hole
+ *
+ * `providerTxnId` prefers `data.transaction_id`; the INSERT writes `providerRef`, which prefers
+ * `data.reference`. The dedupe compared `provider_ref` against `providerTxnId` ALONE — so for
+ * any payload carrying both fields, which is every real funding, it searched for `txn_…` in a
+ * column holding `ref_…` and never matched.
+ *
+ * PROVEN IN PRODUCTION 2026-09-10: replaying the USD card's creation funding twice produced two
+ * $1.00 CREDIT rows (34 and 35), both `ref_gSw6EwyGpCxcBJY3T1vh`, taking the derived figure to
+ * $3.34 against a stored $2.34.
+ *
+ * It never bit before for two accidental reasons — `card_webhook_events` dedupes provider
+ * redeliveries on `event_key`, and the funding route stores the issuer's `transaction.id` in
+ * `provider_ref`, which is the one value the comparison did match. The hole became reachable the
+ * moment a replay path existed. A dedupe that holds only while nobody replays is not a dedupe.
+ */
+describe("a funding replayed through the dispatcher", () => {
+  const funding = () =>
+    transactionEvent({
+      id: "txn_creation_min",
+      transaction_id: "txn_creation_min",
+      reference: "ref_creation_min",
+      amount: 100,
+      type: "CREDIT",
+      category: "FUNDING",
+      status: "COMPLETED",
+      card_balance: 100,
+      created_at: "2026-09-09T10:00:00Z",
+      updated_at: "2026-09-09T10:00:00Z",
+    });
+
+  it("writes ONE ledger row however many times it is dispatched", async () => {
+    /*
+     * Driven through `processSwervEvent` directly rather than `handleSwervWebhook`, because the
+     * inbox's `event_key` UNIQUE would mask the defect at the HTTP layer — which is exactly why
+     * it survived. The replay sweep calls this function.
+     */
+    await processSwervEvent("card.transaction", funding());
+    await processSwervEvent("card.transaction", funding());
+    await processSwervEvent("card.transaction", funding());
+
+    const ledger = await rows(`SELECT * FROM card_transactions WHERE card_id = '${CARD_ID}'`);
+    expect(ledger).toHaveLength(1);
+  });
+
+  it("reports the repeat as already recorded rather than silently ignoring it", async () => {
+    await processSwervEvent("card.transaction", funding());
+    const second = await processSwervEvent("card.transaction", funding());
+    expect(second.status).toBe("processed");
+    expect(second.note).toContain("already recorded");
+  });
+
+  it("matches a row written by the ROUTE, which stores the transaction id", async () => {
+    /*
+     * The route writes `providerRef: fundingReceipt.providerTransactionId` — the `txn_…` value.
+     * The webhook that follows carries both fields, and must recognise that row.
+     */
+    await client.exec(
+      `INSERT INTO card_transactions (card_id, user_id, amount, currency, type, status, provider_ref)
+       VALUES ('${CARD_ID}', '${USER_ID}', '1.00', 'USD', 'CREDIT', 'SUCCESS', 'txn_creation_min')`,
+    );
+    const outcome = await processSwervEvent("card.transaction", funding());
+
+    expect(outcome.note).toContain("already recorded");
+    expect(await rows(`SELECT * FROM card_transactions WHERE card_id = '${CARD_ID}'`)).toHaveLength(1);
+  });
+
+  it("matches a row written by an earlier DELIVERY, which stores the reference", async () => {
+    await client.exec(
+      `INSERT INTO card_transactions (card_id, user_id, amount, currency, type, status, provider_ref)
+       VALUES ('${CARD_ID}', '${USER_ID}', '1.00', 'USD', 'CREDIT', 'SUCCESS', 'ref_creation_min')`,
+    );
+    const outcome = await processSwervEvent("card.transaction", funding());
+
+    expect(outcome.note).toContain("already recorded");
+    expect(await rows(`SELECT * FROM card_transactions WHERE card_id = '${CARD_ID}'`)).toHaveLength(1);
+  });
+
+  it("still records a genuinely different funding", async () => {
+    await processSwervEvent("card.transaction", funding());
+    await processSwervEvent(
+      "card.transaction",
+      transactionEvent({
+        id: "txn_other",
+        transaction_id: "txn_other",
+        reference: "ref_other",
+        amount: 500,
+        type: "CREDIT",
+        category: "FUNDING",
+        status: "COMPLETED",
+        card_balance: 600,
+        created_at: "2026-09-09T11:00:00Z",
+        updated_at: "2026-09-09T11:00:00Z",
+      }),
+    );
+    expect(await rows(`SELECT * FROM card_transactions WHERE card_id = '${CARD_ID}'`)).toHaveLength(2);
+  });
+});
