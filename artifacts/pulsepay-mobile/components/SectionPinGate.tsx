@@ -140,6 +140,20 @@ export function SectionPinGate({
 
   const runBiometric = useCallback(async () => {
     setBiometricRunning(true);
+    /*
+     * ── THE PIN MUST NEVER BE UNREACHABLE ───────────────────────────────────────
+     *
+     * The holding state below hides the keypad while the OS sheet is up, so the customer does not
+     * see a keypad appear and then get covered. That is a nicety. Being unable to reach the keypad
+     * is not, and it is what would happen if `attemptBiometricUnlock` never settled — an OS sheet
+     * that hangs, a platform bug, a device in a strange state.
+     *
+     * `attemptBiometricUnlock` catches everything and always resolves, so this should be
+     * unreachable. It is here because "should be" is not the standard for a screen whose failure
+     * mode is a customer locked out of their own cards: after this long the keypad appears whatever
+     * the biometric is doing, and a late success still unlocks.
+     */
+    const failOpenToPin = setTimeout(() => setBiometricRunning(false), 12_000);
     try {
       const outcome = await attemptBiometricUnlock(
         // Names what is being unlocked, for the same reason the PIN prompt does: a sheet that says
@@ -160,8 +174,9 @@ export function SectionPinGate({
       }
       // Every other outcome falls through to the PIN pad. `attemptBiometricUnlock` returns locked
       // for any non-affirmative result including a thrown error, so there is no branch here that
-      // opens the section without the OS having said yes.
+      // opens the section without the OS having said yes — and no branch that withholds the PIN.
     } finally {
+      clearTimeout(failOpenToPin);
       setBiometricRunning(false);
     }
   }, [unlock]);
