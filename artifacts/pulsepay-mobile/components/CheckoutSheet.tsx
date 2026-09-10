@@ -109,6 +109,7 @@ export function CheckoutSheet({
   utilityFee,
   utilityFeeUnavailable = false,
   onRetryUtilityFee,
+  feeLabels,
 }: {
   visible: boolean;
   onClose: () => void;
@@ -172,6 +173,14 @@ export function CheckoutSheet({
   utilityFeeUnavailable?: boolean;
   /** Retry the fee read, offered alongside the blocked confirm button. */
   onRetryUtilityFee?: () => void;
+  /**
+   * What to call the three itemised money rows. Defaults to the utility-bill wording.
+   *
+   * A transfer is not a package purchase, and the labels were hardcoded for bills — so the only way
+   * `send-external` could state a fee was to write its own rows, which then disagreed with this
+   * component's headline. See `breakdownRows`.
+   */
+  feeLabels?: { base: string; fee?: string; total?: string };
 }) {
   const colors = useColors();
   const insets = useSafeAreaInsets();
@@ -259,7 +268,20 @@ export function CheckoutSheet({
   const breakdownRows: CheckoutRow[] = charge
     ? [
         ...rows,
-        ...utilityFeeRows(charge, { base: 'Package price', fee: 'Service fee', total: 'Total payable' }),
+        /*
+         * Labels are the caller's, defaulting to the bill wording.
+         *
+         * They were hardcoded to "Package price / Service fee / Total payable", which is right for a
+         * cable bouquet and wrong for a bank transfer — nobody sends a package to a beneficiary. A
+         * transfer passes "Transfer amount / Fee / Total to be debited". The alternative was for
+         * `send-external` to build its own fee rows by hand, which is exactly what it was doing and
+         * is why its headline disagreed with them.
+         */
+        ...utilityFeeRows(charge, feeLabels ?? {
+          base: 'Package price',
+          fee: 'Service fee',
+          total: 'Total payable',
+        }),
       ]
     : discount > 0
       ? [
@@ -422,8 +444,13 @@ export function CheckoutSheet({
                   { borderColor: `${colors.primary}26`, borderTopColor: colors.primary, transform: [{ rotate }] },
                 ]}
               />
+              {/*
+                `payable`, not `amount`. This line is read while the money is actually moving, and it
+                said "Paying ₦100.00" on a ₦150 debit — the last and worst place to state the
+                pre-fee figure, because by then it is a description of something already happening.
+              */}
               <Text style={[styles.processingTitle, { color: colors.foreground }]}>
-                Paying {formatNaira(amount)}
+                Paying {formatNaira(payable)}
               </Text>
               <Text style={[styles.processingBody, { color: colors.mutedForeground }]}>
                 This continues even if you leave.
@@ -448,7 +475,8 @@ export function CheckoutSheet({
                 setMode('review');
               }}
               biometricScope={biometricScope}
-              biometricPrompt={confirmLabel ?? `Pay ${formatNaira(amount)}`}
+              /* `payable` for the same reason as the spinner — the OS sheet is an authorisation. */
+              biometricPrompt={confirmLabel ?? `Pay ${formatNaira(payable)}`}
               onBiometricAuthorized={onBiometricAuthorized}
             />
           ) : (

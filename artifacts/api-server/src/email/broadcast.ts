@@ -31,6 +31,7 @@ import { db } from "../db.js";
 import { broadcastEmailHtml, broadcastBodyToHtml } from "../email.js";
 import { emailConfig } from "./config.js";
 import { queueEmail } from "./outbox.js";
+import { broadcastUnsubscribeUrl } from "./broadcastUnsubscribe.js";
 import {
   describeAudience,
   resolveAudience,
@@ -111,11 +112,27 @@ export function unsubscribeAddress(): string {
   return emailConfig.supportEmail ?? "support@pulsepay.com.ng";
 }
 
-export function renderBroadcast(draft: Pick<BroadcastDraft, "subject" | "bodyText">): string {
+/**
+ * Render the announcement.
+ *
+ * `userId` is optional because PREVIEW has no recipient. With one, the footer carries that person's
+ * signed one-click unsubscribe URL; without one it falls back to the support address, so the operator
+ * previewing a draft sees a working control rather than a link belonging to nobody.
+ *
+ * This means the html is now rendered per recipient rather than once for the whole send. It is string
+ * interpolation over a template already in memory — the cost is nothing next to the outbox row it is
+ * attached to, and the alternative was a merge tag substituted into a shared body, which is one more
+ * mechanism able to leave a `{{token}}` in a customer's inbox.
+ */
+export function renderBroadcast(
+  draft: Pick<BroadcastDraft, "subject" | "bodyText">,
+  userId?: string,
+): string {
   return broadcastEmailHtml({
     heading: draft.subject.trim(),
     bodyText: draft.bodyText,
     unsubscribeAddress: unsubscribeAddress(),
+    unsubscribeUrl: userId ? broadcastUnsubscribeUrl(userId) : null,
   });
 }
 
@@ -204,7 +221,10 @@ export async function sendBroadcast(
     .returning({ id: emailBroadcasts.id });
 
   const broadcastId = row!.id;
-  const html = renderBroadcast({ subject, bodyText: draft.bodyText });
+  /*
+   * Rendered per recipient inside the loop now, because the footer carries that person's own signed
+   * unsubscribe URL. This variable held the one shared body.
+   */
 
   /*
    * Recipient addresses, read once. `firstName` is fetched but deliberately NOT interpolated into
@@ -249,7 +269,7 @@ export async function sendBroadcast(
       dedupeKey: `broadcast:${broadcastId}:${recipient.id}`,
       to: recipient.email,
       subject,
-      html,
+      html: renderBroadcast({ subject, bodyText: draft.bodyText }, recipient.id),
       category: BROADCAST_CATEGORY,
       userId: recipient.id,
       nextAttemptAt,

@@ -23642,8 +23642,40 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
       const { setEmailPreference, optOutOfAllOptional } = await import("../email/preferences.js");
       const { isOptionalCategory } = await import("../email/categories.js");
       const { suppressAddress } = await import("../email/suppression.js");
+      const { unsubscribeLandingHtml } = await import("../email/unsubscribePage.js");
+      const { resolveBroadcastUnsubscribeToken } = await import(
+        "../email/broadcastUnsubscribe.js"
+      );
 
-      const resolved = await resolveUnsubscribeToken(String(req.params.token ?? ""));
+      const rawToken = String(req.params.token ?? "");
+
+      /*
+       * ── BROADCAST TOKENS FIRST, BECAUSE THEY ARE STATELESS ──────────────────────
+       *
+       * An announcement's unsubscribe link carries a signed HMAC over the user id rather than a row
+       * in `email_sends` — broadcasts fan straight into the outbox, so a stored token would be a
+       * table write per recipient. See `email/broadcastUnsubscribe.ts`.
+       *
+       * Checked before the campaign lookup because it needs no database round trip, and because the
+       * two token formats are distinguishable by prefix so there is no ambiguity to resolve.
+       *
+       * Opting out of announcements is deliberately NOT the same as `optOutOfAllOptional`. The
+       * customer clicked "unsubscribe from announcements" in an announcement; switching off every
+       * optional category — receipts summaries, statement notices — would be doing more than they
+       * asked and is the kind of over-delivery that produces "why did my statements stop".
+       */
+      const broadcastUserId = resolveBroadcastUnsubscribeToken(rawToken);
+      if (broadcastUserId) {
+        const { optOutOfBroadcasts } = await import("../email/broadcast.js");
+        await optOutOfBroadcasts(broadcastUserId);
+        res
+          .status(200)
+          .type("html")
+          .send(unsubscribeLandingHtml({ token: rawToken, state: "done" }));
+        return;
+      }
+
+      const resolved = await resolveUnsubscribeToken(rawToken);
 
       if (resolved?.userId) {
         if (isOptionalCategory(resolved.category)) {
