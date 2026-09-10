@@ -89,6 +89,42 @@ function minorPerMajor(currency: string): number {
 }
 
 /**
+ * Round a major-unit amount to the smallest unit the currency actually has.
+ *
+ * ## The ambiguity this removes
+ *
+ * `fromWireAmount` rounded in `minor` mode and NOT in `major` mode:
+ *
+ *     minor:  Math.round((wire / 100) * 100) / 100     ← 2dp, clean
+ *     major:  return amountWire;                       ← whatever the provider sent
+ *
+ * Production runs `SWERV_AMOUNT_UNIT=major`, so the unrounded branch is the live one, and the
+ * provider's own floating-point dust flowed straight through it. From the durable webhook inbox:
+ *
+ *     card.updated → "balance := 3.5199999999999996 USD"
+ *     card.updated → "balance := 3.9299999999999997 USD"
+ *
+ * Those are `2.11 + 1.41` and `2.52 + 1.41` computed in binary floating point, by the provider.
+ * PulsePay stored them into `numeric(10,2)`, which rounded them to 3.52 and 3.93 — so no balance
+ * was ever wrong on disk. The exposure was everything that touched the value BEFORE the database:
+ * a `balance >= amount` guard comparing 3.5199999999999996 against a customer asking for 3.52
+ * refuses a legitimate full withdrawal, and any equality check on money is simply unreliable.
+ *
+ * ## Why round on the way OUT as well
+ *
+ * `toWireAmount` had the same asymmetry, and sending dust is worse than receiving it: the provider
+ * has no `numeric` column to clean it up on, and an `integer`-typed field given `1014.9999999999998`
+ * is a rejected request or a silently truncated amount.
+ *
+ * Two decimal places is not hardcoded here — it comes from `MINOR_UNITS_PER_MAJOR`, so a currency
+ * with a different subdivision gets the right precision rather than an assumed one.
+ */
+function roundToCurrencyPrecision(amountMajor: number, currency: string): number {
+  const per = minorPerMajor(currency);
+  return Math.round(amountMajor * per) / per;
+}
+
+/**
  * Convert PulsePay's major-unit amount (dollars) into what Swerv expects on the
  * wire.
  *
@@ -102,7 +138,12 @@ export function toWireAmount(amountMajor: number, currency: string): number {
   if (swervAmountUnit() === "minor") {
     return Math.round(amountMajor * minorPerMajor(currency));
   }
-  return amountMajor;
+  /*
+   * Rounded in major mode too. This returned `amountMajor` untouched, so a value carrying binary
+   * dust — `10.15 * 100 / 100` style — was sent to the provider as-is. See
+   * `roundToCurrencyPrecision`.
+   */
+  return roundToCurrencyPrecision(amountMajor, currency);
 }
 
 /**
@@ -120,10 +161,15 @@ export function fromWireAmount(
   if (amountWire === null || amountWire === undefined) return 0;
   assertFiniteAmount(amountWire, "fromWireAmount");
   if (swervAmountUnit() === "minor") {
-    // Round to 2dp so 1/100ths divide cleanly rather than carrying binary dust.
-    return Math.round((amountWire / minorPerMajor(currency)) * 100) / 100;
+    // 1/100ths divide cleanly rather than carrying binary dust.
+    return roundToCurrencyPrecision(amountWire / minorPerMajor(currency), currency);
   }
-  return amountWire;
+  /*
+   * Rounded in major mode too — this is the branch production actually runs, and it used to return
+   * the provider's value untouched. See `roundToCurrencyPrecision` for the two real balances that
+   * arrived as 3.5199999999999996 and 3.9299999999999997.
+   */
+  return roundToCurrencyPrecision(amountWire, currency);
 }
 
 function assertFiniteAmount(value: unknown, fn: string): void {
