@@ -255,7 +255,7 @@ import { logCapabilityRouting, primaryProviderFor, providerConfigured } from "..
 import { adminClearDeviceBinding } from "../device-auth";
 import { PaymentService } from "../payment";
 import { logComplianceAudit, handleVerificationFailure, enforceComplianceLimits } from "../compliance";
-import { sendEmail, brandedNoticeEmailHtml, EMAIL_BRAND, otpEmailHtml, billPaidEmailHtml, transferSentEmailHtml, transferReceivedEmailHtml, bankTransferEmailHtml, adminInviteEmailHtml, bvnVerifiedEmailHtml, bvnFailedEmailHtml, ninVerifiedEmailHtml, ninFailedEmailHtml, kycDocReceivedEmailHtml, kycApprovedEmailHtml, kycRejectedEmailHtml, profileChangeApprovedEmailHtml, profileChangeRejectedEmailHtml, depositReceivedEmailHtml, cardFundedEmailHtml, cardSpendEmailHtml, lowFloatAlertEmailHtml, reconciliationAlertEmailHtml, guestTicketAlertEmailHtml,
+import { sendEmail, brandedNoticeEmailHtml, EMAIL_BRAND, otpEmailHtml, billPaidEmailHtml, transferSentEmailHtml, transferReceivedEmailHtml, bankTransferEmailHtml, adminInviteEmailHtml, bvnVerifiedEmailHtml, bvnFailedEmailHtml, ninVerifiedEmailHtml, ninFailedEmailHtml, kycDocReceivedEmailHtml, kycApprovedEmailHtml, kycRejectedEmailHtml, profileChangeApprovedEmailHtml, profileChangeRejectedEmailHtml, depositReceivedEmailHtml, cardFundedEmailHtml, cardSpendEmailHtml, guestTicketAlertEmailHtml,
   loginAlertEmailHtml, debitAlertEmailHtml, creditAlertEmailHtml,
   accountLockedEmailHtml, passwordChangedEmailHtml, largeTxAlertEmailHtml,
   statementDeliveryEmailHtml,
@@ -566,22 +566,38 @@ async function emailUser(userId: string, subject: string, html: string) {
  * path that flags without notifying leaves a customer's money in an approval queue
  * that nobody has been told about. One function, so that cannot drift.
  */
+/**
+ * A refused transfer is awaiting a refund decision. Recorded for the admin panel — NOT emailed.
+ * ─────────────────────────────────────────────────────────────────────────────
+ * Same change, and the same reason, as `notifyAdminsOfStuckTransfer`: this looped over every admin and
+ * sent mail, from a five-minute cron with no dedupe. Operational alerts belong on the console, and the
+ * sending quota belongs to customers — once it is spent on staff notifications, the next password reset
+ * or debit alert does not send.
+ *
+ * `severity: "critical"` rather than `high`, and deliberately: unlike a stuck transfer, this one is
+ * money sitting still because it needs a HUMAN DECISION. Nothing in the system will move it. It is the
+ * most actionable row the panel can show, so it should sort to the top of it.
+ *
+ * NOT coalesced, unlike the stuck-transfer escalation. Every distinct transfer awaiting approval
+ * deserves its own row — the flood came from re-reporting ONE transfer every five minutes, and each
+ * caller here reaches this once, when the refund is first flagged.
+ */
 async function notifyAdminsTransferNeedsRefund(t: {
   id: number;
+  userId?: string | null;
   amount: string | number;
   recipientAccountName: string | null;
   recipientAccountNumber: string | null;
 }): Promise<void> {
-  const admins = await db.select({ email: users.email }).from(users).where(eq(users.isAdmin, true));
-  const subject = `💸 Refund approval needed — transfer #${t.id} failed`;
-  const body =
-    `<p>Transfer <strong>#${t.id}</strong> to ${t.recipientAccountName ?? "an unnamed beneficiary"} ` +
-    `(${t.recipientAccountNumber ?? "unknown account"}) for ₦${t.amount} was refused by the provider and is awaiting a refund decision.</p>` +
-    `<p>Open the admin panel → Transactions → Refund approvals to <strong>approve</strong> (credit the customer) or ` +
-    `<strong>reject</strong>. No money moves until you approve.</p>`;
-  for (const a of admins.filter((x) => x.email)) {
-    sendEmail({ to: a.email!, subject, html: body }).catch(() => {});
-  }
+  await logSecurityEvent("transfer_refund_awaiting_approval", {
+    severity: "critical",
+    userId: t.userId ?? null,
+    details:
+      `Transfer #${t.id} to ${t.recipientAccountName ?? "an unnamed beneficiary"} ` +
+      `(${t.recipientAccountNumber ?? "unknown account"}) for ₦${t.amount} was refused by the provider ` +
+      `and is awaiting a refund decision. Transactions → Refund approvals: approve to credit the ` +
+      `customer, or reject. No money moves until an admin approves.`,
+  });
 }
 
 // Format naira amount for email subjects
@@ -24056,18 +24072,26 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
         const totalUsd = koboToNumber(sumKobo(usdWallets.map((w) => w.balance)));
         if (toKobo(totalUsd) < toKobo(thresholdUsd)) {
           console.warn(`[FloatMonitor] ⚠ Provider float ${formatMoney(totalUsd, "USD")} is below alert threshold ${formatMoney(thresholdUsd, "USD")}`);
-          // Get all admin emails and send alert
           const admins = await db.select({ email: users.email, firstName: users.firstName })
             .from(users).where(sql`${users.isAdmin} = true OR ${users.isSuperAdmin} = true`);
-          for (const admin of admins) {
-            if (admin.email) {
-              sendEmail({
-                to: admin.email,
-                subject: `LOW PROVIDER FLOAT — ${formatMoney(totalUsd, "USD")} (below ${formatMoney(thresholdUsd, "USD")})`,
-                html: lowFloatAlertEmailHtml({ adminName: admin.firstName || "Admin", currentBalance: totalUsd, threshold: thresholdUsd }),
-              }).catch(() => {});
-            }
-          }
+          /*
+           * ── NO LONGER EMAILED ────────────────────────────────────────────────
+           *
+           * This looped over every admin and sent `lowFloatAlertEmailHtml`. Removed with the rest of the
+           * staff-facing operational mail: the Resend quota is shared with customers, and once machine
+           * alerts have spent it the next password reset does not send.
+           *
+           * Nothing is lost here in particular, because the block immediately below ALREADY inserted a
+           * high-priority in-app notification for every admin — the email was the second copy of a
+           * message the panel was showing anyway. The security event adds it to the event log too, so
+           * it is queryable alongside everything else an operator reviews.
+           */
+          await logSecurityEvent("provider_float_low", {
+            severity: "high",
+            details:
+              `Provider float ${formatMoney(totalUsd, "USD")} is below the alert threshold ` +
+              `${formatMoney(thresholdUsd, "USD")}. New card issuance depends on it.`,
+          });
           // Insert a high-priority notification for all admins
           for (const admin of admins.filter(a => a.email)) {
             const [adminUser] = await db.select({ id: users.id }).from(users).where(eq(users.email, admin.email!));
@@ -24147,22 +24171,26 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
 
         if (status === "discrepancy") {
           console.warn(`[Reconcile] ⚠ Discrepancy found: ${discrepancyCount} mismatches`);
-          const admins = await db.select({ email: users.email, firstName: users.firstName })
-            .from(users).where(sql`${users.isSuperAdmin} = true`);
-          for (const admin of admins) {
-            if (admin.email) {
-              sendEmail({
-                to: admin.email,
-                subject: `Ledger Discrepancy Detected — ${periodStart.toISOString().slice(0, 10)}`,
-                html: reconciliationAlertEmailHtml({
-                  adminName: admin.firstName || "Admin",
-                  date: periodStart.toISOString().slice(0, 10),
-                  discrepancyCount,
-                  discrepancyAmountNgn: discrepancyAmount,
-                }),
-              }).catch(() => {});
-            }
-          }
+          /*
+           * ── NO LONGER EMAILED ────────────────────────────────────────────────
+           *
+           * This mailed every super-admin `reconciliationAlertEmailHtml`. Removed with the rest of the
+           * staff-facing operational mail — the sending quota is shared with customers, and this one is
+           * the least urgent of the four: it runs nightly and reports a COUNT mismatch, which nobody is
+           * going to act on at 23:59.
+           *
+           * The full report is already persisted to `reconciliation_reports` immediately above and is
+           * served by `GET /api/admin/reconciliation`, so the detail was never only in the email. The
+           * security event is what puts it in the operator's alert list rather than behind a report
+           * screen they have to remember to open.
+           */
+          await logSecurityEvent("reconciliation_mismatch", {
+            severity: "high",
+            details:
+              `Nightly reconciliation for ${periodStart.toISOString().slice(0, 10)} found ` +
+              `${discrepancyCount} mismatch(es) worth ₦${discrepancyAmount.toFixed(2)} between processed ` +
+              `gateway webhooks and funding transactions. Full report: Admin → Reconciliation.`,
+          });
         } else {
           console.log(`[Reconcile] ✅ Clean — ${webhookCount} webhooks matched ${txCount} transactions`);
         }
@@ -24487,6 +24515,45 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
       }
     }
 
+    /**
+     * A transfer has been pending too long. Recorded for the admin panel — NOT emailed.
+     * ─────────────────────────────────────────────────────────────────────────────
+     * ## The flood this caused
+     *
+     * This function emailed EVERY admin, and it was called from the reconciler with no dedupe of any
+     * kind. The reconciler runs every five minutes and escalates from `ESCALATE_MINUTES` onward, so a
+     * transfer that stays pending is re-reported forever:
+     *
+     *     transfer #6, pending 215 minutes  ⇒  (215 − 60) / 5 + 1  =  32 emails, per admin
+     *
+     * and it does not stop, because a stuck transfer does not resolve itself. The owner's inbox showed
+     * exactly that — "Transfer stuck pending for 195 / 200 / 205 / 210 / 215 min (#6)" — and PulsePay
+     * hit 80% of a 100-a-day Resend quota on machine-generated staff mail.
+     *
+     * That is worse than noise. The quota is SHARED with customers: once it is gone, the next password
+     * reset, OTP or debit alert does not send. A recurring operational condition crowding out the mail
+     * a customer cannot get any other way is the wrong way round.
+     *
+     * ## Why this is the same lesson twice
+     *
+     * `securityTelemetry.ts` already learned it. Its `alertCoalescing` docblock says: "the alert channel
+     * is a shared, rate-limited resource. One recurring condition exhausts the sending quota and then
+     * NOTHING gets through" — after `admin_session_ip_drift` fired per request and buried the operator.
+     * The transfer reconciler never got that treatment: no coalescing, no threshold, no NEVER_EMAIL.
+     *
+     * ## What it does now
+     *
+     * Writes a `security_events` row, which the admin panel already reads via
+     * `GET /api/admin/security-events` and renders in `SecurityEventLog.tsx`. Nothing is lost: the
+     * record is durable, queryable and in the place an operator is already looking. What is removed is
+     * the interruption.
+     *
+     * Still coalesced even so, keyed on the transfer, because 32 rows about one transfer is as useless
+     * on a screen as it is in an inbox — `logSecurityEvent` writes every occurrence, so the dedupe is
+     * applied here at the call site rather than by suppressing the event log.
+     */
+    const escalatedTransfers = new Set<number>();
+
     async function notifyAdminsOfStuckTransfer(t: any, ageMin: number, needsRefund = false) {
       /*
        * The refund-approval wording lives in ONE place — see
@@ -24496,12 +24563,21 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
        * money moves until an admin approves.
        */
       if (needsRefund) return notifyAdminsTransferNeedsRefund(t);
-      const admins = await db.select({ email: users.email }).from(users).where(eq(users.isAdmin, true));
-      const subject = `⏳ Transfer stuck pending for ${ageMin} min (#${t.id})`;
-      const body = `<p>Transfer <strong>#${t.id}</strong> to ${t.recipientAccountName} (${t.recipientAccountNumber}) for ₦${t.amount} has been pending for ${ageMin} minutes and the provider has not confirmed an outcome.</p><p>Please review it in the admin panel — do not refund unless the provider confirms it failed, as the funds may still be in flight.</p>`;
-      for (const a of admins.filter((x) => x.email)) {
-        sendEmail({ to: a.email!, subject, html: body }).catch(() => {});
-      }
+
+      // Once per transfer per process. A restart may re-record it, which is the right trade against
+      // holding this in the database purely to suppress a log line.
+      if (escalatedTransfers.has(t.id)) return;
+      escalatedTransfers.add(t.id);
+
+      await logSecurityEvent("transfer_stuck_pending", {
+        severity: "high",
+        userId: t.userId ?? null,
+        details:
+          `Transfer #${t.id} to ${t.recipientAccountName ?? "an unnamed beneficiary"} ` +
+          `(${t.recipientAccountNumber ?? "unknown account"}) for ₦${t.amount} has been pending for ` +
+          `${ageMin} minutes and the provider has not confirmed an outcome. Do NOT refund unless the ` +
+          `provider confirms it failed — the funds may still be in flight.`,
+      });
     }
 
     setInterval(reconcilePendingTransfers, 5 * 60 * 1000); // every 5 minutes

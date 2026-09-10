@@ -57,6 +57,26 @@ const UNWIRED: Record<string, string> = {
   bvnFailedEmailHtml: "no async failure path yet — the route answers the customer directly",
   ninFailedEmailHtml: "no async failure path yet — the route answers the customer directly",
   /*
+   * ── THE TWO OPERATIONAL ALERTS, DELIBERATELY UNWIRED ─────────────────────────
+   *
+   * Both mailed STAFF, and both are now `security_events` rows the admin panel reads instead.
+   *
+   * The reason is quota arithmetic, not taste. PulsePay sends on a 100-a-day Resend plan, and machine
+   * alerts consumed 80% of a day's allowance — at which point the next password reset, OTP or debit
+   * alert a CUSTOMER needs simply does not send. The worst offender was the stuck-transfer escalation
+   * (not a template, sent inline): a five-minute cron with no dedupe re-reported one pending transfer
+   * 32 times and counting. A customer has no channel other than email; an operator has a console.
+   *
+   * Kept rather than deleted, and this is the judgement worth recording: the COPY in both is correct
+   * and hard-won, and email is the right channel for these the moment PulsePay is on a plan where
+   * staff alerts cannot crowd out customer mail. Deleting them would mean rewriting them then.
+   * `SECURITY_ALERT_EMAIL_MIN_SEVERITY` already exists as the switch for the security-event family.
+   */
+  lowFloatAlertEmailHtml:
+    "staff alert moved to the admin panel — see provider_float_low; email crowded out customer mail on a 100/day quota",
+  reconciliationAlertEmailHtml:
+    "staff alert moved to the admin panel — see reconciliation_mismatch; the full report is at GET /api/admin/reconciliation",
+  /*
    * Superseded in place. `POST /api/transactions/statement` sends
    * `statementDeliveryEmailHtml`, which is the version that carries the PDF as an
    * attachment; this one renders the transactions inline in the body. Keeping both is

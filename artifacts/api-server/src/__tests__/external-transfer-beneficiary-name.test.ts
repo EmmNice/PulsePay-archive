@@ -519,10 +519,39 @@ describe("the reconciler hands the approver the provider's own words", () => {
 
   it("keeps exactly one wording for 'a refund needs your decision'", () => {
     /*
-     * Two paths now flag refunds. Two copies of this email is how one of them
-     * eventually stops mentioning that no money moves until an admin approves.
+     * Two paths flag refunds — the send-time provider refusal and this reconciler.
+     * Two copies of this notice is how one of them eventually stops mentioning that
+     * no money moves until an admin approves, which is the sentence that stops an
+     * approver assuming the customer has already been made whole.
+     *
+     * The anchor used to be the email subject `Refund approval needed`. That notice
+     * is no longer an email: staff alerts of this kind now go to `security_events`
+     * and are read in the admin panel, because a five-minute cron re-detecting a
+     * condition that persists for days sent ~32 emails per admin per stuck transfer
+     * and consumed most of a shared sending quota. So the assertion follows the copy
+     * to where it now lives rather than being deleted with the subject line.
+     *
+     * The single-source property is stronger than it was: both call sites go through
+     * one `notifyAdminsTransferNeedsRefund`, so this is now pinning that there is one
+     * function and one sentence, not two hand-kept-identical strings.
      */
-    const refundEmails = codeOnly(ROUTES).match(/Refund approval needed/g) ?? [];
-    expect(refundEmails).toHaveLength(1);
+    const code = codeOnly(ROUTES);
+    const guarantee = code.match(/No money moves until an admin approves\./g) ?? [];
+    expect(guarantee, "the approval guarantee must be written exactly once").toHaveLength(1);
+
+    const notifier = code.match(/async function notifyAdminsTransferNeedsRefund\(/g) ?? [];
+    expect(notifier, "one notifier, or the copy can drift again").toHaveLength(1);
+
+    // And both flagging paths must reach it, or "exactly one wording" is true by omission.
+    const calls = code.match(/notifyAdminsTransferNeedsRefund\(/g) ?? [];
+    expect(calls.length, "declaration plus both call sites").toBe(3);
+
+    // It has to be the panel it routes to, not a channel nobody reads.
+    const fn = code.slice(
+      code.indexOf("async function notifyAdminsTransferNeedsRefund("),
+      code.indexOf("function formatAmount("),
+    );
+    expect(fn).toContain('logSecurityEvent("transfer_refund_awaiting_approval"');
+    expect(fn, "sendEmail here is what caused the flood").not.toContain("sendEmail");
   });
 });
