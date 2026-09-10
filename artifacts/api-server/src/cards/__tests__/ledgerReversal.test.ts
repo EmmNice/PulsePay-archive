@@ -436,6 +436,55 @@ describe("executing an approved reversal", () => {
     expect(await walletBalance()).toBe(before);
   });
 
+  it("pays the right card when the wallet also funds a DIFFERENT card", async () => {
+    /*
+     * ── THE CASE EVERY OTHER TEST IN THIS FILE MISSED ────────────────────────
+     *
+     * Every fixture above puts one card on the wallet, so a query that forgot to filter by card
+     * still produced the right answer. The real wallet funds two — a naira card and a dollar one
+     * — and `executeApprovedReversal` recomputed the basis with the TYPE filter but no CARD
+     * filter, summing the dollar card's ₦11,000 of fundings into a figure meant to describe the
+     * naira card alone.
+     *
+     * OBSERVED IN PRODUCTION 2026-09-10: proposed at ₦2,998 by both routes, approved, then
+     * declined at execution with LEDGERS_DISAGREE. Nothing was paid and nothing was stamped, so
+     * the guard held — but the disagreement was manufactured by the duplicated query rather than
+     * by the ledger.
+     *
+     * The fix is one shared predicate. This test is what stops it drifting apart again.
+     */
+    await client.exec(`
+      INSERT INTO virtual_cards (user_id, card_id, masked_number, currency, balance, provider)
+        VALUES ('${USER}', 'card_theUsdOne', '539983******6637', 'USD', '2.34', 'swerv');
+      -- The dollar card's own movements, on the SAME wallet, with its own last four.
+      INSERT INTO transactions (from_wallet_id, to_wallet_id, amount, type, direction, note) VALUES
+        (9, NULL, '2000', 'card_funding',    'DEBIT',  'Fund USD card ···6637 — $1.41 at ₦1421.00/$'),
+        (9, NULL, '2000', 'card_funding',    'DEBIT',  'Fund USD card ···6637 — $1.41 at ₦1421.00/$'),
+        (NULL, 9, '2955', 'card_withdrawal', 'CREDIT', 'Withdraw from USD card ···6637');
+    `);
+
+    const id = await propose();
+    const row = await reversalRow(id);
+    // Still the naira card's figure, from both routes, despite the dollar card's rows existing.
+    expect(Number(row.from_card_ledger)).toBe(2998);
+    expect(Number(row.from_wallet_ledger)).toBe(2998);
+    expect(row.routes_agree).toBe(true);
+
+    await approve(id);
+    const outcome = await executeApprovedReversal({ reversalId: id, executedBy: "admin-2" });
+
+    expect(outcome.ok).toBe(true);
+    if (!outcome.ok) throw new Error(`expected success, got ${outcome.code}: ${outcome.message}`);
+    expect(outcome.credited).toBe(2998);
+    expect(await walletBalance()).toBe(3082 + 2998);
+
+    // And the OTHER card's ledger is untouched — it had no rows, and gains none.
+    const other = await client.query(
+      `SELECT count(*)::int AS n FROM card_transactions WHERE card_id = 'card_theUsdOne'`,
+    );
+    expect((other.rows[0] as any).n).toBe(0);
+  });
+
   it("refuses to execute something that was never approved", async () => {
     const id = await propose();
     const outcome = await executeApprovedReversal({ reversalId: id, executedBy: "admin-2" });
