@@ -157,8 +157,27 @@ describe("the API replaces the internal reference on the way out", () => {
     /*
      * A row predating the column must keep the only identifier the customer can quote to support,
      * rather than losing it. The substitution is conditional for that reason.
+     *
+     * The condition moved into a `referenceOverride` branch when internal-reference dropping was
+     * added (below), so this now asserts the substitution and the fall-through separately: PP-XFER
+     * with a public reference is replaced; a reference that is neither public nor internal is left.
      */
-    expect(counterparty).toMatch(/publicReference \? \{ gatewayTransactionReference: publicReference \} : \{\}/);
+    expect(counterparty).toMatch(/if \(publicReference\) referenceOverride = \{ gatewayTransactionReference: publicReference \}/);
+  });
+
+  it("drops an internal reconciliation reference so no client shows it", () => {
+    /*
+     * A reversal's `XFER-REFUND-<id>` is not a customer reference. It has no public substitute, so
+     * it is nulled here and the client falls back to the wallet reference — the fix for the reported
+     * "XFER-REFUND-7 still showing", applied server-side so web and every historical row are covered.
+     */
+    expect(counterparty).toMatch(/isInternalReference\(row\.gatewayTransactionReference\)/);
+    expect(counterparty).toMatch(/referenceOverride = \{ gatewayTransactionReference: null \}/);
+  });
+
+  it("strips internal wording from the note on the way out, for existing rows too", () => {
+    // "(admin-approved)" on a reversal, reported. Cleaned in the serializer, so it is fixed on read.
+    expect(counterparty).toMatch(/sanitizeCustomerNote\(row\.note\)/);
   });
 });
 

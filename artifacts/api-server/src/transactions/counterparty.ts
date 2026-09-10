@@ -54,6 +54,7 @@ import { and, eq, inArray } from "drizzle-orm";
 
 import { db } from "../db.js";
 import { bankTransfers, users, wallets } from "@workspace/db";
+import { isInternalReference, sanitizeCustomerNote } from "./customerFacing.js";
 
 /** The ledger fields this module reads. Deliberately structural, so tests need no table. */
 export interface CounterpartySource {
@@ -62,6 +63,11 @@ export interface CounterpartySource {
   fromWalletId?: number | null;
   toWalletId?: number | null;
   gatewayTransactionReference?: string | null;
+  /**
+   * The free-text note. Read here only to CLEAN it (strip internal parentheticals like
+   * "(admin-approved)") before it reaches a customer — see the map in `withCounterparties`.
+   */
+  note?: string | null;
 }
 
 export interface Counterparty {
@@ -298,20 +304,48 @@ export async function withCounterparties<T extends CounterpartySource>(
     const publicReference = enriched.publicReferences.get(row.id);
 
     /*
-     * ── THE INTERNAL REFERENCE IS REPLACED, NOT SUPPLEMENTED ──────────────────
+     * ── THE CUSTOMER-FACING REFERENCE ─────────────────────────────────────────
      *
-     * Sending both would leave the sequential value in the payload, and a client that renders
-     * `gatewayTransactionReference` — which is what both of them did — would keep leaking it. So the
-     * field the clients already read is OVERWRITTEN with the random one, and no client change is
-     * needed for the fix to take effect.
+     * Three cases, in order:
+     *   1. A `publicReference` exists → OVERWRITE with it. This is the PP-XFER→random substitution
+     *      the docblock below describes: the field the clients already read is replaced, so no
+     *      client change is needed and the internal sequential value never leaves the API.
+     *   2. No public reference, but the gateway reference is one of PulsePay's OWN reconciliation
+     *      keys (`XFER-REFUND-<id>` on a reversal, `REFUND-<id>`, `VAULT-AF-…`) → DROP it (null), so
+     *      no client renders it as "Reference"/"Gateway Ref". The client falls back to the
+     *      transaction's own wallet reference, exactly as it does for any row with no gateway
+     *      reference. This is the reported "XFER-REFUND-7 still showing", fixed for web and for every
+     *      historical row at once — the mobile-only render fix could not reach either.
+     *   3. Otherwise leave it: a legacy PP-XFER transfer with no `publicReference` keeps its old
+     *      reference rather than losing the only identifier the customer can quote to support.
      *
-     * Only when a public reference exists. A transfer predating the column keeps its old reference
-     * rather than losing the only identifier the customer can quote to support.
+     * Sending both a public and an internal value would leave the internal one in the payload for a
+     * client to render, which is the leak this prevents.
      */
-    if (!c && !publicReference) return row;
+    let referenceOverride: { gatewayTransactionReference?: string | null } = {};
+    if (publicReference) referenceOverride = { gatewayTransactionReference: publicReference };
+    else if (isInternalReference(row.gatewayTransactionReference))
+      referenceOverride = { gatewayTransactionReference: null };
+    const hasReferenceOverride = "gatewayTransactionReference" in referenceOverride;
+
+    /*
+     * The note, cleaned. Strips operations wording like "(admin-approved)" — reported on a reversal
+     * receipt, and now inaccurate anyway since auto-reversals have no admin. Applied on read, so
+     * existing rows are fixed too; the source-side note change only covered new refunds. A note that
+     * carries no internal token is returned unchanged and not overwritten.
+     */
+    const cleanNote = sanitizeCustomerNote(row.note);
+    const noteOverride =
+      row.note && cleanNote !== row.note ? { note: cleanNote } : {};
+
+    // Nothing to change: no counterparty, no reference substitution, no note edit.
+    if (!c && !hasReferenceOverride && !("note" in noteOverride)) {
+      return row;
+    }
     return {
       ...row,
-      ...(publicReference ? { gatewayTransactionReference: publicReference } : {}),
+      ...referenceOverride,
+      ...noteOverride,
       ...(c
         ? {
             counterpartyName: c.name,
