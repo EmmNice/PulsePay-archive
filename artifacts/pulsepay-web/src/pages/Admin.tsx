@@ -6,6 +6,7 @@ import type { ReactNode } from "react";
 import { Link } from "wouter";
 import { formatDate } from "@/lib/formatDate";
 import { SupportCenter } from "@/components/admin/SupportCenter";
+import { CustomerProfile } from "@/components/admin/CustomerProfile";
 import { SupportAiCentre } from "@/components/admin/SupportAiCentre";
 import { SecurityEventLog, type SecurityEventSummary } from "@/components/admin/SecurityEventLog";
 import { ProfileChangeQueue } from "@/components/admin/ProfileChangeQueue";
@@ -100,6 +101,7 @@ import {
   UserCheck,
   UserCog,
   UserX,
+  User,
   Users,
   Users2,
   Wallet,
@@ -135,7 +137,7 @@ import {
 import { ConfirmDialog } from "@/components/ds/ConfirmDialog";
 
 import { copyText } from "@/lib/clipboard";
-type AdminTab = "overview" | "users" | "customer-controls" | "transactions" | "support" | "support-ai" | "admin-members" | "controls" | "cards" | "banners" | "notifications" | "email-broadcast" | "email-compose" | "email-campaigns" | "email-audiences" | "email-subscribers" | "email-inbound" | "audit" | "revenue" | "security" | "kyc" | "limit-upgrades" | "audit-log" | "pricing" | "referrals" | "compliance" | "fraud" | "risk" | "approvals" | "tx-monitor" | "doc-vault" | "str-report" | "psb-integration" | "brands" | "biller-pricing" | "profile-changes" | "bill-reconciliation" | "bill-catalogue";
+type AdminTab = "overview" | "users" | "customer-360" | "customer-controls" | "transactions" | "support" | "support-ai" | "admin-members" | "controls" | "cards" | "banners" | "notifications" | "email-broadcast" | "email-compose" | "email-campaigns" | "email-audiences" | "email-subscribers" | "email-inbound" | "audit" | "revenue" | "security" | "kyc" | "limit-upgrades" | "audit-log" | "pricing" | "referrals" | "compliance" | "fraud" | "risk" | "approvals" | "tx-monitor" | "doc-vault" | "str-report" | "psb-integration" | "brands" | "biller-pricing" | "profile-changes" | "bill-reconciliation" | "bill-catalogue";
 type SupportFilter = "all" | "open" | "resolved";
 
 class TabErrorBoundary extends Component<{ label: string; children: ReactNode }, { error: Error | null }> {
@@ -3459,6 +3461,12 @@ export default function Admin() {
      * intent, and they were the same screen. Keyed by account number because that is what a
      * customer reads out on the phone.
      */
+    /*
+     * Customer 360 — find a customer by any identifier (never a card number) and see the
+     * whole record: KYC, wallet, cards, transactions, cases, fraud and security. This is
+     * the read surface; Account Controls below is where a record is acted on.
+     */
+    { key: "customer-360", label: "Customer 360", icon: User },
     { key: "customer-controls", label: "Account Controls", icon: SlidersHorizontal },
     ...(isSuperAdmin ? [{ key: "admin-members" as const, label: "Admin Members", icon: Crown, count: adminUsers.length }] : []),
     { key: "transactions", label: "Transactions", icon: ArrowLeftRight, count: stats?.totalTransactions },
@@ -4135,7 +4143,7 @@ export default function Admin() {
 
   const navGroups: { label: string; items: typeof tabs }[] = [
     { label: "Dashboard", items: tabs.filter(t => t.key === "overview") },
-    { label: "Users", items: tabs.filter(t => ["users", "customer-controls", "admin-members", "kyc", "profile-changes", "limit-upgrades"].includes(t.key)) },
+    { label: "Users", items: tabs.filter(t => ["users", "customer-360", "customer-controls", "admin-members", "kyc", "profile-changes", "limit-upgrades"].includes(t.key)) },
     { label: "Financial", items: tabs.filter(t => ["transactions", "bill-reconciliation", "revenue", "biller-pricing", "pricing", "referrals", "cards"].includes(t.key)) },
     { label: "Operations", items: tabs.filter(t => ["support", "support-ai"].includes(t.key)) },
     /*
@@ -4872,6 +4880,9 @@ export default function Admin() {
           the others, so a complaint and the conversation about it could not be
           read together.
         */}
+        {tab === "customer-360" && (
+          <CustomerProfile onOpenCase={() => navigateToTab("support")} onOpenTrace={navigateToTrace} />
+        )}
         {tab === "support" && <SupportCenter adminUserId={adminUserId} />}
         {tab === "support-ai" && <SupportAiCentre adminUserId={adminUserId} />}
         {tab === "admin-members" && (

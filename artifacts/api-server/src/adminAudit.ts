@@ -80,6 +80,9 @@ const AUDITED_READ_PATTERNS: readonly RegExp[] = [
   /^\/users\/[^/]+\/details/,
   /^\/users\/[^/]+\/cards/,
   /^\/users\/[^/]+\/card-transactions/,
+  // The unified customer lookup and the customer 360 profile are disclosure reads.
+  /^\/customers\/search/,
+  /^\/customers\/[^/]+\/profile/,
   /^\/compliance\//,
   /^\/card-support\/search/,
   /^\/referrals\/search/,

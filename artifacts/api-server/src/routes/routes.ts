@@ -324,6 +324,7 @@ import { classifyUpgradeStatus } from "../webhooks/handleInboundWebhook";
 import type { DualControlAction } from "../fourEyes";
 import { maskAdminTransfer, maskAdminUser } from "../piiMask";
 import { traceTransaction, traceToCsv } from "../admin/transactionTrace";
+import { searchCustomers, buildCustomerProfile } from "../admin/customerLookup";
 import { reconciliationExceptions } from "../bills/reconciliationExceptions";
 import { RECONCILIATION_REQUIRED } from "../migrate_reconciliation";
 import {
@@ -5133,6 +5134,73 @@ export async function registerRoutes(
         res.json({ userId: row.userId });
       } catch (e: any) {
         internalError(res, e, "Failed to look up that account number");
+      }
+    },
+  );
+
+  /**
+   * GET /api/admin/customers/search?q= — find a customer by ANY permitted identifier.
+   *
+   * Resolves a customer from a customer ID, account number, phone, email, name, or a
+   * transaction/case reference — so an operator can start from whatever the customer
+   * quotes and never needs a card number. Card PAN is deliberately NOT a search key:
+   * a card identifier is only relevant to a card investigation, which has its own
+   * card-admin-gated surface. Every returned field is masked.
+   *
+   * Rate limited for the same reason as by-account: making identifier entry the primary
+   * interaction turns a typo into a probe, and the limiter is what makes a guessing
+   * admin session visible. The auto-audit middleware records the disclosure (the path is
+   * on the audited-read allow-list).
+   */
+  app.get(
+    "/api/admin/customers/search",
+    isAuthenticated,
+    isAdminMiddleware,
+    accountLookupLimiter,
+    async (req: any, res) => {
+      try {
+        const q = typeof req.query?.q === "string" ? req.query.q : "";
+        if (!q.trim()) {
+          res.status(400).json({ code: "QUERY_REQUIRED", message: "Enter something to search for." });
+          return;
+        }
+        const matches = await searchCustomers(q);
+        logSecurityEvent("admin_customer_lookup", {
+          userId: getUserId(req),
+          ipAddress: getClientIp(req),
+          endpoint: "/api/admin/customers/search",
+          details: `Customer search matched ${matches.length} customer(s)`,
+        }).catch(() => {});
+        res.json({ matches });
+      } catch (e: any) {
+        internalError(res, e, "Customer search failed");
+      }
+    },
+  );
+
+  /**
+   * GET /api/admin/customers/:userId/profile — the customer 360.
+   *
+   * Identity + KYC + wallet + cards (masked) + recent transactions + cases + fraud +
+   * security events, all in one response, all masked/secret-stripped. This is the
+   * operational customer record a Tier-1 desk works from. The existing
+   * `/api/admin/users/:id/details` remains for the controls desk that mutates the
+   * record; this is the read-only aggregate.
+   */
+  app.get(
+    "/api/admin/customers/:userId/profile",
+    isAuthenticated,
+    isAdminMiddleware,
+    async (req: any, res) => {
+      try {
+        const profile = await buildCustomerProfile(req.params.userId);
+        if (!profile) {
+          res.status(404).json({ message: "Customer not found" });
+          return;
+        }
+        res.json(profile);
+      } catch (e: any) {
+        internalError(res, e, "Failed to build the customer profile");
       }
     },
   );
