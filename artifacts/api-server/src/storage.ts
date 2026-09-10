@@ -2,6 +2,7 @@ import { db } from "./db";
 import { isUniqueViolation } from "./idempotency";
 import { runningBalance, toKobo, subKobo, koboToNumber } from "./money";
 import { isDuplicateRefund } from "./refundGuard";
+import { notifyUser } from "./notifications/notifyUser";
 import { assertSpendWithinLimits } from "./limits";
 import { quoteVaultBreak } from "./vault/policy";
 import {
@@ -1456,11 +1457,18 @@ export class DatabaseStorage implements IStorage {
     }
   }
 
+  /**
+   * Does the work, then notifies the customer once the transaction has committed.
+   *
+   * The DB transaction returns `creditId` and `userId` alongside the amount — they exist only to
+   * key the notification and to address it — and this function narrows back to `{ refunded }` so
+   * the route's contract is unchanged. Neither belongs in an API response.
+   */
   private async approveTransferRefundInner(
     transferId: number,
     adminId: string,
   ): Promise<{ refunded: number } | null> {
-    return await db.transaction(async (tx) => {
+    const result = await db.transaction(async (tx) => {
       await tx.execute(sql`SELECT id FROM bank_transfers WHERE id = ${transferId} FOR UPDATE`);
       const [transfer] = await tx.select().from(bankTransfers).where(eq(bankTransfers.id, transferId));
       if (!transfer || transfer.refundStatus !== "REQUESTED") return null;
@@ -1590,18 +1598,116 @@ export class DatabaseStorage implements IStorage {
       }).returning();
 
       /*
+       * A refund without its credit row is not a refund, so this is a hard failure.
+       *
+       * This was `if (credit) { ...link it... }` — silently skipping the link when the insert
+       * returned nothing. `.returning()` on a successful single-row insert always yields a row, so
+       * the branch was unreachable; but "unreachable" was doing real damage as a conditional,
+       * because the state it tolerated is precisely the one P1 exists to make impossible: the wallet
+       * credited, `refund_status` set to REFUNDED, and `refund_transaction_id` left NULL — an
+       * unlinked credit, indistinguishable afterwards from a refund that was never recorded.
+       *
+       * Throwing rolls the whole thing back instead. Same reasoning, and same shape, as
+       * `if (!w) throw new Error("Wallet not found for refund")` above.
+       *
+       * It also removes a nullable that had to be threaded out of this transaction and guarded
+       * again outside it, on a path where no test could ever reach the null.
+       */
+      if (!credit) throw new Error("Refund credit row was not created");
+
+      /*
        * Written in the SAME transaction as the credit. A follow-up UPDATE could fail after the
        * money had moved, leaving exactly the unlinked credit this column exists to prevent.
        */
-      if (credit) {
-        await tx
-          .update(bankTransfers)
-          .set({ refundTransactionId: credit.id })
-          .where(eq(bankTransfers.id, transferId));
-      }
+      await tx
+        .update(bankTransfers)
+        .set({ refundTransactionId: credit.id })
+        .where(eq(bankTransfers.id, transferId));
 
-      return { refunded: total };
+      return { refunded: total, creditId: credit.id, userId: transfer.userId };
     });
+
+    /*
+     * Nothing moved — the transfer was not awaiting approval, or the duplicate index rolled the
+     * whole transaction back. There is no refund to announce.
+     *
+     * An early return rather than wrapping the notification in `if (result)`, so "no money moved
+     * means no notification" is structural: there is no path from here to `notifyUser` that does
+     * not have a committed credit behind it.
+     */
+    if (!result) return null;
+
+    /*
+     * ── TELL THE CUSTOMER, ONCE, AND ONLY AFTER THE MONEY IS BACK ─────────────
+     *
+     * There was no customer notification on a transfer refund at all. The money reappeared in the
+     * balance and the only trace was a line in the statement, so a customer who had been told
+     * "we are confirming this with the receiving bank" days earlier was never told the outcome —
+     * they had to go looking. Every other money-moving path in this codebase notifies.
+     *
+     * AFTER the transaction commits, deliberately. Notifying inside it would announce a refund that
+     * a later rollback could undo, and the rule this file follows everywhere is that a customer
+     * hears about money only once the money has actually moved. The duplicate-refund rollback in
+     * `approveTransferRefund` above is exactly that case: the credit insert raises 23505, the whole
+     * transaction unwinds, and no notification is sent because this line is never reached.
+     *
+     * ## Why this can only fire once — the honest version
+     *
+     * NOT because of the dedupe key alone. `notifyUser` dedupes the PUSH row
+     * (`onConflictDoNothing` on `push_outbox.dedupe_key`) but does NOT dedupe the in-app feed row,
+     * so the key on its own would prevent a second push and still permit a second feed entry.
+     *
+     * What actually makes this once-per-refund is the layer above: the credit carries
+     * `XFER-REFUND-<transferId>` against a unique index, so a transfer can only ever mint ONE
+     * credit row, and a second approval either returns `null` at the `refund_status` guard or rolls
+     * back at the index — both before this point. The dedupe key is defence in depth on the noisiest
+     * channel, not the guarantee.
+     *
+     * Keyed on the CREDIT id rather than the transfer id for a reason that matters: a refund that
+     * was rejected and later re-requested and approved is a genuinely different event, with a
+     * different credit, and the customer should hear about it. Keying on the transfer would have
+     * silently suppressed the second one.
+     */
+    try {
+      /*
+       * AWAITED, where ~40 other call sites use `void notifyUser(...)` as that module's docblock
+       * prescribes. The deviation is deliberate and narrow.
+       *
+       * `void` exists there to protect provider webhooks: those callers are mid-request when a 500
+       * would make the provider retry against a balance that had already moved. This call site has
+       * none of that shape — the transaction is already committed, the caller is an admin pressing a
+       * button, and the two inserts are local. What awaiting buys is that the notification is
+       * observable: "the customer was told, exactly once, and not on a rejection" becomes a testable
+       * claim rather than a race against a floating promise.
+       *
+       * The try/catch is what makes awaiting safe, and it is not ceremony. `notifyUser` is
+       * documented not to throw and does catch both of its own writes — but `truncateForPush` runs
+       * BEFORE those try blocks, so "documented not to throw" is not the same as "cannot". If
+       * anything did escape, a committed refund would surface as a 500, the admin would press
+       * approve again, and the second press would answer 409 "not awaiting approval" for money that
+       * is already back. Logged loudly instead: a missed notification is recoverable, a refund the
+       * operator believes failed is not.
+       */
+      await notifyUser({
+        userId: result.userId,
+        title: "Refund received",
+        body:
+          `₦${result.refunded.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ` +
+          `has been returned to your PulsePay balance for a bank transfer that did not go through.`,
+        type: "success",
+        // The customer's money moved: this belongs on the transactions channel, not general notices.
+        channelId: "transactions",
+        data: { url: "/transactions" },
+        dedupeKey: `transfer-refund:${result.creditId}`,
+      });
+    } catch (err) {
+      console.error(
+        `[TransferRefund] transfer ${transferId} was refunded but the customer notification ` +
+          `failed: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+
+    return { refunded: result.refunded };
   }
 
   // Admin rejects the refund request — no money moves.

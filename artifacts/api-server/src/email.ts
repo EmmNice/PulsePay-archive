@@ -25,6 +25,7 @@
  * here as it is in the admin console.
  */
 import { maskAccountNumber } from "./piiMask.js";
+import { isNotABankName } from "./transfers/bankName.js";
 import { formatMoney } from "./moneyFormat.js";
 
 export {
@@ -401,6 +402,25 @@ function receiptDetails(opts: {
 }): string {
   const masked = maskAccountNumber(opts.recipientAccountNumber ?? null);
   /*
+   * ── A RECEIPT WILL NOT PRINT AN ACCOUNT NUMBER AS A BANK ──────────────────────
+   *
+   * Every transfer made from the mobile app recorded the recipient's bank as their ACCOUNT NUMBER
+   * — see `transfers/bankName.ts`. This template rendered it faithfully, so the receipt read
+   *
+   *     Recipient bank    1100011303
+   *     Account number    ••••••1303
+   *
+   * which is how it was reported: the full NUBAN disclosed one row above the masking added to stop
+   * exactly that.
+   *
+   * The route no longer produces it. This guard is for the rows already written, which are settled
+   * records on financial rows and are not being rewritten to flatter today's code. Nothing obliges
+   * a receipt to keep printing a bad value, and the row is already optional here — so a bank name
+   * that contains no letters is dropped rather than shown. No bank row is honest; a wrong one is
+   * not, and this one leaked a number the next line is at pains to hide.
+   */
+  const recipientBank = isNotABankName(opts.recipientBank) ? null : opts.recipientBank!;
+  /*
    * ── THE ORDER IS THE POINT ────────────────────────────────────────────────────
    *
    * Reference used to be FIRST. It is a 36-character UUID that wraps onto three lines on
@@ -414,7 +434,7 @@ function receiptDetails(opts: {
   return `<table width="100%" cellpadding="0" cellspacing="0" border="0" role="presentation">${
     opts.recipientName ? detailRow(opts.recipientLabel ?? "Recipient", escapeHtml(opts.recipientName)) : ""
   }
-    ${opts.recipientBank ? detailRow("Recipient bank", escapeHtml(opts.recipientBank)) : ""}
+    ${recipientBank ? detailRow("Recipient bank", escapeHtml(recipientBank)) : ""}
     ${masked ? detailRow("Account number", masked, true) : ""}
     ${detailRow("Date &amp; time", escapeHtml(opts.when))}
     ${opts.item ? detailRow("Paid for", escapeHtml(opts.item)) : ""}
@@ -950,8 +970,16 @@ export function bankTransferEmailHtml(opts: {
     <p style="margin:16px 0 0;font-size:13px;color:#6b7280;line-height:1.6;text-align:center;">Transfers usually arrive within 5&ndash;10 minutes. Contact support if it has not arrived after 24 hours.
     </p>
   </td></tr>`,
-    // Escaped: the preheader is rendered HTML, just hidden. See transferSentEmailHtml.
-    `${formatNaira(amount)} sent to ${escapeHtml(accountName)} &middot; ${escapeHtml(bankName)}`,
+    /*
+     * Escaped: the preheader is rendered HTML, just hidden. See transferSentEmailHtml.
+     *
+     * Guarded the same way as the detail row, and it is the one place a leak would be MOST visible:
+     * the preheader is the grey line the mail client shows next to the subject in the inbox list,
+     * so an account number here is on screen without the email even being opened.
+     */
+    isNotABankName(bankName)
+      ? `${formatNaira(amount)} sent to ${escapeHtml(accountName)}`
+      : `${formatNaira(amount)} sent to ${escapeHtml(accountName)} &middot; ${escapeHtml(bankName)}`,
   );
 }
 

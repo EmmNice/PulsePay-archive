@@ -341,15 +341,38 @@ describe("the recurring biller will not bill a poisoned row", () => {
   });
 });
 
+/**
+ * Real table → throwaway probe table.
+ *
+ * A lookup rather than the `c.table === "wallets" ? ... : ...` ternary this replaces. That ternary
+ * silently routed EVERY non-wallets constraint at `subs_probe`, so the moment `CONSTRAINTS` grew a
+ * third table the suite failed with `column "status" does not exist` — a wiring error masquerading
+ * as a schema error. Throwing on an unmapped table makes the next addition say so plainly.
+ */
+function probeFor(table: string): string {
+  const probes: Record<string, string> = {
+    wallets: "wallets_probe",
+    subscriptions: "subs_probe",
+    bank_transfers: "xfers_probe",
+  };
+  const probe = probes[table];
+  if (!probe) throw new Error(`No probe table for ${table} — add one to probeFor()`);
+  return probe;
+}
+
 describe("the database refuses the shape regardless of the application", () => {
   beforeAll(async () => {
     await client.exec(`
       CREATE TABLE wallets_probe (id serial PRIMARY KEY, balance numeric(12,2) NOT NULL DEFAULT '0.00');
       CREATE TABLE subs_probe (id serial PRIMARY KEY, amount numeric(12,2) NOT NULL);
+      CREATE TABLE xfers_probe (
+        id serial PRIMARY KEY,
+        status text NOT NULL DEFAULT 'pending',
+        refund_status text
+      );
     `);
     for (const c of CONSTRAINTS) {
-      const table = c.table === "wallets" ? "wallets_probe" : "subs_probe";
-      await client.exec(addConstraintSql({ ...c, table }));
+      await client.exec(addConstraintSql({ ...c, table: probeFor(c.table) }));
     }
   });
 
@@ -403,7 +426,7 @@ describe("the database refuses the shape regardless of the application", () => {
 
   it("is idempotent, so a redeploy is a no-op", async () => {
     for (const c of CONSTRAINTS) {
-      const table = c.table === "wallets" ? "wallets_probe" : "subs_probe";
+      const table = probeFor(c.table);
       await client.exec(addConstraintSql({ ...c, table }));
       await client.exec(addConstraintSql({ ...c, table }));
     }
@@ -441,7 +464,19 @@ describe("the database refuses the shape regardless of the application", () => {
     expect(rows[0].ge).toBe(true); // and `balance >= 0` does NOT either
     expect(rows[0].ne).toBe(false); // this is the one that does
 
-    for (const c of CONSTRAINTS) {
+    /*
+     * Scoped to the MONEY constraints, which is what this claim was always about. It used to run
+     * over all of `CONSTRAINTS` because every entry happened to be a numeric amount; the list now
+     * also carries state-column checks on `bank_transfers`, and demanding a NaN clause on
+     * `status IN ('pending', ...)` would be requiring nonsense of a text column.
+     *
+     * Selected by looking for `::numeric` in the check rather than by naming the two constraints, so
+     * a third money column added later is covered without editing this test — which is the property
+     * that made the original assertion worth having.
+     */
+    const moneyConstraints = CONSTRAINTS.filter((c) => c.check.includes("::numeric"));
+    expect(moneyConstraints.length).toBeGreaterThanOrEqual(2);
+    for (const c of moneyConstraints) {
       expect(c.check).toContain("<> 'NaN'::numeric");
     }
   });

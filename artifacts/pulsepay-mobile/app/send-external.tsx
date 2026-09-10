@@ -579,6 +579,20 @@ export default function SendExternalScreen() {
         '/api/transfers/external',
         {
           bankCode,
+          /*
+           * Sent, at last.
+           *
+           * This payload omitted `bankName` and the server's fallback for a missing one was the
+           * RECIPIENT'S ACCOUNT NUMBER — so every transfer from this screen recorded and printed
+           * the account number where the bank belonged, on the emailed receipt, the success
+           * receipt, the PDF statement and the saved-beneficiary list.
+           *
+           * The server no longer trusts or needs this: it resolves the name from `bankCode` against
+           * the provider's list, and this is a hint used only if that list is briefly unreadable.
+           * It is sent because the screen already knows the answer — the customer picked it from
+           * the dropdown — and withholding it would leave the degraded path worse for no reason.
+           */
+          ...(bankName ? { bankName } : {}),
           accountNumber,
           accountName,
           amount: parseFloat(amount),

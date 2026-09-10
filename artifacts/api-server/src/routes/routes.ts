@@ -5,6 +5,7 @@ import path from "path";
 import fs from "fs";
 import { storage, transferLedgerReference, TRANSACTION_PAGE_DEFAULT, TRANSACTION_PAGE_MAX } from "../storage";
 import { generatePublicReference } from "../transfers/publicReference";
+import { resolveRecipientBankName } from "../transfers/bankName";
 import { withCounterparties } from "../transactions/counterparty.js";
 import { db, executeRows, pool } from "../db";
 import { subscriptions, supportMessages, chatRooms, chatMessages, transactions, virtualAccounts, identityVerificationSessions, bankTransfers, virtualCards, vaultSavings, vaultPayouts, wallets, platformRevenue, webhookLogs, securityEvents, activeSessions, webhookQueue, reconciliationReports, notifications, disputes, type Dispute, type InsertDispute, adminPricingTiers, referrals } from "@workspace/db";
@@ -5432,7 +5433,35 @@ export async function registerRoutes(
 
   // Admin APPROVES a refund → the ONLY path that credits a wallet for a failed transfer.
   // Requires finance-admin authority and is idempotent (cannot double-credit).
-  app.post("/api/admin/transfers/:id/approve-refund", isAuthenticated, isAdminMiddleware, isFinanceAdminMiddleware, requirePermission("refunds.approve"), async (req: any, res) => {
+  /*
+   * ── IDEMPOTENT AT THE EDGE, AS WELL AS AT THE DATABASE ──────────────────────
+   *
+   * Stated precisely, because it would be easy to oversell: this is NOT what stops a customer
+   * being refunded twice. That is P1's `uniq_transfer_refund_ref` index plus the `refund_status`
+   * check under a row lock, and both hold whether or not this middleware is here.
+   *
+   * What it fixes is what a person SEES, which on a refund console matters more than it sounds. A
+   * double-clicked Approve currently credits once — correctly — and then answers the second click
+   * with `409 This refund is not awaiting approval (already actioned or not flagged)`. An operator
+   * reading that has been told their refund did not happen, when it did. The most likely reaction
+   * to an apparent failure on a money screen is to try again, or to escalate a completed refund as
+   * broken. With the key claimed here, the second click replays the original `200 refunded`.
+   *
+   * It also moves concurrent double-submits off the database: two simultaneous clicks used to both
+   * open a transaction and contend on `SELECT ... FOR UPDATE`, and now the second is refused at the
+   * edge with a 409 that says a request is already in flight.
+   *
+   * Placed AFTER the permission gates so a request that is going to be refused 403 does not consume
+   * a key. Scoped separately from `refund.reject` below, and this is not cosmetic: one shared scope
+   * would mean an admin who rejected a refund and then approved a re-requested one within the
+   * 120-second derived-key window received a replay of the REJECTION — the wrong answer, cached.
+   *
+   * The window is `DERIVED_KEY_TTL_MS` (120s) because no client sends an Idempotency-Key here, so
+   * the key is derived from the transfer id. That bound is what makes deriving from the id safe: a
+   * refund legitimately rejected, re-requested and approved days later is a new operation, not a
+   * replay of the old one.
+   */
+  app.post("/api/admin/transfers/:id/approve-refund", isAuthenticated, isAdminMiddleware, isFinanceAdminMiddleware, requirePermission("refunds.approve"), idempotent("refund.approve", fingerprintOf({ params: ["id"] })), async (req: any, res) => {
     try {
       const id = Number(req.params.id);
       const adminId = getUserId(req);
@@ -5621,8 +5650,17 @@ export async function registerRoutes(
     }
   });
 
-  // Admin REJECTS a refund request → no money moves.
-  app.post("/api/admin/transfers/:id/reject-refund", isAuthenticated, isAdminMiddleware, isFinanceAdminMiddleware, requirePermission("refunds.approve"), async (req: any, res) => {
+  /*
+   * Admin REJECTS a refund request → no money moves.
+   *
+   * Idempotent for the same reason as approval, and it is worth saying why a route that moves no
+   * money gets the treatment: rejecting CLOSES a customer's refund claim, and the second click on
+   * it returns the same misleading `409 not awaiting approval`. The operational hazard is identical
+   * — an operator who believes a rejection failed will look for another way to make it stick.
+   *
+   * Its own scope, so a rejection's cached response can never be served to an approval.
+   */
+  app.post("/api/admin/transfers/:id/reject-refund", isAuthenticated, isAdminMiddleware, isFinanceAdminMiddleware, requirePermission("refunds.approve"), idempotent("refund.reject", fingerprintOf({ params: ["id"] })), async (req: any, res) => {
     try {
       const id = Number(req.params.id);
       const adminId = getUserId(req);
@@ -11226,8 +11264,26 @@ export async function registerRoutes(
 
       // Daily limit now enforced by enforceKycLimits middleware upstream
 
-      // Get bank name from bank code
-      const bankName = req.body.bankName || accountNumber;
+      /*
+       * Get the bank name from the bank code — which is what the comment here always claimed and
+       * what the code never did.
+       *
+       * It was `req.body.bankName || accountNumber`: a display string taken from the client, and
+       * when the client did not send one, THE RECIPIENT'S ACCOUNT NUMBER. The mobile app does not
+       * send `bankName`, so every transfer from the phone recorded the recipient's bank as their
+       * account number — and then printed it on the emailed receipt directly above the same number
+       * masked to its last four digits. See `transfers/bankName.ts` for the full blast radius.
+       *
+       * Resolved from `bankCode` against the provider's own list now, with the client's string
+       * demoted to a hint and the account number out of scope entirely. Cannot throw and cannot
+       * delay this path materially — the list is cached, and the customer's own bank dropdown
+       * warmed that cache seconds ago.
+       */
+      const bankName = await resolveRecipientBankName({
+        bankCode,
+        clientSupplied: req.body.bankName,
+        loadBanks: transfers.getBanks,
+      });
 
       // Idempotency replaces the old "same account number + amount within 120s"
       // guard, which blocked paying the same person twice legitimately and, being
@@ -11576,7 +11632,10 @@ export async function registerRoutes(
             amount: parsed,
             fee: TRANSFER_FEE,
             accountName,
-            bankName: bankName || accountNumber,
+            // Already resolved, already non-empty. The `|| accountNumber` that used to be here was
+            // the second copy of the defect: even once `bankName` held a real name, this line was
+            // ready to replace it with an account number the moment it looked falsy.
+            bankName,
             accountNumber,
             narration: narration || "PulsePay Transfer",
             newBalance,
@@ -11592,8 +11651,19 @@ export async function registerRoutes(
       }
 
       // Upsert recipient as saved beneficiary (non-blocking)
-      db.insert(savedBeneficiaries).values({ userId, accountNumber, accountName, bankCode: bankCode || "external", bankName: bankName || accountNumber, transferType: "external", lastUsedAt: new Date(), useCount: 1 })
-        .onConflictDoUpdate({ target: [savedBeneficiaries.userId, savedBeneficiaries.accountNumber], set: { accountName, bankCode: bankCode || "external", bankName: bankName || accountNumber, transferType: "external", lastUsedAt: new Date(), useCount: sql`${savedBeneficiaries.useCount} + 1` } })
+      /*
+       * The customer's address book gets the resolved name too.
+       *
+       * This mattered more than it looks. `bankName: bankName || accountNumber` here taught the
+       * saved-beneficiary list the account number as the bank, the mobile transfer screen reads
+       * `recipientBankName` off a saved beneficiary when one is tapped, and the route then wrote
+       * that back — so a single bad label was self-perpetuating across future transfers.
+       *
+       * `onConflictDoUpdate` also means beneficiaries saved before this fix REPAIR THEMSELVES the
+       * next time the customer pays that person, which is why no migration rewrites them.
+       */
+      db.insert(savedBeneficiaries).values({ userId, accountNumber, accountName, bankCode: bankCode || "external", bankName, transferType: "external", lastUsedAt: new Date(), useCount: 1 })
+        .onConflictDoUpdate({ target: [savedBeneficiaries.userId, savedBeneficiaries.accountNumber], set: { accountName, bankCode: bankCode || "external", bankName, transferType: "external", lastUsedAt: new Date(), useCount: sql`${savedBeneficiaries.useCount} + 1` } })
         .catch(() => {});
 
       const externalRef = capturedExternalRef ?? `PP-XFER-${transfer.id}`;
@@ -11683,7 +11753,8 @@ export async function registerRoutes(
                 total: total,
                 status: settled,
                 recipient: accountName,
-                destination: bankName || accountNumber,
+                // The in-app success receipt's "Bank" row. Third copy of the same `|| accountNumber`.
+                destination: bankName,
                 timestamp: new Date().toISOString(),
               },
             },
