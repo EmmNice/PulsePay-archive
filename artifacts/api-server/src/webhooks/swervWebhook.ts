@@ -76,6 +76,7 @@ import type {
 import { reconcileCard } from "../cards/lifecycle.js";
 import { confirmFailureBillable, recordCardFailure } from "../cards/failures.js";
 import { emailCardSpend } from "../cards/emails.js";
+import { formatMoney } from "../moneyFormat.js";
 import { notifyUser } from "../notifications/notifyUser.js";
 import { parseMerchantDescriptor } from "../cards/merchantDescriptor.js";
 import { recordMerchantSighting } from "../cards/merchantService.js";
@@ -1195,7 +1196,15 @@ async function handleCardTransaction(envelope: SwervWebhookEnvelope): Promise<Pr
     void emailCardSpend({
       userId: card.userId,
       cardId: providerCardId,
-      amountUsd: amount,
+      /*
+       * The currency Swerv reported, not an assumed dollar.
+       *
+       * This passed `amountUsd: amount` and the template printed `$`. `currency` here is the
+       * event's own field — the same one the log line below prints — so a naira card charge
+       * announced itself to the customer in dollars while the server log beside it said NGN.
+       */
+      amount,
+      currency,
       merchant,
       reference: providerRef ?? providerTxnId ?? "—",
       providerEventKey: eventKey,
@@ -1222,7 +1231,9 @@ async function handleCardTransaction(envelope: SwervWebhookEnvelope): Promise<Pr
       userId: card.userId,
       title: "Card charged",
       body:
-        `$${amount.toFixed(2)} at ${merchant || "an online merchant"}. ` +
+        // The event's currency. This is the fraud alert; a naira charge shown as dollars is
+        // a figure the customer cannot match against anything and may dismiss as not theirs.
+        `${formatMoney(amount, currency)} at ${merchant || "an online merchant"}. ` +
         `Not you? Freeze the card now.`,
       type: "warning",
       // Max importance. A charge the customer may not have made is not a "general" notice.

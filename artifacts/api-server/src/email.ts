@@ -25,6 +25,7 @@
  * here as it is in the admin console.
  */
 import { maskAccountNumber } from "./piiMask.js";
+import { formatMoney } from "./moneyFormat.js";
 
 export {
   sendEmail,
@@ -1135,21 +1136,29 @@ export function depositReceivedEmailHtml(opts: {
   </td></tr>`);
 }
 
+/**
+ * A funding receipt, in the currency the card is held in.
+ *
+ * `currency` is required and is not defaulted. The badge and the balance row both read
+ * `$${amount}`, so funding a NAIRA card told the customer it had been loaded with dollars —
+ * see `moneyFormat.ts` for why the fix is a required parameter rather than an edited literal.
+ */
 export function cardFundedEmailHtml(opts: {
   firstName: string;
   amount: number;
+  currency: string | null;
   cardLast4: string;
   newCardBalance: number;
 }): string {
-  const { firstName, amount, cardLast4, newCardBalance } = opts;
+  const { firstName, amount, currency, cardLast4, newCardBalance } = opts;
   return emailWrapper(`
   <tr><td style="padding:40px 48px 32px;">
     <p style="margin:0 0 4px;font-size:15px;color:#6b7280;">Hi ${firstName},</p>
-    <h1 style="margin:0 0 24px;font-size:22px;font-weight:700;color:#111827;">Virtual Card Funded</h1>${amountBadge("Amount Loaded", `$${parseFloat(String(amount)).toFixed(2)}`, "#7c3aed")}
+    <h1 style="margin:0 0 24px;font-size:22px;font-weight:700;color:#111827;">Virtual Card Funded</h1>${amountBadge("Amount Loaded", formatMoney(amount, currency), "#7c3aed")}
     <table width="100%" cellpadding="0" cellspacing="0">${detailRow("Card", `•••• •••• •••• ${cardLast4}`)}
       ${detailRow("Date & Time", formatDate())}
       ${detailRow("Status", "Funded")}
-      ${detailRow("New Card Balance", `$${parseFloat(String(newCardBalance)).toFixed(2)}`)}
+      ${detailRow("New Card Balance", formatMoney(newCardBalance, currency))}
     </table>
     <p style="margin:24px 0 0;font-size:13px;color:#9ca3af;line-height:1.6;">Your card is ready to use for online purchases worldwide.
     </p>
@@ -1159,15 +1168,17 @@ export function cardFundedEmailHtml(opts: {
 export function cardSpendEmailHtml(opts: {
   firstName: string;
   amount: number;
+  /** The currency the issuer reported the charge in. Required, and never defaulted. */
+  currency: string | null;
   merchant: string;
   cardLast4: string;
   reference: string;
 }): string {
-  const { firstName, amount, merchant, cardLast4, reference } = opts;
+  const { firstName, amount, currency, merchant, cardLast4, reference } = opts;
   return emailWrapper(`
   <tr><td style="padding:40px 48px 32px;">
     <p style="margin:0 0 4px;font-size:15px;color:#6b7280;">Hi ${firstName},</p>
-    <h1 style="margin:0 0 24px;font-size:22px;font-weight:700;color:#111827;">Card Transaction Alert</h1>${amountBadge("Amount Charged", `$${parseFloat(String(amount)).toFixed(2)}`, "#dc2626")}
+    <h1 style="margin:0 0 24px;font-size:22px;font-weight:700;color:#111827;">Card Transaction Alert</h1>${amountBadge("Amount Charged", formatMoney(amount, currency), "#dc2626")}
     <table width="100%" cellpadding="0" cellspacing="0">${detailRow("Merchant", merchant)}
       ${detailRow("Card", `•••• •••• •••• ${cardLast4}`)}
       ${detailRow("Reference", reference)}
@@ -1390,9 +1401,15 @@ export function cardDeclineFeeEmailHtml(opts: {
     </p>${amountBadge(charged ? "Decline Fee Charged" : "Decline Fee Owed", formatNaira(feeNgn), "#dc2626", "linear-gradient(135deg,#dc2626 0%,#ef4444 100%)")}
     <table width="100%" cellpadding="0" cellspacing="0">${merchant ? detailRow("Merchant", escapeHtml(merchant)) : ""}
       ${
+        /*
+         * `attemptedCurrency === "NGN" ? "₦" : "$"` is a two-way guess that resolves every
+         * third case — an unset currency, a EUR merchant charge, a blank string — to a dollar
+         * sign. The declined amount comes from the acquirer and is not restricted to the two
+         * currencies PulsePay issues in, so the "else" branch was the likeliest wrong one.
+         */
         attemptedAmount === null || attemptedAmount === undefined
           ? ""
-          : detailRow("Attempted", `${attemptedCurrency === "NGN" ? "₦" : "$"}${parseFloat(String(attemptedAmount)).toFixed(2)}`)
+          : detailRow("Attempted", formatMoney(attemptedAmount, attemptedCurrency))
       }
       ${detailRow("Card", `•••• •••• •••• ${cardLast4}`)}
       ${detailRow("Fee", `$${feeUsd.toFixed(2)} (${formatNaira(feeNgn)})`)}
