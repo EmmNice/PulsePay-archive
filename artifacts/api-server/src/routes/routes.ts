@@ -11452,10 +11452,6 @@ export async function registerRoutes(
           // 2026-08-04). It is stored on the virtual_accounts row created by
           // open_wallet during KYC Tier 1.
           //
-          // If the user has no provisioned wallet, sourceAccount stays undefined
-          // and psb-transfers.sendMoney() throws rather than guessing an account
-          // — the transfer then stays `pending` for manual processing, which is
-          // the safe outcome.
           const va = await storage.getVirtualAccount(userId);
           const sourceAccount: string | undefined = va?.accountNumber;
 
@@ -11500,21 +11496,86 @@ export async function registerRoutes(
              * arrive here as PENDING and fall through to the requery path below,
              * because they can still settle SUCCESS.
              *
-             * FAILED is routed into the existing refund-approval workflow rather
-             * than auto-credited, because auto-crediting on a provider's word is
-             * how a double refund happens. flagTransferForRefund is idempotent
-             * and only acts on a still-pending transfer.
+             * FAILED now RETURNS THE MONEY IN THIS REQUEST, and that is a reversal
+             * of the note that used to sit here.
+             *
+             * That note said FAILED was "routed into the existing refund-approval
+             * workflow rather than auto-credited, because auto-crediting on a
+             * provider's word is how a double refund happens". The concern is real;
+             * the conclusion did not follow, for two reasons.
+             *
+             * First, this is not a guess about the provider's word. The paragraph
+             * above is the guarantee: psb-transfers reports FAILED only for a
+             * response code the WAAS §1 table calls definitively failed, and every
+             * ambiguous code (96/97/98/99) is mapped to PENDING and falls through to
+             * the requery path instead. So reaching here means 9PSB has said the
+             * payout did not happen, in the one vocabulary it defines as final.
+             *
+             * Second, "a double refund" is no longer an application-level hope. The
+             * credit carries `XFER-REFUND-<id>` against a unique index, so the
+             * database refuses a second one whatever any caller believes. That is
+             * what changed since the note was written.
+             *
+             * What the note actually bought was a customer sitting debited for a
+             * payout that provably never left, until a human noticed a
+             * `security_events` row. See `autoReverseFailedTransfer`: the ambiguous
+             * cases still go to that human queue, untouched.
              */
             if (result.status === "FAILED") {
               settled = "failed";
-              await storage.flagTransferForRefund(
+              await storage.autoReverseFailedTransfer(
                 transfer.id,
-                "Provider rejected the payout at dispatch (confirmed FAILED response).",
+                "The provider rejected the payout at dispatch with a confirmed FAILED response, " +
+                  "so no money left PulsePay. Returned automatically.",
               );
             } else {
               settled = result.status === "SUCCESS" ? "completed" : "pending";
               await storage.updateBankTransferStatus(transfer.id, settled, result.transactionReference ?? undefined);
             }
+          } else {
+            /*
+             * ── NO SOURCE ACCOUNT: THE "DEBITED, NO API CALL" HOLE ──────────────────
+             *
+             * This `else` did not exist, and its absence was the exact defect the owner
+             * described as "no api call". If `getVirtualAccount` returned nothing, the
+             * whole dispatch block was skipped: `sendMoney` was never called, `settled`
+             * stayed "pending", NOTHING was flagged, and the route went on to answer
+             * HTTP 200 with a receipt — for a wallet that had already been debited in a
+             * committed transaction. The money was gone and no record said the payout had
+             * not been attempted.
+             *
+             * The comment that stood here claimed the opposite: "sourceAccount stays
+             * undefined and psb-transfers.sendMoney() throws rather than guessing an
+             * account — the transfer then stays `pending` for manual processing, which is
+             * the safe outcome". `sendMoney` cannot throw, because this `if` is what stops
+             * it being called. The comment described a mechanism that the code it
+             * annotated prevented from running.
+             *
+             * There IS a pre-flight check for a provisioned payout account before the
+             * debit, which makes this hard to reach — but "hard to reach" is a
+             * time-of-check-to-time-of-use gap, not a guarantee. Two reads of
+             * `virtual_accounts` are separated by a wallet debit, and the second one is
+             * the one that decides whether a payout is attempted.
+             *
+             * Nothing was sent, so nothing can have left, so the money goes straight
+             * back. This is the least ambiguous case in the whole route.
+             */
+            settled = "failed";
+            recordProviderFailure("transfers", "sendMoney", {
+              message:
+                "No provisioned payout account at dispatch — the payout was not attempted. " +
+                "The pre-flight check passed, so this is a race, not a mis-provisioned user.",
+            });
+            await storage.autoReverseFailedTransfer(
+              transfer.id,
+              "PulsePay had no provisioned payout account for this customer at the moment of " +
+                "dispatch, so no request was ever sent to the provider and no money left " +
+                "PulsePay. Returned automatically.",
+            );
+            console.error(
+              `[Transfer] Transfer ${transfer.id} had no source account at dispatch — no payout ` +
+                `was attempted and the debit was returned automatically.`,
+            );
           }
         } catch (mErr: any) {
           console.error("[Transfer] Disbursement error:", mErr.message);
@@ -11558,25 +11619,32 @@ export async function registerRoutes(
               const evidence = verdict.providerResponseCode
                 ? `9PSB responseCode ${verdict.providerResponseCode}: ${verdict.providerMessage || "no message"}`
                 : "the provider has no record of it";
-              const flagged = await storage.flagTransferForRefund(
+              /*
+               * Two independent pieces of evidence already agree here — the refusal
+               * shape says the request was rejected at validation, and the TSQ says the
+               * provider has no transaction. That is a stronger case than the confirmed
+               * FAILED above, not a weaker one, so it returns the money too.
+               */
+              const outcome = await storage.autoReverseFailedTransfer(
                 transfer.id,
                 `The provider refused the request before it created a transaction (${mErr?.message ?? "no message"}). ` +
-                `Confirmed by a status query: ${evidence}. No money left PulsePay.`,
+                `Confirmed by a status query: ${evidence}. No money left PulsePay. Returned automatically.`,
               );
-              console.error(
-                `[Transfer] Transfer ${transfer.id} was refused before dispatch and confirmed absent at the provider ` +
-                `→ flagged for admin refund approval`,
-              );
-              /*
-               * Tell a human now, not in an hour.
-               *
-               * Flagging sets the transfer to `failed`, which takes it out of
-               * `getStalePendingTransfers` — so without this call the reconciler's
-               * escalation email would never fire for it and the refund would sit in
-               * the queue unannounced. This is the one path that flags a refund
-               * outside the reconciler, so it owns its own notification.
-               */
-              if (flagged) {
+              if (outcome && "returned" in outcome) {
+                console.error(
+                  `[Transfer] Transfer ${transfer.id} was refused before dispatch and confirmed absent at the ` +
+                  `provider → \u20A6${outcome.returned} returned to the customer automatically`,
+                );
+              } else if (outcome) {
+                /*
+                 * Flagged but not credited. Only THIS branch still needs a human, so only this
+                 * branch pages one — telling admins about a reversal that already completed is the
+                 * kind of noise that got four alerts moved off email in the first place.
+                 */
+                console.error(
+                  `[Transfer] Transfer ${transfer.id} was confirmed failed but the automatic return ` +
+                  `did not apply → left in the admin refund queue`,
+                );
                 notifyAdminsTransferNeedsRefund({
                   id: transfer.id,
                   amount: transfer.amount,
@@ -11603,16 +11671,21 @@ export async function registerRoutes(
          * had been sent. A mis-provisioned production deploy therefore booked
          * fabricated successful payouts against real debited balances.
          *
-         * Fail loudly instead, and flag for refund so the debit is returned
-         * through the audited approval path.
+         * Fail loudly instead, and return the debit immediately.
+         *
+         * This used to flag for admin approval. There is nothing for an admin to
+         * decide: no provider is configured, so no request was sent, so no money can
+         * have left. Making a customer wait for a human to confirm that PulsePay
+         * never called anybody was the wrong side of the trade.
          */
         settled = "failed";
         recordProviderFailure("transfers", "sendMoney", {
           message: "No transfer provider is configured in production — payout was not attempted.",
         });
-        await storage.flagTransferForRefund(
+        await storage.autoReverseFailedTransfer(
           transfer.id,
-          "No transfer provider configured — payout was never attempted.",
+          "No transfer provider is configured, so the payout was never attempted and no money " +
+            "left PulsePay. Returned automatically.",
         );
       }
 
@@ -24720,16 +24793,6 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
     console.log("[WebhookQueue] Background queue processor started (5-min interval).");
   })();
 
-  // ── Pending Transfer Reconciliation ─────────────────────────────────────────
-  // A bank transfer must never sit "pending" forever. Every few minutes we look at
-  // transfers stuck pending and settle them the safe, bank-standard way:
-  //   • Ask the provider (9PSB) for the real outcome via the stored reference.
-  //     - SUCCESS  → mark completed.
-  //     - FAILED   → mark failed AND return the money (amount + fee) to the wallet.
-  //   • If the provider never received a dispatch (no reference captured) and the
-  //     transfer is well past the settlement window, auto-reverse it and refund.
-  //   • If the provider still says "pending" past a long window, leave it and
-  //     alert admins — we never refund money that might still be in flight.
   // Bills reconciliation — finalize `processing` bill transactions (delivered → complete,
   // failed → auto-refund exactly-once). Handles the uncertain-outcome case durably.
   (function startBillReconciliation() {
@@ -24883,6 +24946,35 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
     );
   })();
 
+  /**
+   * ── Pending transfer reconciliation ─────────────────────────────────────────────────────
+   *
+   * A bank transfer must never sit "pending" forever. Every five minutes the transfers stuck
+   * pending are settled the bank-standard way:
+   *
+   *   - Ask the provider for the real outcome, using the deterministic `PP-XFER-<id>` reference,
+   *     so even a response that was lost at dispatch can still be resolved.
+   *       SUCCESS           → mark completed.
+   *       FAILED / REVERSED → mark failed AND return the money (amount + fee) to the wallet.
+   *   - No provider configured at all, past the hard-fail window → the payout cannot have been
+   *     dispatched, so return the money.
+   *   - Provider still says PENDING past a long window → leave the money alone and record an
+   *     escalation. Money that might still be in flight is never returned.
+   *   - The status query itself fails → leave it pending and try again next pass. An unanswered
+   *     question is not an answer.
+   *
+   * ## This description used to be aspirational, which is worse than absent
+   *
+   * The two lines about returning the money were already written here, in a banner that had drifted
+   * to sit above `startBillReconciliation` rather than above this function. The code underneath did
+   * not do it: FAILED called `flagTransferForRefund`, which moves no money, and the customer waited
+   * for an admin to press approve — with the escalation going to a `security_events` row that emails
+   * nobody, so the wait had no ceiling.
+   *
+   * A comment promising a reversal that does not happen is how this defect stayed invisible: anybody
+   * auditing the failure path read the banner, found it reassuring, and stopped. The behaviour now
+   * matches the description, and `moneyBack.test.ts` asserts the two cannot diverge again.
+   */
   (function startTransferReconciliation() {
     const SETTLE_MINUTES = 10;   // how old before we start requerying
     const HARD_FAIL_MINUTES = 30; // no provider dispatch confirmed → auto-reverse
@@ -24940,10 +25032,40 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
                 await storage.updateBankTransferStatus(t.id, "completed", providerRef);
                 console.log(`[TransferRecon] Transfer ${t.id} confirmed SUCCESS → completed`);
               } else if (providerStatus === "FAILED" || providerStatus === "REVERSED") {
-                // Mark failed and FLAG for admin refund approval — never auto-credit.
-                const r = await storage.flagTransferForRefund(t.id, `Provider reported the transfer failed.${providerEvidence}`);
-                if (r) {
-                  console.log(`[TransferRecon] Transfer ${t.id} FAILED → flagged for admin refund approval`);
+                /*
+                 * The provider has been ASKED and has given a definitive answer, so the
+                 * money goes back on this pass rather than waiting for a person.
+                 *
+                 * This branch used to read "never auto-credit" and hand the transfer to
+                 * the admin queue. That is what made the customer's wait unbounded: the
+                 * escalation is a `security_events` row rather than an email, so nothing
+                 * pages anybody, and the money came back whenever somebody next opened
+                 * the panel.
+                 *
+                 * `PENDING` below still never auto-credits, which is where "never on a
+                 * guess" actually belongs — a settling transfer can still succeed. FAILED
+                 * and REVERSED are not guesses; REVERSED in particular means the funds
+                 * have already come back to PulsePay.
+                 */
+                const outcome = await storage.autoReverseFailedTransfer(
+                  t.id,
+                  `The provider reported the transfer failed.${providerEvidence} No money left PulsePay. ` +
+                    `Returned automatically by reconciliation.`,
+                );
+                if (outcome && "returned" in outcome) {
+                  console.log(
+                    `[TransferRecon] Transfer ${t.id} confirmed FAILED → \u20A6${outcome.returned} returned automatically`,
+                  );
+                } else if (outcome) {
+                  /*
+                   * Only page a human when one is actually needed. Alerting on a reversal that
+                   * already completed is precisely the reflex that produced 32 notifications per
+                   * stuck transfer.
+                   */
+                  console.error(
+                    `[TransferRecon] Transfer ${t.id} confirmed FAILED but the automatic return did not ` +
+                      `apply → left in the admin refund queue`,
+                  );
                   notifyAdminsOfStuckTransfer(t, Math.round(ageMin), true).catch(() => {});
                 }
               } else if (ageMin >= ESCALATE_MINUTES) {
@@ -24952,12 +25074,30 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
                 notifyAdminsOfStuckTransfer(t, Math.round(ageMin)).catch(() => {});
               }
             } else {
-              // Provider disabled (dev/manual mode): flag stuck transfers for admin
-              // refund approval after the hard window — still never auto-credit.
+              /*
+               * Provider disabled. No provider means no dispatch was ever possible, so after
+               * the hard window the debit is returned rather than queued: there is no
+               * outcome for an admin to weigh, only a payout that certainly did not happen.
+               *
+               * The window is still observed rather than returning immediately, because a
+               * provider can be disabled and re-enabled — HARD_FAIL_MINUTES is the grace
+               * for a deploy or a credential rotation that is about to come back.
+               */
               if (ageMin >= HARD_FAIL_MINUTES) {
-                const r = await storage.flagTransferForRefund(t.id, "Transfer timed out with no provider confirmation.");
-                if (r) {
-                  console.log(`[TransferRecon] Manual-mode transfer ${t.id} timed out → flagged for admin refund approval`);
+                const outcome = await storage.autoReverseFailedTransfer(
+                  t.id,
+                  "No transfer provider was available for longer than the hard-fail window, so the " +
+                    "payout was never dispatched and no money left PulsePay. Returned automatically.",
+                );
+                if (outcome && "returned" in outcome) {
+                  console.log(
+                    `[TransferRecon] Manual-mode transfer ${t.id} timed out → \u20A6${outcome.returned} returned automatically`,
+                  );
+                } else if (outcome) {
+                  console.error(
+                    `[TransferRecon] Manual-mode transfer ${t.id} timed out but the automatic return did ` +
+                      `not apply → left in the admin refund queue`,
+                  );
                   notifyAdminsOfStuckTransfer(t, Math.round(ageMin), true).catch(() => {});
                 }
               }

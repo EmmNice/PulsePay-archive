@@ -29,6 +29,8 @@
  * symbol alone rather than shrinking the lock-up.
  */
 
+import { PULSEPAY_MARK_PATHS, PULSEPAY_MARK_VIEWBOX } from "./markPaths";
+
 export type MarkVariant = "colour" | "white" | "mono";
 
 export function PulsePayMark({
@@ -54,7 +56,7 @@ export function PulsePayMark({
     <svg
       width={size}
       height={size}
-      viewBox="0 0 64 64"
+      viewBox={PULSEPAY_MARK_VIEWBOX}
       fill="none"
       xmlns="http://www.w3.org/2000/svg"
       className={className}
@@ -94,21 +96,16 @@ export function PulsePayMark({
       )}
 
       {/*
-        The bowl of the P: a pointed apex rising from centre, folding over to the
-        right with a rounded outer shoulder and returning inward — the "folded
-        ribbon" read of the reference mark. Right-hand faces are the deeper coral.
+        Geometry from `markPaths.ts`, not written out here.
+
+        It moved because the printable receipt builds its document as an HTML string and needs the
+        same mark as `<svg>` markup rather than as React elements — so the alternative was a fourth
+        hand-copy of these coordinates, on the surface where being wrong matters most. Each path
+        carries which face it is, so the light source cannot get swapped by reordering.
       */}
-      <path
-        d="M32 5.5 L48.5 22 A11 11 0 0 1 52 29.9 V37 A11 11 0 0 1 48.5 45 L37.5 56 V39.4 L43.6 33.3 A2.6 2.6 0 0 0 43.6 29.6 L32 18 Z"
-        fill={faceRight}
-      />
-      {/* Left face of the arch — the brighter plane. */}
-      <path
-        d="M32 5.5 L15.5 22 A11 11 0 0 0 12 29.9 V40.6 L32 20.6 Z"
-        fill={faceLeft}
-      />
-      {/* The descender: a parallelogram sweeping down-left, giving the P its stem. */}
-      <path d="M12 47.2 L32 27.2 V43.8 L12 63.8 Z" fill={faceLeft} />
+      {PULSEPAY_MARK_PATHS.map((p) => (
+        <path key={p.d} d={p.d} fill={p.face === "right" ? faceRight : faceLeft} />
+      ))}
     </svg>
   );
 }

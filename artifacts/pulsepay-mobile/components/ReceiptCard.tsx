@@ -2,6 +2,7 @@ import { forwardRef } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import { Feather } from '@expo/vector-icons';
 
+import { PulsePayMark } from '@/components/PulsePayMark';
 import { useColors } from '@/hooks/useColors';
 import { formatReceiptTimestamp, shortReference, type ReceiptData } from '@/lib/receipt';
 
@@ -70,6 +71,26 @@ export const ReceiptCard = forwardRef<View, { data: ReceiptData }>(function Rece
   return (
     <View ref={ref} collapsable={false} style={styles.capture}>
       <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
+        {/*
+          ── THE WATERMARK ───────────────────────────────────────────────────────────
+          
+          Requested: the logo as a watermark on ALL transaction receipts. This card was missed the
+          first time round — the mark went onto `FullReceipt.tsx` and the shareable HTML, and this
+          one is arguably the most important of the three, because it is the receipt the customer
+          sees the instant a payment lands AND the view `captureRef` photographs for the shared
+          image. A receipt with no mark was the copy most likely to end up in a WhatsApp thread.
+          
+          `colors.foreground` rather than the brand coral: the card's surface is already a coral
+          tint on the success tone, and coral-on-coral at 4% is invisible in light mode and muddy
+          in dark. Ink picks up the theme, so the mark stays faintly visible on both.
+          
+          First child so it paints under everything, and `pointerEvents="none"` so it cannot
+          swallow a tap on the selectable reference row at the bottom.
+        */}
+        <View style={styles.watermark} pointerEvents="none">
+          <PulsePayMark size={170} color={colors.foreground} />
+        </View>
+
         {/*
           ── NO SECOND TICK ──────────────────────────────────────────────────────────
           There was a 56px status disc here, roughly 200px below the 84px one at the top of
@@ -223,6 +244,31 @@ const styles = StyleSheet.create({
     paddingBottom: 18,
     alignItems: 'center',
     gap: 4,
+    /*
+     * `overflow: 'hidden'` so the watermark is clipped by the card's 20px corner radius rather
+     * than bleeding past its edge. Without it a 170px mark on a narrow phone extends outside the
+     * border and the card stops reading as a document.
+     */
+    overflow: 'hidden',
+  },
+  /*
+   * Behind the content, centred, rotated and very faint — the same treatment as the full receipt,
+   * scaled to this card.
+   *
+   * All four edges pinned instead of a fixed size, so it centres itself whatever the card's width.
+   * 0.04 is the judgement: legible as a mark when looked for, gone when reading the amount. The
+   * rotation is what stops it reading as a badly positioned logo.
+   */
+  watermark: {
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+    alignItems: 'center',
+    justifyContent: 'center',
+    opacity: 0.04,
+    transform: [{ rotate: '-22deg' }],
   },
   amountRow: { flexDirection: 'row', alignItems: 'baseline' },
   /*

@@ -13,6 +13,7 @@ import {
 import { Button } from "@/components/ui/button";
 
 import { copyText } from "@/lib/clipboard";
+import { PulsePayMark } from "@/components/brand/PulsePayMark";
 import { printReceipt } from "@/features/receipts/receiptDocument";
 export interface UnifiedReceiptProps {
   status: "success" | "pending" | "failed";
@@ -327,11 +328,46 @@ export function UnifiedReceipt({
 
       {/* Receipt Card */}
       <div
-        className="w-full overflow-hidden rounded-3xl shadow-lg border border-border/40"
+        className="relative w-full overflow-hidden rounded-3xl shadow-lg border border-border/40"
         style={{ background: "linear-gradient(135deg, hsl(var(--card)) 0%, hsl(var(--muted)/0.3) 100%)" }}
       >
+        {/*
+          ── THE WATERMARK ───────────────────────────────────────────────────────────
+          
+          Requested on all transaction receipts. This card had none — the mark went onto the two
+          mobile receipt surfaces and the web ones were missed, so the same payment produced a
+          watermarked document on a phone and an unmarked one on a laptop.
+          
+          `text-foreground` with a low opacity rather than `text-primary`: the card's own background
+          is a coral-tinted gradient, and coral on coral at 5% is invisible. Ink picks up the theme
+          so the mark survives light and dark.
+          
+          `inset-0` + `grid place-items-center` centres it on the card whatever the card's height,
+          and `pointer-events-none` keeps it from swallowing a click on the copy-reference button
+          below. It is the first child, so it paints under everything; the sections that follow are
+          all `relative` already or sit in normal flow above an absolutely positioned sibling.
+          
+          `aria-hidden` because `PulsePayMark` without a `title` is already decorative — stated
+          twice deliberately, since this is the one usage where announcing "PulsePay" between the
+          amount and the reference would be actively confusing.
+        */}
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 z-0 grid place-items-center opacity-[0.05] text-foreground"
+        >
+          <PulsePayMark size={200} variant="mono" className="-rotate-[24deg]" />
+        </div>
+
+        {/*
+          Every section below carries `relative z-10`, and that is not cosmetic.
+
+          A positioned element paints ABOVE its static siblings regardless of source order, so
+          without this the watermark — which is `absolute` — would sit on top of the amount and the
+          reference rather than behind them. At 5% opacity it would have looked "fine" in a
+          screenshot while actually tinting the figures on a document used as proof of payment.
+        */}
         {/* Card top band */}
-        <div className={`px-5 py-3 flex items-center justify-between ${
+        <div className={`relative z-10 px-5 py-3 flex items-center justify-between ${
           status === "success" ? "bg-primary" : status === "pending" ? "bg-pending" : "bg-destructive"
         } ${status === "success" ? "text-primary-foreground" : config.onSolid}`}>
           <div className="flex items-center gap-2">
@@ -346,14 +382,14 @@ export function UnifiedReceipt({
         </div>
 
         {/* Dashed divider */}
-        <div className="relative">
+        <div className="relative z-10">
           <div className="absolute left-0 top-0 w-4 h-4 rounded-full bg-background -translate-y-1/2 -translate-x-1/2" />
           <div className="absolute right-0 top-0 w-4 h-4 rounded-full bg-background -translate-y-1/2 translate-x-1/2" />
           <div className="mx-4 border-t-2 border-dashed border-border/60" />
         </div>
 
         {/* Transaction Details */}
-        <div className="px-5 py-4 space-y-3">
+        <div className="relative z-10 px-5 py-4 space-y-3">
           {detailRows.map(({ label, value }) => (
             <div key={label} className="flex items-start justify-between gap-4">
               <span className="text-xs text-muted-foreground shrink-0 pt-0.5">{label}</span>
@@ -389,14 +425,14 @@ export function UnifiedReceipt({
         </div>
 
         {/* Dashed divider bottom */}
-        <div className="relative">
+        <div className="relative z-10">
           <div className="absolute left-0 top-0 w-4 h-4 rounded-full bg-background -translate-y-1/2 -translate-x-1/2" />
           <div className="absolute right-0 top-0 w-4 h-4 rounded-full bg-background -translate-y-1/2 translate-x-1/2" />
           <div className="mx-4 border-t-2 border-dashed border-border/60" />
         </div>
 
         {/* Reference row */}
-        <div className="px-5 py-3 flex items-center justify-between gap-3">
+        <div className="relative z-10 px-5 py-3 flex items-center justify-between gap-3">
           <div className="flex-1 min-w-0">
             <p className="text-micro text-muted-foreground uppercase tracking-wider mb-0.5">Reference ID</p>
             <p className="text-xs font-mono font-bold text-foreground truncate">{reference}</p>
@@ -410,7 +446,7 @@ export function UnifiedReceipt({
         </div>
 
         {/* Footer */}
-        <div className="bg-muted/30 px-5 py-2.5 border-t border-border/30 text-center">
+        <div className="relative z-10 bg-muted/30 px-5 py-2.5 border-t border-border/30 text-center">
           <p className="text-micro text-muted-foreground">
             Powered by <span className="font-bold text-primary">PulsePay</span> - Secure Digital Wallet
           </p>
