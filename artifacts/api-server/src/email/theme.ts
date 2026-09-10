@@ -103,6 +103,18 @@ export const SURFACE = {
   panel: "#FFFBFA",
   /** The warm brand tint, for the one-per-email accent block (the OTP code panel). */
   brandTint: EMAIL_BRAND.surface,
+  /**
+   * The footer band. Neutral grey, NOT the warm `panel`.
+   *
+   * The footer is the one block that is identical in every message, and its job is to be legible
+   * and ignorable — a customer reads it once to learn the support address and thereafter only to
+   * check an email is genuine. Tinting it with the brand made it compete with the content above it
+   * for attention it does not want.
+   *
+   * Paired with `TONE.neutral.line` for the dividers rather than `EMAIL_BRAND.line`: the brand
+   * hairline is `#E7CAC5`, a warm coral, which reads as a smudge against a cool grey band.
+   */
+  footer: "#F9FAFB",
 } as const;
 
 /**
@@ -169,6 +181,14 @@ export const TYPE = {
   lede: { size: "15px", weight: "400", lh: "1.65" },
   body: { size: "14px", weight: "400", lh: "1.7" },
   small: { size: "13px", weight: "400", lh: "1.6" },
+  /**
+   * Footer body — the security and support lines.
+   *
+   * 12px rather than `legal`'s 11px because these two are meant to be READ: one tells the customer
+   * what a genuine PulsePay email will never ask for, and the other is how they reach a human.
+   * Setting them at legal-boilerplate size is what made them scan as boilerplate.
+   */
+  footnote: { size: "12px", weight: "400", lh: "1.6" },
   legal: { size: "11px", weight: "400", lh: "1.7" },
   /** Uppercase micro-label, for panel captions and table eyebrows. */
   eyebrow: { size: "11px", weight: "700", lh: "1.4", tracking: "0.09em" },

@@ -43,6 +43,7 @@ import {
   infoRow,
   lede,
   notice,
+  OPERATING_COMPANY,
   paragraph,
   pill,
   pillRow,
@@ -588,7 +589,7 @@ export function welcomeEmailHtml(firstName: string): string {
     section(
       headline(`Welcome to PulsePay, ${firstName}`) +
         lede(
-          "Your account is open. PulsePay is operated by ENICE Group and powered by a licensed " +
+          `Your account is open. PulsePay is operated by ${OPERATING_COMPANY} and powered by a licensed ` +
             "financial institution, so your money is held under the same protections as a bank account.",
         ) +
         notice(
@@ -1575,21 +1576,40 @@ export function broadcastEmailHtml(opts: {
   const { heading, bodyText, unsubscribeAddress, preheader } = opts;
   const bodyHtml = broadcastBodyToHtml(bodyText);
 
+  /*
+   * ── THE UNSUBSCRIBE BLOCK THIS FUNCTION USED TO DRAW IS GONE ─────────────────
+   *
+   * It was a paragraph in the BODY, above the shared footer, which said: "You are receiving this
+   * announcement because you have a PulsePay account. To stop receiving announcements, email
+   * support@pulsepay.com.ng with the subject 'Unsubscribe'. Alerts about your account and your money
+   * will continue."
+   *
+   * Underneath it the shared footer then said "Questions? Email support@pulsepay.com.ng." So the
+   * support address was printed twice, three sentences apart, and on an announcement — where the
+   * body is often two lines — that made the footer most of the message. It is the reason this
+   * template looked untouched by the design work: the shell around it had changed, and the bulk of
+   * what was on screen had not.
+   *
+   * The route is not lost, it moved. `shell()` takes `unsubscribeMailto` and the footer renders a
+   * three-word `Unsubscribe` link in its legal part, so there is exactly one support address and one
+   * unsubscribe control in the message. `?subject=Unsubscribe` is preserved because the inbox that
+   * receives these filters on it.
+   *
+   * Passing it here is also what keeps the rule enforceable: the footer grows an unsubscribe ONLY
+   * when a caller asks for one, and this is the only caller that does. A receipt has nothing to
+   * unsubscribe from, and offering the control on one implies a customer can switch off being told
+   * their money moved.
+   */
   return emailWrapper(
     `
-  <tr><td class="pp-gutter" style="padding:40px 40px 8px;">
+  <tr><td class="pp-gutter" style="padding:40px 40px 32px;">
     <h1 style="margin:0 0 20px;font-size:22px;font-weight:700;color:${BRAND.ink};line-height:1.35;">${heading}</h1>
     <div style="font-size:15px;color:#374151;line-height:1.7;">
       ${bodyHtml}
     </div>
-  </td></tr>
-  <tr><td class="pp-gutter" style="padding:0 40px 32px;">
-    <p style="margin:0;padding-top:18px;border-top:1px solid ${BRAND.line};font-size:12px;color:#9ca3af;line-height:1.7;">You are receiving this announcement because you have a PulsePay account. To stop receiving
-      announcements, email <a href="mailto:${unsubscribeAddress}?subject=Unsubscribe" style="color:${BRAND.coralInk};text-decoration:none;font-weight:600;">${unsubscribeAddress}</a> with the subject
-      &ldquo;Unsubscribe&rdquo;. Alerts about your account and your money will continue.
-    </p>
   </td></tr>`,
     preheader ?? stripTags(bodyHtml).slice(0, 140),
+    `mailto:${unsubscribeAddress}?subject=Unsubscribe`,
   );
 }
 
@@ -2151,29 +2171,52 @@ export function statementDeliveryEmailHtml(opts: {
   periodLabel: string;
   accountNumber: string | null;
 }): string {
-  return `
-  <div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;max-width:560px;margin:0 auto;background:#ffffff;border-radius:14px;overflow:hidden;border:1px solid #E5E7EB">
-    <div style="background:#B44430;padding:26px 30px">
-      <div style="font-size:20px;font-weight:800;color:#ffffff;letter-spacing:-0.3px">PulsePay</div>
-      <div style="color:#ffffff;font-size:12px;margin-top:4px;letter-spacing:0.06em">STATEMENT OF ACCOUNT</div>
-    </div>
-
-    <div style="padding:28px 30px">
-      <p style="margin:0 0 6px;color:${BRAND.ink};font-size:15px">Hi ${escapeHtml(opts.customerName)},</p>
-      <p style="margin:0 0 20px;color:#374151;font-size:14px;line-height:1.6">Your statement of account for <strong>${escapeHtml(opts.periodLabel)}</strong> is attached
-        as a PDF.${opts.accountNumber ? ` It covers account ${escapeHtml(opts.accountNumber)}.` : ""}
-      </p>
-      <p style="margin:0 0 20px;color:#374151;font-size:14px;line-height:1.6">It lists every transaction for the period, your opening and closing balances,
-        and a verification code anyone you give it to can check against our records.
-      </p>
-
-      <p style="margin:0;color:#6B7280;font-size:12px;line-height:1.6">You requested this statement in the PulsePay app, and we sent it only to the
-        email address registered on your account. If anything on it looks wrong,
-        contact us through Support in the app.
-      </p>
-    </div>
-
-    <div style="padding:16px 30px;background:#F9FAFB;border-top:1px solid #E5E7EB;color:#6B7280;font-size:11px;line-height:1.6">PulsePay NG &middot; RC: 9753253<br/>ENICEHQ, Abuja, Nigeria &middot; info@pulsepay.com.ng &middot; pulsepay.com.ng
-    </div>
-  </div>`;
+  /*
+   * ── THIS TEMPLATE BUILT ITS OWN SHELL, AND ITS OWN FOURTH FOOTER ─────────────
+   *
+   * It was a hand-rolled `<div>` document: a `#B44430` header bar of its own, a 560px card where
+   * every other message is 600px, `-apple-system` instead of the shared font stack, and a footer
+   * reading "PulsePay NG · RC: 9753253 / ENICEHQ, Abuja, Nigeria · info@pulsepay.com.ng ·
+   * pulsepay.com.ng".
+   *
+   * That footer is the reason this is being changed rather than left alone. It pointed customers at
+   * a DIFFERENT support address from every other email PulsePay sends, so "which address do I write
+   * to" had two answers depending on which message a customer happened to still have. `info@` is a
+   * real mailbox — `security-email-sender.test.ts` records that support staff work out of it — but
+   * one of the two had to be the published one, and the footer specification names `support@`.
+   *
+   * It also had no anti-phishing line at all. A statement email carries an attachment and names the
+   * customer's account number, which makes it the most worthwhile message in the set to forge, and
+   * it was the one message that never told the recipient what PulsePay would never ask them for.
+   *
+   * `premium-receipts.test.ts` already had this template on record as the one that "used to build
+   * its own" masthead and escaped a shared check by doing so. Same cause, one layer out.
+   *
+   * The RC number STAYS, and moves into the body rather than going with the footer. Dropping it was
+   * the first attempt and `statement-api-contract.test.ts` was right to fail it: "the registration
+   * number stays: it is what identifies the company". This is the covering note for a document a
+   * customer hands to a landlord or an embassy, so the registered identity is part of THIS message's
+   * purpose rather than boilerplate — which is exactly why it is template content and not something
+   * the global footer should carry on all 46 templates. The registered address does go, because
+   * `ISSUER` carries it on the PDF, which is the artefact a third party actually reads.
+   */
+  return emailWrapper(
+    `
+  <tr><td class="pp-gutter" style="padding:40px 40px 32px;">
+    ${statusPill("Statement of account", "debit")}
+    <h1 class="pp-h1" style="margin:16px 0 8px;font-size:22px;font-weight:700;color:${BRAND.ink};">Your statement is attached</h1>
+    <p style="margin:0 0 20px;color:#374151;font-size:14px;line-height:1.6">Hi ${escapeHtml(opts.customerName)}, your statement of account for <strong>${escapeHtml(opts.periodLabel)}</strong> is attached
+      as a PDF.${opts.accountNumber ? ` It covers account ${escapeHtml(opts.accountNumber)}.` : ""}
+    </p>
+    <p style="margin:0 0 20px;color:#374151;font-size:14px;line-height:1.6">It lists every transaction for the period, your opening and closing balances,
+      and a verification code anyone you give it to can check against our records.
+    </p>
+    <p style="margin:0 0 16px;color:#6B7280;font-size:12px;line-height:1.6">You requested this statement in the PulsePay app, and we sent it only to the
+      email address registered on your account. If anything on it looks wrong,
+      contact us through Support in the app.
+    </p>
+    <p style="margin:0;color:#6B7280;font-size:11px;line-height:1.6">PulsePay NG &middot; RC: 9753253</p>
+  </td></tr>`,
+    `Your PulsePay statement for ${opts.periodLabel} is attached`,
+  );
 }

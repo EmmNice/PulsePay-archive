@@ -159,16 +159,103 @@ function lockup(): string {
         </table>`;
 }
 
-/** The shared footer. `unsubscribeMailto` is set only for optional mail — see `footer()`. */
+/**
+ * The registered operating company, named once.
+ *
+ * It was written as "ENICE Group" in the footer, on the unsubscribe page and in the statement PDF.
+ * A legal disclosure has to name the entity that actually exists, and it has to be the same string
+ * everywhere it appears, so it is a constant rather than three literals.
+ */
+export const OPERATING_COMPANY = "ENICE Technology Limited";
+
+/**
+ * The copyright year, resolved when the message is rendered.
+ *
+ * Not a literal. A hardcoded year is correct for a few months and then quietly wrong on every
+ * email the system sends, and nobody is assigned to notice — the same class of rot as a hardcoded
+ * fee. An archived email keeps the year it was sent in, which is what a copyright notice means.
+ */
+function copyrightYear(): string {
+  return String(new Date().getFullYear());
+}
+
+/**
+ * THE footer. Three parts, in one band, identical on every message PulsePay sends.
+ *
+ * ## What this replaced
+ *
+ * The old footer was two paragraphs — a support line and a run-on legal/security line — and the
+ * broadcast template then wrote a THIRD block of its own above them. The result, on the one
+ * template where the footer is most of the visible message:
+ *
+ *   1. "…email support@pulsepay.com.ng with the subject Unsubscribe…"  (broadcast's own paragraph)
+ *   2. "Questions? Email support@pulsepay.com.ng."                     (shared footer, line 1)
+ *   3. "Automated notification… We will never ask you for your PIN…"   (shared footer, line 2)
+ *
+ * The support address appeared TWICE, three sentences apart, and the security warning was tacked
+ * onto the end of a sentence about automation where nobody would read it. Reported as looking like
+ * nothing had changed — fairly, because on that template the footer IS the design.
+ *
+ * ## Why three parts and not one paragraph
+ *
+ * Each part answers a different question, and a customer arrives with only one of them:
+ *
+ *   A. Security — is this email genuine? First, because it is the one line that protects them, and
+ *      a warning below the legal boilerplate is a warning nobody reads.
+ *   B. Support — how do I reach a human?
+ *   C. Legal — who sent this, and under what entity?
+ *
+ * Hairline dividers between them, so the block reads as three answers rather than a wall. Bordered
+ * top and bottom so the band is visibly a footer and not the end of the content.
+ *
+ * ## The colours are not decoration
+ *
+ * `#F9FAFB` on a neutral hairline, deliberately cool against the warm card above it: the footer
+ * should be legible and ignorable, and tinting it with the brand made it compete with the content.
+ * `TEXT.muted` (`#6B7280`) is 5.1:1 on that background, so "compact" does not mean "unreadable" —
+ * the previous legal line was `TEXT.faint` (`#9CA3AF`), which is 2.5:1 and fails WCAG AA outright.
+ *
+ * @param unsubscribeMailto Set ONLY for optional broadcast mail. See `shell()`.
+ */
 function footerRow(unsubscribeMailto?: string): string {
+  const part = (top: boolean) =>
+    `margin:0;padding:${top ? `${SPACE.md} 0 0` : "0"};${top ? `border-top:1px solid ${TONE.neutral.line};` : ""}font-family:${FONT.sans};`;
+
+  /*
+   * The unsubscribe rides with the legal part rather than becoming a fourth block, because it IS a
+   * legal disclosure for bulk mail and because a fourth divider would undo the point of three.
+   *
+   * It stays a `mailto:`. A hosted one-click page is the conventional choice and is refused by the
+   * link policy: a customer trained to click "unsubscribe" in a PulsePay email is a customer
+   * trained to click a forged one. Mail clients that offer a native control read the
+   * `List-Unsubscribe` header the outbox worker adds, which is also a mailto.
+   *
+   * The sentence that used to spell out "email this address with the subject Unsubscribe" is gone —
+   * that is an instruction, and a link does the same job in three words. What is NOT dropped is the
+   * assurance that account and money alerts continue, because the reason `users.broadcastOptOutAt`
+   * exists is that opting out of announcements must not silently opt someone out of being told
+   * their money moved.
+   */
+  /*
+   * Its own line, not appended to the copyright sentence.
+   *
+   * Inline was the first attempt and rendering it settled the question: at 420px the paragraph broke
+   * as "…ENICE Technology Limited. Unsubscribe / from announcements." — the link split from the words
+   * that say what it unsubscribes FROM, in the middle of a legal notice. It also made part C three
+   * lines and the busiest of the three, which is the wrong emphasis for boilerplate and defeats the
+   * point of dividing the footer up.
+   *
+   * A `<p>` inside the same section, with no divider above it, so this stays three parts.
+   */
   const unsub = unsubscribeMailto
-    ? `<p style="margin:${SPACE.sm} 0 0;font-family:${FONT.sans};font-size:${TYPE.legal.size};line-height:${TYPE.legal.lh};color:${TEXT.faint};">You are receiving this because you opted in to PulsePay updates. <a href="${unsubscribeMailto}" style="color:${EMAIL_BRAND.coralInk};text-decoration:underline;font-weight:600;">Unsubscribe</a>. Alerts about your account and your money will continue.</p>`
+    ? `<p style="margin:${SPACE.sm} 0 0;padding:0;font-family:${FONT.sans};font-size:${TYPE.legal.size};line-height:${TYPE.legal.lh};color:${TEXT.muted};"><a href="${unsubscribeMailto}" style="color:${EMAIL_BRAND.coralInk};text-decoration:underline;font-weight:600;">Unsubscribe</a> from announcements. Alerts about your account and your money continue.</p>`
     : "";
+
   return `<tr>
-          <td class="pp-gutter" style="background:${SURFACE.card};padding:22px ${LAYOUT.GUTTER} 26px;border-top:1px solid ${EMAIL_BRAND.line};">
-            <p style="margin:0 0 10px;font-family:${FONT.sans};font-size:12px;line-height:1.7;color:${TEXT.muted};">Questions? Email <a href="mailto:support@pulsepay.com.ng" style="color:${EMAIL_BRAND.coralInk};text-decoration:none;font-weight:600;">support@pulsepay.com.ng</a>.</p>
-            <p style="margin:0;font-family:${FONT.sans};font-size:${TYPE.legal.size};line-height:${TYPE.legal.lh};color:${TEXT.faint};">Automated notification from PulsePay, operated by ENICE Group. We will never ask you
-              for your PIN, password or a one-time code by email.</p>${unsub}
+          <td class="pp-gutter" bgcolor="${SURFACE.footer}" style="background:${SURFACE.footer};padding:${SPACE.lg} ${LAYOUT.GUTTER};border-top:1px solid ${TONE.neutral.line};border-bottom:1px solid ${TONE.neutral.line};">
+            <p style="${part(false)}font-size:${TYPE.footnote.size};line-height:${TYPE.footnote.lh};color:${TEXT.muted};font-weight:600;">PulsePay will never request your transaction PIN, password, or OTP.</p>
+            <p style="${part(true)}font-size:${TYPE.footnote.size};line-height:${TYPE.footnote.lh};color:${TEXT.muted};">Need assistance? Contact <a href="mailto:support@pulsepay.com.ng" style="color:${EMAIL_BRAND.coralInk};text-decoration:none;font-weight:600;">support@pulsepay.com.ng</a> or open Help &amp; support in the app.</p>
+            <p style="${part(true)}font-size:${TYPE.legal.size};line-height:${TYPE.legal.lh};color:${TEXT.muted};">&copy; ${copyrightYear()} PulsePay, operated by ${OPERATING_COMPANY}.</p>${unsub}
           </td>
         </tr>`;
 }

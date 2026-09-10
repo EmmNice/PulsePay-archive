@@ -64,6 +64,21 @@ function decodeEntities(value: string): string {
     .replace(/&mdash;/g, "\u2014")
     .replace(/&bull;/g, "\u2022")
     .replace(/&hellip;/g, "\u2026")
+    /*
+     * `&copy;` and the two curly quote pairs. Found by RENDERING the plain-text part and reading it
+     * rather than by any assertion: the footer's copyright line came out as the literal text
+     * "&copy; 2026 PulsePay", because this map had no entry for it and the fallthrough leaves an
+     * unknown entity alone. `&rsquo;` was already in three templates with the same problem —
+     * "Didn&rsquo;t authorise this?" in the debit alert is the one a customer is most likely to read.
+     *
+     * The map is meant to be complete for the entities the templates actually emit; anything missing
+     * is silently wrong only in the plain-text half, which is the half nobody looks at.
+     */
+    .replace(/&copy;/g, "\u00a9")
+    .replace(/&rsquo;/g, "\u2019")
+    .replace(/&lsquo;/g, "\u2018")
+    .replace(/&ldquo;/g, "\u201c")
+    .replace(/&rdquo;/g, "\u201d")
     .replace(/&quot;/g, '"')
     .replace(/&#0?39;/g, "'")
     .replace(/&apos;/g, "'")

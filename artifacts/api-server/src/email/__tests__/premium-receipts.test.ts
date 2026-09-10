@@ -320,20 +320,100 @@ describe("every receipt carries the same contract", () => {
 });
 
 describe("the footer says what a phishing copy will not", () => {
-  it("tells the customer we never ask for a PIN or a code by email", () => {
+  it("tells the customer we never ask for a PIN, password or OTP", () => {
     /*
      * A transactional notice that never says this is the notice a forgery is modelled on. Saying it
      * every time is what makes its absence a signal.
+     *
+     * Rewritten with the footer, in the owner's words, and promoted from the tail of the legal
+     * sentence to the first of three parts at 600 weight. Same property, new copy.
      */
     for (const [name, html] of assortedEmails()) {
       expect(html, `${name} lost the anti-phishing line`).toMatch(
-        /never ask you\s+for your PIN, password or a one-time code/,
+        /PulsePay will never request your transaction PIN, password, or OTP\./,
       );
     }
   });
 
-  it("names the operating company", () => {
-    expect(email.welcomeEmailHtml("Godson")).toContain("ENICE Group");
+  it("names the operating company, and the same one everywhere", () => {
+    /*
+     * Was `toContain("ENICE Group")`, on one template. Two problems with that: the entity name is a
+     * legal disclosure and "ENICE Group" was not the registered company, and it was written out
+     * independently in the footer and on the unsubscribe page, so there were two places for one
+     * disclosure to be wrong in. It is a single exported constant now.
+     */
+    for (const [name, html] of assortedEmails()) {
+      expect(html, `${name} does not name the operating company`).toContain(
+        "operated by ENICE Technology Limited",
+      );
+      expect(html, `${name} still says the old name`).not.toContain("ENICE Group");
+    }
+  });
+
+  it("carries a copyright line, with a year that cannot go stale", () => {
+    /*
+     * Resolved at render time rather than written as a literal. A hardcoded year is correct for a
+     * few months and then quietly wrong on every email the system sends, with nobody assigned to
+     * notice — and an archived email keeps the year it was actually sent in, which is what a
+     * copyright notice means.
+     */
+    const year = String(new Date().getFullYear());
+    for (const [name, html] of assortedEmails()) {
+      expect(html, `${name} has no copyright line`).toContain(`&copy; ${year} PulsePay`);
+    }
+  });
+
+  describe("and it is ONE footer, not three overlapping ones", () => {
+    /*
+     * The reported defect: an announcement whose footer said "email support@pulsepay.com.ng with the
+     * subject Unsubscribe", then "Questions? Email support@pulsepay.com.ng.", then "Automated
+     * notification… We will never ask you for your PIN…". The support address twice, three sentences
+     * apart, and on a two-line announcement that made the footer most of the message.
+     */
+    it("prints the support address exactly once in transactional mail", () => {
+      for (const [name, html] of assortedEmails()) {
+        /*
+         * Two occurrences per LINK is correct — the `mailto:` href and the visible anchor text — so
+         * the property is one link, which is two matches. Three or more means a second mention.
+         */
+        const mentions = html.match(/support@pulsepay\.com\.ng/g) ?? [];
+        expect(mentions.length, `${name} mentions the support address ${mentions.length} times`).toBe(2);
+      }
+    });
+
+    it("has three parts and three dividers, in the fixed order", () => {
+      const html = email.welcomeEmailHtml("Godson");
+      const security = html.indexOf("will never request your transaction PIN");
+      const support = html.indexOf("Need assistance?");
+      const legal = html.indexOf("&copy;");
+      expect(security).toBeGreaterThan(-1);
+      /*
+       * Security FIRST. It is the one line that protects the customer, and a warning printed below
+       * the legal boilerplate is a warning nobody reads.
+       */
+      expect(support, "support must follow the security line").toBeGreaterThan(security);
+      expect(legal, "legal must come last").toBeGreaterThan(support);
+    });
+
+    it("is a bordered neutral band, so it reads as a footer and not as content", () => {
+      const html = email.welcomeEmailHtml("Godson");
+      // `bgcolor` as an attribute as well as a style: Outlook renders through Word and drops
+      // `background` on a table cell, which would leave the band white and the dividers floating.
+      expect(html).toContain('bgcolor="#F9FAFB"');
+      expect(html).toMatch(/border-top:1px solid #E5E7EB;border-bottom:1px solid #E5E7EB/);
+    });
+
+    it("sets the footer at a contrast that can actually be read", () => {
+      /*
+       * `TEXT.muted` (#6b7280) is 5.1:1 on #F9FAFB and passes AA. The legal line used to be
+       * `TEXT.faint` (#9ca3af), which is about 2.5:1 and fails outright — "compact" was being used
+       * to mean "invisible". The anti-phishing line failing contrast is the worst version of this.
+       */
+      const html = email.welcomeEmailHtml("Godson");
+      const footer = html.slice(html.indexOf('bgcolor="#F9FAFB"'));
+      expect(footer).not.toContain("#9ca3af");
+      expect(footer.match(/color:#6b7280/g)?.length ?? 0).toBeGreaterThanOrEqual(3);
+    });
   });
 });
 

@@ -327,13 +327,40 @@ describe("the covering email says what is attached, and not what is in it", () =
   });
 
   it("is prose, with no data panel of any kind", async () => {
-    // Structural rather than a word count: every version of this template that
-    // reprinted the statement did it in a table, and prose cannot accidentally
-    // become a summary panel. A returning table is the thing worth failing on.
+    /*
+     * The property: the covering email must not reprint the statement. The figures live in the PDF,
+     * which is access-controlled and verifiable; an email is forwarded, quoted and left in an inbox,
+     * so a balance summary in the covering note is the same data with none of the protection.
+     *
+     * ── THE PROXY WAS `<table`, AND IT STOPPED MEANING THIS ──────────────────────
+     *
+     * Banning table tags worked while this template hand-rolled a `<div>` document of its own, and
+     * "every version that reprinted the statement did it in a table" was true of those versions.
+     *
+     * That div shell is gone. It carried a fourth, divergent footer — a different support address
+     * (`info@`) from every other PulsePay email, and no anti-phishing line on the one message most
+     * worth forging — so the template now renders through the shared `emailWrapper`, which like every
+     * HTML email in existence lays out in tables. The old assertion would now fail on the shell
+     * rather than on a data panel: it would forbid the fix and permit the defect.
+     *
+     * So it asserts the thing it was always a proxy for. `openingBalance` and friends are already
+     * absent from the SIGNATURE (see above), which is the stronger guarantee; this covers the case of
+     * a figure arriving through one of the three parameters that ARE passed.
+     */
     const html = await render();
-    expect(html).not.toContain("<table");
-    expect(html).not.toContain("<tr");
-    expect(html).not.toContain("<td");
+    for (const forbidden of ["Opening balance", "Closing balance", "Total in", "Total out"]) {
+      expect(html, `the covering email reprints "${forbidden}"`).not.toContain(forbidden);
+    }
+    // The amount panel is how a figure would be displayed if one were ever added.
+    expect(html, "an amount panel means the statement is being reprinted").not.toContain(
+      "AMOUNT",
+    );
+    /*
+     * And no detail table in the CONTENT. Scoped to the body, because the shell is tables all the
+     * way down and the distinction is what the customer reads, not how it is laid out.
+     */
+    const body = html.slice(html.indexOf("Your statement is attached"), html.indexOf("#F9FAFB"));
+    expect(body, "the body grew a data table").not.toContain("<table");
   });
 });
 

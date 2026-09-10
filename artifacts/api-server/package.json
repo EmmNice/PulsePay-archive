@@ -9,6 +9,7 @@
     "start": "node --enable-source-maps ./dist/index.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
+    "email:gallery": "EMAIL_GALLERY_OUT=${EMAIL_GALLERY_OUT:-.email-gallery} vitest run src/email/__tests__/gallery.tool.test.ts",
     "verify:bundle": "node ./build.mjs && node ./verify-bundle.mjs",
     "verify:statement-worker": "node ./build.mjs && tsx ./verify-worker.mjs",
     "verify:migrations": "node ./build.mjs && node ./verify-migrations.mjs",
