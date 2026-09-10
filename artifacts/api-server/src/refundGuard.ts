@@ -39,7 +39,27 @@ const MAX_CAUSE_DEPTH = 5;
 export const BILL_REFUND_CONSTRAINT = "uniq_bill_refund_ref";
 
 /**
- * True when the error is a duplicate `REFUND-<txId>` being correctly refused.
+ * The transfer-refund equivalent: `XFER-REFUND-<bank_transfers.id>`.
+ *
+ * Added when the bank-transfer refund credit gained a deterministic reference of its own. Before
+ * that, "no transfer is refunded twice" was enforced only by the application reading
+ * `refund_status` under a row lock; now the database refuses the second credit outright, and this
+ * predicate is what lets `approveTransferRefund` read that refusal as "already refunded" instead of
+ * as a server error.
+ *
+ * A SEPARATE constraint from the bill one, deliberately — the two key on different id spaces
+ * (`transactions.id` vs `bank_transfers.id`), so they get disjoint prefixes and disjoint indexes.
+ * See `transferRefundReference` in storage.ts.
+ */
+export const TRANSFER_REFUND_CONSTRAINT = "uniq_transfer_refund_ref";
+
+/** Every unique index that exists to refuse a duplicate refund. */
+const REFUND_CONSTRAINTS = [BILL_REFUND_CONSTRAINT, TRANSFER_REFUND_CONSTRAINT];
+
+/**
+ * True when the error is a duplicate refund reference being correctly refused.
+ *
+ * Covers `REFUND-<txId>` (bills) and `XFER-REFUND-<transferId>` (bank transfers).
  *
  * Walks `cause`, because that is where the driver's own error ends up. The message test is kept as
  * a last resort — it cannot match a wrapped error, but it does match a bare driver error, and this
@@ -49,8 +69,17 @@ export function isDuplicateRefund(err: unknown): boolean {
   let e: any = err;
   for (let depth = 0; depth < MAX_CAUSE_DEPTH && e != null; depth++) {
     if (e.code === UNIQUE_VIOLATION) return true;
-    if (typeof e.constraint === "string" && e.constraint.includes(BILL_REFUND_CONSTRAINT)) return true;
-    if (typeof e.message === "string" && /duplicate key|unique constraint|uniq_bill_refund_ref/i.test(e.message)) {
+    if (
+      typeof e.constraint === "string" &&
+      REFUND_CONSTRAINTS.some((name) => e.constraint.includes(name))
+    ) {
+      return true;
+    }
+    if (
+      typeof e.message === "string" &&
+      (/duplicate key|unique constraint/i.test(e.message) ||
+        REFUND_CONSTRAINTS.some((name) => e.message.includes(name)))
+    ) {
       return true;
     }
     e = e.cause;

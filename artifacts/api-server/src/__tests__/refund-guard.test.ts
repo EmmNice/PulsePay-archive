@@ -19,7 +19,11 @@
  * wrong.
  */
 import { describe, it, expect } from "vitest";
-import { BILL_REFUND_CONSTRAINT, isDuplicateRefund } from "../refundGuard";
+import {
+  BILL_REFUND_CONSTRAINT,
+  TRANSFER_REFUND_CONSTRAINT,
+  isDuplicateRefund,
+} from "../refundGuard";
 
 /** What Drizzle hands up: a generic message, with the real error nested on `cause`. */
 const drizzleWrapped = (inner: Record<string, unknown>) =>
@@ -34,6 +38,45 @@ describe("a prevented double refund is recognised, not thrown", () => {
 
   it("finds it by constraint name too", () => {
     expect(isDuplicateRefund(drizzleWrapped({ constraint: BILL_REFUND_CONSTRAINT }))).toBe(true);
+  });
+
+  /*
+   * ── The transfer refund constraint ─────────────────────────────────────────
+   *
+   * `uniq_transfer_refund_ref` is the bank-transfer equivalent of the bill index. These cases carry
+   * the constraint name and NO `code`, which is the only shape that actually exercises the
+   * constraint-name branch — a driver error carrying `code: 23505` is recognised before the name is
+   * ever consulted, so a test that supplies both proves nothing about the name list.
+   *
+   * That distinction matters: dropping the transfer constraint from the list is invisible to every
+   * test that goes through Postgres, because Postgres always supplies the code.
+   */
+  it("recognises the transfer refund constraint by name, with no error code", () => {
+    expect(
+      isDuplicateRefund(
+        Object.assign(new Error("could not create unique index"), {
+          constraint: TRANSFER_REFUND_CONSTRAINT,
+        }),
+      ),
+    ).toBe(true);
+  });
+
+  it("recognises it wrapped, by name alone", () => {
+    const wrapped = Object.assign(new Error("Failed query: insert into transactions ..."), {
+      cause: Object.assign(new Error("insert failed"), { constraint: TRANSFER_REFUND_CONSTRAINT }),
+    });
+    expect((wrapped as any).code, "no code anywhere — name is the only signal").toBeUndefined();
+    expect(isDuplicateRefund(wrapped)).toBe(true);
+  });
+
+  it("recognises it from the message when that is all there is", () => {
+    expect(isDuplicateRefund(new Error(`index ${TRANSFER_REFUND_CONSTRAINT} violated`))).toBe(true);
+  });
+
+  it("names both refund constraints, so neither family is left out", () => {
+    // A guard that knows only one index silently rethrows the other's correct refusal as a 500.
+    expect(BILL_REFUND_CONSTRAINT).toBe("uniq_bill_refund_ref");
+    expect(TRANSFER_REFUND_CONSTRAINT).toBe("uniq_transfer_refund_ref");
   });
 
   it("is NOT fooled by the old shallow check's assumptions", () => {

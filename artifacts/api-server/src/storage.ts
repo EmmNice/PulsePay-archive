@@ -1,6 +1,7 @@
 import { db } from "./db";
 import { isUniqueViolation } from "./idempotency";
 import { runningBalance, toKobo, subKobo, koboToNumber } from "./money";
+import { isDuplicateRefund } from "./refundGuard";
 import { assertSpendWithinLimits } from "./limits";
 import { quoteVaultBreak } from "./vault/policy";
 import {
@@ -280,6 +281,43 @@ export interface IStorage {
  */
 export function transferLedgerReference(transferId: number): string {
   return `PP-XFER-${transferId}`;
+}
+
+/**
+ * The `transactions.gateway_transaction_reference` that belongs to a bank transfer's REFUND credit.
+ *
+ * ## Why the refund credit needs a reference of its own
+ *
+ * It had none. `approveTransferRefund` inserted the credit with `gateway_transaction_reference`
+ * left NULL, so nothing in the DATABASE prevented a transfer being refunded twice — the guarantee
+ * rested entirely on the application reading `refund_status = 'REQUESTED'` under a row lock and
+ * declining otherwise.
+ *
+ * That guard is correct and is not being replaced. But it is a property of today's code, and the
+ * bill path had already learned the better answer: every bill refund carries `REFUND-<txId>` and
+ * the partial unique index `uniq_bill_refund_ref` makes a second one impossible regardless of what
+ * the application believes. A refund is the one operation where "the code checks first" is not
+ * enough, because the failure mode is paying a customer twice from PulsePay's own float.
+ *
+ * So the transfer refund gets the same treatment: a reference derived from the transfer, and an
+ * index that refuses a second row carrying it. Belt AND braces — the status guard stops it early
+ * and politely, the index stops it absolutely.
+ *
+ * ## Why `XFER-REFUND-` and not `REFUND-`
+ *
+ * Deliberately outside `uniq_bill_refund_ref`'s `LIKE 'REFUND-%'` predicate. Bill refunds key on a
+ * `transactions.id` and transfer refunds key on a `bank_transfers.id` — two different id spaces, so
+ * sharing one namespace would let `REFUND-5` mean either, and a collision between them would be a
+ * refund silently refused for the wrong reason. The prefix keeps the two families disjoint and
+ * gives each its own index and its own constraint name.
+ *
+ * It is also outside `transactions_bank_transfer_ref_key`, which is scoped to
+ * `type = 'bank_transfer'`; the refund credit is `type = 'reversal'`, so the two never meet. That
+ * index's own docblock records the requirement it must not break — the refund credit must not carry
+ * the same reference as the original debit — and this format satisfies it.
+ */
+export function transferRefundReference(transferId: number): string {
+  return `XFER-REFUND-${transferId}`;
 }
 
 /**
@@ -1367,6 +1405,40 @@ export class DatabaseStorage implements IStorage {
   // Guarded so a transfer whose refund is not REQUESTED (e.g. already REFUNDED or
   // REJECTED) is left untouched — this prevents any double credit.
   async approveTransferRefund(transferId: number, adminId: string): Promise<{ refunded: number } | null> {
+    /*
+     * ── The database's refusal is an ANSWER, not a fault ────────────────────────
+     *
+     * The insert now carries `XFER-REFUND-<id>` against a unique index, so a second credit for one
+     * transfer raises 23505 and the whole transaction rolls back — the wallet UPDATE and the
+     * `refund_status` change with it. Nothing is half-applied.
+     *
+     * Caught OUT HERE rather than inside the callback on purpose: once Postgres rejects a statement
+     * the transaction is aborted and no further work can be done on it, so a `catch` inside would
+     * have nothing valid to do. It returns `null`, which is the same answer the `refund_status`
+     * guard already gives for "this transfer is not awaiting a refund" — and the route turns it
+     * into a 409 rather than a 500. That distinction matters: a correctly-prevented double refund
+     * is the system working, and reporting it as a server error is how a working safeguard gets
+     * mistaken for a bug and "fixed". This is the same reading `isDuplicateRefund` documents for
+     * the bill path.
+     */
+    try {
+      return await this.approveTransferRefundInner(transferId, adminId);
+    } catch (err) {
+      if (isDuplicateRefund(err)) {
+        console.warn(
+          `[TransferRefund] transfer ${transferId} already has a refund credit — the unique index ` +
+            `refused a second one and nothing was applied. Treating as already refunded.`,
+        );
+        return null;
+      }
+      throw err;
+    }
+  }
+
+  private async approveTransferRefundInner(
+    transferId: number,
+    adminId: string,
+  ): Promise<{ refunded: number } | null> {
     return await db.transaction(async (tx) => {
       await tx.execute(sql`SELECT id FROM bank_transfers WHERE id = ${transferId} FOR UPDATE`);
       const [transfer] = await tx.select().from(bankTransfers).where(eq(bankTransfers.id, transferId));
@@ -1415,7 +1487,6 @@ export class DatabaseStorage implements IStorage {
         .returning();
       if (!w) throw new Error("Wallet not found for refund");
 
-      const balanceAfter = parseFloat(w.balance);
       /*
        * The credit is LINKED back to its transfer, not merely described in a note.
        *
@@ -1433,11 +1504,43 @@ export class DatabaseStorage implements IStorage {
         toWalletId: transfer.walletId,
         amount: total.toFixed(2),
         type: "reversal",
-        direction: "CREDIT",
+        // `direction` is supplied by the `runningBalance(...)` spread below, which derives it from
+        // the same CREDIT argument it uses to compute the snapshots — so the direction and the
+        // arithmetic cannot disagree. Same convention as `debitWallet`.
         status: "completed",
         note: `Refund (admin-approved) — transfer to ${transfer.recipientAccountName} (${transfer.recipientAccountNumber}) failed.`,
-        availableBalanceBefore: (balanceAfter - total).toFixed(2),
-        availableBalanceAfter: balanceAfter.toFixed(2),
+        /*
+         * The deterministic refund reference, backed by a unique index.
+         *
+         * This was NULL, which left "no transfer is refunded twice" as an application guarantee
+         * only. See `transferRefundReference`: the insert now fails at the database if a credit for
+         * this transfer already exists, whatever the caller believed about `refund_status`.
+         */
+        gatewayTransactionReference: transferRefundReference(transferId),
+        /*
+         * Snapshots via the shared helper, in exact kobo.
+         *
+         * This hand-rolled `(balanceAfter - total).toFixed(2)` in JS floats. Being precise about
+         * what that was and was not: for a `numeric(10,2)` wallet balance it is NOT observably
+         * wrong. `1000.30 - 0.20` really is `1000.0999999999999`, but `.toFixed(2)` rounds it back
+         * to `1000.10`, and at this column's ceiling (~1e8) double spacing is ~1.5e-8 — orders of
+         * magnitude below the 0.005 that would change a 2dp result. No production row is wrong
+         * because of it, and claiming otherwise would be inventing a bug to justify a diff.
+         *
+         * It is changed for three real reasons instead:
+         *   1. One audited implementation. `creditWallet` and `debitWallet` both use
+         *      `runningBalance`; this was a fourth hand-rolled copy of money arithmetic, and the
+         *      module docblock is explicit that paths which move money must use the helper.
+         *   2. `toKobo` VALIDATES. It refuses a value carrying more than two decimal places rather
+         *      than silently rounding it, so a malformed balance becomes a loud failure instead of
+         *      a quiet adjustment.
+         *   3. The direction and the arithmetic now come from the same argument, so they cannot
+         *      disagree — the bug class where a row says CREDIT and subtracts.
+         *
+         * `w.balance` is the post-credit balance straight from the UPDATE, which is what the helper
+         * expects.
+         */
+        ...runningBalance(w.balance, total.toFixed(2), "CREDIT"),
       }).returning();
 
       /*
