@@ -680,7 +680,17 @@ describe("the customer can see and change it, without rewriting history", () => 
     expect(ROUTES).toContain('app.get("/api/vault/:id/auto-fund"');
     expect(ROUTES).toContain('"/api/vault/:id/auto-fund"');
     expect(ROUTES).toContain('"/api/vault/auto-fund/:id"');
-    expect(ROUTES).toContain('"/api/vault/auto-fund/:id/:action(pause|resume|cancel)"');
+    /*
+     * A PLAIN `:action`, not the inline-regex `:action(pause|resume|cancel)` this once asserted.
+     * That Express-4 syntax is a hard throw under Express 5's path-to-regexp 8, and it crashed the
+     * server on boot — every deploy carrying it rolled back, so production sat on an old commit and
+     * the auto-fund routes 404'd in production while present in the code. The valid actions are now
+     * enforced in the handler; `route-paths-express5.test.ts` guards the whole class.
+     */
+    expect(ROUTES).toContain('"/api/vault/auto-fund/:id/:action"');
+    expect(ROUTES, "the inline-regex form is an Express 5 boot crash").not.toContain(
+      ":action(pause|resume|cancel)",
+    );
   });
 
   it("requires the PIN to CREATE the mandate", () => {
@@ -699,9 +709,7 @@ describe("the customer can see and change it, without rewriting history", () => 
      * Putting friction in front of stopping a debit is the one place it is actively harmful — the
      * same reasoning the payout-cancel route records for itself.
      */
-    const action = ROUTES.slice(
-      ROUTES.indexOf('"/api/vault/auto-fund/:id/:action(pause|resume|cancel)"'),
-    );
+    const action = ROUTES.slice(ROUTES.indexOf('"/api/vault/auto-fund/:id/:action"'));
     expect(action.slice(0, 400)).not.toContain("requirePinForDebit");
     expect(action.slice(0, 400)).not.toContain("requireNoLockout");
   });
