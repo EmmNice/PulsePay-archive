@@ -1,9 +1,12 @@
-import React, { useState } from 'react';
-import { View } from 'react-native';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { Text, TouchableOpacity, View } from 'react-native';
+import { Feather } from '@expo/vector-icons';
 import { useAuth } from '@/context/AuthContext';
 import { useCardSession } from '@/context/CardSessionContext';
 import { PinStepUp } from '@/components/PinStepUp';
 import { api } from '@/lib/api';
+import { attemptBiometricUnlock, checkBiometricAvailability } from '@/lib/appLock';
+import { useColors } from '@/hooks/useColors';
 import { toUserMessage } from '@/lib/errors';
 
 /**
@@ -52,6 +55,41 @@ import { toUserMessage } from '@/lib/errors';
  * - **The PIN is verified by the SERVER**, not compared to anything held on the device. That
  *   also means a wrong entry costs one of four attempts, which is why the prompt surfaces the
  *   server's own message: it carries the remaining count and the 24-hour lock warning.
+ *
+ * ## The device biometric comes FIRST, and that is a correction
+ *
+ * The bullet above used to be the whole story, and it had a consequence nobody had followed
+ * through: a customer who mistyped four times on a screen that only LOOKS at data lost access to
+ * their own card list, card details and card transactions for twenty-four hours. Reported as
+ * exactly that — *"I can't still access transactions"* — with a screenshot of this gate reading
+ * "Your PIN is locked for 24 hours".
+ *
+ * That is the money lockout doing a privacy screen's work. The two have different jobs:
+ *
+ *   - The **24-hour PIN lock** exists so a thief cannot brute-force four digits and MOVE money.
+ *     Spending its budget on a read-only screen is pure cost — it buys no protection against the
+ *     attacker it was designed for, because that attacker is stopped by the server gates on
+ *     `/reveal`, `/fund`, `/withdraw` and card termination, which this gate is explicitly not a
+ *     substitute for.
+ *   - This gate's actual threat, per the paragraph above, is *"somebody holding the customer's
+ *     unlocked phone, or looking over their shoulder"*. The defence against a person holding the
+ *     handset is the handset's own biometric. It is precisely the right instrument, and the PIN
+ *     never was — a shoulder-surfer watching a four-digit PIN being typed is the one attacker a
+ *     typed PIN cannot stop.
+ *
+ * So the biometric is attempted on entry and the PIN is the fallback. The argument that this is
+ * sufficient is not mine: `AppLockGate` already unlocks the ENTIRE app with this same primitive
+ * (`lib/appLock.ts`). Anything strong enough to open the whole application is strong enough to
+ * open a privacy screen inside it.
+ *
+ * Two properties follow, and both are the point:
+ *
+ *   1. A failed or cancelled biometric costs **nothing** — no request, no attempt consumed.
+ *   2. A customer whose PIN is already locked can still get in with their face or fingerprint.
+ *      Being locked out of MOVING money must not mean being locked out of LOOKING at it.
+ *
+ * The PIN path is unchanged for devices with no enrolled biometric, and it still consumes an
+ * attempt there — that is the server's rule about its own PIN and not this screen's to bend.
  */
 export function SectionPinGate({
   children,
@@ -74,10 +112,88 @@ export function SectionPinGate({
    */
   const { unlocked, unlock } = useCardSession();
 
+  const colors = useColors();
+
   // Per-prompt UI only. These are about THIS attempt and are meant to reset between visits.
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [attemptsLeft, setAttemptsLeft] = useState<number | null>(null);
+
+  /**
+   * What the device can do, and what it is currently doing.
+   *
+   * `null` means "not asked yet", which is a third state and not a synonym for unavailable: drawing
+   * the PIN pad during that window would flash a keypad at somebody who is about to get a Face ID
+   * sheet, and drawing nothing would look like a screen that failed to load.
+   */
+  const [biometric, setBiometric] = useState<{ available: boolean; kind?: string } | null>(null);
+  const [biometricRunning, setBiometricRunning] = useState(false);
+
+  /**
+   * One automatic prompt per mount, not per render.
+   *
+   * A customer who cancels the OS sheet has chosen the PIN, and re-raising it from an effect would
+   * make the gate impossible to get past by any route — the sheet would reappear the moment it was
+   * dismissed. Re-prompting after that is a deliberate tap on the button below.
+   */
+  const autoPrompted = useRef(false);
+
+  const runBiometric = useCallback(async () => {
+    setBiometricRunning(true);
+    try {
+      const outcome = await attemptBiometricUnlock(
+        // Names what is being unlocked, for the same reason the PIN prompt does: a sheet that says
+        // only "authenticate" teaches people to approve whatever asks.
+        'Unlock your cards',
+        // The fallback here is the transaction PIN, not the account password.
+        'Use PIN',
+      );
+      if (outcome.unlocked) {
+        unlock();
+        /*
+         * Clear any PIN error left over from an earlier attempt. Getting in by another route means
+         * the customer is past the gate, and leaving "Incorrect transaction PIN" on screen behind an
+         * unlocked section is a message about nothing.
+         */
+        setError('');
+        setAttemptsLeft(null);
+      }
+      // Every other outcome falls through to the PIN pad. `attemptBiometricUnlock` returns locked
+      // for any non-affirmative result including a thrown error, so there is no branch here that
+      // opens the section without the OS having said yes.
+    } finally {
+      setBiometricRunning(false);
+    }
+  }, [unlock]);
+
+  /*
+   * `gated` is computed before the effect and not after the early return below, because hooks run
+   * regardless of what the component renders. Without it, entering an ALREADY-unlocked section — or
+   * one with no PIN to ask for — would raise a Face ID sheet over a screen that was never asking
+   * for anything, on every mount.
+   */
+  const gated = hasPin && !unlocked;
+
+  useEffect(() => {
+    if (!gated) return;
+    let cancelled = false;
+    void (async () => {
+      const availability = await checkBiometricAvailability();
+      if (cancelled) return;
+      setBiometric(
+        availability.available
+          ? { available: true, kind: availability.kind }
+          : { available: false },
+      );
+      if (availability.available && !autoPrompted.current) {
+        autoPrompted.current = true;
+        await runBiometric();
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [gated, runBiometric]);
 
   const submit = async (pin: string) => {
     setBusy(true);
@@ -114,8 +230,17 @@ export function SectionPinGate({
       }
       if (res?.locked) {
         setAttemptsLeft(0);
+        /*
+         * The message depends on whether there is still a way in, because the old one was a dead
+         * end: "card details stay hidden until then" told a customer with a working fingerprint
+         * that they had lost their own cards for a day. That was true when the PIN was the only
+         * route and is not true now — and being wrong in that direction is what got reported.
+         */
         setError(
-          'Too many incorrect attempts. Your PIN is locked for 24 hours — card details stay hidden until then.',
+          biometric?.available
+            ? 'Too many incorrect attempts, so the PIN is locked for 24 hours. Use ' +
+                `${biometricNoun(biometric.kind)} below to open your cards — that still works.`
+            : 'Too many incorrect attempts. Your PIN is locked for 24 hours — card details stay hidden until then.',
         );
         return;
       }
@@ -129,7 +254,44 @@ export function SectionPinGate({
   };
 
   // No PIN set: nothing to ask for. Never gate a customer out of their own cards.
-  if (!hasPin || unlocked) return <>{children}</>;
+  if (!gated) return <>{children}</>;
+
+  /*
+   * Hold the screen quiet until the device has been asked what it can do.
+   *
+   * This window is short but it is not nothing: rendering the keypad first means a customer with
+   * Face ID sees a PIN pad appear and then get covered by the OS sheet, which reads as the app
+   * changing its mind about what it wants. An empty canvas with the section's own title makes no
+   * claim either way.
+   */
+  if (biometric === null || biometricRunning) {
+    return (
+      <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', gap: 12, padding: 32 }}>
+        <View
+          style={{
+            width: 56,
+            height: 56,
+            borderRadius: 16,
+            alignItems: 'center',
+            justifyContent: 'center',
+            backgroundColor: `${colors.primary}15`,
+          }}
+        >
+          <Feather name="lock" size={22} color={colors.primary} />
+        </View>
+        <Text
+          style={{
+            fontFamily: 'Outfit_600SemiBold',
+            fontSize: 17,
+            color: colors.foreground,
+            textAlign: 'center',
+          }}
+        >
+          {title}
+        </Text>
+      </View>
+    );
+  }
 
   return (
     <View style={{ flex: 1 }} testID="section-pin-gate">
@@ -158,6 +320,62 @@ export function SectionPinGate({
         */
         sheetContext="gate"
       />
+
+      {/*
+        The way back to the biometric, for the customer who cancelled the sheet — and the only way
+        in at all for the customer whose PIN is locked.
+
+        Rendered under the keypad rather than instead of it, because both routes are legitimate and
+        the customer picks. Absent entirely when the device has no enrolled biometric: an affordance
+        that cannot work is worse than none, which is the reason `checkBiometricAvailability` reports
+        `not_enrolled` separately from `no_hardware` in the first place.
+      */}
+      {biometric?.available ? (
+        <TouchableOpacity
+          onPress={() => void runBiometric()}
+          disabled={biometricRunning}
+          accessibilityRole="button"
+          testID="section-gate-biometric"
+          style={{
+            flexDirection: 'row',
+            alignItems: 'center',
+            justifyContent: 'center',
+            gap: 8,
+            paddingVertical: 14,
+            opacity: biometricRunning ? 0.6 : 1,
+          }}
+        >
+          <Feather
+            name={biometric.kind === 'face' ? 'smile' : 'unlock'}
+            size={16}
+            color={colors.primary}
+          />
+          <Text
+            style={{
+              fontFamily: 'PlusJakartaSans_500Medium',
+              fontSize: 14,
+              color: colors.primary,
+            }}
+          >
+            Use {biometricNoun(biometric.kind)} instead
+          </Text>
+        </TouchableOpacity>
+      ) : null}
     </View>
   );
+}
+
+/**
+ * What to call the thing on this device, in a sentence.
+ *
+ * Named from what the OS reports enrolled rather than from the platform, because a phrase like
+ * "Face ID" on an Android with only a fingerprint reader sends the customer looking for a feature
+ * they do not have. `unknown` is deliberately vague rather than guessing — the customer will
+ * recognise their own sheet the moment it opens.
+ */
+function biometricNoun(kind?: string): string {
+  if (kind === 'face') return 'face unlock';
+  if (kind === 'fingerprint') return 'your fingerprint';
+  if (kind === 'iris') return 'iris unlock';
+  return 'device unlock';
 }

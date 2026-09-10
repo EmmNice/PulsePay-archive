@@ -76,8 +76,14 @@ describe('the gate only applies to customers who have a PIN', () => {
     /*
      * As instructed — and it is the only safe behaviour. Gating a section behind a PIN that
      * does not exist locks a customer out of their own cards with nothing to type.
+     *
+     * The condition was inline as `if (!hasPin || unlocked) return <>{children}</>;`. It is now
+     * named, because the biometric effect has to consult it BEFORE this early return: hooks run
+     * whatever the component renders, so an unnamed condition meant an already-unlocked section
+     * raised a Face ID sheet on every mount. Same two clauses, same outcome.
      */
-    expect(GATE).toContain('if (!hasPin || unlocked) return <>{children}</>;');
+    expect(GATE).toContain('const gated = hasPin && !unlocked;');
+    expect(GATE).toContain('if (!gated) return <>{children}</>;');
   });
 
   it('treats a server "no PIN set" as open, not as a failure', () => {
@@ -85,6 +91,93 @@ describe('the gate only applies to customers who have a PIN', () => {
     expect(GATE).toContain('noPinSet');
     const branch = GATE.slice(GATE.indexOf('res?.noPinSet'));
     expect(branch.slice(0, 200)).toContain('unlock()');
+  });
+});
+
+describe('a read-only screen cannot be bricked by the money lockout', () => {
+  /*
+   * ── The reported defect ──────────────────────────────────────────────────────
+   *
+   * *"I can't still access transactions"*, with a screenshot of this gate reading "Your PIN is
+   * locked for 24 hours — card details stay hidden until then."
+   *
+   * Four mistyped digits on a screen that only DISPLAYS things cost the customer their card list,
+   * their card details and their card transactions for a day. The 24-hour lock exists to stop a
+   * thief brute-forcing four digits and MOVING money; spending its budget on a view screen buys no
+   * protection against that attacker — the server gates on /reveal, /fund, /withdraw and card
+   * termination are what stop them — and it is the customer who pays.
+   *
+   * The gate's own stated threat is somebody holding the unlocked handset. The handset's biometric
+   * is the instrument for that, and a typed PIN never was: a shoulder-surfer is the one attacker who
+   * beats a PIN by watching.
+   */
+
+  it('offers the device biometric, and does not spend a PIN attempt to do it', () => {
+    expect(GATE).toContain('attemptBiometricUnlock');
+    expect(GATE).toContain('checkBiometricAvailability');
+    /*
+     * The property that matters: the biometric path must not touch the server's PIN verifier. If it
+     * did, a failed face scan would consume one of four attempts and the fix would be cosmetic.
+     */
+    const biometricFn = GATE.slice(
+      GATE.indexOf('const runBiometric'),
+      GATE.indexOf('useEffect', GATE.indexOf('const runBiometric')),
+    );
+    expect(biometricFn).not.toBe('');
+    expect(biometricFn, 'the biometric path must not call the PIN verifier').not.toContain(
+      '/api/pin/verify',
+    );
+    expect(biometricFn, 'nor consume an attempt counter').not.toContain('setAttemptsLeft(0)');
+    // And it opens the section only on an affirmative OS success.
+    expect(biometricFn).toMatch(/if \(outcome\.unlocked\)/);
+  });
+
+  it('tries the biometric on entry rather than waiting to be asked', () => {
+    /*
+     * A customer who has already been locked out will not go looking for a second route. The sheet
+     * has to come up on its own — and exactly once per mount, or cancelling it would re-raise it
+     * and no route in would work at all.
+     */
+    expect(GATE).toContain('autoPrompted');
+    expect(GATE).toMatch(/autoPrompted\.current = true;/);
+    // Guarded, so an already-unlocked section does not prompt on every mount.
+    expect(GATE).toContain('if (!gated) return;');
+  });
+
+  it('tells a locked-out customer the route that still works', () => {
+    /*
+     * "card details stay hidden until then" was a dead end presented as a fact. It is still the
+     * right message when the PIN is genuinely the only way in, so both branches must exist — the
+     * bug was having only the hopeless one.
+     */
+    const locked = GATE.slice(GATE.indexOf('res?.locked'));
+    expect(locked.slice(0, 700)).toContain('biometric?.available');
+    expect(locked.slice(0, 700)).toMatch(/that still works/);
+  });
+
+  it('hides the biometric affordance when the device has none', () => {
+    // An unlock button that cannot work is worse than no button, which is why availability
+    // distinguishes not_enrolled from no_hardware in lib/appLock.ts.
+    expect(GATE).toMatch(/\{biometric\?\.available \? \(/);
+  });
+
+  it('names the biometric from what is enrolled, not from the platform', () => {
+    /*
+     * "Face ID" on an Android with only a fingerprint reader sends the customer looking for a
+     * feature they do not have.
+     */
+    expect(GATE).toContain('function biometricNoun');
+    expect(GATE).toMatch(/kind === 'fingerprint'/);
+    expect(GATE, 'must not hardcode a platform brand').not.toContain('Face ID');
+  });
+
+  it('keeps the PIN as a real fallback rather than replacing it', () => {
+    /*
+     * A device with no enrolled biometric must still be able to open the section, so the PIN pad
+     * cannot be conditional on the biometric being unavailable — it is always there.
+     */
+    expect(GATE).toContain('<PinStepUp');
+    expect(GATE).toContain("'/api/pin/verify'");
   });
 });
 
@@ -104,7 +197,9 @@ describe('the unlock is a session that survives navigation inside the section', 
   it('the gate reads the unlock from the session, not from its own state', () => {
     expect(GATE).toContain('useCardSession');
     expect(GATE).toMatch(/const \{ unlocked, unlock \} = useCardSession\(\)/);
-    expect(GATE).toContain('if (!hasPin || unlocked) return <>{children}</>;');
+    // See the note in "renders the section untouched" for why this is named rather than inline.
+    expect(GATE).toContain('const gated = hasPin && !unlocked;');
+    expect(GATE).toContain('if (!gated) return <>{children}</>;');
   });
 
   it('no longer re-locks on focus loss', () => {
@@ -214,19 +309,52 @@ describe('the PIN is checked by the server and cannot be bypassed on the device'
     /*
      * Four wrong entries lock money-out for 24 hours. A gate that hides that turns a
      * mistyped PIN on a *view* screen into a customer who cannot transfer, with no warning.
+     *
+     * Still true, and still the PIN path's honest disclosure — the biometric route added above does
+     * not change what typing a wrong PIN costs, it only means the customer is no longer forced to
+     * risk it in order to look at their own cards.
      */
     expect(GATE).toContain('attemptsLeft');
     expect(GATE).toMatch(/locked for 24 hours/);
   });
 
-  it('offers no biometric shortcut', () => {
+  it('offers no MONEY-step-up biometric shortcut', () => {
     /*
-     * `PinStepUp` supports `biometricScope` and it is deliberately not passed. The instruction
-     * was that the transaction PIN opens this; Face ID is the app-lock convenience that the
-     * transaction PIN is specifically meant to sit above.
+     * ── HALF OF THIS ASSERTION WAS OVERRULED, AND HALF OF IT MATTERS MORE THAN EVER ──
+     *
+     * It read "offers no biometric shortcut", and its reasoning was: *"the instruction was that the
+     * transaction PIN opens this; Face ID is the app-lock convenience that the transaction PIN is
+     * specifically meant to sit above."*
+     *
+     * That ordering is right for AUTHORISING MONEY and backwards for CONCEALING INFORMATION. The
+     * PIN sits above device unlock when money moves, because possession of a handset must not be
+     * enough to spend from it. But this gate's own threat model is possession of the handset — and
+     * the cost of the PIN being the only route was reported by the owner: four mistyped digits on a
+     * read-only screen locked them out of their card list and card transactions for 24 hours.
+     * `a read-only screen cannot be bricked by the money lockout` above now covers that.
+     *
+     * What survives, and is the reason this test is rewritten rather than deleted: the two
+     * biometrics are not the same thing and only one of them belongs here.
+     *
+     *   - `biometricScope` / `onBiometricAuthorized` on `PinStepUp` is the SERVER-VERIFIED
+     *     biometric step-up for money. Wiring it here would put a face scan on the path that
+     *     authorises debits, which is what the original objection was actually protecting against.
+     *     Still forbidden.
+     *   - `attemptBiometricUnlock` is LOCAL device unlock — the same primitive `AppLockGate` uses
+     *     to open the entire application. Used here, for a screen that only displays.
+     *
+     * Getting these two confused is how "let them see their cards" would quietly become "let a
+     * fingerprint move money", so the distinction is asserted rather than left to a comment.
      */
-    expect(GATE).not.toContain('biometricScope');
+    expect(GATE, 'the money step-up biometric must not reach this gate').not.toContain(
+      'biometricScope',
+    );
     expect(GATE).not.toContain('onBiometricAuthorized');
+    expect(GATE, 'and it must not verify a biometric server-side as an authorisation').not.toContain(
+      'useTxnBiometricStepUp',
+    );
+    // The local device unlock, which is a different mechanism with a different purpose.
+    expect(GATE).toContain('attemptBiometricUnlock');
   });
 });
 

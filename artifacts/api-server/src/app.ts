@@ -26,6 +26,8 @@ import { scheduleCronJob } from "./cron-utils";
 import { reconcilePendingUpgrades } from "./kycUpgradeReconciler";
 import { runFinWatch } from "./fin/watch";
 import { runPreDebitSweep } from "./subscriptions/preDebit";
+import { runDueAutoFunding } from "./vault/autoFund";
+import { notifyAutoFundOutcomes } from "./vault/autoFundNotify";
 import { registerRoutes } from "./routes/routes";
 import { serveStatic } from "./static";
 import { terminalErrorHandler } from "./http-errors";
@@ -83,6 +85,7 @@ import { runFundingCardsMigration } from "./migrate_funding_cards";
 import { runRecurringChargesMigration } from "./migrate_recurring_charges";
 import { runSubscriptionDeliveryMigration } from "./migrate_subscription_delivery";
 import { runBannerPlacementMigration } from "./migrate_banner_placement";
+import { runVaultAutoFundMigration } from "./migrate_vault_autofund";
 import { runVaultPayoutMigration } from "./migrate_vault_payouts";
 import { runVaultStaleBalanceMigration } from "./migrate_vault_stale_balances";
 
@@ -1477,6 +1480,32 @@ app.use("/api/", generalApiLimiter);
 
   try {
     /*
+     * Recurring wallet → vault funding: the schedule table, the per-occurrence table, and the two
+     * unique indexes that make an occurrence executable exactly once.
+     *
+     * Runs after the payout migration purely for ordering tidiness — it does not depend on it.
+     *
+     * `error` and not fatal for the same reason as the payout table: the auto-fund worker claims from
+     * `vault_auto_fund_schedules`, so if it is missing the claim throws, the worker logs and returns,
+     * and no money moves. Everything else in the server keeps serving.
+     *
+     * The migration itself DOES throw if either unique index failed to apply, and that throw is
+     * caught here. That is deliberate and the distinction matters: the tables missing is a feature
+     * being unavailable, whereas the once-only index missing while the tables exist is a
+     * double-debit waiting for the first retry. The migration refuses to report success in that
+     * state, this logs it as an error, and the worker below still cannot double-charge because the
+     * occurrence insert is in the same transaction as the money — but an operator needs to see it.
+     */
+    await runVaultAutoFundMigration();
+  } catch (e) {
+    logger.error(
+      { err: e },
+      "Vault auto-fund migration FAILED — automatic vault funding will not run until this is fixed (no money is at risk; the worker's claim throws and rolls back)",
+    );
+  }
+
+  try {
+    /*
      * fin_budgets, fin_goals, fin_memory, fin_alerts_sent.
      *
      * These four were the only tables in the codebase created solely by runtime DDL on
@@ -1770,6 +1799,54 @@ app.use("/api/", generalApiLimiter);
     console.log(
       `[Subscriptions] pre-debit: scanned ${outcome.scanned}, warned ${outcome.warned}, ` +
         `funded ${outcome.funded}, already warned ${outcome.alreadyWarned}, failed ${outcome.failed}`,
+    );
+  });
+
+  /*
+   * ── VAULT AUTO-FUNDING ──────────────────────────────────────────────────────
+   *
+   * Every five minutes, and `runOnBoot` left at its default of true.
+   *
+   * **Why five minutes and not sixty.** The customer picked a time — "09:00 on Mondays" — and the
+   * interval is the granularity of that promise. An hourly pass would fund a 09:00 schedule at
+   * anywhere up to 09:59, which is not what they asked for and is visible to them. Five minutes
+   * costs one indexed query against a partial index over `status = 'active'`, which is the cheapest
+   * thing in this file.
+   *
+   * **Why running on boot is safe here**, when card maintenance explicitly refuses to.
+   * That job's comment says "NEVER run on boot to prevent double-charging on restart", and it is
+   * right to be careful — but the protection it lacks is exactly what this feature has. An
+   * occurrence's identity is derived from its scheduled instant, and the occurrence row is inserted
+   * in the same transaction as the debit under a unique constraint. So a deploy loop that boots this
+   * twenty times runs the claim twenty times and moves money once. A boot run is not merely
+   * tolerable, it is how a schedule that came due during a deploy gets funded instead of waiting.
+   *
+   * **Why no replica guard.** There is none anywhere in this repo — no advisory lock, no leader
+   * election — and this job does not need one for the same reason the subscription biller does not:
+   * `runOneOccurrence` locks the schedule row `FOR UPDATE SKIP LOCKED` and the unique constraint is
+   * the backstop, so N replicas firing simultaneously produce one debit. That is a property of the
+   * SQL, not of the scheduling.
+   *
+   * **Why the notifications are outside the engine.** `notifyUser` must not run inside a money
+   * transaction (its own docblock), so the engine returns outcomes and they are notified here — the
+   * same split `startVaultPayoutSettlement` uses for its emails.
+   */
+  scheduleCronJob("vault-auto-fund", 5 * 60_000, async () => {
+    const outcomes = await runDueAutoFunding();
+    if (outcomes.length === 0) return;
+
+    await notifyAutoFundOutcomes(outcomes);
+
+    /*
+     * Counted by outcome, because "the pass did 40 things" has three completely different meanings —
+     * money moved, wallets were short, or schedules stopped — and they are indistinguishable in
+     * production without the breakdown. The same reasoning as the pre-debit sweep's log line above.
+     */
+    const funded = outcomes.filter((o) => o.status === "funded").length;
+    const short = outcomes.filter((o) => o.status === "insufficient_funds").length;
+    const skipped = outcomes.filter((o) => o.status === "skipped").length;
+    console.log(
+      `[VaultAutoFund] funded ${funded}, insufficient ${short}, skipped ${skipped}`,
     );
   });
 

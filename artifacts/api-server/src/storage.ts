@@ -5,6 +5,7 @@ import { isDuplicateRefund } from "./refundGuard";
 import { notifyUser } from "./notifications/notifyUser";
 import { assertSpendWithinLimits } from "./limits";
 import { quoteVaultBreak } from "./vault/policy";
+import { deactivateSchedulesForVault, reinstateSchedulesForVault } from "./vault/autoFund";
 import {
   PAYOUT_CANCELLED,
   PAYOUT_CREDITED,
@@ -2020,6 +2021,22 @@ export class DatabaseStorage implements IStorage {
         })
         .returning();
 
+      /*
+       * ── A CLOSED VAULT MUST NOT KEEP A LIVE FUNDING SCHEDULE ────────────────
+       *
+       * In the SAME transaction as the claim, so the two cannot disagree. A vault closed with an
+       * active auto-fund schedule is the state the requirement exists to forbid.
+       *
+       * This is not what makes the guarantee true — `runOneOccurrence` re-reads `isBroken` under a
+       * row lock before it debits anything, so a queued occurrence for a cancelled vault is refused
+       * even if this line were missing. What this does is stop the system LYING: without it the
+       * customer sees a next funding date on a vault that no longer exists, and the worker
+       * re-decides the same skip every cadence for ever.
+       *
+       * Paused schedules are stopped too — see `deactivateSchedulesForVault`.
+       */
+      await deactivateSchedulesForVault(tx, vaultId, "vault_cancelled");
+
       return { vault: updated, penalty, payout, payoutRecord };
     });
   }
@@ -2101,6 +2118,17 @@ export class DatabaseStorage implements IStorage {
         .where(eq(vaultSavings.id, cancelled.vaultId))
         .returning();
       if (!restored) throw new Error("Vault not found");
+
+      /*
+       * The vault is back, so give the customer their funding schedule back with it — otherwise an
+       * auto-fund setup is collateral damage of a withdrawal they changed their mind about within
+       * thirty minutes, and they have to rebuild it from memory.
+       *
+       * Restored PAUSED rather than active, deliberately. See `reinstateSchedulesForVault`: resuming
+       * automatic debits on an inference, at the exact moment a customer is reversing a decision
+       * about their money, would be the system choosing to spend for them.
+       */
+      await reinstateSchedulesForVault(tx, cancelled.vaultId, now);
 
       return { payout: cancelled, vault: restored };
     });

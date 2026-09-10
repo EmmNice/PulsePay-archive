@@ -1300,6 +1300,192 @@ export const vaultPayouts = pgTable("vault_payouts", {
 }));
 export type VaultPayout = typeof vaultPayouts.$inferSelect;
 
+// ── Vault Auto-Fund ──────────────────────────────────────────────────────────
+//
+// Recurring wallet → vault funding, on a cadence the customer sets. A BUDGETING tool: it moves the
+// customer's own money between two places they already own, so it is not a savings product, pays
+// nothing, and promises nothing. `interestRate` on `vault_savings` is not touched by any of this.
+//
+// ## Two tables, and why the second one is not optional
+//
+// The schedule is the customer's intent, and it changes: they pause it, edit the amount, cancel the
+// vault. The occurrence is what actually happened on one date, and it must never change — an
+// occurrence row is the audit trail for a debit, so editing a schedule cannot be allowed to rewrite
+// what already moved. Keeping both means "what is meant to happen" and "what did happen" are
+// separate records, which is the only way an edit is safe.
+//
+// It is also where the idempotency lives. `UNIQUE (schedule_id, occurrence_key)` is the constraint
+// that makes a scheduled occurrence executable exactly once — across a worker retry, a crash between
+// the debit and the bookkeeping, two replicas racing, or an operator running the sweep by hand.
+// The engine INSERTs the occurrence in the same transaction as the money, so the database refuses
+// the second attempt rather than the code remembering to.
+export const vaultAutoFundSchedules = pgTable("vault_auto_fund_schedules", {
+  id: serial("id").primaryKey(),
+  vaultId: integer("vault_id").notNull().references(() => vaultSavings.id),
+  userId: varchar("user_id").notNull().references(() => users.id),
+  /** The wallet debited. Frozen at creation so a later default-wallet change cannot redirect it. */
+  walletId: integer("wallet_id").notNull().references(() => wallets.id),
+  /**
+   * The fixed amount, in KOBO.
+   *
+   * An integer, deliberately, and the one place this feature departs from its neighbours:
+   * `vault_savings.saved_amount` and `vault_payouts.gross_amount` are `numeric(_, 2)` naira. Those
+   * are existing columns with existing data and existing readers, and converting them is a separate
+   * migration with a real blast radius.
+   *
+   * This column is new, so it gets the safer representation. A repeating amount is multiplied by
+   * every occurrence for the life of the schedule, and a fractional kobo that rounds the wrong way
+   * once a week compounds into a drift nobody can reconcile. `money.ts` already owns the
+   * conversion (`toKobo` / `koboToNumber`), so naira is derived at the debit boundary and never
+   * stored twice.
+   */
+  amountKobo: integer("amount_kobo").notNull(),
+  /** daily | weekly | monthly. Text, per the no-pgEnum convention. */
+  frequency: text("frequency").notNull(),
+  /**
+   * Which day the cadence lands on. NULL for daily.
+   *
+   * Weekly: ISO day-of-week, 1 = Monday … 7 = Sunday.
+   * Monthly: 1–28 only. 29, 30 and 31 do not exist in every month, and the three ways to paper over
+   * that (skip the month, clamp to the last day, roll into the next) are all surprising for a debit.
+   * Capped in the DB as well as in the validator, because a schedule created by a future admin tool
+   * or a fixture would otherwise bypass the check and silently stop firing in February.
+   */
+  executionDay: integer("execution_day"),
+  /**
+   * Time of day, in Africa/Lagos — the customer's clock, not the server's.
+   *
+   * Stored as an offset-free hour and minute rather than a timestamp because the intent is "09:00
+   * every Monday", which is a wall-clock fact that outlives any single occurrence. `nextRunAt` below
+   * is the resolved UTC instant. See `autoFundPolicy.ts` for why a fixed +01:00 is correct for
+   * Lagos and would be a bug in a DST zone.
+   */
+  executionHour: integer("execution_hour").notNull(),
+  executionMinute: integer("execution_minute").default(0).notNull(),
+  /** No occurrence is generated before this instant. */
+  startDate: timestamp("start_date").notNull(),
+  /** Optional. Inclusive of the day, exclusive of anything after it. NULL = runs until stopped. */
+  endDate: timestamp("end_date"),
+  /**
+   * active | paused | cancelled.
+   *
+   * `cancelled` is terminal and is what a cancelled VAULT forces. `paused` is the customer's
+   * reversible choice. Both stop the worker, and the worker re-reads this inside the money
+   * transaction — a status checked only at claim time is a status that can go stale mid-flight.
+   */
+  status: text("status").default("active").notNull(),
+  /**
+   * The resolved UTC instant of the next occurrence. THE claim column.
+   *
+   * Advanced only after an occurrence has been recorded, in the same transaction, so a crash
+   * between the two cannot skip a date or repeat one.
+   */
+  nextRunAt: timestamp("next_run_at").notNull(),
+  lastRunAt: timestamp("last_run_at"),
+  /** Why it was cancelled, when the customer did not do it themselves (e.g. the vault closed). */
+  cancelledReason: text("cancelled_reason"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+}, (t) => ({
+  /** The worker's queue: due, active, oldest first. Partial in the migration. */
+  dueQueue: index("vault_autofund_due_idx").on(t.status, t.nextRunAt),
+  /** "Does this vault have a schedule" — the read on the vault screen and on cancellation. */
+  byVault: index("vault_autofund_vault_idx").on(t.vaultId),
+  byUser: index("vault_autofund_user_idx").on(t.userId),
+  /**
+   * One active-or-paused schedule per vault. Enforced in the migration as a PARTIAL unique index
+   * (drizzle cannot express the predicate), so cancelled rows accumulate as history without
+   * blocking a new schedule. Two live schedules on one vault would double the debit and neither
+   * would look wrong on its own.
+   */
+  amountPositive: check("vault_autofund_amount_positive", sql`${t.amountKobo} > 0`),
+  frequencyKnown: check(
+    "vault_autofund_frequency_known",
+    sql`${t.frequency} IN ('daily', 'weekly', 'monthly')`,
+  ),
+  statusKnown: check(
+    "vault_autofund_status_known",
+    sql`${t.status} IN ('active', 'paused', 'cancelled')`,
+  ),
+  /** Days 1–28 for monthly, 1–7 for weekly, NULL for daily — see `executionDay`. */
+  dayInRange: check(
+    "vault_autofund_day_in_range",
+    sql`(${t.frequency} = 'daily' AND ${t.executionDay} IS NULL)
+        OR (${t.frequency} = 'weekly' AND ${t.executionDay} BETWEEN 1 AND 7)
+        OR (${t.frequency} = 'monthly' AND ${t.executionDay} BETWEEN 1 AND 28)`,
+  ),
+  timeInRange: check(
+    "vault_autofund_time_in_range",
+    sql`${t.executionHour} BETWEEN 0 AND 23 AND ${t.executionMinute} BETWEEN 0 AND 59`,
+  ),
+}));
+export type VaultAutoFundSchedule = typeof vaultAutoFundSchedules.$inferSelect;
+
+/**
+ * One attempt at one scheduled date. Immutable once written.
+ *
+ * Rows are inserted for outcomes that moved nothing as well as for the ones that did —
+ * `insufficient_funds` is a record the customer is shown and the reason the occurrence is not
+ * retried later at a different balance. Without it, a missed occurrence is indistinguishable from
+ * one that never came due.
+ */
+export const vaultAutoFundOccurrences = pgTable("vault_auto_fund_occurrences", {
+  id: serial("id").primaryKey(),
+  scheduleId: integer("schedule_id").notNull().references(() => vaultAutoFundSchedules.id),
+  /** Denormalised, so an occurrence still reads correctly after a schedule is edited. */
+  vaultId: integer("vault_id").notNull(),
+  userId: varchar("user_id").notNull().references(() => users.id),
+  walletId: integer("wallet_id").notNull(),
+  /**
+   * The deterministic identity of this occurrence — `YYYYMMDDTHHmm` of `scheduledFor` in UTC.
+   *
+   * Derived from the schedule and the clock, never from a random value or a counter, which is what
+   * makes it recomputable by a retry that has lost its memory. Paired with `schedule_id` in a UNIQUE
+   * constraint; that constraint IS the once-only guarantee.
+   */
+  occurrenceKey: text("occurrence_key").notNull(),
+  /** The instant this occurrence was FOR, not when it ran. They differ after an outage. */
+  scheduledFor: timestamp("scheduled_for").notNull(),
+  /** The amount attempted, frozen here so a later edit to the schedule cannot rewrite history. */
+  amountKobo: integer("amount_kobo").notNull(),
+  /** funded | insufficient_funds | skipped */
+  status: text("status").notNull(),
+  /** For `skipped`: vault_cancelled | vault_completed | schedule_inactive | past_end_date. */
+  skipReason: text("skip_reason"),
+  /** The wallet-debit ledger row. The other end of the audit trail. NULL unless funded. */
+  transactionId: integer("transaction_id"),
+  /**
+   * The deterministic ledger reference, `VAULT-AF-<scheduleId>-<occurrenceKey>`.
+   *
+   * Also written to `transactions.gateway_transaction_reference` and covered there by a partial
+   * unique index. Belt and braces, per the bill-refund convention: this table stops a second
+   * occurrence row, and that index stops a second ledger row even if this table were bypassed.
+   */
+  reference: text("reference").notNull(),
+  /** What the balance actually was when there was not enough. The evidence behind the notice. */
+  walletBalanceKobo: integer("wallet_balance_kobo"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+}, (t) => ({
+  /**
+   * THE once-only constraint. Named explicitly because the engine relies on catching its violation
+   * to recognise "another worker already did this occurrence".
+   */
+  onceOnly: uniqueIndex("vault_autofund_occurrence_once").on(t.scheduleId, t.occurrenceKey),
+  /** The customer's history for one vault, newest first. */
+  byVault: index("vault_autofund_occ_vault_idx").on(t.vaultId, t.scheduledFor),
+  bySchedule: index("vault_autofund_occ_schedule_idx").on(t.scheduleId, t.scheduledFor),
+  statusKnown: check(
+    "vault_autofund_occ_status_known",
+    sql`${t.status} IN ('funded', 'insufficient_funds', 'skipped')`,
+  ),
+  /** A funded occurrence without a ledger row is money that moved with no audit trail. */
+  fundedHasLedger: check(
+    "vault_autofund_occ_funded_has_ledger",
+    sql`${t.status} <> 'funded' OR ${t.transactionId} IS NOT NULL`,
+  ),
+}));
+export type VaultAutoFundOccurrence = typeof vaultAutoFundOccurrences.$inferSelect;
+
 // ── Platform Revenue (internal tracking) ────────────────────────────────────
 export const platformRevenue = pgTable("platform_revenue", {
   id: serial("id").primaryKey(),

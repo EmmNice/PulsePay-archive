@@ -8,7 +8,7 @@ import { generatePublicReference } from "../transfers/publicReference";
 import { resolveRecipientBankName } from "../transfers/bankName";
 import { withCounterparties } from "../transactions/counterparty.js";
 import { db, executeRows, pool } from "../db";
-import { subscriptions, supportMessages, chatRooms, chatMessages, transactions, virtualAccounts, identityVerificationSessions, bankTransfers, virtualCards, vaultSavings, vaultPayouts, wallets, platformRevenue, webhookLogs, securityEvents, activeSessions, webhookQueue, reconciliationReports, notifications, disputes, type Dispute, type InsertDispute, adminPricingTiers, referrals } from "@workspace/db";
+import { subscriptions, supportMessages, chatRooms, chatMessages, transactions, virtualAccounts, identityVerificationSessions, bankTransfers, virtualCards, vaultSavings, vaultPayouts, vaultAutoFundSchedules, vaultAutoFundOccurrences, wallets, platformRevenue, webhookLogs, securityEvents, activeSessions, webhookQueue, reconciliationReports, notifications, disputes, type Dispute, type InsertDispute, adminPricingTiers, referrals } from "@workspace/db";
 import { eq, desc, asc, and, or, sql, gte, lte, lt, isNull, isNotNull, gt, ne, inArray, notInArray } from "drizzle-orm";
 /*
  * Lagos calendar months for the money analytics. See the long note in the
@@ -243,7 +243,7 @@ import {
   STATUS_LEGACY_SETTLED,
 } from "../referral";
 import { computeReadiness, computeSecurityConfig, setBillsRoutingProvider } from "../readiness";
-import { toKobo, koboToNumber, addKobo, subKobo, sumKobo, percentOfKobo, runningBalance, decimalPlacesOf } from "../money";
+import { toKobo, tryToKobo, koboToNumber, addKobo, subKobo, sumKobo, percentOfKobo, runningBalance, decimalPlacesOf } from "../money";
 import { formatMoney, currencySymbolFor } from "../moneyFormat";
 import { issueAdminToken, verifyAdminToken, verifyAdminChallengeToken } from "../admin-token";
 import { rateLimitCounterSnapshot } from "../rateLimitStore.js";
@@ -443,6 +443,14 @@ import {
 } from "../limits";
 import { isRiskThresholdKey, validateRiskThreshold, RISK_THRESHOLD_KEYS } from "../risk/thresholds";
 import { quoteVaultBreak, readLockDays, VAULT_EARLY_BREAK_PENALTY_LABEL } from "../vault/policy";
+import {
+  AUTOFUND_ACTIVE,
+  AUTOFUND_CANCELLED,
+  AUTOFUND_PAUSED,
+  firstOccurrenceAtOrAfter,
+  MAX_MONTHLY_DAY,
+  validateCadence,
+} from "../vault/autoFundPolicy";
 import { sweepMaturedVaults } from "../vault/sweep";
 import { settleDuePayouts } from "../vault/settle";
 import {
@@ -15556,6 +15564,422 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
           : 500;
       res.status(status).json({ message: msg });
     }
+  });
+
+  // ── Vault Auto-Fund ─────────────────────────────────────────────────────────
+  //
+  // Recurring wallet → vault funding. See vault/autoFund.ts for the money-safety argument and
+  // vault/autoFundPolicy.ts for the cadence rules.
+  //
+  // ## Route placement
+  //
+  // Every path here has three or more segments, so none of them can be swallowed by the
+  // two-segment `GET /api/vault/:id` registered above — unlike `/api/vault/payouts`, which had to
+  // be hoisted and is pinned by `vaultPayoutsRouteOrder.test.ts`. Kept adjacent to the payout
+  // routes anyway so the whole vault surface reads in one place.
+  //
+  // ## Why creating a schedule needs the PIN but the worker does not
+  //
+  // Setting one up IS the authorisation — a mandate for an indefinite series of debits, which is a
+  // bigger decision than any single transfer, so it carries `requirePinForDebit` exactly like the
+  // manual deposit. Every occurrence after that runs on the strength of that one authorisation,
+  // which is the entire point of a standing instruction; demanding a PIN per occurrence would mean
+  // the feature could not work while the customer was asleep, which is when most of them will run.
+
+  /** The schedule for one vault, plus its recent occurrences. */
+  app.get("/api/vault/:id/auto-fund", isAuthenticated, checkSuspension, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      const vaultId = parseInt(String(req.params.id), 10);
+      if (!Number.isFinite(vaultId)) { res.status(400).json({ message: "Invalid vault id" }); return; }
+
+      /*
+       * Ownership is in the WHERE, not an `if` after the read — the same construction as
+       * `GET /api/vault/:id`. Somebody else's vault is indistinguishable from a missing one.
+       */
+      const [schedule] = await db
+        .select()
+        .from(vaultAutoFundSchedules)
+        .where(and(
+          eq(vaultAutoFundSchedules.vaultId, vaultId),
+          eq(vaultAutoFundSchedules.userId, userId),
+          sql`${vaultAutoFundSchedules.status} <> ${AUTOFUND_CANCELLED}`,
+        ))
+        .limit(1);
+
+      /*
+       * Occurrences are returned even when there is no live schedule. A customer who cancelled one
+       * still needs to see what it did while it ran — that history is the audit trail for real
+       * debits, and hiding it behind the schedule's existence would make past money disappear from
+       * the screen that explains it.
+       */
+      const occurrences = await db
+        .select()
+        .from(vaultAutoFundOccurrences)
+        .where(and(
+          eq(vaultAutoFundOccurrences.vaultId, vaultId),
+          eq(vaultAutoFundOccurrences.userId, userId),
+        ))
+        .orderBy(desc(vaultAutoFundOccurrences.scheduledFor))
+        .limit(30);
+
+      res.json({ schedule: schedule ?? null, occurrences });
+    } catch (e: any) {
+      /*
+       * A fixed sentence, and the detail goes to the log.
+       *
+       * The first version answered `e?.message` on the 500 and
+       * `error-disclosure-and-cors.test.ts` failed it — correctly. An exception message on a 5xx
+       * hands a caller the shape of the query that broke, and on a read scoped by user id that is
+       * exactly the information worth not giving away.
+       */
+      console.error("[VaultAutoFund] schedule read failed:", e?.message || e);
+      res.status(500).json({ message: "Could not load the funding schedule" });
+    }
+  });
+
+  /** Create the schedule for a vault. */
+  app.post(
+    "/api/vault/:id/auto-fund",
+    isAuthenticated,
+    idempotent("vault.autofund.create", fingerprintOf({ body: ["amount", "frequency", "executionDay", "executionHour", "executionMinute"], params: ["id"] })),
+    checkSuspension,
+    requireService("vault_enabled"),
+    requireKycVerified,
+    requireNoLockout,
+    financialLimiter,
+    enforceRecoveryRestriction(getUserId),
+    requirePinForDebit(getUserId, "transfer"),
+    async (req: any, res) => {
+      try {
+        const userId = getUserId(req);
+        const vaultId = parseInt(String(req.params.id), 10);
+        if (!Number.isFinite(vaultId)) { res.status(400).json({ message: "Invalid vault id" }); return; }
+
+        /*
+         * Amount in kobo, via `tryToKobo`, which returns null rather than NaN for anything that is
+         * not a clean two-decimal figure. `parseFloat` would accept "5000abc" as 5000 and
+         * "0.001" as a third of a kobo — and this value is multiplied by every occurrence for the
+         * life of the schedule, so a rounding error here is not a one-off.
+         */
+        const amountKobo = tryToKobo(req.body?.amount);
+        if (amountKobo === null || amountKobo <= 0) {
+          res.status(400).json({ message: "Enter an amount greater than zero." });
+          return;
+        }
+
+        const cadence = validateCadence({
+          frequency: String(req.body?.frequency ?? ""),
+          executionDay: req.body?.executionDay ?? null,
+          executionHour: req.body?.executionHour ?? null,
+          executionMinute: req.body?.executionMinute ?? 0,
+        });
+        if (!cadence.ok) { res.status(400).json({ message: cadence.message }); return; }
+
+        const now = new Date();
+        const startDate = req.body?.startDate ? new Date(String(req.body.startDate)) : now;
+        if (Number.isNaN(startDate.getTime())) {
+          res.status(400).json({ message: "Start date is not a valid date." });
+          return;
+        }
+        const endDate = req.body?.endDate ? new Date(String(req.body.endDate)) : null;
+        if (endDate && Number.isNaN(endDate.getTime())) {
+          res.status(400).json({ message: "End date is not a valid date." });
+          return;
+        }
+        if (endDate && endDate.getTime() <= startDate.getTime()) {
+          res.status(400).json({ message: "The end date must be after the start date." });
+          return;
+        }
+
+        const created = await db.transaction(async (tx) => {
+          /*
+           * Owner-scoped AND open. A schedule on a closed vault is the state the whole cancellation
+           * requirement exists to prevent, so it is refused at creation as well as at execution.
+           */
+          const [vault] = await tx
+            .select()
+            .from(vaultSavings)
+            .where(and(
+              eq(vaultSavings.id, vaultId),
+              eq(vaultSavings.userId, userId),
+              eq(vaultSavings.isBroken, false),
+            ));
+          if (!vault) throw new Error("Vault not found or already closed");
+          if (vault.isCompleted) {
+            throw new Error("This vault has reached its target. Raise the target to keep funding it.");
+          }
+
+          const wallet = await getOrCreateWallet(userId);
+
+          /*
+           * `nextRunAt` is computed from the LATER of now and the start date, so a schedule created
+           * with a start date next month does not fire immediately, and one starting today lands on
+           * its first real slot.
+           */
+          const anchor = startDate.getTime() > now.getTime() ? startDate : now;
+          const nextRunAt = firstOccurrenceAtOrAfter(cadence.cadence, anchor);
+
+          const [row] = await tx
+            .insert(vaultAutoFundSchedules)
+            .values({
+              vaultId,
+              userId,
+              walletId: wallet.id,
+              amountKobo,
+              frequency: cadence.cadence.frequency,
+              executionDay: cadence.cadence.executionDay ?? null,
+              executionHour: cadence.cadence.executionHour,
+              executionMinute: cadence.cadence.executionMinute,
+              startDate,
+              endDate,
+              status: AUTOFUND_ACTIVE,
+              nextRunAt,
+            })
+            .returning();
+          return row;
+        });
+
+        res.status(201).json({ schedule: created });
+      } catch (e: any) {
+        const msg = String(e?.message || "Could not set up automatic funding");
+        /*
+         * `vault_autofund_one_live_per_vault` is a UNIQUE index, so a second schedule arrives here as
+         * a 23505 rather than as a validation error. Translated to 409 with a sentence the customer
+         * can act on — a raw constraint name would be a 500 that looks like an outage.
+         */
+        if (e?.code === "23505") {
+          res.status(409).json({
+            message: "This vault already has automatic funding set up. Edit or cancel it first.",
+          });
+          return;
+        }
+        const status = /not found|already closed/i.test(msg)
+          ? 404
+          : /reached its target/i.test(msg)
+            ? 409
+            : 400;
+        res.status(status).json({ message: msg });
+      }
+    },
+  );
+
+  /**
+   * Edit an existing schedule.
+   *
+   * Changing the amount or the cadence recomputes `nextRunAt` and touches NOTHING that already
+   * happened: occurrence rows are immutable and carry their own frozen `amountKobo`, so an edit
+   * cannot rewrite what a past debit was for. That is the reason the two tables are separate.
+   */
+  app.patch(
+    "/api/vault/auto-fund/:id",
+    isAuthenticated,
+    checkSuspension,
+    requireService("vault_enabled"),
+    requireNoLockout,
+    financialLimiter,
+    requirePinForDebit(getUserId, "transfer"),
+    async (req: any, res) => {
+      try {
+        const userId = getUserId(req);
+        const scheduleId = parseInt(String(req.params.id), 10);
+        if (!Number.isFinite(scheduleId)) { res.status(400).json({ message: "Invalid schedule id" }); return; }
+
+        const updated = await db.transaction(async (tx) => {
+          const [existing] = await tx
+            .select()
+            .from(vaultAutoFundSchedules)
+            .where(and(
+              eq(vaultAutoFundSchedules.id, scheduleId),
+              eq(vaultAutoFundSchedules.userId, userId),
+            ))
+            .for("update");
+          if (!existing) throw new Error("Funding schedule not found");
+          if (existing.status === AUTOFUND_CANCELLED) {
+            throw new Error("This schedule has been cancelled. Set up a new one instead.");
+          }
+
+          const amountKobo =
+            req.body?.amount === undefined ? existing.amountKobo : tryToKobo(req.body.amount);
+          if (amountKobo === null || amountKobo <= 0) {
+            throw new Error("Enter an amount greater than zero.");
+          }
+
+          /*
+           * Cadence fields fall back to the stored values, so a PATCH that only changes the amount
+           * does not have to resend the schedule it is not touching — and cannot accidentally clear
+           * it by omission.
+           */
+          const cadence = validateCadence({
+            frequency: String(req.body?.frequency ?? existing.frequency),
+            executionDay:
+              req.body?.executionDay === undefined ? existing.executionDay : req.body.executionDay,
+            executionHour:
+              req.body?.executionHour === undefined ? existing.executionHour : req.body.executionHour,
+            executionMinute:
+              req.body?.executionMinute === undefined
+                ? existing.executionMinute
+                : req.body.executionMinute,
+          });
+          if (!cadence.ok) throw new Error(cadence.message);
+
+          let endDate = existing.endDate;
+          if (req.body?.endDate !== undefined) {
+            endDate = req.body.endDate === null ? null : new Date(String(req.body.endDate));
+            if (endDate && Number.isNaN(endDate.getTime())) {
+              throw new Error("End date is not a valid date.");
+            }
+          }
+
+          /*
+           * Recomputed from NOW, not carried over. The stored instant belonged to the old cadence,
+           * and a customer who moves a weekly debit from Monday to Friday must not have a Monday
+           * occurrence still queued against the new schedule.
+           */
+          const nextRunAt = firstOccurrenceAtOrAfter(cadence.cadence, new Date());
+
+          const [row] = await tx
+            .update(vaultAutoFundSchedules)
+            .set({
+              amountKobo,
+              frequency: cadence.cadence.frequency,
+              executionDay: cadence.cadence.executionDay ?? null,
+              executionHour: cadence.cadence.executionHour,
+              executionMinute: cadence.cadence.executionMinute,
+              endDate,
+              nextRunAt,
+              updatedAt: new Date(),
+            })
+            .where(eq(vaultAutoFundSchedules.id, scheduleId))
+            .returning();
+          return row;
+        });
+
+        res.json({ schedule: updated });
+      } catch (e: any) {
+        const msg = String(e?.message || "Could not update the funding schedule");
+        res.status(/not found/i.test(msg) ? 404 : 400).json({ message: msg });
+      }
+    },
+  );
+
+  /**
+   * Pause, resume, or cancel.
+   *
+   * ## Why none of these three needs the PIN
+   *
+   * `pause` and `cancel` STOP money moving, and putting a PIN in front of stopping a debit is the
+   * one place friction is actively harmful — the same reasoning the payout-cancel route above
+   * records for itself.
+   *
+   * `resume` restarts an instruction the customer already authorised with their PIN when they
+   * created it, and the destination is their own vault. Somebody holding an unlocked phone could
+   * resume it; what they achieve is moving the customer's money from the customer's wallet to the
+   * customer's vault, which is not a threat worth a PIN prompt. `requireNoLockout` is deliberately
+   * absent for the same reason it is absent from the withdraw route: being locked out of moving
+   * money must not lock somebody out of stopping an automatic debit.
+   */
+  app.post(
+    "/api/vault/auto-fund/:id/:action(pause|resume|cancel)",
+    isAuthenticated,
+    checkSuspension,
+    financialLimiter,
+    async (req: any, res) => {
+      try {
+        const userId = getUserId(req);
+        const scheduleId = parseInt(String(req.params.id), 10);
+        const action = String(req.params.action);
+        if (!Number.isFinite(scheduleId)) { res.status(400).json({ message: "Invalid schedule id" }); return; }
+
+        const updated = await db.transaction(async (tx) => {
+          const [existing] = await tx
+            .select()
+            .from(vaultAutoFundSchedules)
+            .where(and(
+              eq(vaultAutoFundSchedules.id, scheduleId),
+              eq(vaultAutoFundSchedules.userId, userId),
+            ))
+            .for("update");
+          if (!existing) throw new Error("Funding schedule not found");
+          if (existing.status === AUTOFUND_CANCELLED) {
+            throw new Error("This schedule has already been cancelled");
+          }
+
+          if (action === "cancel") {
+            const [row] = await tx
+              .update(vaultAutoFundSchedules)
+              .set({
+                status: AUTOFUND_CANCELLED,
+                cancelledReason: "customer",
+                updatedAt: new Date(),
+              })
+              .where(eq(vaultAutoFundSchedules.id, scheduleId))
+              .returning();
+            return row;
+          }
+
+          if (action === "pause") {
+            const [row] = await tx
+              .update(vaultAutoFundSchedules)
+              .set({ status: AUTOFUND_PAUSED, updatedAt: new Date() })
+              .where(eq(vaultAutoFundSchedules.id, scheduleId))
+              .returning();
+            return row;
+          }
+
+          /*
+           * Resume. `nextRunAt` is recomputed from now, so a schedule paused for a month does not
+           * fire the instant it comes back carrying a due date from before the pause — which would
+           * be a debit the customer did not expect at a time they did not choose.
+           */
+          const [vault] = await tx
+            .select()
+            .from(vaultSavings)
+            .where(eq(vaultSavings.id, existing.vaultId));
+          if (!vault || vault.isBroken) {
+            throw new Error("That vault is closed, so its funding cannot be resumed");
+          }
+
+          const nextRunAt = firstOccurrenceAtOrAfter(
+            {
+              frequency: existing.frequency as "daily" | "weekly" | "monthly",
+              executionDay: existing.executionDay,
+              executionHour: existing.executionHour,
+              executionMinute: existing.executionMinute,
+            },
+            new Date(),
+          );
+          const [row] = await tx
+            .update(vaultAutoFundSchedules)
+            .set({ status: AUTOFUND_ACTIVE, nextRunAt, updatedAt: new Date() })
+            .where(eq(vaultAutoFundSchedules.id, scheduleId))
+            .returning();
+          return row;
+        });
+
+        res.json({ schedule: updated });
+      } catch (e: any) {
+        const msg = String(e?.message || "Could not update the funding schedule");
+        const status = /not found/i.test(msg) ? 404 : /already been cancelled|closed/i.test(msg) ? 409 : 400;
+        res.status(status).json({ message: msg });
+      }
+    },
+  );
+
+  /** What the client needs to render the setup form without hardcoding the rules. */
+  app.get("/api/vault/auto-fund/limits", isAuthenticated, async (_req, res) => {
+    /*
+     * Served rather than duplicated in the app. `MAX_MONTHLY_DAY` is a decision with a reason (a
+     * date that exists in February) and a client that hardcodes 28 will not know to change when the
+     * server does — the fee-preview endpoint exists for the same reason.
+     */
+    res.json({
+      frequencies: ["daily", "weekly", "monthly"],
+      maxMonthlyDay: MAX_MONTHLY_DAY,
+      /** ISO: 1 = Monday. Sent explicitly because the alternative convention starts at Sunday. */
+      weeklyDays: { min: 1, max: 7, mondayIs: 1 },
+      timezone: "Africa/Lagos",
+    });
   });
 
   // ── Admin Revenue ───────────────────────────────────────────────────────────
