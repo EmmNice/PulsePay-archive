@@ -104,6 +104,11 @@ beforeAll(async () => {
       refund_reason text,
       refund_actioned_by varchar,
       refund_actioned_at timestamp,
+      -- Mirrors the model: drizzle SELECTs every declared column, so a short table fails reads
+      -- as well as writes. public_reference is the customer-facing reference and
+      -- refund_transaction_id links a refund credit to the transfer that caused it.
+      public_reference text,
+      refund_transaction_id integer,
       created_at timestamp DEFAULT now()
     );
     CREATE TABLE webhook_logs (

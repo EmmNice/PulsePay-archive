@@ -1416,7 +1416,19 @@ export class DatabaseStorage implements IStorage {
       if (!w) throw new Error("Wallet not found for refund");
 
       const balanceAfter = parseFloat(w.balance);
-      await tx.insert(transactions).values({
+      /*
+       * The credit is LINKED back to its transfer, not merely described in a note.
+       *
+       * Before this the only connection between a refund and the transfer that caused it was the
+       * prose in `note`. That made "no transfer is refunded twice" unanswerable structurally: an
+       * attempt to check it by matching AMOUNT reported a double refund that had not happened,
+       * because transfers 3 and 4 are both ₦1,050 on one wallet and each matched both credits. A
+       * ±2-second window failed identically — the two refunds were 23 ms apart.
+       *
+       * `refund_transaction_id` is UNIQUE, so one credit cannot be claimed by two transfers, and
+       * the invariant becomes a join instead of an inference.
+       */
+      const [credit] = await tx.insert(transactions).values({
         fromWalletId: null,
         toWalletId: transfer.walletId,
         amount: total.toFixed(2),
@@ -1426,7 +1438,18 @@ export class DatabaseStorage implements IStorage {
         note: `Refund (admin-approved) — transfer to ${transfer.recipientAccountName} (${transfer.recipientAccountNumber}) failed.`,
         availableBalanceBefore: (balanceAfter - total).toFixed(2),
         availableBalanceAfter: balanceAfter.toFixed(2),
-      });
+      }).returning();
+
+      /*
+       * Written in the SAME transaction as the credit. A follow-up UPDATE could fail after the
+       * money had moved, leaving exactly the unlinked credit this column exists to prevent.
+       */
+      if (credit) {
+        await tx
+          .update(bankTransfers)
+          .set({ refundTransactionId: credit.id })
+          .where(eq(bankTransfers.id, transferId));
+      }
 
       return { refunded: total };
     });

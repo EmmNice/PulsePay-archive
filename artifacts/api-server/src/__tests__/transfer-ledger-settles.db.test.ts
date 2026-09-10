@@ -108,8 +108,14 @@ beforeAll(async () => {
       refund_status            text,
       refund_reason            text,
       refund_actioned_by       text,
-      refund_actioned_at       timestamp
+      refund_actioned_at       timestamp,
+      -- The customer-facing reference, and the structural link from a refund to its transfer.
+      -- Mirrors the model: drizzle SELECTs every declared column, so a short table fails reads.
+      public_reference         text,
+      refund_transaction_id    integer
     );
+    CREATE UNIQUE INDEX bank_transfers_refund_txn_key
+      ON bank_transfers (refund_transaction_id) WHERE refund_transaction_id IS NOT NULL;
   `);
 });
 
@@ -258,6 +264,138 @@ describe("approving the refund closes a line flagged before this existed", () =>
     expect(second).toBeNull();
     const w = await client.query<{ balance: string }>(`SELECT balance FROM wallets WHERE id = $1`, [walletId]);
     expect(Number(w.rows[0]!.balance)).toBeCloseTo(6050, 2);
+  });
+});
+
+// ── The refund is LINKED to its transfer, not merely described in a note ─────
+/**
+ * ## Why this link had to exist
+ *
+ * A refund credit carried no reference back to the transfer that caused it — the only connection
+ * was the prose in `note`. So the invariant "no transfer is refunded twice" could not be checked
+ * structurally, and when I tried to check it anyway I joined credits to transfers by AMOUNT.
+ * Transfers 3 and 4 in production are both ₦1,050 on the same wallet, so each matched both credits
+ * and the checker reported a double refund that had not happened. I then "corrected" it with a
+ * ±2-second window and reproduced the same false positive, because the two refunds landed 23 ms
+ * apart.
+ *
+ * The only sound check available was the arithmetic total across the whole wallet. These assertions
+ * are what make it answerable per transfer.
+ */
+describe("the refund credit is structurally linked to its transfer", () => {
+  const flagged = async () => {
+    const seeded = await seedPendingTransfer();
+    await client.query(
+      `UPDATE bank_transfers SET status = 'failed', refund_status = 'REQUESTED' WHERE id = $1`,
+      [seeded.transferId],
+    );
+    return seeded;
+  };
+
+  it("records the id of the credit it created", async () => {
+    const { transferId } = await flagged();
+    await storage.approveTransferRefund(transferId, "admin-1");
+
+    const t = await client.query<{ refund_transaction_id: number | null }>(
+      `SELECT refund_transaction_id FROM bank_transfers WHERE id = $1`,
+      [transferId],
+    );
+    const linked = t.rows[0]!.refund_transaction_id;
+    expect(linked).not.toBeNull();
+
+    // And it points at a real reversal credit for the right amount.
+    const credit = await client.query<{ type: string; amount: string; direction: string }>(
+      `SELECT type, amount, direction FROM transactions WHERE id = $1`,
+      [linked],
+    );
+    expect(credit.rows[0]!.type).toBe("reversal");
+    expect(credit.rows[0]!.direction).toBe("CREDIT");
+    expect(Number(credit.rows[0]!.amount)).toBeCloseTo(1050, 2);
+  });
+
+  it("makes 'refunded exactly once' answerable by a join instead of by amount", async () => {
+    const { transferId } = await flagged();
+    await storage.approveTransferRefund(transferId, "admin-1");
+
+    /*
+     * The check that was impossible before: count the credits belonging to THIS transfer, by
+     * identity. No amount, no time window.
+     */
+    const joined = await client.query<{ credits: string }>(
+      `SELECT count(t.id) AS credits
+         FROM bank_transfers bt
+         JOIN transactions t ON t.id = bt.refund_transaction_id
+        WHERE bt.id = $1`,
+      [transferId],
+    );
+    expect(Number(joined.rows[0]!.credits)).toBe(1);
+  });
+
+  it("is not confused by a SECOND transfer of the identical amount on the same wallet", async () => {
+    /*
+     * Production's exact shape, and the case that defeated the amount-based check. Two ₦1,050
+     * transfers on one wallet, both refunded — each must be linked to its own credit and neither
+     * may claim the other's.
+     */
+    const first = await flagged();
+    const second = await flagged();
+
+    /*
+     * `seedPendingTransfer` creates a fresh wallet per call, so the second transfer is MOVED onto
+     * the first's wallet. That is the production shape being reproduced deliberately — transfers 3
+     * and 4 are both ₦1,050 on wallet 9 — and it is the exact configuration that made an
+     * amount-based join report a refund that had not happened.
+     */
+    await client.query(`UPDATE bank_transfers SET wallet_id = $1 WHERE id = $2`, [
+      first.walletId,
+      second.transferId,
+    ]);
+
+    await storage.approveTransferRefund(first.transferId, "admin-1");
+    await storage.approveTransferRefund(second.transferId, "admin-1");
+
+    const rows = await client.query<{ id: number; refund_transaction_id: number }>(
+      `SELECT id, refund_transaction_id FROM bank_transfers
+        WHERE id IN ($1, $2) ORDER BY id`,
+      [first.transferId, second.transferId],
+    );
+    const [a, b] = rows.rows;
+    expect(a!.refund_transaction_id).not.toBeNull();
+    expect(b!.refund_transaction_id).not.toBeNull();
+    // Distinct credits — this is the assertion the amount join could not make.
+    expect(a!.refund_transaction_id).not.toBe(b!.refund_transaction_id);
+  });
+
+  it("leaves the link NULL when no refund was approved", async () => {
+    const { transferId } = await seedPendingTransfer();
+    const t = await client.query<{ refund_transaction_id: number | null }>(
+      `SELECT refund_transaction_id FROM bank_transfers WHERE id = $1`,
+      [transferId],
+    );
+    expect(t.rows[0]!.refund_transaction_id).toBeNull();
+  });
+
+  it("cannot let one credit be claimed as the refund for two transfers", async () => {
+    /*
+     * Enforced by a UNIQUE index rather than by code, so it holds against a hand-written UPDATE as
+     * well as against a bug.
+     */
+    const first = await flagged();
+    const second = await flagged();
+    await storage.approveTransferRefund(first.transferId, "admin-1");
+
+    const t = await client.query<{ refund_transaction_id: number }>(
+      `SELECT refund_transaction_id FROM bank_transfers WHERE id = $1`,
+      [first.transferId],
+    );
+    const creditId = t.rows[0]!.refund_transaction_id;
+
+    await expect(
+      client.query(`UPDATE bank_transfers SET refund_transaction_id = $1 WHERE id = $2`, [
+        creditId,
+        second.transferId,
+      ]),
+    ).rejects.toThrow();
   });
 });
 

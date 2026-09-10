@@ -4,6 +4,7 @@ import { createHash, randomBytes, timingSafeEqual, randomInt } from "crypto";
 import path from "path";
 import fs from "fs";
 import { storage, transferLedgerReference, TRANSACTION_PAGE_DEFAULT, TRANSACTION_PAGE_MAX } from "../storage";
+import { generatePublicReference } from "../transfers/publicReference";
 import { withCounterparties } from "../transactions/counterparty.js";
 import { db, executeRows, pool } from "../db";
 import { subscriptions, supportMessages, chatRooms, chatMessages, transactions, virtualAccounts, identityVerificationSessions, bankTransfers, virtualCards, vaultSavings, vaultPayouts, wallets, platformRevenue, webhookLogs, securityEvents, activeSessions, webhookQueue, reconciliationReports, notifications, disputes, type Dispute, type InsertDispute, adminPricingTiers, referrals } from "@workspace/db";
@@ -11258,6 +11259,12 @@ export async function registerRoutes(
           recipientAccountName: accountName,
           narration: narration || "PulsePay Transfer",
           status: "pending",
+          /*
+           * The customer-facing reference, generated here so it exists from the moment the
+           * transfer does — the row is what the statement line and the receipt both read from,
+           * and a reference added later would leave early rows without one.
+           */
+          publicReference: generatePublicReference(),
         }).returning();
 
         // Module 1: record the margin split on EVERY transfer, including
