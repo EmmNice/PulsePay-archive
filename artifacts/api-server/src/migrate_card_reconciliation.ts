@@ -122,6 +122,36 @@ export const CARD_RECONCILIATION_DDL: readonly string[] = [
   `ALTER TABLE virtual_cards ADD COLUMN IF NOT EXISTS balance_synced_at timestamp`,
 
   /*
+   * ── ARM THE GUARD ON CARDS THAT ALREADY EXIST ───────────────────────────────
+   *
+   * Adding the column is not enough. The guard reads
+   *
+   *     WHERE balance_synced_at IS NULL OR balance_synced_at <= <event time>
+   *
+   * and NULL means "anything is newer" — deliberately, because a card whose balance has never
+   * been synced has no moment to compare against. But every card that existed before this
+   * migration has a synced balance and a NULL here, so until its next `card.updated` arrives the
+   * guard is OFF and any stale delivery wins.
+   *
+   * That is not theoretical. Replaying the USD card's dropped creation event (inbox row 18,
+   * `card_balance: 1`, event time 2026-09-07T17:19:35Z) against `balance_synced_at IS NULL`
+   * would have written $1.00 over a real balance of $2.34 — turning a $1.00 bookkeeping gap
+   * into $1.34 of destroyed customer balance. Caught before running it, on 2026-09-10.
+   *
+   * `status_synced_at` is the honest floor to seed from. It is a RECEIPT clock — both webhook
+   * handlers set it to `new Date()` — so it is not the event's own time and is generally a little
+   * later. That inaccuracy is in the safe direction: seeding slightly late can only cause the
+   * guard to REJECT an event, never to accept a stale one. A wrongly rejected delivery leaves a
+   * stale balance that the drift detector reports; a wrongly accepted one silently destroys a
+   * balance. Given one had to be chosen, this is the one to choose.
+   *
+   * Guarded on IS NULL, so it seeds once and never overwrites a real event time afterwards.
+   */
+  `UPDATE virtual_cards
+     SET balance_synced_at = status_synced_at
+     WHERE balance_synced_at IS NULL AND status_synced_at IS NOT NULL`,
+
+  /*
    * ── Approved reversals of card movement the issuer never took part in ───────
    *
    * The ₦2,998 correction and anything like it. Every safety property of a reversal is a
