@@ -55,6 +55,37 @@ restored.
   freeze cycle can only be proven end to end on live keys.
 - **`sandboxPhoneOtpActive` is true** in the readiness probe. Phone OTP must be real at launch.
 
+## Webhook source-IP allowlist — OFF, and must be ON in production
+
+**Status: deliberately off for sandbox testing. This is a pre-production blocker.**
+
+`WEBHOOK_IP_ALLOWLIST_ENABLED` and `WEBHOOK_ALLOWED_IPS` are both unset, so
+`webhookIpAllowlist` returns `next()` immediately and inbound webhooks are authenticated by
+Basic auth alone. 9PSB confirmed on 2026-09-10 that their **test** environment egresses from any
+address, so no allowlist is possible or needed there — and they offered their official
+**production** callback ranges separately.
+
+Before launch:
+
+1. Get 9PSB's official callback IP ranges.
+2. Set `WEBHOOK_ALLOWED_IPS` to them, then `WEBHOOK_IP_ALLOWLIST_ENABLED=true`. **In that order** —
+   the middleware fails CLOSED with a 503 when the flag is on and the list is empty, which is
+   correct but will reject every callback until the list is supplied.
+3. Verify a real callback still lands (`auth_ok` in the webhook receipt log, not `rejected_bad_auth`).
+
+**Do not weaken the production restriction to make a test pass.** The flag existing and being off
+is an honest posture; the flag being on with an empty list used to fail OPEN, which
+misrepresented the deployment as protected while doing nothing, and is why it now 503s instead.
+
+**The opposite direction is a separate requirement, easy to confuse with this one:** 9PSB must
+whitelist **PulsePay's egress IP on THEIR side** for our *outbound* API calls. That is a network
+concern and deliberately not an application filter — see the comment on `webhookIpAllowlist`.
+
+One correction recorded here because it cost time: the webhook-credential diagnostic used to state
+that our endpoint is "IP-restricted ahead of Basic auth" **unconditionally**. It is not — that is
+only true when the flag is on. The text now reports the deployment's actual posture, so nobody
+chases callback IPs that a sandbox test does not need.
+
 ## Credentials pasted into a chat transcript — rotate
 
 Expo (`EXPO_TOKEN`), Railway project token, and the Swerv business id and secret key were shared in
