@@ -102,8 +102,15 @@ export function classify(results: readonly ProbeResult[]): Verdict {
  * `explanationFor`, which is where somebody actually looking for a cause will read it. Nothing was
  * made vaguer to achieve that: the two strings together say exactly what the one string said.
  *
- * `healthy` keeps a plain confirmation, because that one is only ever read inside /diagnostics by
- * someone who asked a direct question and wants a direct answer.
+ * `healthy` keeps a plain confirmation, because that one is read inside /diagnostics by someone
+ * who asked a direct question and wants a direct answer.
+ *
+ * ## Do not use this for the front door's `healthy` case
+ *
+ * The previous version of this note claimed `healthy` was "only ever read inside /diagnostics".
+ * It was not — `app/index.tsx` called this for every verdict, which put "Connection to PulsePay
+ * is working" at the top of a screen that was refusing to let the customer in. Use
+ * `sessionRecoveryHeadlineFor` there; see its docblock.
  */
 export function headlineFor(verdict: Verdict): string {
   switch (verdict) {
@@ -118,6 +125,58 @@ export function headlineFor(verdict: Verdict): string {
     case 'unknown':
       return 'Something is not quite right';
   }
+}
+
+/**
+ * The headline for the SESSION-RECOVERY screen — the front door, `app/index.tsx`.
+ *
+ * ## Why this exists at all
+ *
+ * `headlineFor` above says, of the `healthy` verdict: *"only ever read inside /diagnostics by
+ * someone who asked a direct question"*. That was not true. `app/index.tsx` called `headlineFor`
+ * for every verdict, so a customer whose transport was fine but whose session could not be
+ * confirmed was shown an error screen — a cloud-off icon, a Try again button, a Sign in instead
+ * link — under the words **"Connection to PulsePay is working"**, with "Your connection is fine"
+ * underneath.
+ *
+ * Reported exactly as it reads: a screen announcing success while refusing to let anybody in. The
+ * comment and its test both asserted the assumption rather than the behaviour, which is why no
+ * assertion caught it.
+ *
+ * ## Why a separate function and not a rewritten string
+ *
+ * Because both headlines are correct, for different screens. Inside `/diagnostics` the customer
+ * asked "is the connection working?" and "yes" is the answer. On the front door they asked to be
+ * let into their account, and the connection is not the subject — it is the one thing that has
+ * been ruled out. A single string cannot serve both without lying to one of them.
+ *
+ * Only `healthy` diverges. The other four verdicts describe a transport failure, which is the same
+ * fact wherever it is read, so they delegate rather than being restated — a second copy of those
+ * four is how the two screens would drift apart.
+ */
+export function sessionRecoveryHeadlineFor(verdict: Verdict): string {
+  /*
+   * Names what actually failed — loading the account — and leaves the cause to the line below,
+   * which already says the connection is fine. Deliberately not "Something went wrong": the
+   * probes DID find something out, and discarding it would waste the only evidence this screen
+   * has. Deliberately not blaming the network either, because the network is the one thing the
+   * probes just cleared.
+   */
+  if (verdict === 'healthy') return "We couldn't load your account";
+  return headlineFor(verdict);
+}
+
+/**
+ * Whether the front door may draw a "no connection" icon.
+ *
+ * The icon was `wifi-off` for `offline` and `cloud-off` for everything else, so the `healthy`
+ * verdict — transport confirmed working — was illustrated with a crossed-out cloud. The picture
+ * made the same claim the headline did, and was wrong in the same way.
+ */
+export function sessionRecoveryIconFor(verdict: Verdict | null): 'wifi-off' | 'cloud-off' | 'alert-circle' {
+  if (verdict === 'offline') return 'wifi-off';
+  if (verdict === 'healthy') return 'alert-circle';
+  return 'cloud-off';
 }
 
 /**

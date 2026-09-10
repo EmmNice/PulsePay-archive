@@ -5,7 +5,13 @@ import { Feather } from '@expo/vector-icons';
 import { useAuth } from '@/context/AuthContext';
 import { useColors } from '@/hooks/useColors';
 import { runProbes } from '@/lib/diagnostics';
-import { classify, customerExplanationFor, headlineFor, type Verdict } from '@/lib/diagnosticsLogic';
+import {
+  classify,
+  customerExplanationFor,
+  sessionRecoveryHeadlineFor,
+  sessionRecoveryIconFor,
+  type Verdict,
+} from '@/lib/diagnosticsLogic';
 
 /**
  * The launch decision: which destination a cold start lands on.
@@ -126,8 +132,15 @@ function ConnectionRetry({ onRetry }: { onRetry: () => Promise<void> }) {
 
   return (
     <View style={[styles.wrap, { backgroundColor: colors.background }]}>
+      {/*
+        The icon follows the verdict too, because it makes a claim of its own.
+
+        It was `wifi-off` for `offline` and `cloud-off` for everything else — including `healthy`,
+        where the probes have just CONFIRMED the transport works. A crossed-out cloud over "your
+        connection is fine" is the same contradiction the headline had.
+      */}
       <View style={[styles.iconWrap, { backgroundColor: `${colors.warning}18` }]}>
-        <Feather name={verdict === 'offline' ? 'wifi-off' : 'cloud-off'} size={30} color={colors.warning} />
+        <Feather name={sessionRecoveryIconFor(verdict)} size={30} color={colors.warning} />
       </View>
       {/*
         ── Say which of the three things went wrong ────────────────────────────
@@ -150,8 +163,19 @@ function ConnectionRetry({ onRetry }: { onRetry: () => Promise<void> }) {
         anything had been checked, and the first words of the app on a weak signal. "Reconnecting"
         is what is actually happening, and it is true whichever way the checks come out.
       */}
+      {/*
+        ── `sessionRecoveryHeadlineFor`, NOT `headlineFor` ──────────────────────
+        
+        This called `headlineFor`, whose `healthy` string is "Connection to PulsePay is working".
+        That is the right answer inside /diagnostics, where the customer asked about the
+        connection. Here they asked to be let into their account, so it put a success sentence at
+        the top of a screen with an error icon, a Try again button and a Sign in instead link.
+        
+        Reported as exactly that. The two screens ask different questions and need different
+        answers for this one verdict; the other four delegate, so they cannot drift apart.
+      */}
       <Text style={[styles.title, { color: colors.foreground }]}>
-        {verdict ? headlineFor(verdict) : 'Reconnecting…'}
+        {verdict ? sessionRecoveryHeadlineFor(verdict) : 'Reconnecting…'}
       </Text>
       <Text style={[styles.body, { color: colors.mutedForeground }]}>
         {verdict

@@ -187,6 +187,15 @@ export type BiometricUnlockOutcome =
  */
 export async function attemptBiometricUnlock(
   promptMessage = "Unlock PulsePay",
+  /**
+   * What the OS sheet's cancel button says, i.e. what the caller falls back TO.
+   *
+   * Defaults to the app-lock case, where cancelling routes to the password. The card privacy gate
+   * falls back to the transaction PIN instead, and a sheet offering "Use password" there would name
+   * a credential that screen never asks for. A parameter rather than a second copy of this
+   * function: nothing about the authentication differs, only the label.
+   */
+  cancelLabel = "Use password",
 ): Promise<BiometricUnlockOutcome> {
   const availability = await checkBiometricAvailability();
   if (!availability.available) {
@@ -201,7 +210,7 @@ export async function attemptBiometricUnlock(
       // which the server verifies. A device passcode proves possession of the
       // handset, not knowledge of the PulsePay account credential.
       disableDeviceFallback: true,
-      cancelLabel: "Use password",
+      cancelLabel,
     });
 
     if (result.success) return { unlocked: true };

@@ -131,6 +131,57 @@ postal_code                   varchar
     );
     CREATE UNIQUE INDEX vault_payouts_one_pending_per_vault_idx
       ON vault_payouts (vault_id) WHERE status = 'pending';
+    /*
+     * Auto-fund tables, because withdrawFromVault and cancelVaultPayout now touch them in the same
+     * transaction as the vault claim — closing a vault must stop its funding schedule, and
+     * cancelling the withdrawal must give it back.
+     *
+     * Present here even though nothing in this file schedules anything: without them every test in
+     * this suite failed on relation "vault_auto_fund_schedules" does not exist, which is how the
+     * omission was found. Mirrors the drizzle model, per the convention this file already follows.
+     *
+     * No backticks in this comment: it sits inside a template literal, so one would end the string.
+     */
+    CREATE TABLE vault_auto_fund_schedules (
+      id serial PRIMARY KEY,
+      vault_id integer NOT NULL,
+      user_id varchar NOT NULL,
+      wallet_id integer NOT NULL,
+      amount_kobo integer NOT NULL,
+      frequency text NOT NULL,
+      execution_day integer,
+      execution_hour integer NOT NULL,
+      execution_minute integer NOT NULL DEFAULT 0,
+      start_date timestamp NOT NULL,
+      end_date timestamp,
+      status text NOT NULL DEFAULT 'active',
+      next_run_at timestamp NOT NULL,
+      last_run_at timestamp,
+      cancelled_reason text,
+      created_at timestamp NOT NULL DEFAULT now(),
+      updated_at timestamp NOT NULL DEFAULT now()
+    );
+    CREATE UNIQUE INDEX vault_autofund_one_live_per_vault
+      ON vault_auto_fund_schedules (vault_id) WHERE status IN ('active', 'paused');
+    CREATE TABLE vault_auto_fund_occurrences (
+      id serial PRIMARY KEY,
+      schedule_id integer NOT NULL,
+      vault_id integer NOT NULL,
+      user_id varchar NOT NULL,
+      wallet_id integer NOT NULL,
+      occurrence_key text NOT NULL,
+      scheduled_for timestamp NOT NULL,
+      amount_kobo integer NOT NULL,
+      status text NOT NULL,
+      skip_reason text,
+      transaction_id integer,
+      reference text NOT NULL,
+      wallet_balance_kobo integer,
+      created_at timestamp NOT NULL DEFAULT now()
+    );
+    /* THE once-only constraint - see migrate_vault_autofund.ts. */
+    CREATE UNIQUE INDEX vault_autofund_occurrence_once
+      ON vault_auto_fund_occurrences (schedule_id, occurrence_key);
     CREATE TABLE platform_revenue (
       id serial PRIMARY KEY,
       type text NOT NULL,
@@ -146,6 +197,7 @@ postal_code                   varchar
 
 beforeEach(async () => {
   await client.exec(`
+    DELETE FROM vault_auto_fund_occurrences; DELETE FROM vault_auto_fund_schedules;
     DELETE FROM platform_revenue; DELETE FROM vault_payouts; DELETE FROM vault_savings;
     DELETE FROM transactions;    DELETE FROM wallets; DELETE FROM users;
     INSERT INTO users (id) VALUES ('${USER}');

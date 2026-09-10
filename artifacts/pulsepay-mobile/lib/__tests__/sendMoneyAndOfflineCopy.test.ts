@@ -23,7 +23,12 @@ import { describe, it, expect } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { explanationFor, headlineFor } from '../diagnosticsLogic';
+import {
+  explanationFor,
+  headlineFor,
+  sessionRecoveryHeadlineFor,
+  sessionRecoveryIconFor,
+} from '../diagnosticsLogic';
 
 const REPO = path.resolve(__dirname, '..', '..', '..', '..');
 const read = (rel: string) => fs.readFileSync(path.join(REPO, rel), 'utf8');
@@ -88,6 +93,64 @@ describe('the offline screen speaks to a customer, not a network engineer', () =
   it('keeps the plain confirmation for the healthy case, read inside /diagnostics', () => {
     // That one is answered to somebody who asked a direct question.
     expect(headlineFor('healthy')).toBe('Connection to PulsePay is working');
+  });
+
+  describe('and the front door does not announce success while refusing entry', () => {
+    /*
+     * The reported defect, and the reason this block exists rather than a rewritten string above.
+     *
+     * `app/index.tsx` called `headlineFor` for EVERY verdict. On the `healthy` verdict — transport
+     * confirmed fine, session not confirmable — that produced a screen headed "Connection to
+     * PulsePay is working", with a crossed-out cloud icon, "Your connection is fine" underneath, a
+     * Try again button and a Sign in instead link.
+     *
+     * The test above passed throughout, because it asserted the string in isolation. The comment on
+     * `headlineFor` asserted the assumption too: "only ever read inside /diagnostics". Both were
+     * describing an intention the code did not honour, which is the whole reason it survived.
+     */
+    it('names what actually failed instead of confirming the connection', () => {
+      const headline = sessionRecoveryHeadlineFor('healthy');
+      expect(headline).toBe("We couldn't load your account");
+      // The specific contradiction: a success claim on a failure screen.
+      expect(headline.toLowerCase()).not.toContain('working');
+      expect(headline.toLowerCase()).not.toContain('is fine');
+    });
+
+    it('does not draw a no-connection icon when the connection was just proven fine', () => {
+      // The picture made the same claim the headline did, and was wrong in the same way.
+      expect(sessionRecoveryIconFor('healthy')).toBe('alert-circle');
+      expect(sessionRecoveryIconFor('offline')).toBe('wifi-off');
+      expect(sessionRecoveryIconFor('ours_blocked')).toBe('cloud-off');
+      // Nothing is known yet while the probes are in flight, so no claim either way.
+      expect(sessionRecoveryIconFor(null)).toBe('cloud-off');
+    });
+
+    it.each(['offline', 'ours_blocked', 'ours_erroring', 'unknown'] as const)(
+      'delegates %s rather than keeping a second copy of it',
+      (verdict) => {
+        /*
+         * A transport failure is the same fact on both screens. Restating those four here is how
+         * the front door and /diagnostics would end up describing one outcome two ways — which is
+         * the class of bug this whole file exists to prevent.
+         */
+        expect(sessionRecoveryHeadlineFor(verdict)).toBe(headlineFor(verdict));
+      },
+    );
+
+    it('is what the front door actually renders', () => {
+      /*
+       * The assertion that would have caught the original. A correct helper is worth nothing if
+       * the screen calls the other one, and that gap is exactly what happened here.
+       */
+      const launch = codeOnly(read('artifacts/pulsepay-mobile/app/index.tsx'));
+      expect(launch).toContain('sessionRecoveryHeadlineFor(verdict)');
+      expect(launch).toContain('sessionRecoveryIconFor(verdict)');
+      expect(launch, 'the front door must not use the /diagnostics headline').not.toMatch(
+        /headlineFor\(verdict\)/,
+      );
+      // And no hand-rolled icon ternary, which is where the wrong picture came from.
+      expect(launch).not.toContain("verdict === 'offline' ? 'wifi-off'");
+    });
   });
 
   it('still explains the cause precisely, one line down', () => {
