@@ -977,12 +977,33 @@ export default function CardDetailScreen() {
    * back to `detail` would be immediately undone by this effect re-running.
    */
   const fundIntentApplied = useRef(false);
+  /*
+   * ── The flash this removes ─────────────────────────────────────────────────
+   *
+   * Applying the intent in an effect means the screen renders ONCE in `detail` before the
+   * effect flips it to `fund` — so a customer who tapped "Fund" watches the detail screen
+   * appear and then be replaced by the funding form, one frame later. That is the "it flashes
+   * another place before it enters where I want it to go" that was reported.
+   *
+   * The intent still cannot be applied in `useState`'s initialiser, because usability is not
+   * known until the card list loads. So instead of showing the WRONG screen while it resolves,
+   * the render shows a neutral loading state until this effect has run once — see
+   * `resolvingFundIntent` in the render. The customer sees a spinner, then their destination,
+   * never a destination they did not ask for.
+   *
+   * Resolved off `cardsQ.isLoading`, not off `card`: if the card is not in the list at all the
+   * effect must still resolve so the render can fall through to "Card not found." rather than
+   * spin forever.
+   */
+  const [resolvingFundIntent, setResolvingFundIntent] = useState(intent === 'fund');
   useEffect(() => {
     if (fundIntentApplied.current) return;
-    if (intent !== 'fund' || !card) return;
+    if (intent !== 'fund') return;
+    if (cardsQ.isLoading) return;
     fundIntentApplied.current = true;
-    if (cardUsable) setMode('fund');
-  }, [intent, card, cardUsable]);
+    if (card && cardUsable) setMode('fund');
+    setResolvingFundIntent(false);
+  }, [intent, cardsQ.isLoading, card, cardUsable]);
 
   /** Badge colours per state. Warning for a block, muted for an end state. */
   const stateTone = (() => {
@@ -1156,7 +1177,11 @@ export default function CardDetailScreen() {
         showsVerticalScrollIndicator={false}
         keyboardShouldPersistTaps="handled"
       >
-        {cardsQ.isLoading ? (
+        {cardsQ.isLoading || resolvingFundIntent ? (
+          /*
+           * The spinner also covers the `intent=fund` resolution window, so the funding
+           * shortcut never renders the detail screen first. See `resolvingFundIntent`.
+           */
           <ActivityIndicator color={colors.primary} style={{ marginTop: 40 }} />
         ) : !card ? (
           <Text style={[styles.notFound, { color: colors.mutedForeground }]}>Card not found.</Text>

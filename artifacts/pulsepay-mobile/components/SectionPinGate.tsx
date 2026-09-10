@@ -1,7 +1,7 @@
-import React, { useCallback, useState } from 'react';
+import React, { useState } from 'react';
 import { View } from 'react-native';
-import { useFocusEffect } from 'expo-router';
 import { useAuth } from '@/context/AuthContext';
+import { useCardSession } from '@/context/CardSessionContext';
 import { PinStepUp } from '@/components/PinStepUp';
 import { api } from '@/lib/api';
 import { toUserMessage } from '@/lib/errors';
@@ -41,9 +41,14 @@ import { toUserMessage } from '@/lib/errors';
  * - **Only for customers who already have a transaction PIN.** As instructed, and it is also
  *   the only safe behaviour: gating a section behind a PIN that does not exist would lock a
  *   customer out of their own cards with no way in.
- * - **Re-locks every time the section loses focus.** The request was "when you enter", and
- *   under a tab navigator this screen stays mounted after you leave it — so without this it
- *   would ask once per app launch, not once per entry.
+ * - **The unlock is a SESSION, held above the navigator, not local state here.** This is the
+ *   correction to a reported defect. `card-detail` and `create-card` are root-stack modals —
+ *   siblings of the `(tabs)` navigator — so opening a card blurs the Cards tab. This gate
+ *   used to own the unlock and re-lock on that blur via `useFocusEffect`, which meant the PIN
+ *   was demanded again on every card opened, on every return to the list, and on every move
+ *   between cards — for navigation that never left the section. The unlock now lives in
+ *   `CardSessionContext`, which ends the session only when the customer leaves the card
+ *   section entirely or the app leaves the foreground. See that module for the full contract.
  * - **The PIN is verified by the SERVER**, not compared to anything held on the device. That
  *   also means a wrong entry costs one of four attempts, which is why the prompt surfaces the
  *   server's own message: it carries the remaining count and the 24-hour lock warning.
@@ -62,27 +67,17 @@ export function SectionPinGate({
   const { user } = useAuth();
   const hasPin = !!(user as { hasPin?: boolean } | null)?.hasPin;
 
-  const [unlocked, setUnlocked] = useState(false);
+  /*
+   * The unlock is the SESSION's, not this component's. See CardSessionContext for why: it has
+   * to outlive this gate losing focus to a card-detail modal, which is exactly the event the
+   * old local `useState` + `useFocusEffect` re-lock could not survive.
+   */
+  const { unlocked, unlock } = useCardSession();
+
+  // Per-prompt UI only. These are about THIS attempt and are meant to reset between visits.
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [attemptsLeft, setAttemptsLeft] = useState<number | null>(null);
-
-  /*
-   * Re-lock on leaving.
-   *
-   * The cleanup runs when the screen loses focus, so coming back to the tab asks again. This
-   * is what makes the gate mean "on entry" rather than "once per launch" — and it is also why
-   * the app-lock timeout cannot weaken it: this is not on a timer, it is on navigation.
-   */
-  useFocusEffect(
-    useCallback(() => {
-      return () => {
-        setUnlocked(false);
-        setError('');
-        setAttemptsLeft(null);
-      };
-    }, []),
-  );
 
   const submit = async (pin: string) => {
     setBusy(true);
@@ -103,7 +98,7 @@ export function SectionPinGate({
       }>('/api/pin/verify', { pin });
 
       if (res?.valid) {
-        setUnlocked(true);
+        unlock();
         setAttemptsLeft(null);
         return;
       }
@@ -114,7 +109,7 @@ export function SectionPinGate({
          * the right answer: there is no PIN to ask for, and the gate is a privacy screen, not
          * the control protecting the card data itself.
          */
-        setUnlocked(true);
+        unlock();
         return;
       }
       if (res?.locked) {
