@@ -4883,7 +4883,7 @@ export default function Admin() {
         {tab === "customer-360" && (
           <CustomerProfile onOpenCase={() => navigateToTab("support")} onOpenTrace={navigateToTrace} />
         )}
-        {tab === "support" && <SupportCenter adminUserId={adminUserId} />}
+        {tab === "support" && <SupportCenter adminUserId={adminUserId} onOpenTrace={navigateToTrace} />}
         {tab === "support-ai" && <SupportAiCentre adminUserId={adminUserId} />}
         {tab === "admin-members" && (
           isSuperAdmin ? (
