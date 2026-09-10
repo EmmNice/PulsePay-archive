@@ -49,46 +49,20 @@ import { sql, and, eq, gte, ne, desc } from "drizzle-orm";
 import { transactions, users, wallets, savedBeneficiaries, fraudAlerts } from "@workspace/db";
 import { db } from "./../db";
 import { PLATFORM_FEE_TYPES } from "../limits";
+import { BLOCK_THRESHOLD, REVIEW_THRESHOLD, THRESHOLDS } from "./thresholds.js";
+// Type-only: erased at runtime, so this does not create an import cycle with
+// customerReportAlert.ts (which imports the REVIEW_THRESHOLD value from here).
+import type { buildCustomerReportAlert } from "./customerReportAlert.js";
 
 // ── Tunables ────────────────────────────────────────────────────────────────
 
-/** Score at or above which a payment is refused outright. */
-export const BLOCK_THRESHOLD = 70;
-/** Score at or above which a payment proceeds but an alert is raised. */
-export const REVIEW_THRESHOLD = 40;
-
-export const THRESHOLDS = {
-  /** Debits in this window feed the velocity rules. */
-  velocityWindowMinutes: 30,
-  /** More than this many debits in the window is abnormal. */
-  velocityCount: 5,
-  /** More than this much value in the window is abnormal. */
-  velocityAmount: 200_000,
-  /** A payment this many times the customer's own average is abnormal. */
-  amountAnomalyMultiple: 10,
-  /** Below this, "10x your average" is noise rather than signal. */
-  amountAnomalyFloor: 20_000,
-  /** An account younger than this moving a large sum is abnormal. */
-  newAccountDays: 3,
-  newAccountAmount: 100_000,
-  /** A first-ever payment to a destination, this large, is abnormal. */
-  newBeneficiaryAmount: 100_000,
-  /** Paying this many distinct destinations in the window suggests fan-out. */
-  fanoutDistinctCounterparties: 4,
-  /** Silent for this long, then suddenly large. */
-  dormantDays: 60,
-  dormantAmount: 100_000,
-  /** Repeated payments within this fraction below a round threshold. */
-  structuringNearMissRatio: 0.9,
-  structuringRepeats: 3,
-  /**
-   * How close to a threshold counts as "hugging the line" for the near-miss
-   * clustering rule below. 0.85 means within the top 15% of the gate.
-   */
-  nearThresholdRatio: 0.85,
-  /** This many simultaneous near-misses is itself a signal. */
-  nearThresholdSignalCount: 3,
-} as const;
+/*
+ * Thresholds live in a database-free module (thresholds.ts) so pure code can import
+ * them without pulling in this engine's db dependency. They are imported at the top of
+ * this file for the rules below, and re-exported here so every existing
+ * `import { … } from "./engine"` keeps working unchanged.
+ */
+export { BLOCK_THRESHOLD, REVIEW_THRESHOLD, THRESHOLDS };
 
 export type RuleCode =
   | "VELOCITY_COUNT"
@@ -514,6 +488,27 @@ export async function gatherContext(input: {
  * Never throws. A telemetry failure must not stop a payment the engine allowed,
  * nor mask a block it decided on.
  */
+/**
+ * Persist a fraud alert opened from a customer's own report (see
+ * `customerReportAlert.ts`). Same table, same review workflow as engine-detected
+ * alerts, so a customer-reported fraud lands in the dedicated fraud queue rather
+ * than being handled as an ordinary support ticket.
+ *
+ * Never throws: failing to open the investigation must not fail the support case
+ * the customer is relying on. Returns the alert id, or null on failure.
+ */
+export async function recordCustomerReportAlert(
+  values: ReturnType<typeof buildCustomerReportAlert>,
+): Promise<number | null> {
+  try {
+    const [row] = await db.insert(fraudAlerts).values(values).returning({ id: fraudAlerts.id });
+    return row?.id ?? null;
+  } catch (e: any) {
+    console.error("[Fraud] Failed to record customer-report alert:", e?.message);
+    return null;
+  }
+}
+
 export async function recordAlert(a: Assessment): Promise<number | null> {
   if (a.decision === "ALLOW") return null;
   try {
