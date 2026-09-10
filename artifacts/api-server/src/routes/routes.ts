@@ -11222,6 +11222,11 @@ export async function registerRoutes(
       let feeType = "standard";
       let total = parsed;
       let ledgerTxId: number | null = null;
+      /*
+       * The ledger row's immutable UUID, captured so the receipt has a disclosure-free fallback
+       * reference when a transfer somehow has no `public_reference`. See `customerFacingRef`.
+       */
+      let ledgerRowReference: string | null = null;
       const transfer = await db.transaction(async (tx) => {
         // BINDING limit check — see the internal transfer route for why the
         // middleware pre-flight is not sufficient on its own. The limit applies
@@ -11314,8 +11319,9 @@ export async function registerRoutes(
           gatewayTransactionReference: transferLedgerReference(t.id),
           note: `Bank transfer to ${accountName} (${accountNumber}) — ${narration || ""}`,
           ...runningBalance(updated.balance, total, "DEBIT"),
-        }).returning({ id: transactions.id });
+        }).returning({ id: transactions.id, ref: transactions.walletTransactionReference });
         ledgerTxId = ledgerRow?.id ?? null;
+        ledgerRowReference = ledgerRow?.ref ? String(ledgerRow.ref) : null;
 
         return t;
       });
@@ -11564,6 +11570,34 @@ export async function registerRoutes(
         .catch(() => {});
 
       const externalRef = capturedExternalRef ?? `PP-XFER-${transfer.id}`;
+
+      /*
+       * ── THE REFERENCE THE CUSTOMER IS SHOWN ─────────────────────────────────
+       *
+       * `externalRef` is the wrong thing to put on a receipt, and this is the leak #493 was
+       * supposed to close. It falls back to `PP-XFER-<bank_transfers.id>` whenever the provider
+       * returns no reference of its own — which is every transfer 9PSB does not acknowledge — so
+       * the success screen printed `PP-XFER-6`, disclosing PulsePay's cumulative transfer count to
+       * the customer, and to the recipient's bank when it travels as the narration reference.
+       *
+       * #493 added `public_reference` and rewrote it into the transactions LIST response, so the
+       * detail screen already showed the right value. The receipt block built its own
+       * `reference: externalRef` and was missed — which is why one transfer showed `PP-XFER-6` on
+       * the success screen and `PP0BJDQ7JYRDRX` on the detail screen. One transfer must have one
+       * customer-facing reference, or the customer quoting it to support is quoting something
+       * support cannot find.
+       *
+       * `externalRef` is NOT removed: it stays the provider correlation key for requery and
+       * settlement, which is the job it is good at. It is simply no longer the thing shown to a
+       * person.
+       *
+       * The fallback chain is deliberate and ends at the ledger row's UUID rather than at
+       * `PP-XFER-<id>`: a random UUID is useless to a customer but discloses nothing, whereas the
+       * sequential id is exactly what must not be shown. A missing public reference is a defect to
+       * find in the logs, not a reason to reintroduce the leak.
+       */
+      const customerFacingRef =
+        transfer.publicReference ?? ledgerRowReference ?? null;
           return {
             /*
              * A transfer that did not happen is not a 200.
@@ -11615,7 +11649,7 @@ export async function registerRoutes(
                       "we are returning the amount to your balance."
                     : "Transfer initiated — we are confirming it with the receiving bank",
               receipt: {
-                reference: externalRef,
+                reference: customerFacingRef,
                 type: "Bank Transfer",
                 amount: parsed,
                 fee: TRANSFER_FEE,

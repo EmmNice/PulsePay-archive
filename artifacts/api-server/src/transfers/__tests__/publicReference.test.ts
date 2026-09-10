@@ -193,3 +193,112 @@ describe("the migration", () => {
     expect(ddl).not.toMatch(/md5\(|gen_random_uuid\(/);
   });
 });
+
+
+
+/**
+ * The internal join key never reaches a customer, and one transfer has one reference.
+ * ─────────────────────────────────────────────────────────────────────────────
+ * Reported from a live transfer: the success screen showed `Reference: PP-XFER-6` while the detail
+ * screen for the SAME transfer showed `PP0BJDQ7JYRDRX`. Three identifiers, two screens, and the one
+ * labelled "Reference" on the receipt was the internal sequential join key.
+ *
+ * This is the half of #493 that was missed. That change added `public_reference` and rewrote it into
+ * the transactions LIST response — so the detail screen was already right — but the transfer route's
+ * `receipt` block built its own `reference: externalRef`, which falls back to
+ * `PP-XFER-<bank_transfers.id>` whenever the provider returns no reference of its own. That is every
+ * transfer 9PSB does not acknowledge, so in practice the receipt disclosed PulsePay's cumulative
+ * transfer count to the customer and to the recipient's bank.
+ *
+ * Source-level, because the property is which VALUE is placed in a response field. A runtime test
+ * would need the provider stubbed and would still not prove the fallback is unreachable.
+ */
+describe("the receipt shows the customer-facing reference, not the join key", () => {
+  const routes = read("routes/routes.ts");
+  /** Comments quote the old code to explain it; only code can break the rule. */
+  const code = routes.replace(/\/\*[\s\S]*?\*\//g, " ").replace(/(^|[^:])\/\/.*$/gm, "$1");
+
+  it("no longer puts the provider/join reference on the receipt", () => {
+    // The exact expression that leaked.
+    expect(code).not.toMatch(/reference:\s*externalRef/);
+  });
+
+  it("puts the customer-facing reference there instead", () => {
+    expect(code).toMatch(/reference:\s*customerFacingRef/);
+  });
+
+  it("derives it from the transfer's public reference", () => {
+    expect(code).toMatch(/const customerFacingRef\s*=[\s\S]{0,120}transfer\.publicReference/);
+  });
+
+  it("falls back to the ledger UUID, never to PP-XFER-<id>", () => {
+    /*
+     * The fallback is the whole point. A random UUID is useless to a customer but discloses
+     * nothing; the sequential id is precisely what must not be shown. A missing public reference is
+     * a defect to find in the logs, not a reason to reintroduce the leak.
+     */
+    const at = code.indexOf("const customerFacingRef");
+    expect(at).toBeGreaterThan(-1);
+    const decl = code.slice(at, code.indexOf(";", at));
+    expect(decl).toContain("ledgerRowReference");
+    expect(decl, "the sequential id must not be a fallback").not.toMatch(/PP-XFER-/);
+  });
+
+  it("keeps externalRef for provider correlation, which is its actual job", () => {
+    /*
+     * It is not deleted. Requery and settlement match on the provider's reference, and
+     * `transferLedgerReference` is the join key for the statement line. The fix is that neither is
+     * shown to a person — not that they stop existing.
+     */
+    expect(code).toMatch(/const externalRef = capturedExternalRef \?\?/);
+  });
+
+  it("captures the ledger row's own reference to make the fallback possible", () => {
+    /*
+     * The insert returned only `id`, so there was nothing disclosure-free to fall back to.
+     *
+     * Asserted on the COMBINED shape, not on `ref: transactions.walletTransactionReference` alone.
+     * The internal-transfer route has its own `.returning({ ref: transactions.walletTransactionReference })`
+     * with no `id`, so the looser pattern matched THAT and passed while the external route's had
+     * been removed — a mutation survived on it. The two-field form appears only here.
+     */
+    expect(code).toMatch(
+      /\.returning\(\{\s*id:\s*transactions\.id,\s*ref:\s*transactions\.walletTransactionReference\s*\}\)/,
+    );
+  });
+});
+
+describe("the detail screen names the same reference the receipt does", () => {
+  const detail = fs.readFileSync(
+    path.join(__dirname, "..", "..", "..", "..", "pulsepay-mobile", "app", "transaction-detail.tsx"),
+    "utf8",
+  );
+  const code = detail
+    .replace(/\{\/\*[\s\S]*?\*\/\}/g, " ")
+    .replace(/\/\*[\s\S]*?\*\//g, " ")
+    .replace(/(^|[^:])\/\/.*$/gm, "$1");
+
+  it('no longer labels PulsePay\'s own reference "Gateway ref"', () => {
+    /*
+     * Since #493 that field carries PulsePay's customer-facing reference, not the provider's, so
+     * the label named the wrong party — and it sat next to a DIFFERENT value called "Reference".
+     */
+    expect(code).not.toContain('label="Gateway ref"');
+  });
+
+  it('gives the customer-facing reference the name "Reference"', () => {
+    const at = code.indexOf("tx.gatewayTransactionReference &&");
+    expect(at).toBeGreaterThan(-1);
+    expect(code.slice(at, at + 240)).toContain('label="Reference"');
+  });
+
+  it("keeps the ledger UUID, but only claims the name when nothing else can", () => {
+    /*
+     * A transaction predating `public_reference` must not lose its only identifier, so the UUID
+     * still takes the name when there is no customer-facing reference to take it.
+     */
+    expect(code).toMatch(
+      /label=\{tx\.gatewayTransactionReference \? 'Transaction ID' : 'Reference'\}/,
+    );
+  });
+});
