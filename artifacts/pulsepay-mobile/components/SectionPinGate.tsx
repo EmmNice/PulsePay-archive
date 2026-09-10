@@ -6,6 +6,7 @@ import { useCardSession } from '@/context/CardSessionContext';
 import { PinStepUp } from '@/components/PinStepUp';
 import { api } from '@/lib/api';
 import { attemptBiometricUnlock, checkBiometricAvailability } from '@/lib/appLock';
+import { shouldAutoPromptBiometric } from '@/lib/cardGateLogic';
 import { useColors } from '@/hooks/useColors';
 import { toUserMessage } from '@/lib/errors';
 
@@ -110,7 +111,7 @@ export function SectionPinGate({
    * to outlive this gate losing focus to a card-detail modal, which is exactly the event the
    * old local `useState` + `useFocusEffect` re-lock could not survive.
    */
-  const { unlocked, unlock } = useCardSession();
+  const { unlocked, unlock, insideSection } = useCardSession();
 
   const colors = useColors();
 
@@ -189,8 +190,27 @@ export function SectionPinGate({
    */
   const gated = hasPin && !unlocked;
 
+  /*
+   * ── THE AUTO-PROMPT ONLY FIRES WHILE THE SECTION IS ACTUALLY ON SCREEN ──────────
+   *
+   * `insideSection` is the fix for a reported bug: the fingerprint sheet appeared on Home after
+   * leaving Cards. This gate lives inside the Cards TAB, which never unmounts — so it stays mounted
+   * behind Home. On the Cards → Home transition, `CardSessionContext` re-locks (so `gated` is true
+   * again) and `useScreenInstance` remounts this gate to clear stale card state (so `autoPrompted`
+   * resets to false). A mount effect guarded only on `gated` then fired the OS sheet over Home.
+   *
+   * The prompt now also requires the card section to be the CURRENT route. So:
+   *   - entering Cards prompts (gated, insideSection, first mount);
+   *   - leaving to Home does NOT (insideSection is false, even though gated and freshly remounted);
+   *   - returning to Cards prompts again — `insideSection` is in the dependency array, so the
+   *     effect re-runs when it flips false → true, on the still-mounted gate whose `autoPrompted`
+   *     was cleared by the remount that happened on the way out.
+   *
+   * The sync guard skips the device probe entirely when off-section; `shouldAutoPromptBiometric`
+   * is the single decision, tested in `lib/__tests__/cardGateReprompt.test.ts`.
+   */
   useEffect(() => {
-    if (!gated) return;
+    if (!gated || !insideSection) return;
     let cancelled = false;
     void (async () => {
       const availability = await checkBiometricAvailability();
@@ -200,7 +220,14 @@ export function SectionPinGate({
           ? { available: true, kind: availability.kind }
           : { available: false },
       );
-      if (availability.available && !autoPrompted.current) {
+      if (
+        shouldAutoPromptBiometric({
+          gated,
+          insideSection,
+          biometricAvailable: availability.available,
+          alreadyPromptedThisMount: autoPrompted.current,
+        })
+      ) {
         autoPrompted.current = true;
         await runBiometric();
       }
@@ -208,7 +235,7 @@ export function SectionPinGate({
     return () => {
       cancelled = true;
     };
-  }, [gated, runBiometric]);
+  }, [gated, insideSection, runBiometric]);
 
   const submit = async (pin: string) => {
     setBusy(true);

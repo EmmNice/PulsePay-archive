@@ -361,7 +361,13 @@ describe('the four surfaces that persist on purpose are exempt', () => {
      */
     const ctx = codeOnly(read('context/CardSessionContext.tsx'));
     expect(ctx).toContain('usePathname');
-    expect(ctx).toMatch(/if \(!isCardSectionRoute\(pathname\)\) lock\(\)/);
+    /*
+     * Still route-driven via `isCardSectionRoute`, now read once into `insideSection` and used for
+     * both the re-lock and the value the gate consults to decide whether to auto-prompt. The
+     * predicate is unchanged; only the plumbing was factored.
+     */
+    expect(ctx).toContain('const insideSection = isCardSectionRoute(pathname);');
+    expect(ctx).toMatch(/if \(!insideSection\) lock\(\)/);
     const gate = codeOnly(read('components/SectionPinGate.tsx'));
     expect(gate).not.toContain('useFocusEffect');
     expect(gate, 'the gate must not own the unlock').not.toContain('setUnlocked');

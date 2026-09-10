@@ -84,6 +84,18 @@ interface CardSession {
   unlock: () => void;
   /** End the session. Called on leaving the section and on the app backgrounding. */
   lock: () => void;
+  /**
+   * Whether the CURRENT route is inside the card section.
+   *
+   * Added to fix a reported bug: the biometric sheet appeared on Home after leaving Cards. The
+   * Cards tab never unmounts, so its gate stays mounted behind Home; when the route leaves the
+   * section this provider re-locks (below) AND `useScreenInstance` remounts the gate, and the
+   * fresh gate would auto-fire the sheet even though no card screen is on screen. The gate now
+   * gates that prompt on this flag, so it only fires while the section is actually the route —
+   * and re-fires when the customer genuinely returns. Derived from the pathname, so it is exactly
+   * as current as the route.
+   */
+  insideSection: boolean;
 }
 
 const CardSessionContext = createContext<CardSession | null>(null);
@@ -106,9 +118,11 @@ export function CardSessionProvider({ children }: { children: React.ReactNode })
    * out of a `setState` to the same value, so there is no render cost to the common case of
    * simply being somewhere else in the app.
    */
+  const insideSection = isCardSectionRoute(pathname);
+
   useEffect(() => {
-    if (!isCardSectionRoute(pathname)) lock();
-  }, [pathname, lock]);
+    if (!insideSection) lock();
+  }, [insideSection, lock]);
 
   /*
    * Re-lock when the app leaves the foreground.
@@ -127,7 +141,7 @@ export function CardSessionProvider({ children }: { children: React.ReactNode })
   }, [lock]);
 
   return (
-    <CardSessionContext.Provider value={{ unlocked, unlock, lock }}>
+    <CardSessionContext.Provider value={{ unlocked, unlock, lock, insideSection }}>
       {children}
     </CardSessionContext.Provider>
   );
