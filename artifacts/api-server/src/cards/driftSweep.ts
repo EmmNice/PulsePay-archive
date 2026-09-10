@@ -39,7 +39,28 @@ export interface DriftSweepSummary {
  * return money to the wallet rather than to the card. Including either manufactures drift on
  * every card that has ever paid a fee.
  */
-async function ledgerFigures(cardId: string): Promise<{
+/**
+ * What this card's own movement history implies, in the card's currency.
+ *
+ * ## `reversed_at IS NULL` is load-bearing
+ *
+ * A REVERSED row is no longer part of the history, and that clause was missing — which made the
+ * reversal machinery and this detector disagree about the same ledger. `computeUnbackedRefund`
+ * excludes rows carrying `reversed_at`; this query counted them.
+ *
+ * So on 2026-09-10 the approved ₦2,998 reversal stamped rows 28–32, bringing the naira card's
+ * real position to ₦1 stored against ₦1 at the issuer, and this sweep went on reporting a ₦2,998
+ * discrepancy for a card that no longer had one. A detector that keeps reporting a resolved
+ * incident is worse than one that misses it: operators learn to close its findings unread.
+ *
+ * ## Exported for its own test
+ *
+ * The alternative was reaching it through `sweepCardBalanceDrift`, which reads every
+ * provider-backed card from the issuer — so testing one SQL clause would have meant standing up a
+ * provider mock. This clause decides whether an approved reversal actually closes a finding, so
+ * it gets a direct test: `__tests__/driftSweepLedger.db.test.ts`.
+ */
+export async function ledgerFigures(cardId: string): Promise<{
   ledgerBalance: number;
   feeTotal: number;
   ids: number[];
@@ -57,6 +78,7 @@ async function ledgerFigures(cardId: string): Promise<{
       COALESCE(ARRAY_AGG(id ORDER BY id DESC) FILTER (WHERE type <> 'FEE'), '{}') AS ids
     FROM card_transactions
     WHERE card_id = ${cardId} AND status = 'SUCCESS'
+      AND reversed_at IS NULL
   `);
   const row = rows[0];
   return {
