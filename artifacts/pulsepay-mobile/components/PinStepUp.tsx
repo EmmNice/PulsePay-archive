@@ -1,9 +1,10 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React from 'react';
 import { ActivityIndicator, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
 import { useScreenLayout } from '@/hooks/useScreenLayout';
 import { SHEET_BOTTOM_BREATHING_ROOM } from '@/lib/layout';
+import { usePinDigits } from '@/hooks/usePinDigits';
 import { PinKeypad, PinPromptHeader } from '@/components/PinKeypad';
 import { ProcessingOverlay } from '@/components/ProcessingOverlay';
 import { useTxnBiometricStepUp, type TxnBiometricScope } from '@/hooks/useTxnBiometricStepUp';
@@ -209,49 +210,16 @@ export function PinStepUp({
   const { tabBarClearance, bottomPad } = useScreenLayout();
 
   /*
-   * The digits live here now, because `PinKeypad` is controlled where `PinPad` was not.
+   * The digits live here, because `PinKeypad` is controlled: the caller's `error` prop is what
+   * tells us a PIN was rejected, so clearing the boxes is this component's business.
    *
-   * That is the better arrangement anyway: the caller's `error` prop is what tells us a PIN
-   * was rejected, and clearing the dots is this component's business rather than something
-   * hidden inside the input.
+   * The rule about WHEN to clear was written out here, and again in `CheckoutSheet`, and a third
+   * time — wrongly — in `PinSheet`. It now lives in `usePinDigits` and that hook carries the full
+   * history: keyed on the attempt rather than on the error string, because a wrong PIN is one
+   * constant sentence and `[error]` alone leaves four filled boxes on the second try, which reads
+   * as the app hanging.
    */
-  const [pin, setPin] = useState('');
-
-  /*
-   * A rejected PIN empties the boxes, so the next attempt starts clean rather than requiring four
-   * deletes. `PinPad` did this internally; keeping the behaviour is deliberate — losing it would be a
-   * regression dressed as a refactor.
-   *
-   * ── KEYED ON THE ATTEMPT, NOT ON THE MESSAGE ────────────────────────────────────
-   *
-   * This was `useEffect(() => { if (error) setPin(''); }, [error])`, which cleared the boxes only
-   * when the error STRING changed. For a wrong PIN it does not: `describePinOutcome` resolves
-   * `WRONG_PIN` through `CODE_MESSAGES`, the same constant sentence every time.
-   *
-   * So the second consecutive wrong PIN left four filled boxes on screen with `pin` still four
-   * digits long — and `PinKeypad` refuses further input at `PIN_LENGTH`. Every key press did
-   * nothing: the customer could not retry, could not see why, and had no reason to guess that four
-   * presses of the delete key stood between them and a second attempt. It looks like the app has
-   * hung, which is how it gets reported.
-   *
-   * `CheckoutSheet` was fixed for exactly this and documents it; this prompt kept the bug because
-   * the two were separate implementations. Consolidating them is what surfaced it.
-   *
-   * `loading` rising marks a new attempt, and the first render after it falls with an error still
-   * set is the failure. The ref starts false so an error raised without any request going out — a
-   * client-side guard, say — still clears.
-   */
-  const handledFailure = useRef(false);
-
-  useEffect(() => {
-    if (loading) handledFailure.current = false;
-  }, [loading]);
-
-  useEffect(() => {
-    if (loading || !error || handledFailure.current) return;
-    handledFailure.current = true;
-    setPin('');
-  }, [loading, error]);
+  const { pin, setPin } = usePinDigits({ busy: loading, error });
 
   const biometric = useTxnBiometricStepUp(
     biometricScope ?? 'transfer',

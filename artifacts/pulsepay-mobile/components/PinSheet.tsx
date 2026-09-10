@@ -1,9 +1,10 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect } from 'react';
 import { Modal, Pressable, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { Feather } from '@expo/vector-icons';
 
 import { useColors } from '@/hooks/useColors';
 import { useScreenLayout } from '@/hooks/useScreenLayout';
+import { usePinDigits } from '@/hooks/usePinDigits';
 import { PinKeypad } from './PinKeypad';
 
 /**
@@ -76,19 +77,26 @@ export function PinSheet({
   /*
    * The digits, owned here so the keypad can be a pure display.
    *
-   * Cleared when the sheet opens and whenever a PIN is REJECTED — those are the two moments
-   * retyping is right. Not cleared on every `error` change, because a transport failure leaves
-   * the entered PIN valid and wiping it would make the customer type it again for no reason.
+   * ── THIS SHEET HAD THE DEAD END ──────────────────────────────────────────────
+   *
+   * The rejection clear used to be `useEffect(() => { if (error) setPin(''); }, [error])`, which
+   * is the exact bug `CheckoutSheet` and then `PinStepUp` were both fixed for and which this
+   * third copy kept: a wrong PIN resolves to one constant sentence, so on the SECOND consecutive
+   * wrong PIN the string does not change, the effect does not run, and four filled boxes sit
+   * there refusing input. Enabling face unlock hung where paying for airtime did not.
+   *
+   * `usePinDigits` keys it on the attempt instead, and is now the only implementation of the
+   * rule. The reasoning is in that hook.
    */
-  const [pin, setPin] = useState('');
+  const { pin, setPin, reset } = usePinDigits({ busy: loading, error });
 
   useEffect(() => {
-    if (visible) setPin('');
-  }, [visible]);
-
-  useEffect(() => {
-    if (error) setPin('');
-  }, [error]);
+    /*
+     * Opening starts clean AND re-arms, so a rejection handled just before the sheet closed
+     * cannot swallow the reaction to the next one.
+     */
+    if (visible) reset();
+  }, [visible, reset]);
 
   return (
     <Modal

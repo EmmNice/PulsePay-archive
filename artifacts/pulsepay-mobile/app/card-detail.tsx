@@ -1045,9 +1045,16 @@ export default function CardDetailScreen() {
    * in sync with `setMode`, and forgetting it would silently restore the old top-aligned layout on
    * one screen — which is precisely how this defect survived five fixes.
    *
-   * The card-PIN CHOOSING steps are deliberately excluded. They are a form field, not an
-   * authorisation: the customer is picking a secret, not approving a debit, and `PinPad` is the
-   * right control for that. Only the step that asks for the transaction PIN becomes a sheet.
+   * The card-PIN CHOOSING steps are deliberately excluded, and the reason has changed. It used to
+   * be that they were a form field rather than an authorisation — the customer picking a secret, not
+   * approving a debit — which was also the argument for `PinPad` raising the OS keyboard there. That
+   * argument is gone: `PinPad` now draws the same keypad as every other prompt, on the instruction
+   * *"use the keyboard thats on transfer the normal key"*.
+   *
+   * What remains is a layout distinction. The anchored, bottom-sheet presentation belongs to the
+   * step that AUTHORISES, which is a modal moment with nothing else to do on the screen. The
+   * choosing steps sit in the normal scrollable page alongside the line explaining which of the two
+   * PINs is being set, and the ScrollView is what keeps the now much taller keypad reachable.
    */
   const isPinStep =
     mode.endsWith('-pin') && !(mode === 'card-pin' && cardPinStep !== 'authorise');

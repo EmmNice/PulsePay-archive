@@ -14,12 +14,20 @@
  *
  * ## Two near misses that prove the mechanism
  *
- *   - `PinPad` has the same `if (error) setPin('')` shape and does NOT have the bug, because its
- *     dependency array also carries `loading`, which changes on every attempt.
+ *   - `PinPad` had the same `if (error) setPin('')` shape and did NOT have the bug, because its
+ *     dependency array also carried `loading`, which changes on every attempt.
  *   - `broadband.tsx` was the only bill screen that appended "2 tries left" to the sentence, so
  *     its message differed each time — and broadband was the only one that never locked up.
  *
  * Both worked by accident. The fix keys on the attempt itself so neither accident is load-bearing.
+ *
+ * ## And the copy that was never checked
+ *
+ * The rule was then written a third time, in `PinSheet`, in the broken `[error]` form — so enabling
+ * face unlock had the dead end while paying for airtime did not. It survived because the assertions
+ * below named the two files that had been REPORTED rather than the rule, and no test had ever looked
+ * at the third. It now lives once, in `hooks/usePinDigits.ts`, and these tests enumerate every
+ * prompt that consumes it.
  *
  * ## And a haptic that lied
  *
@@ -51,32 +59,64 @@ const SHEET = code('components/CheckoutSheet.tsx');
 /** The shared keypad, which owns key handling and its haptics for every prompt. */
 const KEYPAD = code('components/PinKeypad.tsx');
 
-describe('the sheet reacts to the attempt, not to the wording', () => {
-  it('no longer clears the PIN from an effect that watches only the message', () => {
+/** The one implementation of the clear-on-rejection rule, lifted out of the four copies. */
+const HOOK = code('hooks/usePinDigits.ts');
+
+describe('the rule reacts to the attempt, not to the wording', () => {
+  it('does not clear the PIN from an effect that watches only the message', () => {
     /*
      * The precise shape of the bug. A dependency array of `[error]` alone cannot distinguish
      * "same failure again" from "no new failure", and for a wrong PIN those are the same string.
      */
-    expect(SHEET).not.toMatch(/if \(error\) setPin\(''\);\s*\}, \[error\]\)/);
+    expect(HOOK).not.toMatch(/if \(error\) setPin\(''\);\s*\}, \[error\]\)/);
   });
 
   it('watches the in-flight flag alongside the message', () => {
-    // `processing` rising is what marks a new attempt; its fall with an error present is a failure.
-    expect(SHEET).toMatch(/\}, \[processing, error\]\)/);
+    // `busy` rising is what marks a new attempt; its fall with an error present is a failure.
+    expect(HOOK).toMatch(/\}, \[busy, error\]\)/);
   });
 
   it('guards on a ref so one attempt produces exactly one reaction', () => {
-    expect(SHEET).toMatch(/handledFailure/);
-    expect(SHEET).toMatch(/handledFailure\.current = true;/);
-    // Rearmed when a new attempt starts, otherwise only the first failure per sheet would react.
-    expect(SHEET).toMatch(/if \(processing\) handledFailure\.current = false;/);
+    expect(HOOK).toMatch(/handledFailure/);
+    expect(HOOK).toMatch(/handledFailure\.current = true;/);
+    // Rearmed when a new attempt starts, otherwise only the first failure per mount would react.
+    expect(HOOK).toMatch(/if \(busy\) handledFailure\.current = false;/);
   });
 
   it('empties the boxes on failure, which is what the keypad reacts to', () => {
-    const effect = SHEET.slice(
-      SHEET.indexOf('if (processing || !error || handledFailure.current) return;'),
+    const effect = HOOK.slice(
+      HOOK.indexOf('if (busy || !error || handledFailure.current) return;'),
     ).slice(0, 400);
     expect(effect).toMatch(/setPin\(''\)/);
+  });
+
+  it('re-arms on an explicit reset, so a reopened prompt still reacts', () => {
+    /*
+     * `CheckoutSheet` needs this on dismissal: without re-arming, a failure handled just before the
+     * sheet closed would suppress the reaction to the next one, and a sheet reopened after a wrong
+     * PIN would take a second wrong PIN in silence.
+     */
+    const reset = HOOK.slice(HOOK.indexOf('const reset = useCallback('));
+    expect(reset).not.toBe('');
+    expect(reset.slice(0, 200)).toMatch(/setPin\(''\)/);
+    expect(reset.slice(0, 200)).toMatch(/handledFailure\.current = false;/);
+    expect(code('components/CheckoutSheet.tsx')).toMatch(/if \(!visible\)/);
+  });
+
+  it('is the only implementation, so no prompt can carry a stale variant', () => {
+    /*
+     * The property that replaces "these two files look alike". Three copies existed, one of them
+     * (`PinSheet`) was wrong, and the wrong one was the one no assertion had ever looked at.
+     */
+    for (const rel of [
+      'components/CheckoutSheet.tsx',
+      'components/PinStepUp.tsx',
+      'components/PinSheet.tsx',
+      'components/PinPad.tsx',
+    ] as const) {
+      expect(code(rel), `${rel} re-implements the rejection guard`).not.toMatch(/handledFailure/);
+      expect(code(rel), `${rel} does not use the shared rule`).toMatch(/usePinDigits\(\{/);
+    }
   });
 
   it('does not buzz as well as the keypad, because one rejection is one buzz', () => {
@@ -115,17 +155,32 @@ describe('the keypad reacts to the attempt too, not to the wording', () => {
     expect(KEYPAD).toMatch(/if \(!error \|\| !wasFull \|\| value\.length !== 0\) return;/);
   });
 
-  it('and the step-up prompt clears per attempt, so a second wrong PIN is not a lockout', () => {
+  it('and every prompt gets the per-attempt clear, so a second wrong PIN is never a lockout', () => {
     /*
      * `PinStepUp` kept the exact bug `CheckoutSheet` had already been fixed for — `if (error)
      * setPin('')` on `[error]` — because they were separate implementations. A second consecutive
      * wrong PIN left four filled boxes and a keypad that refuses input at PIN_LENGTH: every press did
      * nothing, which reads as the app hanging.
+     *
+     * `PinSheet` then turned out to still have it, unnoticed, because the assertions here named the
+     * two files that had been reported rather than the rule itself. Enumerating the callers is the
+     * fix: a prompt cannot be forgotten if the list is what is checked.
      */
-    const stepUp = code('components/PinStepUp.tsx');
-    expect(stepUp).not.toMatch(/if \(error\) setPin\(''\);\s*\}, \[error\]\)/);
-    expect(stepUp).toMatch(/if \(loading\) handledFailure\.current = false;/);
-    expect(stepUp).toMatch(/if \(loading \|\| !error \|\| handledFailure\.current\) return;/);
+    for (const rel of [
+      'components/PinStepUp.tsx',
+      'components/CheckoutSheet.tsx',
+      'components/PinSheet.tsx',
+      'components/PinPad.tsx',
+    ] as const) {
+      const src = code(rel);
+      expect(src, `${rel} clears on the message`).not.toMatch(
+        /if \(error\) setPin\(''\);\s*\}, \[error\]\)/,
+      );
+      /* The busy flag is passed in, which is what makes the clear per-attempt. */
+      expect(src, `${rel} does not hand the hook an in-flight flag`).toMatch(
+        /usePinDigits\(\{ busy: \w+, error \}\)/,
+      );
+    }
   });
 });
 

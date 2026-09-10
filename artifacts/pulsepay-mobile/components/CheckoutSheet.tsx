@@ -14,6 +14,7 @@ import { router } from 'expo-router';
 import { Feather } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useColors } from '@/hooks/useColors';
+import { usePinDigits } from '@/hooks/usePinDigits';
 import { SHEET_BOTTOM_BREATHING_ROOM } from '@/lib/layout';
 import { Button } from '@/components/Button';
 import { PinKeypad, PinPromptHeader, PIN_LENGTH as SHARED_PIN_LENGTH } from '@/components/PinKeypad';
@@ -176,7 +177,20 @@ export function CheckoutSheet({
   const insets = useSafeAreaInsets();
 
   const [mode, setMode] = useState<'review' | 'pin'>('review');
-  const [pin, setPin] = useState('');
+
+  /*
+   * The digits, and the rule about clearing them on a rejected attempt.
+   *
+   * That rule used to be written out here at length — this sheet is where the "second wrong PIN
+   * freezes the keypad" bug was first found and fixed. It was then found again, verbatim, in
+   * `PinStepUp`, and a third time in `PinSheet`. It lives in `usePinDigits` now, which carries the
+   * history and the reasoning; keeping a fourth copy is what kept re-creating the defect.
+   *
+   * Still load-bearing for the feedback, not just tidy-up: `PinKeypad` recognises a rejection as a
+   * full PIN collapsing to an empty one while an error shows, so the clear is what triggers the
+   * shake and the error buzz.
+   */
+  const { pin, setPin, reset } = usePinDigits({ busy: processing, error });
 
   /*
    * The instant discount, for DISPLAY.
@@ -262,13 +276,6 @@ export function CheckoutSheet({
   const anim = useRef(new Animated.Value(0)).current;
   /** Drives the processing ring's rotation. Separate from the sheet's entrance. */
   const spin = useRef(new Animated.Value(0)).current;
-  /**
-   * Whether this authorisation attempt's failure has already been reacted to.
-   *
-   * A ref rather than state because reacting must not itself cause a render, and because it is
-   * read in the same effect that sets it. See the two effects below the reset.
-   */
-  const handledFailure = useRef(false);
 
   useEffect(() => {
     Animated.timing(anim, {
@@ -287,52 +294,13 @@ export function CheckoutSheet({
   useEffect(() => {
     if (!visible) {
       setMode('review');
-      setPin('');
-      // Otherwise a failure handled just before dismissal would suppress the next one's reaction.
-      handledFailure.current = false;
+      /*
+       * `reset` rather than `setPin('')`: it also re-arms the rejection guard, because otherwise a
+       * failure handled just before dismissal would suppress the reaction to the next one.
+       */
+      reset();
     }
-  }, [visible]);
-
-  /*
-   * ── A REJECTED PIN, EVERY TIME AND NOT JUST THE FIRST ──────────────────────
-   *
-   * This was `useEffect(() => { if (error) setPin(''); }, [error])`, which cleared the boxes only
-   * when the error STRING changed. For a wrong PIN it does not: `describePinOutcome` resolves
-   * `WRONG_PIN` through `CODE_MESSAGES`, which is the same constant sentence on every attempt.
-   *
-   * So the second consecutive wrong PIN left four filled boxes on screen with `pin` still four
-   * digits long — and `handleKey` refuses input at `PIN_LENGTH`. Every key press did nothing. The
-   * customer could not retry, could not see why, and had no reason to guess that four presses of
-   * the delete key were what stood between them and a second attempt. Reported as the sheet
-   * hanging, which is exactly what it looks like.
-   *
-   * The one screen this never affected is broadband, which appends "2 tries left" to the sentence
-   * and therefore changed the string on every attempt. That accident is the proof of the mechanism.
-   *
-   * Keyed on the ATTEMPT rather than on the message, so it cannot depend on the copy again:
-   * `processing` rising marks a new attempt, and the first render after it falls with an error is
-   * the failure. It also covers an error raised without any request going out, because the ref
-   * starts false.
-   */
-  useEffect(() => {
-    if (processing) handledFailure.current = false;
-  }, [processing]);
-
-  useEffect(() => {
-    if (processing || !error || handledFailure.current) return;
-    handledFailure.current = true;
-    /*
-     * Clearing the digits here is what TRIGGERS the shake and the error buzz, which now live in
-     * `PinKeypad`: a full PIN collapsing to an empty one while an error is showing is how the keypad
-     * recognises a rejected attempt. So this line is load-bearing for the feedback, not just tidy-up.
-     *
-     * The `Haptics.notificationAsync(Error)` that used to follow it is gone — the keypad fires it,
-     * and leaving both in place buzzed twice for one rejection. Its rationale is preserved where the
-     * private keypad was deleted: the buzz that was REMOVED was a Success notification on the fourth
-     * keystroke, which told the customer's hand a payment had completed before anything was sent.
-     */
-    setPin('');
-  }, [processing, error]);
+  }, [visible, reset]);
 
   /*
    * Leave the keypad if the payment stops being affordable while it is open.
