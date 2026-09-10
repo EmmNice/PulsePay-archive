@@ -107,6 +107,10 @@ beforeAll(async () => {
       created_at               timestamp NOT NULL DEFAULT now(),
       refund_status            text,
       refund_reason            text,
+      -- Mirrors the model: drizzle SELECTs every column, so a column in the schema and
+      -- absent here fails every query in this file with "column does not exist".
+      refund_requested_by      varchar,
+      refund_requested_at      timestamp,
       refund_actioned_by       text,
       refund_actioned_at       timestamp,
       -- The customer-facing reference, and the structural link from a refund to its transfer.

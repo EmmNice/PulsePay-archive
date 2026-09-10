@@ -102,6 +102,10 @@ beforeAll(async () => {
       gateway_reference text,
       refund_status text,
       refund_reason text,
+      -- Mirrors the model: drizzle SELECTs every column, so a column in the schema and
+      -- absent here fails every query in this file with "column does not exist".
+      refund_requested_by varchar,
+      refund_requested_at timestamp,
       refund_actioned_by varchar,
       refund_actioned_at timestamp,
       -- Mirrors the model: drizzle SELECTs every declared column, so a short table fails reads

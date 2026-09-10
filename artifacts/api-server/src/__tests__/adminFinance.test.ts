@@ -74,6 +74,7 @@ beforeAll(async () => {
       id serial PRIMARY KEY, user_id text, wallet_id integer,
       amount numeric(10,2) NOT NULL, fee numeric(10,2) NOT NULL DEFAULT 0,
       status text NOT NULL DEFAULT 'pending', refund_status text,
+      refund_requested_by varchar, refund_requested_at timestamp,
       created_at timestamp DEFAULT now()
     );
     CREATE TABLE platform_revenue (

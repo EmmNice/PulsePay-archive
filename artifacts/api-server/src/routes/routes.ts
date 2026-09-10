@@ -5349,6 +5349,13 @@ export async function registerRoutes(
   app.post("/api/admin/transfers/:id/requery", isAuthenticated, isAdminMiddleware, isFinanceAdminMiddleware, async (req: any, res) => {
     try {
       const id = Number(req.params.id);
+      /*
+       * The admin asking. Recorded onto the refund request so `approveTransferRefund` can refuse
+       * a self-approval — see `refundRequestedBy`. Without it this route would keep producing
+       * refund requests with no requester, which read as system-initiated and are approvable by
+       * anyone, including whoever raised them.
+       */
+      const requestingAdminId = getUserId(req);
       const [t] = await db.select().from(bankTransfers).where(eq(bankTransfers.id, id));
       if (!t) { res.status(404).json({ message: "Transfer not found" }); return; }
       if (t.status !== "pending") {
@@ -5386,7 +5393,7 @@ export async function registerRoutes(
           { res.json({ outcome: "completed", message: "Provider confirmed success — marked completed." }); return; }
         }
         if (providerReachable && (providerStatus === "FAILED" || providerStatus === "REVERSED")) {
-          const r = await storage.flagTransferForRefund(id, "Provider reported failure (confirmed by admin requery).");
+          const r = await storage.flagTransferForRefund(id, "Provider reported failure (confirmed by admin requery).", requestingAdminId);
           await auditLog(req, "TRANSFER_REQUERY_FLAG_REFUND", "transfer", String(id), {});
           { res.json({ outcome: "refund_requested", message: r ? "Provider reported failure — flagged for refund approval." : "Already resolved." }); return; }
         }
@@ -5395,7 +5402,7 @@ export async function registerRoutes(
         }
         // Not reachable / no provider record. Only an explicit admin override may flag a refund.
         if (req.body?.forceReverse === true) {
-          const r = await storage.flagTransferForRefund(id, "Flagged by admin — provider had no record of the payout.");
+          const r = await storage.flagTransferForRefund(id, "Flagged by admin — provider had no record of the payout.", requestingAdminId);
           await auditLog(req, "TRANSFER_MANUAL_FLAG_REFUND", "transfer", String(id), {});
           { res.json({ outcome: "refund_requested", message: r ? "Flagged for refund approval." : "Already resolved." }); return; }
         }
@@ -5404,7 +5411,7 @@ export async function registerRoutes(
 
       // Provider disabled (dev/manual mode): flag for approval on request. Still no auto-credit.
       if (req.body?.forceReverse === true) {
-        const r = await storage.flagTransferForRefund(id, "Flagged by admin (provider disabled).");
+        const r = await storage.flagTransferForRefund(id, "Flagged by admin (provider disabled).", requestingAdminId);
         await auditLog(req, "TRANSFER_MANUAL_FLAG_REFUND", "transfer", String(id), {});
         { res.json({ outcome: "refund_requested", message: r ? "Flagged for refund approval." : "Already resolved." }); return; }
       }
@@ -5415,7 +5422,7 @@ export async function registerRoutes(
   });
 
   // Admin: list transfers awaiting a refund decision.
-  app.get("/api/admin/refunds/pending", isAuthenticated, isAdminMiddleware, async (_req: any, res) => {
+  app.get("/api/admin/refunds/pending", isAuthenticated, isAdminMiddleware, requirePermission("refunds.read"), async (_req: any, res) => {
     try {
       res.json((await storage.getPendingRefunds()).map(maskAdminTransfer));
     } catch (e: any) {
@@ -5425,7 +5432,7 @@ export async function registerRoutes(
 
   // Admin APPROVES a refund → the ONLY path that credits a wallet for a failed transfer.
   // Requires finance-admin authority and is idempotent (cannot double-credit).
-  app.post("/api/admin/transfers/:id/approve-refund", isAuthenticated, isAdminMiddleware, isFinanceAdminMiddleware, async (req: any, res) => {
+  app.post("/api/admin/transfers/:id/approve-refund", isAuthenticated, isAdminMiddleware, isFinanceAdminMiddleware, requirePermission("refunds.approve"), async (req: any, res) => {
     try {
       const id = Number(req.params.id);
       const adminId = getUserId(req);
@@ -5434,6 +5441,21 @@ export async function registerRoutes(
       await auditLog(req, "TRANSFER_REFUND_APPROVED", "transfer", String(id), { refunded: r.refunded });
       res.json({ success: true, refunded: r.refunded, message: `Refund of ₦${r.refunded.toLocaleString("en-NG")} credited to the customer.` });
     } catch (e: any) {
+      /*
+       * A refused self-approval is an authorisation outcome, not a server fault. Reported 403 with
+       * a distinct code so the console can say what is actually required — a second authorised
+       * admin — rather than showing "something went wrong" for a control working exactly as
+       * designed. `internalError` would also log it as an exception and page somebody.
+       */
+      if (e?.message === "REFUND_SELF_APPROVAL") {
+        res.status(403).json({
+          code: "REFUND_SELF_APPROVAL",
+          message:
+            "You requested this refund, so you cannot approve it. A second authorised admin must " +
+            "approve it.",
+        });
+        return;
+      }
       internalError(res, e, "Failed to approve refund");
     }
   });
@@ -5600,7 +5622,7 @@ export async function registerRoutes(
   });
 
   // Admin REJECTS a refund request → no money moves.
-  app.post("/api/admin/transfers/:id/reject-refund", isAuthenticated, isAdminMiddleware, isFinanceAdminMiddleware, async (req: any, res) => {
+  app.post("/api/admin/transfers/:id/reject-refund", isAuthenticated, isAdminMiddleware, isFinanceAdminMiddleware, requirePermission("refunds.approve"), async (req: any, res) => {
     try {
       const id = Number(req.params.id);
       const adminId = getUserId(req);

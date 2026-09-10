@@ -58,6 +58,29 @@ export const TRANSFER_REFERENCE_DDL: string[] = [
    */
   `ALTER TABLE bank_transfers ADD COLUMN IF NOT EXISTS refund_transaction_id integer`,
 
+  /*
+   * ── WHO ASKED FOR THE REFUND ────────────────────────────────────────────────
+   *
+   * `refund_actioned_by` records who APPROVED. Nothing recorded who REQUESTED, so
+   * "the approver must not be the requester" was not merely unenforced — it was
+   * unenforceable, because the information did not exist.
+   *
+   * That mattered most on one specific path. `POST /api/admin/transfers/:id/requery` lets an
+   * admin send `{ forceReverse: true }` to flag a refund for a transfer THE PROVIDER HAS NO
+   * RECORD OF — deliberately, because sometimes that is the right call. But the same admin could
+   * then approve their own flag, so one person could originate and authorise a payout against a
+   * transfer no provider ever confirmed had failed. That is the exact shape of self-authorised
+   * money movement four-eyes exists to prevent.
+   *
+   * NULL means SYSTEM-INITIATED — the reconciler cron, the transfer route on a confirmed provider
+   * failure, or a 9PSB reversal webhook. Those have no human requester, so any authorised approver
+   * may approve them: there is nobody to separate the approver from, and refusing would strand
+   * every automatically-detected failed transfer. The separation rule bites precisely when a
+   * HUMAN asked, which is when it means something.
+   */
+  `ALTER TABLE bank_transfers ADD COLUMN IF NOT EXISTS refund_requested_by varchar`,
+  `ALTER TABLE bank_transfers ADD COLUMN IF NOT EXISTS refund_requested_at timestamp`,
+
   `CREATE UNIQUE INDEX IF NOT EXISTS bank_transfers_public_reference_key
      ON bank_transfers (public_reference)
      WHERE public_reference IS NOT NULL`,
