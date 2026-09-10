@@ -210,8 +210,32 @@ export default function TransactionDetailScreen() {
 
           {/* Amount */}
           <View style={[styles.amountBlock, { borderBottomColor: colors.border }]}>
+            {/*
+              ── THE CAPTION NOW MATCHES THE NUMBER UNDER IT ──────────────────────────
+              
+              Reported as "why doesn't the total fee match", with two screenshots of the same
+              transfer:
+              
+                this screen        Amount sent      − ₦150.00
+                the receipt        Amount sent      − ₦100.00   (Fee ₦50, Total debited ₦150)
+              
+              Both said "Amount sent" and they disagreed by the fee. Nothing was miscalculated — the
+              ₦150 is right and so is the ₦100. `amount` here is the LEDGER row's amount, which for a
+              bank transfer is the whole debit including the fee, because that is what actually left
+              the wallet. The receipt's figure is the amount that reached the recipient. Two different
+              true facts under one label, and a customer comparing them can only conclude that one of
+              them is wrong.
+              
+              Labelled for what the figure IS. An outgoing transaction's headline is the total that
+              left the balance, so it says so; the receipt keeps the breakdown that explains it. A
+              customer checking the two now reads ₦150 total against ₦100 + ₦50 and the arithmetic
+              closes.
+              
+              "Amount received" is untouched: a credit carries no fee on this product, so the amount
+              received and the amount that hit the balance are the same number.
+            */}
             <Text style={[styles.amountCaption, { color: colors.mutedForeground }]}>
-              {incoming ? 'Amount received' : 'Amount sent'}
+              {incoming ? 'Amount received' : 'Total debited'}
             </Text>
             <Text style={[styles.amount, { color: incoming ? colors.credit : colors.foreground }]}>
               {incoming ? '+' : '-'}

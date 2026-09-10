@@ -39,22 +39,39 @@ describe('the card PIN flow', () => {
 
   it('tells the customer this is the CARD PIN, not the transaction PIN', () => {
     /*
-     * Asserts the PROPERTY, not the sentence.
+     * Asserts the PROPERTY, not the sentence — and now actually does.
      *
-     * A first version of this pinned the exact marketing copy and then failed when the
-     * wording was improved — which teaches the wrong lesson, because the requirement is
-     * that both PINs are named and distinguished, not that a particular phrase survives.
+     * The note here already said that, having been burned once by pinning marketing copy: "the
+     * requirement is that both PINs are named and distinguished, not that a particular phrase
+     * survives." The line immediately under it was then `toContain('This is your CARD PIN')`, an exact
+     * sentence, which contradicted the note and failed the moment that copy was cut.
+     *
+     * It was cut for a reported reason. The screen carried a bordered panel with a title and two full
+     * sentences, plus a weak-PIN warning banner, and together they pushed the keypad's last row off
+     * the bottom of the display — the owner's words were "they is too much word on that place I am
+     * trying to create my card pin". The distinction now lives in one line under the step heading.
+     *
+     * So the assertions below are the property: the card PIN is tied to where it is used, money
+     * movement is named as something else, and the switch to the transaction PIN is explicit. None of
+     * them care which words carry it.
      */
-    expect(cardDetail).toContain('This is your CARD PIN');
-
-    // Both secrets are named on the screen.
-    expect(cardDetail).toMatch(/Card PIN/);
-    expect(cardDetail).toMatch(/Transaction PIN/);
+    // Both secrets are named somewhere in the flow.
+    expect(cardDetail).toMatch(/card PIN/i);
+    expect(cardDetail).toMatch(/transaction PIN/i);
 
     // Each is tied to where it is actually used, so the names are not bare labels.
     expect(cardDetail, 'the card PIN must say it is for POS/ATM').toMatch(/POS|ATM/i);
-    expect(cardDetail, 'the transaction PIN must say it moves money').toMatch(
-      /moving money|move money|transfers/i,
+    expect(cardDetail, 'the transaction PIN must be distinguished from the card PIN').toMatch(
+      /moving money|move money|transfers|authorises/i,
+    );
+
+    /*
+     * And the distinction must reach the customer at the moment of entry rather than only in a
+     * heading, because that is where the dangerous mistake happens: typing the code that moves your
+     * money into a prompt that stores it as a POS PIN.
+     */
+    expect(cardDetail, 'the card-PIN step must say what this PIN is NOT for').toMatch(
+      /not for moving money|isn't used at ATMs|secures card actions/i,
     );
   });
 

@@ -5,7 +5,12 @@ import { Feather } from '@expo/vector-icons';
 
 import { PulsePayMark } from '@/components/PulsePayMark';
 import { ShareReceipt } from '@/components/ShareReceipt';
-import { formatReceiptTimestamp, RECEIPT_TAGLINE, type ReceiptData } from '@/lib/receipt';
+import {
+  formatReceiptTimestamp,
+  groupReferenceForDisplay,
+  RECEIPT_TAGLINE,
+  type ReceiptData,
+} from '@/lib/receipt';
 
 /**
  * The complete receipt, on screen, as a document.
@@ -77,6 +82,27 @@ export const FullReceiptDocument = forwardRef<View, { data: ReceiptData }>(
       // `collapsable={false}` for the same reason ReceiptCard carries it: without it Android may
       // flatten the view out of the native hierarchy and view-shot photographs nothing.
       <View ref={ref} collapsable={false} style={styles.sheet}>
+        {/*
+          ── THE WATERMARK ────────────────────────────────────────────────────────────
+          
+          Requested: "for the receipt put outer logo as watermark". It is the conventional answer to
+          the question a forwarded receipt has to survive — is this document genuine — and it is a
+          better answer than the "Computer-generated receipt" disclaimer removed below, because it is
+          part of the artwork rather than a sentence anyone could retype.
+          
+          THE MARK, not the wordmark. The brand symbol reads at this scale where fourteen characters of
+          "PulsePay" set large would fight the amount for attention.
+          
+          Drawn FIRST so it sits under everything, and `pointerEvents="none"` so it cannot intercept a
+          tap on the reference the customer is trying to select. Opacity is deliberately low: a
+          watermark that competes with the figures has stopped being a watermark and started being a
+          background. `captureRef` photographs this view, so it appears in the shared image and the PDF
+          exactly as it does on screen.
+        */}
+        <View style={styles.watermark} pointerEvents="none">
+          <PulsePayMark size={230} />
+        </View>
+
         {/* ── Letterhead ── */}
         <View style={styles.head}>
           <View style={styles.lockup}>
@@ -120,12 +146,18 @@ export const FullReceiptDocument = forwardRef<View, { data: ReceiptData }>(
           composition and nobody quotes that down a phone line. Here there is room, and this is
           the copy somebody may be asked to match exactly — so it is complete, monospaced and
           selectable.
+
+          GROUPED for reading, on instruction: it printed as one unbroken run of fourteen characters
+          beside references elsewhere that arrive pre-grouped like `TXN-20260910-0164`. The separator is
+          a narrow no-break space, so the reference is easier to read and to say aloud while the
+          characters a customer selects and copies are unchanged — see `groupReferenceForDisplay` for
+          why the stored value must stay unbroken.
         */}
         {data.reference ? (
           <View style={styles.refBlock}>
             <Text style={styles.refLabel}>REFERENCE</Text>
             <Text style={styles.refValue} selectable>
-              {data.reference}
+              {groupReferenceForDisplay(data.reference)}
             </Text>
           </View>
         ) : null}
@@ -133,15 +165,17 @@ export const FullReceiptDocument = forwardRef<View, { data: ReceiptData }>(
         <View style={styles.rule} />
 
         {/*
-          The functional line stays, and the brand line is what changed.
+          ── "Computer-generated receipt. No signature is required." IS REMOVED ──────
           
-          "Computer-generated receipt. No signature is required." is not decoration — a customer
-          presenting this to a landlord, an embassy or a supplier is being asked to prove a payment,
-          and that sentence is what stops the absence of a wet signature being treated as a defect.
-          Dropping it would make the receipt prettier and less useful, so it is kept, compact, above
-          the positioning line. See RECEIPT_TAGLINE for the claim it now carries.
+          On instruction, asked twice. I argued for keeping it the first time — that a customer
+          presenting this to a landlord or an embassy needs a sentence explaining the absence of a wet
+          signature — and the owner's judgement is the one that counts on what PulsePay's own receipt
+          says. Recording the reasoning rather than the argument: no Nigerian bank's app receipt carries
+          that line, it reads as a disclaimer on a document meant to inspire confidence, and the
+          watermark below is the stronger answer to "is this genuine" anyway.
+          
+          The positioning line stays. See RECEIPT_TAGLINE.
         */}
-        <Text style={styles.footNote}>Computer-generated receipt. No signature is required.</Text>
         <Text style={styles.foot}>{RECEIPT_TAGLINE}</Text>
       </View>
     );
@@ -278,6 +312,31 @@ const styles = StyleSheet.create({
     borderColor: PAPER.hairline,
     padding: 22,
     gap: 4,
+    /*
+     * `overflow: 'hidden'` so the watermark is clipped by the sheet's rounded corners instead of
+     * bleeding past its edge. Without it a 230px mark on a narrow phone extends beyond the paper and
+     * the receipt stops looking like a document.
+     */
+    overflow: 'hidden',
+  },
+  /*
+   * The watermark sits behind the content, centred, rotated and very faint.
+   *
+   * `position: 'absolute'` with all four edges pinned rather than a fixed size, so it centres itself
+   * on any sheet width. `opacity` is the whole design decision here — 0.04 is legible as a mark when
+   * you look for it and invisible when reading the figures, which is what separates a watermark from a
+   * background image. The rotation is what stops it reading as a mis-placed logo.
+   */
+  watermark: {
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+    alignItems: 'center',
+    justifyContent: 'center',
+    opacity: 0.04,
+    transform: [{ rotate: '-22deg' }],
   },
   head: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   lockup: { flexDirection: 'row', alignItems: 'center', gap: 8 },

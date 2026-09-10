@@ -331,6 +331,39 @@ describe('the prompt sits at the bottom, under the thumb', () => {
     expect(styleNumber(STEP_UP, 'sheetSpacer', 'flexShrink')).toBe(1);
   });
 
+  it('lets the PANEL shrink too, or the keypad runs off the bottom of the screen', () => {
+    /*
+     * The bug this pins was reported with a screenshot: the last step of the card-PIN flow showed
+     * keypad rows 1–6 and then a strip of unreadable glyph fragments. Those fragments were the TOP
+     * EDGE of the 7-8-9 row, sliced by the bottom of the display.
+     *
+     * The spacer shrinking (asserted above) is only half of it. `sheetPanel` had no `flexShrink`, so
+     * once the spacer reached zero the panel kept its full intrinsic height and simply overflowed —
+     * and the overflow is the keypad, because it is the last thing in the panel. Any caller with
+     * enough copy above the dots triggered it, and that step is the wordiest in the app.
+     */
+    expect(styleNumber(STEP_UP, 'sheetPanel', 'flexShrink')).toBe(1);
+  });
+
+  it('scrolls the COPY, never the keypad', () => {
+    /*
+     * The ordering that makes the fix correct rather than merely different. When there is not enough
+     * room, something has to give: it must be the explanatory text the customer has already read, and
+     * never the control they are trying to use.
+     *
+     * Asserted structurally — the scrollable region closes BEFORE `{body}`, which is the dots and the
+     * keypad. A future edit that moves `{body}` inside the ScrollView would restore the original
+     * defect in a subtler form: the keypad would still be reachable, but only by scrolling a sheet
+     * that gives no sign it scrolls.
+     */
+    const code = codeOnly(STEP_UP);
+    const scrollClose = code.indexOf('</ScrollView>');
+    const bodyAt = code.indexOf('{body}');
+    expect(scrollClose, 'the copy is not in a scrollable region').toBeGreaterThan(-1);
+    expect(bodyAt).toBeGreaterThan(-1);
+    expect(bodyAt, 'the keypad must sit OUTSIDE the scrollable region').toBeGreaterThan(scrollClose);
+  });
+
   it('is NOT a modal, so the tab bar stays reachable', () => {
     const code = codeOnly(STEP_UP);
     expect(code).not.toMatch(/<Modal/);
@@ -341,11 +374,22 @@ describe('the prompt sits at the bottom, under the thumb', () => {
     /*
      * It was `'inline' | 'sheet'`, defaulting to inline — so six card prompts stayed top-aligned
      * through five fixes. An enum with one legitimate value is a prop that exists to be set wrongly.
+     *
+     * ── `not.toMatch(/<ScrollView/)` WAS HERE, AND IT WAS THE WRONG TEST ──────────
+     *
+     * The deleted `inline` branch happened to be a ScrollView, so banning the component name was
+     * used as a proxy for "that layout is gone". It is not the same claim. The property that matters
+     * is that the prompt is bottom-anchored with no way to ask for the top-aligned version — which
+     * the two assertions below, plus the sheet-anchoring tests above, state directly.
+     *
+     * Banning the name blocked the fix for a real defect: the keypad's last row was being sliced off
+     * the bottom of the screen, and the remedy is a scrollable region around the COPY so the keypad
+     * can stay put. `scrolls the COPY, never the keypad` above pins that the scroll region excludes
+     * the keypad, which is the thing worth guarding.
      */
     const code = codeOnly(STEP_UP);
     expect(code).not.toMatch(/presentation\??:/);
     expect(code).not.toMatch(/'inline'/);
-    expect(code).not.toMatch(/<ScrollView/);
   });
 
   describe('and clears whatever is actually below it', () => {

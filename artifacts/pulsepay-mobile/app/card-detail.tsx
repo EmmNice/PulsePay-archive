@@ -2022,56 +2022,34 @@ export default function CardDetailScreen() {
             {mode === 'card-pin' && (
               <>
                 {/*
-                  THE TWO PINS, stated before anything is typed.
-
-                  PulsePay has two four-digit secrets and they authorise different
-                  things. Somebody who types their transaction PIN here would set
-                  their wallet PIN as their card PIN — handing the secret that moves
-                  their money to every POS terminal they ever use. So the difference
-                  is spelled out on the screen rather than left to be inferred from
-                  a heading.
+                  ── ONE LINE, NOT A PANEL ───────────────────────────────────────────
+                  
+                  This was a bordered card holding a title and two full sentences, and the owner's
+                  report was blunt: "they is too much word on that place I am trying to create my card
+                  pin". They were right, and the screenshot shows why — that panel plus a weak-PIN
+                  warning banner pushed the keypad so far down that its bottom row was cut off the
+                  screen. Explanatory copy that displaces the control it explains has stopped helping.
+                  
+                  THE POINT IT WAS MAKING IS KEPT, because it is a real hazard and not a nicety:
+                  PulsePay has two four-digit secrets, and somebody who types their transaction PIN
+                  here would hand the code that moves their money to every POS terminal they ever tap.
+                  What changes is that the distinction is now made where the confusion actually
+                  happens — one short line under the step's own heading — instead of as standing
+                  furniture above it. The server still BLOCKS a card PIN equal to the transaction PIN
+                  (`CARD_PIN_MUST_DIFFER_MESSAGE`), which is the guarantee; this line is the warning.
                 */}
-                <View
-                  style={[
-                    styles.pinExplain,
-                    { backgroundColor: `${colors.primary}0F`, borderColor: `${colors.primary}2E`, borderRadius: 14 },
-                  ]}
-                >
-                  <Feather name="key" size={17} color={colors.primary} />
-                  <View style={{ flex: 1 }}>
-                    <Text style={[styles.pinExplainTitle, { color: colors.foreground }]}>
-                      This is your CARD PIN
-                    </Text>
-                    <Text style={[styles.pinExplainBody, { color: colors.mutedForeground }]}>
-                      {/*
-                        The first line is conditional because it was a promise we could not
-                        keep on a USD card. Swerv hold no PIN for those products, so no shop,
-                        POS or ATM will ever ask for this one — the customer used to learn that
-                        on the success screen, after choosing and confirming it.
-                      */}
-                      Your <Text style={{ fontFamily: 'PlusJakartaSans_700Bold' }}>Card PIN</Text>{' '}
-                      {card.issuerHoldsPin === false
-                        ? "secures card actions inside PulsePay. This card type doesn't use a PIN at cash machines or card terminals, so you won't be asked for it there."
-                        : 'is for shop, POS and ATM payments.'}
-                      {'\n'}
-                      Your <Text style={{ fontFamily: 'PlusJakartaSans_700Bold' }}>Transaction PIN</Text>{' '}
-                      is the master code for moving money — transfers, funding this card, and
-                      withdrawals.
-                    </Text>
-                    {/*
-                      Shown EVERY time, not once.
+                <Text style={[styles.pinExplainBody, { color: colors.mutedForeground, marginBottom: 14 }]}>
+                  {card.issuerHoldsPin === false
+                    ? "This PIN secures card actions inside PulsePay. This card type isn't used at ATMs or card terminals."
+                    : 'This PIN is for shops, POS and ATMs — not for moving money.'}
+                </Text>
 
-                      A first-run tooltip is the right pattern for teaching a gesture, and the
-                      wrong one for distinguishing two secrets: the cost of forgetting is that a
-                      customer types the code that moves their money into a prompt that stores it
-                      as their POS PIN. That mistake is silent, and somebody who sets a card PIN
-                      twice a year will have forgotten by the second time. Two lines of standing
-                      copy is a small price for never having to rely on them remembering.
-                    */}
-                  </View>
-                </View>
-
-                {/* Weak-PIN advisory for the card PIN they just chose. Warns, never blocks. */}
+                {/*
+                  Weak-PIN advisory for the card PIN they just chose. Warns, never blocks.
+                  
+                  The birth-year rule that used to fire here is gone — see `pin-policy`. It was the
+                  other half of the crowding, and on the owner's instruction it is not PulsePay's call.
+                */}
                 {cardPinWarning && cardPinStep !== 'enter' ? (
                   <Banner tone="warning" message={cardPinWarning} />
                 ) : null}
