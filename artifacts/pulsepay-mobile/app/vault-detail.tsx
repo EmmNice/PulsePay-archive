@@ -13,7 +13,22 @@ import { ProcessingOverlay } from '@/components/ProcessingOverlay';
 import { CurrencyInput } from '@/components/CurrencyInput';
 import { Button } from '@/components/Button';
 import { VaultItem } from '@/components/VaultItem';
+import { VaultAutoFundForm } from '@/components/VaultAutoFundForm';
 import { toUserMessage } from '@/lib/errors';
+import {
+  cadenceSentence,
+  checkDraft,
+  draftFromSchedule,
+  draftToBody,
+  emptyDraft,
+  occurrenceSentence,
+  occurrenceTone,
+  scheduleSentence,
+  toAutoFundOccurrences,
+  toAutoFundSchedule,
+  type AutoFundDraft,
+  type RawAutoFundSchedule,
+} from '@/lib/autoFundLogic';
 import {
   payoutEtaLabel,
   pendingPayoutFor,
@@ -23,7 +38,7 @@ import {
   type RawVault,
 } from '@/lib/vaultLogic';
 
-type Mode = 'detail' | 'deposit' | 'withdraw';
+type Mode = 'detail' | 'deposit' | 'withdraw' | 'auto-fund';
 /**
  * The PIN is a SECOND step, not a field on the amount form.
  *
@@ -74,6 +89,12 @@ export default function VaultDetailScreen() {
    * double-debit. Minted when the customer commits (Continue), matching send-internal.
    */
   const [idemKey, setIdemKey] = useState<string | null>(null);
+
+  /** The auto-fund form's working copy. Never the server's row — see `startAutoFund`. */
+  const [draft, setDraft] = useState<AutoFundDraft>(emptyDraft);
+  const [draftError, setDraftError] = useState('');
+  /** True while a pause/resume/stop is in flight, so the buttons cannot be double-tapped. */
+  const [autoFundBusy, setAutoFundBusy] = useState(false);
 
   const vaultQ = useQuery({
     queryKey: ['vault', params.id],
@@ -130,6 +151,48 @@ export default function VaultDetailScreen() {
   const quote = quoteQ.data;
   const holdMinutes = quote?.holdMinutes ?? 30;
 
+  /**
+   * The auto-fund schedule for this vault, and what it has actually done.
+   *
+   * One request for both, because they are read together and a customer looking at "next funding on
+   * the 1st" needs last month's outcome beside it — a schedule that says it is active while every
+   * recent occurrence says "your wallet was short" is telling half a story.
+   */
+  const autoFundQ = useQuery({
+    queryKey: ['vault', params.id, 'auto-fund'],
+    queryFn: async () => {
+      const res = await api.get<{ schedule: RawAutoFundSchedule | null; occurrences: unknown }>(
+        `/api/vault/${params.id}/auto-fund`,
+      );
+      return {
+        schedule: toAutoFundSchedule(res?.schedule ?? null),
+        occurrences: toAutoFundOccurrences(res?.occurrences),
+      };
+    },
+    enabled: !!params.id,
+  });
+  const schedule = autoFundQ.data?.schedule ?? null;
+  const occurrences = autoFundQ.data?.occurrences ?? [];
+
+  /**
+   * The server's own rules for the form.
+   *
+   * Fetched, not hardcoded. The 1–28 cap has a reason (a date that exists in February) and a client
+   * that bakes in 28 will not know when the server's rule changes — the same argument as the fee
+   * preview above. `staleTime: Infinity` because these do not change within a session.
+   */
+  const limitsQ = useQuery({
+    queryKey: ['vault-auto-fund-limits'],
+    queryFn: () => api.get<{ maxMonthlyDay: number }>('/api/vault/auto-fund/limits'),
+    staleTime: Infinity,
+  });
+  /*
+   * 28 as the fallback and not 31. If the limits request fails the form still has to work, and the
+   * safe direction is the value that every month has — offering the 31st and letting the server
+   * refuse it would make the failure the customer's problem.
+   */
+  const maxMonthlyDay = limitsQ.data?.maxMonthlyDay ?? 28;
+
   /** Everything a vault movement can change. Refetching one query left the rest stale. */
   const invalidateAll = () => {
     void queryClient.invalidateQueries({ queryKey: ['vault', params.id] });
@@ -137,6 +200,12 @@ export default function VaultDetailScreen() {
     void queryClient.invalidateQueries({ queryKey: ['vault-payouts'] });
     void queryClient.invalidateQueries({ queryKey: ['wallet'] });
     void queryClient.invalidateQueries({ queryKey: ['transactions'] });
+    /*
+     * Included because closing a vault CANCELS its schedule server-side, in the same transaction as
+     * the withdrawal. Leaving this query stale would show an active schedule on a vault that has just
+     * been closed — the exact inconsistency the server-side deactivation exists to prevent.
+     */
+    void queryClient.invalidateQueries({ queryKey: ['vault', params.id, 'auto-fund'] });
   };
 
   /** Open a flow at its first step, with nothing carried over from a previous one. */
@@ -154,6 +223,117 @@ export default function VaultDetailScreen() {
     setPinError('');
     setIdemKey(newIdempotencyKey());
     setStep('pin');
+  };
+
+  /**
+   * Open the auto-fund form, seeded from the existing schedule if there is one.
+   *
+   * Seeded, not blank. Editing a schedule from an empty form means every field the customer is not
+   * changing has to be retyped from memory, and a mistyped one they did not mean to touch becomes a
+   * different standing instruction.
+   */
+  const startAutoFund = () => {
+    setPinError('');
+    setNotice('');
+    setDraftError('');
+    setDraft(schedule ? draftFromSchedule(schedule) : emptyDraft());
+    setIdemKey(null);
+    setStep('amount');
+    setMode('auto-fund');
+  };
+
+  /** Validate locally, then move to the PIN. The server validates again — see `checkDraft`. */
+  const confirmAutoFund = () => {
+    const check = checkDraft(draft, maxMonthlyDay);
+    if (!check.ok) {
+      setDraftError(check.message);
+      return;
+    }
+    setDraftError('');
+    setPinError('');
+    setIdemKey(newIdempotencyKey());
+    setStep('pin');
+  };
+
+  /**
+   * Create or replace the schedule.
+   *
+   * PIN-authorised, because setting one up IS the authorisation — a mandate for an indefinite series
+   * of debits, which is a bigger decision than any single transfer. Every occurrence afterwards runs
+   * on this one approval.
+   *
+   * `PATCH` when a schedule already exists rather than POST: the server holds at most one live
+   * schedule per vault behind a unique index, so a second POST is a 409 and not a replacement.
+   */
+  const handleAutoFundSave = async (pin: string) => {
+    const check = checkDraft(draft, maxMonthlyDay);
+    if (!check.ok) {
+      setPinError(check.message);
+      return;
+    }
+    const pinCheck = await verifyPin(pin);
+    if (!pinCheck.valid) {
+      setPinError(pinCheck.message ?? 'Incorrect PIN');
+      return;
+    }
+    setLoading(true);
+    try {
+      const body = { ...draftToBody(draft, check.amount), pin };
+      if (schedule) {
+        await api.patch(`/api/vault/auto-fund/${schedule.id}`, body);
+      } else {
+        await api.post(`/api/vault/${params.id}/auto-fund`, body, {
+          idempotencyKey: idemKey ?? newIdempotencyKey(),
+        });
+      }
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      invalidateAll();
+      setNotice(
+        schedule
+          ? 'Your automatic funding has been updated.'
+          : 'Automatic funding is on. Nothing moves until the first date.',
+      );
+      setMode('detail');
+      setStep('amount');
+      setIdemKey(null);
+    } catch (err: any) {
+      setPinError(toUserMessage(err, 'generic'));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  /**
+   * Pause, resume or stop.
+   *
+   * No PIN, matching the routes. Pausing and stopping move no money — putting friction in front of
+   * STOPPING a debit is the one place it is actively harmful. Resuming restarts an instruction the
+   * customer already PIN-authorised, into their own vault.
+   *
+   * The error is shown in place rather than thrown away: "that vault is closed, so its funding cannot
+   * be resumed" is a state the customer has to be told about, not a silent no-op.
+   */
+  const handleAutoFundAction = async (action: 'pause' | 'resume' | 'cancel') => {
+    if (!schedule || autoFundBusy) return;
+    setAutoFundBusy(true);
+    setNotice('');
+    try {
+      await api.post(`/api/vault/auto-fund/${schedule.id}/${action}`, {});
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      invalidateAll();
+      setNotice(
+        action === 'pause'
+          ? 'Paused. Nothing will move until you turn it back on.'
+          : action === 'resume'
+            ? 'Back on. The next funding date is shown above.'
+            : 'Automatic funding is off. Past funding stays in your vault.',
+      );
+    } catch (err: any) {
+      setNotice(toUserMessage(err, 'generic'));
+      invalidateAll();
+    } finally {
+      setAutoFundBusy(false);
+    }
   };
 
   /** The one back handler for the header, aware of which step we are on. */
@@ -438,6 +618,222 @@ export default function VaultDetailScreen() {
                 <Button title="Withdraw" variant="outline" style={styles.halfBtn} onPress={() => startFlow('withdraw')} />
               </View>
             )}
+
+            {/*
+              ── AUTOMATIC FUNDING ──────────────────────────────────────────────
+              
+              Hidden on a closed vault. A closed vault's schedule is already cancelled server-side, in
+              the same transaction as the withdrawal, so offering to set one up here would be offering
+              a control whose only possible answer is "vault not found or already closed" — the same
+              mistake the Deposit and Withdraw buttons above used to make.
+              
+              A withdrawal in flight is DIFFERENT and the panel stays visible: that withdrawal is
+              cancellable for thirty minutes, and cancelling it brings the schedule back paused. A
+              customer deciding whether to cancel needs to see what they are getting back.
+            */}
+            {vault.status !== 'broken' ? (
+              <View
+                style={[
+                  styles.autoFundCard,
+                  { backgroundColor: colors.card, borderColor: colors.border, borderRadius: colors.radius },
+                ]}
+                testID="vault-auto-fund"
+              >
+                <View style={styles.autoFundHead}>
+                  <Feather name="repeat" size={16} color={colors.primary} />
+                  <Text style={[styles.autoFundTitle, { color: colors.foreground }]}>
+                    Automatic funding
+                  </Text>
+                  {schedule?.status === 'paused' ? (
+                    <View style={[styles.pill, { backgroundColor: `${colors.warning}22` }]}>
+                      <Text style={[styles.pillText, { color: colors.warning }]}>Paused</Text>
+                    </View>
+                  ) : schedule?.status === 'active' ? (
+                    <View style={[styles.pill, { backgroundColor: `${colors.primary}18` }]}>
+                      <Text style={[styles.pillText, { color: colors.primary }]}>On</Text>
+                    </View>
+                  ) : null}
+                </View>
+
+                {autoFundQ.isLoading && !autoFundQ.data ? (
+                  <ActivityIndicator color={colors.primary} />
+                ) : schedule ? (
+                  <>
+                    <Text style={[styles.autoFundLine, { color: colors.foreground }]}>
+                      {scheduleSentence(schedule, formatNaira)}
+                    </Text>
+                    {/*
+                      The next date, and only when it is actually going to happen. Showing one on a
+                      paused schedule would state a debit that is not coming.
+                    */}
+                    {schedule.status === 'active' && schedule.nextRunAt ? (
+                      <Text style={[styles.autoFundNext, { color: colors.mutedForeground }]}>
+                        Next on {schedule.nextRunAt.toLocaleDateString()}
+                      </Text>
+                    ) : null}
+                    <View style={styles.autoFundActions}>
+                      {schedule.status === 'active' ? (
+                        <Button
+                          title="Pause"
+                          variant="outline"
+                          size="sm"
+                          style={styles.thirdBtn}
+                          disabled={autoFundBusy}
+                          onPress={() => void handleAutoFundAction('pause')}
+                          testID="button-autofund-pause"
+                        />
+                      ) : (
+                        <Button
+                          title="Turn on"
+                          size="sm"
+                          style={styles.thirdBtn}
+                          disabled={autoFundBusy}
+                          onPress={() => void handleAutoFundAction('resume')}
+                          testID="button-autofund-resume"
+                        />
+                      )}
+                      <Button
+                        title="Change"
+                        variant="outline"
+                        size="sm"
+                        style={styles.thirdBtn}
+                        onPress={startAutoFund}
+                        testID="button-autofund-edit"
+                      />
+                      <Button
+                        title="Stop"
+                        variant="ghost"
+                        size="sm"
+                        style={styles.thirdBtn}
+                        disabled={autoFundBusy}
+                        onPress={() => void handleAutoFundAction('cancel')}
+                        testID="button-autofund-cancel"
+                      />
+                    </View>
+                  </>
+                ) : (
+                  <>
+                    <Text style={[styles.autoFundLine, { color: colors.mutedForeground }]}>
+                      Move a set amount into this vault on a schedule, so you do not have to remember.
+                    </Text>
+                    <Button
+                      title="Set up automatic funding"
+                      variant="outline"
+                      onPress={startAutoFund}
+                      testID="button-autofund-start"
+                    />
+                  </>
+                )}
+
+                {/*
+                  ── WHAT IT HAS ACTUALLY DONE ──────────────────────────────────
+                  
+                  Shown even when there is no live schedule, because these rows are the record of real
+                  debits. Hiding them behind the schedule's existence would make past money disappear
+                  from the screen that explains it.
+                  
+                  A skipped occurrence is not hidden either. Silence is indistinguishable from success
+                  here, and "your wallet had ₦300" is the whole reason the customer's vault is lower
+                  than they expected.
+                */}
+                {occurrences.length > 0 ? (
+                  <View style={styles.occList}>
+                    <Text style={[styles.occHeading, { color: colors.mutedForeground }]}>
+                      Recent funding
+                    </Text>
+                    {occurrences.slice(0, 5).map((occ) => {
+                      const tone = occurrenceTone(occ);
+                      return (
+                        <View key={occ.id} style={styles.occRow} testID={`autofund-occurrence-${occ.id}`}>
+                          <Feather
+                            name={
+                              tone === 'positive'
+                                ? 'check-circle'
+                                : tone === 'warning'
+                                  ? 'alert-circle'
+                                  : 'minus-circle'
+                            }
+                            size={14}
+                            color={
+                              tone === 'positive'
+                                ? colors.primary
+                                : tone === 'warning'
+                                  ? colors.warning
+                                  : colors.mutedForeground
+                            }
+                          />
+                          <View style={styles.occBody}>
+                            <Text style={[styles.occText, { color: colors.foreground }]}>
+                              {occurrenceSentence(occ, formatNaira)}
+                            </Text>
+                            {occ.scheduledFor ? (
+                              <Text style={[styles.occDate, { color: colors.mutedForeground }]}>
+                                {occ.scheduledFor.toLocaleDateString()}
+                              </Text>
+                            ) : null}
+                          </View>
+                        </View>
+                      );
+                    })}
+                  </View>
+                ) : null}
+              </View>
+            ) : null}
+          </>
+        )}
+
+        {/*
+          Auto-fund is two steps, exactly like a deposit: configure, then authorise. The PIN never
+          appears beside an unconfirmed form.
+        */}
+        {mode === 'auto-fund' && step === 'amount' && (
+          <>
+            <Text style={[styles.autoFundIntro, { color: colors.mutedForeground }]}>
+              {schedule ? 'Change how this vault funds itself.' : 'Fund this vault automatically.'}
+            </Text>
+            <VaultAutoFundForm
+              draft={draft}
+              onChange={setDraft}
+              maxMonthlyDay={maxMonthlyDay}
+              error={draftError}
+            />
+            <Button
+              title="Continue"
+              onPress={confirmAutoFund}
+              /*
+                Gated on the amount only. The rest of the form always holds a valid value — the
+                frequency chips cannot be unset and `setFrequency` fixes the day — so disabling on a
+                full validation pass would leave the button dead with nothing on screen explaining
+                why. Everything else is reported by `confirmAutoFund` as a sentence.
+              */
+              disabled={!draft.amount || Number.parseFloat(draft.amount) <= 0}
+              testID="button-autofund-continue"
+            />
+          </>
+        )}
+
+        {mode === 'auto-fund' && step === 'pin' && (
+          <>
+            <PinStepUp
+              /*
+                The summary is the SAME sentence the form previewed and the card will show. What is
+                approved has to be what was displayed — a confirmation that paraphrases the thing it
+                is confirming is how a customer authorises a schedule they did not read.
+              */
+              title="Confirm your automatic funding"
+              summary={`${formatNaira(Number.parseFloat(draft.amount) || 0)} into ${
+                vault?.name ?? 'this vault'
+              }. ${cadenceSentence(draft.frequency, draft.executionDay, draft.executionHour)}.`}
+              note="Your PIN authorises the whole schedule, not one payment. You can pause or stop it any time, and nothing moves if your wallet is short."
+              onComplete={handleAutoFundSave}
+              onBack={goBack}
+              error={pinError}
+              loading={loading}
+            />
+            <ProcessingOverlay
+              visible={loading}
+              summary={`Setting up automatic funding for ${vault?.name ?? 'your vault'}`}
+            />
           </>
         )}
 
@@ -636,6 +1032,27 @@ const styles = StyleSheet.create({
   divider: { width: StyleSheet.hairlineWidth, height: '100%' },
   actionRow: { flexDirection: 'row', gap: 12 },
   halfBtn: { flex: 1 },
+  thirdBtn: { flex: 1 },
+  autoFundCard: { borderWidth: 1, padding: 16, gap: 12 },
+  autoFundHead: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  autoFundTitle: { flex: 1, fontFamily: 'Outfit_600SemiBold', fontSize: 15 },
+  pill: { paddingHorizontal: 10, paddingVertical: 3, borderRadius: 999 },
+  pillText: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 11, letterSpacing: 0.3 },
+  autoFundLine: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 14, lineHeight: 20 },
+  autoFundNext: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12.5, marginTop: -6 },
+  autoFundActions: { flexDirection: 'row', gap: 8 },
+  autoFundIntro: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 14, lineHeight: 20 },
+  occList: { gap: 10, marginTop: 4 },
+  occHeading: {
+    fontFamily: 'PlusJakartaSans_500Medium',
+    fontSize: 11,
+    letterSpacing: 0.6,
+    textTransform: 'uppercase',
+  },
+  occRow: { flexDirection: 'row', gap: 9, alignItems: 'flex-start' },
+  occBody: { flex: 1, gap: 2 },
+  occText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13, lineHeight: 18 },
+  occDate: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 11.5 },
   closedNote: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 13, textAlign: 'center' },
   /* `FormInput`'s wrapper and label, reproduced so the field reads identically to before. */
   field: { gap: 6 },
