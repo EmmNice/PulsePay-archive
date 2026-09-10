@@ -132,20 +132,24 @@ describe('a read-only screen cannot be bricked by the money lockout', () => {
     expect(biometricFn).toMatch(/if \(outcome\.unlocked\)/);
   });
 
-  it('tries the biometric on entry rather than waiting to be asked', () => {
+  it('never auto-fires the device biometric — the PIN pad is the door', () => {
     /*
-     * A customer who has already been locked out will not go looking for a second route. The sheet
-     * has to come up on its own — and exactly once per mount, or cancelling it would re-raise it
-     * and no route in would work at all.
+     * Reversed on the owner's instruction, given twice: the auto-prompt was unwanted. On a Samsung
+     * handset it is the OS "Powered by Knox" dialog, appearing unbidden every time the section
+     * opened. The section now shows the transaction PIN pad (as originally requested) and the
+     * biometric is an OPTIONAL button; the OS sheet appears only when the customer taps it.
+     *
+     * So the gate must NOT call the biometric from an effect. The only `runBiometric()` call is the
+     * button's `onPress`. `autoPrompted` and the auto-prompt decision are gone entirely.
      */
-    expect(GATE).toContain('autoPrompted');
-    expect(GATE).toMatch(/autoPrompted\.current = true;/);
-    /*
-     * Guarded on BOTH `gated` and `insideSection`. `gated` stops an already-unlocked section
-     * prompting on every mount; `insideSection` stops the reported bug where the sheet fired on
-     * Home — see the describe below. The two clauses are one guard now.
-     */
-    expect(GATE).toContain('if (!gated || !insideSection) return;');
+    expect(GATE).not.toContain('autoPrompted');
+    expect(GATE).not.toContain('shouldAutoPromptBiometric');
+    // The mount effect detects availability only; it does not fire the sheet.
+    const effectStart = GATE.indexOf('let cancelled = false');
+    const effectBody = GATE.slice(effectStart, GATE.indexOf('}, [gated]', effectStart));
+    expect(effectBody, 'the availability effect must not summon the OS sheet').not.toContain('runBiometric');
+    // The single runBiometric call site is the button.
+    expect(GATE).toMatch(/onPress=\{\(\) => void runBiometric\(\)\}/);
   });
 
   it('tells a locked-out customer the route that still works', () => {
@@ -200,7 +204,7 @@ describe('the unlock is a session that survives navigation inside the section', 
 
   it('the gate reads the unlock from the session, not from its own state', () => {
     expect(GATE).toContain('useCardSession');
-    expect(GATE).toMatch(/const \{ unlocked, unlock, insideSection \} = useCardSession\(\)/);
+    expect(GATE).toMatch(/const \{ unlocked, unlock \} = useCardSession\(\)/);
     // See the note in "renders the section untouched" for why this is named rather than inline.
     expect(GATE).toContain('const gated = hasPin && !unlocked;');
     expect(GATE).toContain('if (!gated) return <>{children}</>;');
@@ -275,54 +279,44 @@ describe('the unlock is a session that survives navigation inside the section', 
   });
 });
 
-describe('the biometric prompt fires only while the section is on screen', () => {
+describe('the card section never raises an unbidden biometric sheet', () => {
   /*
-   * ── The reported defect ──────────────────────────────────────────────────────
+   * ── The reported defect, and its final resolution ────────────────────────────
    *
-   * "When I enter the Card section, it correctly asks for fingerprint. But after I leave Cards and
-   * return to Home, the fingerprint prompt appears again even though I am not entering the Card
-   * section."
+   * First report: the fingerprint sheet appeared on Home after leaving Cards. Second report: the
+   * biometric is "still there" and shows "Powered by Knox" — the Samsung OS dialog, which the
+   * auto-prompt raised unbidden every time the section opened.
    *
-   * The Cards tab never unmounts (`(tabs)/_layout.tsx` sets no `unmountOnBlur`), so this gate stays
-   * mounted behind Home. On Cards → Home two things fire together: `CardSessionContext` re-locks
-   * (so `gated` is true again) and `useScreenInstance` remounts the gate to clear stale card state
-   * (so `autoPrompted` resets to false). A mount effect guarded only on `gated` then raised the OS
-   * sheet over Home. The fix requires the section to be the CURRENT route before auto-prompting.
-   *
-   * The behavioural proof — Cards → auth → Home (no prompt) → Cards → auth — is in
-   * `lib/__tests__/cardGateReprompt.test.ts` against the shared decision function. These are the
-   * wiring assertions that keep the guard in place.
+   * The earlier fix guarded the auto-prompt on the current route so it could not fire on Home. The
+   * final fix is simpler and is what was actually wanted: there is NO auto-prompt at all. The PIN
+   * pad is shown on entry (the original request); the biometric is an optional button. With nothing
+   * firing automatically, the "wrong screen" bug is not merely guarded — it is impossible.
    */
 
-  it('gates the auto-prompt on insideSection, not just on being locked', () => {
-    // Both clauses, as one guard. Without insideSection the sheet fires on Home.
-    expect(GATE).toContain('if (!gated || !insideSection) return;');
+  it('does not summon the biometric from any effect', () => {
+    // The availability effect keys on `[gated]` only and must not call runBiometric.
+    const effectStart = GATE.indexOf('let cancelled = false');
+    const effectBody = GATE.slice(effectStart, GATE.indexOf('}, [gated]', effectStart));
+    expect(effectBody).not.toContain('runBiometric');
   });
 
-  it('depends on insideSection, so returning to the section re-prompts', () => {
-    /*
-     * If the effect depended only on `[gated, runBiometric]`, returning to Cards (insideSection
-     * false → true, gated unchanged) would NOT re-run it, and re-entry would silently fail to
-     * prompt. insideSection must be in the dependency array.
-     */
-    const effect = GATE.slice(GATE.indexOf('shouldAutoPromptBiometric'));
-    expect(effect).toMatch(/\}, \[gated, insideSection, runBiometric\]\);/);
+  it('has removed the auto-prompt machinery entirely', () => {
+    expect(GATE).not.toContain('autoPrompted');
+    expect(GATE).not.toContain('shouldAutoPromptBiometric');
+    expect(GATE).not.toContain('cardGateLogic');
   });
 
-  it('routes the decision through the shared, tested predicate', () => {
-    expect(GATE).toContain('shouldAutoPromptBiometric');
-    expect(GATE).toContain("from '@/lib/cardGateLogic'");
+  it('offers the biometric only as a button the customer taps', () => {
+    // The escape hatch for a locked-out PIN — see the "read-only screen cannot be bricked" tests.
+    expect(GATE).toContain('testID="section-gate-biometric"');
+    expect(GATE).toMatch(/onPress=\{\(\) => void runBiometric\(\)\}/);
   });
 
-  it('reads insideSection from the session rather than recomputing the route here', () => {
-    /*
-     * The gate is inside the Cards tab where `usePathname()` returns the global route; the single
-     * source of "are we inside the section" is the context, which also drives the re-lock. Two
-     * copies of that predicate could disagree, and the disagreement would be exactly this bug.
-     */
-    expect(GATE).toMatch(/const \{ unlocked, unlock, insideSection \} = useCardSession\(\)/);
-    expect(SESSION).toContain('insideSection: boolean');
-    expect(SESSION).toContain('value={{ unlocked, unlock, lock, insideSection }}');
+  it('still shows the PIN pad and keeps the session route-driven', () => {
+    // The gate stopped consuming `insideSection`; the SESSION still uses it for the re-lock.
+    expect(GATE).toContain('<PinStepUp');
+    expect(GATE).not.toMatch(/useCardSession\(\)[\s\S]{0,40}insideSection/);
+    expect(SESSION).toContain('const insideSection = isCardSectionRoute(pathname);');
   });
 });
 

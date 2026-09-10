@@ -256,7 +256,7 @@ const styles = StyleSheet.create({
    * scaled to this card.
    *
    * All four edges pinned instead of a fixed size, so it centres itself whatever the card's width.
-   * 0.04 is the judgement: legible as a mark when looked for, gone when reading the amount. The
+   * 0.08 is the judgement: legible as a mark when looked for, gone when reading the amount. The
    * rotation is what stops it reading as a badly positioned logo.
    */
   watermark: {
@@ -267,7 +267,7 @@ const styles = StyleSheet.create({
     left: 0,
     alignItems: 'center',
     justifyContent: 'center',
-    opacity: 0.04,
+    opacity: 0.08,
     transform: [{ rotate: '-22deg' }],
   },
   amountRow: { flexDirection: 'row', alignItems: 'baseline' },

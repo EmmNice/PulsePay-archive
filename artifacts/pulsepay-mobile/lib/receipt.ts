@@ -463,7 +463,7 @@ export function buildReceiptHtml(data: ReceiptData): string {
       text baseline and the descender gap pushes the mark off centre.
     */
     width: 300px; height: 300px; line-height: 0;
-    opacity: 0.05;
+    opacity: 0.10;
     z-index: 0; pointer-events: none; user-select: none;
     -webkit-print-color-adjust: exact; print-color-adjust: exact;
   }
