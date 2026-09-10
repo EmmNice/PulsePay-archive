@@ -550,6 +550,30 @@ export type SecurityEventType =
    */
   | "phone_verified_via_sandbox_code"
   /*
+   * ── THE OPERATIONAL ALERTS, MOVED OFF EMAIL ──────────────────────────────────
+   *
+   * These four were staff emails sent straight from the reconcilers, bypassing this module and
+   * therefore bypassing everything it had learned: no coalescing, no severity threshold, no
+   * NEVER_EMAIL list. The stuck-transfer one looped over every admin from a five-minute cron with no
+   * dedupe at all, so a single transfer pending for 215 minutes produced 32 emails per admin and kept
+   * going — which consumed 80% of a 100-a-day Resend quota that CUSTOMERS depend on for password
+   * resets, OTPs and debit alerts.
+   *
+   * They are security-event types now so they land in `security_events`, which the admin panel already
+   * serves at `GET /api/admin/security-events` and renders in `SecurityEventLog.tsx`. Same information,
+   * durable and queryable, in the place an operator is already looking.
+   *
+   * Severities are chosen by whether a HUMAN has to act:
+   *   · `transfer_refund_awaiting_approval` is critical — money is still and only a person can move it.
+   *   · `transfer_stuck_pending` is high — the reconciler is still working on it.
+   *   · `provider_float_low` is high — it stops new cards being issued.
+   *   · `reconciliation_mismatch` is high — the ledger and the gateway disagree.
+   */
+  | "transfer_stuck_pending"
+  | "transfer_refund_awaiting_approval"
+  | "provider_float_low"
+  | "reconciliation_mismatch"
+  /*
    * A payment provider's verification response did not carry the metadata we
    * attached when we started the payment.
    *
@@ -898,6 +922,11 @@ export const SEVERITY_MAP: Record<SecurityEventType, Severity> = {
   admin_force_reset_fail: "critical",
   // Someone hit the endpoint while it was disabled/misconfigured.
   admin_privilege_bootstrapped: "critical",
+  // Operational alerts, moved off email onto the panel. See the type declarations for the reasoning.
+  transfer_stuck_pending: "high",
+  transfer_refund_awaiting_approval: "critical",
+  provider_float_low: "high",
+  reconciliation_mismatch: "high",
   phone_verified_via_sandbox_code: "high",
   provider_metadata_missing: "medium",
   // A facial pass can restore access to a locked account, so it is as
@@ -1159,8 +1188,10 @@ const SEVERITY_RANK: Record<Severity, number> = { low: 0, medium: 1, high: 2, cr
  * ## Configurable, because this is an operational judgement
  *
  * `SECURITY_ALERT_EMAIL_MIN_SEVERITY` accepts a severity name, or `none` to disable
- * security email entirely. An unrecognised value falls back to the default rather than to
- * `none`: a typo in an environment variable must not silently switch off the alert channel.
+ * security email entirely. Unset means `none` — see the note in the function. A value that
+ * is set but unrecognised is a different case and is treated differently: it falls back to
+ * `critical` and says so on the console, because a typo must not silently switch off a
+ * channel somebody was evidently trying to configure.
  */
 export function securityEmailThreshold(
   raw: string | undefined = process.env.SECURITY_ALERT_EMAIL_MIN_SEVERITY,
@@ -1170,7 +1201,55 @@ export function securityEmailThreshold(
   if (value === "low" || value === "medium" || value === "high" || value === "critical") {
     return value;
   }
-  return "critical";
+
+  /*
+   * ── SET BUT UNRECOGNISED IS NOT THE SAME AS UNSET ────────────────────────────
+   *
+   * Somebody wrote a value here, so somebody was configuring the email channel on purpose, and
+   * the one outcome that must not follow from their misspelling is silence. `nome` resolving to
+   * "disabled" is unrecoverable in practice: no email is exactly what a working `none` looks
+   * like, so nothing about the system would ever reveal the mistake.
+   *
+   * So this case fails towards alerting — `critical`, the paging default from before staff mail
+   * moved to the panel — and it is loud about why. Being wrongly emailed about critical events
+   * is a nuisance that announces itself and takes one line of config to fix. Wrongly hearing
+   * nothing does not announce itself at all.
+   *
+   * Deliberately NOT the unset default: an operator who wants panel-only already has `none`,
+   * and folding these two cases together is what threw the safety property away.
+   */
+  if (value !== "") {
+    console.error(
+      `[SECURITY CONFIG] SECURITY_ALERT_EMAIL_MIN_SEVERITY="${raw}" is not a recognised value. ` +
+        `Expected one of: low, medium, high, critical, none. ` +
+        `Falling back to "critical" rather than "none", so a typo cannot silently disable ` +
+        `security email — set it to "none" if switching the channel off was the intent.`,
+    );
+    return "critical";
+  }
+
+  /*
+   * ── UNSET DEFAULTS TO "none": STAFF ALERTS BELONG IN THE ADMIN PANEL ─────────
+   *
+   * It was `"critical"`, so every critical security event emailed the operator by default. The owner's
+   * instruction was direct: "this notification should only be in admin panel not our email. Workers
+   * are not meant to be receiving email."
+   *
+   * They are right on the mechanics as well as the preference. The sending quota is a SHARED resource:
+   * PulsePay is on a 100-a-day Resend plan and 80% of it was consumed by machine-generated staff
+   * alerts, which means the next password reset or debit alert a CUSTOMER needs simply does not send.
+   * Operational noise crowding out customer mail is the wrong way round — the customer has no other
+   * channel, and an operator has a console.
+   *
+   * The event record is untouched by this. `logSecurityEvent` writes every event to `security_events`
+   * BEFORE this function is consulted (deliberately — see the note at the coalescing call), and the
+   * panel reads them at `GET /api/admin/security-events`, rendered by `SecurityEventLog.tsx`. What is
+   * rationed is the interruption, not the audit trail.
+   *
+   * Still switchable: set `SECURITY_ALERT_EMAIL_MIN_SEVERITY=critical` to restore paging by email, on
+   * a plan that can afford it.
+   */
+  return "none";
 }
 
 /** Whether an event at this severity is allowed to send an email. */

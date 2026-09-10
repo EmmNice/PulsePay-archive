@@ -23,15 +23,30 @@
  *
  * ## The change
  *
- * `critical` still emails, because for a break-glass admin reset or a quarantined inbound
- * credit the delay until somebody next opens the console IS the problem. `high` and below go
- * to the panel, which now has the filters, pagination and acknowledgement that make working
- * a queue possible — the absence of which is why email was doing the job.
+ * `high` and below go to the panel, which now has the filters, pagination and acknowledgement
+ * that make working a queue possible — the absence of which is why email was doing the job.
  *
  * The threshold is `SECURITY_ALERT_EMAIL_MIN_SEVERITY`, so this is an operational setting
  * rather than a value baked into a release.
+ *
+ * ## Second revision: the default is now `none`, not `critical`
+ *
+ * Keeping `critical` on email was not enough. The owner: "you have cause our resend email
+ * limit is about 80% ... this notification should only be in admin panel not our email.
+ * Workers are not meant to be receiving email."
+ *
+ * The quota is the argument, not the preference. Sending is a SHARED 100-a-day allowance, so
+ * machine-generated staff alerts eating 80% of it means the next password reset a CUSTOMER
+ * asks for does not send. A customer has no second channel; an operator has a console.
+ *
+ * `critical` events are unchanged in every respect except the push — still logged, still
+ * severity-ranked, still first in the panel's queue — and the channel is one env var away.
+ *
+ * The one property this revision must not cost is below, under "a typo": defaulting to `none`
+ * made unset and misspelled the same outcome, which is how a configuration mistake becomes
+ * permanent silence. They are now separate cases.
  */
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import fs from "fs";
 import path from "path";
 
@@ -55,9 +70,18 @@ const ROUTES = codeOnly(read("routes/routes.ts"));
 const MIGRATION = read("migrate_security.ts");
 
 describe("the email threshold", () => {
-  it("defaults to critical, so high-severity events stop emailing", () => {
-    expect(securityEmailThreshold(undefined)).toBe("critical");
-    expect(securityEmailThreshold("")).toBe("critical");
+  it("defaults to none, so no severity emails staff unless it is switched on", () => {
+    /*
+     * Unset is the deployed state and must mean panel-only. Whitespace counts as unset: an
+     * env var set to "" or " " in a dashboard is somebody clearing the field, not configuring
+     * a value, so it takes the same path as absent rather than the typo path below.
+     */
+    expect(securityEmailThreshold(undefined)).toBe("none");
+    expect(securityEmailThreshold("")).toBe("none");
+    expect(securityEmailThreshold("   ")).toBe("none");
+    // The ambient default, which is what every call site without an explicit threshold gets.
+    expect(emailWorthy("critical")).toBe(false);
+    expect(emailWorthy("high")).toBe(false);
   });
 
   it("silences the two event types that were flooding the inbox", () => {
@@ -68,7 +92,16 @@ describe("the email threshold", () => {
     expect(emailWorthy("high")).toBe(false);
   });
 
-  it("still emails the events where waiting for someone to open the console is the problem", () => {
+  it("reaches the email channel for break-glass events once it is switched on", () => {
+    /*
+     * These are the events where a delay until somebody next opens the console is itself the
+     * problem, so they are the reason the channel remains switchable at all rather than being
+     * deleted. Asserted at an explicit `critical` threshold, because the default is now `none`
+     * — the point being that turning the channel on is enough, with no further per-type work.
+     *
+     * The severity is read from SEVERITY_MAP rather than written as a literal, so a
+     * re-classification that quietly drops one of these below the threshold fails here.
+     */
     for (const type of [
       "admin_force_reset_used",
       "inbound_credit_quarantined",
@@ -77,9 +110,35 @@ describe("the email threshold", () => {
     ] as const) {
       const severity = SEVERITY_MAP[type];
       expect(
-        emailWorthy(severity),
-        `${type} (${severity}) must still reach the email channel`,
+        emailWorthy(severity, "critical"),
+        `${type} (${severity}) must reach the email channel when it is enabled`,
       ).toBe(true);
+      // A threshold is not the only gate: NEVER_EMAIL would make enabling it a no-op here.
+      expect(
+        TELEMETRY.slice(
+          TELEMETRY.indexOf("const NEVER_EMAIL"),
+          TELEMETRY.indexOf("]);", TELEMETRY.indexOf("const NEVER_EMAIL")),
+        ),
+        `${type} is in NEVER_EMAIL, so the threshold cannot reach it`,
+      ).not.toContain(type);
+    }
+  });
+
+  it("routes staff-operations alerts to the panel, which is what the flood was", () => {
+    /*
+     * The four types moved off email in this revision. `transfer_stuck_pending` is the one
+     * that burned the quota: it is re-detected by a 5-minute reconciliation cron with no
+     * dedupe, so one transfer stuck for 3.5 hours sent ~32 emails PER ADMIN and kept going.
+     * A cron-detected, persists-for-days condition is a queue, not an interruption.
+     */
+    for (const type of [
+      "transfer_stuck_pending",
+      "transfer_refund_awaiting_approval",
+      "provider_float_low",
+      "reconciliation_mismatch",
+    ] as const) {
+      expect(SEVERITY_MAP[type], `${type} needs a severity to be rankable`).toBeDefined();
+      expect(emailWorthy(SEVERITY_MAP[type]), `${type} must not email by default`).toBe(false);
     }
   });
 
@@ -97,15 +156,64 @@ describe("the email threshold", () => {
     expect(emailWorthy("critical", "none")).toBe(false);
   });
 
-  it("falls back to the default on a typo rather than switching the channel off", () => {
+  it("falls back to critical on a typo rather than switching the channel off", () => {
     /*
-     * The direction matters. `SECURITY_ALERT_EMAIL_MN_SEVERITY=none` or a value of `nome`
+     * The direction matters, and it survived the default changing to `none`. A value of `nome`
      * must not read as "disabled" — a misspelling in an environment variable must never
-     * silently disable an alerting channel, because nothing would ever reveal it.
+     * silently disable an alerting channel, because nothing would ever reveal it. No email is
+     * precisely what a correctly-configured `none` looks like, so the mistake has no symptom.
+     *
+     * This is why "set but unrecognised" does NOT share the unset default. When the default
+     * became `none` these two collapsed into one outcome and the property was briefly lost;
+     * this test is what caught it. An operator who wants panel-only writes `none`, which is
+     * spelled out in the fallback message on the console.
+     *
+     * Failing towards `critical` is the cheap direction to be wrong in: an unwanted email
+     * announces itself and is one config line to fix, and unwanted silence announces nothing.
      */
-    expect(securityEmailThreshold("nome")).toBe("critical");
-    expect(securityEmailThreshold("HIGHEST")).toBe("critical");
-    expect(securityEmailThreshold("0")).toBe("critical");
+    const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      expect(securityEmailThreshold("nome")).toBe("critical");
+      expect(securityEmailThreshold("HIGHEST")).toBe("critical");
+      expect(securityEmailThreshold("0")).toBe("critical");
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("says so on the console when it rejects a value, since the fallback is a surprise", () => {
+    /*
+     * Falling back is only half of not-being-silent. Somebody set this variable and is not
+     * getting what they asked for, and the console at boot is the one place they will look.
+     * The message has to carry the rejected value and the accepted set, or it just relocates
+     * the mystery.
+     */
+    const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      securityEmailThreshold("nome");
+      expect(spy).toHaveBeenCalledTimes(1);
+      const message = String(spy.mock.calls[0]?.[0] ?? "");
+      expect(message).toContain("SECURITY_ALERT_EMAIL_MIN_SEVERITY");
+      expect(message, "the rejected value must be quoted back").toContain("nome");
+      expect(message, "the accepted values must be listed").toContain("critical");
+      expect(message, "and how to actually disable it").toContain("none");
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("does not warn for the cases that are not mistakes", () => {
+    // A boot-time error for the deployed default would be noise, and noise is this file's
+    // whole subject. Only a value that was set and could not be understood warns.
+    const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      for (const value of [undefined, "", "  ", "none", "off", "high", "CRITICAL"]) {
+        securityEmailThreshold(value);
+      }
+      expect(spy).not.toHaveBeenCalled();
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it("ranks severities so a threshold is a floor and not an equality test", () => {
