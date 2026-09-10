@@ -146,13 +146,31 @@ describe("the label stops claiming an issuer-side freeze", () => {
     expect(cardStateLabel("TERMINATED", "termination_pending")).toBe("Terminating…");
   });
 
-  it("keeps the settled labels exactly as they were", () => {
-    expect(cardStateLabel("FROZEN_BY_CUSTOMER", "frozen")).toBe("Frozen by you");
-    expect(cardStateLabel("ACTIVE", "active")).toBe("Active");
+  it("says just 'Frozen' for a settled freeze, whoever applied it", () => {
+    /*
+     * This asserted "Frozen by you" for `FROZEN_BY_CUSTOMER`. The badge sits over the customer's
+     * own balance, and the distinction it was drawing — who froze the card — is something the
+     * cardholder already knows, because they tapped the button. On the card face it read as an
+     * accusation, and it was reported as such.
+     *
+     * Both frozen states now read "Frozen", so the badge no longer discloses which side acted.
+     * Nothing branches on this string: the STATE drives every gate, and the state is unchanged.
+     */
+    expect(cardStateLabel("FROZEN_BY_CUSTOMER", "frozen")).toBe("Frozen");
     expect(cardStateLabel("FROZEN_BY_PULSEPAY", "frozen")).toBe("Frozen");
+    expect(cardStateLabel("ACTIVE", "active")).toBe("Active");
     expect(cardStateLabel("TERMINATED", "terminated")).toBe("Terminated");
-    // And with no status at all — an older caller — nothing changes.
-    expect(cardStateLabel("FROZEN_BY_CUSTOMER")).toBe("Frozen by you");
+    expect(cardStateLabel("FROZEN_BY_CUSTOMER")).toBe("Frozen");
+  });
+
+  it("still names the TRANSITION while it is unconfirmed, which is the safety property", () => {
+    /*
+     * The one label that must never be softened. A card in `freeze_pending` is blocked by PulsePay
+     * and not yet by the network, so calling it "Frozen" would tell someone their compromised card
+     * is stopped when it is not.
+     */
+    expect(cardStateLabel("FROZEN_BY_CUSTOMER", "freeze_pending")).toBe("Freezing…");
+    expect(cardStateLabel("ACTIVE", "unfreeze_pending")).toBe("Unfreezing…");
   });
 });
 
@@ -162,26 +180,58 @@ describe("what the customer is told while it is unconfirmed", () => {
     "utf8",
   );
 
-  it("says a payment could still go through, because it could", () => {
+  it("names no supplier to the customer, anywhere on the screen", () => {
     /*
-     * The honest version of a half-applied freeze. PulsePay's own block is immediate and stops
-     * anything moving through PulsePay; the issuer's block is what stops a merchant charging the
-     * card. Only one of those is confirmed at this point, and the customer needs to know which.
+     * ── WHAT THIS ASSERTION USED TO DEMAND ────────────────────────────────────
      *
-     * The wording changed — it used to read "treat the card as still chargeable until this screen
-     * shows Frozen" — but the property being defended is the same and is the reason the dialog
-     * exists. What was removed was the instruction to the customer to manage the risk themselves;
-     * what stays is the statement of the risk. `freezeDirection.test.ts` on the mobile side pins the
-     * rest of the rewrite.
+     * It required the screen to contain "a payment could still go through" and
+     * "waiting for your card provider to confirm" — a modal explaining that PulsePay had blocked
+     * the card but the network had not. Every word was true. It was reported as unacceptable twice,
+     * the second time as "remove anything that shows us like third party … that long talk".
+     *
+     * Both demands are dropped, and the property each defended is now met differently:
+     *
+     *   · the RISK is held by the state, not by prose. `freeze_pending` keeps the card unusable
+     *     through PulsePay and labels itself "Freezing…", so a customer who dismissed a modal
+     *     without reading is protected identically to one who read it.
+     *   · the DELAY is waited out. The screen polls for a few seconds and shows the settled state;
+     *     there is no half-state to narrate in the common case.
+     *
+     * What is asserted instead is the stronger rule: no supplier is named to a cardholder at all.
      */
-    expect(screen).toMatch(/a payment could still go through/);
-    expect(screen, "the customer must be told who we are waiting for").toMatch(
-      /waiting for your card provider to confirm/,
+    for (const forbidden of [
+      "card provider",
+      "your provider",
+      "the issuer",
+      "their side",
+      "Blocked in PulsePay",
+      "Unblocked in PulsePay",
+    ]) {
+      const inCode = screen
+        .replace(/\/\*[\s\S]*?\*\//g, " ")
+        .replace(/^\s*\/\/.*$/gm, " ");
+      expect(inCode, `customer-facing copy names a supplier: ${forbidden}`).not.toContain(forbidden);
+    }
+  });
+
+  it("waits for confirmation rather than describing the wait", () => {
+    expect(screen).toMatch(/waitForFreezeToSettle/);
+    expect(screen, "the poll must re-read the server, not its own optimistic write").toMatch(
+      /await refreshCard\(\)/,
     );
   });
 
-  it("names the action that cannot half-apply", () => {
-    // If they need it stopped for certain, terminating is the one that is not asynchronous.
-    expect(screen).toMatch(/delete it instead/i);
+  it("still OFFERS the action that cannot half-apply, as a control rather than a suggestion", () => {
+    /*
+     * This required the freeze dialog to contain "delete it instead". The option is still there —
+     * as a button in card settings, which is where an irreversible action belongs. Recommending it
+     * inside a modal about a delay of unknown length pointed someone worried about a compromised
+     * card at the one step they cannot undo.
+     */
+    expect(screen).toMatch(/termination_pending/);
+    expect(screen).toMatch(/Delete Card|Terminate/i);
+    expect(screen, "and it is not suggested as the remedy for a slow freeze").not.toMatch(
+      /delete it instead/i,
+    );
   });
 });
