@@ -179,22 +179,35 @@ describe("FX comes from the operator-controlled setting, not a hardcoded rate", 
     expect(await fees.maintenanceFeeNgn(testDb as any)).toBe(3200); // 2 * 1600, no markup
   });
 
-  it("falls back to a sane default when nothing is configured", async () => {
+  it("REFUSES to price a fee when no rate is configured", async () => {
+    /*
+     * This required `ngnPerUsd` to return `FALLBACK_NGN_PER_USD` (1650). The caller converts a
+     * dollar-denominated card fee into the naira actually debited, so an invented rate here
+     * overcharges a customer for issuance or maintenance at whatever the constant happened to be —
+     * silently, and with the ledger internally consistent afterwards.
+     *
+     * Fees and customer-facing quotes now share one gate, so they cannot disagree about whether a
+     * rate exists.
+     */
     await client.exec(`DELETE FROM card_settings;`);
     delete process.env.NGN_USD_RATE;
-    expect(await fees.ngnPerUsd(testDb as any)).toBe(fees.FALLBACK_NGN_PER_USD);
-    expect(fees.FALLBACK_NGN_PER_USD).toBe(1650);
+    await expect(fees.ngnPerUsd(testDb as any)).rejects.toThrow(fees.FxNotConfiguredError);
   });
 
-  it("ignores a non-numeric or non-positive configured rate rather than charging zero", async () => {
-    // A fee of ₦0 or NaN would silently stop billing altogether.
-    await client.exec(`DELETE FROM card_settings;
-      INSERT INTO card_settings (key, value) VALUES ('fx_base_rate','not-a-number');`);
-    expect(await fees.ngnPerUsd(testDb as any)).toBe(fees.FALLBACK_NGN_PER_USD);
+  it("REFUSES a non-numeric or non-positive configured rate rather than substituting one", async () => {
+    for (const bad of ["not-a-number", "0", "-5"]) {
+      await client.exec(`DELETE FROM card_settings;
+        INSERT INTO card_settings (key, value) VALUES ('fx_base_rate','${bad}'), ('fx_markup_rate','0.015');`);
+      await expect(fees.ngnPerUsd(testDb as any), `rate "${bad}" was accepted`).rejects.toThrow(
+        fees.FxNotConfiguredError,
+      );
+    }
+  });
 
+  it("prices normally once the operator has configured a rate", async () => {
     await client.exec(`DELETE FROM card_settings;
-      INSERT INTO card_settings (key, value) VALUES ('fx_base_rate','0');`);
-    expect(await fees.ngnPerUsd(testDb as any)).toBe(fees.FALLBACK_NGN_PER_USD);
+      INSERT INTO card_settings (key, value) VALUES ('fx_base_rate','1500'), ('fx_markup_rate','0.015');`);
+    expect(await fees.ngnPerUsd(testDb as any)).toBe(1500);
   });
 });
 
@@ -270,9 +283,16 @@ describe("the issuance quote", () => {
       INSERT INTO card_settings (key, value) VALUES ('fx_base_rate', '1700');`);
     expect((await fees.issuanceQuote(testDb as any, "USD", NOW)).rateSource).toBe("operator");
 
+    /*
+     * With nothing configured there is no rate to report, and a USD issuance fee cannot be priced
+     * in naira at all — so quoting REFUSES rather than reporting `"fallback"` for a rate it was
+     * about to charge anyway.
+     */
     await client.exec(`DELETE FROM card_settings;`);
     delete process.env.NGN_USD_RATE;
-    expect((await fees.issuanceQuote(testDb as any, "USD", NOW)).rateSource).toBe("fallback");
+    await expect(fees.issuanceQuote(testDb as any, "USD", NOW)).rejects.toThrow(
+      fees.FxNotConfiguredError,
+    );
   });
 
   it("carries no rate at all for an NGN card, rather than an unused one", async () => {

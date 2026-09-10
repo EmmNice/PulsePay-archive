@@ -252,6 +252,28 @@ function billableNsf(key: string) {
 beforeAll(resetDb);
 beforeEach(async () => {
   await resetDb();
+  /*
+   * A configured FX rate is now a PRECONDITION for charging a dollar-priced fee in naira.
+   *
+   * The fee is priced in USD and debited in NGN, so it needs a rate. `getFxConfig` used to invent
+   * one (₦1,650/$) when nothing was configured, which is why this fixture never had to say
+   * anything — every case here was silently relying on that constant. It now refuses, so the rate
+   * is stated explicitly, as production has it.
+   *
+   * The unconfigured case is asserted separately below, and it charges nothing.
+   */
+  /*
+   * 1650 SPECIFICALLY, because that is what the deleted fallback produced.
+   *
+   * Every fee expectation in this file was written against `FALLBACK_NGN_PER_USD = 1650` without
+   * saying so. Seeding the same number keeps each of those assertions meaning exactly what it
+   * meant before, so this change is about the rate having to be CONFIGURED — not a silent rewrite
+   * of the arithmetic a dozen tests are checking.
+   */
+  await client.exec(
+    `INSERT INTO card_settings (key, value) VALUES ('fx_base_rate', '1650'), ('fx_markup_rate', '0.015')
+     ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`,
+  );
   transitions.length = 0;
   securityEvents.length = 0;
   /*
@@ -321,6 +343,45 @@ describe("recording a failure", () => {
     expect(result!.billability).toBe("UNKNOWN");
     expect(result!.feeChargedUsd).toBeNull();
     expect(await walletBalance()).toBe(50000);
+  });
+
+  it("does NOT charge, and does NOT throw, when no FX rate is configured", async () => {
+    /*
+     * ── HOW AN UNPRICEABLE FEE DEGRADES ──────────────────────────────────────
+     *
+     * The fee is priced in USD and debited in NGN, so with no configured rate there is no naira
+     * figure to debit. Three behaviours were possible and only one is safe here:
+     *
+     *   · invent a rate — what the deleted `FALLBACK_NGN_PER_USD` did. It charged customers
+     *     ₦1,650/$ for our own fee at a rate no operator had set.
+     *   · throw — this runs inside a webhook handler. Throwing would fail the delivery and put a
+     *     record of the customer's failed transaction at risk over a FEE.
+     *   · charge nothing, record the failure, carry on. This one.
+     *
+     * It works because the rate resolves to `NaN` rather than 0: `!(NaN > 0)` short-circuits the
+     * debit, so the money path is closed by arithmetic rather than by a branch someone has to
+     * remember to write. A rate of 0 would have produced a ₦0.00 debit row instead — harmless
+     * here, but a real amount elsewhere.
+     */
+    await client.exec(`DELETE FROM card_settings`);
+
+    const result = await failures.recordCardFailure(billableNsf("ref_no_rate"));
+
+    // The failure itself is still recorded — that is the customer's evidence.
+    expect(result).not.toBeNull();
+    expect(result!.billability).toBe("BILLABLE");
+    // But nothing was taken, and nothing was left owing.
+    expect(result!.feeChargedUsd).toBeNull();
+    expect(await walletBalance()).toBe(50000);
+    expect(await rows(`SELECT * FROM transactions WHERE type = 'card_failed_txn_fee'`)).toHaveLength(0);
+    // And it is not silently parked as arrears either, which would bill it later at a rate
+    // nobody had configured at the time it was incurred.
+    const [failure] = await rows(`SELECT * FROM card_failures ORDER BY id DESC LIMIT 1`);
+    expect(failure, "the failure itself must still be recorded").toBeDefined();
+    expect(
+      failure.outstanding_fee_ngn === null || Number(failure.outstanding_fee_ngn) === 0,
+      `parked as arrears of ${failure.outstanding_fee_ngn} at a rate nobody configured`,
+    ).toBe(true);
   });
 
   it("does NOT charge for a timeout, even with a reported charge", async () => {

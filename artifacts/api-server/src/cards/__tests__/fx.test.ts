@@ -12,8 +12,8 @@ const {
   checkFundingLimits,
   validateFxSetting,
   isFxSettingKey,
-  FALLBACK_NGN_PER_USD,
-  FALLBACK_MARKUP_RATE,
+  assertQuotable,
+  FxNotConfiguredError,
 } = await import("../fx.js");
 
 type FxConfig = Awaited<ReturnType<typeof getFxConfig>>;
@@ -76,6 +76,12 @@ function config(over: Partial<FxConfig> = {}): FxConfig {
     minFundNgn: over.minFundNgn ?? null,
     maxFundNgn: over.maxFundNgn ?? null,
     source: over.source ?? "operator",
+    /*
+     * Null by default, so every pre-existing assertion in this file continues to describe a
+     * CONFIGURED deployment — which is what they were all written about. The unconfigured case is
+     * exercised explicitly, by tests that set it.
+     */
+    configError: over.configError ?? null,
     updatedAt: null,
     updatedBy: null,
     withdrawalBaseRate,
@@ -110,25 +116,102 @@ describe("getFxConfig — the operator's rate, and nothing else", () => {
     expect(c.source).toBe("operator");
   });
 
-  it("reports where the rate came from, so a silent fallback is visible", async () => {
-    expect((await getFxConfig(exec([]))).source).toBe("fallback");
+  it("reports where the rate came from, and reports its ABSENCE as absence", async () => {
+    // `"fallback"` used to be reported here for a rate that was nonetheless being charged.
+    expect((await getFxConfig(exec([]))).source).toBe("unconfigured");
     process.env.NGN_USD_RATE = "1600";
     expect((await getFxConfig(exec([]))).source).toBe("env");
   });
 
-  it("falls back rather than refusing to quote when the database is unreachable", async () => {
-    // Refusing would take card funding down entirely; `source` is how the
-    // operator learns their rate is not being applied.
+  /**
+   * ── NO FALLBACK RATE, IN ANY DIRECTION ──────────────────────────────────────
+   *
+   * These assertions used to require the OPPOSITE: that an unreadable database and an invalid rate
+   * both resolved to `FALLBACK_NGN_PER_USD` (1650), on the reasoning that refusing to quote would
+   * take card funding down.
+   *
+   * That reasoning weighed the wrong two outcomes against each other. In production both operator
+   * rows are set (`fx_base_rate = 1500`), so the constant was never reached — and if it ever had
+   * been, every conversion would have been priced 10% above the configured rate, in PulsePay's
+   * favour, with nothing on any screen saying so. Refusing to convert is fixed by one admin edit;
+   * silently overcharging customers is discovered by a customer.
+   */
+  it("refuses to quote rather than inventing a rate when the database is unreachable", async () => {
     const c = await getFxConfig(brokenExec);
-    expect(c.baseRate).toBe(FALLBACK_NGN_PER_USD);
-    expect(c.source).toBe("fallback");
+    expect(c.source).toBe("unconfigured");
+    expect(c.configError).toMatch(/could not be read/);
+    expect(Number.isNaN(c.baseRate)).toBe(true);
+    // And the one flag every caller already checks is forced closed.
+    expect(c.isActive).toBe(false);
+    expect(() => assertQuotable(c)).toThrow(FxNotConfiguredError);
   });
 
-  it("ignores a non-numeric or zero rate instead of quoting at NaN", async () => {
+  it("refuses a non-numeric, zero or negative rate instead of substituting one", async () => {
     for (const bad of ["abc", "0", "-1650", ""]) {
-      const c = await getFxConfig(exec([{ key: "fx_base_rate", value: bad }]));
-      expect(c.baseRate).toBe(FALLBACK_NGN_PER_USD);
+      const c = await getFxConfig(exec([{ key: "fx_base_rate", value: bad }, { key: "fx_markup_rate", value: "0.015" }]));
+      expect(c.source, `rate "${bad}" was accepted`).toBe("unconfigured");
+      expect(c.configError).toMatch(/fx_base_rate/);
+      expect(c.isActive).toBe(false);
     }
+  });
+
+  it("charges NO spread when none is configured, rather than inventing 1.5%", async () => {
+    /*
+     * An absent `fx_markup_rate` used to become 0.015 — a spread charged to customers that no
+     * operator had set. It now resolves to zero: the conversion still happens, at the wholesale
+     * rate, and PulsePay simply earns nothing on it.
+     *
+     * The direction matters. This error forgoes our own margin, which shows up immediately in the
+     * fx_spread revenue figures. The old behaviour overcharged the customer, which shows up when a
+     * customer complains.
+     */
+    const c = await getFxConfig(exec([{ key: "fx_base_rate", value: "1500" }]));
+    expect(c.configError).toBeNull();
+    expect(c.markupRate).toBe(0);
+    expect(c.effectiveRate).toBe(1500);
+    expect(c.isActive).toBe(true);
+  });
+
+  it("still refuses a negative spread rather than treating it as zero", async () => {
+    /*
+     * Zero and negative are different: zero is a choice, negative is a typo that would pay
+     * customers to convert. It falls to the same zero as absent, which is the safe reading — but
+     * it must not be honoured as written.
+     */
+    const c = await getFxConfig(exec([
+      { key: "fx_base_rate", value: "1500" },
+      { key: "fx_markup_rate", value: "-0.05" },
+    ]));
+    expect(c.markupRate).toBe(0);
+    expect(c.effectiveRate).toBe(1500);
+  });
+
+  it("refuses entirely when the BASE rate is missing, because there is no conversion to make", async () => {
+    const c = await getFxConfig(exec([{ key: "fx_markup_rate", value: "0.015" }]));
+    expect(c.configError).toMatch(/fx_base_rate/);
+    expect(c.isActive).toBe(false);
+    expect(Number.isNaN(c.baseRate)).toBe(true);
+  });
+
+  it("makes quoting IMPOSSIBLE, not merely discouraged, when unconfigured", async () => {
+    /*
+     * The guard is inside both quote functions rather than left to callers. There are four callers
+     * — the funding route, withdrawal, the quote endpoint and the reversal path — and a guard that
+     * lives in the caller protects only the ones that remember it.
+     */
+    const c = await getFxConfig(exec([]));
+    expect(() => quoteNgnToUsd(c, 10_000)).toThrow(FxNotConfiguredError);
+    expect(() => quoteUsdToNgn(c, 10)).toThrow(FxNotConfiguredError);
+  });
+
+  it("still quotes normally once the operator has configured both keys", async () => {
+    const c = await getFxConfig(
+      exec([{ key: "fx_base_rate", value: "1500" }, { key: "fx_markup_rate", value: "0.015" }]),
+    );
+    expect(c.configError).toBeNull();
+    expect(c.source).toBe("operator");
+    expect(c.effectiveRate).toBeCloseTo(1522.5, 4);
+    expect(() => quoteNgnToUsd(c, 10_000)).not.toThrow();
   });
 
   it("accepts a zero spread — passing the wholesale rate through is a real choice", async () => {
@@ -140,22 +223,38 @@ describe("getFxConfig — the operator's rate, and nothing else", () => {
     expect(c.effectiveRate).toBe(1650);
   });
 
-  it("refuses a negative spread, which would pay customers to convert", async () => {
-    const c = await getFxConfig(exec([{ key: "fx_markup_rate", value: "-0.05" }]));
-    expect(c.markupRate).toBe(FALLBACK_MARKUP_RATE);
-  });
+
 
   it("treats an absent active flag as active, so existing deployments keep working", async () => {
-    expect((await getFxConfig(exec([]))).isActive).toBe(true);
+    /*
+     * A base rate is now part of "configured", so this seeds one. The property under test is the
+     * FLAG's default, not whether a rate exists — and an unconfigured rate forcing `isActive` false
+     * would otherwise mask it.
+     */
+    expect((await getFxConfig(exec([{ key: "fx_base_rate", value: "1500" }]))).isActive).toBe(true);
   });
 
   it.each([["false", false], ["0", false], ["true", true], ["TRUE", true]])(
     "reads fx_is_active=%s as %s",
     async (value, expected) => {
-      const c = await getFxConfig(exec([{ key: "fx_is_active", value: value as string }]));
+      const c = await getFxConfig(exec([
+        { key: "fx_base_rate", value: "1500" },
+        { key: "fx_is_active", value: value as string },
+      ]));
       expect(c.isActive).toBe(expected);
     },
   );
+
+  it("forces inactive when there is no rate, whatever the flag says", async () => {
+    /*
+     * The flag and the rate are independent settings, and `isActive` is the gate every caller
+     * already checks — so "no rate configured" has to close it too, or a caller that trusts the
+     * flag alone would quote from NaN.
+     */
+    const c = await getFxConfig(exec([{ key: "fx_is_active", value: "true" }]));
+    expect(c.isActive).toBe(false);
+    expect(c.configError).toMatch(/fx_base_rate/);
+  });
 
   it("reads optional funding limits, treating absent as unlimited", async () => {
     const none = await getFxConfig(exec([]));
@@ -564,6 +663,8 @@ describe("quoteUsdToNgn", () => {
     minFundNgn: null,
     maxFundNgn: null,
     source: "operator" as const,
+    // A configured deployment, which is what every assertion below describes.
+    configError: null,
     updatedAt: null,
     updatedBy: null,
     withdrawalBaseRate: withdrawal.baseRate ?? baseRate,
@@ -650,6 +751,7 @@ describe("usdToNgnAtBase stays fee-free, for reversals", () => {
       minFundNgn: null,
       maxFundNgn: null,
       source: "operator" as const,
+      configError: null,
       updatedAt: null,
       updatedBy: null,
       withdrawalBaseRate: 1700,
@@ -678,6 +780,7 @@ describe("usdToNgnAtBase stays fee-free, for reversals", () => {
       minFundNgn: null,
       maxFundNgn: null,
       source: "operator" as const,
+      configError: null,
       updatedAt: null,
       updatedBy: null,
       withdrawalBaseRate: 1400,
@@ -804,6 +907,7 @@ describe("the outbound direction is configured separately", () => {
       minFundNgn: null,
       maxFundNgn: null,
       source: "operator" as const,
+      configError: null,
       updatedAt: null,
       updatedBy: null,
       withdrawalBaseRate,
