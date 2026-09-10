@@ -306,12 +306,20 @@ describe('4b: Fund / Freeze / Manage operate on the active card', () => {
      * for a frozen or terminated card, because on the first render the card has
      * not loaded and nothing knows. The customer would type an amount and be
      * refused for a state the screen already knew about.
+     *
+     * The effect now waits on `cardsQ.isLoading` rather than on `!card` — a card id that is
+     * not in the list must still resolve so the render can reach "Card not found." instead of
+     * spinning forever — and it clears `resolvingFundIntent` so the render shows a spinner,
+     * not the detail screen, until the destination is known. That last part is the flash fix:
+     * `card-alerts`/`cardSectionPinGate` covers it in full, this only checks the safety
+     * property that an unusable card is never opened onto the funding form.
      */
     const at = cardDetail.indexOf('fundIntentApplied');
     expect(at, 'no one-shot guard on the fund intent').toBeGreaterThan(-1);
     const effect = cardDetail.slice(at, cardDetail.indexOf('}, [intent', at));
-    expect(effect).toContain('!card');
-    expect(effect).toContain('cardUsable');
+    expect(effect).toContain('cardsQ.isLoading');
+    // Only a usable card opens the funding form.
+    expect(effect).toMatch(/if \(card && cardUsable\) setMode\('fund'\)/);
     // One-shot: without it, closing the form back to `detail` is undone at once.
     expect(effect).toContain('fundIntentApplied.current = true');
     expect(cardDetail).not.toMatch(/useState<Mode>\(intent/);

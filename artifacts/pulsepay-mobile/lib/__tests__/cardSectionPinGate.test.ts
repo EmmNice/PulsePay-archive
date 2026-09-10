@@ -84,28 +84,117 @@ describe('the gate only applies to customers who have a PIN', () => {
     // A stale profile cache after the PIN was cleared elsewhere must not become a dead end.
     expect(GATE).toContain('noPinSet');
     const branch = GATE.slice(GATE.indexOf('res?.noPinSet'));
-    expect(branch.slice(0, 200)).toContain('setUnlocked(true)');
+    expect(branch.slice(0, 200)).toContain('unlock()');
   });
 });
 
-describe('it means "on entry", not "once per launch"', () => {
-  it('re-locks when the section loses focus', () => {
+const SESSION = codeOnly(read('context/CardSessionContext.tsx'));
+
+describe('the unlock is a session that survives navigation inside the section', () => {
+  /*
+   * ── The reported defect, pinned ────────────────────────────────────────────
+   *
+   * `card-detail` and `create-card` are root-stack modals — siblings of the `(tabs)`
+   * navigator — so tapping a card blurs the Cards tab. The gate used to own the unlock as
+   * local state and re-lock on that blur via `useFocusEffect`, so the PIN was demanded again
+   * on every card opened and every return to the list. These assertions describe the contract
+   * that replaces it and fail if the old focus-based re-lock comes back.
+   */
+
+  it('the gate reads the unlock from the session, not from its own state', () => {
+    expect(GATE).toContain('useCardSession');
+    expect(GATE).toMatch(/const \{ unlocked, unlock \} = useCardSession\(\)/);
+    expect(GATE).toContain('if (!hasPin || unlocked) return <>{children}</>;');
+  });
+
+  it('no longer re-locks on focus loss', () => {
     /*
-     * The distinction that makes this match the request. Under a tab navigator the screen
-     * stays mounted after you navigate away, so without a reset the gate would ask once per
-     * app launch. The cleanup returned from `useFocusEffect` is what makes re-entering ask
-     * again — and being tied to navigation rather than a timer is also why the app-lock
-     * duration cannot weaken it.
+     * `useFocusEffect` firing on the tab's blur — which a modal push over it causes — is the
+     * whole bug. It must be gone from the gate entirely; the session decides when to lock.
      */
-    expect(GATE).toContain('useFocusEffect');
-    const effect = GATE.slice(GATE.indexOf('useFocusEffect'));
-    const body = effect.slice(0, effect.indexOf('}, []),'));
-    expect(body).toContain('setUnlocked(false)');
+    expect(GATE).not.toContain('useFocusEffect');
+    expect(GATE).not.toContain('setUnlocked');
+  });
+
+  it('unlocks the session when the server confirms the PIN', () => {
+    const branch = GATE.slice(GATE.indexOf('res?.valid'));
+    expect(branch.slice(0, 120)).toContain('unlock()');
+  });
+
+  it('ends the session the moment the route leaves the card section', () => {
+    /*
+     * Requirement 3: leaving the section re-locks. Driven by the route, not by focus — a push
+     * to `/card-detail` stays inside the section and must NOT lock, which is the distinction
+     * the old `useFocusEffect` could not draw.
+     */
+    expect(SESSION).toContain('usePathname');
+    const effect = SESSION.slice(SESSION.indexOf('usePathname'));
+    expect(effect).toMatch(/if \(!isCardSectionRoute\(pathname\)\) lock\(\)/);
+  });
+
+  it('counts the two modals as inside the section, so opening a card does not re-lock', () => {
+    // If either of these were missing, opening a card or creating one would read as "left the
+    // section" and re-prompt — exactly the defect, in a different disguise.
+    expect(SESSION).toContain("'/cards'");
+    expect(SESSION).toContain("'/card-detail'");
+    expect(SESSION).toContain("'/create-card'");
+  });
+
+  it('ends the session when the app leaves the foreground', () => {
+    // Requirement 4: backgrounding or closing re-locks.
+    expect(SESSION).toContain("AppState.addEventListener('change'");
+    const listener = SESSION.slice(SESSION.indexOf("AppState.addEventListener('change'"));
+    expect(listener).toMatch(/if \(state !== 'active'\) lock\(\)/);
   });
 
   it('does not persist the unlock', () => {
-    // Anything durable would turn "on entry" into "once, ever".
+    /*
+     * In-memory only, in BOTH the gate and the session. Anything durable would survive the app
+     * being closed, which is precisely the "re-lock on close" requirement inverted — and it
+     * would turn "unlocked for this visit" into "unlocked until someone clears it".
+     */
     expect(GATE).not.toMatch(/AsyncStorage|SecureStore|setItem/);
+    expect(SESSION).not.toMatch(/AsyncStorage|SecureStore|setItem|localStorage/);
+  });
+
+  it('is mounted above the navigator so a modal push cannot unmount it', () => {
+    const layout = codeOnly(read('app/_layout.tsx'));
+    expect(layout).toContain('CardSessionProvider');
+    // Inside AuthProvider (clears on sign-out) and wrapping the navigator (survives the modal).
+    const provider = layout.indexOf('<CardSessionProvider>');
+    const nav = layout.indexOf('<RootLayoutNav />');
+    const auth = layout.indexOf('<AuthProvider>');
+    expect(auth).toBeGreaterThan(-1);
+    expect(provider).toBeGreaterThan(auth);
+    expect(nav).toBeGreaterThan(provider);
+  });
+});
+
+describe('the funding shortcut does not flash the detail screen first', () => {
+  const DETAIL = codeOnly(read('app/card-detail.tsx'));
+
+  it('shows a loading state while the fund intent resolves, not the detail view', () => {
+    /*
+     * `intent=fund` cannot be applied in `useState`'s initialiser because usability is not
+     * known until the card list loads. Applying it in an effect renders `detail` once before
+     * flipping to `fund` — the reported "flashes another place before it enters where I want
+     * it to go". The fix shows a spinner across that window instead of the wrong screen.
+     */
+    expect(DETAIL).toContain('resolvingFundIntent');
+    expect(DETAIL).toMatch(/useState\(intent === 'fund'\)/);
+    expect(DETAIL).toContain('cardsQ.isLoading || resolvingFundIntent ?');
+  });
+
+  it('resolves the intent off the query, so a missing card falls through to "not found"', () => {
+    /*
+     * Resolved on `cardsQ.isLoading`, not on `card`: a card id that is not in the list must
+     * still clear the resolving state so the render reaches "Card not found." rather than
+     * spinning forever.
+     */
+    const effect = DETAIL.slice(DETAIL.indexOf('fundIntentApplied.current = true'));
+    expect(effect.slice(0, 200)).toContain('setResolvingFundIntent(false)');
+    const guard = DETAIL.slice(DETAIL.indexOf("if (intent !== 'fund') return;"));
+    expect(guard.slice(0, 120)).toContain('if (cardsQ.isLoading) return;');
   });
 });
 

@@ -34,6 +34,7 @@ import { useFonts } from 'expo-font';
 import { Stack } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
 import { AuthProvider } from '@/context/AuthContext';
+import { CardSessionProvider } from '@/context/CardSessionContext';
 import { ThemeProvider, useThemePreference } from '@/context/ThemeContext';
 import { useColors } from '@/hooks/useColors';
 import { AppLockGate } from '@/components/AppLockGate';
@@ -350,6 +351,20 @@ export default function RootLayout() {
                       It renders above the lock gate's own overlays deliberately; see
                       the zIndex note in LaunchReveal.
                     */}
+                    {/*
+                      The card-section PIN session lives here, above the navigator, because
+                      the unlock it holds must survive a modal push over the Cards tab.
+                      `card-detail` and `create-card` are root-stack modals — siblings of
+                      `(tabs)` — so opening a card blurs the Cards tab; storing the unlock in
+                      the tab's own gate meant that blur re-locked it and the customer was
+                      asked for their PIN on every card they opened. Held here, it clears only
+                      when the customer leaves the card section or the app leaves the
+                      foreground. See context/CardSessionContext.tsx.
+
+                      Inside AuthProvider so a sign-out unmounts it and the next customer
+                      starts locked; inside the navigator context so it can read the route.
+                    */}
+                    <CardSessionProvider>
                     <View style={{ flex: 1 }}>
                       <AppLockGate>
                         <RootLayoutNav />
@@ -367,6 +382,7 @@ export default function RootLayout() {
                       */}
                       <LaunchDiagnosticsComplete />
                     </View>
+                    </CardSessionProvider>
                   </AuthProvider>
                 </ThemeProvider>
               </KeyboardProvider>
