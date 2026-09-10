@@ -5,6 +5,7 @@
 import { db } from "./db";
 import { bankControls } from "@workspace/db";
 import { eq } from "drizzle-orm";
+import { MANDATE_MIN_HEADROOM_NGN } from "./subscriptions/mandate";
 
 export interface BankControlDefaults {
   transfers_enabled: boolean;
@@ -356,6 +357,35 @@ export function validateControlValue(
             error:
               `${key}.${kind}.${biller} cannot be negative. A negative would be a discount, ` +
               `and utility routes only ever add a fee. Use 0 for free.`,
+          };
+        }
+        /*
+         * Upper bound, coupled to the subscription mandate headroom.
+         *
+         * This fee is added at charge time to EVERY payment for the biller, including the
+         * automated debit of a subscription. A subscription's authorised ceiling is
+         * `amount + max(10%, ₦MANDATE_MIN_HEADROOM_NGN)` (`subscriptions/mandate.ts`), and the
+         * flat ₦300 floor of that headroom is the only part guaranteed to be present on a
+         * SMALL subscription. So a convenience fee above that floor can push a fee-bearing
+         * subscription past its authorised ceiling on its first automated cycle — and the
+         * mandate check then refuses the charge and dunning suspends the subscription. The
+         * customer's standing order is cancelled by an admin edit to an unrelated fee, with no
+         * signal that the two were connected.
+         *
+         * The read path could not defend against this (it only sees a number); the mandate
+         * could not either (it is sized before any biller is known). So the write path caps it,
+         * against the SAME constant the headroom is built from — change the headroom and the
+         * cap follows, with no second magic number to drift. A fee genuinely worth more than
+         * this is a product decision that should raise the headroom too, deliberately.
+         */
+        if (n > MANDATE_MIN_HEADROOM_NGN) {
+          return {
+            ok: false,
+            error:
+              `${key}.${kind}.${biller} cannot exceed ₦${MANDATE_MIN_HEADROOM_NGN}. This fee is ` +
+              `added to every charge including automated subscription debits, and a larger one ` +
+              `would push a small fee-bearing subscription past the amount its owner authorised ` +
+              `and suspend it. Raising it means raising the subscription mandate headroom too.`,
           };
         }
       }
