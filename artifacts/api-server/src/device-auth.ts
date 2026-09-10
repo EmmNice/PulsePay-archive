@@ -16,6 +16,15 @@ import { sessions } from "@workspace/db";
 import { eq, sql } from "drizzle-orm";
 import { EMAIL_BRAND } from "./email";
 import { sendEmail } from "./email";
+import {
+  codePanel,
+  headline,
+  lede,
+  notice,
+  section,
+  securityNotice,
+  shell,
+} from "./email/components.js";
 import { logSecurityEvent, getClientIp } from "./securityTelemetry";
 
 // Re-exported from ./limits rather than redeclared: this file used to carry its
@@ -38,42 +47,57 @@ export function deviceVerificationEmailHtml(
   otp: string,
   cbnCeiling: boolean,
 ): string {
+  /*
+   * ── REBUILT ON THE SHARED EMAIL DESIGN SYSTEM ─────────────────────────────────
+   *
+   * This template hand-rolled its own shell and broke four rules the rest of the layer keeps —
+   * which matters more here than anywhere, because this is the single most phishing-sensitive
+   * message PulsePay sends. "Somebody signed in from a new device, here is a code" is the exact
+   * shape of the attack, so it is the email a customer most needs to recognise as genuine.
+   *
+   *   1. A GRADIENT masthead — `linear-gradient(135deg, coral, ink)`. Outlook renders HTML through
+   *      Word, which does not support gradients at all, so the slab resolved to nothing and the
+   *      white wordmark on it disappeared. The one email whose branding must be unmistakable was
+   *      unbranded in Outlook.
+   *   2. A LINK INTO THE PRODUCT — `<a href="https://pulsepay.com.ng/support">Contact support
+   *      immediately</a>`. `emailLinkPolicy.test.ts` forbids these and could not see this one: it
+   *      only ever read `email.ts`. Now a `mailto:`, which opens a mail client rather than teaching
+   *      a customer to click links in security mail.
+   *   3. An EMOJI (`&#9888;&#65039;`) in the CBN notice, which renders as tofu in several clients.
+   *   4. `max-width:520px`, `font-family:monospace` and its own paddings — a third width and a
+   *      Courier code block in a system that had standardised on neither.
+   *
+   * The copy is unchanged apart from the support sentence. What the customer is told, and the CBN
+   * ceiling logic below, are deliberately untouched.
+   */
   const cbnNotice = cbnCeiling
-    ? `
-        <div style="background:#FEF3C7;border:1px solid #FDE68A;border-radius:10px;padding:14px 16px;margin:0 0 24px">
-          <p style="color:#92400E;font-size:13px;margin:0;font-weight:600">&#9888;&#65039; CBN Regulatory Notice</p>
-          <p style="color:#92400E;font-size:12px;margin:6px 0 0;line-height:1.5">
-            Because this is a change of the device registered to your account, a <strong>&#8358;20,000 daily transaction limit</strong>
-            will apply for the next 24 hours as required by CBN anti-fraud regulations.
-          </p>
-        </div>`
+    ? notice(
+        "caution",
+        `Because this is a change of the device registered to your account, a <strong>&#8358;20,000 daily transaction limit</strong> ` +
+          `will apply for the next 24 hours, as required by CBN anti-fraud regulations.`,
+        { title: "CBN regulatory notice", html: true },
+      )
     : "";
 
-  return `
-    <div style="font-family:'Inter','Segoe UI',Arial,sans-serif;max-width:520px;margin:0 auto;background:#fff;border-radius:16px;overflow:hidden;box-shadow:0 2px 16px rgba(0,0,0,0.08)">
-      <div style="background:${EMAIL_BRAND.coral};background-image:linear-gradient(135deg,${EMAIL_BRAND.coral} 0%,${EMAIL_BRAND.ink} 140%);padding:32px 32px 24px">
-        <div style="font-size:28px;font-weight:800;color:#fff;letter-spacing:-0.5px">PulsePay</div>
-        <p style="color:rgba(255,255,255,0.85);margin:8px 0 0;font-size:14px">New Device Verification</p>
-      </div>
-      <div style="padding:32px">
-        <p style="color:#111827;font-size:16px;margin:0 0 8px">Hi ${firstName},</p>
-        <p style="color:#374151;font-size:14px;line-height:1.6;margin:0 0 24px">
-          Your PulsePay account was flagged for <strong>enhanced verification</strong> after a device switch was detected.
-          To protect your funds, please enter the code below to verify your identity and log in on your new device.
-        </p>
-        <div style="background:${EMAIL_BRAND.surface};border:1px solid ${EMAIL_BRAND.line};border-radius:12px;padding:20px;text-align:center;margin:0 0 24px">
-          <p style="color:#6B7280;font-size:12px;font-weight:600;letter-spacing:0.05em;text-transform:uppercase;margin:0 0 8px">Your Verification Code</p>
-          <p style="color:${EMAIL_BRAND.coralInk};font-size:40px;font-weight:800;letter-spacing:0.15em;margin:0;font-family:monospace">${otp}</p>
-          <p style="color:#9CA3AF;font-size:12px;margin:8px 0 0">Expires in ${OTP_EXPIRY_MINUTES} minutes</p>
-        </div>
-        ${cbnNotice}
-        <p style="color:#6B7280;font-size:12px;line-height:1.5;margin:0">
-          If you did not attempt to log in, your account may be compromised.
-          <a href="https://pulsepay.com.ng/support" style="color:${EMAIL_BRAND.coralInk}">Contact support immediately</a>.
-        </p>
-      </div>
-    </div>
-  `;
+  return shell(
+    section(
+      headline("Verify your new device") +
+        lede(
+          `Hi ${firstName}, your account was flagged for enhanced verification after a device switch. ` +
+            `Enter the code below to confirm it is you.`,
+        ) +
+        codePanel(`Expires in ${OTP_EXPIRY_MINUTES} minutes`, otp) +
+        cbnNotice +
+        securityNotice(
+          `If you did not try to sign in, your account may be at risk. Email ` +
+            `<a href="mailto:support@pulsepay.com.ng" style="color:${EMAIL_BRAND.coralInk};font-weight:600;">support@pulsepay.com.ng</a> ` +
+            `straight away. PulsePay will never ask you for this code.`,
+          // Carries a `mailto:` anchor, so the notice must not escape it — the default does.
+          { html: true },
+        ),
+    ),
+    { preheader: `Your device verification code expires in ${OTP_EXPIRY_MINUTES} minutes` },
+  );
 }
 
 // ── Core functions ──────────────────────────────────────────────────────────────

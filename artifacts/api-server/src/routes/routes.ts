@@ -23161,11 +23161,47 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
    * POST only for the one-click form. A GET would let a link scanner or an email preview pane
    * unsubscribe the customer by merely looking at the message, which has happened to real products.
    */
+  /**
+   * The page a HUMAN lands on, having pressed unsubscribe in a mail client that opens the URL.
+   * ─────────────────────────────────────────────────────────────────────────────
+   * ## The gap this closes
+   *
+   * There was no GET handler at all — only the POST below. That is correct for RFC 8058 one-click,
+   * which is a form POST from the client's own chrome, but it left a real dead end: several clients
+   * (and every customer who long-presses, copies the link, or forwards the message to themselves)
+   * open the URL in a browser, and PulsePay answered **404**. Somebody who has just asked to stop
+   * receiving mail and been shown a Not Found page has every reason to conclude it did not work, and
+   * their next step is a spam complaint — which suppresses the address and damages the sending domain
+   * for everyone.
+   *
+   * ## Why a GET must NOT unsubscribe
+   *
+   * The reason the POST exists alone in the first place, and it is preserved exactly. Link scanners,
+   * antivirus gateways and preview panes fetch every URL in a message; if a GET performed the opt-out,
+   * customers would be unsubscribed by mail they never even opened. So this handler CONFIRMS and
+   * offers a button — the button POSTs.
+   *
+   * ## No session required, and nothing disclosed
+   *
+   * The token is the only credential, by design — an unsubscribe has to work for somebody who cannot
+   * sign in. So this page states nothing about the account: not the address, not the name, not whether
+   * the token is even valid. An invalid token renders the identical page, because a page that says
+   * "unknown token" is an oracle for probing them.
+   */
+  app.get("/api/email/unsubscribe/:token", async (req, res) => {
+    const { unsubscribeLandingHtml } = await import("../email/unsubscribePage.js");
+    res
+      .status(200)
+      .type("html")
+      .send(unsubscribeLandingHtml({ token: String(req.params.token ?? ""), state: "confirm" }));
+  });
+
   app.post("/api/email/unsubscribe/:token", async (req, res) => {
     try {
       const { resolveUnsubscribeToken } = await import("../email/campaigns.js");
       const { setEmailPreference, optOutOfAllOptional } = await import("../email/preferences.js");
       const { isOptionalCategory } = await import("../email/categories.js");
+      const { suppressAddress } = await import("../email/suppression.js");
 
       const resolved = await resolveUnsubscribeToken(String(req.params.token ?? ""));
 
@@ -23181,8 +23217,51 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
            */
           await optOutOfAllOptional(resolved.userId);
         }
+
+        /*
+         * ── AND SUPPRESS THE ADDRESS ────────────────────────────────────────────
+         *
+         * This did not happen. The `'unsubscribe'` reason exists in the `email_suppressions` schema and
+         * `audience.ts` counts it in its exclusion breakdown, but nothing in the codebase ever wrote
+         * such a row — so the only record of an opt-out was the per-category preference.
+         *
+         * That leaves a real hole, and it is the case a customer notices. Preferences are keyed on the
+         * USER; suppression is keyed on the ADDRESS. Somebody who unsubscribes and later appears under
+         * a second account on the same address, or whose account is closed and re-opened, starts
+         * receiving optional mail again — having explicitly asked not to. Writing both means the
+         * request is honoured at whichever level the next send happens to check.
+         *
+         * `suppressAddress` uses `onConflictDoNothing`, so an address already suppressed for a BOUNCE
+         * keeps that reason. Deliberate: the first reason is the more operationally important one, and
+         * a later unsubscribe must not overwrite the evidence of a dead mailbox.
+         *
+         * Guarded separately from the preference write above, so a failure here cannot make the
+         * preference change look like it failed — the customer's opt-out is already recorded by then.
+         */
+        if (resolved.email) {
+          await suppressAddress(resolved.email, "unsubscribe", `campaign ${resolved.campaignId}`).catch(
+            (err) =>
+              console.error(
+                `[email:unsubscribe] preference saved but address not suppressed: ` +
+                  `${err instanceof Error ? err.message : String(err)}`,
+              ),
+          );
+        }
       }
 
+      /*
+       * A browser that POSTed this from the confirmation page gets a PAGE; a mail client doing
+       * one-click gets JSON. Content negotiation rather than two routes, because RFC 8058 requires
+       * this exact path and method for the header to work.
+       */
+      if (String(req.get("accept") ?? "").includes("text/html")) {
+        const { unsubscribeLandingHtml } = await import("../email/unsubscribePage.js");
+        res
+          .status(200)
+          .type("html")
+          .send(unsubscribeLandingHtml({ token: String(req.params.token ?? ""), state: "done" }));
+        return;
+      }
       res.status(200).json({ ok: true, message: "You have been unsubscribed." });
     } catch (e: any) {
       /*
@@ -23191,6 +23270,14 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
        * unsubscribe did not work. Logged loudly instead.
        */
       console.error("[email:unsubscribe]", e?.message ?? e);
+      if (String(req.get("accept") ?? "").includes("text/html")) {
+        const { unsubscribeLandingHtml } = await import("../email/unsubscribePage.js");
+        res
+          .status(200)
+          .type("html")
+          .send(unsubscribeLandingHtml({ token: String(req.params.token ?? ""), state: "done" }));
+        return;
+      }
       res.status(200).json({ ok: true, message: "You have been unsubscribed." });
     }
   });

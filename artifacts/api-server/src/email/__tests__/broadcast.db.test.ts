@@ -113,6 +113,37 @@ beforeAll(async () => {
       created_at            timestamp NOT NULL DEFAULT now(),
       completed_at          timestamp
     );
+    /*
+     * ── THE TWO CONSENT TABLES THE LEGACY BROADCASTER NOW CONSULTS ──────────────
+     *
+     * Added because 'resolveAudience''s 'mailableOnly' predicate gained anti-joins against both. Until
+     * then the legacy broadcaster honoured ONLY the global 'users.broadcast_opt_out_at', so a customer
+     * who switched off 'promotions' or 'newsletter' through the per-category API kept receiving every
+     * legacy broadcast, and a hard-bounced address kept being mailed.
+     *
+     * Both mirror the drizzle models column for column, including the CHECK that keeps
+     * 'email_preferences' to the four OPTIONAL categories — the constraint is what makes "there is no
+     * row for a required category" a database fact rather than a convention.
+     */
+    CREATE TABLE email_preferences (
+      id         serial PRIMARY KEY,
+      user_id    varchar NOT NULL,
+      category   varchar(32) NOT NULL,
+      subscribed boolean NOT NULL,
+      updated_at timestamp NOT NULL DEFAULT now(),
+      CONSTRAINT email_preferences_category_is_optional
+        CHECK (category IN ('promotions', 'product_updates', 'newsletter', 'tips'))
+    );
+    CREATE UNIQUE INDEX idx_email_preferences_user_category
+      ON email_preferences (user_id, category);
+    CREATE TABLE email_suppressions (
+      id         serial PRIMARY KEY,
+      email      text NOT NULL,
+      reason     varchar(16) NOT NULL,
+      detail     text,
+      created_at timestamp NOT NULL DEFAULT now()
+    );
+    CREATE UNIQUE INDEX idx_email_suppressions_email ON email_suppressions (lower(trim(email)));
     CREATE TABLE email_outbox (
       id                  serial PRIMARY KEY,
       dedupe_key          text NOT NULL,
@@ -303,6 +334,96 @@ describe("the audience only contains people an announcement may reach", () => {
     const result = await sendBroadcast({ ...DRAFT, filter: {} }, ACTOR);
     expect((await outboxRows()).map((r) => r.user_id)).toEqual(["keep"]);
     expect(result.skippedCount).toBe(1);
+  });
+
+  it("excludes a PER-CATEGORY opt-out, which this path used to ignore entirely", async () => {
+    /*
+     * ── THE GAP THIS CLOSES ─────────────────────────────────────────────────────
+     *
+     * The legacy broadcaster honoured only `users.broadcast_opt_out_at`, the old global switch. The
+     * per-category `email_preferences` table, its CHECK constraint, the customer-facing
+     * `GET/POST /api/email-preferences/categories` routes and `setEmailPreference` all existed and
+     * worked — the newer CAMPAIGN pipeline consults them at fan-out and again at delivery. This path
+     * consulted none of it.
+     *
+     * So a customer who switched off `promotions` through the API kept receiving every legacy
+     * broadcast. From their side that is indistinguishable from PulsePay ignoring their request, and
+     * the next step is the spam button — which suppresses the address and damages the sending domain
+     * for everybody else.
+     */
+    await seedCustomer("subscribed");
+    await seedCustomer("opted-out-of-promos");
+    await client.query(
+      `INSERT INTO email_preferences (user_id, category, subscribed) VALUES ($1, 'promotions', false)`,
+      ["opted-out-of-promos"],
+    );
+
+    const result = await sendBroadcast({ ...DRAFT, filter: {} }, ACTOR);
+    expect((await outboxRows()).map((r) => r.user_id)).toEqual(["subscribed"]);
+    expect(result.skippedCount).toBe(1);
+  });
+
+  it("treats NO PREFERENCE ROW as subscribed, which is the whole invariant", async () => {
+    /*
+     * The other half, and the one a plain JOIN would break. The governing rule is **no row means
+     * subscribed** — a row exists only because a customer decided something — so the predicate has to
+     * be a `NOT EXISTS` anti-join. Written as a `LEFT JOIN ... WHERE subscribed = false` it would look
+     * equivalent and would mail only the handful of people who have ever opened a settings screen.
+     *
+     * A row saying `subscribed = true` must also not exclude anybody.
+     */
+    await seedCustomer("never-touched-settings");
+    await seedCustomer("explicitly-subscribed");
+    await client.query(
+      `INSERT INTO email_preferences (user_id, category, subscribed) VALUES ($1, 'newsletter', true)`,
+      ["explicitly-subscribed"],
+    );
+
+    await sendBroadcast({ ...DRAFT, filter: {} }, ACTOR);
+    expect((await outboxRows()).map((r) => r.user_id).sort()).toEqual([
+      "explicitly-subscribed",
+      "never-touched-settings",
+    ]);
+  });
+
+  it("excludes a SUPPRESSED address, which this path also ignored", async () => {
+    /*
+     * `suppressionFor` had exactly ONE non-test caller in the whole codebase, on the campaign path. A
+     * hard bounce or a spam complaint therefore stopped campaign mail and nothing else.
+     *
+     * The schema's own docblock states the rule: suppression outranks consent, including for required
+     * categories, because continuing to mail a dead address is what gets the sending domain throttled
+     * — which then delays the OTPs and debit alerts that matter far more than an announcement.
+     *
+     * Suppression is keyed on the ADDRESS rather than the user id, deliberately, so the predicate
+     * matches on `lower(trim(email))` — exactly the form `normaliseEmail` writes.
+     */
+    await seedCustomer("deliverable");
+    await seedCustomer("bounced");
+    await client.query(`INSERT INTO email_suppressions (email, reason) VALUES ($1, 'bounce')`, [
+      "bounced@example.com",
+    ]);
+
+    const result = await sendBroadcast({ ...DRAFT, filter: {} }, ACTOR);
+    expect((await outboxRows()).map((r) => r.user_id)).toEqual(["deliverable"]);
+    expect(result.skippedCount).toBe(1);
+  });
+
+  it("honours a per-category opt-out on the EXPLICIT recipient list too", async () => {
+    /*
+     * The branch that gets missed, for the new predicates as well as the old one. `resolveAudience`
+     * short-circuits on `userIds`, and an admin pasting a clipboard of ids is not consent. The
+     * predicates live in the shared `mailable` array precisely so both branches get them.
+     */
+    await seedCustomer("willing");
+    await seedCustomer("refused");
+    await client.query(
+      `INSERT INTO email_preferences (user_id, category, subscribed) VALUES ($1, 'tips', false)`,
+      ["refused"],
+    );
+
+    await sendBroadcast({ ...DRAFT, filter: { userIds: ["willing", "refused"] } }, ACTOR);
+    expect((await outboxRows()).map((r) => r.user_id)).toEqual(["willing"]);
   });
 
   it("excludes an UNVERIFIED address", async () => {
@@ -565,17 +686,47 @@ describe("List-Unsubscribe is added to broadcasts and to nothing else", () => {
     const template = EMAIL_TS.slice(EMAIL_TS.indexOf("export function broadcastEmailHtml"));
     expect(template).toContain("mailto:${unsubscribeAddress}?subject=Unsubscribe");
     expect(template).toMatch(/announcements/i);
+  });
 
+  it("keeps the unsubscribe OUT of transactional mail, asserted on rendered output", async () => {
     /*
-     * Scoped to the emailWrapper FUNCTION BODY, not to everything before the broadcast template.
-     * The looser slice matched the word inside `broadcastEmailHtml`'s own docblock, which explains
-     * why the header is a mailto — a test that fails on its own explanation is a test people delete.
+     * Imported inside the test, and lazily, because this suite's other cases read `email.ts` as TEXT
+     * and never loaded the module. Pulling it in at the top would drag the transport and its database
+     * handle into a file that mocks neither.
      */
-    const wrapperStart = EMAIL_TS.indexOf("function emailWrapper(");
-    const wrapperEnd = EMAIL_TS.indexOf("\n}", wrapperStart);
-    const wrapper = EMAIL_TS.slice(wrapperStart, wrapperEnd);
-    expect(wrapper).toContain("mailto:support@pulsepay.com.ng"); // guards the slice
-    expect(wrapper).not.toContain("Unsubscribe");
+    const { debitAlertEmailHtml, broadcastEmailHtml } = await import("../../email.js");
+    /*
+     * ── WAS A SOURCE GREP OF `emailWrapper`'s BODY; NOW A RENDER ────────────────
+     *
+     * The old form sliced the `emailWrapper` function out of `email.ts` and asserted the slice did
+     * not contain "Unsubscribe". That worked while the footer's markup was inline in that function.
+     * The shared footer now lives in `email/components.ts` and takes an OPTIONAL `unsubscribeMailto`,
+     * so the property under test is no longer "this function body has no such string" — it is
+     * "transactional mail renders without one, and broadcasts render with one".
+     *
+     * Asserting it on the rendered HTML is strictly better anyway: it survives the footer moving
+     * again, and it tests the thing that reaches the customer rather than the shape of the source.
+     *
+     * The rule itself is unchanged and is the reason this test exists: a receipt has nothing to
+     * unsubscribe FROM, and offering the control on one implies a customer can switch off the notice
+     * that their money moved. Some clients act on a `List-Unsubscribe` without asking.
+     */
+    const transactional = debitAlertEmailHtml({
+      firstName: "Ada",
+      amount: 5_000,
+      description: "Transfer",
+      newBalance: 12_000,
+    });
+    expect(transactional).not.toMatch(/unsubscribe/i);
+    // Guards the render: the shared footer really is present in what was just checked.
+    expect(transactional).toContain("mailto:support@pulsepay.com.ng");
+
+    const broadcast = broadcastEmailHtml({
+      heading: "An update",
+      bodyText: "Something worth announcing.",
+      unsubscribeAddress: "unsubscribe@pulsepay.com.ng",
+    });
+    expect(broadcast).toMatch(/unsubscribe/i);
   });
 
   it("tells the customer what an opt-out does NOT switch off", () => {

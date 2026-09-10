@@ -1228,8 +1228,24 @@ describe("the outbound message is a branded HTML email", () => {
     // A real document, so a client has a doctype and a viewport to work with.
     expect(html).toContain("<!DOCTYPE html>");
     expect(html).toContain('name="viewport"');
-    // The table-based wrapper every mail client needs, rather than modern CSS layout.
-    expect(html).toMatch(/<table[^>]*width="540"/);
+    /*
+     * ── WAS `width="540"`; THE FIXED WIDTH WAS THE DEFECT ───────────────────────
+     *
+     * This asserted `<table width="540">`, which pinned the exact thing that made every PulsePay
+     * email unreadable on a phone: a fixed-width table does not reflow, so a 540px card in a 360px
+     * viewport is either scaled down — 14px body copy rendering around 9px — or scrolled sideways.
+     * There were no media queries anywhere in the layer.
+     *
+     * The intent behind the assertion was right and is kept: a table-based layout, not modern CSS.
+     * What it now pins is the responsive form of it — a fluid table with a `max-width`, plus the
+     * Outlook conditional that supplies the fixed width Outlook needs because it does not implement
+     * `max-width` on a table.
+     */
+    expect(html).toMatch(/<table[^>]*width="100%"/);
+    expect(html).toContain("max-width:600px");
+    expect(html).toContain('<!--[if mso | IE]>');
+    // The media query that narrows the gutters and steps the type down on a phone.
+    expect(html).toContain("@media only screen and (max-width:620px)");
     // The brand canvas, so a retheme that loses the wrapper fails here.
     expect(html).toContain("#FFF6F5");
     // And the operator's actual words are in it.

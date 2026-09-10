@@ -14,6 +14,7 @@ import { activeEmailProvider, activeEmailProviderProblem } from "./registry.js";
 import { recordProviderFailure } from "../providerDiag.js";
 import { emailConfig } from "./config.js";
 import { resolveDeliveryFromConfig, sandboxSubject } from "./delivery.js";
+import { htmlToPlainText } from "./plainText.js";
 import type { OutboundEmail, SendResult } from "./types.js";
 
 /**
@@ -101,6 +102,47 @@ export async function sendEmail(message: OutboundEmail): Promise<SendResult> {
    */
   if (message.from === undefined) {
     message = { ...message, from: emailConfig.transactionalFrom };
+  }
+
+  /*
+   * ── THE PLAIN-TEXT ALTERNATIVE, DERIVED HERE AND NOWHERE ELSE ───────────────
+   *
+   * `OutboundEmail.text` has existed as long as this port has and NO caller has ever set it — not
+   * one of the 46 templates, not the broadcaster, not the campaign pipeline. What each provider then
+   * did with a missing text part is the actual defect:
+   *
+   *   • Resend derives its own, so the customer got something.
+   *   • SES builds a real `multipart/alternative` and fell back to `stripHtml(message.html)`, a
+   *     deliberately crude tag-stripper with break points for `<style>`, `<br>`, `</p>`, `</div>`,
+   *     `</tr>` and `</h1-6>` — and NO case for `</td>`. Every PulsePay receipt is a table of
+   *     label/value cells, so the text part of a transfer receipt read
+   *     "RecipientFATAI GANIURecipient bankGuaranty Trust Bank…". Its own docblock claimed "every
+   *     caller that cares about the text part supplies one", which was true of no caller at all.
+   *
+   * Applied at this single choke point rather than in the templates, for two reasons. One renderer
+   * covers every template and both bulk systems at once. More importantly, a hand-maintained text
+   * body can DISAGREE with its HTML — and an email whose HTML says ₦1,050 while its text part says
+   * ₦1,000 has told the customer two different amounts, with no way to say afterwards which one they
+   * read. Deriving the text from the same HTML makes them one statement by construction.
+   *
+   * `text` is still honoured when a caller supplies it, so a template that one day needs bespoke
+   * wording can have it.
+   *
+   * Guarded, and the guard is not ceremony: this runs on a path that must never throw, and it is
+   * pure string work on provider- and customer-derived content. A malformed entity or a pathological
+   * body must degrade to "no text part" — which is exactly where we were before — rather than turn a
+   * password reset into an exception.
+   */
+  if (message.text === undefined) {
+    try {
+      const derived = htmlToPlainText(message.html);
+      if (derived) message = { ...message, text: derived };
+    } catch (err) {
+      console.warn(
+        `[email] could not derive a plain-text part for "${message.subject}": ` +
+          `${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
   }
 
   const provider = activeEmailProvider();

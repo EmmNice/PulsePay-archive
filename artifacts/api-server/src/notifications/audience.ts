@@ -194,6 +194,54 @@ export async function resolveAudience(
     sql`length(trim(${users.email})) > 0`,
     eq(users.isVerified, true),
     isNull(users.broadcastOptOutAt),
+    /*
+     * ── PER-CATEGORY OPT-OUTS AND SUPPRESSIONS, WHICH THIS PATH IGNORED ─────────
+     *
+     * `broadcastOptOutAt` above is the LEGACY global switch, and until now it was the only consent
+     * this resolver knew about. Two whole mechanisms were being bypassed:
+     *
+     *   1. **`email_preferences`.** The per-category table, its CHECK constraint, the customer-facing
+     *      `GET/POST /api/email-preferences/categories` routes and `setEmailPreference` all exist and
+     *      work — the newer campaign pipeline honours them at fan-out AND again at delivery. The
+     *      legacy broadcaster consulted none of it. So a customer who switched off `promotions` or
+     *      `newsletter` through the API kept receiving every legacy broadcast, and from their side
+     *      that is indistinguishable from PulsePay ignoring them.
+     *   2. **`email_suppressions`.** A hard bounce or a spam complaint suppresses an address, and the
+     *      schema's own docblock says suppression outranks consent — including for required
+     *      categories — because continuing to mail dead addresses is what gets a sending domain
+     *      throttled for everybody. `suppressionFor` had exactly ONE non-test caller in the codebase,
+     *      on the campaign path.
+     *
+     * ## Why raw SQL sub-selects rather than joins
+     *
+     * Both must be ANTI-joins. A `LEFT JOIN email_preferences` filtered on `subscribed = false` looks
+     * equivalent and is not: the invariant is **no row means subscribed**, so the vast majority of
+     * customers have no row at all, and any formulation that requires one mails only the people who
+     * have visited a settings screen. `NOT EXISTS` is the form that treats absence as consent.
+     *
+     * Suppression is keyed on the ADDRESS, not the user id — deliberately, per its schema — so it is
+     * matched on `lower(trim(email))`, which is exactly how `normaliseEmail` writes it.
+     *
+     * ## Scope: the OPTIONAL categories only
+     *
+     * A legacy broadcast is an announcement, which is optional mail by definition — it is the one
+     * thing the unsubscribe control is FOR. So opting out of any optional category is honoured here.
+     * This deliberately does NOT gate transactional mail: a debit alert is a required category and no
+     * preference switches it off. That distinction is the whole reason `categories.ts` splits the two.
+     *
+     * The predicate is in `mailable`, so it applies to the explicit-id branch as well. An admin
+     * pasting a clipboard of user ids is not consent, and that is the branch that gets missed.
+     */
+    sql`NOT EXISTS (
+      SELECT 1 FROM email_preferences p
+       WHERE p.user_id = ${users.id}
+         AND p.subscribed = false
+         AND p.category IN ('promotions', 'product_updates', 'newsletter', 'tips')
+    )`,
+    sql`NOT EXISTS (
+      SELECT 1 FROM email_suppressions s
+       WHERE s.email = lower(trim(${users.email}))
+    )`,
   ];
 
   // An explicit list bypasses the filters entirely. Deliberate: "send to these three people"
