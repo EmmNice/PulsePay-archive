@@ -9,6 +9,8 @@ import {
   users,
 } from "@workspace/db";
 import { generateTicketReference } from "./reference.js";
+import { buildCustomerReportAlert, isFraudReport } from "../fraud/customerReportAlert.js";
+import { recordCustomerReportAlert } from "../fraud/engine.js";
 import {
   canTransition,
   customerFacingForTicket,
@@ -248,6 +250,43 @@ export const TicketService = {
          * complaint becomes three.
          */
         if (created) void notifyTicketCreated(created as any).catch(() => {});
+
+        /*
+         * A fraud or unauthorised-transaction report is not an ordinary support ticket.
+         * In addition to this case (which is how the customer follows their report and how
+         * we talk to them), open a dedicated fraud investigation so it reaches the fraud
+         * queue the compliance team works from. Recorded at REVIEW, never BLOCK — a report
+         * is a reason to look, not a confirmed outcome, and no account or card is touched
+         * automatically. The link is recorded as an INTERNAL note, invisible to the
+         * customer, because the fraud workflow is not something we expose to them.
+         *
+         * Best-effort: opening the investigation must never fail the customer's case.
+         */
+        if (created && input.userId && isFraudReport(input.category, input.issueType)) {
+          try {
+            const alertId = await recordCustomerReportAlert(
+              buildCustomerReportAlert({
+                userId: input.userId,
+                ticketReference: created.reference,
+                issueType: input.issueType,
+                description: input.description,
+                transactionReference: attached?.transactionReference ?? null,
+                amount: attached?.transactionAmount ? Number(attached.transactionAmount) : null,
+              }),
+            );
+            if (alertId) {
+              await this.addMessage({
+                ticketId: created.id,
+                authorType: "system",
+                authorName: "PulsePay",
+                body: `Fraud investigation opened for this report (fraud alert #${alertId}).`,
+                isInternalNote: true,
+              });
+            }
+          } catch (err: any) {
+            console.error(`[Support] Failed to open fraud investigation for ${created.reference}:`, err?.message);
+          }
+        }
 
         return created;
       } catch (err: any) {
