@@ -392,21 +392,38 @@ describe("POST /api/transfers/external", () => {
     const handler = block.slice(catchIdx, catchIdx + 3000);
     expect(handler).toContain("transfers.isRefusedBeforeDispatch(mErr)");
     expect(handler).toContain("transfers.getDisbursementStatus(");
-    // Only a FAILED verdict may queue the money for return.
+    // Only a FAILED verdict may return the money. An unreachable or ambiguous TSQ leaves the
+    // transfer pending for the reconciler; that is the whole point of asking.
     expect(handler).toMatch(/verdict\?\.status === "FAILED"/);
-    expect(handler).toContain("flagTransferForRefund");
+    /*
+     * `autoReverseFailedTransfer`, where this used to assert `flagTransferForRefund`.
+     *
+     * The evidence on this path is two independent confirmations — the refusal shape says the
+     * request was rejected at validation, and the TSQ says the provider has no transaction — so the
+     * money is returned on the spot instead of being queued for a human. It had been queued, and the
+     * queue's escalation is a `security_events` row that emails nobody, so the customer's wait had no
+     * ceiling.
+     */
+    expect(handler).toContain("autoReverseFailedTransfer");
+    expect(handler).not.toContain("flagTransferForRefund");
   });
 
-  it("never credits the wallet directly on that path — the approval step still owns that", () => {
+  it("never credits the wallet directly on that path — one audited path still owns that", () => {
     /*
-     * `flagTransferForRefund` sets `refundStatus = REQUESTED` and moves no money;
-     * only `approveTransferRefund` credits, and only once. A route that decided to
-     * credit here would be a second, unaudited refund path.
+     * Unchanged in intent, and it is the guard that makes the automatic return acceptable.
+     *
+     * The route must not move money itself. `autoReverseFailedTransfer` composes
+     * `flagTransferForRefund` + `approveTransferRefund`, so the reversal still happens inside the
+     * single audited path with its unique index, its status guard and its exact-kobo snapshots — the
+     * route just no longer stops at the flag. A route that reached for `update(wallets)` or called
+     * `approveTransferRefund` itself would be a second, unaudited refund path, which is what this
+     * codebase spent three PRs consolidating away from.
      */
     const catchIdx = block.indexOf("catch (mErr: any)");
     const handler = block.slice(catchIdx, catchIdx + 3000);
     expect(handler).not.toContain("approveTransferRefund");
     expect(handler).not.toMatch(/update\(wallets\)/);
+    expect(handler).not.toMatch(/creditWallet/);
   });
 
   it("tells a human immediately, because flagging removes it from the reconciler's sweep", () => {
@@ -514,7 +531,13 @@ describe("the reconciler hands the approver the provider's own words", () => {
      * tried and it was declined".
      */
     expect(block).toMatch(/providerResponseCode/);
-    expect(block).toMatch(/flagTransferForRefund\(t\.id, `Provider reported the transfer failed\.\$\{providerEvidence\}`\)/);
+    /*
+     * The evidence now travels on an automatic return rather than into an approver's queue, so the
+     * reason string matters MORE than it did, not less: it is the only account of why money moved
+     * with no human involved. Asserted on the call that actually returns the money.
+     */
+    expect(block).toContain("autoReverseFailedTransfer(");
+    expect(block).toMatch(/The provider reported the transfer failed\.\$\{providerEvidence\}/);
   });
 
   it("keeps exactly one wording for 'a refund needs your decision'", () => {

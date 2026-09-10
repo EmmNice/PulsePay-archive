@@ -381,7 +381,13 @@ describe("external transfer money integrity", () => {
     // reversal path and nothing marking it as broken.
     expect(routes).not.toContain('settled = result.status === "SUCCESS" ? "completed" : "pending";\n            await storage.updateBankTransferStatus');
     expect(routes).toContain('if (result.status === "FAILED")');
-    expect(routes).toMatch(/Provider rejected the payout at dispatch/);
+    /*
+     * The wording moved with the behaviour: a confirmed FAILED now RETURNS the money in the same
+     * request instead of flagging it for an admin. The reason string has to say so, because it is
+     * the record of why money moved without a person.
+     */
+    expect(routes).toMatch(/rejected the payout at dispatch with a confirmed FAILED response/);
+    expect(routes).toMatch(/no money left PulsePay\. Returned automatically/);
   });
 
   it("never fabricates a completed payout in production", () => {
@@ -389,7 +395,78 @@ describe("external transfer money integrity", () => {
     // transfer completed. On a production deploy missing 9PSB credentials that is
     // a fabricated success against a real debit.
     expect(routes).toContain("} else if (!isProductionEnv) {");
-    expect(routes).toMatch(/No transfer provider configured — payout was never attempted/);
+    expect(routes).toMatch(/No transfer provider is configured, so the payout was never attempted/);
+  });
+
+  /**
+   * Every provably-failed branch of the transfer route returns the money itself.
+   *
+   * Reported as "debiting customer account when failed transaction happen or no api call". The route
+   * had four ways to end with the customer debited and the payout not sent, and all four stopped at
+   * `flagTransferForRefund` — which moves nothing. The wait for a human was unbounded because the
+   * escalation is a `security_events` row rather than an email.
+   *
+   * The distinction this test protects is between PROVABLE and AMBIGUOUS. It asserts the route has no
+   * `flagTransferForRefund` call left, which is a strong claim precisely because it would be wrong on
+   * an ambiguous path: a timeout still leaves the transfer `pending` for the reconciler, and a
+   * transfer the provider keeps calling PENDING still ends up in front of a person. Those paths do not
+   * flag, they wait — so "no flag in this route" and "ambiguity still goes to a human" are compatible,
+   * and asserting the first does not weaken the second.
+   */
+  it("returns the money on every branch of the transfer route that knows nothing was sent", () => {
+    const start = routes.indexOf('app.post("/api/transfers/external"');
+    expect(start, "the external transfer route was not found").toBeGreaterThan(-1);
+    const route = routes.slice(start, routes.indexOf("\n  app.", start + 100));
+
+    /*
+     * Four branches, each a way for the money to be provably still ours:
+     *   1. the provider answered with a confirmed FAILED
+     *   2. the provider refused pre-dispatch and a TSQ confirmed it has no transaction
+     *   3. no payout source account existed at dispatch, so nothing was sent
+     *   4. no provider is configured at all
+     */
+    const calls = route.match(/autoReverseFailedTransfer\(/g) ?? [];
+    expect(calls.length, "expected all four provable-failure branches to return the money").toBe(4);
+
+    /*
+     * And nothing is left merely flagged. This is the assertion that would have failed before the
+     * change, on all four.
+     *
+     * Matched on the CALL (`storage.flagTransferForRefund(`) rather than the bare identifier: the
+     * route has a comment that names the function while explaining how the ledger reference is used
+     * to find the row, and a `not.toContain` on the name alone fails on that prose. Which it did,
+     * first time. Keeping the reference to the call form makes the assertion mean what it says.
+     */
+    expect(route).not.toContain("storage.flagTransferForRefund(");
+  });
+
+  it("has an else-branch for a missing payout account, so the debit cannot go unremarked", () => {
+    /*
+     * `if (sourceAccount) { ...dispatch... }` had NO else. When the lookup came back empty the whole
+     * block was skipped: no provider call, no flag, `settled` left at "pending", and the route
+     * answered 200 with a receipt for an already-committed debit. That is the literal "no api call"
+     * case in the report.
+     *
+     * There is a pre-flight check before the debit (asserted by the test below), which makes this
+     * hard to reach — but two reads of `virtual_accounts` separated by a wallet debit is a
+     * time-of-check-to-time-of-use gap, and the second read is the one that decides whether a payout
+     * happens. "Hard to reach" is not a guarantee, and the comment that used to sit there claimed
+     * `sendMoney` would throw, which the `if` prevented from ever being called.
+     */
+    const idx = routes.indexOf("const sourceAccount: string | undefined = va?.accountNumber;");
+    expect(idx).toBeGreaterThan(-1);
+    /*
+     * Wide enough to reach past the dispatch block. That block carries the 9PSB call plus the
+     * docblocks explaining the mandatory beneficiary name and the FAILED handling, which together run
+     * well past 4,000 characters — the window this test first used, which stopped short of the very
+     * `else` it was checking for and reported it missing.
+     */
+    const region = routes.slice(idx, idx + 12000);
+    expect(region).toMatch(/if \(sourceAccount\) \{/);
+    expect(region, "the no-source-account case must be handled, not fallen through").toContain(
+      "No provisioned payout account at dispatch",
+    );
+    expect(region).toContain("autoReverseFailedTransfer");
   });
 
   it("refuses before debiting when no payout source exists", () => {

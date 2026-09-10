@@ -323,6 +323,24 @@ export function transferRefundReference(transferId: number): string {
 }
 
 /**
+ * Who `refund_actioned_by` names when no person actioned it.
+ *
+ * `autoReverseFailedTransfer` returns money for failures the provider has confirmed, and that row
+ * still has to say who did it. The alternatives were both worse than a sentinel: a NULL would be
+ * indistinguishable from "never actioned", and borrowing a real admin's id would attribute a
+ * decision to somebody who did not make it — in the audit column an investigation would read first.
+ *
+ * The `system:` prefix is what makes it unmistakable. Admin ids in this codebase are UUIDs, so this
+ * value cannot collide with one, and it cannot be produced by anything a user types.
+ *
+ * It deliberately does NOT appear in `refund_requested_by`. That column stays NULL for automatic
+ * detections, because `approveTransferRefund` reads it to enforce approver ≠ requester and treats
+ * NULL as "no human to separate from". Putting this sentinel in both columns would make them equal
+ * and trip a self-approval check that exists to constrain people, not processes.
+ */
+export const SYSTEM_REVERSAL_ACTOR = "system:auto-reversal";
+
+/**
  * Settle the ledger row that belongs to a bank transfer.
  *
  * ## What was wrong
@@ -1422,6 +1440,150 @@ export class DatabaseStorage implements IStorage {
         );
       return { flagged: true };
     });
+  }
+
+  /**
+   * ── AUTOMATIC RETURN, for a failure the provider has CONFIRMED ───────────────────────────
+   *
+   * Reported symptom: "have you solved this issue of debiting customer account when failed
+   * transaction happen or no api call". The honest answer was no. Every failure route on the
+   * external-transfer path ended at `flagTransferForRefund`, which moves no money, and the only
+   * crediting path needed an admin to press approve. So the time a customer waited to get their
+   * own money back after a payout that provably never happened was "however long until a person
+   * looks at the admin panel" — with no ceiling, and with the escalation going to a
+   * `security_events` row rather than to anybody's inbox.
+   *
+   * ## What this does NOT change
+   *
+   * The human approval queue is not being removed or bypassed. It stays, and it is still the only
+   * route for the case it was built for: an outcome nobody can prove. A payout that timed out, or
+   * that 9PSB keeps reporting as PENDING, may still settle SUCCESS hours later — returning the
+   * money there risks paying twice, and a person weighing evidence is the right answer.
+   *
+   * This path is for the opposite case, where there is nothing to weigh:
+   *
+   *   - the provider answered with a code its own specification calls definitively FAILED
+   *   - the provider was asked afterwards and has no record of the transaction
+   *   - no request was ever sent, so no money can have left
+   *
+   * In all three, "did the money leave?" has a known answer, and it is no.
+   *
+   * ## Why this composes the two existing operations instead of adding a third
+   *
+   * There were already three refund implementations in this codebase before they were consolidated,
+   * and a fourth that credited a wallet directly would undo that work. So this writes no SQL of its
+   * own. It calls `flagTransferForRefund` and then `approveTransferRefund`, which means it inherits
+   * every guarantee they were given rather than needing its own copy of each:
+   *
+   *   - the `XFER-REFUND-<id>` unique index, so one transfer can only ever mint one credit
+   *   - the `refund_status = REQUESTED` guard
+   *   - settling the customer's `pending` statement line in the same transaction as the flag
+   *   - the exact-kobo `runningBalance` snapshots
+   *   - the customer notification, after commit only
+   *   - the full audit trail: `refund_requested_by`, `refund_actioned_by`, `refund_transaction_id`
+   *
+   * ## Why this is not a hole in the approver-≠-requester rule
+   *
+   * That rule exists so a person cannot request money be returned and then approve their own
+   * request. It is enforced inside `approveTransferRefund`'s transaction, and it is written to fire
+   * only when `refund_requested_by` is a person — its own docblock says a NULL requester has "no
+   * human to separate from", because the reconciler and the webhook have no person behind them and
+   * refusing them would strand every automatic detection with nobody able to release it.
+   *
+   * This function flags with `requestedBy: null`, so it is one of exactly those callers. It is not
+   * evading the check; it is the case the check was written to permit.
+   *
+   * The safety property that makes it sound is narrower and worth stating: **it only ever approves
+   * the flag it just created.** `flagTransferForRefund` returns `null` unless it moved a `pending`
+   * transfer to flagged, so a truthy result proves this call is what set `refund_status`, with a
+   * NULL requester. A refund a PERSON requested cannot reach the approval below, because that
+   * transfer is no longer `pending` and the flag returns `null` first.
+   *
+   * ## The crash window, stated rather than hidden
+   *
+   * These are two transactions, not one. A crash between them leaves the transfer flagged,
+   * `REQUESTED`, with a NULL requester — which is precisely the state the system produced before
+   * this function existed, sitting in the admin queue for a human to finish. The failure mode
+   * degrades to the old behaviour instead of to a worse one, and no money is ever half-moved,
+   * because the credit is atomic inside the approval.
+   *
+   * One transaction would need both of those audited money functions rewritten to accept an
+   * external `tx`. That is a real improvement and a separate change; it is not worth coupling to a
+   * fix for customers being left out of pocket.
+   *
+   * @param reason Recorded on the transfer as `refund_reason` and shown to admins. State the
+   *   EVIDENCE, not just the outcome — whether a request was sent, and what the provider said —
+   *   because this is the sentence somebody reads when asked why money was returned automatically.
+   */
+  async autoReverseFailedTransfer(
+    transferId: number,
+    reason: string,
+  ): Promise<{ returned: number } | { queuedForAdmin: true } | null> {
+    /*
+     * ── THIS FUNCTION MUST NOT THROW, AND THAT IS A DOUBLE-DEBIT GUARD ──────────────
+     *
+     * Its most important caller is inside `POST /api/transfers/external`, which runs under
+     * `withIdempotency`. That wrapper's catch is unforgiving in a specific way: for any error other
+     * than `MoneyMayHaveMovedError` it DELETES the idempotency row, on the reasoning that "nothing
+     * moved: free the key so the customer can fix their input and retry".
+     *
+     * On this path something has very much moved — the wallet was debited in a committed transaction
+     * long before the dispatch was attempted. And `MoneyMayHaveMovedError` has no production throw
+     * site anywhere in the codebase, so the parking branch never runs. So an exception escaping from
+     * here would release the key, the client would retry, and the retry would debit the customer a
+     * SECOND time while the first debit sat unreversed. That is a strictly worse outcome than the bug
+     * this whole change exists to fix.
+     *
+     * Both halves can genuinely throw — they are two database transactions, and a connection can
+     * drop between them. So the failure is absorbed here rather than at six call sites, where one of
+     * them would eventually be written without the guard.
+     *
+     * Reported as `queuedForAdmin`, deliberately conservative: the transfer may still be `pending`,
+     * in which case the five-minute reconciler will retry it anyway and a human arrives to find it
+     * already resolved. Over-reporting an unresolved reversal is recoverable; under-reporting one
+     * leaves a customer out of pocket with nobody looking.
+     */
+    try {
+      return await this.autoReverseFailedTransferInner(transferId, reason);
+    } catch (err: any) {
+      console.error(
+        `[TransferReversal] transfer ${transferId} could not be returned automatically: ` +
+          `${err?.message ?? err}. It has NOT been abandoned — if it is still pending the ` +
+          `reconciler will retry within five minutes, and if it was flagged it is in the admin ` +
+          `refund queue. Reason recorded: ${reason}`,
+      );
+      return { queuedForAdmin: true };
+    }
+  }
+
+  private async autoReverseFailedTransferInner(
+    transferId: number,
+    reason: string,
+  ): Promise<{ returned: number } | { queuedForAdmin: true } | null> {
+    const flag = await this.flagTransferForRefund(transferId, reason, null);
+
+    /*
+     * Not `pending`, so there is nothing to reverse: already completed, already failed and flagged,
+     * or already returned. `flagTransferForRefund` is the guard, and it is the same guard that makes
+     * this whole function safe to call twice.
+     */
+    if (!flag?.flagged) return null;
+
+    const done = await this.approveTransferRefund(transferId, SYSTEM_REVERSAL_ACTOR);
+
+    if (done) return { returned: done.refunded };
+
+    /*
+     * The flag committed and the return did not — a lost race, or the unique index refusing a
+     * second credit for a transfer that already had one. Either way the transfer is now sitting in
+     * the admin queue with its reason attached, which is a recoverable state and the one the caller
+     * needs to be able to distinguish, because it is the case where a human still has to act.
+     */
+    console.error(
+      `[TransferReversal] transfer ${transferId} was flagged for automatic return but the credit ` +
+        `did not apply. It is in the admin refund queue. Reason recorded: ${reason}`,
+    );
+    return { queuedForAdmin: true };
   }
 
   // Admin-approved refund. ONLY this path credits the wallet, and only once.

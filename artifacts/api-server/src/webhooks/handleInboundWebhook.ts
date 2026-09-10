@@ -1009,15 +1009,36 @@ async function resolveBeneficiary(
 }
 
 /**
- * Route a payout reversal into the EXISTING admin-approved refund workflow.
+ * A payout reversal returns the customer's money immediately.
  *
- * A reversal means a payout we already debited the user for did not land, so the
- * money has come back to us. It deliberately does NOT credit the wallet:
- * `storage.approveTransferRefund` is the single path allowed to return a
- * transfer's money, and crediting here as well would pay the user twice.
+ * ## Why this is the least ambiguous failure in the system
  *
- * `flagTransferForRefund` is idempotent — it only acts on a transfer still
- * `pending` — so 9PSB's retries (up to 10, v3.1 §9) cannot queue multiple refunds.
+ * A reversal is 9PSB telling us, unprompted, that a payout we already debited the customer for did
+ * not land and the funds have come BACK to PulsePay. There is no outcome to determine: the provider
+ * volunteered the answer, and PulsePay is holding money it took from a customer for a transfer that
+ * did not happen.
+ *
+ * This used to flag for admin approval and wait. Of every path that ended in that queue, this was
+ * the worst one to leave there — the evidence is stronger here than anywhere else, and the customer
+ * was still out of pocket until somebody opened the panel.
+ *
+ * ## The invariant the old note was protecting is intact
+ *
+ * That note said: "It deliberately does NOT credit the wallet: `storage.approveTransferRefund` is
+ * the single path allowed to return a transfer's money, and crediting here as well would pay the
+ * user twice."
+ *
+ * That reasoning is correct and is why this does not credit the wallet either.
+ * `autoReverseFailedTransfer` calls `approveTransferRefund` — it is not a second crediting path, it
+ * is a caller of the only one. The single-path property, the `XFER-REFUND-<id>` unique index and the
+ * `refund_status` guard all still hold.
+ *
+ * ## Idempotency, under 9PSB's ten retries (v3.1 §9)
+ *
+ * Two layers, both pre-existing. `flagTransferForRefund` only acts on a transfer still `pending`, so
+ * the second delivery stops there and returns `null`. If one ever got past that, the unique index
+ * refuses a second credit and the whole transaction rolls back. A retry is a no-op, not a second
+ * payment.
  */
 async function applyPayoutReversal(evt: NormalizedInboundEvent, tag: string): Promise<void> {
   const ref = evt.reversalOriginalRef ?? evt.merchantRef ?? evt.providerRef;
@@ -1041,15 +1062,26 @@ async function applyPayoutReversal(evt: NormalizedInboundEvent, tag: string): Pr
     return;
   }
 
-  const flagged = await storage.flagTransferForRefund(
+  const outcome = await storage.autoReverseFailedTransfer(
     transfer.id,
-    `9PSB reversal received (ref ${ref})${evt.narration ? `: ${evt.narration}` : ""}`,
+    `9PSB sent a reversal for this payout (ref ${ref})${evt.narration ? `: ${evt.narration}` : ""}. ` +
+      `The funds have returned to PulsePay, so no money left. Returned automatically.`,
   );
 
-  if (flagged?.flagged) {
+  if (outcome && "returned" in outcome) {
     console.log(
-      `${tag} Reversal matched transfer #${transfer.id} (₦${transfer.amount}) — ` +
-        `flagged REQUESTED for admin refund approval. Wallet NOT credited automatically.`,
+      `${tag} Reversal matched transfer #${transfer.id} (\u20A6${transfer.amount}) — ` +
+        `\u20A6${outcome.returned} returned to the customer automatically.`,
+    );
+  } else if (outcome) {
+    /*
+     * Flagged but not credited, which is the only branch here that still needs a person. Left in
+     * the admin queue with the reason attached; `autoReverseFailedTransfer` has already logged the
+     * detail.
+     */
+    console.error(
+      `${tag} Reversal matched transfer #${transfer.id} but the automatic return did not apply — ` +
+        `it is in the admin refund queue.`,
     );
   } else {
     // Already non-pending: either a retry of this same reversal, or the transfer
