@@ -1569,11 +1569,23 @@ export function broadcastBodyToHtml(bodyText: string): string {
 export function broadcastEmailHtml(opts: {
   heading: string;
   bodyText: string;
-  /** The address a customer replies to in order to opt out. */
+  /** The address a customer replies to in order to opt out. The fallback. */
   unsubscribeAddress: string;
+  /**
+   * A one-click unsubscribe URL for THIS recipient, if one could be signed.
+   *
+   * Preferred over the address when present. The owner asked for a standalone link twice, and the
+   * argument for allowing this one https link — the only one in the entire email layer besides the
+   * two expiring credential links — is set out in `email/broadcastUnsubscribe.ts`: clicking a forged
+   * copy of it does nothing worse than unsubscribing you, and Gmail/Yahoo one-click requires it.
+   *
+   * Optional, so a preview render (which has no recipient) and a deployment with no signing key both
+   * degrade to the mailto rather than emitting a link that 404s.
+   */
+  unsubscribeUrl?: string | null;
   preheader?: string;
 }): string {
-  const { heading, bodyText, unsubscribeAddress, preheader } = opts;
+  const { heading, bodyText, unsubscribeAddress, unsubscribeUrl, preheader } = opts;
   const bodyHtml = broadcastBodyToHtml(bodyText);
 
   /*
@@ -1609,7 +1621,12 @@ export function broadcastEmailHtml(opts: {
     </div>
   </td></tr>`,
     preheader ?? stripTags(bodyHtml).slice(0, 140),
-    `mailto:${unsubscribeAddress}?subject=Unsubscribe`,
+    /*
+     * The hosted link when we have one, the mailto otherwise. One control either way — the footer
+     * renders whatever this is as a single "Unsubscribe" word, so the customer's experience does not
+     * depend on which it turned out to be.
+     */
+    unsubscribeUrl ?? `mailto:${unsubscribeAddress}?subject=Unsubscribe`,
   );
 }
 

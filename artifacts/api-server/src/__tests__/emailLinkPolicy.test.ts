@@ -72,6 +72,24 @@ const LAYER = [
  */
 const ALLOWED_INTERNAL_LINKS = ["https://pulsepay.com.ng/admin"] as const;
 
+/**
+ * ── THE ONE RUNTIME-BUILT PRODUCT LINK, ACKNOWLEDGED RATHER THAN OVERLOOKED ────
+ *
+ * The broadcast footer now carries a signed one-click unsubscribe URL. The assertions in this file
+ * grep for `<a href="https://pulsepay.com.ng…"` LITERALS, so an interpolated URL passes them without
+ * anybody deciding it should — and an assertion that passes for the wrong reason is worse than one
+ * that fails, because it reports a policy still being enforced when it is not.
+ *
+ * So it is named here. The exemption is narrow and the argument is in
+ * `email/broadcastUnsubscribe.ts`: clicking a forged copy of this link cannot do anything worse than
+ * unsubscribe you — no credential, no session, no money — and Gmail/Yahoo one-click requires an https
+ * endpoint, which protects the deliverability of the password resets and debit alerts that share the
+ * sending reputation.
+ *
+ * `only the unsubscribe footer interpolates a product URL` below is what keeps it narrow.
+ */
+const ALLOWED_RUNTIME_LINK_BUILDERS = ["broadcastUnsubscribeUrl"] as const;
+
 /** Comments stripped — these files' own docblocks quote the markup they replaced. */
 function stripComments(source: string): string {
   return source
@@ -102,6 +120,45 @@ describe("no email links into the web app or the mobile app", () => {
         `not send the customer anywhere — it teaches them to click links in messages claiming ` +
         `to be from PulsePay, which is the reflex phishing depends on.`,
     ).toEqual([]);
+  });
+
+  it("only the unsubscribe footer interpolates a product URL", () => {
+    /*
+     * The counterpart to the literal scan above, and the reason this test exists at all: a link built
+     * at runtime is invisible to a grep for `https://pulsepay.com.ng`. Without this, the next
+     * `${appOrigin}/something` would ship with the policy's own test reporting success.
+     *
+     * Scoped to the two files that can produce one. `emailConfig.appOrigin` is the base for any
+     * product URL, so its appearance in the email layer is the signal.
+     */
+    const offenders = SOURCES.flatMap(({ file, code }) =>
+      code.includes("appOrigin") ? [file] : [],
+    );
+    expect(
+      offenders,
+      `these files build a product URL at runtime: ${offenders.join(", ")}. Only ` +
+        `${ALLOWED_RUNTIME_LINK_BUILDERS.join(", ")} may, and its exemption is argued in ` +
+        `email/broadcastUnsubscribe.ts. Everything else must stay link-free.`,
+    ).toEqual([]);
+  });
+
+  it("keeps the unsubscribe exemption to a signed, per-recipient token", () => {
+    /*
+     * The exemption is only defensible because the link identifies exactly one person and grants
+     * nothing. An unsigned or guessable token would let anybody unsubscribe anybody they could name,
+     * which turns a convenience into a griefing tool.
+     */
+    const builder = fs.readFileSync(
+      path.resolve(__dirname, "..", "email/broadcastUnsubscribe.ts"),
+      "utf8",
+    );
+    expect(builder).toContain("createHmac");
+    expect(builder, "an HMAC compared with === leaks its bytes").toContain("timingSafeEqual");
+    /*
+     * And it must refuse to mint a token it cannot sign, rather than falling back to a constant — a
+     * predictable key is how a forgeable unsubscribe ships unnoticed.
+     */
+    expect(builder).toMatch(/throw new Error\([\s\S]{0,200}forgeable/);
   });
 
   it("has no deep links into the mobile app either", () => {

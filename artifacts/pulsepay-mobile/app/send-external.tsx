@@ -1552,27 +1552,41 @@ export default function SendExternalScreen() {
           { label: 'Bank', value: bankName || '—' },
           { label: 'Account', value: accountNumber },
           ...(narration ? [{ label: 'Narration', value: narration }] : []),
-          /*
-           * The REAL fee and the REAL total, from the server.
-           *
-           * This row read `{ label: 'Fee', value: 'Free' }` — a hardcoded string — while a flat ₦50
-           * was charged. The customer authorised ₦100 and ₦150 left. "Free" is only printed when
-           * the server actually reports a zero fee, which is a real case (a free-transfer token),
-           * and is then the truth rather than a decoration.
-           *
-           * The TOTAL is stated as its own row because it is the figure being authorised. Showing
-           * an amount and a fee and leaving the customer to add them is how a ₦150 debit gets
-           * approved by somebody who read ₦100 — the sheet must name what leaves the wallet.
-           */
-          {
-            label: 'Fee',
-            value: feeQuote ? (feeQuote.fee > 0 ? formatNaira(feeQuote.fee) : 'Free') : '—',
-            muted: !feeQuote || feeQuote.fee === 0,
-          },
-          ...(feeQuote && feeQuote.fee > 0
-            ? [{ label: 'Total to be debited', value: formatNaira(feeQuote.total) }]
-            : []),
         ]}
+        /*
+         * ── THE HEADLINE MUST BE WHAT LEAVES THE WALLET ─────────────────────────
+         *
+         * Reported: the sheet showed ₦100.00 in 31px type, "Total to be debited ₦150.00" in a small
+         * row below it, and "Paying ₦100.00" on the spinner. Three figures for one debit, and the
+         * two prominent ones were the wrong one.
+         *
+         * The previous fix here added the fee and total as hand-built ROWS, which was half the job:
+         * it made the breakdown honest and left the headline, the processing text and the biometric
+         * prompt all still quoting `amount`. Adding a row cannot correct a number stated twice as
+         * large in type.
+         *
+         * `utilityFee` is the mechanism this component already has for exactly this — it drives
+         * `payable`, which IS the headline, the affordability check, the spinner and the Face ID
+         * prompt. The four bill screens have used it since fees existed. This screen was the only
+         * money-out flow computing its own fee display, and being the odd one out is what let the
+         * numbers disagree.
+         *
+         * So: no new prop for the amount, no second source of truth. Pass the server's fee in and
+         * every figure follows from it.
+         */
+        utilityFee={feeQuote?.fee}
+        feeLabels={{ base: 'Transfer amount', fee: 'Fee', total: 'Total to be debited' }}
+        /*
+         * Blocks confirm when the fee could not be read.
+         *
+         * The server adds the fee whether or not this client fetched it, so quoting the amount as
+         * the total would understate the debit — and this screen's own guard at `feeQuoteQ.isError`
+         * already refuses to proceed. This makes the sheet itself refuse too, so the two cannot
+         * disagree about whether the price is known. `isLoading` is excluded: a fee still in flight
+         * is not an unavailable fee, and blocking on it would flash a disabled button on every open.
+         */
+        utilityFeeUnavailable={!feeQuote && !feeQuoteQ.isLoading}
+        onRetryUtilityFee={() => void feeQuoteQ.refetch()}
         sourceBalance={availableBalance ?? undefined}
       />
     </KeyboardAvoidingView>

@@ -74,6 +74,40 @@ const EMPTY_AUDIENCE: AudienceDraft = {
   usdCard: "",
 };
 
+/**
+ * What each KYC tier is called.
+ *
+ * The chips were bare digits — `0 1 2 3` — which is the whole reason the operator had to ask what
+ * tier 3 meant. A number is not a name, and an audience filter nobody can read is one that gets set
+ * wrongly.
+ *
+ * Mirrors `TIER_NAMES` in `artifacts/api-server/src/ai/prompts/general.ts`, which is the customer-
+ * facing wording Fin uses. It is duplicated because the web app cannot import from the API server,
+ * and `emailBroadcastAudience.test.ts` asserts the two agree — a name shown to an operator that
+ * differs from the one shown to a customer is worse than a digit.
+ *
+ * Note there is no "Ultimate" tier anywhere in the system. If that is the marketing name for the top
+ * tier, the code calls it Pro Tier / Tier 3 and the two want reconciling in one direction or the
+ * other.
+ */
+const TIER_LABELS: Record<number, string> = {
+  0: "Basic",
+  1: "Standard",
+  2: "Premium",
+  3: "Pro",
+};
+
+/**
+ * Is this draft targeting everybody?
+ *
+ * Derived, never stored. A separate `allCustomers` boolean would be a second source of truth for a
+ * fact the filters already express, free to say "everyone" while a tier chip was selected — and the
+ * SERVER decides the audience from the filters, so the flag would be the one that was wrong.
+ */
+function isAllCustomers(a: AudienceDraft): boolean {
+  return a.kycTiers.length === 0 && a.minBalance === "" && a.maxBalance === "" && a.usdCard === "";
+}
+
 const SUBJECT_MAX = 120;
 const BODY_MAX = 5_000;
 
@@ -216,27 +250,72 @@ export function EmailBroadcastPanel() {
             <h4 className="text-micro font-bold text-muted-foreground uppercase flex items-center gap-1.5">
               <Users className="h-3.5 w-3.5" /> Audience
             </h4>
-            <p className="text-micro text-muted-foreground mt-1 mb-3">
-              Leave everything blank to send to all customers.
-            </p>
+            {/*
+              ── EVERYONE IS A BUTTON, NOT AN INSTRUCTION ────────────────────────
+              
+              This said "Leave everything blank to send to all customers." Accurate, and it made the
+              commonest send the only one with no control: the operator had to know that absence
+              means everybody, and the alternative reading — select all four tiers — is a DIFFERENT
+              audience, because it excludes nobody only if the tier set happens to be exhaustive.
+              Reported as wanting a button rather than picking every tier.
+              
+              So it is a real toggle, and the state is DERIVED from the filters rather than stored
+              beside them. A stored flag could say "everyone" while a tier chip was lit, and the
+              server decides the audience from the filters — so the flag would be the wrong one.
+            */}
+            <div className="flex flex-wrap items-center gap-2 mt-2 mb-3">
+              <button
+                type="button"
+                onClick={() => setAudience(EMPTY_AUDIENCE)}
+                aria-pressed={isAllCustomers(audience)}
+                className={`h-9 px-4 rounded-lg border text-sm font-semibold transition-colors ${
+                  isAllCustomers(audience)
+                    ? "bg-primary-fill text-primary-foreground border-transparent"
+                    : "bg-background border-input text-muted-foreground hover:text-foreground"
+                }`}
+                data-testid="broadcast-audience-all"
+              >
+                All customers
+              </button>
+              {/*
+                The escape hatch is visible even when it is already inactive, so an operator who has
+                narrowed the audience can widen it again in one click — the previous UI required
+                clearing four separate controls and remembering which ones counted.
+              */}
+              {!isAllCustomers(audience) ? (
+                <span className="text-micro text-muted-foreground">
+                  Filtered below. Tap “All customers” to clear every filter.
+                </span>
+              ) : (
+                <span className="text-micro text-muted-foreground">
+                  Every customer who has not opted out of announcements.
+                </span>
+              )}
+            </div>
 
             <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
               <div>
                 <Label>KYC tier</Label>
-                <div className="flex gap-2 mt-1">
+                {/*
+                  Named, not numbered. `0 1 2 3` is why "does ultimate mean tier 3" had to be asked;
+                  the number stays because the server filters on it and an operator reading a sent
+                  broadcast's description will see digits there too.
+                */}
+                <div className="flex flex-wrap gap-2 mt-1">
                   {[0, 1, 2, 3].map((tier) => (
                     <button
                       key={tier}
                       type="button"
                       onClick={() => toggleTier(tier)}
-                      className={`h-9 w-9 rounded-lg border text-sm font-semibold ${
+                      aria-pressed={audience.kycTiers.includes(tier)}
+                      className={`h-9 px-3 rounded-lg border text-sm font-semibold ${
                         audience.kycTiers.includes(tier)
                           ? "bg-primary-fill text-primary-foreground border-transparent"
                           : "bg-background border-input text-muted-foreground"
                       }`}
                       data-testid={`broadcast-tier-${tier}`}
                     >
-                      {tier}
+                      {tier} · {TIER_LABELS[tier]}
                     </button>
                   ))}
                 </div>

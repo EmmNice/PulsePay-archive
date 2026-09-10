@@ -503,9 +503,87 @@ describe('send-external states the fee, the total and the floor before the PIN',
 
   it('shows the fee and the total from the quote, not from a literal', () => {
     const code = codeOnly(read());
-    expect(code).toMatch(/feeQuote\.fee/);
-    expect(code).toMatch(/feeQuote\.total/);
+    expect(code).toMatch(/feeQuote\?\.fee|feeQuote\.fee/);
     expect(code).toMatch(/Total to be debited/);
+  });
+
+  describe('and the HEADLINE is the total, not the amount', () => {
+    /*
+     * ── THE REPORTED DEFECT, AND WHY THE PREVIOUS FIX WAS HALF A FIX ────────────
+     *
+     * The sheet showed ₦100.00 in 31px type, "Total to be debited ₦150.00" in a small row under it,
+     * and "Paying ₦100.00" on the spinner. Three figures for one debit, and the two prominent ones
+     * were the wrong one. Reported as: *"the top is still showing 100 and even the one that spin
+     * shows 100 so thats misleading."*
+     *
+     * The earlier change added the fee and total as hand-built ROWS. That made the breakdown honest
+     * and left the headline, the processing text and the biometric prompt all quoting `amount` — a
+     * row cannot correct a number stated twice as large in type. The assertion above passed
+     * throughout, because it only ever checked that the row existed.
+     *
+     * `CheckoutSheet` already had the mechanism: `utilityFee` drives `payable`, which IS the
+     * headline, the affordability check, the spinner and the Face ID prompt. The four bill screens
+     * have used it since fees existed. This screen was the only money-out flow computing its own fee
+     * display, and being the odd one out is precisely what let the numbers disagree.
+     */
+    it('hands the server fee to the sheet instead of building its own rows', () => {
+      const code = codeOnly(read());
+      expect(code).toMatch(/utilityFee=\{feeQuote\?\.fee\}/);
+      /*
+       * And no hand-built money rows. Two sources for one figure is the defect, not the wording —
+       * if this screen states a total itself, it can differ from the one the headline derives.
+       */
+      expect(code, 'the fee row must come from the sheet, not from this screen').not.toMatch(
+        /label:\s*'Fee',\s*value:\s*feeQuote/,
+      );
+      expect(code).not.toMatch(/label:\s*'Total to be debited',\s*value:\s*formatNaira/);
+    });
+
+    it('labels the rows for a transfer rather than a utility package', () => {
+      // Nobody sends a "package" to a beneficiary. The labels are the caller's now.
+      const code = codeOnly(read());
+      expect(code).toMatch(/feeLabels=\{\{[^}]*base: 'Transfer amount'/);
+      expect(code).toMatch(/total: 'Total to be debited'/);
+    });
+
+    it('blocks confirm when the fee could not be read', () => {
+      /*
+       * The server adds the fee whether or not this client fetched it, so quoting the amount as the
+       * total would understate the debit. `isLoading` is excluded deliberately — a fee in flight is
+       * not an unavailable fee, and blocking on it would flash a disabled button on every open.
+       */
+      const code = codeOnly(read());
+      expect(code).toMatch(/utilityFeeUnavailable=\{!feeQuote && !feeQuoteQ\.isLoading\}/);
+      expect(code).toMatch(/onRetryUtilityFee=/);
+    });
+
+    it('the sheet derives every figure from one payable, including the spinner', () => {
+      /*
+       * Asserted on the component, because that is where the three figures live. `payable` is the
+       * single value; if the headline, the affordability check and the processing line ever read
+       * `amount` separately again, they can disagree.
+       */
+      const sheet = codeOnly(
+        readFileSync(
+          join(__dirname, '..', '..', 'components', 'CheckoutSheet.tsx'),
+          'utf8',
+        ),
+      );
+      expect(sheet).toContain('const payable = charge ? charge.total : quote ? quote.payable : amount;');
+      expect(sheet).toMatch(/\{formatNaira\(payable\)\}/);
+      expect(sheet).toContain('checkAffordability(payable, sourceBalance)');
+      /*
+       * The two that were still quoting `amount`. Both are read at the moment of authorisation — the
+       * spinner while the money is moving, and the OS Face ID sheet — so they are the last chance to
+       * state the wrong figure.
+       */
+      expect(sheet, 'the spinner must not quote the pre-fee amount').toMatch(
+        /Paying \{formatNaira\(payable\)\}/,
+      );
+      expect(sheet, 'nor may the biometric prompt').toMatch(
+        /biometricPrompt=\{confirmLabel \?\? `Pay \$\{formatNaira\(payable\)\}`\}/,
+      );
+    });
   });
 
   it('passes the SERVER floor and the SERVER fee into validation', () => {

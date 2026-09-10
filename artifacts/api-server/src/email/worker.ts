@@ -27,6 +27,7 @@ import { db } from "../db.js";
 import { emailConfig } from "./config.js";
 import { sendEmail } from "./send.js";
 import { BROADCAST_CATEGORY, unsubscribeAddress } from "./broadcast.js";
+import { broadcastUnsubscribeUrl } from "./broadcastUnsubscribe.js";
 import {
   EMAIL_CLAIM_STALE_MS,
   EMAIL_MAX_ATTEMPTS,
@@ -189,11 +190,25 @@ export async function drainEmailOutbox(
        * email may ever get one. Deriving it also means no new outbox column, and no possibility of
        * a row carrying a stale unsubscribe address.
        *
-       * A `mailto:`, not a URL. `List-Unsubscribe` accepts both, and the hosted one-click form is
-       * the conventional choice; it is refused here for the reason `emailLinkPolicy` refuses every
-       * other product link — a customer trained to click "unsubscribe" in a PulsePay email is a
-       * customer trained to click a forged one. Mail clients that surface a native unsubscribe
-       * control accept the mailto form.
+       * ── NOW THE RFC 8058 ONE-CLICK PAIR, WHERE IT USED TO BE A mailto ALONE ───
+       *
+       * This carried only `<mailto:…>`, on the reasoning `emailLinkPolicy` gives for refusing every
+       * product link: a customer trained to click "unsubscribe" in a PulsePay email is trained to
+       * click a forged one.
+       *
+       * That reasoning does not survive contact with this particular header, for two reasons. First,
+       * `List-Unsubscribe` is consumed by the mail CLIENT — Gmail's own "Unsubscribe" chip — so it
+       * teaches no habit about links in message bodies at all. Second, Gmail and Yahoo honour
+       * `List-Unsubscribe-Post` only with an https endpoint, and both now expect bulk senders to
+       * offer working one-click. A mailto-only header is therefore a deliverability liability on a
+       * sending reputation shared with password resets and debit alerts.
+       *
+       * The mailto stays alongside it, as RFC 8058 intends: clients that do not implement one-click
+       * still have a route, and the two describe the same opt-out.
+       *
+       * The URL is per-recipient and signed. `row.userId` is required for it — a broadcast row always
+       * has one — and without a signing key `broadcastUnsubscribeUrl` returns null and this degrades
+       * to exactly the previous behaviour rather than emitting a link that 404s.
        *
        * Absolutely NOT applied to transactional mail. A `List-Unsubscribe` on a debit alert invites
        * a mail client to offer "block these messages" on the notice that a customer's money moved,
@@ -202,9 +217,15 @@ export async function drainEmailOutbox(
        */
       ...(row.category === BROADCAST_CATEGORY
         ? {
-            headers: {
-              "List-Unsubscribe": `<mailto:${unsubscribeAddress()}?subject=Unsubscribe>`,
-            },
+            headers: ((): Record<string, string> => {
+              const mailto = `<mailto:${unsubscribeAddress()}?subject=Unsubscribe>`;
+              const url = row.userId ? broadcastUnsubscribeUrl(row.userId) : null;
+              if (!url) return { "List-Unsubscribe": mailto };
+              return {
+                "List-Unsubscribe": `<${url}>, ${mailto}`,
+                "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
+              };
+            })(),
           }
         : {}),
       /*

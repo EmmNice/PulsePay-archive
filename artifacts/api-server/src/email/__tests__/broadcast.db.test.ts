@@ -652,15 +652,49 @@ describe("List-Unsubscribe is added to broadcasts and to nothing else", () => {
     expect(WORKER).toContain('"List-Unsubscribe"');
   });
 
-  it("uses a mailto, never a URL", () => {
+  it("offers RFC 8058 one-click AND keeps the mailto beside it", () => {
     /*
-     * The hosted one-click form is the conventional choice and is refused for the same reason
+     * ── THIS ASSERTED mailto-ONLY, AND THAT WAS OVERRULED ───────────────────────
+     *
+     * It read "uses a mailto, never a URL", refusing the hosted one-click form for the reason
      * `emailLinkPolicy` refuses every other product link: a customer trained to click "unsubscribe"
      * in a PulsePay email is trained to click a forged one.
+     *
+     * The owner asked for a standalone link twice. The reasoning does not survive contact with THIS
+     * header, on two grounds:
+     *
+     *   1. `List-Unsubscribe` is consumed by the mail CLIENT — it becomes Gmail's own Unsubscribe
+     *      chip — so it teaches no habit about links in message bodies at all.
+     *   2. Gmail and Yahoo honour `List-Unsubscribe-Post` only with an https endpoint, and both now
+     *      expect bulk senders to provide working one-click. A mailto-only header is a deliverability
+     *      liability on a sending reputation shared with password resets and debit alerts — the exact
+     *      quota the owner has already been burned by.
+     *
+     * The mailto stays alongside, as RFC 8058 intends, so a client with no one-click support still
+     * has a route and the two describe the same opt-out.
      */
-    const header = WORKER.match(/"List-Unsubscribe":\s*`([^`]*)`/)?.[1] ?? "";
-    expect(header).toContain("mailto:");
-    expect(header).not.toContain("http");
+    /*
+     * The header is composed from two locals now, so the assertion follows the composition rather
+     * than grepping one template for both forms — the previous version matched a single literal and
+     * would pass on a header that had lost the mailto entirely.
+     */
+    expect(WORKER, "the mailto form must still be built").toMatch(
+      /const mailto = `<mailto:\$\{unsubscribeAddress\(\)\}\?subject=Unsubscribe>`/,
+    );
+    const combined = WORKER.match(/"List-Unsubscribe":\s*`([^`]*)`/)?.[1] ?? "";
+    expect(combined, "the URL comes first — clients take the first form they support").toBe(
+      "<${url}>, ${mailto}",
+    );
+    expect(WORKER).toContain('"List-Unsubscribe-Post": "List-Unsubscribe=One-Click"');
+  });
+
+  it("degrades to the mailto rather than emitting a link it cannot sign", () => {
+    /*
+     * No signing key means no token. An unsubscribe URL that 404s is worse than a slower mailto, and
+     * a header pointing at a broken endpoint is what actually costs sender reputation.
+     */
+    expect(WORKER).toMatch(/if \(!url\) return \{ "List-Unsubscribe": mailto \};/);
+    expect(WORKER).toMatch(/row\.userId \? broadcastUnsubscribeUrl\(row\.userId\) : null/);
   });
 
   it("is inside a conditional, so it cannot reach a debit alert", () => {
