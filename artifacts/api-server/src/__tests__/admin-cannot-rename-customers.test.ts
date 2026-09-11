@@ -63,13 +63,30 @@ describe("the route surface", () => {
     expect(routeBlocks.length).toBeGreaterThan(100);
   });
 
-  it("exposes exactly one admin route concerned with names, and it grants permission", () => {
+  it("exposes only the name routes it should, and each one is accounted for", () => {
+    /*
+     * Was "exactly one". It is now four, and the growth is the staff name lock-down — so the list is
+     * enumerated rather than counted, and every entry has an assertion of its own below.
+     *
+     * The rule this file states has not moved: an admin's power over a name is a permission, not a
+     * value. The three new routes obey it in the same way `approvedPatch` does — the SUBJECT of the
+     * name originates the value, and the reviewer only decides. What changed is that staff are now
+     * subject to it too; they used to be exempt, via `nameEditAllowed = callerIsAdmin || ...`.
+     */
     const nameRoutes = routeBlocks.filter(
       (r) => r.path.startsWith("/api/admin") && /name/i.test(r.path),
     );
-    expect(nameRoutes.map((r) => `${r.method} ${r.path}`)).toEqual([
+    expect(nameRoutes.map((r) => `${r.method} ${r.path}`).sort()).toEqual([
+      // A staff member asks for their OWN name to be corrected. Writes no name.
+      "GET /api/admin/me/name-change-request",
+      // The super admin's queue. Read-only.
+      "GET /api/admin/name-change-requests",
+      // The staff member's request. Writes a name only in the never-signed-in case.
+      "POST /api/admin/me/name-change-request",
+      // The decision. Writes the name the STAFF MEMBER stored, never one the reviewer supplied.
+      "POST /api/admin/name-change-requests/:id/review",
       "PATCH /api/admin/users/:id/unlock-name-edit",
-    ]);
+    ].sort());
   });
 
   it("that route writes allowNameEdit and nothing else", () => {
@@ -147,10 +164,31 @@ describe("no admin route assigns a customer's name", () => {
    */
   const PROVISIONING = new Set(["/api/admin/invites/accept"]);
 
+  /**
+   * A staff member's own name, corrected after review — the third sanctioned path.
+   *
+   * It writes `users.firstName/lastName`, so the sweep sees it. It is nonetheless the same shape as
+   * the customer review handler and safe for the same reason: the name is read from
+   * `request.requestedFullName` on the STORED row, which the staff member themselves submitted. A
+   * reviewer approving cannot substitute a different name, exactly as `approvedPatch` guarantees for
+   * customers.
+   *
+   * `POST /api/admin/me/name-change-request` also writes one, and only in the case where the account
+   * has never signed in — the subject correcting their own not-yet-locked name, with no reviewer
+   * involved at all. Both guards are asserted below rather than taken on trust.
+   */
+  const STAFF_NAME_PATHS = new Set([
+    "/api/admin/name-change-requests/:id/review",
+    "/api/admin/me/name-change-request",
+  ]);
+
   const offenders = routeBlocks
     .filter(
       (r) =>
-        r.path.startsWith("/api/admin") && r.path !== REVIEW && !PROVISIONING.has(r.path),
+        r.path.startsWith("/api/admin") &&
+        r.path !== REVIEW &&
+        !PROVISIONING.has(r.path) &&
+        !STAFF_NAME_PATHS.has(r.path),
     )
     .flatMap((r) => writeTargets(r.body).map((h) => `${r.method} ${r.path} — ${h}`));
 
@@ -161,6 +199,60 @@ describe("no admin route assigns a customer's name", () => {
         `be a permission, not a value — a renamed customer is a payer misled at the moment ` +
         `money moves:\n  ${offenders.join("\n  ")}`,
     ).toEqual([]);
+  });
+});
+
+describe("a staff name change applies what the STAFF MEMBER asked for", () => {
+  const review = routeBlocks.find(
+    (r) => r.path === "/api/admin/name-change-requests/:id/review",
+  )!;
+  const request = routeBlocks.find(
+    (r) => r.path === "/api/admin/me/name-change-request" && r.method === "POST",
+  )!;
+
+  it("both routes exist", () => {
+    expect(review).toBeTruthy();
+    expect(request).toBeTruthy();
+  });
+
+  it("the reviewer cannot substitute a different name", () => {
+    /*
+     * The guarantee that makes this exception acceptable, and the same one `approvedPatch` provides
+     * for customers: the applied value is read from the stored request row. A reviewer who wanted to
+     * rename a colleague would have to file the request as that colleague first.
+     */
+    const code = codeOnly(review.body);
+    expect(code).toContain("request.requestedFullName");
+    // And NOT from the reviewer's body. `req.body` here may carry only an action and a note.
+    expect(code).not.toMatch(/req\.body\?\.(fullName|firstName|lastName)/);
+  });
+
+  it("a super admin cannot approve their own name change", () => {
+    /*
+     * Without this the whole lock-down is one HTTP call wide for the people most able to make it.
+     * Note the customer review handler has no equivalent check — one of the reasons reusing that
+     * queue for staff was wrong.
+     */
+    expect(codeOnly(review.body)).toContain("request.userId === getUserId(req)");
+    expect(codeOnly(review.body)).toContain("NO_SELF_REVIEW");
+  });
+
+  it("the request route writes a name only when the account has never signed in", () => {
+    /*
+     * The subject correcting their own not-yet-locked name, with no reviewer involved. Gated on
+     * `nameLockedAt` being null, which the first admin-console sign-in stamps and nothing clears.
+     */
+    const code = codeOnly(request.body);
+    expect(code).toContain("if (!profile.nameLockedAt)");
+    const at = code.indexOf("if (!profile.nameLockedAt)");
+    // The direct application lives inside that branch, not outside it.
+    expect(code.slice(at, at + 400)).toContain("updateAdminProfile(userId, { fullName");
+  });
+
+  it("the request route takes its target from the session, never from a parameter", () => {
+    // No `:userId` in the path, and the id comes from the session — so it cannot act on anybody else.
+    expect(request.path).not.toContain(":");
+    expect(codeOnly(request.body)).toContain("const userId = getUserId(req);");
   });
 });
 

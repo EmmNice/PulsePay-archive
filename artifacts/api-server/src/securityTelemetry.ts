@@ -542,6 +542,11 @@ export type SecurityEventType =
   // default rather than something an operator had chosen.
   | "admin_privilege_bootstrapped"
   /*
+   * A staff member's own name was changed after review. `high` on approval, because a renamed staff
+   * account changes what every past audit line resolves to — see `admin_name_change_requests`.
+   */
+  | "admin_staff_name_reviewed"
+  /*
    * A phone number was verified with the configured sandbox code rather than a
    * real SMS. High severity and deliberately noisy: it is a verification bypass,
    * it is active on a production host while Termii is unconfigured, and without
@@ -922,6 +927,8 @@ export const SEVERITY_MAP: Record<SecurityEventType, Severity> = {
   admin_force_reset_fail: "critical",
   // Someone hit the endpoint while it was disabled/misconfigured.
   admin_privilege_bootstrapped: "critical",
+  /* A renamed staff account changes what every past audit line resolves to. */
+  admin_staff_name_reviewed: "high",
   // Operational alerts, moved off email onto the panel. See the type declarations for the reasoning.
   transfer_stuck_pending: "high",
   transfer_refund_awaiting_approval: "critical",

@@ -51,10 +51,20 @@ const handler = (() => {
 
 describe("refusing a name edit says why, and says what to do instead", () => {
   it("returns a specific code rather than falling through to 'no valid fields'", () => {
+    /*
+     * The refusal is now a ternary with two bodies, so the code no longer follows `json({` directly.
+     *
+     * Staff and customers get different refusals because they have different routes out: a customer
+     * files a reviewed correction request, and a staff member cannot — that queue's reviewer is a
+     * compliance admin, so pointing staff at it would invite the self-approval the staff name lock-down
+     * exists to prevent. Staff are sent to a super admin.
+     */
     expect(handler).toContain("NAME_EDIT_NOT_ALLOWED");
-    // The status precedes the body, so look at the statement as a whole rather than
-    // forwards from the code.
-    expect(handler).toMatch(/res\.status\(403\)\.json\(\{\s*\n?\s*code: "NAME_EDIT_NOT_ALLOWED"/);
+    expect(handler).toContain("STAFF_NAME_LOCKED");
+    expect(handler).toMatch(/res\.status\(403\)\.json\(/);
+    // Whichever branch is taken, the body carries a machine-readable code and not just prose.
+    expect(handler).toMatch(/code: "NAME_EDIT_NOT_ALLOWED"/);
+    expect(handler).toMatch(/code: "STAFF_NAME_LOCKED"/);
   });
 
   it("checks whether names were submitted at all, separately from whether they are allowed", () => {

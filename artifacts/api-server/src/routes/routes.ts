@@ -42,7 +42,7 @@ import { emailCardCreated, emailCardCreationFailed, emailCardFunded, emailCardUn
 import { enqueueEmail } from "../email/outbox";
 import { emailConfig } from "../email/config";
 import { validateKycId, listKycIdTypes, DEFAULT_KYC_ID_TYPE } from "../kyc-id-types";
-import { supportTickets } from "@workspace/db";
+import { adminNameChangeRequests, supportTickets } from "@workspace/db";
 import { evaluateSla as evaluateSupportSla } from "../support/sla";
 import { alertSlaBreach as alertSupportSlaBreach } from "../support/notify";
 import { toSafeUser } from "../safeUser.js";
@@ -306,6 +306,7 @@ import {
   creditNoteTag,
   isDuplicateCreditMarker,
   countIndeterminateKeys,
+  isUniqueViolation,
 } from "../idempotency";
 import rateLimit from "express-rate-limit";
 import { logSecurityEvent, getClientIp } from "../securityTelemetry";
@@ -328,6 +329,7 @@ import { searchCustomers, buildCustomerProfile } from "../admin/customerLookup";
 import { reconciliationExceptions } from "../bills/reconciliationExceptions";
 import { RECONCILIATION_REQUIRED } from "../migrate_reconciliation";
 import {
+  lockStaffNameOnFirstSignIn,
   ensureAdminProfile,
   issueAdminProfile,
   listAdminProfiles,
@@ -4001,6 +4003,248 @@ export async function registerRoutes(
    * suspending the last super-admin locks the platform out of its own console, and this route would
    * otherwise be a way around that protection.
    */
+  /**
+   * ── A STAFF MEMBER ASKS FOR THEIR NAME TO BE CORRECTED ──────────────────────
+   *
+   * The door left open by removing the self-edit exemption from `PATCH /api/auth/profile`. A staff
+   * name is now fixed at first sign-in, and a genuinely wrong one — misspelled at invite time, or
+   * legally changed — needs a route that is not "ask an engineer to run an UPDATE".
+   *
+   * `isAdminMiddleware` only: this is a staff member acting on their OWN record, so no elevated role
+   * is required to ask. The decision is where the privilege sits.
+   *
+   * Deliberately name-only. There is no department or role request, because those are assignments
+   * rather than corrections — a staff member is not the authority on which department they belong to
+   * the way they are on their own name, and a request channel for them would be a channel for asking
+   * to be promoted.
+   */
+  app.post("/api/admin/me/name-change-request", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      const profile = await profileForUser(userId);
+      if (!profile) {
+        res.status(404).json({ message: "No staff record for your account." });
+        return;
+      }
+
+      const read = readFullName(req.body?.fullName);
+      if ("error" in read) { res.status(400).json({ message: read.error }); return; }
+      const reason = String(req.body?.reason ?? "").trim();
+      if (reason.length < 10) {
+        res.status(400).json({
+          code: "REASON_REQUIRED",
+          message: "Tell us why in a sentence or two — a reviewer needs to know whether this is a typo or a legal change.",
+        });
+        return;
+      }
+      if (read.fullName === profile.fullName) {
+        res.status(400).json({ code: "NO_CHANGE", message: "That is already your recorded name." });
+        return;
+      }
+
+      /*
+       * Not locked yet means the account has never signed in, so the name typed on the acceptance form
+       * is still the owner's to fix. Applied directly — a misspelling caught in the first minute should
+       * not occupy a super admin's queue.
+       */
+      if (!profile.nameLockedAt) {
+        await updateAdminProfile(userId, { fullName: read.fullName });
+        await auditLog(req, "STAFF_NAME_SELF_CORRECTED", "admin_profile", profile.staffId, {
+          from: profile.fullName,
+          to: read.fullName,
+        });
+        res.json({ applied: true, fullName: read.fullName });
+        return;
+      }
+
+      try {
+        const [created] = await db
+          .insert(adminNameChangeRequests)
+          .values({
+            userId,
+            staffId: profile.staffId,
+            requestedFullName: read.fullName,
+            previousFullName: profile.fullName,
+            reason: reason.slice(0, 500),
+          })
+          .returning();
+        await auditLog(req, "STAFF_NAME_CHANGE_REQUESTED", "admin_profile", profile.staffId, {
+          to: read.fullName,
+        });
+        res.status(201).json({ applied: false, id: created!.id, status: created!.status });
+      } catch (err) {
+        /*
+         * The partial unique index. A second request while one is pending is not an error to log, it is
+         * a state to explain — and 409 with the reason is what stops somebody filing five and leaving a
+         * reviewer to guess which is current.
+         */
+        if (isUniqueViolation(err)) {
+          res.status(409).json({
+            code: "REQUEST_PENDING",
+            message: "You already have a name change waiting for review.",
+          });
+          return;
+        }
+        throw err;
+      }
+    } catch (e: any) { internalError(res, e, "Failed to submit the request"); }
+  });
+
+  /** The staff member's own view of their request, so they can see it was received. */
+  app.get("/api/admin/me/name-change-request", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+    try {
+      const userId = getUserId(req);
+      const rows = await db
+        .select()
+        .from(adminNameChangeRequests)
+        .where(eq(adminNameChangeRequests.userId, userId))
+        .orderBy(desc(adminNameChangeRequests.createdAt))
+        .limit(5);
+      const profile = await profileForUser(userId);
+      res.json({
+        nameLocked: !!profile?.nameLockedAt,
+        currentFullName: profile?.fullName ?? null,
+        requests: rows.map((r) => ({
+          id: r.id,
+          requestedFullName: r.requestedFullName,
+          status: r.status,
+          reviewNote: r.reviewNote,
+          createdAt: r.createdAt,
+          reviewedAt: r.reviewedAt,
+        })),
+      });
+    } catch (e: any) { internalError(res, e, "Failed to load your requests"); }
+  });
+
+  /** The super admin's queue. Oldest first, because a name correction blocks nothing and waits. */
+  app.get("/api/admin/name-change-requests", isAuthenticated, isSuperAdminMiddleware, async (_req: any, res) => {
+    try {
+      const rows = await db
+        .select()
+        .from(adminNameChangeRequests)
+        .where(eq(adminNameChangeRequests.status, "PENDING"))
+        .orderBy(asc(adminNameChangeRequests.createdAt))
+        .limit(100);
+      res.json(rows);
+    } catch (e: any) { internalError(res, e, "Failed to load the queue"); }
+  });
+
+  /**
+   * The decision.
+   *
+   * Mirrors the customer profile-change review at `POST /api/admin/profile-change-requests/:id/review`
+   * in every respect that matters: the body carries only `{action, note}`, the new name is read from
+   * the STORED row and never from the reviewer, a rejection requires a note, and a request that has
+   * already been decided answers 409 rather than being decided twice.
+   *
+   * Two things that queue does NOT have and this one does:
+   *
+   *   · **A requester-is-not-reviewer refusal.** A super admin may not approve their own name change.
+   *     Without it this whole lock-down would be one HTTP call wide for the people most able to make
+   *     it — and the customer queue's reviewer gate has no such check, which is one of the reasons
+   *     reusing it was wrong.
+   *   · **It writes BOTH names.** A staff name lives in `admin_profiles.full_name`, which audit lines
+   *     resolve to, and in `users.firstName/lastName`, which the person's profile shows. Updating one
+   *     is how the audit trail and the profile page come to disagree, which is worse than either being
+   *     wrong on its own.
+   */
+  app.post("/api/admin/name-change-requests/:id/review", isAuthenticated, isSuperAdminMiddleware, async (req: any, res) => {
+    try {
+      const id = parseInt(String(req.params.id), 10);
+      if (!Number.isFinite(id)) { res.status(400).json({ message: "Invalid request id" }); return; }
+      const action = String(req.body?.action ?? "").toUpperCase();
+      if (action !== "APPROVE" && action !== "REJECT") {
+        res.status(400).json({ message: "action must be APPROVE or REJECT" });
+        return;
+      }
+      const note = String(req.body?.note ?? "").trim();
+      if (action === "REJECT" && note.length < 3) {
+        res.status(400).json({
+          code: "NOTE_REQUIRED",
+          message: "Say why it was rejected — the staff member is told, and 'no' with no reason is not an answer.",
+        });
+        return;
+      }
+
+      const [request] = await db
+        .select()
+        .from(adminNameChangeRequests)
+        .where(eq(adminNameChangeRequests.id, id));
+      if (!request) { res.status(404).json({ message: "Request not found" }); return; }
+      if (request.status !== "PENDING") {
+        res.status(409).json({ code: "ALREADY_REVIEWED", message: `This request is already ${request.status}.` });
+        return;
+      }
+
+      if (request.userId === getUserId(req)) {
+        res.status(403).json({
+          code: "NO_SELF_REVIEW",
+          message:
+            "You cannot approve your own name change. Ask another super admin — the point of the " +
+            "queue is that somebody else agrees.",
+        });
+        return;
+      }
+
+      /*
+       * Claimed with the status in the WHERE clause, so two reviewers pressing at once produce one
+       * decision. Read-then-write would let both succeed and the second overwrite the first's note.
+       */
+      const [claimed] = await db
+        .update(adminNameChangeRequests)
+        .set({
+          status: action === "APPROVE" ? "APPROVED" : "REJECTED",
+          reviewNote: note || null,
+          reviewedBy: getUserId(req),
+          reviewedAt: new Date(),
+          updatedAt: new Date(),
+        })
+        .where(and(eq(adminNameChangeRequests.id, id), eq(adminNameChangeRequests.status, "PENDING")))
+        .returning();
+      if (!claimed) {
+        res.status(409).json({ code: "ALREADY_REVIEWED", message: "Another reviewer just decided this." });
+        return;
+      }
+
+      if (action === "APPROVE") {
+        /*
+         * The staffing name first, because that is the one the audit trail resolves to. Taken from the
+         * stored row.
+         */
+        await updateAdminProfile(request.userId, { fullName: request.requestedFullName });
+        /*
+         * And the account name, so the two cannot disagree. Split on the first space: `readFullName`
+         * has already validated the shape, and a staffing record holds one string where `users` holds
+         * two columns — so the split is a presentation detail rather than a parse of untrusted input.
+         */
+        const parts = request.requestedFullName.trim().split(/\s+/);
+        const firstName = parts[0]!;
+        const lastName = parts.length > 1 ? parts.slice(1).join(" ") : null;
+        await db
+          .update(users)
+          .set({ firstName, ...(lastName ? { lastName } : {}), updatedAt: new Date() })
+          .where(eq(users.id, request.userId));
+      }
+
+      await auditLog(req, action === "APPROVE" ? "STAFF_NAME_APPROVE" : "STAFF_NAME_REJECT", "admin_profile", request.staffId ?? String(request.userId), {
+        from: request.previousFullName,
+        to: request.requestedFullName,
+        note: note || null,
+      });
+      logSecurityEvent("admin_staff_name_reviewed", {
+        userId: getUserId(req),
+        severity: action === "APPROVE" ? "high" : "low",
+        ipAddress: getClientIp(req),
+        endpoint: req.path,
+        details:
+          `Staff name change for ${request.staffId ?? request.userId} ${action === "APPROVE" ? "APPROVED" : "REJECTED"}: ` +
+          `"${request.previousFullName}" -> "${request.requestedFullName}"${note ? ` (${note})` : ""}`,
+      }).catch(() => {});
+
+      res.json({ id: claimed.id, status: claimed.status });
+    } catch (e: any) { internalError(res, e, "Failed to review the request"); }
+  });
+
   app.patch("/api/admin/staff/:userId/status", isAuthenticated, isSuperAdminMiddleware, async (req: any, res) => {
     try {
       const { userId } = req.params;
@@ -5843,7 +6087,6 @@ export async function registerRoutes(
   // --- Profile Update Route ---
   // All users: can always update phone.
   // Name/email: only allowed if admin has granted allowNameEdit=true (one-time unlock).
-  // Admin editing their own profile: name always allowed.
   app.patch("/api/auth/profile", isAuthenticated, checkSuspension, async (req: any, res) => {
     try {
       const userId = getUserId(req);
@@ -5853,8 +6096,31 @@ export async function registerRoutes(
       const [currentUser] = await db.select().from(users).where(eq(users.id, userId));
       if (!currentUser) { res.status(404).json({ message: "User not found" }); return; }
 
+      /*
+       * ── STAFF DO NOT EDIT THEIR OWN NAME. THE BYPASS IS GONE. ────────────────
+       *
+       * This line read `const nameEditAllowed = callerIsAdmin || currentUser.allowNameEdit;` and the
+       * comment above it said, plainly, "Admin editing their own profile: name always allowed."
+       *
+       * That is the whole of the requirement failing in one expression. Every control built around a
+       * staff name — the one-time `allowNameEdit` grant, the reviewed correction request, the
+       * `admin_profiles.fullName` staffing record that audit lines resolve to — applied to customers
+       * and was waived for the people whose names appear in the audit trail. An admin could rename
+       * themselves, at any time, with no request, no approval and no record beyond the ordinary
+       * profile update. There was a second door too: `PATCH /api/admin/users/:id/unlock-name-edit`
+       * took its target from the URL with no self-check, so an admin could grant themselves the
+       * customer unlock and use that instead.
+       *
+       * An audit log is worth exactly as much as the stability of the names in it. "Approved by
+       * Chidi Okonkwo" means nothing if Chidi Okonkwo can become someone else this afternoon.
+       *
+       * `allowNameEdit` still works for staff, deliberately: a genuine correction (a misspelling at
+       * invite time, a legal change) goes through a super admin, who grants the same one-time unlock
+       * customers get — and it is now SPENT on use for staff too, because the exemption below was the
+       * other half of the same bypass.
+       */
       const callerIsAdmin = !!(currentUser.isAdmin);
-      const nameEditAllowed = callerIsAdmin || currentUser.allowNameEdit;
+      const nameEditAllowed = !!currentUser.allowNameEdit;
 
       const updateData: Record<string, any> = {};
 
@@ -5882,13 +6148,29 @@ export async function registerRoutes(
          * itself on first use, so this is also what a customer sees if they try to use a
          * grant twice — which needs to read as "already used", not "invalid request".
          */
-        res.status(403).json({
-          code: "NAME_EDIT_NOT_ALLOWED",
-          message:
-            "Your name can't be edited directly. Submit a correction request from your " +
-            "profile and our team will review it — if support already granted you a " +
-            "one-time edit, it may have been used already.",
-        });
+        /*
+         * Two different refusals, because the two callers have two different routes out. A customer
+         * files a reviewed correction request; a staff member cannot — the reviewer of that queue is
+         * a compliance admin, and pointing staff at a queue their own colleagues review would be
+         * inviting exactly the self-approval this lock-down exists to prevent. Staff go to a super
+         * admin, who owns the staff roll.
+         */
+        res.status(403).json(
+          callerIsAdmin
+            ? {
+                code: "STAFF_NAME_LOCKED",
+                message:
+                  "A staff name can't be edited directly — the audit trail resolves to it. Ask a " +
+                  "super admin to make the correction on the staff roll.",
+              }
+            : {
+                code: "NAME_EDIT_NOT_ALLOWED",
+                message:
+                  "Your name can't be edited directly. Submit a correction request from your " +
+                  "profile and our team will review it — if support already granted you a " +
+                  "one-time edit, it may have been used already.",
+              },
+        );
         return;
       }
 
@@ -5955,7 +6237,12 @@ export async function registerRoutes(
            * form and saved it unchanged burned their single edit and had to go back to
            * support for another one.
            */
-          if (!callerIsAdmin) updateData.allowNameEdit = false;
+          /*
+           * Spent for everybody now, staff included. The `!callerIsAdmin` exemption was the second
+           * half of the bypass above: even if an admin had been made to hold a grant, it was never
+           * consumed, so one unlock was an unlimited licence to rename themselves.
+           */
+          updateData.allowNameEdit = false;
         }
       }
 
@@ -6533,16 +6820,74 @@ export async function registerRoutes(
     }
   });
 
-  // --- Admin: Grant or revoke one-time name/email edit permission ---
-  app.patch("/api/admin/users/:id/unlock-name-edit", isAuthenticated, isAdminMiddleware, async (req, res) => {
+  /**
+   * Grant or revoke the one-time name-edit unlock.
+   *
+   * ## The self-grant hole
+   *
+   * This took its target from the URL and was gated on `isAdminMiddleware` alone, with no check that
+   * the target was somebody else. So any admin could `PATCH /api/admin/users/<their own id>/unlock-name-edit`
+   * and then rename themselves through `PATCH /api/auth/profile` — the second door into the same
+   * problem the bypass on that route was the first door into. Closing one without the other would
+   * have achieved nothing.
+   *
+   * Two changes:
+   *
+   *   · **No self-target.** An admin cannot unlock their own name, whatever their role. Mirrors the
+   *     self-suspension refusal on `PATCH /api/admin/staff/:userId/status` and
+   *     `assertRoleChangeAllowed`, which forbid an admin acting on their own record for the same
+   *     reason: a control you can apply to yourself is not a control.
+   *   · **Unlocking a STAFF account is super-admin only.** Support unlocks customer names as routine
+   *     business, and that stays with `isAdminMiddleware`. Unlocking a colleague's name is a change
+   *     to the audit trail's vocabulary and belongs with whoever owns the staff roll.
+   *
+   * Audited either way, because "who let this name change" is the first question anybody asks about a
+   * renamed staff account.
+   */
+  app.patch("/api/admin/users/:id/unlock-name-edit", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
     try {
       const targetId = req.params.id;
       const { allow } = req.body; // true = grant, false = revoke
+
+      if (targetId === getUserId(req)) {
+        res.status(403).json({
+          code: "NO_SELF_NAME_UNLOCK",
+          message:
+            "You cannot unlock your own name. Ask a super admin — a staff name is what the audit " +
+            "trail resolves to, so it is not yours to change.",
+        });
+        return;
+      }
+
+      const [target] = await db
+        .select({ id: users.id, isAdmin: users.isAdmin })
+        .from(users)
+        .where(eq(users.id, targetId));
+      if (!target) { res.status(404).json({ message: "User not found" }); return; }
+
+      /*
+       * Read from the database rather than from `req.user`, which on some paths is a session
+       * projection. `isBootstrapSuperAdmin` is the same recovery identity the super-admin gate
+       * honours, so this cannot lock the primary admin out of fixing a staff name.
+       */
+      const actorId = getUserId(req);
+      const actor = await storage.getUserById(actorId);
+      if (target.isAdmin && !(actor?.isSuperAdmin || isBootstrapSuperAdmin(actorId))) {
+        res.status(403).json({
+          code: "SUPER_ADMIN_REQUIRED",
+          message: "Only a super admin can unlock a staff member's name.",
+        });
+        return;
+      }
+
       const [updated] = await db.update(users)
         .set({ allowNameEdit: !!allow, updatedAt: new Date() })
         .where(eq(users.id, targetId))
         .returning({ id: users.id, allowNameEdit: users.allowNameEdit });
       if (!updated) { res.status(404).json({ message: "User not found" }); return; }
+      await auditLog(req, allow ? "NAME_EDIT_UNLOCK" : "NAME_EDIT_RELOCK", "user", targetId, {
+        staffAccount: !!target.isAdmin,
+      });
       res.json(updated);
     } catch (err: any) {
       internalError(res, err, "Failed to update permission");
@@ -18834,6 +19179,12 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         .set({ adminOtpVerifiedAt: otpVerifiedAt } as any)
         .where(eq(users.id, userId));
 
+      /*
+       * A staff name is fixed at first admin-console sign-in — see `lockStaffNameOnFirstSignIn`. Called
+       * here because this is the one choke point every console session passes through, and `void` so a
+       * failure can never block somebody signing in.
+       */
+      void lockStaffNameOnFirstSignIn(userId);
       if (!setAdminSessionCookie(res, req, userId)) {
         // No adequately strong SESSION_SECRET: the cookie cannot be signed, so admin
         // access is unavailable rather than grantable without a second factor.
@@ -18991,6 +19342,12 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
        */
       const verifiedAt = new Date();
       await db.update(users).set({ adminOtpVerifiedAt: verifiedAt } as any).where(eq(users.id, userId));
+      /*
+       * A staff name is fixed at first admin-console sign-in — see `lockStaffNameOnFirstSignIn`. Called
+       * here because this is the one choke point every console session passes through, and `void` so a
+       * failure can never block somebody signing in.
+       */
+      void lockStaffNameOnFirstSignIn(userId);
       if (!setAdminSessionCookie(res, req, userId)) {
         console.error("[admin 2fa] SESSION_SECRET is missing or too weak to sign the admin session");
         res.status(503).json({
