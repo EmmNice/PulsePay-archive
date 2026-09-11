@@ -266,7 +266,16 @@ export default function TransactionTrace({
 
   const reconcileMut = useMutation({
     mutationFn: async ({ endpoint, amount, note }: { endpoint: string; amount: number; note: string }) => {
-      const res = await apiRequest("PATCH", endpoint, { amount, note });
+      /*
+       * `sourceTransactionId` is what lets the server refuse a SECOND refund.
+       *
+       * This adjustment creates money from a typed amount, and until now it referenced nothing — so a
+       * reversal issued yesterday and a Force Reconcile today could not see each other, and the same
+       * case was paid twice. Naming the transaction being acted on is the whole guard; the server
+       * checks it against the existing reversal, the transfer's refund credit and any case already
+       * resolved with a refund. See admin/refundOnce.ts.
+       */
+      const res = await apiRequest("PATCH", endpoint, { amount, note, sourceTransactionId: txId });
       const awaitingApproval = await onDualControl(res);
       if (!awaitingApproval && !res.ok) {
         throw new Error((await res.json().catch(() => ({}))).message || "Adjustment failed");
