@@ -100,13 +100,20 @@ export const FullReceiptDocument = forwardRef<View, { data: ReceiptData }>(
           exactly as it does on screen.
         */}
         <View style={styles.watermark} pointerEvents="none">
-          <PulsePayMark size={230} />
+          {/*
+            The mark is drawn in the brand coral, NOT its default white. This receipt is a white
+            sheet, so a white watermark (the default) was invisible at any opacity — which is why
+            the logo never appeared on it. Coral at the sheet's low opacity is a legible watermark.
+          */}
+          <PulsePayMark size={230} color={PAPER.brand} />
         </View>
 
         {/* ── Letterhead ── */}
         <View style={styles.head}>
           <View style={styles.lockup}>
-            <PulsePayMark size={26} />
+            {/* Coral, for the same reason as the watermark: the default white mark was invisible
+                on white paper, so the letterhead showed the wordmark with no mark beside it. */}
+            <PulsePayMark size={26} color={PAPER.brand} />
             <Text style={styles.wordmark}>
               Pulse<Text style={{ color: PAPER.brand }}>Pay</Text>
             </Text>
@@ -325,7 +332,8 @@ const styles = StyleSheet.create({
    * `position: 'absolute'` with all four edges pinned rather than a fixed size, so it centres itself
    * on any sheet width. `opacity` is the whole design decision here — 0.08 is legible as a mark when
    * you look for it and invisible when reading the figures, which is what separates a watermark from a
-   * background image. The rotation is what stops it reading as a mis-placed logo.
+   * background image. The rotation is what stops it reading as a mis-placed logo. 0.10 matches the
+   * exported PDF's watermark so the on-screen and downloaded receipts read as one document.
    */
   watermark: {
     position: 'absolute',
@@ -335,7 +343,7 @@ const styles = StyleSheet.create({
     left: 0,
     alignItems: 'center',
     justifyContent: 'center',
-    opacity: 0.08,
+    opacity: 0.1,
     transform: [{ rotate: '-22deg' }],
   },
   head: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
