@@ -17,7 +17,8 @@ import { Badge } from "@/components/ui/badge";
 import { Card } from "@/components/ui/card";
 import { apiRequest } from "@/lib/queryClient";
 import { formatDate } from "@/lib/formatDate";
-import { formatNaira } from "@/lib/format";
+import { formatNaira, humanise, initials } from "@/lib/format";
+import { classifyTransaction } from "@/lib/transactions";
 
 /**
  * Customer 360 — the operational customer record.
@@ -29,9 +30,16 @@ import { formatNaira } from "@/lib/format";
  * what `/api/admin/customers/:id/profile` returns, and that endpoint never sends a PAN,
  * a secret, or an unmasked contact detail.
  *
- * It can be opened cold (operator searches) or deep-linked with an `initialUserId`
- * (e.g. from the Account Controls desk), so the two surfaces share one record.
+ * ## No machine tokens on screen
+ *
+ * Every value a customer or transaction carries is a database token — `bank_transfer`,
+ * `card_funding`, `completed`, `ESCALATED`. None of those belong in front of a person.
+ * Transaction rows are labelled through the same `classifyTransaction` the customer app
+ * uses ("Bank transfer", "Card funded", "Reversal"); statuses and internal case states
+ * are title-cased through `humanise`. If it looks like code, it is a bug.
  */
+
+type Tone = "info" | "warning" | "success" | "muted" | "destructive";
 
 const MATCH_LABEL: Record<string, string> = {
   customer_id: "Customer ID",
@@ -42,6 +50,31 @@ const MATCH_LABEL: Record<string, string> = {
   transaction_reference: "Transaction ref",
   case_reference: "Case ref",
 };
+
+/** The tone for a transaction's settlement status. */
+function txStatusTone(status: unknown): Tone {
+  const s = String(status ?? "").toLowerCase();
+  if (["completed", "success", "successful", "delivered"].includes(s)) return "success";
+  if (["failed", "reversed", "declined", "cancelled"].includes(s)) return "destructive";
+  if (["pending", "processing", "queued"].includes(s)) return "warning";
+  return "muted";
+}
+
+/** The tone for a card's lifecycle status. */
+function cardStatusTone(status: unknown): Tone {
+  const s = String(status ?? "").toLowerCase();
+  if (s === "active") return "success";
+  if (s === "terminated") return "destructive";
+  return "warning";
+}
+
+/** The tone for a case, keyed on what the customer is shown. */
+function caseTone(customerStatus: unknown): Tone {
+  const s = String(customerStatus ?? "");
+  if (s === "Resolved") return "success";
+  if (s === "Declined" || s === "Waiting for You") return "warning";
+  return "info";
+}
 
 interface CustomerMatch {
   userId: string;
@@ -92,16 +125,16 @@ export function CustomerProfile({
   });
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-5">
       {/* ── Search ─────────────────────────────────────────────────────── */}
-      <Card className="p-4">
-        <p className="text-sm font-semibold text-foreground">Find a customer</p>
-        <p className="mt-0.5 text-xs text-muted-foreground">
+      <Card className="p-5">
+        <p className="text-base font-semibold text-foreground">Find a customer</p>
+        <p className="mt-1 text-sm text-muted-foreground">
           Search by customer ID, account number, phone, email, name, or a transaction or case
           reference. No card number needed.
         </p>
         <form
-          className="mt-3 flex gap-2"
+          className="mt-4 flex gap-2"
           onSubmit={(e) => {
             e.preventDefault();
             setSelected(null);
@@ -128,33 +161,34 @@ export function CustomerProfile({
           <p className="mt-3 text-sm text-muted-foreground">No customer matched that.</p>
         )}
         {search.data && search.data.matches.length > 0 && (
-          <ul className="mt-3 divide-y divide-border/60 rounded-lg border border-border/60">
+          <ul className="mt-4 divide-y divide-border/60 overflow-hidden rounded-xl border border-border/60">
             {search.data.matches.map((m) => (
               <li key={m.userId}>
                 <button
                   onClick={() => setSelected(m.userId)}
-                  className={`flex w-full items-center justify-between gap-3 px-3 py-2.5 text-left hover:bg-muted/50 ${
+                  className={`flex w-full items-center justify-between gap-3 px-3.5 py-3 text-left transition-colors hover:bg-muted/50 ${
                     selected === m.userId ? "bg-muted/60" : ""
                   }`}
                   data-testid={`customer-match-${m.userId}`}
                 >
-                  <div className="min-w-0">
-                    <p className="truncate text-sm font-medium text-foreground">
-                      {m.name ?? "Unnamed customer"}
-                      {m.suspended && (
-                        <Badge variant="destructive" className="ml-2 align-middle">
-                          Suspended
-                        </Badge>
-                      )}
-                    </p>
-                    <p className="truncate text-xs text-muted-foreground">
-                      {[m.email, m.phone, m.accountNumber].filter(Boolean).join(" · ")}
-                    </p>
+                  <div className="flex min-w-0 items-center gap-3">
+                    <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-primary/10 text-xs font-semibold text-primary">
+                      {initials(m.name ?? m.email ?? "?")}
+                    </span>
+                    <div className="min-w-0">
+                      <p className="flex items-center gap-2 truncate text-sm font-medium text-foreground">
+                        {m.name ?? "Unnamed customer"}
+                        {m.suspended && <Badge variant="destructive">Suspended</Badge>}
+                      </p>
+                      <p className="truncate text-xs text-muted-foreground">
+                        {[m.email, m.phone, m.accountNumber].filter(Boolean).join(" · ")}
+                      </p>
+                    </div>
                   </div>
                   <div className="flex shrink-0 flex-wrap justify-end gap-1">
                     {m.matchedOn.map((r) => (
                       <Badge key={r} variant="muted" className="text-micro">
-                        {MATCH_LABEL[r] ?? r}
+                        {MATCH_LABEL[r] ?? humanise(r)}
                       </Badge>
                     ))}
                   </div>
@@ -171,7 +205,9 @@ export function CustomerProfile({
           <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
         </div>
       )}
-      {selected && profile.data && <Profile360 data={profile.data} onOpenCase={onOpenCase} onOpenTrace={onOpenTrace} />}
+      {selected && profile.data && (
+        <Profile360 data={profile.data} onOpenCase={onOpenCase} onOpenTrace={onOpenTrace} />
+      )}
     </div>
   );
 }
@@ -188,36 +224,47 @@ function Profile360({
   const c = data.customer ?? {};
   const name = [c.firstName, c.lastName].filter(Boolean).join(" ").trim() || c.email || c.id;
   return (
-    <div className="space-y-4">
-      {/* Header */}
-      <Card className="p-4">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="min-w-0">
-            <div className="flex items-center gap-2">
-              <User className="h-4 w-4 text-muted-foreground" />
-              <h3 className="text-base font-bold text-foreground">{name}</h3>
-              {c.isSuspended && <Badge variant="destructive">Suspended</Badge>}
-              {c.pndRestrictedAt && <Badge variant="warning">PND</Badge>}
+    <div className="space-y-5">
+      {/* ── Identity header ─────────────────────────────────────────────── */}
+      <Card className="p-5">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="flex min-w-0 items-start gap-4">
+            <span className="flex h-14 w-14 shrink-0 items-center justify-center rounded-full bg-primary/10 text-lg font-semibold text-primary">
+              {initials(name)}
+            </span>
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-xl font-bold text-foreground">{name}</h2>
+                {c.isSuspended && <Badge variant="destructive">Suspended</Badge>}
+                {c.pndRestrictedAt && <Badge variant="warning">Post-No-Debit</Badge>}
+              </div>
+              <p className="mt-1 font-mono text-xs text-muted-foreground">{c.id}</p>
+              <p className="mt-1.5 text-sm text-muted-foreground">
+                {[c.email, c.phone, data.accountNumber].filter(Boolean).join("  ·  ")}
+              </p>
             </div>
-            <p className="mt-1 font-mono text-xs text-muted-foreground">{c.id}</p>
-            <p className="mt-1 text-xs text-muted-foreground">
-              {[c.email, c.phone, data.accountNumber].filter(Boolean).join(" · ")}
-            </p>
           </div>
           <div className="flex flex-wrap gap-1.5">
             <Badge variant="info">KYC Tier {c.kycTier ?? 0}</Badge>
             {c.riskRating && (
-              <Badge variant={c.riskRating === "BLOCKED" || c.riskRating === "HIGH" ? "destructive" : "muted"}>
-                Risk: {c.riskRating}
+              <Badge
+                variant={c.riskRating === "BLOCKED" || c.riskRating === "HIGH" ? "destructive" : "muted"}
+              >
+                Risk: {humanise(c.riskRating)}
               </Badge>
             )}
-            {c.bvnOnFile && <Badge variant="muted">BVN</Badge>}
-            {c.ninOnFile && <Badge variant="muted">NIN</Badge>}
+            {c.bvnOnFile && <Badge variant="muted">BVN verified</Badge>}
+            {c.ninOnFile && <Badge variant="muted">NIN verified</Badge>}
           </div>
         </div>
-        {/* Counts */}
-        <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
-          <Stat icon={WalletIcon} label="Wallet" value={data.wallet ? formatNaira(Number(data.wallet.balance ?? 0)) : "—"} />
+
+        {/* At-a-glance tiles */}
+        <div className="mt-5 grid grid-cols-2 gap-3 sm:grid-cols-4">
+          <Stat
+            icon={WalletIcon}
+            label="Wallet balance"
+            value={data.wallet ? formatNaira(Number(data.wallet.balance ?? 0)) : "—"}
+          />
           <Stat icon={CreditCard} label="Cards" value={String(data.counts?.cards ?? 0)} />
           <Stat icon={Ticket} label="Open cases" value={String(data.counts?.openCases ?? 0)} />
           <Stat
@@ -229,89 +276,103 @@ function Profile360({
         </div>
       </Card>
 
-      {/* Cards */}
-      <Section title="Cards" icon={CreditCard} empty={!data.cards?.length}>
+      {/* ── Cards ───────────────────────────────────────────────────────── */}
+      <Section title="Cards" icon={CreditCard} count={data.cards?.length} empty={!data.cards?.length}>
         {data.cards?.map((card: any) => (
-          <div key={card.cardId} className="flex items-center justify-between py-1.5 text-sm">
-            <span className="font-mono text-foreground">{card.maskedNumber ?? "••••"}</span>
-            <span className="text-muted-foreground">
-              {card.cardType} · {card.currency}
+          <Row key={card.cardId}>
+            <span className="font-mono text-sm text-foreground">{card.maskedNumber ?? "•••• ••••"}</span>
+            <span className="flex items-center gap-2.5">
+              <span className="text-xs text-muted-foreground">
+                {humanise(card.cardType)} · {String(card.currency ?? "").toUpperCase()}
+              </span>
+              <Badge variant={cardStatusTone(card.status)}>{humanise(card.status)}</Badge>
             </span>
-            <Badge variant={card.status === "active" ? "success" : card.status === "terminated" ? "destructive" : "warning"}>
-              {card.status}
-            </Badge>
-          </div>
+          </Row>
         ))}
       </Section>
 
-      {/* Cases */}
-      <Section title="Reported cases" icon={Ticket} empty={!data.cases?.length}>
+      {/* ── Reported cases ──────────────────────────────────────────────── */}
+      <Section title="Reported cases" icon={Ticket} count={data.cases?.length} empty={!data.cases?.length}>
         {data.cases?.map((k: any) => (
           <button
             key={k.reference}
             onClick={() => onOpenCase?.(k.reference)}
-            className="flex w-full items-center justify-between gap-3 py-1.5 text-left text-sm hover:opacity-80"
+            className="flex w-full items-center justify-between gap-3 py-2.5 text-left transition-opacity hover:opacity-80"
             data-testid={`profile-case-${k.reference}`}
           >
             <span className="min-w-0 truncate">
               <span className="font-mono text-xs text-muted-foreground">{k.reference}</span>{" "}
-              <span className="text-foreground">{k.subject}</span>
+              <span className="text-sm text-foreground">{k.subject}</span>
             </span>
-            <span className="flex shrink-0 items-center gap-1.5">
-              <Badge variant="muted" className="text-micro">
-                {k.customerStatus}
-              </Badge>
-              <span className="text-micro text-muted-foreground">{k.internalStatus}</span>
+            <span className="flex shrink-0 items-center gap-2">
+              <Badge variant={caseTone(k.customerStatus)}>{k.customerStatus}</Badge>
+              {/* The internal state the operator works from — title-cased, never a raw token. */}
+              <span className="hidden text-micro text-muted-foreground sm:inline">
+                {humanise(k.internalStatus)}
+              </span>
             </span>
           </button>
         ))}
       </Section>
 
-      {/* Recent transactions */}
-      <Section title="Recent transactions" icon={WalletIcon} empty={!data.recentTransactions?.length}>
+      {/* ── Recent transactions ─────────────────────────────────────────── */}
+      <Section
+        title="Recent transactions"
+        icon={WalletIcon}
+        count={data.recentTransactions?.length}
+        empty={!data.recentTransactions?.length}
+      >
         {data.recentTransactions?.map((t: any, i: number) => (
-          <div key={t.reference ?? i} className="flex items-center justify-between gap-3 py-1.5 text-sm">
+          <Row key={t.reference ?? i}>
             <span className="min-w-0 truncate">
-              <span className="text-foreground">{t.type}</span>{" "}
-              <span className="text-micro text-muted-foreground">{formatDate(t.createdAt, "d MMM, h:mm a")}</span>
+              <span className="text-sm text-foreground">
+                {classifyTransaction({ type: t.type, direction: t.direction }).label}
+              </span>{" "}
+              <span className="text-micro text-muted-foreground">
+                {formatDate(t.createdAt, "d MMM, h:mm a")}
+              </span>
             </span>
-            <span className="flex shrink-0 items-center gap-2">
-              <span className="text-foreground">{formatNaira(Number(t.amount ?? 0))}</span>
-              <Badge variant={t.status === "completed" ? "success" : t.status === "failed" ? "destructive" : "muted"}>
-                {t.status}
-              </Badge>
+            <span className="flex shrink-0 items-center gap-2.5">
+              <span className="tabular-nums text-sm font-medium text-foreground">
+                {formatNaira(Number(t.amount ?? 0))}
+              </span>
+              <Badge variant={txStatusTone(t.status)}>{humanise(t.status)}</Badge>
             </span>
-          </div>
+          </Row>
         ))}
       </Section>
 
-      {/* Fraud & security */}
-      <Section title="Fraud & security" icon={ShieldAlert} empty={!data.fraudAlerts?.length && !data.securityEvents?.length}>
+      {/* ── Fraud & security ────────────────────────────────────────────── */}
+      <Section
+        title="Fraud & security"
+        icon={ShieldAlert}
+        empty={!data.fraudAlerts?.length && !data.securityEvents?.length}
+      >
         {data.fraudAlerts?.map((a: any) => (
-          <div key={`f-${a.id}`} className="flex items-center justify-between gap-3 py-1.5 text-sm">
-            <span className="text-foreground">
-              Fraud {a.decision} · score {a.score}
+          <Row key={`f-${a.id}`}>
+            <span className="text-sm text-foreground">
+              Fraud review · score {a.score}
             </span>
-            <span className="flex items-center gap-2">
+            <span className="flex items-center gap-2.5">
               {a.review ? (
-                <Badge variant="muted">{a.review.outcome}</Badge>
+                <Badge variant="muted">{humanise(a.review.outcome)}</Badge>
               ) : (
                 <Badge variant="warning">Awaiting review</Badge>
               )}
               <span className="text-micro text-muted-foreground">{formatDate(a.createdAt, "d MMM")}</span>
             </span>
-          </div>
+          </Row>
         ))}
         {data.securityEvents?.slice(0, 10).map((s: any) => (
-          <div key={`s-${s.id}`} className="flex items-center justify-between gap-3 py-1.5 text-sm">
-            <span className="min-w-0 truncate text-foreground">{s.type.replace(/_/g, " ")}</span>
+          <Row key={`s-${s.id}`}>
+            <span className="min-w-0 truncate text-sm text-foreground">{humanise(s.type)}</span>
             <span className="flex items-center gap-2">
               <Badge variant={s.severity === "critical" || s.severity === "high" ? "destructive" : "muted"}>
-                {s.severity}
+                {humanise(s.severity)}
               </Badge>
               {!s.acknowledgedAt && <ShieldCheck className="h-3.5 w-3.5 text-warning" />}
             </span>
-          </div>
+          </Row>
         ))}
       </Section>
     </div>
@@ -330,31 +391,47 @@ function Stat({
   alert?: boolean;
 }) {
   return (
-    <div className={`rounded-lg border p-2.5 ${alert ? "border-destructive/40 bg-destructive/5" : "border-border/60"}`}>
-      <div className="flex items-center gap-1.5 text-micro text-muted-foreground">
+    <div
+      className={`rounded-xl border p-3.5 ${
+        alert ? "border-destructive/40 bg-destructive/5" : "border-border/60 bg-muted/20"
+      }`}
+    >
+      <div className="flex items-center gap-1.5 text-micro uppercase tracking-wide text-muted-foreground">
         <Icon className="h-3.5 w-3.5" /> {label}
       </div>
-      <p className="mt-0.5 text-sm font-semibold text-foreground">{value}</p>
+      <p className="mt-1 text-lg font-semibold tabular-nums text-foreground">{value}</p>
     </div>
   );
+}
+
+/** A single left/right row within a section, with a hairline divider between rows. */
+function Row({ children }: { children: ReactNode }) {
+  return <div className="flex items-center justify-between gap-3 py-2.5">{children}</div>;
 }
 
 function Section({
   title,
   icon: Icon,
+  count,
   empty,
   children,
 }: {
   title: string;
   icon: any;
+  count?: number;
   empty?: boolean;
   children: ReactNode;
 }) {
   return (
-    <Card className="p-4">
+    <Card className="p-5">
       <div className="flex items-center gap-2">
         <Icon className="h-4 w-4 text-muted-foreground" />
-        <p className="text-sm font-semibold text-foreground">{title}</p>
+        <p className="text-base font-semibold text-foreground">{title}</p>
+        {typeof count === "number" && count > 0 && (
+          <span className="rounded-full bg-muted px-2 py-0.5 text-micro font-medium text-muted-foreground">
+            {count}
+          </span>
+        )}
       </div>
       {empty ? (
         <p className="mt-2 text-sm text-muted-foreground">None on file.</p>
