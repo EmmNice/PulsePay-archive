@@ -294,18 +294,28 @@ describe("the unbacked primitives have no ungated caller", () => {
     expect(sourceFiles.length).toBeGreaterThan(100);
   });
 
-  it("calls the issuer funding path from exactly one place, and that place is gated", () => {
+  it("calls the issuer funding path only from enumerated, gated places", () => {
     /*
      * This is the assertion that makes the containment complete rather than merely
-     * present. `fundCardNgn` credits a card with no provider involvement; a second caller
-     * would be a second unbacked path, and it would not be obvious from reading either one.
+     * present. `fundCardNgn` credited a card with no provider involvement; an UNBACKED second
+     * caller would not be obvious from reading either one, so every caller is enumerated here.
+     *
+     * The two legitimate callers both move money AT the issuer (backed) and are both gated:
+     *   - `routes/routes.ts`     — the normal wallet→card funding route.
+     *   - `cards/cardRefund.ts`  — refunding a card charge back onto the card, reached only
+     *      through the finance-admin `POST /card-transactions/:id/refund-to-card` endpoint.
+     * A new entry here must be a deliberate, gated addition, which is exactly the friction the
+     * enumeration exists to create.
      */
     const callers = sourceFiles.filter(
       (f) =>
         !f.endsWith("card_provider_adapter.ts") &&
         /\bfundCardAtIssuer\s*\(/.test(codeOnly(fs.readFileSync(f, "utf8"))),
     );
-    expect(callers.map((f) => path.relative(SRC, f))).toEqual(["routes/routes.ts"]);
+    expect(callers.map((f) => path.relative(SRC, f)).sort()).toEqual([
+      "cards/cardRefund.ts",
+      "routes/routes.ts",
+    ]);
   });
 
   it("routes every card withdrawal through the gated service", () => {

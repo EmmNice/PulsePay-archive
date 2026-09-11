@@ -226,6 +226,7 @@ const OPS_ONLY: Record<string, string> = {
   "/api/admin/cards/:cardId/reconcile": "card ops screen not built yet",
   "/api/admin/cards/:cardId/risk": "card ops screen not built yet",
   "/api/admin/cards/:cardId/merchant-tokens/:tokenId": "card ops screen not built yet",
+  "/api/admin/card-transactions/:id/refund-to-card": "card ops screen not built yet — finance recovery action, sibling of the (also unwired) wallet reverse",
   "/api/admin/users/:userId/device-compromise": "reached from the card ops screen, not built yet",
   "/api/admin/users/:userId/virtual-account/repair": "repair action not surfaced yet",
   "/api/admin/credit-quarantine": "quarantine console not built yet",
