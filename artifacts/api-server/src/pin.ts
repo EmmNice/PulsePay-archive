@@ -106,7 +106,60 @@ export interface PinVerifyResult {
  * reaches bcrypt. Claiming first also fails safe: a process that dies
  * mid-verification has already spent the attempt rather than silently refunding it.
  */
+/**
+ * What the PIN is being checked FOR.
+ *
+ * `money` authorises value leaving the account and is refused outright while the 24-hour lock is in
+ * force. `read` authorises nothing but SEEING something already owned — today, opening the card
+ * section to look at card numbers and balances — and is deliberately not refused by that lock.
+ *
+ * ## Why `read` exists, and why it is not a hole
+ *
+ * Reported, and correct: *"saying I can't enter my pin is wrong because I am not doing transactions
+ * … since fingerprint opens the card then pin should also open it. Being locked out means you are
+ * restricted from transactions."*
+ *
+ * The lock's purpose is to stop a stolen session walking a 4-digit space to MOVE money. Applying it
+ * to a read-only privacy screen bought nothing and cost the customer sight of their own cards for a
+ * day — and it was already inconsistent, because the device biometric opened that same screen while
+ * locked. A control that one credential honours and another ignores is not a control; it is a bug
+ * wearing one.
+ *
+ * What `read` does NOT relax, and this is the part that matters:
+ *
+ *   • It still claims an attempt BEFORE comparing, through the identical conditional UPDATE. The
+ *     four-attempt budget is what makes four digits safe and it applies here unchanged.
+ *   • Four wrong reads still lock the account, so the view gate cannot be used as an unmetered
+ *     oracle.
+ *   • A correct read clears the attempt counter but NEVER `account_locked_until`, so money-out stays
+ *     locked for its full 24 hours. Looking is not authorising.
+ *   • `is_manually_locked` is still absolute. An account an operator has frozen shows nobody
+ *     anything.
+ *   • Card CREDENTIALS remain separately gated on the server (`/reveal`, `/fund`, `/withdraw`,
+ *     termination). This decides entry to a privacy screen, not access to a PAN.
+ */
+export type PinPurpose = "money" | "read";
+
+/**
+ * Verify a PIN for a money action. Refused while the account is locked.
+ *
+ * Kept as its own exported name with an unchanged signature so every money call site is untouched by
+ * the introduction of `read`, and so a grep for the money path stays meaningful.
+ */
 export async function verifyTransferPin(userId: string, pin: string): Promise<PinVerifyResult> {
+  return await verifyPin(userId, pin, "money");
+}
+
+/**
+ * Verify a PIN for a read-only unlock. Not refused by the money-out lock. See `PinPurpose`.
+ *
+ * MUST NOT be called from anything that moves value. `pin-read-purpose.test.ts` enforces that.
+ */
+export async function verifyPinForRead(userId: string, pin: string): Promise<PinVerifyResult> {
+  return await verifyPin(userId, pin, "read");
+}
+
+async function verifyPin(userId: string, pin: string, purpose: PinPurpose): Promise<PinVerifyResult> {
   /*
    * ── THE ROLLING WINDOW, INSIDE THE SAME SINGLE STATEMENT ────────────────────
    *
@@ -128,6 +181,23 @@ export async function verifyTransferPin(userId: string, pin: string): Promise<Pi
    * parameter instead of splicing a number into SQL.
    */
   const windowMs = PIN_ATTEMPT_WINDOW_MS;
+  /*
+   * The ONE condition that differs between the two purposes, isolated here rather than by copying the
+   * statement.
+   *
+   * A `money` check refuses to even compare while the 24-hour lock is in force — that is the lock. A
+   * `read` check omits this line only, so a customer whose money-out is paused can still prove who
+   * they are to LOOK at their own cards. Everything else about the statement — claiming the attempt
+   * before bcrypt, the rolling window, the manual-lock guard, the budget ceiling — is shared, because
+   * those are what make a four-digit PIN safe and they apply to both.
+   *
+   * Expressed as an injected fragment so the two purposes cannot drift: there is one copy of the
+   * concurrency-critical UPDATE, and the difference between them is legible in a single place.
+   */
+  const moneyLockGuard =
+    purpose === "money"
+      ? sql`AND (account_locked_until IS NULL OR account_locked_until <= now())`
+      : sql``;
   const claim = await db.execute(sql`
     UPDATE users
        SET pin_attempts = CASE
@@ -140,7 +210,7 @@ export async function verifyTransferPin(userId: string, pin: string): Promise<Pi
      WHERE id = ${userId}
        AND transfer_pin_hash IS NOT NULL
        AND is_manually_locked = false
-       AND (account_locked_until IS NULL OR account_locked_until <= now())
+       ${moneyLockGuard}
        AND (
              pin_attempts < ${MAX_PIN_ATTEMPTS}
              OR pin_last_failed_at IS NULL

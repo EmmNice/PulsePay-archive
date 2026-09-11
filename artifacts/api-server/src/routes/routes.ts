@@ -53,7 +53,7 @@ import { insertSupportMessageSchema } from "@workspace/db";
 import { registerLocalAuthRoutes, normalizeNgPhone } from "../localAuth";
 import { registerBearerAuthRoutes } from "../bearerAuthRoutes";
 import { respondUnauthorized } from "../bearerSession";
-import { setTransferPin, verifyTransferPin, checkLockout } from "../pin";
+import { setTransferPin, verifyTransferPin, verifyPinForRead, checkLockout } from "../pin";
 import { checkPinForDebit, requirePinForDebit, consumeBiometricAuthorization, consumeWebauthnAuthorization } from "../pinGate";
 import { describePinWeakness, CARD_PIN_MUST_DIFFER_MESSAGE } from "@workspace/pin-policy";
 import { requireSignedRequestIfEnrolled } from "../requestSigning";
@@ -22326,9 +22326,30 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
       if (!userId) {
         { res.json({ valid: false, error: "Session expired. Please log in again." }); return; }
       }
-      const { pin } = req.body;
+      const { pin, scope } = req.body;
       if (!pin) { res.json({ valid: false, error: "PIN is required" }); return; }
-      const result = await verifyTransferPin(userId, pin);
+      /*
+       * `scope: "card-view"` is a READ unlock — opening the card section to look at card numbers and
+       * balances. It is verified through `verifyPinForRead`, which is not refused by the 24-hour
+       * money-out lock.
+       *
+       * Reported, and right: being locked out of TRANSACTIONS should not stop a customer seeing their
+       * own cards, and it was already inconsistent — the device biometric opened that same screen
+       * while locked, so the PIN being the one credential refused made no sense.
+       *
+       * The relaxation is narrow. `verifyPinForRead` still claims an attempt before comparing, still
+       * locks after four wrong tries, still honours a manual lock, and never clears
+       * `account_locked_until` — so money-out stays paused for its full duration. Anything that MOVES
+       * money continues to go through `requirePinForDebit`, which never reaches this endpoint. See
+       * PinPurpose in pin.ts.
+       *
+       * Any other scope, including none, is treated as a money check: the stricter behaviour is the
+       * default, so a caller that forgets the field is refused rather than quietly relaxed.
+       */
+      const result =
+        scope === "card-view"
+          ? await verifyPinForRead(userId, pin)
+          : await verifyTransferPin(userId, pin);
       // Always return 200 so the frontend receives the body (apiRequest throws on non-2xx)
       if (result.noPinSet) { res.json({ valid: false, noPinSet: true }); return; }
       if (result.locked) { res.json({ valid: false, locked: true, lockedUntil: result.lockedUntil }); return; }

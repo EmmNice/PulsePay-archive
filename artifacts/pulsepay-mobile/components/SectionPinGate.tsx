@@ -245,7 +245,18 @@ export function SectionPinGate({
         locked?: boolean;
         noPinSet?: boolean;
         error?: string;
-      }>('/api/pin/verify', { pin });
+      }>('/api/pin/verify', {
+        pin,
+        /*
+         * A READ unlock, not a money authorisation — so the 24-hour money-out lock does not refuse it.
+         *
+         * This gate opens a privacy screen; it authorises nothing. Being unable to transact must not
+         * mean being unable to LOOK at your own cards, and the device biometric already opened this
+         * same screen while locked, so refusing only the PIN was inconsistent rather than safer. The
+         * server still meters attempts and still honours a manual lock — see PinPurpose in pin.ts.
+         */
+        scope: 'card-view',
+      });
 
       if (res?.valid) {
         unlock();
@@ -270,11 +281,16 @@ export function SectionPinGate({
          * that they had lost their own cards for a day. That was true when the PIN was the only
          * route and is not true now — and being wrong in that direction is what got reported.
          */
+        /*
+         * Short, because this renders between the dots and the keypad and a three-line error pushed
+         * the biometric link — the only way in for this customer — under the tab bar. It also no
+         * longer says "card details stay hidden", which was the wrong claim: the 24-hour lock
+         * restricts money-out, not looking at your own cards.
+         */
         setError(
           biometric?.available
-            ? 'Too many incorrect attempts, so the PIN is locked for 24 hours. Use ' +
-                `${biometricNoun(biometric.kind)} below to open your cards — that still works.`
-            : 'Too many incorrect attempts. Your PIN is locked for 24 hours — card details stay hidden until then.',
+            ? `PIN locked for 24 hours. Use ${biometricNoun(biometric.kind)} below.`
+            : 'PIN locked for 24 hours after too many wrong attempts.',
         );
         return;
       }
