@@ -33,7 +33,15 @@ export interface TicketTimelineEntry {
 }
 
 export interface AttachedTransaction {
+  /**
+   * The customer-facing reference, `REF-PP-<id>`.
+   *
+   * Was `wallet_transaction_reference` — a raw UUID that wrapped onto two lines under a header
+   * reading "Case PP-541461". See `support/customerReference.ts` on the server.
+   */
   reference: string | null;
+  /** The UUID, still sent because older receipts and emails carry it. Shown only on request. */
+  internalReference?: string | null;
   type: string | null;
   amount: string | null;
   status: string | null;
@@ -60,6 +68,23 @@ export interface SupportTicket {
   closedAt: string | null;
   canReopen: boolean;
   reopensRemaining: number;
+  /*
+   * ── THE THREE FLAGS THE SCREEN USED TO GUESS ────────────────────────────────
+   *
+   * `status` is the customer-facing STEP, and the server maps the internal `CLOSED` onto the step
+   * `resolved`. That produced the reported screen: a closed case rendered a primary "This is resolved"
+   * button that could only ever 409, and the "reopened the maximum number of times" sentence fired for
+   * any closed case even when the count was zero.
+   *
+   * So the server now states these outright instead of the client inferring them from a presentation
+   * value. Optional, so an older app against a newer server — or the reverse — degrades rather than
+   * crashing.
+   */
+  canConfirm?: boolean;
+  isClosed?: boolean;
+  reopenLimitReached?: boolean;
+  /** Whether "was your issue resolved?" has been answered, so it is asked once. */
+  satisfactionAnswered?: boolean;
   /*
    * `assistantAvailable` is gone from here and from the server DTO. It gated an "Ask PulsePay
    * Support" box that posted to a route returning HTTP 410, plus a "Talk to a human" button

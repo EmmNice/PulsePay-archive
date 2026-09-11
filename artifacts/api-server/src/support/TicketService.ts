@@ -275,6 +275,59 @@ export const TicketService = {
   findTransactionByReference: findTransactionByReferenceImpl,
 
   /**
+   * Record whether the customer says their issue was actually resolved.
+   *
+   * Scoped to a case that IS resolved or declined: rating an open case is meaningless, and allowing it
+   * would let a customer mark a live investigation as unsatisfactory while an agent is still working
+   * it, which is a metric nobody can act on and a case nobody has finished.
+   *
+   * Writes only the three satisfaction columns. It deliberately does NOT touch `status` — a "No" is
+   * the signal for a reopen, and the reopen has its own route with its own reason and its own limit.
+   * Moving the case here would bypass both.
+   *
+   * Returns `null` when the case is not in a rateable state, so the route can answer 409 rather than
+   * silently recording nothing.
+   */
+  async recordSatisfaction(
+    ticketId: number,
+    input: { resolved: boolean; comment: string | null },
+  ) {
+    const [updated] = await db
+      .update(supportTickets)
+      .set({
+        satisfactionResolved: input.resolved,
+        satisfactionAt: new Date(),
+        satisfactionComment: input.comment,
+        updatedAt: new Date(),
+      })
+      .where(
+        and(
+          eq(supportTickets.id, ticketId),
+          inArray(supportTickets.status, ["RESOLVED", "REJECTED", "CLOSED"]),
+        ),
+      )
+      .returning();
+    if (!updated) return null;
+
+    /*
+     * A "No" goes on the timeline. An agent picking this case up next needs to know the customer
+     * disagreed with the resolution before they read the resolution itself — and a satisfaction column
+     * nobody looks at is how that gets missed. A "Yes" is already implied by the confirmation event.
+     */
+    if (!input.resolved) {
+      await recordEvent({
+        ticketId,
+        type: "satisfaction_negative",
+        actor: { type: "customer", id: updated.userId, name: "Customer" },
+        detail: input.comment
+          ? `Customer says this was not resolved: ${input.comment}`
+          : "Customer says this was not resolved",
+      }).catch(() => {});
+    }
+    return updated;
+  },
+
+  /**
    * Attach a transaction to a case that has none, after the fact.
    *
    * ## Why this is needed

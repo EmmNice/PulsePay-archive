@@ -2381,6 +2381,24 @@ export const supportTickets = pgTable(
     reopenCount: integer("reopen_count").notNull().default(0),
     /** Set when the customer confirms the resolution was correct. */
     resolutionConfirmedAt: timestamp("resolution_confirmed_at"),
+    /*
+     * ── DID IT ACTUALLY HELP? ────────────────────────────────────────────────
+     *
+     * Nothing asked, ever. `resolution_confirmed_at` above was the only signal that a customer agreed
+     * with a resolution — and it is set by a button whose job is to make a screen stop nagging them,
+     * which is a dismissal rather than satisfaction.
+     *
+     * `NULL` means not asked or not answered, and must stay distinguishable from both answers: a
+     * default of `false` would record every historical case, and every case a customer ignored, as a
+     * dissatisfied one. That is a worse lie than having no data.
+     *
+     * See `migrate_support_csat.ts` for why this is a yes/no rather than a five-star score — the
+     * short version being that the answer routes the case, and a score would only decorate it.
+     */
+    satisfactionResolved: boolean("satisfaction_resolved"),
+    satisfactionAt: timestamp("satisfaction_at"),
+    /** Offered only on a "No" — a dissatisfied answer with no reason is the least actionable one. */
+    satisfactionComment: text("satisfaction_comment"),
     lastCustomerReplyAt: timestamp("last_customer_reply_at"),
     lastAgentReplyAt: timestamp("last_agent_reply_at"),
     /** True once PulseAssist has answered on this ticket. */
