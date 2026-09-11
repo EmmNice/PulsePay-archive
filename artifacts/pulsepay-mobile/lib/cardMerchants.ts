@@ -130,6 +130,17 @@ export function transactionTitle(tx: CardTransaction): string {
   const merchantLabel = tx.merchant?.label?.trim();
   if (merchantLabel) return merchantLabel;
 
+  /*
+   * PulsePay's own operations are named BEFORE the raw description is trusted.
+   *
+   * Reported as the card statement not looking "premium and standard": the rows read `(FUNDING)`,
+   * `Fund NGN card ...`, `Card issuance f...`, `Withdraw to wa...`. Those are internal ledger
+   * descriptions — the words the code writes for itself — and a statement is the most formal thing a
+   * bank shows a customer. No tier-one statement prints a parenthesised enum.
+   */
+  const own = ownOperationLabel(tx);
+  if (own) return own.title;
+
   const display = tx.displayLabel?.trim();
   if (display) return display;
 
@@ -137,6 +148,68 @@ export function transactionTitle(tx: CardTransaction): string {
   if (description) return description;
 
   return 'Card transaction';
+}
+
+/** A PulsePay operation on the card — not a merchant. */
+export interface OwnOperation {
+  /** Statement wording. */
+  title: string;
+  /** Which glyph the tile draws. A card operation is not a merchant and gets no initials. */
+  icon: 'arrow-down-left' | 'arrow-up-right' | 'credit-card' | 'percent' | 'rotate-ccw';
+}
+
+/**
+ * Recognise PulsePay's own card operations and name them the way a statement should.
+ *
+ * ## Why match on the description at all
+ *
+ * These rows have no merchant — nobody was paid, the money moved between the customer's own card and
+ * their own wallet, or a fee was charged. The server writes them for its own bookkeeping
+ * (`(FUNDING)`, `Fund NGN card 1234`, `Card issuance fee`), and until now the statement printed those
+ * strings verbatim, initials and all: `FU`, `FN`, `WT`, `CI`.
+ *
+ * Matching is deliberately conservative — anchored, case-insensitive, on phrases the server actually
+ * writes. Anything unrecognised falls through untouched, so a real merchant is never relabelled and a
+ * new operation shows its raw description rather than being silently mis-named. Being wrong about a
+ * merchant on a statement is worse than being plain.
+ *
+ * Kept as data rather than a chain of ifs so the set is readable as a whole, which is what makes it
+ * obvious when one is missing.
+ */
+const OWN_OPERATIONS: ReadonlyArray<{ match: RegExp; title: string; icon: OwnOperation['icon'] }> = [
+  // Money onto the card. `(FUNDING)` is the bare enum; `Fund NGN card …` is the descriptive form.
+  { match: /^\(?\s*funding\s*\)?$/i, title: 'Card funded', icon: 'arrow-down-left' },
+  { match: /^fund(ing)?\b.*card/i, title: 'Card funded', icon: 'arrow-down-left' },
+  { match: /^card\s+fund(ing|ed)/i, title: 'Card funded', icon: 'arrow-down-left' },
+  // Money off the card, back to the wallet it came from.
+  { match: /^withdraw(al)?\b.*wallet/i, title: 'Withdrawal to wallet', icon: 'arrow-up-right' },
+  { match: /^card\s+withdraw(al)?/i, title: 'Withdrawal to wallet', icon: 'arrow-up-right' },
+  // Fees. Named in full — a truncated "Card issuance f…" is the shape that prompted this.
+  { match: /issuance\s+fee/i, title: 'Card issuance fee', icon: 'credit-card' },
+  { match: /maintenance\s+fee/i, title: 'Card maintenance fee', icon: 'percent' },
+  { match: /(failed|declined)\s+.*fee/i, title: 'Declined transaction fee', icon: 'percent' },
+  { match: /fx|exchange\s+rate|spread/i, title: 'Currency conversion', icon: 'percent' },
+  // A refund back onto the card.
+  { match: /^refund\b/i, title: 'Refund to card', icon: 'rotate-ccw' },
+  { match: /^reversal\b/i, title: 'Reversal', icon: 'rotate-ccw' },
+];
+
+export function ownOperationLabel(tx: CardTransaction): OwnOperation | null {
+  /*
+   * A row with a resolved merchant is a purchase, full stop — never reinterpreted, however its
+   * description happens to read. A shop legitimately called "Fund" must keep its own name.
+   */
+  if (tx.merchant?.label?.trim()) return null;
+
+  const haystack = `${tx.displayLabel ?? ''} ${tx.description ?? ''}`.trim();
+  if (!haystack) return null;
+
+  for (const candidate of OWN_OPERATIONS) {
+    if (candidate.match.test(haystack.trim())) {
+      return { title: candidate.title, icon: candidate.icon };
+    }
+  }
+  return null;
 }
 
 /**
