@@ -193,8 +193,8 @@ export const CONTROL_GROUPS: ControlGroup[] = [
     items: [
       { key: "admin_webauthn_required", label: "Require a passkey for admin sign-in", type: "boolean", fallback: false,
         effect: "On: every admin must use a registered passkey. Register yours FIRST — turning this on without one locks you out of this panel." },
-      { key: "float_alert_threshold_usd", label: "Card float alert (USD)", type: "number", fallback: 1000,
-        effect: "Emails an alert when the card provider float drops below this. Not naira." },
+      { key: "float_alert_threshold_usd", label: "USD wallet float alert", type: "number", fallback: 0,
+        effect: "Off at 0 (recommended — customer USD is held on cards at the issuer, not in wallets). Set a positive USD amount only to watch a USD wallet float you actually keep; you're then alerted when it drops below it." },
     ],
   },
 ];

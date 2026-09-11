@@ -24765,6 +24765,19 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
       try {
         const thresholdUsd = await getControlNumber("float_alert_threshold_usd");
         /*
+         * Monitoring OFF unless a positive threshold is deliberately set.
+         *
+         * This alert measures customer USD WALLET balances, and in the current model USD lives on
+         * the cards at the issuer (Swerv), not in a wallet float pool — so that sum is normally ~$0.
+         * With the old default of $1,000 the "provider float low — top up immediately" alarm fired
+         * on every run against a shortfall that did not exist. Treating a non-positive threshold as
+         * "disabled" is what stops the false alarm at its source; an operator who genuinely holds a
+         * USD wallet float sets a positive threshold to turn the watch back on.
+         */
+        if (!(thresholdUsd > 0)) {
+          return;
+        }
+        /*
          * USD wallets ONLY — the filter this query never had.
          *
          * `select({ balance }).from(wallets)` has no `where`, so `totalUsd` was the sum of
