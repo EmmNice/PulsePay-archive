@@ -51,6 +51,7 @@ import { runTransferReferenceMigration } from "./migrate_transfer_reference";
 import { runOnboardingMigrations } from "./migrate_onboarding";
 import { runRevenueMarginMigrations } from "./migrate_revenue_margin";
 import { runFlatPricingMigration } from "./migrate_flat_pricing";
+import { runPricingBracketsMigration } from "./migrate_pricing_brackets";
 import { runSupportTicketMigration } from "./migrate_support_tickets";
 import { runSupportEmailMigration } from "./migrate_support_email";
 import { runIdempotencyMigration } from "./migrate_idempotency";
@@ -687,6 +688,22 @@ app.use("/api/", generalApiLimiter);
     await runFlatPricingMigration();
   } catch (e) {
     logger.error({ err: e }, "Flat pricing migration FAILED — transfer fees may not match the intended ₦50");
+  }
+  /*
+   * Realign transfer pricing onto the five canonical amount brackets.
+   *
+   * AFTER the flat-pricing migration on purpose: that one repairs gaps and below-cost token fees in
+   * the old bands, and this one carries the resulting prices forward onto the canonical boundaries.
+   * Running it first would carry forward figures the earlier migration was about to correct.
+   *
+   * Logged rather than fatal. A failure leaves the previous bands in place — which still price
+   * transfers correctly, just not on the brackets the operator configured — whereas refusing to
+   * boot would take the whole platform down over a pricing layout.
+   */
+  try {
+    await runPricingBracketsMigration();
+  } catch (e) {
+    logger.error({ err: e }, "Pricing brackets migration FAILED — transfer pricing may still use the previous bands");
   }
   /*
    * FX snapshot columns on card_transactions + the FX settings rows.

@@ -2623,6 +2623,15 @@ export default function Admin() {
   const [editingTier, setEditingTier] = useState<any>(null);
   const [showTierForm, setShowTierForm] = useState(false);
   const [tierForm, setTierForm] = useState({ label: "", minAmount: "", maxAmount: "", standardFee: "", tokenFee: "", sortOrder: "0", isActive: true });
+  /*
+   * Per-bracket price being typed, keyed by bracket id.
+   *
+   * The brackets themselves are fixed — the operator's job on this screen is to enter the PRICE for
+   * each amount range, so the price is edited in place on the row rather than by opening a form that
+   * also exposes the boundaries. An absent entry means "not being edited", so the row falls back to
+   * the stored value and a save posts only what changed.
+   */
+  const [bracketPrice, setBracketPrice] = useState<Record<number, string>>({});
   const [tokenAdjustUserId, setTokenAdjustUserId] = useState("");
   const [tokenAdjustDelta, setTokenAdjustDelta] = useState("");
   const [tokenAdjustReason, setTokenAdjustReason] = useState("");
@@ -2775,7 +2784,9 @@ export default function Admin() {
   });
   const updateTierMutation = useMutation({
     mutationFn: async ({ id, data }: { id: number; data: any }) => { const r = await apiRequest("PATCH", `/api/admin/pricing-tiers/${id}`, data); return r.json(); },
-    onSuccess: () => { refetchPricingTiers(); setEditingTier(null); toast({ title: "Tier updated" }); },
+    // Clear the in-progress edits so each row falls back to the freshly stored price and the Save
+    // buttons settle back to disabled, rather than staying lit against a value already saved.
+    onSuccess: () => { refetchPricingTiers(); setEditingTier(null); setBracketPrice({}); toast({ title: "Price updated" }); },
     onError: (e: any) => toast({ title: "Error", description: e.message, variant: "destructive" }),
   });
   const deleteTierMutation = useMutation({
@@ -6939,14 +6950,25 @@ export default function Admin() {
             <div className="bg-card border border-border/60 rounded-2xl overflow-hidden shadow-e1">
               <div className="p-5 border-b border-border/60 flex items-center justify-between">
                 <div>
-                  <h3 className="font-bold">Transfer Fee Tiers</h3>
-                  <p className="text-xs text-muted-foreground mt-0.5">Amount ranges → flat fees. Token fee waives the markup (break-even for PulsePay).</p>
+                  <h3 className="font-bold">Transfer Pricing Brackets</h3>
+                  {/*
+                    Says what these are AND what they are not. The previous heading, "Transfer Fee
+                    Tiers", read as customer tiers — as though a bracket described the sender rather
+                    than the amount. It does not: the only question a bracket answers is how much is
+                    being sent, and therefore which price applies.
+                  */}
+                  <p className="text-xs text-muted-foreground mt-0.5">
+                    Fixed amount brackets — enter the price you charge for each. These are
+                    <span className="font-semibold"> amount brackets, not customer tiers</span>: the bracket is chosen
+                    by how much is being sent, nothing about the sender.
+                  </p>
                 </div>
                 <button
                   onClick={() => { setShowTierForm(true); setEditingTier(null); setTierForm({ label: "", minAmount: "", maxAmount: "", standardFee: "", tokenFee: "", sortOrder: "0", isActive: true }); }}
-                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-primary-fill text-primary-foreground text-xs font-semibold hover:opacity-90"
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-border text-xs font-semibold hover:bg-muted"
+                  title="The five standard brackets are already configured. Only add one if the business genuinely needs a different amount range."
                 >
-                  <PlusCircle className="w-3.5 h-3.5" /> Add Tier
+                  <PlusCircle className="w-3.5 h-3.5" /> Add bracket
                 </button>
               </div>
 
@@ -6971,11 +6993,14 @@ export default function Admin() {
                       <label className="text-micro font-bold text-muted-foreground uppercase">Standard Fee (₦)</label>
                       <input type="number" value={tierForm.standardFee} onChange={e => setTierForm(f => ({ ...f, standardFee: e.target.value }))} placeholder="50" className="w-full mt-1 h-9 rounded-lg border border-input bg-background px-3 text-sm focus:outline-none focus:ring-2 focus:ring-ring/40" />
                     </div>
-                    <div>
-                      <label className="text-micro font-bold text-muted-foreground uppercase">Token Fee (₦)</label>
-                      <input type="number" value={tierForm.tokenFee} onChange={e => setTierForm(f => ({ ...f, tokenFee: e.target.value }))} placeholder="25" className="w-full mt-1 h-9 rounded-lg border border-input bg-background px-3 text-sm focus:outline-none focus:ring-2 focus:ring-ring/40" />
-                      <p className="text-micro text-muted-foreground mt-1">The reduced fee charged when a customer redeems a free-transfer token. It's PulsePay's break-even price — the 9PSB gateway cost plus stamp duty with zero margin — so a redeemed token never puts the platform underwater.</p>
-                    </div>
+                    {/*
+                      There is no Token Fee field any more, and that is deliberate.
+                      It is the price a redeemed free-transfer token charges, whose whole purpose is
+                      break-even — so it IS the 9PSB cost for the bracket, and the server derives it.
+                      As a form field it was the one operators found confusing, and it was also the one
+                      that could be typed into a loss (a ₦25 token fee once sat on a band reaching
+                      ₦50,000, where 9PSB charge ₦40).
+                    */}
                     <div>
                       <label className="text-micro font-bold text-muted-foreground uppercase">Sort Order</label>
                       <input type="number" value={tierForm.sortOrder} onChange={e => setTierForm(f => ({ ...f, sortOrder: e.target.value }))} className="w-full mt-1 h-9 rounded-lg border border-input bg-background px-3 text-sm focus:outline-none focus:ring-2 focus:ring-ring/40" />
@@ -6993,7 +7018,8 @@ export default function Admin() {
                     <button
                       disabled={createTierMutation.isPending || updateTierMutation.isPending}
                       onClick={() => {
-                        const payload = { label: tierForm.label, minAmount: parseFloat(tierForm.minAmount), maxAmount: tierForm.maxAmount ? parseFloat(tierForm.maxAmount) : null, standardFee: parseFloat(tierForm.standardFee), tokenFee: parseFloat(tierForm.tokenFee), sortOrder: parseInt(tierForm.sortOrder), isActive: tierForm.isActive };
+                        // No tokenFee: the server derives it from the bracket's provider cost.
+                        const payload = { label: tierForm.label, minAmount: parseFloat(tierForm.minAmount), maxAmount: tierForm.maxAmount ? parseFloat(tierForm.maxAmount) : null, standardFee: parseFloat(tierForm.standardFee), sortOrder: parseInt(tierForm.sortOrder), isActive: tierForm.isActive };
                         if (editingTier) updateTierMutation.mutate({ id: editingTier.id, data: payload });
                         else createTierMutation.mutate(payload);
                       }}
@@ -7021,9 +7047,51 @@ export default function Admin() {
                           ₦{parseFloat(tier.minAmount).toLocaleString()} – {tier.maxAmount ? `₦${parseFloat(tier.maxAmount).toLocaleString()}` : "unlimited"}
                         </p>
                       </div>
-                      <div className="text-right shrink-0">
-                        <p className="text-xs font-semibold">Standard: <span className="text-foreground">₦{parseFloat(tier.standardFee).toLocaleString()}</span></p>
-                        <p className="text-xs text-emerald-600 font-medium">Token: ₦{parseFloat(tier.tokenFee).toLocaleString()}</p>
+                      {/*
+                        The price, editable where it is read.
+                        This is the one thing the operator sets per bracket, so it is an input on the
+                        row rather than something reached by opening a form that also exposes the
+                        boundaries — the boundaries are fixed, and a form that invites editing them is
+                        how gaps and overlaps get introduced.
+                      */}
+                      <div className="flex items-center gap-2 shrink-0">
+                        <div className="text-right">
+                          <label className="text-micro font-bold text-muted-foreground uppercase block">Your price (₦)</label>
+                          <div className="flex items-center gap-1.5 mt-1">
+                            <input
+                              type="number"
+                              value={bracketPrice[tier.id] ?? String(parseFloat(tier.standardFee))}
+                              onChange={e => setBracketPrice(p => ({ ...p, [tier.id]: e.target.value }))}
+                              className="w-24 h-9 rounded-lg border border-input bg-background px-2 text-sm text-right tabular-nums focus:outline-none focus:ring-2 focus:ring-ring/40"
+                              data-testid={`input-bracket-price-${tier.id}`}
+                            />
+                            <button
+                              disabled={
+                                updateTierMutation.isPending ||
+                                bracketPrice[tier.id] === undefined ||
+                                bracketPrice[tier.id] === String(parseFloat(tier.standardFee))
+                              }
+                              onClick={() => updateTierMutation.mutate({
+                                id: tier.id,
+                                // Only the price. The bracket's range is not the operator's to change here.
+                                data: { standardFee: parseFloat(bracketPrice[tier.id]!) },
+                              })}
+                              className="px-3 h-9 rounded-lg bg-primary-fill text-primary-foreground text-xs font-semibold hover:opacity-90 disabled:opacity-40"
+                              data-testid={`btn-save-bracket-price-${tier.id}`}
+                            >
+                              Save
+                            </button>
+                          </div>
+                          {/*
+                            What 9PSB take from this bracket, stated next to the price being set. The
+                            server refuses a price below it, but an operator should be able to see the
+                            floor before they hit it rather than discovering it as a rejection.
+                          */}
+                          <p className="text-micro text-muted-foreground mt-1">
+                            9PSB cost ₦{parseFloat(tier.tokenFee).toLocaleString()} · you keep ₦
+                            {Math.max(0, parseFloat(tier.standardFee) - parseFloat(tier.tokenFee)).toLocaleString()}
+                          </p>
+                        </div>
                       </div>
                       <div className="flex gap-1 shrink-0">
                         <button onClick={() => { setEditingTier(tier); setShowTierForm(false); setTierForm({ label: tier.label, minAmount: String(tier.minAmount), maxAmount: tier.maxAmount ? String(tier.maxAmount) : "", standardFee: String(tier.standardFee), tokenFee: String(tier.tokenFee), sortOrder: String(tier.sortOrder ?? 0), isActive: tier.isActive }); }} className="p-1.5 rounded-lg hover:bg-muted text-muted-foreground hover:text-foreground transition-colors"><Eye className="w-3.5 h-3.5" /></button>
