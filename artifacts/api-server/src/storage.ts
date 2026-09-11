@@ -6,6 +6,12 @@ import { notifyUser } from "./notifications/notifyUser";
 import { assertSpendWithinLimits } from "./limits";
 import { quoteVaultBreak } from "./vault/policy";
 import { deactivateSchedulesForVault, reinstateSchedulesForVault } from "./vault/autoFund";
+/*
+ * From the NOTIFICATION module, not the engine. `autoFund.ts` is asserted to contain no `notifyUser`
+ * at all — notifications belong outside the money transaction, and keeping the engine free of them is
+ * how that stays true. See `vault/__tests__/autoFund.test.ts`.
+ */
+import { notifySchedulesStopped } from "./vault/autoFundNotify";
 import {
   PAYOUT_CANCELLED,
   PAYOUT_CREDITED,
@@ -2108,9 +2114,12 @@ export class DatabaseStorage implements IStorage {
     vaultId: number,
     userId: string,
   ): Promise<{ vault: VaultSaving; penalty: number; payout: number; payoutRecord: VaultPayout }> {
+    /* Captured inside the transaction and read after it commits, so the customer is told only about a
+     * cancellation that actually happened. */
+    let stoppedSchedules = 0;
     // ONE transaction: claim the vault and record what was taken. If the payout row cannot be
     // written the claim rolls back and the vault is left exactly as it was.
-    return await db.transaction(async (tx) => {
+    const result = await db.transaction(async (tx) => {
       /*
        * Atomically CLAIM the withdrawal, scoped to the owner — succeeds at most once.
        *
@@ -2244,10 +2253,33 @@ export class DatabaseStorage implements IStorage {
        *
        * Paused schedules are stopped too — see `deactivateSchedulesForVault`.
        */
-      await deactivateSchedulesForVault(tx, vaultId, "vault_cancelled");
+      stoppedSchedules = await deactivateSchedulesForVault(tx, vaultId, "vault_cancelled");
 
       return { vault: updated, penalty, payout, payoutRecord };
     });
+
+    /*
+     * ── AND TELL THEM THE AUTOMATIC SAVING STOPPED ──────────────────────────────
+     *
+     * Reported as "my vault auto save canceled". This was silent on every channel: the deactivation
+     * writes no occurrence row and returns no outcome, so `autoFundNotify` could never see it, and the
+     * vault screen filters cancelled schedules out — so it did not look stopped, it looked as though a
+     * schedule had never existed.
+     *
+     * The withdrawal confirmation is not a substitute. It names an amount and a wallet; nobody reads
+     * it and concludes their monthly saving has ended.
+     *
+     * After the commit, and `void`: a notification queue must never be able to fail a settled
+     * withdrawal. See `notifySchedulesStopped`.
+     */
+    void notifySchedulesStopped({
+      userId,
+      vaultId,
+      vaultName: result.vault.name,
+      stopped: stoppedSchedules,
+    });
+
+    return result;
   }
 
   /**
@@ -2308,7 +2340,9 @@ export class DatabaseStorage implements IStorage {
    * locked vault would trap a customer for up to a year over a typo.
    */
   async closeEmptyVault(vaultId: number, userId: string): Promise<VaultSaving> {
-    return await db.transaction(async (tx) => {
+    /* Read after the commit, so only a cancellation that actually happened is announced. */
+    let stoppedSchedules = 0;
+    const result = await db.transaction(async (tx) => {
       /*
        * A pending payout blocks the close, and this is not a formality.
        *
@@ -2370,10 +2404,25 @@ export class DatabaseStorage implements IStorage {
        *
        * Same transaction as the close, so the two cannot disagree.
        */
-      await deactivateSchedulesForVault(tx, vaultId, "vault_cancelled");
+      stoppedSchedules = await deactivateSchedulesForVault(tx, vaultId, "vault_cancelled");
 
       return closed;
     });
+
+    /*
+     * Same reasoning as the withdrawal path: cancelling somebody's automatic saving is a change to
+     * their financial habits, not a detail of another operation, so it is told. Closing an empty vault
+     * moves no money and therefore sends no other message at all — without this the customer would get
+     * nothing whatsoever.
+     */
+    void notifySchedulesStopped({
+      userId,
+      vaultId,
+      vaultName: result.name,
+      stopped: stoppedSchedules,
+    });
+
+    return result;
   }
 
   /**

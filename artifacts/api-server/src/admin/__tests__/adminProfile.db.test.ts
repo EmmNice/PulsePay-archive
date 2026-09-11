@@ -85,6 +85,8 @@ beforeAll(async () => {
       status text NOT NULL DEFAULT 'ACTIVE',
       role_id text NOT NULL,
       created_by_staff_id text,
+      /* The name lock. Nullable, and set at first admin-console sign-in — see the schema note. */
+      name_locked_at timestamp,
       previous_staff_ids jsonb NOT NULL DEFAULT '[]'::jsonb,
       created_at timestamp NOT NULL DEFAULT now(),
       updated_at timestamp NOT NULL DEFAULT now()

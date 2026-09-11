@@ -27,7 +27,7 @@
  * the trail would get quieter over time — the opposite of what it is for. So demotion clears the
  * PRIVILEGE (the booleans on `users`) and sets `status = SUSPENDED` here. The record stays.
  */
-import { and, desc, eq, inArray, like, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, like, sql } from "drizzle-orm";
 
 import { db } from "../db";
 import { adminAuditLogs, adminProfiles, users, type AdminProfile } from "@workspace/db";
@@ -324,6 +324,45 @@ export async function setAdminStatus(userId: string, status: AdminStatus): Promi
     .update(adminProfiles)
     .set({ status, updatedAt: new Date() })
     .where(eq(adminProfiles.userId, userId));
+}
+
+/**
+ * Fix a staff name at first admin-console sign-in.
+ *
+ * ## Why here
+ *
+ * `setAdminSessionCookie` is the single choke point every admin-console session passes through — it is
+ * issued only after a completed two-factor step. Stamping the lock there means the rule is enforced
+ * once, in the place that already means "this person has signed in", rather than in the three separate
+ * auth paths that each write `lastLoginAt`.
+ *
+ * ## What "after their first sign-in" means in practice
+ *
+ * Worth stating plainly rather than implying more than it does. In the invite flow the invitee types
+ * their own name on the acceptance form and is signed in immediately afterwards, so the window in
+ * which they can correct it themselves is effectively zero — which is what "staff can't edit or change
+ * their details, enforce that" asks for.
+ *
+ * The window is real for the OTHER route in: an existing customer promoted with
+ * `PATCH /api/admin/users/:id/role`, whose profile is created from their customer name without them
+ * being present. If they have not signed in to the console yet, that derived name is still theirs to
+ * fix; once they have, it is not.
+ *
+ * `void`-safe: a failure here must never block an admin from signing in. Worst case the lock is
+ * stamped on their next sign-in instead, and the column is only ever set — never cleared — so a missed
+ * stamp cannot unlock anything.
+ */
+export async function lockStaffNameOnFirstSignIn(userId: string): Promise<void> {
+  try {
+    await db
+      .update(adminProfiles)
+      .set({ nameLockedAt: new Date(), updatedAt: new Date() })
+      .where(and(eq(adminProfiles.userId, userId), isNull(adminProfiles.nameLockedAt)));
+  } catch (err) {
+    console.error(
+      `[AdminProfile] could not lock the staff name for ${userId}: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
 }
 
 /** Update the editable staffing fields. Staff ID and user id are never editable. */

@@ -767,3 +767,106 @@ describe("the customer can see and change it, without rewriting history", () => 
     expect(create.slice(0, 4000)).toContain("eq(vaultSavings.isBroken, false)");
   });
 });
+
+
+/**
+ * Cancelling somebody's automatic saving is told, and stopping it is confirmed.
+ *
+ * ## The report
+ *
+ * > "My vault auto save canceled."
+ *
+ * It was, and nothing had ever mentioned it. `deactivateSchedulesForVault` was silent on every
+ * channel — it writes no occurrence row and returns no `AutoFundOutcome`, so `autoFundNotify`, which is
+ * driven entirely by outcomes, could not see it. And `GET /api/vault/:id/auto-fund` filters cancelled
+ * schedules out of its response, so the vault screen fell back to its empty state: "Move a set amount
+ * into this vault on a schedule". It did not look stopped. It looked as though a schedule had never
+ * existed.
+ *
+ * `autoFundNotify` recorded the reasoning for the silence: *"the customer closed the vault themselves
+ * and already got the withdrawal confirmation."* Both halves are wrong.
+ *
+ *   · A withdrawal confirmation names an amount and a wallet. Nobody reads "₦2,000 is on its way" and
+ *     concludes their monthly saving has ended.
+ *   · They had not always chosen it. Until it was blocked, a ₦0.00 withdrawal — a live button on an
+ *     empty vault, tappable by accident — took this exact path. Thirty minutes later the payout settled
+ *     and even the one reinstatement path closed, leaving the schedule unrecoverable by any
+ *     customer-facing action.
+ *
+ * Source assertions, matching the rest of this file.
+ */
+describe("a stopped schedule is announced", () => {
+  /* `read` is this file's own helper, rooted at `src/`. Same as every other suite here. */
+  /* The NOTIFY module: `autoFund.ts` is asserted elsewhere to contain no notifyUser at all. */
+  const AUTOFUND = read("vault/autoFundNotify.ts");
+  const STORAGE = read("storage.ts");
+  const VAULT_SCREEN = fs.readFileSync(
+    path.join(SRC, "..", "..", "pulsepay-mobile", "app", "vault-detail.tsx"),
+    "utf8",
+  );
+
+  it("there is a notifier, and it says the money is safe", () => {
+    expect(AUTOFUND).toContain("export async function notifySchedulesStopped");
+    // The one thing a customer will want to know immediately.
+    expect(AUTOFUND).toMatch(/Money already saved is not affected/);
+  });
+
+  it("says nothing when nothing was stopped", () => {
+    // A vault with no schedule must not produce a notification about one.
+    expect(AUTOFUND).toMatch(/if \(args\.stopped <= 0\) return;/);
+  });
+
+  it("dedupes on the VAULT, so stopping two schedules sends one message", () => {
+    /*
+     * `deactivateSchedulesForVault` stops active AND paused rows, so a vault can legitimately have two.
+     * Two notifications for one closure reads as it having happened twice.
+     */
+    expect(AUTOFUND).toMatch(/dedupeKey: `vault-autofund-stopped:\$\{args\.vaultId\}`/);
+  });
+
+  it("is called from both paths that stop a schedule", () => {
+    const calls = STORAGE.match(/void notifySchedulesStopped\(\{/g) ?? [];
+    expect(calls).toHaveLength(2);
+  });
+
+  it("is called AFTER the transaction commits, not inside it", () => {
+    /*
+     * Inside the transaction it would hold a row lock across a queue write, and before the commit it
+     * could announce a cancellation that then rolled back. Asserted by position: the notify must come
+     * after the closing of the `db.transaction` block that captured the count.
+     */
+    for (const fn of ["withdrawFromVault", "closeEmptyVault"]) {
+      const at = STORAGE.indexOf(`async ${fn}(`);
+      expect(at, `${fn} not found`).toBeGreaterThan(-1);
+      const body = STORAGE.slice(at, STORAGE.indexOf("\n  async ", at + 10));
+      const captured = body.indexOf("stoppedSchedules = await deactivateSchedulesForVault");
+      const notified = body.indexOf("void notifySchedulesStopped");
+      expect(captured, `${fn} must capture the count`).toBeGreaterThan(-1);
+      expect(notified, `${fn} must notify`).toBeGreaterThan(captured);
+      // And the notify sits outside the transaction callback.
+      expect(body.slice(captured, notified)).toContain("});");
+    }
+  });
+
+  it("stopping automatic funding asks first, because it cannot be undone", () => {
+    /*
+     * Reported alongside: *"make sure there is a warning — right for vault, if mistakenly touch Stop."*
+     * `cancelled` is terminal: the edit, pause and resume routes all refuse a cancelled row, and the
+     * only reinstatement path applies to a schedule killed by a vault withdrawal, not one the customer
+     * stopped. One mistaken tap ended a saving habit permanently.
+     */
+    expect(VAULT_SCREEN).toContain("const confirmStopAutoFund = ");
+    expect(VAULT_SCREEN).toMatch(/onPress=\{confirmStopAutoFund\}/);
+    expect(VAULT_SCREEN).toMatch(/Stop automatic funding\?/);
+    // It states the consequence rather than just asking.
+    expect(VAULT_SCREEN).toMatch(/cannot be restarted/);
+  });
+
+  it("does NOT confirm pause, which is reversible in one tap", () => {
+    /*
+     * Confirming everything is how customers learn to dismiss dialogs without reading them — which
+     * costs exactly the protection this adds to Stop.
+     */
+    expect(VAULT_SCREEN).toMatch(/onPress=\{\(\) => void handleAutoFundAction\('pause'\)\}/);
+  });
+});

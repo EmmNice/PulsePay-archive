@@ -152,3 +152,66 @@ export async function notifyAutoFundOutcomes(outcomes: AutoFundOutcome[]): Promi
     await notifyAutoFundOutcome(outcome);
   }
 }
+
+/**
+ * Tell the customer their automatic saving has stopped.
+ *
+ * ## Why this exists
+ *
+ * Because it did not, and that is the reported bug: *"my vault auto save canceled."*
+ *
+ * `deactivateSchedulesForVault` was silent on every channel. It writes no occurrence row and returns
+ * no `AutoFundOutcome`, so `autoFundNotify` — which is driven entirely by outcomes — could never see
+ * it. And the GET route filters cancelled schedules out of its response, so the vault screen fell back
+ * to its empty state: "Move a set amount into this vault on a schedule". It did not look stopped. It
+ * looked as though a schedule had never existed.
+ *
+ * `autoFundNotify` documents the reasoning for the silence: *"the customer closed the vault themselves
+ * and already got the withdrawal confirmation; telling them their funding schedule also stopped is
+ * telling them a consequence they would assume anyway."* Both halves of that are wrong here:
+ *
+ *   · A withdrawal confirmation says nothing about automatic saving. It names an amount and a wallet.
+ *     Nobody reads "₦2,000 is on its way to your wallet" and concludes their monthly saving has ended.
+ *   · The customer had NOT always chosen it. Until it was blocked, a ₦0.00 withdrawal — a live button
+ *     on an empty vault, tappable by accident — took this exact path. That is how the reporter lost
+ *     theirs, and after the payout settled thirty minutes later even the one reinstatement path was
+ *     closed. Their schedule was unrecoverable and nothing had ever mentioned it.
+ *
+ * Cancelling somebody's automatic saving is a change to their financial habits. It is not a detail of
+ * another operation, and it is told.
+ *
+ * ## Deliberately after the transaction, and deliberately best-effort
+ *
+ * The caller passes the count this returned, once its transaction has committed. Notifying inside the
+ * transaction would hold a row lock open across a queue write, and notifying before the commit could
+ * announce a cancellation that then rolled back.
+ *
+ * `dedupeKey` is the vault, not the schedule, so a withdrawal that stops both an active and a paused
+ * schedule on the same vault produces one message rather than two.
+ */
+export async function notifySchedulesStopped(args: {
+  userId: string;
+  vaultId: number;
+  vaultName: string;
+  stopped: number;
+}): Promise<void> {
+  if (args.stopped <= 0) return;
+  try {
+    await notifyUser({
+      userId: args.userId,
+      title: "Automatic saving stopped",
+      body:
+        `Automatic funding for ${args.vaultName} has been turned off because the vault was closed. ` +
+        `Money already saved is not affected.`,
+      type: "warning",
+      channelId: "transactions",
+      data: { url: "/vault" },
+      dedupeKey: `vault-autofund-stopped:${args.vaultId}`,
+    });
+  } catch (err) {
+    console.error(
+      `[VaultAutoFund] could not tell user ${args.userId} that vault ${args.vaultId} funding stopped: ` +
+        `${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+}

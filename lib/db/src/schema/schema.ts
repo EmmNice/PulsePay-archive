@@ -3564,6 +3564,25 @@ export const adminProfiles = pgTable("admin_profiles", {
   roleId: text("role_id").notNull(),
   /** The staff ID of the admin who created this record, when one did. Null for backfill. */
   createdByStaffId: text("created_by_staff_id"),
+  /**
+   * ── WHEN THIS NAME STOPPED BEING ITS OWNER'S TO CHANGE ──────────────────────
+   *
+   * Null means the account has never signed in, so the name typed on the invite-acceptance form is
+   * still correctable by the person who typed it — a misspelling caught in the first minute should not
+   * need a super admin. Set means it is fixed, and a change goes through
+   * `admin_name_change_requests` for a super admin to approve.
+   *
+   * Stamped at FIRST SIGN-IN rather than at acceptance, for exactly that reason.
+   *
+   * This column exists because `PATCH /api/auth/profile` used to read
+   * `nameEditAllowed = callerIsAdmin || currentUser.allowNameEdit` — every control built around a name
+   * applied to customers and was waived for the people whose names appear in the audit trail. An audit
+   * line reading "Approved by Chidi Okonkwo" is worth exactly as much as the stability of that name.
+   *
+   * Existing profiles were backfilled to `now()` rather than left null: leaving them null would have
+   * unlocked every current staff member exactly once, which is the opposite of shipping a lock.
+   */
+  nameLockedAt: timestamp("name_locked_at"),
   createdAt: timestamp("created_at").defaultNow().notNull(),
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
 }, (t) => [
@@ -3577,6 +3596,80 @@ export const adminProfiles = pgTable("admin_profiles", {
 
 export type AdminProfile = typeof adminProfiles.$inferSelect;
 export type InsertAdminProfile = typeof adminProfiles.$inferInsert;
+
+/**
+ * A staff member asking for their own name to be corrected, for a super admin to decide.
+ *
+ * ## Why this exists
+ *
+ * Because until now they did not have to ask. `PATCH /api/auth/profile` carried the expression
+ * `nameEditAllowed = callerIsAdmin || currentUser.allowNameEdit`, under a comment reading "Admin
+ * editing their own profile: name always allowed" — so every control built around a name applied to
+ * customers and was waived for the people whose names appear in the audit trail. An audit line reading
+ * "Approved by Chidi Okonkwo" is worth exactly as much as the stability of that name.
+ *
+ * With that exemption removed, a staff member with a genuinely wrong name — misspelled at invite time,
+ * or legally changed — needs a route that is not "ask an engineer to run an UPDATE". This is it.
+ *
+ * ## Why not `profile_change_requests`
+ *
+ * Three reasons, in `migrate_admin_name_requests.ts` in full. The short version: its reviewer is a
+ * COMPLIANCE admin (so staff would be reviewed by their own colleagues, in a table with no
+ * requester-is-not-reviewer check); `approvedPatch` writes only `users.*` and knows nothing about
+ * `admin_profiles.full_name`, so approving through it would leave the audit name and the profile name
+ * disagreeing; and its one-in-flight index is per user, so a pending staff correction would block the
+ * same person's personal customer request for reasons no screen could explain.
+ *
+ * Its SHAPE is copied faithfully. Only the table and the reviewer's gate differ.
+ *
+ * ## Deliberately name-only
+ *
+ * There is no department or role request here. Those are ASSIGNMENTS, not corrections — a staff member
+ * is not the authority on which department they belong to the way they are the authority on their own
+ * name. Both are already super-admin-only, and a request channel for them would just be a channel for
+ * asking to be promoted.
+ */
+export const adminNameChangeRequests = pgTable("admin_name_change_requests", {
+  id: serial("id").primaryKey(),
+  /** No FK, matching `profile_change_requests`: a request is history and outlives the account. */
+  userId: varchar("user_id").notNull(),
+  /** Their staff id when they asked, so the row is legible without a join. */
+  staffId: text("staff_id"),
+  /**
+   * What they say it should be.
+   *
+   * Read from HERE on approval, never from the reviewer's request body — the rule that stops a
+   * reviewer approving one name and applying another.
+   */
+  requestedFullName: text("requested_full_name").notNull(),
+  /**
+   * What it was when they asked.
+   *
+   * Recorded rather than re-derived at approval time. A review is a decision about one specific
+   * change, and a "from" value that moves underneath it is not a change anybody approved.
+   */
+  previousFullName: text("previous_full_name").notNull(),
+  /** Required: a wrong staff name is either a typo or a legal change, and those need different care. */
+  reason: text("reason").notNull(),
+  status: text("status").notNull().default("PENDING"),
+  reviewNote: text("review_note"),
+  reviewedBy: varchar("reviewed_by"),
+  reviewedAt: timestamp("reviewed_at"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+}, (t) => [
+  /*
+   * One in flight per staff member. Partial, so decided requests accumulate as history — without it a
+   * reviewer facing five requests would have to work out which is current, and approving two would
+   * apply two names in an order nobody chose.
+   */
+  uniqueIndex("admin_name_request_one_pending_idx")
+    .on(t.userId)
+    .where(sql`status = 'PENDING'`),
+  index("admin_name_request_queue_idx").on(t.createdAt),
+]);
+
+export type AdminNameChangeRequest = typeof adminNameChangeRequests.$inferSelect;
 
 // ── Admin Pricing Tiers ──────────────────────────────────────────────────────
 // Admin controls two fee rates per transfer amount range:

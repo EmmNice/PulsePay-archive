@@ -17,6 +17,8 @@ import { CardReconciliationPanel } from "@/components/admin/CardReconciliationPa
 import { CardSupportPanel } from "@/components/admin/CardSupportPanel";
 import { LimitUpgradeQueue } from "@/components/admin/LimitUpgradeQueue";
 import { AdminStaffRoll } from "@/components/admin/AdminStaffRoll";
+import { StaffNameRequests } from "@/components/admin/StaffNameRequests";
+import { MyStaffProfile } from "@/components/admin/MyStaffProfile";
 import { FraudQueue } from "@/components/admin/FraudQueue";
 import { RiskPanel } from "@/components/admin/RiskPanel";
 import { BrandsPanel } from "@/components/admin/BrandsPanel";
@@ -4550,6 +4552,13 @@ export default function Admin() {
                 On Overview, and for every admin rather than only super-admins, because
                 every admin has to enrol before passkey enforcement can be switched on.
                 A screen only super-admins can reach would make that impossible. */}
+            {/*
+              Your own staff record, beside your sign-in keys and for the same reason: every admin needs
+              it, so it cannot live on a tab only super admins can reach. Read-only, with one action —
+              ask for a name correction. See MyStaffProfile.
+            */}
+            <MyStaffProfile active={tab === "overview"} />
+
             <div className="bg-card border border-border/60 rounded-2xl p-5 space-y-4" data-testid="admin-passkey-card">
               <div className="flex items-start justify-between gap-3">
                 <div>
@@ -5084,6 +5093,14 @@ export default function Admin() {
                 <div className="bg-card border border-border/60 rounded-2xl p-5 shadow-e1">
                   <TabErrorBoundary label="Admin staff records">
                     <AdminStaffRoll active={tab === "admin-members"} />
+                    {/*
+                      Under the roll, on the same tab: a name correction is a change TO the roll, and a
+                      super admin looking at one is the person who decides the other. A separate tab
+                      would be a queue nobody thinks to open.
+                    */}
+                    <div className="mt-8">
+                      <StaffNameRequests active={tab === "admin-members"} />
+                    </div>
                   </TabErrorBoundary>
                 </div>
               )}

@@ -395,6 +395,32 @@ function VaultDetailScreen() {
     }
   };
 
+  /**
+   * Confirm before stopping automatic funding, because stopping it cannot be undone.
+   *
+   * `cancelled` is terminal on the server — the edit route, the pause route and the resume route all
+   * refuse a cancelled schedule, and the one reinstatement path applies only to a schedule killed by a
+   * vault withdrawal. So the dialog states the two things a customer needs to weigh: the money already
+   * saved is untouched, and the schedule itself is not coming back.
+   *
+   * "Keep saving" rather than "Cancel" as the dismissive label: on a dialog about stopping something,
+   * a button reading "Cancel" is genuinely ambiguous about which thing it cancels.
+   */
+  const confirmStopAutoFund = () => {
+    if (!schedule || autoFundBusy) return;
+    setDialog({
+      tone: 'warning',
+      title: 'Stop automatic funding?',
+      message:
+        'This vault will stop funding itself. Money already saved stays where it is, but the ' +
+        'schedule cannot be restarted — you would need to set a new one up.',
+      actions: [
+        { label: 'Keep saving', quiet: true },
+        { label: 'Stop it', onPress: () => void handleAutoFundAction('cancel') },
+      ],
+    });
+  };
+
   /** The one back handler for the header, aware of which step we are on. */
   const goBack = () => {
     if (mode === 'detail') return router.back();
@@ -790,13 +816,32 @@ function VaultDetailScreen() {
                         onPress={startAutoFund}
                         testID="button-autofund-edit"
                       />
+                      {/*
+                        ── STOP IS IRREVERSIBLE, SO IT ASKS ──────────────────────
+                        
+                        Reported: *"please, some sensitive thing, make sure there is a warning — right
+                        for vault, if mistakenly touch Stop."* The same correction already applied to
+                        freezing a card ("it should not be automatic because I mistakenly tap there"),
+                        and it matters more here, because a cancelled schedule is TERMINAL.
+                        
+                        There is no undo. `cancelled` is a terminal status: the edit route refuses a
+                        cancelled row, the pause/resume route refuses it, and the only reinstatement
+                        path in the server runs when a vault WITHDRAWAL is cancelled — it does not
+                        apply to a schedule the customer stopped. So one mistaken tap on a `ghost`
+                        button, sitting between "Change" and nothing, ends an automatic saving habit
+                        that then has to be set up again from memory.
+                        
+                        Pause is deliberately left un-confirmed: it is reversible in one tap and
+                        confirming everything is how customers learn to dismiss dialogs without
+                        reading them.
+                      */}
                       <Button
                         title="Stop"
                         variant="ghost"
                         size="sm"
                         style={styles.thirdBtn}
                         disabled={autoFundBusy}
-                        onPress={() => void handleAutoFundAction('cancel')}
+                        onPress={confirmStopAutoFund}
                         testID="button-autofund-cancel"
                       />
                     </View>

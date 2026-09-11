@@ -88,6 +88,7 @@ import { runSubscriptionDeliveryMigration } from "./migrate_subscription_deliver
 import { runBannerPlacementMigration } from "./migrate_banner_placement";
 import { runBannerDestinationMigration } from "./migrate_banner_destination";
 import { runSupportCsatMigration } from "./migrate_support_csat";
+import { runAdminNameRequestMigration } from "./migrate_admin_name_requests";
 import { runVaultAutoFundMigration } from "./migrate_vault_autofund";
 import { runVaultPayoutMigration } from "./migrate_vault_payouts";
 import { runVaultStaleBalanceMigration } from "./migrate_vault_stale_balances";
@@ -1467,6 +1468,7 @@ app.use("/api/", generalApiLimiter);
      */
     await runBannerDestinationMigration();
     await runSupportCsatMigration();
+    await runAdminNameRequestMigration();
   } catch (e) {
     logger.warn(
       { err: e },
