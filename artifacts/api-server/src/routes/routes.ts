@@ -218,7 +218,7 @@ import { sweepCardBalanceDrift } from "../cards/driftSweep";
 import { sweepWalletBalanceDrift } from "../wallet/driftSweep";
 import { replayDeferredCardEvents } from "../cards/deferredCardEvents";
 import * as cardLedgerReversal from "../cards/ledgerReversal";
-import { applyTransferFee, previewTransferFee, getPricingTiers, seedDefaultPricingTiers, auditPricingTiers, logPricingTierAudit, MINIMUM_TRANSFER_NGN } from "../pricing";
+import { applyTransferFee, previewTransferFee, getPricingTiers, seedDefaultPricingTiers, auditPricingTiers, logPricingTierAudit, MINIMUM_TRANSFER_NGN, PRICING_BRACKETS, minimumFeeForAmountRange } from "../pricing";
 import { computeInboundFee, computeUtilityConvenienceFee, computeKycLookupFee } from "../fees";
 import { internalError } from "../http-errors";
 import {
@@ -22872,21 +22872,49 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
   app.post("/api/admin/pricing-tiers", isAuthenticated, isSuperAdminMiddleware, async (req: any, res) => {
     try {
       const adminId = getUserId(req);
-      const { label, minAmount, maxAmount, standardFee, tokenFee, sortOrder, isActive } = req.body;
-      if (!label || minAmount == null || standardFee == null || tokenFee == null) {
-        { res.status(400).json({ message: "label, minAmount, standardFee and tokenFee are required" }); return; }
+      const { label, minAmount, maxAmount, standardFee, sortOrder, isActive } = req.body;
+      if (!label || minAmount == null || standardFee == null) {
+        { res.status(400).json({ message: "label, minAmount and standardFee are required" }); return; }
       }
+      const maxForBracket = maxAmount != null ? Number(maxAmount) : null;
+      /*
+       * REFUSE a price below what 9PSB charges us for this bracket.
+       *
+       * 9PSB bill ₦10/₦20/₦40 by transfer size whatever we charge the customer, so a fee under the
+       * cost at the TOP of a bracket loses money on every transfer at that end of it — silently,
+       * because the transfer itself succeeds and nothing in the flow looks broken. This used to be
+       * reported after the fact by `/pricing-tiers/audit`, which only helps somebody who goes
+       * looking; a price that cannot be saved is the version that cannot cost money.
+       */
+      const floor = minimumFeeForAmountRange(maxForBracket);
+      if (Number(standardFee) < floor) {
+        res.status(400).json({
+          message:
+            `₦${Number(standardFee).toLocaleString()} is below the ₦${floor} 9PSB charges us for a transfer ` +
+            `at the top of this bracket, so every transfer near that amount would lose money. ` +
+            `Set at least ₦${floor}.`,
+          minimumFee: floor,
+        });
+        return;
+      }
+      /*
+       * `token_fee` is DERIVED, never entered. Its documented purpose is break-even — the price a
+       * redeemed free-transfer token charges — so it is exactly the provider cost at the top of the
+       * bracket. Leaving it as a form field is what let a ₦25 token fee sit on a band reaching
+       * ₦50,000 where 9PSB charge ₦40, and it was the field the operator found confusing.
+       */
+      const derivedTokenFee = minimumFeeForAmountRange(maxForBracket);
       const [tier] = await db.insert(adminPricingTiers).values({
         label,
         minAmount: String(minAmount),
         maxAmount: maxAmount != null ? String(maxAmount) : null,
         standardFee: String(standardFee),
-        tokenFee: String(tokenFee),
+        tokenFee: derivedTokenFee.toFixed(2),
         sortOrder: sortOrder ?? 0,
         isActive: isActive !== false,
         updatedBy: adminId,
       }).returning();
-      await auditLog(req, "PRICING_TIER_CREATE", "control", String(tier.id), { label, minAmount, maxAmount, standardFee, tokenFee });
+      await auditLog(req, "PRICING_TIER_CREATE", "control", String(tier.id), { label, minAmount, maxAmount, standardFee, tokenFee: derivedTokenFee });
       res.status(201).json(tier);
     } catch (e: any) { internalError(res, e); }
   });
@@ -22896,15 +22924,45 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
     try {
       const adminId = getUserId(req);
       const tierId = parseInt(req.params.id, 10);
-      const { label, minAmount, maxAmount, standardFee, tokenFee, sortOrder, isActive } = req.body;
+      const { label, minAmount, maxAmount, standardFee, sortOrder, isActive } = req.body;
+
+      // The row as it stands, so a price-only edit is still validated against the bracket it
+      // belongs to rather than against whatever the request happened to include.
+      const [current] = await db.select().from(adminPricingTiers).where(eq(adminPricingTiers.id, tierId));
+      if (!current) { res.status(404).json({ message: "Pricing bracket not found" }); return; }
+
+      const effectiveMax =
+        maxAmount !== undefined
+          ? (maxAmount != null ? Number(maxAmount) : null)
+          : (current.maxAmount != null ? Number(current.maxAmount) : null);
+      const floor = minimumFeeForAmountRange(effectiveMax);
+
+      // Same refusal as on create: a price under the provider's cost for this bracket is a loss on
+      // every transfer at the top of it, so it cannot be saved. See the POST handler.
+      if (standardFee != null && Number(standardFee) < floor) {
+        res.status(400).json({
+          message:
+            `₦${Number(standardFee).toLocaleString()} is below the ₦${floor} 9PSB charges us for a transfer ` +
+            `at the top of this bracket, so every transfer near that amount would lose money. ` +
+            `Set at least ₦${floor}.`,
+          minimumFee: floor,
+        });
+        return;
+      }
+
       const updates: Record<string, any> = { updatedAt: new Date(), updatedBy: adminId };
       if (label != null) updates.label = label;
       if (minAmount != null) updates.minAmount = String(minAmount);
       if (maxAmount !== undefined) updates.maxAmount = maxAmount != null ? String(maxAmount) : null;
       if (standardFee != null) updates.standardFee = String(standardFee);
-      if (tokenFee != null) updates.tokenFee = String(tokenFee);
       if (sortOrder != null) updates.sortOrder = sortOrder;
       if (isActive != null) updates.isActive = isActive;
+      /*
+       * Keep the derived break-even in step with the bracket. `token_fee` is not an operator input
+       * (see POST); if the range moves, the break-even moves with it, so it is recomputed here
+       * rather than left holding the previous bracket's cost.
+       */
+      updates.tokenFee = floor.toFixed(2);
       const [updated] = await db.update(adminPricingTiers).set(updates).where(eq(adminPricingTiers.id, tierId)).returning();
       if (!updated) { res.status(404).json({ message: "Tier not found" }); return; }
       await auditLog(req, "PRICING_TIER_UPDATE", "control", String(tierId), updates);

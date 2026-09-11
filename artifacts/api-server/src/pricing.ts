@@ -71,6 +71,73 @@ export interface FeeResult {
  */
 export const MINIMUM_TRANSFER_NGN = 100;
 
+// ─── The pricing brackets ─────────────────────────────────────────────────────
+
+/**
+ * One amount bracket. The operator sets the PRICE; the boundaries are fixed here.
+ */
+export interface PricingBracket {
+  /** How the bracket reads to an operator. */
+  label: string;
+  /** Inclusive lower bound, naira. */
+  minAmount: number;
+  /** Inclusive upper bound, naira. `null` on the top bracket = unbounded. */
+  maxAmount: number | null;
+}
+
+/**
+ * THE canonical transfer pricing brackets — the single source of truth.
+ *
+ * ## Why this is a constant and not just rows in a table
+ *
+ * These are **amount brackets, not customer tiers**. They say nothing about who the customer
+ * is; they only answer "how much is being sent, and therefore which configured price applies".
+ * The operator enters a price for each one and the backend selects by amount.
+ *
+ * Both the seed and the realignment migration build from this array, and
+ * `pricing-brackets.test.ts` asserts the admin UI's displayed boundaries match it value for
+ * value. That parity is the point: boundaries duplicated in a form and in the fee engine are
+ * boundaries that drift, and when they drift the screen shows one price while the debit uses
+ * another.
+ *
+ * ## Why the upper bounds carry `.99`
+ *
+ * The brackets read as "₦0 – ₦9,999" and "₦10,000 – ₦49,999", and the stored bounds are
+ * 9,999.99 and 49,999.99 rather than 9,999 and 49,999. A bound of exactly 9,999 would leave
+ * ₦9,999.50 matching NO bracket, and an unmatched amount falls through to the flat-rate
+ * fallback — a real defect that shipped once already (see migrate_flat_pricing.ts, where bands
+ * were a full naira apart and every amount carrying kobo missed them). Each upper bound is one
+ * kobo below the next lower bound, so the set is contiguous with no gaps and no overlaps.
+ */
+export const PRICING_BRACKETS: readonly PricingBracket[] = [
+  { label: "₦0 – ₦9,999",           minAmount: 0,       maxAmount: 9_999.99 },
+  { label: "₦10,000 – ₦49,999",     minAmount: 10_000,  maxAmount: 49_999.99 },
+  { label: "₦50,000 – ₦199,999",    minAmount: 50_000,  maxAmount: 199_999.99 },
+  { label: "₦200,000 – ₦499,999",   minAmount: 200_000, maxAmount: 499_999.99 },
+  { label: "₦500,000 and above",    minAmount: 500_000, maxAmount: null },
+];
+
+/**
+ * The most 9PSB can charge us for a transfer priced in this bracket.
+ *
+ * `psbDisbursementCost` is monotonic in amount, so the worst case is the cost at the bracket's
+ * TOP — and for the unbounded bracket that is the top rate. This is the floor a price must
+ * clear: a fee below it means every transfer at the expensive end of the bracket loses money,
+ * quietly, on a path that otherwise looks like it is working.
+ */
+export function bracketProviderCostCeiling(bracket: Pick<PricingBracket, "maxAmount">): number {
+  return psbDisbursementCost(bracket.maxAmount ?? Number.POSITIVE_INFINITY);
+}
+
+/**
+ * The lowest price that does not lose money anywhere in this bracket.
+ *
+ * Break-even, not a margin: the operator decides the margin, this only refuses a loss.
+ */
+export function minimumFeeForAmountRange(maxAmount: number | null): number {
+  return psbDisbursementCost(maxAmount ?? Number.POSITIVE_INFINITY);
+}
+
 // ─── Tier Loading ──────────────────────────────────────────────────────────────
 
 /**
@@ -150,12 +217,24 @@ export async function seedDefaultPricingTiers(): Promise<void> {
   const existing = await db.select({ id: adminPricingTiers.id }).from(adminPricingTiers).limit(1);
   if (existing.length > 0) return; // admin owns this table from here on
 
-  await db.insert(adminPricingTiers).values([
-    { label: "Small transfers (under ₦10,000)",     minAmount: "0.00",     maxAmount: "9999.99",  standardFee: "50.00", tokenFee: "10.00", sortOrder: 1 },
-    { label: "Standard (₦10k – ₦49,999)", minAmount: "10000.00", maxAmount: "49999.99", standardFee: "50.00", tokenFee: "20.00", sortOrder: 2 },
-    { label: "Large (₦50,000 and above)", minAmount: "50000.00", maxAmount: null,       standardFee: "50.00", tokenFee: "40.00", sortOrder: 3 },
-  ]);
-  console.log("[Pricing] Seeded 3 default transfer fee tiers (table was empty).");
+  /*
+   * Built from PRICING_BRACKETS so a boundary exists in exactly one place. The starting price is
+   * the flat ₦50 the platform already charges — safely above the ₦40 worst-case provider cost in
+   * every bracket — and the operator then sets each bracket's real price. `tokenFee` is NOT an
+   * operator input: it is the break-even figure by definition, so it is derived from the provider
+   * cost at the bracket's top and can never be configured into a loss.
+   */
+  await db.insert(adminPricingTiers).values(
+    PRICING_BRACKETS.map((b, i) => ({
+      label: b.label,
+      minAmount: b.minAmount.toFixed(2),
+      maxAmount: b.maxAmount != null ? b.maxAmount.toFixed(2) : null,
+      standardFee: Math.max(50, bracketProviderCostCeiling(b)).toFixed(2),
+      tokenFee: bracketProviderCostCeiling(b).toFixed(2),
+      sortOrder: i + 1,
+    })),
+  );
+  console.log(`[Pricing] Seeded ${PRICING_BRACKETS.length} transfer pricing brackets (table was empty).`);
 }
 
 // ─── Tier configuration audit ─────────────────────────────────────────────────
