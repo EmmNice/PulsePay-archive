@@ -561,15 +561,34 @@ describe('one context switch, defaulting to the common case', () => {
     expect(CODE).toMatch(/sheetContext = 'payment'/);
   });
 
-  it('draws the lock mark only for a gate', () => {
-    expect(CODE).toMatch(/\{sheetContext === 'gate' \? \(\s*<View style=\{\[styles\.lockMark/);
+  it('draws no lock mark at all any more', () => {
+    /*
+     * The mark existed because a gate has nothing behind it by design, so the area above the panel
+     * read as a screen that had failed to load. That stopped being true when `sheetSpacer` became
+     * `flexBasis: 0` and collapsed to almost nothing — at which point a 56pt circle in a 20pt gap was
+     * simply sliced off by the top of the display, which is how it was reported.
+     *
+     * Asserted as absent rather than deleted, because re-adding it would silently reintroduce that.
+     */
+    expect(CODE).not.toMatch(/styles\.lockMark/);
+    expect(CODE).not.toMatch(/lockMark: \{/);
   });
 
-  it('but always anchors the panel, in both contexts', () => {
-    const spacerAt = CODE.indexOf('<View style={styles.sheetSpacer}>');
+  it('still anchors the panel, with no context branch above the spacer', () => {
+    const spacerAt = CODE.indexOf('<View style={styles.sheetSpacer}');
     const fillAt = CODE.indexOf('<View style={styles.sheetFill}>');
     expect(spacerAt).toBeGreaterThan(-1);
     expect(CODE.slice(fillAt, spacerAt)).not.toMatch(/sheetContext/);
+  });
+
+  it('the spacer yields before the panel, so content is never what gets clipped', () => {
+    /*
+     * The ordering rule the clipped-copy screenshots were about: empty space goes first, words last.
+     * `flexBasis: 0` is what enforces it — without it the spacer's basis is its content and flexbox
+     * shrinks the much larger panel harder, which is precisely what sliced the summary.
+     */
+    expect(CODE).toMatch(/sheetSpacer: \{[^}]*flexBasis: 0/);
+    expect(CODE).toMatch(/sheetCopy: \{[^}]*flexShrink: 0/);
   });
 
   it('the card gate is the one caller that asks for the gate context', () => {

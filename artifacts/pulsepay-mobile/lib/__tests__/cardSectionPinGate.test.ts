@@ -179,8 +179,16 @@ describe('a read-only screen cannot be bricked by the money lockout', () => {
      * bug was having only the hopeless one.
      */
     const locked = GATE.slice(GATE.indexOf('res?.locked'));
-    expect(locked.slice(0, 700)).toContain('biometric?.available');
-    expect(locked.slice(0, 700)).toMatch(/that still works/);
+    expect(locked.slice(0, 900)).toContain('biometric?.available');
+    // Names the route that works. The wording is now short deliberately: this error renders between
+    // the dots and the keypad, and a three-line message pushed the biometric link — the only way in
+    // for this customer — under the tab bar.
+    expect(locked.slice(0, 900)).toMatch(/Use \$\{biometricNoun/);
+    /*
+     * And it must NOT claim the cards are hidden. The 24-hour lock restricts money-out; it does not
+     * restrict looking at your own cards, which is the whole point of the read-only verify path.
+     */
+    expect(locked.slice(0, 900)).not.toMatch(/card details stay hidden/);
   });
 
   it('hides the biometric affordance when the device has none', () => {

@@ -286,32 +286,6 @@ function TicketWorkspace({
   const fail = (e: unknown) =>
     toast({ title: "Action failed", description: (e as Error)?.message ?? "Try again", variant: "destructive" });
 
-  const linkedUserId: string | null = data?.ticket?.userId ?? null;
-
-  /*
-   * The linked customer's recent transactions.
-   *
-   * `/api/admin/users/:userId` already returns them and is already used by the users tab, so this
-   * reuses it rather than adding an endpoint — which also means no new surface to gate, and the same
-   * card-admin/PII rules apply as everywhere else it is read.
-   *
-   * Only fetched once a customer is actually linked: an unlinked public submission has no account to
-   * pull a history from, and firing the request anyway would 404 on every such case.
-   */
-  const history = useQuery<any>({
-    queryKey: ["/api/admin/users", linkedUserId, "for-case"],
-    // `/details`, which is the route that actually exists — the users tab reads the same one. The
-    // wiring audit caught a bare `/api/admin/users/:id`, which is not registered at all.
-    queryFn: async () => (await apiRequest("GET", `/api/admin/users/${linkedUserId}/details`)).json(),
-    enabled: !!linkedUserId,
-    staleTime: 30_000,
-    retry: false,
-  });
-  // The endpoint's shape has varied; accept either a bare array or the detail object's field.
-  const historyRows: any[] = Array.isArray(history.data)
-    ? history.data
-    : (history.data?.transactions ?? []);
-
   const linkCustomer = useMutation({
     mutationFn: async (userId: string) =>
       apiRequest("POST", `/api/admin/support/tickets/${reference}/link-customer`, { userId }),
@@ -435,6 +409,118 @@ function TicketWorkspace({
               {ticket.description}
             </p>
           </div>
+
+          {/*
+            ── WHAT THE CUSTOMER ATTACHED, DIRECTLY UNDER WHAT THEY SAID ──────────
+            Moved here from the right-hand column. It was always rendered, but that column stacks
+            BELOW the conversation on a narrow screen — so on a phone an operator read the complaint,
+            scrolled the whole thread, and only then reached the transaction the case is actually
+            about. That is why it kept being reported as never showing.
+
+            The customer already told us which payment this is: the report form attaches it and says
+            "You don't need to retype these details — we've already got them". The case view has to
+            honour that by putting it where the complaint is, not two screens away.
+          */}
+          {/* No transaction attached — say so, and explain why there is no provider check here. */}
+          {!ticket.transactionReference && (
+            <div className="rounded-xl border border-border/60 bg-card p-4">
+              <p className="text-sm font-semibold text-foreground">Related transaction</p>
+              <p className="mt-1.5 text-xs text-muted-foreground">
+                No transaction is linked to this case, so there is nothing to check with the
+                payment partner here. If it is about a specific payment, ask the customer to report
+                it from that transaction (“Report a problem”), or open the customer in Customer 360
+                and use its transaction history and trace to investigate the provider.
+              </p>
+            </div>
+          )}
+
+          {ticket.transactionReference && (
+            <div className="rounded-xl border border-border/60 bg-card p-4">
+              <p className="text-sm font-semibold text-foreground">Related transaction</p>
+              <dl className="mt-2 space-y-1.5 text-xs">
+                <Row label="Reference" value={ticket.transactionReference} mono />
+                <Row label="Type" value={ticket.transactionType ? humanise(ticket.transactionType) : null} />
+                <Row
+                  label="Amount"
+                  value={ticket.transactionAmount ? formatNaira(Number(ticket.transactionAmount)) : null}
+                />
+                {/* Live status where we have it, falling back to the snapshot taken at open. */}
+                <Row
+                  label="Status"
+                  value={
+                    linkedTransaction?.status
+                      ? humanise(linkedTransaction.status)
+                      : ticket.transactionStatus
+                        ? humanise(ticket.transactionStatus)
+                        : null
+                  }
+                />
+                <Row label="Other party" value={ticket.transactionCounterparty} />
+                <Row label="Provider ref" value={ticket.transactionProviderRef} mono />
+              </dl>
+
+              {/* ── Provider investigation (live) ─────────────────────────── */}
+              {linkedTransaction && (
+                <div className="mt-3 border-t border-border/50 pt-2">
+                  <p className="text-micro font-semibold text-muted-foreground">Provider investigation</p>
+                  <dl className="mt-1.5 space-y-1.5 text-xs">
+                    <Row
+                      label="Provider status"
+                      value={linkedTransaction.providerStatus ? humanise(linkedTransaction.providerStatus) : "—"}
+                    />
+                    <Row
+                      label="Reconciliation"
+                      value={
+                        linkedTransaction.reconciliationStatus
+                          ? humanise(linkedTransaction.reconciliationStatus)
+                          : "—"
+                      }
+                    />
+                    <Row
+                      label="Last requery"
+                      value={
+                        linkedTransaction.lastRequeryAt
+                          ? formatDate(linkedTransaction.lastRequeryAt, "d MMM, h:mm a")
+                          : "Not yet requeried"
+                      }
+                    />
+                  </dl>
+                </div>
+              )}
+
+              {/* ── Refund / reversal status (where applicable) ───────────── */}
+              {(ticket.refundIssued || ticket.resolutionCode) && (
+                <div className="mt-3 border-t border-border/50 pt-2">
+                  <p className="text-micro font-semibold text-muted-foreground">Refund / reversal</p>
+                  <dl className="mt-1.5 space-y-1.5 text-xs">
+                    <Row
+                      label="Refund"
+                      value={
+                        ticket.refundIssued
+                          ? ticket.refundAmount
+                            ? `Issued · ${formatNaira(Number(ticket.refundAmount))}`
+                            : "Issued"
+                          : "None recorded"
+                      }
+                    />
+                    <Row label="Outcome" value={ticket.resolutionCode ?? null} />
+                  </dl>
+                </div>
+              )}
+
+              {onOpenTrace && linkedTransaction?.id != null && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="mt-3 w-full"
+                  onClick={() => onOpenTrace(Number(linkedTransaction.id))}
+                  data-testid="btn-open-transaction-trace"
+                >
+                  <Search className="mr-1.5 h-3.5 w-3.5" /> Open transaction trace
+                </Button>
+              )}
+            </div>
+          )}
 
           <div className="overflow-hidden rounded-xl border border-border/60 bg-card">
             <p className="border-b border-border/60 px-4 py-2.5 text-sm font-semibold text-foreground">
@@ -586,177 +672,6 @@ function TicketWorkspace({
             )}
           </div>
 
-          {/*
-            ── THE CUSTOMER'S RECENT TRANSACTIONS ────────────────────────────────
-            
-            Asked for repeatedly: "customer transactions details will show ... so we can investigate
-            easily". The case already showed the ONE transaction a complaint was filed against, and
-            for anything else it told the agent to go and open Customer 360 — a different screen, a
-            second lookup, and the reason the answer kept being "the details are not showing".
-            
-            Reuses `/api/admin/users/:userId`, which already returns the customer's transactions and
-            is already wired elsewhere, so this adds a panel rather than an endpoint. Read-only by
-            construction: there is no action on these rows. A complaint must never move money, and the
-            only paths that can are the controlled refund/reversal flows with their own authorisation.
-          */}
-          {ticket.userId && (
-            <div className="rounded-xl border border-border/60 bg-card p-4">
-              <p className="text-sm font-semibold text-foreground">Recent transactions</p>
-              {history.isLoading ? (
-                <p className="mt-1.5 text-xs text-muted-foreground">Loading…</p>
-              ) : (historyRows.length === 0 ? (
-                <p className="mt-1.5 text-xs text-muted-foreground">
-                  This customer has no transactions on record.
-                </p>
-              ) : (
-                <>
-                  <div className="mt-2 space-y-1.5">
-                    {historyRows.slice(0, 8).map((t: any) => {
-                      // The transaction the case is actually about, called out so an agent does not
-                      // have to compare references by eye down a list.
-                      const isSubject =
-                        ticket.transactionReference &&
-                        (t.walletTransactionReference === ticket.transactionReference ||
-                          t.gatewayTransactionReference === ticket.transactionReference);
-                      return (
-                        <div
-                          key={t.id}
-                          className={`flex items-start gap-2 rounded-lg p-2 text-xs ${
-                            isSubject ? "bg-primary/10 ring-1 ring-primary/30" : "bg-muted/40"
-                          }`}
-                          data-testid={`case-tx-${t.id}`}
-                        >
-                          <div className="min-w-0 flex-1">
-                            <p className="truncate font-medium text-foreground">
-                              {t.note || t.type}
-                              {isSubject && (
-                                <span className="ml-1.5 text-micro font-bold text-primary">this case</span>
-                              )}
-                            </p>
-                            <p className="text-micro text-muted-foreground">
-                              {t.type} · {t.status}
-                              {t.createdAt
-                                ? ` · ${new Date(t.createdAt).toLocaleString("en-NG", { dateStyle: "medium", timeStyle: "short" })}`
-                                : ""}
-                            </p>
-                          </div>
-                          <span className="shrink-0 font-semibold tabular-nums text-foreground">
-                            ₦{Number(t.amount ?? 0).toLocaleString("en-NG")}
-                          </span>
-                        </div>
-                      );
-                    })}
-                  </div>
-                  {historyRows.length > 8 && (
-                    <p className="mt-1.5 text-micro text-muted-foreground">
-                      Showing the 8 most recent of {historyRows.length}. Customer 360 has the full history.
-                    </p>
-                  )}
-                </>
-              ))}
-            </div>
-          )}
-
-          {/* No transaction attached — say so, and explain why there is no provider check here. */}
-          {!ticket.transactionReference && (
-            <div className="rounded-xl border border-border/60 bg-card p-4">
-              <p className="text-sm font-semibold text-foreground">Related transaction</p>
-              <p className="mt-1.5 text-xs text-muted-foreground">
-                No transaction is linked to this case, so there is nothing to check with the
-                payment partner here. If it is about a specific payment, ask the customer to report
-                it from that transaction (“Report a problem”), or open the customer in Customer 360
-                and use its transaction history and trace to investigate the provider.
-              </p>
-            </div>
-          )}
-
-          {ticket.transactionReference && (
-            <div className="rounded-xl border border-border/60 bg-card p-4">
-              <p className="text-sm font-semibold text-foreground">Related transaction</p>
-              <dl className="mt-2 space-y-1.5 text-xs">
-                <Row label="Reference" value={ticket.transactionReference} mono />
-                <Row label="Type" value={ticket.transactionType ? humanise(ticket.transactionType) : null} />
-                <Row
-                  label="Amount"
-                  value={ticket.transactionAmount ? formatNaira(Number(ticket.transactionAmount)) : null}
-                />
-                {/* Live status where we have it, falling back to the snapshot taken at open. */}
-                <Row
-                  label="Status"
-                  value={
-                    linkedTransaction?.status
-                      ? humanise(linkedTransaction.status)
-                      : ticket.transactionStatus
-                        ? humanise(ticket.transactionStatus)
-                        : null
-                  }
-                />
-                <Row label="Other party" value={ticket.transactionCounterparty} />
-                <Row label="Provider ref" value={ticket.transactionProviderRef} mono />
-              </dl>
-
-              {/* ── Provider investigation (live) ─────────────────────────── */}
-              {linkedTransaction && (
-                <div className="mt-3 border-t border-border/50 pt-2">
-                  <p className="text-micro font-semibold text-muted-foreground">Provider investigation</p>
-                  <dl className="mt-1.5 space-y-1.5 text-xs">
-                    <Row
-                      label="Provider status"
-                      value={linkedTransaction.providerStatus ? humanise(linkedTransaction.providerStatus) : "—"}
-                    />
-                    <Row
-                      label="Reconciliation"
-                      value={
-                        linkedTransaction.reconciliationStatus
-                          ? humanise(linkedTransaction.reconciliationStatus)
-                          : "—"
-                      }
-                    />
-                    <Row
-                      label="Last requery"
-                      value={
-                        linkedTransaction.lastRequeryAt
-                          ? formatDate(linkedTransaction.lastRequeryAt, "d MMM, h:mm a")
-                          : "Not yet requeried"
-                      }
-                    />
-                  </dl>
-                </div>
-              )}
-
-              {/* ── Refund / reversal status (where applicable) ───────────── */}
-              {(ticket.refundIssued || ticket.resolutionCode) && (
-                <div className="mt-3 border-t border-border/50 pt-2">
-                  <p className="text-micro font-semibold text-muted-foreground">Refund / reversal</p>
-                  <dl className="mt-1.5 space-y-1.5 text-xs">
-                    <Row
-                      label="Refund"
-                      value={
-                        ticket.refundIssued
-                          ? ticket.refundAmount
-                            ? `Issued · ${formatNaira(Number(ticket.refundAmount))}`
-                            : "Issued"
-                          : "None recorded"
-                      }
-                    />
-                    <Row label="Outcome" value={ticket.resolutionCode ?? null} />
-                  </dl>
-                </div>
-              )}
-
-              {onOpenTrace && linkedTransaction?.id != null && (
-                <Button
-                  size="sm"
-                  variant="outline"
-                  className="mt-3 w-full"
-                  onClick={() => onOpenTrace(Number(linkedTransaction.id))}
-                  data-testid="btn-open-transaction-trace"
-                >
-                  <Search className="mr-1.5 h-3.5 w-3.5" /> Open transaction trace
-                </Button>
-              )}
-            </div>
-          )}
 
           <div className="rounded-xl border border-border/60 bg-card p-4">
             <p className="text-sm font-semibold text-foreground">Actions</p>

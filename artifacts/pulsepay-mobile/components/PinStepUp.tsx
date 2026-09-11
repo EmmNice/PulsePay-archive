@@ -564,13 +564,21 @@ export function PinStepUp({
           design. `sheetSpacer` still renders either way, because it is what pushes the panel to the
           bottom.
         */}
-        <View style={styles.sheetSpacer}>
-          {sheetContext === 'gate' ? (
-            <View style={[styles.lockMark, { backgroundColor: `${colors.mutedForeground}14` }]}>
-              <Feather name="lock" size={22} color={colors.mutedForeground} />
-            </View>
-          ) : null}
-        </View>
+        {/*
+          ── THE LOCK MARK IS GONE, AND THAT FOLLOWS FROM THE SPACER CHANGE ────────
+          
+          It existed because a gate has nothing behind it by design — it is hiding the cards — so the
+          area above the panel read as a screen that had failed to load, and one quiet mark fixed that.
+          
+          That reasoning stopped applying when `sheetSpacer` became `flexBasis: 0`. The spacer now
+          collapses to almost nothing, so there is no empty region left to explain — and a 56pt circle
+          in a 20pt gap is exactly what the screenshot showed: a padlock sliced off by the top of the
+          display, reported as "the one that looks like padlock is almost cut at the top".
+          
+          Removing it also gives the panel back the height, which is what stopped the lockout message
+          pushing the biometric link under the tab bar.
+        */}
+        <View style={styles.sheetSpacer} />
         <View
           style={[
             styles.sheetPanel,
@@ -690,13 +698,17 @@ const styles = StyleSheet.create({
    * requires — and, now, the copy too.
    */
   sheetSpacer: { flexGrow: 1, flexShrink: 1, flexBasis: 0, alignItems: 'center', justifyContent: 'center' },
-  lockMark: {
-    width: 56,
-    height: 56,
-    borderRadius: 28,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
+  /*
+   * `lockMark` is GONE, and the style went with the element on purpose.
+   *
+   * It was a 56pt circled padlock centred in the space above the panel, there because a gate has
+   * nothing behind it and that area otherwise read as a screen that had failed to load. Once
+   * `sheetSpacer` became `flexBasis: 0` that space collapsed, and a 56pt circle in a ~20pt gap is
+   * what the screenshot showed: a padlock sliced off by the top of the display.
+   *
+   * Leaving the style behind would be an invitation to render it again — the same reasoning the note
+   * above gives for deleting `pinHeader` and `shield` rather than orphaning them.
+   */
   sheetPanel: {
     borderTopLeftRadius: 26,
     borderTopRightRadius: 26,
