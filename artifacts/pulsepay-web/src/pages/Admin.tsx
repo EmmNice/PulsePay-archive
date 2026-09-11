@@ -379,7 +379,9 @@ function FloatMonitorPanel() {
     queryKey: ["/api/admin/provider-float"],
     staleTime: 60_000,
   });
-  const [threshold, setThreshold] = React.useState("1000");
+  // Off by default. A positive value turns the low-balance watch on; 0 keeps it quiet — see the
+  // note by the input and the server-side control for why the USD wallet float alarm is opt-in.
+  const [threshold, setThreshold] = React.useState("0");
   const [saving, setSaving] = React.useState(false);
 
   const handleSaveThreshold = async () => {
@@ -387,7 +389,12 @@ function FloatMonitorPanel() {
     try {
       const r = await apiRequest("PATCH", "/api/admin/float-threshold", { threshold: parseFloat(threshold) });
       if (!r.ok) { const e = await r.json(); throw new Error(e.message); }
-      toast({ title: "Threshold saved", description: `Alert will trigger when float drops below $${threshold}` });
+      toast({
+        title: "Saved",
+        description: parseFloat(threshold) > 0
+          ? `You'll be alerted when the USD wallet float drops below $${threshold}.`
+          : "USD wallet float alert is off.",
+      });
     } catch (e: any) {
       toast({ title: "Error", description: e.message, variant: "destructive" });
     } finally { setSaving(false); }
@@ -399,10 +406,10 @@ function FloatMonitorPanel() {
     <div className={`bg-card border rounded-2xl overflow-hidden ${isLow ? "border-red-300 dark:border-red-700" : "border-border/60"}`} data-testid="float-monitor-panel">
       <div className="px-5 py-4 border-b border-border/50 flex items-center gap-3">
         <Wallet className="w-4 h-4 text-blue-500" />
-        <h3 className="font-bold text-sm">Provider Float Monitor</h3>
+        <h3 className="font-bold text-sm">Customer Funds &amp; 30-Day Flow</h3>
         {isLow && (
           <span className="text-micro px-2 py-0.5 bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-400 rounded-full font-bold animate-pulse ml-1">
-            ⚠ LOW BALANCE
+            ⚠ USD FLOAT LOW
           </span>
         )}
         <span className="text-micro px-2 py-0.5 bg-blue-100 text-blue-700 rounded-full font-semibold ml-auto">Super Admin</span>
@@ -416,16 +423,31 @@ function FloatMonitorPanel() {
         <div className="p-4 space-y-3">
           {isLow && (
             <div className="bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-xl p-3">
-              <p className="text-sm font-bold text-red-700 dark:text-red-400">🚨 Float below alert threshold!</p>
+              <p className="text-sm font-bold text-red-700 dark:text-red-400">🚨 USD wallet float below your alert threshold</p>
               <p className="text-xs text-red-600 dark:text-red-500 mt-0.5">
                 Current: ${data.totalUSD.toFixed(2)} · Threshold: ${threshold} · Shortfall: ${(parseFloat(threshold) - data.totalUSD).toFixed(2)}
               </p>
             </div>
           )}
+
+          {/*
+            What this panel is, and what it is NOT — because the "USD float" number here read as an
+            alarm when it is normally $0 by design. Virtual card balances (naira and USD alike) are
+            held at the issuer (Swerv), not in these wallet totals, and are shown in the Cards
+            section. These figures are customer WALLET holdings and the last 30 days of wallet flow.
+          */}
+          <div className="bg-blue-50/60 dark:bg-blue-900/10 border border-blue-200/60 dark:border-blue-800/60 rounded-xl p-3">
+            <p className="text-xs text-blue-700 dark:text-blue-400">
+              These are customer <span className="font-semibold">wallet</span> balances and 30-day wallet flow.
+              Virtual card balances — both naira and USD — are held on the cards at the issuer (Swerv) and
+              appear in the <span className="font-semibold">Cards</span> section, not here. A $0 USD wallet
+              total is normal, because customers hold their dollars on their cards.
+            </p>
+          </div>
           <div className="grid grid-cols-2 gap-3">
             {[
-              { label: "Total NGN Balances", value: `₦${(data.totalNGN / 1000).toFixed(2)}k`, color: "text-foreground", bg: "bg-muted/40" },
-              { label: "Total USD (Provider Float)", value: `$${data.totalUSD.toFixed(2)}`, color: isLow ? "text-red-600" : "text-blue-600", bg: isLow ? "bg-red-50 dark:bg-red-900/10" : "bg-blue-50 dark:bg-blue-900/10" },
+              { label: "Customer NGN wallet balances", value: `₦${(data.totalNGN / 1000).toFixed(2)}k`, color: "text-foreground", bg: "bg-muted/40" },
+              { label: "Customer USD wallet balances", value: `$${data.totalUSD.toFixed(2)}`, color: isLow ? "text-red-600" : "text-blue-600", bg: isLow ? "bg-red-50 dark:bg-red-900/10" : "bg-blue-50 dark:bg-blue-900/10" },
               { label: "30-Day Inflows", value: `₦${(data.totalInflows30d / 1000).toFixed(1)}k`, color: "text-green-600", bg: "bg-green-50 dark:bg-green-900/10" },
               { label: "30-Day Outflows", value: `₦${(data.totalOutflows30d / 1000).toFixed(1)}k`, color: "text-red-600", bg: "bg-red-50 dark:bg-red-900/10" },
               { label: "Net Flow (30d)", value: `${data.netFlow30d >= 0 ? "+" : ""}₦${(data.netFlow30d / 1000).toFixed(1)}k`, color: data.netFlow30d >= 0 ? "text-green-600" : "text-red-600", bg: "bg-muted/40" },
@@ -439,7 +461,7 @@ function FloatMonitorPanel() {
           </div>
           {/* Alert threshold configuration */}
           <div className="border border-border/50 rounded-xl p-3 space-y-2">
-            <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">Alert Threshold (USD)</p>
+            <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">USD Wallet Float Alert (optional)</p>
             <div className="flex gap-2">
               <div className="relative flex-1">
                 <span className="absolute left-3 top-1/2 -translate-y-1/2 text-sm text-muted-foreground font-semibold">$</span>
@@ -448,7 +470,7 @@ function FloatMonitorPanel() {
                   value={threshold}
                   onChange={e => setThreshold(e.target.value)}
                   className="w-full pl-7 pr-3 py-2 text-sm bg-background border border-border rounded-lg focus:outline-none focus:ring-1 focus:ring-primary"
-                  placeholder="1000"
+                  placeholder="0"
                   data-testid="input-float-threshold"
                 />
               </div>
@@ -456,7 +478,7 @@ function FloatMonitorPanel() {
                 {saving ? "Saving…" : "Save"}
               </Button>
             </div>
-            <p className="text-micro text-muted-foreground">Alerts sent every 4 hours when float is below this amount</p>
+            <p className="text-micro text-muted-foreground">Leave at 0 to keep this off (recommended — USD is held on cards, not in wallets). Set a positive amount only if you keep a USD wallet float you want watched; you'll then be alerted when it drops below it.</p>
           </div>
           <p className="text-micro text-muted-foreground text-right">
             {data.walletCount} wallets · as of {data.timestamp ? formatDate(data.timestamp, "HH:mm:ss") : "—"}

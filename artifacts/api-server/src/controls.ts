@@ -197,8 +197,14 @@ const DEFAULTS: BankControlDefaults = {
   max_single_transfer_ngn: 500000,      // ₦500k per transaction
   min_transfer_ngn: 100,                // ₦100 minimum
   max_add_funds_daily_ngn: 5000000,     // ₦5M daily funding cap
-  // Float monitoring
-  float_alert_threshold_usd: 1000,      // Alert when card provider float < $1,000
+  // Float monitoring.
+  // 0 = OFF, and off is the correct default here. This alert compares the sum of customer USD
+  // WALLET balances against the threshold, but in the current model customer USD lives on the
+  // cards at the issuer (Swerv), not in a USD wallet float pool — so that sum is normally ~$0 and
+  // any positive threshold fires a "top up" alarm that is never a real shortfall. An operator who
+  // genuinely holds a USD wallet float and wants to watch it can set a positive threshold; until
+  // then the monitor stays quiet instead of crying wolf every four hours.
+  float_alert_threshold_usd: 0,
   // Dynamic fee engine — built but OFF by default (enable manually to start charging)
   inbound_fee_enabled: false,
   inbound_fee_type: "flat",
