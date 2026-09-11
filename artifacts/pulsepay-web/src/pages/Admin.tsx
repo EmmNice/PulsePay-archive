@@ -7047,25 +7047,40 @@ export default function Admin() {
                     </span>
                   </div>
 
+                  {/*
+                    ── THE FIGURE IS SIZED FOR THE NARROWEST CARD IT LIVES IN ──────────
+                    
+                    Reported with a screenshot: "₦1,000,000" in the Budget left card ran past the card's
+                    right edge on a phone. These are `grid-cols-2` on mobile, so each card is roughly
+                    half the viewport less padding — about 160pt — and a ten-character figure at
+                    `text-2xl` with `tabular-nums` (which makes every digit the width of the widest one)
+                    simply does not fit.
+                    
+                    `text-lg` until `sm`, and all four are changed together because they are read as a
+                    set: shrinking only the one that overflowed today would leave them mismatched and
+                    would break again at ₦10,000,000. `whitespace-nowrap` because a money figure broken
+                    across two lines is worse than a smaller one — "₦1,000," above "000" is not a number
+                    anybody can read at a glance.
+                  */}
                   <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
                     <div className="rounded-xl bg-muted/40 border border-border/50 p-4">
                       <p className="text-micro font-bold text-muted-foreground uppercase tracking-wide mb-1">Awaiting payout</p>
-                      <p className="text-2xl font-bold text-foreground tabular-nums leading-none">{s?.counts?.earned ?? 0}</p>
+                      <p className="text-lg sm:text-2xl font-bold text-foreground tabular-nums leading-none whitespace-nowrap">{s?.counts?.earned ?? 0}</p>
                       <p className="text-micro text-amber-600 mt-1">₦{Number(s?.outstandingNgn ?? 0).toLocaleString()} owed</p>
                     </div>
                     <div className="rounded-xl bg-muted/40 border border-border/50 p-4">
                       <p className="text-micro font-bold text-muted-foreground uppercase tracking-wide mb-1">Paid</p>
-                      <p className="text-2xl font-bold text-foreground tabular-nums leading-none">{s?.counts?.paid ?? 0}</p>
+                      <p className="text-lg sm:text-2xl font-bold text-foreground tabular-nums leading-none whitespace-nowrap">{s?.counts?.paid ?? 0}</p>
                       <p className="text-micro text-emerald-600 mt-1">₦{Number(s?.totalPaidNgn ?? 0).toLocaleString()} credited</p>
                     </div>
                     <div className="rounded-xl bg-muted/40 border border-border/50 p-4">
                       <p className="text-micro font-bold text-muted-foreground uppercase tracking-wide mb-1">Reward per side</p>
-                      <p className="text-2xl font-bold text-foreground tabular-nums leading-none">₦{Number(s?.rewardPerSideNgn ?? 0).toLocaleString()}</p>
+                      <p className="text-lg sm:text-2xl font-bold text-foreground tabular-nums leading-none whitespace-nowrap">₦{Number(s?.rewardPerSideNgn ?? 0).toLocaleString()}</p>
                       <p className="text-micro text-muted-foreground mt-1">Friend funds ₦{Number(s?.fundingThresholdNgn ?? 0).toLocaleString()}</p>
                     </div>
                     <div className="rounded-xl bg-muted/40 border border-border/50 p-4">
                       <p className="text-micro font-bold text-muted-foreground uppercase tracking-wide mb-1">Budget left</p>
-                      <p className="text-2xl font-bold text-foreground tabular-nums leading-none">₦{Number(s?.budgetRemainingNgn ?? 0).toLocaleString()}</p>
+                      <p className="text-lg sm:text-2xl font-bold text-foreground tabular-nums leading-none whitespace-nowrap">₦{Number(s?.budgetRemainingNgn ?? 0).toLocaleString()}</p>
                       <p className="text-micro text-muted-foreground mt-1">of ₦{cap.toLocaleString()} cap</p>
                     </div>
                   </div>
