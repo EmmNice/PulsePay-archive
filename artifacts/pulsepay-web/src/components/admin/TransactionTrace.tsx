@@ -118,6 +118,18 @@ export interface TraceData {
   ledger: Record<string, any>;
   counterparties: { fromWallet: any; toWallet: any };
   idempotency: any[];
+  /**
+   * Which provider's systems hold this movement, and how strongly that is established.
+   *
+   * Optional, so a response from a server that predates this field renders without the panel rather
+   * than showing "Unknown" — "this build does not send it" and "the rail could not be established"
+   * are different statements and only the second one is about the money.
+   */
+  providerAttribution?: {
+    row: { rail: string; basis: string; confidence: string };
+    reference: { rail: string; basis: string; confidence: string };
+    conflict: string | null;
+  };
   transfer: Record<string, any> | null;
   cardLeg: { withdrawal: any; cardTransaction: any } | null;
   billReconciliation: BillReconciliationData | null;
@@ -173,6 +185,122 @@ const LEDGER_FIELDS: Array<[label: string, key: string]> = [
   ["Created (UTC)", "createdAtUtc"],
   ["Created (WAT)", "createdAtWat"],
 ];
+
+/**
+ * Whose system holds this money — named, with its provenance, right under the reference.
+ *
+ * ## What this replaces
+ *
+ * Nothing. That is the defect. "Provider reference" above renders a bare value with no provider
+ * name for every kind of transaction, and the only field in this whole file that prints a provider
+ * NAME reads `trace.billReconciliation.provider`, which is null unless the row is a bill.
+ *
+ * Meanwhile this screen sits inside a console whose tab is "9PSB Integration", whose inbound panel
+ * prints the words "9PSB reference" in front of every row, and whose section copy says "checked
+ * against 9PSB's own ledger". So an operator reading `ref_hdiVHC7gZAXNBBrWVihF` here concluded
+ * 9PSB — and was being invited to. An unlabelled value inherits the label of the frame around it.
+ *
+ * ## Why the confidence is shown and not hidden
+ *
+ * It would look tidier to print "9PSB" and stop. But `proven` and `declared` are different facts:
+ * one was read from a provider column on this row, the other is derived from how this build routes
+ * that kind of movement — true today, silently wrong the day a second provider is added, with
+ * nothing in the data to mark the old rows.
+ *
+ * On the one screen whose purpose is deciding whether to move money, that difference is the
+ * difference between checking and assuming. So `declared` is rendered visibly weaker than `proven`,
+ * `Unknown` is rendered as a real answer rather than a dash, and every case carries the sentence
+ * explaining how it was reached.
+ */
+function ProviderAttributionPanel({
+  attribution,
+}: {
+  attribution?: {
+    row: { rail: string; basis: string; confidence: string };
+    reference: { rail: string; basis: string; confidence: string };
+    conflict: string | null;
+  };
+}) {
+  /*
+   * Absent on a response from an older server. The panel disappears rather than rendering
+   * "Unknown", because "this build does not send it" and "the rail could not be established" are
+   * different things and only one of them is about the money.
+   */
+  if (!attribution) return null;
+
+  const { row, reference, conflict } = attribution;
+
+  const tone = (confidence: string) =>
+    confidence === "proven"
+      ? "text-foreground"
+      : confidence === "declared"
+        ? "text-warning"
+        : "text-muted-foreground";
+
+  const badge = (confidence: string) =>
+    confidence === "proven"
+      ? { label: "from stored data", cls: "bg-success/15 text-success" }
+      : confidence === "declared"
+        ? { label: "from this build's routing", cls: "bg-warning/15 text-warning" }
+        : { label: "not established", cls: "bg-muted text-muted-foreground" };
+
+  const rowBadge = badge(row.confidence);
+  const refBadge = badge(reference.confidence);
+
+  return (
+    <div className="pt-3 border-t border-border/60 space-y-3" data-testid="panel-provider-attribution">
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+        <div>
+          <p className="text-[11px] uppercase tracking-wide text-muted-foreground mb-1">
+            Provider holding this movement
+          </p>
+          <div className="flex items-center gap-2 flex-wrap">
+            <span
+              className={`text-sm font-semibold ${tone(row.confidence)}`}
+              data-testid="text-attributed-rail"
+            >
+              {row.rail}
+            </span>
+            <span className={`text-[10px] px-1.5 py-0.5 rounded ${rowBadge.cls}`}>
+              {rowBadge.label}
+            </span>
+          </div>
+          <p className="text-[11px] text-muted-foreground mt-1 leading-relaxed">{row.basis}</p>
+        </div>
+        <div>
+          <p className="text-[11px] uppercase tracking-wide text-muted-foreground mb-1">
+            What the reference's format suggests
+          </p>
+          <div className="flex items-center gap-2 flex-wrap">
+            <span className={`text-sm font-semibold ${tone(reference.confidence)}`}>
+              {reference.rail}
+            </span>
+            <span className={`text-[10px] px-1.5 py-0.5 rounded ${refBadge.cls}`}>
+              {refBadge.label}
+            </span>
+          </div>
+          <p className="text-[11px] text-muted-foreground mt-1 leading-relaxed">{reference.basis}</p>
+        </div>
+      </div>
+
+      {/*
+        Shown only when the row and its reference disagree, and it is the reason this panel has two
+        columns instead of one. A card row carrying `ref_…` agrees and this stays silent; a row
+        attributed to a bank rail carrying an issuer-shaped reference does not — and that is exactly
+        the moment to read rather than press a refund button.
+      */}
+      {conflict && (
+        <div
+          className="flex items-start gap-2 rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2"
+          data-testid="warn-attribution-conflict"
+        >
+          <AlertTriangle className="w-4 h-4 text-destructive shrink-0 mt-0.5" />
+          <p className="text-xs text-destructive leading-relaxed">{conflict}</p>
+        </div>
+      )}
+    </div>
+  );
+}
 
 function Field({ label, value }: { label: string; value: unknown }) {
   const text =
@@ -387,6 +515,8 @@ export default function TransactionTrace({
             <Field key={key} label={label} value={trace.ledger[key]} />
           ))}
         </div>
+
+        <ProviderAttributionPanel attribution={trace.providerAttribution} />
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-3 border-t border-border/60">
           <div>
             <p className="text-[11px] uppercase tracking-wide text-muted-foreground mb-1">Source wallet</p>

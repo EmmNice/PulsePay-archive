@@ -394,6 +394,11 @@ describe("the CSV export survives a dispute", () => {
     ledger: { id: 1, narration: 'Paid "Ada", Lagos', status: "completed" },
     counterparties: { fromWallet: { id: 9 }, toWallet: null },
     idempotency: [],
+    providerAttribution: {
+      row: { rail: "Unknown", basis: "fixture", confidence: "unknown" },
+      reference: { rail: "Unknown", basis: "fixture", confidence: "unknown" },
+      conflict: null,
+    },
     transfer: null,
     cardLeg: null,
     billReconciliation: null,
@@ -548,5 +553,115 @@ describe("only bills get a bill leg", () => {
      * refund its own bill panel, pointing at a provider reference that belongs to the debit.
      */
     expect(isBillTransaction("bill_refund")).toBe(false);
+  });
+});
+
+
+/**
+ * The card correlation is scoped to the customer, and the docblock is no longer aspirational.
+ *
+ * ## The bug
+ *
+ * `cardProviderReferenceFor`'s docblock said "matched by user, direction and time". The SQL matched
+ * on **time alone** — no user id, no direction, no amount — so `ORDER BY created_at DESC LIMIT 1`
+ * over a three-minute window returned the newest card transaction *anywhere on the platform*.
+ *
+ * On a quiet system that is almost always the right row, which is exactly why it survived review:
+ * it is wrong only under load, and only in a way that looks entirely plausible. The failure mode is
+ * the worst one this screen has available — an operator investigating customer A's card funding
+ * shown customer B's issuer reference, presented as evidence, on the page where the decision to
+ * refund gets made. The tool built to prevent a money mistake was manufacturing one.
+ */
+describe("the card provider reference belongs to the right customer", () => {
+  const fn = MODULE_CODE.slice(
+    MODULE_CODE.indexOf("async function cardProviderReferenceFor"),
+    MODULE_CODE.indexOf("export async function traceTransaction"),
+  );
+
+  it("was found, so the assertions below mean something", () => {
+    expect(fn.length).toBeGreaterThan(200);
+  });
+
+  it("scopes the correlation by user_id", () => {
+    expect(fn).toMatch(/ct\.user_id\s*=/);
+  });
+
+  it("refuses to correlate at all without a user id", () => {
+    // An unscoped match IS the bug, so the absence of a user must return nothing rather than widen.
+    expect(fn).toMatch(/if \(!ledger\.userId\) return NONE/);
+  });
+
+  it("keeps the window tight rather than compensating for the new scoping", () => {
+    /*
+     * Adding the user id makes a wider window tempting. It must stay narrow: two card operations by
+     * ONE customer inside 90 seconds are still ambiguous, and that residual ambiguity is only
+     * acceptable while it is small.
+     */
+    expect(fn).toMatch(/90_000/);
+  });
+
+  it("reads the issuer from virtual_cards rather than assuming one", () => {
+    /*
+     * `virtual_cards.provider` is a stored column, which is what lets `providerAttribution` call a
+     * card row's rail `proven` instead of `declared`.
+     */
+    expect(fn).toMatch(/LEFT JOIN virtual_cards/);
+    expect(fn).toMatch(/vc\.provider/);
+  });
+
+  it("returns a null provider as null, never as a default", () => {
+    // An empty provider column is a data gap to report, not a blank to fill with the usual vendor.
+    expect(fn).toMatch(/provider: hit\.provider \?\? null/);
+  });
+});
+
+/**
+ * The trace names the provider holding the money.
+ *
+ * This is the reported defect: the console printed "Provider reference" with a bare value and no
+ * provider name for every kind of row, while the page around it was branded 9PSB throughout — so a
+ * card issuer's reference read as a 9PSB one to whoever was deciding whether to refund it.
+ */
+describe("the trace states whose system holds the movement", () => {
+  it("returns an attribution with the row, the reference and any conflict", () => {
+    expect(MODULE_CODE).toMatch(/providerAttribution:/);
+    expect(MODULE_CODE).toMatch(/attributeRail\(/);
+    expect(MODULE_CODE).toMatch(/describeReference\(/);
+    expect(MODULE_CODE).toMatch(/attributionConflict\(/);
+  });
+
+  it("feeds attribution from STORED columns, not from the transaction type alone", () => {
+    /*
+     * The difference between `proven` and `declared`, and the reason this is worth the extra reads:
+     * every one of these is a column somebody wrote deliberately.
+     */
+    expect(MODULE_CODE).toMatch(/billProvider: ledger\.billProvider/);
+    expect(MODULE_CODE).toMatch(/cardProvider: cardIssuer/);
+    expect(MODULE_CODE).toMatch(/fundingAccountProvider/);
+  });
+
+  it("reads the funding account's provider by user, exactly, with no time window", () => {
+    /*
+     * `virtual_accounts` is keyed by user and its `provider` column is NOT NULL. Two exact hops —
+     * credited wallet to owner, owner to account — so unlike the card leg there is no correlation
+     * and no ambiguity to concede.
+     */
+    const block = MODULE_CODE.slice(
+      MODULE_CODE.indexOf("let fundingAccountProvider"),
+      MODULE_CODE.indexOf("const keys = correlationKeys"),
+    );
+    expect(block).toMatch(/eq\(virtualAccounts\.userId, ownerId\)/);
+    expect(block).not.toMatch(/BETWEEN|90_000/);
+  });
+
+  it("still cannot write anything — attribution is derived, never persisted", () => {
+    /*
+     * The module-level guarantee this file opens with. Attribution was deliberately NOT implemented
+     * as a new `transactions.provider` column: the ledger is written from a dozen places, and a
+     * column only some of them populate reads as authoritative while being blank for whole classes
+     * of row. See `providerAttribution.ts`.
+     */
+    const block = MODULE_CODE.slice(MODULE_CODE.indexOf("providerAttribution:"));
+    expect(block.slice(0, 900)).not.toMatch(/\.insert\(|\.update\(|\.delete\(/);
   });
 });
