@@ -102,7 +102,22 @@ describe('the money step-up prompts biometrics first, then falls back', () => {
   });
 
   it('offers "try again" only when there is a credential to retry', () => {
-    expect(STEP_UP).toContain("const showRetry = biometricScope && biometric.state === 'failed';");
+    // Gated on `biometricEnabled` (scope AND handler both supplied) — the same condition that
+    // decides whether the step-up biometric runs at all, so a bare PIN pad shows no retry either.
+    expect(STEP_UP).toContain("const showRetry = biometricEnabled && biometric.state === 'failed';");
+  });
+
+  it('only auto-fires the step-up biometric when the prompt supplied a scope AND a handler', () => {
+    /*
+     * The reported "fingerprint keeps appearing on Home" bug. PinStepUp is a reusable PIN pad;
+     * the card gate renders it as a plain keypad with neither prop. useTxnBiometricStepUp defaults
+     * enabled:true, so without this guard the bare gate auto-fired the OS sheet on mount — and the
+     * remount-on-departure of the Cards subtree re-fired it behind the Home screen. Gating the
+     * hook on both props makes a keypad-only prompt exactly that: keypad only.
+     */
+    expect(STEP_UP).toContain("const biometricEnabled = !!biometricScope && !!onBiometricAuthorized;");
+    const call = STEP_UP.slice(STEP_UP.indexOf("useTxnBiometricStepUp("));
+    expect(call.slice(0, call.indexOf(");") + 1)).toContain("enabled: biometricEnabled");
   });
 });
 

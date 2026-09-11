@@ -221,13 +221,33 @@ export function PinStepUp({
    */
   const { pin, setPin } = usePinDigits({ busy: loading, error });
 
+  /*
+   * ── THE BIOMETRIC ONLY FIRES WHEN THIS PROMPT ACTUALLY OPTED IN ──────────────
+   *
+   * This is a reusable PIN pad. Most callers use it as a transaction step-up and pass BOTH a
+   * `biometricScope` and an `onBiometricAuthorized` handler — for those, Face ID / fingerprint
+   * is offered automatically, as designed. But some callers render it as a plain PIN pad with
+   * neither prop: the card-section gate (`SectionPinGate`), and a few vault/card prompts. For
+   * those it must be keypad-only, which is exactly what this component's own prop docs promise
+   * ("Omitted entirely means … keypad only").
+   *
+   * `useTxnBiometricStepUp` defaults `enabled` to true, so without this guard it auto-fired the
+   * transaction biometric on mount for the gate too. Because the Cards subtree is force-remounted
+   * every time the customer LEAVES the section (see useScreenInstance), that fresh mount re-fired
+   * the sheet behind the Home screen — the reported "fingerprint keeps appearing on Home" bug.
+   * Gating on the two props the step-up actually needs makes the prompt fire only where a caller
+   * genuinely wired biometric approval, and never on the bare PIN gate. `CheckoutSheet` gates the
+   * same hook the same way.
+   */
+  const biometricEnabled = !!biometricScope && !!onBiometricAuthorized;
   const biometric = useTxnBiometricStepUp(
     biometricScope ?? 'transfer',
     title !== 'Confirm with your transaction PIN' ? title : summary,
     onBiometricAuthorized,
+    { enabled: biometricEnabled },
   );
 
-  const showRetry = biometricScope && biometric.state === 'failed';
+  const showRetry = biometricEnabled && biometric.state === 'failed';
 
   /*
    * ── ONE SET OF PARTS, TWO LAYOUTS ───────────────────────────────────────────

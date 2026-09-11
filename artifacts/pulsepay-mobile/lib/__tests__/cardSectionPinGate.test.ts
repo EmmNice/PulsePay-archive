@@ -40,6 +40,7 @@ const codeOnly = (text: string) =>
 
 const GATE = codeOnly(read('components/SectionPinGate.tsx'));
 const TAB = codeOnly(read('app/(tabs)/cards.tsx'));
+const PIN_STEP_UP = codeOnly(read('components/PinStepUp.tsx'));
 
 describe('the Cards tab is behind the gate', () => {
   it('wraps the whole screen, not one panel inside it', () => {
@@ -317,6 +318,36 @@ describe('the card section never raises an unbidden biometric sheet', () => {
     expect(GATE).toContain('<PinStepUp');
     expect(GATE).not.toMatch(/useCardSession\(\)[\s\S]{0,40}insideSection/);
     expect(SESSION).toContain('const insideSection = isCardSectionRoute(pathname);');
+  });
+
+  /*
+   * ── The real cause the earlier fix missed ────────────────────────────────────
+   *
+   * The gate stopped auto-prompting, but the PIN pad it renders — `PinStepUp` — did not. PinStepUp
+   * runs `useTxnBiometricStepUp`, which auto-fires the transaction biometric on mount, and its
+   * `enabled` flag defaults to true. So the bare card-gate PIN pad still summoned the OS sheet, and
+   * because the Cards subtree is force-remounted whenever the customer leaves the section, the fresh
+   * PinStepUp re-fired the sheet behind Home — the exact "fingerprint keeps showing on Home" report.
+   *
+   * The fix: the step-up biometric only runs when the prompt genuinely opted in, i.e. it was given
+   * BOTH a scope and an authorized-callback. The card gate supplies neither, so it is keypad-only.
+   */
+  it('renders the PIN pad WITHOUT a biometric scope, so no transaction step-up applies', () => {
+    // Find the gate's <PinStepUp …/> element and assert it passes no biometricScope/handler.
+    const at = GATE.indexOf('<PinStepUp');
+    const element = GATE.slice(at, GATE.indexOf('/>', at) + 2);
+    expect(element).not.toContain('biometricScope');
+    expect(element).not.toContain('onBiometricAuthorized');
+  });
+
+  it('PinStepUp only auto-fires the biometric when a scope AND a handler were supplied', () => {
+    // The guard that makes a bare PIN pad (the gate) keypad-only. Without it, useTxnBiometricStepUp
+    // defaults enabled:true and throws the OS sheet on mount for every PinStepUp everywhere.
+    expect(PIN_STEP_UP).toContain('!!biometricScope && !!onBiometricAuthorized');
+    // The hook call must carry that enabled flag.
+    const call = PIN_STEP_UP.slice(PIN_STEP_UP.indexOf('useTxnBiometricStepUp('));
+    const args = call.slice(0, call.indexOf(');') + 1);
+    expect(args).toContain('enabled:');
   });
 });
 
