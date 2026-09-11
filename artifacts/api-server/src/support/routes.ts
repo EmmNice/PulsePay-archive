@@ -2,6 +2,7 @@ import type { Express, RequestHandler } from "express";
 import { and, eq, notInArray, sql } from "drizzle-orm";
 
 import { AIService } from "../ai/index.js";
+import { attributeLedgerRow } from "../admin/attributeLedger.js";
 import { db, executeRows } from "../db.js";
 import { supportTicketAttachments, supportTickets, transactions, users } from "@workspace/db";
 import { activeEmailProviderName, inboundEmailEnabled } from "../email/send.js";
@@ -697,6 +698,24 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
           lastRequeryAt: (tx as any).lastRequeryAt ?? null,
           requeryAttempts: (tx as any).requeryAttempts ?? null,
           createdAt: tx.createdAt,
+          /*
+           * ── WHICH PROVIDER HOLDS THIS, FOR THE AGENT WORKING THE CASE ─────
+           *
+           * The same computation the transaction trace uses, from the same module, because an agent
+           * about to tell a customer "we're checking with the provider" needs to know WHICH — and
+           * the reported confusion was reading a card issuer's reference inside a 9PSB-branded
+           * screen and concluding 9PSB.
+           *
+           * Called rather than reimplemented: two places deciding which rail a movement is on drift
+           * apart the first time either is touched, and support and finance disagreeing about that
+           * on the same transaction is how a customer gets two different answers.
+           *
+           * Guarded, because attribution is a nicety on this screen and the case notes are not. A
+           * failed supporting read must not take out the ticket a customer is waiting on.
+           */
+          providerAttribution: await attributeLedgerRow(tx, {
+            knownOwnerId: ticket.userId,
+          }).catch(() => null),
         };
       }
     }
@@ -1220,9 +1239,43 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
       return;
     }
 
-    const transactionId = Number(req.body?.transactionId);
+    /*
+     * ── BY REFERENCE, OR BY ID ──────────────────────────────────────────────
+     *
+     * `reference` is what the console now sends: the agent types the reference the customer quoted,
+     * and no list of that customer's other payments is rendered anywhere. That was the correction —
+     * *"don't add other of the customer's transactions, only that ticket's details"* — and typing a
+     * reference is a stronger guarantee than a browsable list that happens to be closed by default.
+     *
+     * `transactionId` is kept because the transaction trace and Customer 360 legitimately hand over
+     * an id they are already looking at, and because a ticket raised FROM a transaction arrives
+     * pre-attached by id through the same service. Both paths end at the same ownership check.
+     *
+     * Resolution is scoped to this customer's own wallets in SQL — see
+     * `TicketService.findTransactionByReference`. So an unknown reference and another customer's
+     * reference are the same answer, which is what stops this being a way to test whether a
+     * reference exists.
+     */
+    const rawReference = typeof req.body?.reference === "string" ? req.body.reference.trim() : "";
+    let transactionId = Number(req.body?.transactionId);
+
+    if (rawReference !== "") {
+      const resolved = await TicketService.findTransactionByReference(ticket.userId, rawReference);
+      if (!resolved) {
+        /*
+         * Deliberately the same 404 wording the ownership failure below uses. "No such reference" and
+         * "not this customer's" must be indistinguishable, or the difference becomes a probe.
+         */
+        res.status(404).json({
+          message: "That reference was not found on this customer's account.",
+        });
+        return;
+      }
+      transactionId = resolved;
+    }
+
     if (!Number.isFinite(transactionId) || transactionId <= 0) {
-      res.status(400).json({ message: "Choose a transaction to attach." });
+      res.status(400).json({ message: "Enter the transaction reference to attach." });
       return;
     }
 
