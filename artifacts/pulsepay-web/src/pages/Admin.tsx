@@ -6940,10 +6940,12 @@ export default function Admin() {
                     <div>
                       <label className="text-micro font-bold text-muted-foreground uppercase">Token Fee (₦)</label>
                       <input type="number" value={tierForm.tokenFee} onChange={e => setTierForm(f => ({ ...f, tokenFee: e.target.value }))} placeholder="25" className="w-full mt-1 h-9 rounded-lg border border-input bg-background px-3 text-sm focus:outline-none focus:ring-2 focus:ring-ring/40" />
+                      <p className="text-micro text-muted-foreground mt-1">The reduced fee charged when a customer redeems a free-transfer token. It's PulsePay's break-even price — the 9PSB gateway cost plus stamp duty with zero margin — so a redeemed token never puts the platform underwater.</p>
                     </div>
                     <div>
                       <label className="text-micro font-bold text-muted-foreground uppercase">Sort Order</label>
                       <input type="number" value={tierForm.sortOrder} onChange={e => setTierForm(f => ({ ...f, sortOrder: e.target.value }))} className="w-full mt-1 h-9 rounded-lg border border-input bg-background px-3 text-sm focus:outline-none focus:ring-2 focus:ring-ring/40" />
+                      <p className="text-micro text-muted-foreground mt-1">The position this tier shows in the list (lowest number first). It only affects ordering/display, not which tier a transfer falls into — that's decided by the amount range.</p>
                     </div>
                   </div>
                   <div className="flex items-center gap-2 mt-3">

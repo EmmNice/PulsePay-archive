@@ -497,6 +497,7 @@ import * as feeWaterfall from "../cards/feeWaterfall";
 import * as cardFx from "../cards/fx";
 import { CARD_WITHDRAWAL_MINIMUM_USD } from "../cards/providerConstants.js";
 import { reverseCardTransaction } from "../cards/reversal";
+import { refundCardTransactionToCard } from "../cards/cardRefund";
 import * as cardWithdrawal from "../cards/withdrawal";
 import * as cardWithdrawalReconciler from "../cards/withdrawalReconciler";
 /* The pure matching rules, shared with the reconciler so the diagnostic cannot contradict it. */
@@ -15267,6 +15268,78 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
       res.status(status).json({ message: e.message || "Something went wrong. Please try again." });
     }
   });
+
+  /**
+   * POST /api/admin/card-transactions/:id/refund-to-card — refund a card charge back onto the CARD.
+   *
+   * The counterpart to `/reverse` (which credits the wallet). This instructs the issuer (Swerv) to
+   * credit the card itself, so the money the customer spent is restored where they spent it and the
+   * refund is actually received and reflected by the provider — not merely mirrored on our side.
+   * Finance-admin only; the primitive claims the original charge so it can be refunded exactly once
+   * and only records success once the issuer confirms. See cards/cardRefund.ts.
+   */
+  app.post(
+    "/api/admin/card-transactions/:id/refund-to-card",
+    isAuthenticated,
+    isAdminMiddleware,
+    isFinanceAdminMiddleware,
+    async (req: any, res) => {
+      try {
+        const { id } = req.params;
+        const reason = String(req.body?.reason ?? "").trim();
+        if (!reason) { res.status(400).json({ message: "Refund reason is required." }); return; }
+        const adminId = getUserId(req);
+
+        const result = await refundCardTransactionToCard({ txId: parseInt(id), adminId, reason });
+        if (!result.ok) {
+          switch (result.failure.code) {
+            case "NOT_FOUND":
+              res.status(404).json({ message: "Card transaction not found." });
+              return;
+            case "NOT_REFUNDABLE":
+              res.status(400).json({ message: "Only a card DEBIT or FEE can be refunded to the card." });
+              return;
+            case "ALREADY_REVERSED":
+              res.status(409).json({ message: "This charge has already been refunded or reversed." });
+              return;
+            case "CARD_NOT_FOUND":
+              res.status(404).json({ message: "The card for this transaction was not found." });
+              return;
+            case "CARD_NOT_ACTIVE":
+              res
+                .status(409)
+                .json({ message: "This card is terminated and cannot receive a refund. Use a wallet reversal instead." });
+              return;
+            case "PROVIDER_FAILED":
+              res.status(502).json({
+                code: "PROVIDER_FAILED",
+                message: `The card provider did not confirm the refund, so nothing was credited: ${result.failure.message}`,
+              });
+              return;
+          }
+        }
+
+        await auditLog(req, "CARD_REFUND_TO_CARD", "card_transaction", id, {
+          amount: result.amount,
+          currency: result.currency,
+          providerTransactionId: result.providerTransactionId,
+          reason,
+          adminId,
+        });
+        await logCardAdminView(req, result.userId, `refund of card tx #${id} to card: ${reason}`);
+
+        res.json({
+          success: true,
+          amount: result.amount,
+          currency: result.currency,
+          providerTransactionId: result.providerTransactionId,
+          message: `${result.currency === "USD" ? "$" : "₦"}${result.amount.toLocaleString("en-NG")} refunded to the card at the provider.`,
+        });
+      } catch (e: any) {
+        internalError(res, e, "Something went wrong. Please try again.");
+      }
+    },
+  );
 
   // ── Vault Routes ────────────────────────────────────────────────────────────
 
