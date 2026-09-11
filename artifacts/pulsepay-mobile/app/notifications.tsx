@@ -19,6 +19,7 @@ import { useColors } from '@/hooks/useColors';
 import { ScreenHeader } from '@/components/ScreenHeader';
 import { useScreenLayout } from '@/hooks/useScreenLayout';
 import { api } from '@/lib/api';
+import { useManualRefresh } from '@/lib/useManualRefresh';
 import { formatRelativeTime } from '@/lib/time';
 import { useScreenInstance } from '@/hooks/useScreenInstance';
 import {
@@ -73,11 +74,14 @@ function NotificationsScreen() {
   const qc = useQueryClient();
   const [filter, setFilter] = useState<Filter>('all');
 
-  const { data, isLoading, isError, refetch, isRefetching } = useQuery({
+  const { data, isLoading, isError, refetch } = useQuery({
     queryKey: NOTIFICATIONS_KEY,
     queryFn: () => api.get<InboxNotification[]>('/api/notifications'),
     retry: 1,
   });
+
+  /* The spinner belongs to the pull, not to the 15-second poll. See `lib/useManualRefresh.ts`. */
+  const manual = useManualRefresh(refetch);
 
   const items = useMemo(() => data ?? [], [data]);
   const unread = unreadCount(items);
@@ -261,8 +265,8 @@ function NotificationsScreen() {
           data={visible}
           keyExtractor={(n) => String(n.id)}
           contentContainerStyle={[styles.list, { paddingBottom: bottomPad + 24 }]}
-          onRefresh={refetch}
-          refreshing={isRefetching}
+          onRefresh={manual.onRefresh}
+          refreshing={manual.refreshing}
           ItemSeparatorComponent={() => (
             <View style={[styles.sep, { backgroundColor: colors.border }]} />
           )}

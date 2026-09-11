@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Linking, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { router } from 'expo-router';
 import { resolveBannerDestination } from '@/lib/bannerDestinations';
+import { bannerQuerySpec } from '@/lib/dashboardQueries';
 import { Image } from 'expo-image';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '@/lib/api';
@@ -74,14 +75,23 @@ export const PromoBanner = React.memo(function PromoBanner({
    * simply does not render — it must never show an error or a spinner where a
    * promo would be, and must never block the rest of the dashboard.
    */
+  /*
+   * Key, path and staleness all come from the shared spec — see `bannerQuerySpec`.
+   *
+   * They were written out here, and the Home screen wrote its own copy so its paint gate could
+   * reserve this component's slot in the skeleton. Two hand-maintained copies of one cache entry:
+   * a divergence in either would give the screen and the component separate query entries, so the
+   * screen would hold space based on one request while this drew from another.
+   *
+   * Still keyed on the PLACEMENT, so the support notice and the home carousel do not share an entry
+   * and overwrite each other's payload.
+   */
+  const spec = bannerQuerySpec(placement);
   const { data, isPending } = useQuery({
-    // Keyed on the placement, so the support notice and the home carousel do not
-    // share a cache entry and overwrite each other's payload.
-    queryKey: ['active-banners', placement],
-    queryFn: () =>
-      api.get<AppBanner[]>(`/api/marketing/active-banners?placement=${placement}`),
-    staleTime: 60_000,
-    retry: false,
+    queryKey: [...spec.key],
+    queryFn: () => api.get<AppBanner[]>(spec.path),
+    staleTime: spec.staleTime,
+    retry: spec.retry,
   });
 
   const banners = data ?? [];

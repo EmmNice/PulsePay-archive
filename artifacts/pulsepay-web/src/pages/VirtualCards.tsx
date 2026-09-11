@@ -505,14 +505,14 @@ function BillingAddressPanel({ line, postalCode }: { line: string; postalCode: s
     >
       <div className="flex items-center gap-2">
         <MapPin className="w-4 h-4 text-muted-foreground" />
-        <p className="text-sm font-medium text-foreground">Billing address for this card</p>
+        <p className="text-sm font-medium text-foreground">Billing address for dollar payments</p>
       </div>
       <CopyableRow label="Address" value={line} testId="billing-address-line" />
       <CopyableRow label="Postal Code (ZIP)" value={postalCode} testId="billing-address-zip" />
       <p className="text-xs text-muted-foreground">
         When a website asks for a billing address, use the address above — not your home
-        address. It is the address registered to this card, and payments are declined when
-        it does not match.
+        address. This is the billing address we hold for your dollar cards, and foreign
+        payments are declined when the address does not match.
       </p>
     </div>
   );
@@ -1104,10 +1104,15 @@ export default function VirtualCards() {
   const [pinAttemptsLeft, setPinAttemptsLeft] = useState<number | null>(null);
   const [showDetails, setShowDetails] = useState(false);
   /*
-   * `billingAddress` is the address the ISSUER holds for the card — a US address for a
-   * USD card, not the customer's. Foreign merchants AVS-check the checkout form against
-   * it, so a customer who is never shown it enters their home address and is declined.
-   * Absent whenever the issuer supplied no usable one; never partially filled.
+   * `billingAddress` is the US address our issuer holds for the DOLLAR card programme — one
+   * address for the whole programme, not one per card, and not the customer's own. Foreign
+   * merchants AVS-check the checkout form against it, so a customer who is never shown it
+   * enters their home address and is declined.
+   *
+   * Absent whenever the issuer supplied no usable one, and now also absent for every naira
+   * card: the reveal route withholds it for NGN because a domestic card meets no AVS check,
+   * and this panel was previously telling Verve holders their payments depended on a Wyoming
+   * address. Never partially filled.
    */
   const [revealedCard, setRevealedCard] = useState<{
     fullCardNumber: string;

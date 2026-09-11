@@ -36,6 +36,23 @@ export interface RawAutoFundSchedule {
   cancelledReason: string | null;
 }
 
+/**
+ * A schedule that has ENDED, as `stoppedSchedule` on the same response.
+ *
+ * A separate shape from `RawAutoFundSchedule` on purpose, and a smaller one. It carries no `id` and
+ * no `status`: `cancelled` is terminal, so there is nothing to pause, resume or edit, and a type
+ * that could reach those call sites would eventually be passed to one.
+ */
+export interface RawStoppedAutoFund {
+  amountKobo: number;
+  frequency: string;
+  executionDay: number | null;
+  executionHour: number;
+  executionMinute: number;
+  cancelledReason: string | null;
+  stoppedAt: string | null;
+}
+
 /** One attempt at one date. Immutable on the server; read-only here. */
 export interface RawAutoFundOccurrence {
   id: number;
@@ -58,6 +75,33 @@ export interface AutoFundSchedule {
   status: AutoFundStatus;
   nextRunAt: Date | null;
   endDate: Date | null;
+}
+
+/**
+ * Why a schedule ended.
+ *
+ * `unknown` is a real member, not a fallback for tidiness. Two of these reasons are written by the
+ * platform and two by the customer, and the copy for each is a different sentence — so an
+ * unrecognised value must not be silently rendered as one of the four we do recognise. It gets its
+ * own honest sentence instead. Same argument as provider attribution on the admin side: guessing is
+ * worse than admitting.
+ */
+export type AutoFundStopReason =
+  | 'vault_cancelled'
+  | 'vault_completed'
+  | 'past_end_date'
+  | 'customer'
+  | 'unknown';
+
+export interface StoppedAutoFund {
+  /** Naira. What the schedule was moving while it ran. */
+  amount: number;
+  frequency: AutoFundFrequency;
+  executionDay: number | null;
+  executionHour: number;
+  executionMinute: number;
+  reason: AutoFundStopReason;
+  stoppedAt: Date | null;
 }
 
 export interface AutoFundOccurrence {
@@ -109,6 +153,79 @@ export function toAutoFundSchedule(raw: RawAutoFundSchedule | null): AutoFundSch
     nextRunAt: toDate(raw.nextRunAt),
     endDate: toDate(raw.endDate),
   };
+}
+
+function toStopReason(value: string | null | undefined): AutoFundStopReason {
+  switch (value) {
+    case 'vault_cancelled':
+    case 'vault_completed':
+    case 'past_end_date':
+    case 'customer':
+      return value;
+    default:
+      return 'unknown';
+  }
+}
+
+export function toStoppedAutoFund(raw: RawStoppedAutoFund | null | undefined): StoppedAutoFund | null {
+  if (!raw) return null;
+  return {
+    amount: koboToNaira(raw.amountKobo),
+    frequency: toFrequency(raw.frequency),
+    executionDay: raw.executionDay,
+    executionHour: raw.executionHour,
+    executionMinute: raw.executionMinute ?? 0,
+    reason: toStopReason(raw.cancelledReason),
+    stoppedAt: toDate(raw.stoppedAt),
+  };
+}
+
+/**
+ * Why the schedule is no longer running, in the platform's own voice.
+ *
+ * ## Why the two halves are worded differently
+ *
+ * `vault_cancelled` and `vault_completed` are OUR decisions — the platform ended a standing
+ * instruction as a side effect of something else. Those say "We stopped this", first person, because
+ * naming the actor is the difference between an explanation and a shrug. `customer` and
+ * `past_end_date` are the customer's own doing, so they are stated as fact without an actor
+ * ("You stopped this" / "This reached the end date you set") — telling somebody *we* ended a thing
+ * they ended themselves would read as us taking their decision away.
+ *
+ * Every branch also says what did NOT happen: no money is moving. That is the question behind the
+ * complaint — a customer who cannot tell "stopped" from "still running" is budgeting around debits
+ * that ended.
+ */
+export function stoppedReasonSentence(stopped: StoppedAutoFund): string {
+  switch (stopped.reason) {
+    case 'vault_cancelled':
+      return 'We stopped this when the vault was closed. Nothing is moving into it now.';
+    case 'vault_completed':
+      return 'We stopped this once the vault reached its target. Nothing more is moving into it.';
+    case 'past_end_date':
+      return 'This reached the end date you set, so it finished. Nothing is moving into the vault now.';
+    case 'customer':
+      return 'You stopped this. Nothing is moving into the vault now.';
+    default:
+      /*
+       * No invented cause. An unrecognised reason still gets the fact that matters — it ended, and
+       * no money is moving — rather than being dressed up as one of the four sentences above.
+       */
+      return 'This is no longer running. Nothing is moving into the vault now.';
+  }
+}
+
+/** What it used to do, past tense, so the stopped card is not read as a live instruction. */
+export function stoppedCadenceSentence(
+  stopped: StoppedAutoFund,
+  formatMoney: (n: number) => string,
+): string {
+  return `Was moving ${formatMoney(stopped.amount)} ${cadenceSentence(
+    stopped.frequency,
+    stopped.executionDay,
+    stopped.executionHour,
+    stopped.executionMinute,
+  ).toLowerCase()}`;
 }
 
 export function toAutoFundOccurrences(raw: unknown): AutoFundOccurrence[] {

@@ -14,6 +14,7 @@ import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
 import { useScreenLayout } from '@/hooks/useScreenLayout';
 import { api, formatNaira } from '@/lib/api';
+import { useManualRefresh } from '@/lib/useManualRefresh';
 import { categoryVisual, formatPercentage } from '@/lib/transactionsLogic';
 import {
   currentLagosMonth,
@@ -144,6 +145,9 @@ function MoneyScreen() {
     placeholderData: (prev) => prev,
   });
 
+  /* The spinner belongs to the pull, not to the 15-second poll. See `lib/useManualRefresh.ts`. */
+  const manual = useManualRefresh(summaryQ.refetch);
+
   const summary = summaryQ.data;
   const categories = summary?.categoryBreakdown ?? [];
   const excluded = (summary?.excluded?.unsettled ?? 0) + (summary?.excluded?.internal ?? 0);
@@ -162,10 +166,8 @@ function MoneyScreen() {
       contentContainerStyle={[styles.content, { paddingTop: topPad + 20, paddingBottom: tabBarClearance }]}
       refreshControl={
         <RefreshControl
-          refreshing={summaryQ.isRefetching}
-          onRefresh={() => {
-            void summaryQ.refetch();
-          }}
+          refreshing={manual.refreshing}
+          onRefresh={manual.onRefresh}
           tintColor={colors.primary}
         />
       }
@@ -219,11 +221,26 @@ function MoneyScreen() {
             {summary?.periodLabel ?? monthNameFor(month)}
           </Text>
           {/*
-            A quiet marker while the next month's figures are in flight. `placeholderData`
-            keeps the previous month's numbers on screen, so without this the customer would
-            see September's totals under an October heading for a moment.
+            ── A MARKER FOR A MONTH CHANGE, NOT FOR ANY FETCH ──────────────────
+            
+            A quiet marker while the next month's figures are in flight. `placeholderData` keeps the
+            previous month's numbers on screen, so without something here the customer would see
+            September's totals under an October heading for a moment.
+            
+            The condition was `isFetching && !isLoading`, which is true for EVERY refetch of loaded
+            data — including the 15-second background poll. So a spinner appeared at the top of this
+            screen four times a minute while somebody was reading it, saying "something is loading"
+            when nothing the customer could see was changing. That is the reported *"the app is
+            refreshing automatically"*, and the fix is the same one as the pull-to-refresh spinners:
+            report the thing the marker actually means.
+            
+            What it means is "the figures below belong to a different month from the heading". That
+            is a comparison, not a fetch state: `summary.month` is the window the SERVER answered
+            for, `monthParam` is the one now requested. They differ only between a month tap and its
+            response — which is exactly, and only, when this should be visible. A background poll
+            re-requests the same month, so the two agree throughout and nothing appears.
           */}
-          {summaryQ.isFetching && !summaryQ.isLoading ? (
+          {summary && summary.month !== null && summary.month !== monthParam ? (
             <ActivityIndicator size="small" color={colors.mutedForeground} />
           ) : null}
         </View>

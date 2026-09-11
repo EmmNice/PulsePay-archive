@@ -39,6 +39,7 @@ import {
 } from '@/lib/transactionsLogic';
 import type { Transaction, Wallet } from '@/lib/types';
 import { useScreenInstance } from '@/hooks/useScreenInstance';
+import { useManualRefresh } from '@/lib/useManualRefresh';
 
 const MONTHS = [
   'January', 'February', 'March', 'April', 'May', 'June',
@@ -71,6 +72,15 @@ function TransactionsScreen() {
     queryFn: () => api.get<Transaction[]>('/api/transactions'),
     retry: 1,
   });
+
+  /*
+   * The spinner belongs to the pull, not to the 15-second poll. See `lib/useManualRefresh.ts`.
+   *
+   * Both queries, because the running balance on every row is computed against the WALLET — a
+   * refresh that reloaded the transactions and left the wallet stale would redraw the list against
+   * an old balance.
+   */
+  const manual = useManualRefresh(txQ.refetch, walletQ.refetch);
 
   const myWalletId = walletQ.data?.id ?? null;
   const all = useMemo(() => txQ.data ?? [], [txQ.data]);
@@ -137,8 +147,8 @@ function TransactionsScreen() {
         data={filtered}
         keyExtractor={(t) => String(t.id)}
         contentContainerStyle={[styles.list, { paddingBottom: bottomPad + 24 }]}
-        onRefresh={txQ.refetch}
-        refreshing={txQ.isRefetching}
+        onRefresh={manual.onRefresh}
+        refreshing={manual.refreshing}
         ListHeaderComponent={
           <View style={styles.headerBlock}>
             {/* Month navigator */}

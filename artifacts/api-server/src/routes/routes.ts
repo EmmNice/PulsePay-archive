@@ -12619,13 +12619,43 @@ export async function registerRoutes(
       }
 
       let cvvVal: string | null = null;
-      // The issuer's billing address for the card, which a foreign merchant AVS-checks
-      // against whatever the customer types at checkout. For a Swerv USD card this is
-      // a US address Swerv assigns — NOT the cardholder's Nigerian address — so a
-      // customer who is not shown it will enter their own and be declined.
-      //
-      // It comes from the same live read as the CVV, so it costs no extra call and
-      // needs no column. Absent is a normal answer and stays absent.
+      /*
+       * The billing address a FOREIGN merchant AVS-checks against whatever the customer types at
+       * checkout. It is a US address our card issuer holds for the dollar card programme — NOT the
+       * cardholder's Nigerian address — so a customer who is not shown it will enter their own and
+       * be declined.
+       *
+       * It comes from the same live read as the CVV, so it costs no extra call and needs no column.
+       * Absent is a normal answer and stays absent.
+       *
+       * ── WHY THIS IS GATED ON CURRENCY ────────────────────────────────────────────────────────
+       *
+       * Reported repeatedly, and this is the actual defect: a naira card was showing a Wyoming
+       * billing address, under a note telling the customer their payments would be declined if they
+       * did not use it.
+       *
+       * The cause was never a wrong value. It was an ungated one. The address is returned on EVERY
+       * card object our issuer sends — naira cards included — and `readBillingAddress` gates only on
+       * street and postal code being non-empty, which they always are. The commit that introduced
+       * this said "the billing address registered to a USD card" in its own subject line, but the
+       * USD part was a description of the intent and never a condition in the code, so the field
+       * shipped on all currencies from the first day.
+       *
+       * Two separate falsehoods came out of that, and each is worse than showing nothing:
+       *
+       *   1. A domestic Verve card is used on Nigerian rails. There is no AVS step in that flow at
+       *      all, so the sentence "payments are declined when it does not match" describes a check
+       *      that does not exist. It is advice about a mechanism the card never meets.
+       *   2. Merchants and banks DO ask a naira cardholder for their address. Handing them one in
+       *      Cheyenne, Wyoming and calling it their card's registered address invites them to type
+       *      it into a form where their real address belongs.
+       *
+       * So: naira cards get no address, and the clients already render on presence, which means
+       * withholding it here removes the row and the note together. NGN is the value tested rather
+       * than USD being the value allowed, deliberately — a future third currency is far more likely
+       * to be a foreign one that genuinely needs AVS, and defaulting an unknown currency to "no
+       * address" would silently break it the way this silently broke naira.
+       */
       let billingAddress: CardBillingAddress | null = null;
       try {
         // Live cards only: ask the issuer. Mock cards have no issuer to ask.
@@ -12637,7 +12667,7 @@ export async function registerRoutes(
           (card as any).provider ?? null,
         );
         cvvVal = (live as any)?.cvv ?? null;
-        billingAddress = live?.billingAddress ?? null;
+        billingAddress = card.currency === "NGN" ? null : (live?.billingAddress ?? null);
       } catch {
         cvvVal = null;
         billingAddress = null;
@@ -16377,7 +16407,86 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
         .orderBy(desc(vaultAutoFundOccurrences.scheduledFor))
         .limit(30);
 
-      res.json({ schedule: schedule ?? null, occurrences });
+      /*
+       * ── THE SCHEDULE THAT WAS STOPPED ─────────────────────────────────────────────────────────
+       *
+       * Reported: *"my vault auto save cancelled"* — and then the screen said the customer had never
+       * set one up. That is what this block fixes, and the fix is on the SERVER because the client
+       * could not have known: the read above filters cancelled rows out, so a schedule this platform
+       * stopped by itself left no trace in the response at all. The mobile screen was rendering the
+       * only thing it had been given — an absence — as "Move a set amount into this vault on a
+       * schedule", which reads as *there has never been one here*.
+       *
+       * Three specific reasons this is not a cosmetic difference:
+       *
+       *   1. Two of the four cancellation reasons are OURS, not the customer's. `vault_cancelled`
+       *      and `vault_completed` are written by the platform inside another transaction — closing
+       *      a vault stops its funding as a side effect. A customer whose standing instruction was
+       *      ended by a decision they did not make must be told, and told why. Presenting it as
+       *      "never set up" is not a missing feature, it is the wrong fact.
+       *   2. `cancelled` is TERMINAL. There is no resume. So this is not a transient inconsistency
+       *      that the next poll corrects — without this block the schedule is gone from the screen
+       *      permanently, and the customer's own memory is the only remaining record of it.
+       *   3. It is money. The whole point of the schedule was a recurring debit; a customer who
+       *      believes it is still running is budgeting around transfers that stopped weeks ago.
+       *
+       * ## Only when there is no live schedule
+       *
+       * A vault can accumulate any number of cancelled rows — the partial unique index deliberately
+       * allows that, so history survives and a new schedule is not blocked. But once a live one
+       * exists it is the answer, and a stale "we stopped your old one" beside it would be noise
+       * about a decision already superseded. So this is the tail of the empty case, not an extra
+       * field on the full one, and the client's `schedule` handling is untouched.
+       *
+       * ## Deliberately not the whole row
+       *
+       * No `id`, and no `status`. The pause, resume and edit routes all refuse a cancelled schedule,
+       * so an id here would be an identifier for actions that cannot succeed — the client would be
+       * one hopeful `onPress` away from a 409. What IS sent is what the customer reads: the cadence
+       * they configured, why it ended, and when. `stoppedAt` is `updatedAt` because a cancelled row
+       * is never written again: the worker claims only `active`, `deactivateSchedulesForVault`
+       * matches only `<> cancelled`, and the one path that does touch a cancelled row —
+       * `reinstateSchedulesForVault`, when a withdrawal is cancelled — moves it back OFF `cancelled`
+       * and therefore out of this read entirely. For a row this query can see, the last touch is
+       * the cancellation.
+       */
+      let stoppedSchedule: {
+        amountKobo: number;
+        frequency: string;
+        executionDay: number | null;
+        executionHour: number;
+        executionMinute: number;
+        cancelledReason: string | null;
+        stoppedAt: Date | null;
+      } | null = null;
+
+      if (!schedule) {
+        const [stopped] = await db
+          .select()
+          .from(vaultAutoFundSchedules)
+          .where(and(
+            eq(vaultAutoFundSchedules.vaultId, vaultId),
+            eq(vaultAutoFundSchedules.userId, userId),
+            eq(vaultAutoFundSchedules.status, AUTOFUND_CANCELLED),
+          ))
+          .orderBy(desc(vaultAutoFundSchedules.updatedAt))
+          .limit(1);
+
+        if (stopped) {
+          stoppedSchedule = {
+            /* Kobo out, under the same key name as the live row, so one client converter covers both. */
+            amountKobo: stopped.amountKobo,
+            frequency: stopped.frequency,
+            executionDay: stopped.executionDay,
+            executionHour: stopped.executionHour,
+            executionMinute: stopped.executionMinute ?? 0,
+            cancelledReason: stopped.cancelledReason,
+            stoppedAt: stopped.updatedAt ?? null,
+          };
+        }
+      }
+
+      res.json({ schedule: schedule ?? null, stoppedSchedule, occurrences });
     } catch (e: any) {
       /*
        * A fixed sentence, and the detail goes to the log.

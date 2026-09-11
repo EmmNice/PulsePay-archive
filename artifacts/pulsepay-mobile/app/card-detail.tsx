@@ -1315,11 +1315,17 @@ function CardDetailScreen() {
                       value={`${reveal.expiryMonth}/${String(reveal.expiryYear).slice(-2)}`}
                     />
                     {/*
-                      The card's billing address, which is the issuer's US address and not
-                      the customer's. Shown here because a foreign checkout AVS-checks it:
+                      The US billing address we hold for the dollar card programme — not the
+                      customer's own address. Shown because a foreign checkout AVS-checks it:
                       entering a home address instead is a decline. The postal code gets its
                       own row because many sites (Apple, Google, Netflix) ask for the ZIP
                       alone.
+                      
+                      Naira cards never reach this branch any more: the reveal route now
+                      withholds the address for NGN, so presence is still the only condition
+                      the client needs. A domestic card meets no AVS check, and the note below
+                      was telling Verve holders their payments would fail without an address
+                      in Wyoming.
                     */}
                     {reveal.billingAddress && (
                       <>
@@ -1345,8 +1351,8 @@ function CardDetailScreen() {
                     {reveal.billingAddress && (
                       <Text style={[styles.revealNote, { color: colors.mutedForeground }]}>
                         When a website asks for a billing address, use the address above — not your
-                        home address. It is the address registered to this card, and payments are
-                        declined when it does not match.
+                        home address. This is the billing address we hold for your dollar cards, and
+                        foreign payments are declined when the address does not match.
                       </Text>
                     )}
                   </View>
