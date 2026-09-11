@@ -258,6 +258,9 @@ function TicketWorkspace({
   const [declineCode, setDeclineCode] = useState("");
 
   // Served from the server so the picker can never offer a code the route rejects.
+  /** The customer id being typed to attach a public submission to an account. */
+  const [linkUserId, setLinkUserId] = useState("");
+
   const { data: outcomeData } = useQuery<{ outcomes: ResolutionOutcome[] }>({
     queryKey: ["/api/admin/support/resolution-outcomes"],
     queryFn: async () =>
@@ -282,6 +285,43 @@ function TicketWorkspace({
   const refresh = () => queryClient.invalidateQueries({ queryKey: key });
   const fail = (e: unknown) =>
     toast({ title: "Action failed", description: (e as Error)?.message ?? "Try again", variant: "destructive" });
+
+  const linkedUserId: string | null = data?.ticket?.userId ?? null;
+
+  /*
+   * The linked customer's recent transactions.
+   *
+   * `/api/admin/users/:userId` already returns them and is already used by the users tab, so this
+   * reuses it rather than adding an endpoint — which also means no new surface to gate, and the same
+   * card-admin/PII rules apply as everywhere else it is read.
+   *
+   * Only fetched once a customer is actually linked: an unlinked public submission has no account to
+   * pull a history from, and firing the request anyway would 404 on every such case.
+   */
+  const history = useQuery<any>({
+    queryKey: ["/api/admin/users", linkedUserId, "for-case"],
+    // `/details`, which is the route that actually exists — the users tab reads the same one. The
+    // wiring audit caught a bare `/api/admin/users/:id`, which is not registered at all.
+    queryFn: async () => (await apiRequest("GET", `/api/admin/users/${linkedUserId}/details`)).json(),
+    enabled: !!linkedUserId,
+    staleTime: 30_000,
+    retry: false,
+  });
+  // The endpoint's shape has varied; accept either a bare array or the detail object's field.
+  const historyRows: any[] = Array.isArray(history.data)
+    ? history.data
+    : (history.data?.transactions ?? []);
+
+  const linkCustomer = useMutation({
+    mutationFn: async (userId: string) =>
+      apiRequest("POST", `/api/admin/support/tickets/${reference}/link-customer`, { userId }),
+    onSuccess: () => {
+      setLinkUserId("");
+      refresh();
+      toast({ title: "Case linked to the customer" });
+    },
+    onError: fail,
+  });
 
   const send = useMutation({
     mutationFn: async () =>
@@ -503,7 +543,119 @@ function TicketWorkspace({
                 </p>
               )}
             </dl>
+
+            {/*
+              ── LINKING A PUBLIC SUBMISSION TO AN ACCOUNT ──────────────────────
+              
+              The endpoint existed and nothing called it, so a case submitted from the public form
+              could never be attached to the customer it was about. That left the whole right-hand
+              column empty for exactly the cases that need it most — an agent could read the
+              complaint and had no way to reach the account, the history, or the trace.
+              
+              Only offered when the case is genuinely unlinked; the server refuses a second link with
+              a 409, so the button disappearing is not the only thing preventing it.
+            */}
+            {!ticket.userId && (
+              <div className="mt-3 space-y-1.5 border-t border-border/60 pt-3">
+                <label className="text-micro font-medium text-muted-foreground">
+                  Link to a customer account
+                </label>
+                <div className="flex gap-1.5">
+                  <Input
+                    value={linkUserId}
+                    onChange={(e) => setLinkUserId(e.target.value)}
+                    placeholder="Customer ID"
+                    className="h-8 text-xs"
+                    data-testid="input-link-customer"
+                  />
+                  <Button
+                    size="sm"
+                    className="h-8 shrink-0 text-xs"
+                    disabled={!linkUserId.trim() || linkCustomer.isPending}
+                    onClick={() => linkCustomer.mutate(linkUserId.trim())}
+                    data-testid="btn-link-customer"
+                  >
+                    {linkCustomer.isPending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : "Link"}
+                  </Button>
+                </div>
+                <p className="text-micro text-muted-foreground">
+                  Find the ID in Customer 360, then paste it here. Linking does not move any money —
+                  it only attaches the case so the history and trace become reachable.
+                </p>
+              </div>
+            )}
           </div>
+
+          {/*
+            ── THE CUSTOMER'S RECENT TRANSACTIONS ────────────────────────────────
+            
+            Asked for repeatedly: "customer transactions details will show ... so we can investigate
+            easily". The case already showed the ONE transaction a complaint was filed against, and
+            for anything else it told the agent to go and open Customer 360 — a different screen, a
+            second lookup, and the reason the answer kept being "the details are not showing".
+            
+            Reuses `/api/admin/users/:userId`, which already returns the customer's transactions and
+            is already wired elsewhere, so this adds a panel rather than an endpoint. Read-only by
+            construction: there is no action on these rows. A complaint must never move money, and the
+            only paths that can are the controlled refund/reversal flows with their own authorisation.
+          */}
+          {ticket.userId && (
+            <div className="rounded-xl border border-border/60 bg-card p-4">
+              <p className="text-sm font-semibold text-foreground">Recent transactions</p>
+              {history.isLoading ? (
+                <p className="mt-1.5 text-xs text-muted-foreground">Loading…</p>
+              ) : (historyRows.length === 0 ? (
+                <p className="mt-1.5 text-xs text-muted-foreground">
+                  This customer has no transactions on record.
+                </p>
+              ) : (
+                <>
+                  <div className="mt-2 space-y-1.5">
+                    {historyRows.slice(0, 8).map((t: any) => {
+                      // The transaction the case is actually about, called out so an agent does not
+                      // have to compare references by eye down a list.
+                      const isSubject =
+                        ticket.transactionReference &&
+                        (t.walletTransactionReference === ticket.transactionReference ||
+                          t.gatewayTransactionReference === ticket.transactionReference);
+                      return (
+                        <div
+                          key={t.id}
+                          className={`flex items-start gap-2 rounded-lg p-2 text-xs ${
+                            isSubject ? "bg-primary/10 ring-1 ring-primary/30" : "bg-muted/40"
+                          }`}
+                          data-testid={`case-tx-${t.id}`}
+                        >
+                          <div className="min-w-0 flex-1">
+                            <p className="truncate font-medium text-foreground">
+                              {t.note || t.type}
+                              {isSubject && (
+                                <span className="ml-1.5 text-micro font-bold text-primary">this case</span>
+                              )}
+                            </p>
+                            <p className="text-micro text-muted-foreground">
+                              {t.type} · {t.status}
+                              {t.createdAt
+                                ? ` · ${new Date(t.createdAt).toLocaleString("en-NG", { dateStyle: "medium", timeStyle: "short" })}`
+                                : ""}
+                            </p>
+                          </div>
+                          <span className="shrink-0 font-semibold tabular-nums text-foreground">
+                            ₦{Number(t.amount ?? 0).toLocaleString("en-NG")}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                  {historyRows.length > 8 && (
+                    <p className="mt-1.5 text-micro text-muted-foreground">
+                      Showing the 8 most recent of {historyRows.length}. Customer 360 has the full history.
+                    </p>
+                  )}
+                </>
+              ))}
+            </div>
+          )}
 
           {/* No transaction attached — say so, and explain why there is no provider check here. */}
           {!ticket.transactionReference && (

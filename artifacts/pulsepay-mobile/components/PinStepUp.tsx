@@ -672,7 +672,24 @@ const styles = StyleSheet.create({
    * squeezed on a short screen — which is the class of bug that hid the last keypad row in the first
    * place. The keypad must never be the thing that gives way, so the spacer yields instead.
    */
-  sheetSpacer: { flexGrow: 1, flexShrink: 1, alignItems: 'center', justifyContent: 'center' },
+  /*
+   * `flexBasis: 0` is what makes the spacer yield BEFORE the panel, and its absence was the bug.
+   *
+   * Reported twice with a screenshot: the summary line sliced through the middle of the letters while
+   * the lock mark above it still sat in generous space. That combination is the whole diagnosis — the
+   * panel was being squeezed while the spacer was not.
+   *
+   * Flexbox distributes shrinkage in proportion to each item's flex BASIS. With the basis left as
+   * content, this spacer's basis was its 56pt lock mark and the panel's was several hundred points,
+   * so the panel absorbed almost all of the reduction and the spacer kept its space. The panel's only
+   * shrinkable child is the copy ScrollView, so the text was what gave way — the exact opposite of
+   * the intended order, in which empty space goes first and content goes last.
+   *
+   * `flexBasis: 0` means this occupies FREE space only. Under pressure it collapses to nothing before
+   * the panel loses a single point, which is what "the keypad must never be the thing that gives way"
+   * requires — and, now, the copy too.
+   */
+  sheetSpacer: { flexGrow: 1, flexShrink: 1, flexBasis: 0, alignItems: 'center', justifyContent: 'center' },
   lockMark: {
     width: 56,
     height: 56,
@@ -702,19 +719,24 @@ const styles = StyleSheet.create({
    * `flexGrow: 0` so it never claims space the keypad needs when the copy is short.
    */
   /*
-   * `minHeight` is the guard against the copy being sliced rather than scrolled.
+   * A scroll BOUNDARY, not a clip floor — and that distinction is the fix.
    *
-   * This is the only child of the panel that may shrink, which is correct — the keypad must never be
-   * what gives way. But "may shrink" had no floor, so on a shorter handset it was squeezed to a few
-   * pixels and the text was clipped THROUGH THE MIDDLE OF THE LETTERS: reported with a screenshot
-   * showing "Your cards are protected" cut in half. A ScrollView that short is not scrollable in any
-   * useful sense either, so nothing recovered it.
+   * The previous attempt gave this `flexShrink: 1` with `minHeight: 44`, reasoning that a floor would
+   * stop the copy being squeezed away. It did the opposite of what was wanted: `minHeight` is where
+   * shrinking STOPS, not where clipping stops, so the ScrollView settled at exactly 44pt and sliced
+   * the summary through the middle of the letters. A second screenshot came back showing precisely
+   * that. `minHeight` was the wrong instrument.
    *
-   * One line of `reasonBody` is 19pt and the header row is ~20pt, so 44 keeps a readable line and a
-   * reachable scroll. Past that the content scrolls, which is the behaviour the ScrollView is here
-   * for; below it, it clipped.
+   * `flexShrink: 0` says this content is not negotiable: it is two short lines that tell the customer
+   * what they are authorising, and the anti-phishing case for showing them does not survive showing
+   * half of them. `maxHeight` then bounds the panel's intrinsic height so the keypad still cannot be
+   * pushed off the bottom — if a caller ever passes copy longer than ~7 lines it scrolls INSIDE this
+   * box, which is what a ScrollView is for and what the old comment claimed was happening.
+   *
+   * With `sheetSpacer` now at `flexBasis: 0`, empty space is what absorbs a short screen. This box
+   * only reaches its cap when the copy itself is genuinely long.
    */
-  sheetCopy: { flexGrow: 0, flexShrink: 1, minHeight: 44 },
+  sheetCopy: { flexGrow: 0, flexShrink: 0, maxHeight: 140 },
   sheetCopyContent: { gap: 18 },
   grabber: { alignSelf: 'center', width: 40, height: 4, borderRadius: 2, marginBottom: 10 },
   biometricRow: {

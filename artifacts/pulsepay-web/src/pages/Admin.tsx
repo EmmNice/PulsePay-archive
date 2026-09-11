@@ -7160,16 +7160,30 @@ export default function Admin() {
                 <div className="p-8 text-center text-muted-foreground"><DollarSign className="w-8 h-8 mx-auto mb-2 opacity-30" /><p className="text-sm">No pricing tiers configured.</p></div>
               ) : (
                 <div className="divide-y divide-border/40">
+                  {/*
+                    ── EACH ROW STACKS ON A NARROW SCREEN ──────────────────────────────
+                    Reported with a screenshot taken on a phone: the bracket label had collapsed to
+                    one word per line ("₦0 –" / "₦9,999") and collided with the range beneath it,
+                    while the price control kept its full width. The row was `flex items-center` with
+                    no breakpoint, so the label column — `flex-1 min-w-0` — was the only thing that
+                    could give, and the admin console is genuinely used on a handset.
+
+                    `flex-col` until `sm`, so on a phone the bracket sits on its own line above a
+                    full-width price control and nothing has to wrap at all.
+
+                    The separate range line under the label is also GONE: the label IS the range now
+                    ("₦0 – ₦9,999"), so it printed the same figures a second time using the stored
+                    `.99` bounds, which read as a different and slightly wrong number. That
+                    duplication was most of what made this list look garbled. The exact bounds are
+                    still where they matter — the API returns them and the edit form shows them.
+                  */}
                   {pricingTiers.map((tier: any) => (
-                    <div key={tier.id} className="flex items-center gap-3 p-4 hover:bg-muted/20 transition-colors">
+                    <div key={tier.id} className="flex flex-col sm:flex-row sm:items-center gap-3 p-4 hover:bg-muted/20 transition-colors">
                       <div className="flex-1 min-w-0">
                         <div className="flex items-center gap-2 flex-wrap">
                           <span className="font-semibold text-sm">{tier.label}</span>
                           {!tier.isActive && <span className="text-micro bg-muted text-muted-foreground px-1.5 py-0.5 rounded-full font-bold">Inactive</span>}
                         </div>
-                        <p className="text-xs text-muted-foreground mt-0.5">
-                          ₦{parseFloat(tier.minAmount).toLocaleString()} – {tier.maxAmount ? `₦${parseFloat(tier.maxAmount).toLocaleString()}` : "unlimited"}
-                        </p>
                       </div>
                       {/*
                         The price, editable where it is read.
@@ -7178,15 +7192,15 @@ export default function Admin() {
                         boundaries — the boundaries are fixed, and a form that invites editing them is
                         how gaps and overlaps get introduced.
                       */}
-                      <div className="flex items-center gap-2 shrink-0">
-                        <div className="text-right">
+                      <div className="flex items-center gap-2 sm:shrink-0">
+                        <div className="w-full sm:w-auto sm:text-right">
                           <label className="text-micro font-bold text-muted-foreground uppercase block">Your price (₦)</label>
                           <div className="flex items-center gap-1.5 mt-1">
                             <input
                               type="number"
                               value={bracketPrice[tier.id] ?? String(parseFloat(tier.standardFee))}
                               onChange={e => setBracketPrice(p => ({ ...p, [tier.id]: e.target.value }))}
-                              className="w-24 h-9 rounded-lg border border-input bg-background px-2 text-sm text-right tabular-nums focus:outline-none focus:ring-2 focus:ring-ring/40"
+                              className="flex-1 sm:flex-none sm:w-24 h-9 rounded-lg border border-input bg-background px-2 text-sm text-right tabular-nums focus:outline-none focus:ring-2 focus:ring-ring/40"
                               data-testid={`input-bracket-price-${tier.id}`}
                             />
                             <button
@@ -7211,9 +7225,10 @@ export default function Admin() {
                             server refuses a price below it, but an operator should be able to see the
                             floor before they hit it rather than discovering it as a rejection.
                           */}
-                          <p className="text-micro text-muted-foreground mt-1">
-                            9PSB cost ₦{parseFloat(tier.tokenFee).toLocaleString()} · you keep ₦
-                            {Math.max(0, parseFloat(tier.standardFee) - parseFloat(tier.tokenFee)).toLocaleString()}
+                          {/* `whitespace-nowrap` so this never breaks into "you keep ₦" / "40" — the
+                              wrap that made the previous screenshot look like two collided sentences. */}
+                          <p className="text-micro text-muted-foreground mt-1 whitespace-nowrap">
+                            9PSB cost ₦{parseFloat(tier.tokenFee).toLocaleString()} · you keep ₦{Math.max(0, parseFloat(tier.standardFee) - parseFloat(tier.tokenFee)).toLocaleString()}
                           </p>
                         </div>
                       </div>
