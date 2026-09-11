@@ -544,6 +544,13 @@ describe('send-external states the fee, the total and the floor before the PIN',
       const code = codeOnly(read());
       expect(code).toMatch(/feeLabels=\{\{[^}]*base: 'Transfer amount'/);
       expect(code).toMatch(/total: 'Total to be debited'/);
+      /*
+       * The fee must be named as PulsePay's. A bare "Fee" beside a bank transfer reads as the
+       * recipient bank's charge, i.e. as something deducted from what the beneficiary receives.
+       * It is not: the principal is what we instruct the provider to pay, and our fee is added
+       * on top of it — see the external transfer route, which sends `parsed`, never `total`.
+       */
+      expect(code).toMatch(/fee: 'PulsePay fee'/);
     });
 
     it('blocks confirm when the fee could not be read', () => {
