@@ -1,6 +1,7 @@
 import { and, desc, eq, ilike, inArray, or, sql } from "drizzle-orm";
 
 import { db } from "../db.js";
+import { parseCustomerTransactionReference } from "./customerReference.js";
 import {
   supportTicketEvents,
   supportTicketMessages,
@@ -187,6 +188,32 @@ async function findTransactionByReferenceImpl(
 ): Promise<number | null> {
   const ref = reference.trim();
   if (ref === "") return null;
+
+  /*
+   * ── `REF-PP-<id>` is now what the customer is shown, so accept it ────────────
+   *
+   * The case screen displays this form instead of the raw UUID, so it is what a customer reads out
+   * and what an agent will type. It resolves to a ledger id — and is then put through the SAME
+   * ownership-scoped query as everything else rather than trusted, because `REF-PP-<id>` is a display
+   * wrapper around a primary key: accepting it directly would let an agent attach ANY transaction on
+   * the platform by typing a number.
+   *
+   * `parseCustomerTransactionReference` requires the `REF-` prefix precisely so that a support case
+   * reference — `PP-541461`, the same shape, on the same screen — cannot be read as a transaction id.
+   */
+  const byId = parseCustomerTransactionReference(ref);
+  if (byId !== null) {
+    const owned = await db.execute(sql`
+      WITH owned AS (SELECT id FROM wallets WHERE user_id = ${userId})
+      SELECT t.id
+        FROM transactions t
+       WHERE t.id = ${byId}
+         AND (t.from_wallet_id IN (SELECT id FROM owned) OR t.to_wallet_id IN (SELECT id FROM owned))
+       LIMIT 1
+    `);
+    const hit = (owned.rows as Array<{ id: number }>) ?? [];
+    return hit.length === 1 ? hit[0]!.id : null;
+  }
 
   const rows = await db.execute(sql`
     WITH owned AS (SELECT id FROM wallets WHERE user_id = ${userId})

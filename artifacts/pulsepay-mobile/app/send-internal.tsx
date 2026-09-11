@@ -367,6 +367,24 @@ function SendInternalScreen() {
         { idempotencyKey: idempotencyKey ?? newIdempotencyKey() },
       );
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      /*
+       * ── CLOSE THE SHEET, OR THE SUCCESS SCREEN IS INVISIBLE ──────────────────
+       *
+       * Reported as: *"I made transfer funds to my account, that was successful, I didn't even get
+       * like a confirm UI that it was successful."* The confirmation screen was never missing — it
+       * renders below, with the tick, the receipt and the share button. It was rendering UNDERNEATH
+       * `CheckoutSheet`, which is a real `Modal` covering the whole screen including the tab bar, and
+       * which nothing here ever dismissed.
+       *
+       * So the customer authorised the transfer, the spinner cleared, and they were left looking at
+       * the confirm sheet again — with the money already sent. The receipt was one manual dismissal
+       * away, on a screen they had every reason to have already backed out of.
+       *
+       * `send-external.tsx` has always had this line, with the reasoning spelled out beside it. This
+       * file is the same flow minus one call, which is why the receipt tests never caught it: they
+       * assert the receipt is RENDERED, and it was — just behind a modal.
+       */
+      setReviewOpen(false);
       if (sent?.receipt) {
         setTransferReceipt(buildTransferReceipt(sent.receipt, receiptOwner, narration));
       }
@@ -378,6 +396,13 @@ function SendInternalScreen() {
       if (view.action === 'retry' || view.action === 'step-up') {
         setPinError(view.message);
       } else {
+        /*
+         * Closed here too, and this is the more dangerous of the two. The `outcome` step carries the
+         * "we could not confirm this transfer" case — the one the customer most needs to read — and
+         * it was being drawn behind the same modal, leaving them looking at a populated form with a
+         * working Send button after a transfer that may already have moved money.
+         */
+        setReviewOpen(false);
         setOutcome(view);
         setStep('outcome');
       }

@@ -10,6 +10,10 @@ import { activeEmailProvider } from "../email/registry.js";
 import { TicketService, type Actor } from "./TicketService.js";
 import { normaliseTicketReference } from "./reference.js";
 import {
+  formatCustomerTransactionReference,
+  parseCustomerTransactionReference,
+} from "./customerReference.js";
+import {
   allowedTransitions,
   customerFacing,
   customerFacingForTicket,
@@ -123,7 +127,28 @@ function toCustomerTicket(ticket: any) {
      */
     transaction: ticket.transactionReference
       ? {
-          reference: ticket.transactionReference,
+          /*
+           * ── A REFERENCE A CUSTOMER CAN READ OUT ─────────────────────────────
+           *
+           * This sent `wallet_transaction_reference` — a `gen_random_uuid()` — so the case screen
+           * showed `ba0b130f-c019-433a-8616-1a4de9b0e38b` under "Reference", wrapping onto two lines,
+           * directly beneath a header reading "Case PP-541461". The screen taught the customer that
+           * PulsePay references look like `PP-######` and then showed them 36 characters of hex for
+           * the transaction the case is actually about.
+           *
+           * `REF-PP-<id>` follows the house style already used everywhere else (`PP-XFER-<id>`,
+           * `9P<kind><id>`, the `PP-######` case reference): short, prefixed, uppercase, and speakable
+           * down a phone line. See `customerReference.ts`, including why the `REF-` is mandatory.
+           *
+           * The UUID is still sent, as `internalReference`. Older receipts, emails and screenshots
+           * carry it, `findTransactionByReference` still accepts it, and support still needs to be
+           * able to match on it — this is a display format layered over the same row, not a migration.
+           * `null` when the id is missing, so a legacy snapshot degrades to showing the UUID rather
+           * than showing nothing.
+           */
+          reference:
+            formatCustomerTransactionReference(ticket.transactionId) ?? ticket.transactionReference,
+          internalReference: ticket.transactionReference,
           type: ticket.transactionType,
           amount: ticket.transactionAmount,
           status: ticket.transactionStatus,

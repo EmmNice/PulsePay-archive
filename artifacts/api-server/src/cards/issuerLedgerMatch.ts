@@ -72,6 +72,14 @@ export type IssuerLedgerEntry = {
   /** The provider's own word for the kind of movement — see CardTransactionDTO.category. */
   category?: string | null;
   date?: string;
+  /**
+   * The provider's SECOND identifier for this movement.
+   *
+   * Present because a withdraw response mints both an `id` and a `reference`, and a ledger row may
+   * be keyed by either. Tier 1 compares both — see the note there for why comparing one of a pair is
+   * a mistake this codebase has now made twice.
+   */
+  reference?: string | null;
 };
 
 /** Why one ledger entry is, or is not, the settlement for a given withdrawal. */
@@ -123,7 +131,13 @@ export type LedgerAnalysis = {
  * not an invitation to match something else by shape.
  */
 export function analyseLedgerForWithdrawal(
-  row: { amount: unknown; createdAt?: Date | string | null; providerTransactionId?: string | null },
+  row: {
+    amount: unknown;
+    createdAt?: Date | string | null;
+    providerTransactionId?: string | null;
+    /** The issuer's SECOND key for this instruction. See tier 1 for why both are compared. */
+    providerReference?: string | null;
+  },
   ledger: IssuerLedgerEntry[],
 ): LedgerAnalysis {
   const expected = parseFloat(String(row.amount));
@@ -156,6 +170,57 @@ export function analyseLedgerForWithdrawal(
               reasons: [
                 `this withdrawal was authorised as issuer transaction ${recordedId}, and that is ` +
                   `what must settle it — an entry with a different id is a different movement`,
+              ],
+            };
+      }),
+    };
+  }
+
+  /*
+   * ── Tier 1b: the recorded AUTH REFERENCE, when no id came back ─────────────
+   *
+   * Deliberately narrower than it could be, because `schema.ts` records a decision about this column:
+   * `provider_auth_reference` is Swerv's `transaction.reference`, described by them as a *secondary*
+   * reconciliation identifier, so their guidance was to correlate by `transaction.id` and the schema
+   * says the reference is "recorded and deliberately NOT matched on".
+   *
+   * That decision is kept where it applies. When an id WAS recorded, tier 1 above still matches on the
+   * id alone and nothing here runs — so the ability to notice the two disagreeing, which is the stated
+   * reason both columns exist, is untouched.
+   *
+   * This branch only covers the case where the issuer returned NO id but DID return a reference. The
+   * alternative there is tier 2: category plus amount plus a time window, and "exactly one candidate"
+   * — a heuristic. A recorded reference matching a ledger row's own reference is deterministic, so it
+   * is strictly better evidence than the tier it replaces, and it is the difference between a customer
+   * being paid and their withdrawal being counted `unmatchable` for a human to look at on Monday.
+   *
+   * Both sides of the comparison consider `id` and `reference`, because a ledger row may be keyed by
+   * either — the pairing trap `confirmFundingInLedger` documents, and the one `swervWebhook`'s funding
+   * dedupe fell into by comparing one of a pair for months.
+   */
+  const recordedAuthRef = (row.providerReference ?? "").trim() || null;
+  if (recordedAuthRef) {
+    const matches = (t: IssuerLedgerEntry): boolean =>
+      [t?.id, t?.reference]
+        .filter((v): v is string => typeof v === "string" && v.trim() !== "")
+        .some((v) => v.trim() === recordedAuthRef);
+    const hit = ledger.find(matches);
+    return {
+      match: hit,
+      matchedBy: "id",
+      ambiguous: false,
+      candidates: hit ? [hit] : [],
+      entries: ledger.map((t) => {
+        const base = describe(t);
+        return matches(t)
+          ? { ...base, verdict: "match" as const, reasons: [] }
+          : {
+              ...base,
+              verdict: "rejected" as const,
+              reasons: [
+                `the issuer returned no transaction id for this withdrawal, only reference ` +
+                  `${recordedAuthRef} — and that is what must settle it, so an entry carrying a ` +
+                  `different reference is a different movement`,
               ],
             };
       }),
