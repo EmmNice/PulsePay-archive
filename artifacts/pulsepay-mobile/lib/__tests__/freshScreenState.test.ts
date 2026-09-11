@@ -369,7 +369,13 @@ describe('the four surfaces that persist on purpose are exempt', () => {
     expect(ctx).toContain('const insideSection = isCardSectionRoute(pathname);');
     expect(ctx).toMatch(/if \(!insideSection\) lock\(\)/);
     const gate = codeOnly(read('components/SectionPinGate.tsx'));
-    expect(gate).not.toContain('useFocusEffect');
+    /*
+     * The gate DOES use `useFocusEffect` now — to decide when offering the biometric is legitimate,
+     * which is what keeps the OS sheet off Home when this subtree is remounted on departure. What
+     * must never come back is focus-driven LOCKING: that is what demanded the PIN again on every card
+     * opened, because a modal push blurs the tab. So the assertion is about the lock, not the hook.
+     */
     expect(gate, 'the gate must not own the unlock').not.toContain('setUnlocked');
+    expect(gate, 'only the route-driven session may lock').not.toMatch(/\block\(\)/);
   });
 });

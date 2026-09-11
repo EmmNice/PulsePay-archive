@@ -156,8 +156,18 @@ describe('the card privacy gate keeps the PIN reachable — PIN-first, biometric
      */
     const padAt = GATE.indexOf('<PinStepUp');
     expect(padAt).toBeGreaterThan(-1);
-    const retryAt = GATE.indexOf('{biometric?.available ? (');
-    expect(retryAt, 'the biometric affordance must come after the pad, not gate it').toBeGreaterThan(padAt);
+    /*
+     * The affordance now travels INSIDE the pad, via `belowKeypad`, because as a sibling it was laid
+     * out under the floating tab bar and could not be seen or pressed. So "after the pad" is no
+     * longer the right shape to assert — what matters is unchanged and is asserted directly: the pad
+     * is UNCONDITIONAL, and only the biometric link is conditional on the device having one.
+     */
+    const retryAt = GATE.indexOf('biometric?.available ? (');
+    expect(retryAt, 'the biometric affordance must be conditional on availability').toBeGreaterThan(padAt);
+    // The pad is not nested inside any biometric-availability branch.
+    const beforePad = GATE.slice(0, padAt);
+    const opensBiometricBranch = /biometric\?\.available \? \([^)]*$/.test(beforePad);
+    expect(opensBiometricBranch, 'the PIN pad must never be gated on the biometric').toBe(false);
   });
 
   it('cannot strand the customer if the OS sheet never answers', () => {

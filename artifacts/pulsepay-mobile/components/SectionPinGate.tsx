@@ -1,5 +1,6 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Text, TouchableOpacity, View } from 'react-native';
+import { useFocusEffect } from 'expo-router';
 import { Feather } from '@expo/vector-icons';
 import { useAuth } from '@/context/AuthContext';
 import { useCardSession } from '@/context/CardSessionContext';
@@ -166,19 +167,7 @@ export function SectionPinGate({
   const gated = hasPin && !unlocked;
 
   /*
-   * ── DETECT the biometric; never AUTO-FIRE it ────────────────────────────────
-   *
-   * The card section asks for the transaction PIN, as originally requested. It no longer raises the
-   * device biometric sheet on its own. That auto-prompt was reported twice as unwanted: on a Samsung
-   * handset it is the OS "Powered by Knox" dialog, and it appeared unbidden every time the section
-   * opened. So the PIN pad is shown directly, and the biometric is offered as an OPTIONAL button
-   * below it — the OS sheet appears only when the customer chooses it.
-   *
-   * Availability is still checked here, once, for two reasons: to know WHETHER to show that button,
-   * and because for a customer whose transaction PIN is locked for 24h the button is their only way
-   * to VIEW their cards (a read-only screen must not inherit the money-PIN lockout). Nothing in this
-   * effect calls `runBiometric` — the "fires on the wrong screen" bug cannot happen when nothing
-   * fires automatically at all.
+   * Detect what the device can do. Just detection — the attempt is driven by focus, below.
    */
   useEffect(() => {
     if (!gated) return;
@@ -196,6 +185,49 @@ export function SectionPinGate({
       cancelled = true;
     };
   }, [gated]);
+
+  /*
+   * ── BIOMETRIC FIRST, PIN UNDERNEATH — AND ONLY WHILE THIS SCREEN IS FOCUSED ──
+   *
+   * One authentication with two routes, which is how a bank behaves: the fingerprint/face sheet
+   * comes up when you open the protected section, and the PIN is the fallback sitting under it.
+   * Requested as "all biometric and pin should be one on the platform … then pin should be
+   * fallback like standard how all this big finicial institutions operate". It also matches what
+   * the money step-ups already do (`useTxnBiometricStepUp` attempts once on mount with the keypad
+   * behind it), so the two halves of the app finally agree.
+   *
+   * ## Why FOCUS is the trigger and mount is not
+   *
+   * This is the exact bug that was reported three times as "fingerprint keeps appearing on Home".
+   * `useScreenInstance` gives the Cards subtree a key that changes when the customer LEAVES the
+   * section, so re-entering it gets a clean screen. The consequence is that leaving Cards REMOUNTS
+   * this gate — while the customer is standing on Home. An attempt driven by mount therefore threw
+   * the OS sheet over whatever screen they had just navigated to.
+   *
+   * `useFocusEffect` fires only when this screen is actually the one in front of the customer, so a
+   * remount that happens behind their back cannot prompt: the gate mounts unfocused, sees nothing to
+   * do, and waits. Returning to Cards is what asks.
+   *
+   * Deliberately NOT re-locking on blur, and that distinction is load-bearing: `card-detail` and
+   * `create-card` are root-stack modals, so opening a card BLURS this tab. Blur-driven re-locking is
+   * what used to demand the PIN again on every card opened. The session lives in
+   * `CardSessionContext` and ends when the customer leaves the section or the app backgrounds — that
+   * policy is untouched here. This effect only decides when to OFFER the biometric.
+   *
+   * `attempted` is a ref, so the sheet is raised at most once per mount: regaining focus after
+   * cancelling does not re-summon a dialog the customer just dismissed, and the keypad is already
+   * there for them.
+   */
+  const attempted = useRef(false);
+  useFocusEffect(
+    useCallback(() => {
+      // Nothing to ask for (no PIN set, or already unlocked), or no biometric to ask with.
+      if (!gated || !biometric?.available) return;
+      if (attempted.current) return;
+      attempted.current = true;
+      void runBiometric();
+    }, [gated, biometric?.available, runBiometric]),
+  );
 
   const submit = async (pin: string) => {
     setBusy(true);
@@ -322,48 +354,54 @@ export function SectionPinGate({
           problems, which is why `payment` is the default and this is the annotated exception.
         */
         sheetContext="gate"
+        /*
+          The way back to the biometric, for the customer who cancelled the sheet — and the only way
+          in at all for the customer whose PIN is locked for 24 hours.
+
+          Passed as `belowKeypad` rather than rendered next to `PinStepUp`, and that is the fix for
+          "there is no fingerprint or face ID when I go to card tap". As a sibling it was laid out in
+          the last strip of the screen, which is precisely where the absolutely-positioned tab bar
+          floats — so it was drawn UNDER the bar: invisible and untappable. Inside the panel it sits
+          above the reserved bottom inset, where it can actually be seen and pressed.
+
+          Absent entirely when the device has no enrolled biometric: an affordance that cannot work is
+          worse than none, which is why `checkBiometricAvailability` reports `not_enrolled` separately
+          from `no_hardware`.
+        */
+        belowKeypad={
+          biometric?.available ? (
+            <TouchableOpacity
+              onPress={() => void runBiometric()}
+              disabled={biometricRunning}
+              accessibilityRole="button"
+              testID="section-gate-biometric"
+              style={{
+                flexDirection: 'row',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: 8,
+                paddingVertical: 12,
+                opacity: biometricRunning ? 0.6 : 1,
+              }}
+            >
+              <Feather
+                name={biometric.kind === 'face' ? 'smile' : 'unlock'}
+                size={16}
+                color={colors.primary}
+              />
+              <Text
+                style={{
+                  fontFamily: 'PlusJakartaSans_500Medium',
+                  fontSize: 14,
+                  color: colors.primary,
+                }}
+              >
+                Use {biometricNoun(biometric.kind)} instead
+              </Text>
+            </TouchableOpacity>
+          ) : null
+        }
       />
-
-      {/*
-        The way back to the biometric, for the customer who cancelled the sheet — and the only way
-        in at all for the customer whose PIN is locked.
-
-        Rendered under the keypad rather than instead of it, because both routes are legitimate and
-        the customer picks. Absent entirely when the device has no enrolled biometric: an affordance
-        that cannot work is worse than none, which is the reason `checkBiometricAvailability` reports
-        `not_enrolled` separately from `no_hardware` in the first place.
-      */}
-      {biometric?.available ? (
-        <TouchableOpacity
-          onPress={() => void runBiometric()}
-          disabled={biometricRunning}
-          accessibilityRole="button"
-          testID="section-gate-biometric"
-          style={{
-            flexDirection: 'row',
-            alignItems: 'center',
-            justifyContent: 'center',
-            gap: 8,
-            paddingVertical: 14,
-            opacity: biometricRunning ? 0.6 : 1,
-          }}
-        >
-          <Feather
-            name={biometric.kind === 'face' ? 'smile' : 'unlock'}
-            size={16}
-            color={colors.primary}
-          />
-          <Text
-            style={{
-              fontFamily: 'PlusJakartaSans_500Medium',
-              fontSize: 14,
-              color: colors.primary,
-            }}
-          >
-            Use {biometricNoun(biometric.kind)} instead
-          </Text>
-        </TouchableOpacity>
-      ) : null}
     </View>
   );
 }
