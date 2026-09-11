@@ -442,9 +442,24 @@ describe("the wiring", () => {
     // Removing the approval requirement must not remove the record. This is the one control that
     // cannot be restored retrospectively.
     const at = routes.indexOf('app.patch("/api/admin/users/:userId/balance"');
-    const body = routes.slice(at, at + 4200);
+    /*
+     * Bounded by the NEXT route declaration rather than by a character count.
+     *
+     * It was `at + 4200`, which broke the moment the handler grew — the refund-once guard added ~1.8k
+     * characters ahead of the audit calls and pushed them outside the window, so the test failed while
+     * both audits were present and correct. A magic length measures the wrong thing: what matters is
+     * that the audit lines are inside THIS handler, and "up to the next route" says exactly that and
+     * cannot drift as the body changes.
+     */
+    const next = routes.indexOf("\n  app.", at + 10);
+    const body = routes.slice(at, next > at ? next : undefined);
     expect(body).toContain('auditLog(req, "BALANCE_CREDIT"');
     expect(body).toContain('auditLog(req, "BALANCE_DEBIT"');
+    /*
+     * And the refused-duplicate case is audited too. A refused double refund is a real event worth
+     * finding later: it says an operator believed a refund was owed when one had already been paid.
+     */
+    expect(body).toContain('auditLog(req, "BALANCE_CREDIT_REFUSED_DUPLICATE_REFUND"');
   });
 
   it("the dual-control policy for it survives, so restoring is one line", () => {

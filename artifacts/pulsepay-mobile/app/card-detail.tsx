@@ -555,6 +555,44 @@ function CardDetailScreen() {
    * card LOOKING frozen when it is still live is far worse than a moment's lag —
    * that is a customer believing they are protected when they are not.
    */
+  /**
+   * Ask before FREEZING. Unfreezing goes straight through.
+   *
+   * ## Why only one direction
+   *
+   * Reported: *"when someone want to freeze they card it should not be automatic because I mistakenly
+   * tap there and the card was freeze."* The button sits directly under Fund and Withdraw, so a
+   * mis-tap is easy — and freezing has a consequence the customer does not see until later: every
+   * subscription and card payment on that card starts declining. A card frozen by accident looks like
+   * a card that stopped working.
+   *
+   * Unfreezing is not confirmed, deliberately. It restores the normal state, an accidental unfreeze
+   * costs nothing but a tap to put back, and somebody trying to make their card work again should not
+   * be made to answer a question first. Confirmation belongs on the destructive direction only —
+   * asking on both is how people learn to dismiss dialogs without reading them.
+   */
+  const confirmFreeze = () => {
+    if (!card) return;
+    // Already frozen, or mid-transition: no question to ask, and `toggleFreeze` handles the retry
+    // labelling for a stuck transition.
+    if (isFrozen) {
+      void toggleFreeze();
+      return;
+    }
+    setDialog({
+      tone: 'warning',
+      title: 'Freeze this card?',
+      message:
+        'Payments on this card will start being declined, including any subscriptions billed to it. ' +
+        'You can unfreeze it yourself at any time.',
+      actions: [
+        // Quiet, and FIRST, so the default-looking option is the one that changes nothing.
+        { label: 'Cancel', quiet: true },
+        { label: 'Freeze card', onPress: () => void toggleFreeze() },
+      ],
+    });
+  };
+
   const toggleFreeze = async () => {
     if (!card) return;
     /*
@@ -1389,7 +1427,7 @@ function CardDetailScreen() {
                         loading={busy}
                         disabled={card.status === 'termination_pending' || card.status === 'pending'}
                         icon={<Feather name="pause-circle" size={15} color={colors.foreground} />}
-                        onPress={toggleFreeze}
+                        onPress={confirmFreeze}
                       />
                     )}
 
@@ -1852,7 +1890,7 @@ function CardDetailScreen() {
                           ? 'Re-enable your card for transactions'
                           : 'Temporarily block all transactions on this card'
                     }
-                    onPress={toggleFreeze}
+                    onPress={confirmFreeze}
                     disabled={busy}
                   />
                   <SettingsRow

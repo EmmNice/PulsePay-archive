@@ -498,6 +498,7 @@ import * as cardFx from "../cards/fx";
 import { CARD_WITHDRAWAL_MINIMUM_USD } from "../cards/providerConstants.js";
 import { reverseCardTransaction } from "../cards/reversal";
 import { BANNER_CTA_TYPES, BANNER_DESTINATIONS, validateBannerCta } from "../bannerDestinations";
+import { findExistingRefund } from "../admin/refundOnce";
 import { refundCardTransactionToCard } from "../cards/cardRefund";
 import * as cardWithdrawal from "../cards/withdrawal";
 import * as cardWithdrawalReconciler from "../cards/withdrawalReconciler";
@@ -5240,13 +5241,57 @@ export async function registerRoutes(
   app.patch("/api/admin/users/:userId/balance", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
     try {
       const { userId } = req.params;
-      const { amount, note } = req.body;
+      const { amount, note, sourceTransactionId } = req.body;
       const adminId = getUserId(req);
       const parsed = parseFloat(amount);
       
       // Validate: amount must be number, not zero
       if (isNaN(parsed) || parsed === 0) { res.status(400).json({ message: "Invalid amount: must be a non-zero number" }); return; }
       if (Math.abs(parsed) > 999999999) { res.status(400).json({ message: "Amount exceeds maximum allowed" }); return; }
+
+      /*
+       * ── REFUND ONCE ──────────────────────────────────────────────────────────
+       *
+       * A case that has already been refunded must not be paid again, and this is the door through
+       * which it happened: the transfer-refund path is idempotent (its credit carries
+       * `XFER-REFUND-<id>` against a unique index), but this endpoint creates money from a free-text
+       * amount and referenced nothing — no transaction, no transfer, no case. So a reversal issued
+       * yesterday and a "Force Reconcile / Refund" today were invisible to each other.
+       *
+       * When the caller names the transaction it is acting on, that is now checked. The trace screen —
+       * the one place this is reached from in the console — always sends it, so the guard applies to
+       * every adjustment an operator can actually initiate.
+       *
+       * A CREDIT only. A debit is a correction taking money back and must never be blocked by a
+       * refund having happened; if anything, an existing refund is the REASON for it.
+       */
+      if (parsed > 0 && sourceTransactionId != null) {
+        const sourceId = Number(sourceTransactionId);
+        if (!Number.isFinite(sourceId)) {
+          res.status(400).json({ message: "sourceTransactionId must be a transaction id." });
+          return;
+        }
+        const already = await findExistingRefund(sourceId);
+        if (already) {
+          /*
+           * Audited even though nothing moved. A refused double refund is exactly the event worth
+           * being able to find later — it says an operator believed a refund was owed when one had
+           * already been paid, which is a training or handover problem rather than a technical one.
+           */
+          await auditLog(req, "BALANCE_CREDIT_REFUSED_DUPLICATE_REFUND", "user", userId, {
+            sourceTransactionId: sourceId,
+            attemptedAmount: parsed,
+            reason: already.kind,
+            detail: already.message,
+          });
+          res.status(409).json({
+            code: "REFUND_ALREADY_ISSUED",
+            reason: already.kind,
+            message: `${already.message} If this is genuinely a separate matter, raise it against that transaction instead.`,
+          });
+          return;
+        }
+      }
 
       let wallet = await storage.getWallet(userId);
       if (!wallet) wallet = await storage.createWallet(userId);
