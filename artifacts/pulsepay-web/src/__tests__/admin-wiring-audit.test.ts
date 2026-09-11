@@ -226,7 +226,9 @@ const OPS_ONLY: Record<string, string> = {
   "/api/admin/cards/:cardId/reconcile": "card ops screen not built yet",
   "/api/admin/cards/:cardId/risk": "card ops screen not built yet",
   "/api/admin/cards/:cardId/merchant-tokens/:tokenId": "card ops screen not built yet",
-  "/api/admin/card-transactions/:id/refund-to-card": "card ops screen not built yet — finance recovery action, sibling of the (also unwired) wallet reverse",
+  // refund-to-card is NO LONGER LISTED, and that is the point of the staleness check below:
+  // `components/admin/CardSupportPanel.tsx` now renders it beside the wallet reversal, so the
+  // capability an operator could not reach is reachable. Leaving the entry here would fail.
   "/api/admin/users/:userId/device-compromise": "reached from the card ops screen, not built yet",
   "/api/admin/users/:userId/virtual-account/repair": "repair action not surfaced yet",
   "/api/admin/credit-quarantine": "quarantine console not built yet",

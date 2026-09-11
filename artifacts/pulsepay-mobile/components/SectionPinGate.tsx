@@ -338,7 +338,20 @@ export function SectionPinGate({
         the app sits at the bottom under the thumb. See the `presentation` docblock in PinStepUp.
       */}
       <PinStepUp
-        title={title}
+        /*
+          `title` is deliberately NOT forwarded.
+
+          It is still this component's own — the holding state above uses it while the OS sheet is up —
+          but passing it here drew a THIRD line saying the same thing: the header already reads
+          ENTER PIN, the lock mark sits above the panel, and `summary` names what is behind the gate.
+          Reported with a screenshot in which "Your cards are protected" was sliced in half: on a
+          shorter handset the copy ScrollView is the only thing in the panel that can give way, so the
+          extra line was not merely redundant, it was what pushed the block past the space available
+          and got it clipped mid-letter.
+
+          The anti-phishing requirement is carried by `summary`, which names the card numbers and
+          balances rather than demanding authorisation for "access".
+        */
         summary={summary}
         onComplete={(pin) => void submit(pin)}
         error={error}

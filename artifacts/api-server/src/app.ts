@@ -86,6 +86,7 @@ import { runFundingCardsMigration } from "./migrate_funding_cards";
 import { runRecurringChargesMigration } from "./migrate_recurring_charges";
 import { runSubscriptionDeliveryMigration } from "./migrate_subscription_delivery";
 import { runBannerPlacementMigration } from "./migrate_banner_placement";
+import { runBannerDestinationMigration } from "./migrate_banner_destination";
 import { runVaultAutoFundMigration } from "./migrate_vault_autofund";
 import { runVaultPayoutMigration } from "./migrate_vault_payouts";
 import { runVaultStaleBalanceMigration } from "./migrate_vault_stale_balances";
@@ -1452,6 +1453,22 @@ app.use("/api/", generalApiLimiter);
     logger.warn(
       { err: e },
       "Banner placement migration failed — banners will not be filtered by surface",
+    );
+  }
+
+  try {
+    /*
+     * `cta_type` / `cta_destination`, so a banner can open an app screen rather than only a web page.
+     *
+     * Non-fatal for the same reason as the placement columns above: on failure the banner routes fall
+     * back to the previous behaviour (external `cta_url` only), which is exactly how every existing
+     * banner already works. Degraded, not broken, and nothing about money touches this.
+     */
+    await runBannerDestinationMigration();
+  } catch (e) {
+    logger.warn(
+      { err: e },
+      "Banner destination migration failed — banners can still link externally but not to app screens",
     );
   }
 

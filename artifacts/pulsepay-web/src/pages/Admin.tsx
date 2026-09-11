@@ -14,6 +14,7 @@ import { BillReconciliationQueue } from "@/components/admin/BillReconciliationQu
 import { CardWithdrawalReviewQueue } from "@/components/admin/CardWithdrawalReviewQueue";
 import { InboundFundingReconciliation } from "@/components/admin/InboundFundingReconciliation";
 import { CardReconciliationPanel } from "@/components/admin/CardReconciliationPanel";
+import { CardSupportPanel } from "@/components/admin/CardSupportPanel";
 import { LimitUpgradeQueue } from "@/components/admin/LimitUpgradeQueue";
 import { AdminStaffRoll } from "@/components/admin/AdminStaffRoll";
 import { FraudQueue } from "@/components/admin/FraudQueue";
@@ -710,6 +711,28 @@ function BannersTab({ banners, bannersLoading, newBanner, setNewBanner, createBa
   const { toast } = useToast();
   const [compressing, setCompressing] = useState(false);
 
+  /*
+   * The destinations a banner may open, fetched rather than compiled in.
+   *
+   * The server serves the same array it validates writes against, so this dropdown cannot offer an
+   * option that saving would reject, and a destination retired on the server disappears from the
+   * picker on the next load instead of failing at save time. That is the whole reason it is an
+   * endpoint and not a constant in this bundle.
+   */
+  const { data: destinationsPayload, isLoading: destinationsLoading } = useQuery<{
+    destinations: Array<{ id: string; label: string; group: string; requiresKyc?: boolean; entersCardSection?: boolean }>;
+  }>({
+    queryKey: ["/api/admin/banner-destinations"],
+    queryFn: async () => {
+      const r = await fetch(`${API_BASE}/api/admin/banner-destinations`, { credentials: "include" });
+      if (!r.ok) throw new Error("Could not load banner destinations");
+      return r.json();
+    },
+    // Reference data — it only changes when the app ships a new screen.
+    staleTime: 10 * 60 * 1000,
+  });
+  const bannerDestinations = destinationsPayload?.destinations;
+
   const processFile = async (file: File) => {
     setCompressing(true);
     try {
@@ -818,16 +841,109 @@ function BannersTab({ banners, bannersLoading, newBanner, setNewBanner, createBa
               <option value="support">Support Centre notice</option>
             </select>
           </div>
+          {/*
+            ── WHERE THE BANNER GOES ──────────────────────────────────────────────
+            
+            This was a single free-text "Link URL" box, and the app did exactly one thing with
+            whatever went in it: `Linking.openURL(ctaUrl)`. So there was no way to send a customer
+            to Airtime, Cards or Vault — and an operator who typed `/airtime`, the obvious thing to
+            try, published a banner whose button silently did nothing.
+            
+            Now the type is chosen first and the second field follows from it. Internal destinations
+            come from a CLOSED list served by the server (`/api/admin/banner-destinations`), which is
+            the same array that validates the write — so an option cannot be offered here that saving
+            would reject, and a retired destination disappears from the picker rather than failing at
+            save time. There is deliberately no way to type an internal route by hand.
+          */}
           <div>
-            <label className="text-xs font-medium text-muted-foreground mb-1 block">Link URL <span className="font-normal opacity-60">(optional)</span></label>
-            <Input value={newBanner.ctaUrl} onChange={e => setNewBanner((b: any) => ({ ...b, ctaUrl: e.target.value }))} placeholder="https://..." data-testid="input-banner-cta-url" />
+            <label className="text-xs font-medium text-muted-foreground mb-1 block">When tapped</label>
+            <select
+              value={newBanner.ctaType}
+              onChange={e => setNewBanner((b: any) => ({ ...b, ctaType: e.target.value }))}
+              className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
+              data-testid="select-banner-cta-type"
+            >
+              <option value="screen">Open a PulsePay screen</option>
+              <option value="url">Open an external web page</option>
+              <option value="none">Nothing — announcement only</option>
+            </select>
           </div>
+
+          {newBanner.ctaType === "screen" ? (
+            <div>
+              <label className="text-xs font-medium text-muted-foreground mb-1 block">Destination</label>
+              <select
+                value={newBanner.ctaDestination}
+                onChange={e => setNewBanner((b: any) => ({ ...b, ctaDestination: e.target.value }))}
+                className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
+                data-testid="select-banner-destination"
+                disabled={destinationsLoading}
+              >
+                <option value="">{destinationsLoading ? "Loading…" : "Choose a screen…"}</option>
+                {/*
+                  Grouped, because a flat list of thirty-odd entries is not navigable. The groups come
+                  from the server's own catalogue so they cannot drift from it either.
+                */}
+                {Object.entries(
+                  (bannerDestinations ?? []).reduce((acc: Record<string, any[]>, d: any) => {
+                    (acc[d.group] ||= []).push(d);
+                    return acc;
+                  }, {}),
+                ).map(([group, items]) => (
+                  <optgroup key={group} label={group}>
+                    {(items as any[]).map((d) => (
+                      <option key={d.id} value={d.id}>{d.label}</option>
+                    ))}
+                  </optgroup>
+                ))}
+              </select>
+              {/*
+                Preview + the guard warning. An operator choosing "Create a new card" should know the
+                customer will meet the card PIN and a KYC check on arrival — not because the banner
+                enforces either (it does not, and must not), but because a campaign that lands on a
+                gate is a campaign with a worse conversion rate than expected.
+              */}
+              {(() => {
+                const chosen = (bannerDestinations ?? []).find((d: any) => d.id === newBanner.ctaDestination);
+                if (!chosen) return null;
+                const guards = [
+                  chosen.requiresKyc ? "asks for identity verification" : null,
+                  chosen.entersCardSection ? "asks for the card PIN or biometric" : null,
+                ].filter(Boolean);
+                return (
+                  <p className="text-micro text-muted-foreground mt-1" data-testid="text-banner-destination-preview">
+                    Opens <span className="font-semibold text-foreground">{chosen.label}</span>
+                    {guards.length > 0 ? ` — this screen ${guards.join(" and ")} before it opens.` : "."}
+                  </p>
+                );
+              })()}
+            </div>
+          ) : newBanner.ctaType === "url" ? (
+            <div>
+              <label className="text-xs font-medium text-muted-foreground mb-1 block">External web address</label>
+              <Input value={newBanner.ctaUrl} onChange={e => setNewBanner((b: any) => ({ ...b, ctaUrl: e.target.value }))} placeholder="https://..." data-testid="input-banner-cta-url" />
+              <p className="text-micro text-muted-foreground mt-1">Must start with https://. Opens outside the app.</p>
+            </div>
+          ) : (
+            <div className="flex items-end">
+              <p className="text-micro text-muted-foreground">This banner will not be tappable.</p>
+            </div>
+          )}
         </div>
 
         <Button
           onClick={() => {
             if (!newBanner.imageUrl) { toast({ title: "Upload an image first.", variant: "destructive" }); return; }
-            createBannerMutation.mutate({ imageUrl: newBanner.imageUrl, ctaText: newBanner.ctaText, ctaUrl: newBanner.ctaUrl, placement: newBanner.placement });
+            createBannerMutation.mutate({
+              imageUrl: newBanner.imageUrl,
+              ctaText: newBanner.ctaText,
+              placement: newBanner.placement,
+              ctaType: newBanner.ctaType,
+              // Only the field the chosen type actually uses. Sending both would let a stale value
+              // from a type the operator switched away from reach the server.
+              ...(newBanner.ctaType === "screen" ? { ctaDestination: newBanner.ctaDestination } : {}),
+              ...(newBanner.ctaType === "url" ? { ctaUrl: newBanner.ctaUrl } : {}),
+            });
           }}
           disabled={!newBanner.previewUrl || createBannerMutation.isPending || compressing}
           className="w-full"
@@ -2473,7 +2589,7 @@ export default function Admin() {
     }
   };
 
-  const [newBanner, setNewBanner] = useState({ title: "", message: "", bgColor: "#6366f1", textColor: "#ffffff", imageUrl: "", ctaText: "", ctaUrl: "", previewUrl: "", placement: "home" });
+  const [newBanner, setNewBanner] = useState({ title: "", message: "", bgColor: "#6366f1", textColor: "#ffffff", imageUrl: "", ctaText: "", ctaUrl: "", previewUrl: "", placement: "home", ctaType: "screen", ctaDestination: "" });
   const [kycOverrideUserId, setKycOverrideUserId] = useState<string | null>(null);
 
   const controlMutation = useMutation({
@@ -2502,7 +2618,7 @@ export default function Admin() {
 
   const createBannerMutation = useMutation({
     mutationFn: (data: any) => apiRequest("POST", "/api/admin/banners", data),
-    onSuccess: () => { refreshBanners(); setNewBanner({ title: "", message: "", bgColor: "#6366f1", textColor: "#ffffff", imageUrl: "", ctaText: "", ctaUrl: "", previewUrl: "", placement: "home" }); toast({ title: "Banner created" }); },
+    onSuccess: () => { refreshBanners(); setNewBanner({ title: "", message: "", bgColor: "#6366f1", textColor: "#ffffff", imageUrl: "", ctaText: "", ctaUrl: "", previewUrl: "", placement: "home", ctaType: "screen", ctaDestination: "" }); toast({ title: "Banner created" }); },
     onError: (e: any) => toast({ title: "Error", description: e.message || "Failed", variant: "destructive" }),
   });
 
@@ -6420,6 +6536,14 @@ export default function Admin() {
               already derived from the ledger; there is deliberately no way to type a card balance.
               See components/admin/CardReconciliationPanel.tsx.
             */}
+            {/*
+              Card SUPPORT sits above card RECONCILIATION, and the order is the point.
+
+              Reconciliation is the machine's view — drift, funding mismatches, events nobody matched.
+              Support is a person with a customer on the phone about one charge. That is the more
+              common reason to open this tab and the one that had no screen at all, so it comes first.
+            */}
+            <CardSupportPanel active={tab === "cards"} />
             <CardReconciliationPanel active={tab === "cards"} />
 
             <div>

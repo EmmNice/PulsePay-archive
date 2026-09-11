@@ -1,5 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Linking, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { router } from 'expo-router';
+import { resolveBannerDestination } from '@/lib/bannerDestinations';
 import { Image } from 'expo-image';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '@/lib/api';
@@ -32,6 +34,10 @@ interface AppBanner {
   imageUrl?: string | null;
   ctaText?: string | null;
   ctaUrl?: string | null;
+  /** `none` | `screen` | `url`. Absent on rows predating destinations, which the server defaults to `url`. */
+  ctaType?: string | null;
+  /** Stable destination id, set only when `ctaType === 'screen'`. */
+  ctaDestination?: string | null;
 }
 
 const ROTATE_MS = 4000;
@@ -120,8 +126,46 @@ export const PromoBanner = React.memo(function PromoBanner({
     return isPending ? <View style={styles.reserved} /> : null;
   }
 
+  /**
+   * Where this banner's destination actually resolves to, or `null` if it has no working one.
+   *
+   * Computed rather than decided inside the handler so the CTA can be HIDDEN when there is nowhere to
+   * go. A button that does nothing is the bug this replaces: `cta_url` was the only field, it was
+   * opened with `Linking.openURL`, and an operator who typed `/airtime` — the obvious thing to try —
+   * shipped a banner whose button was inert, because `openURL` cannot navigate an expo-router route.
+   */
+  const target: { kind: 'screen'; route: string } | { kind: 'url'; url: string } | null = (() => {
+    // `cta_type` defaults to `url` server-side, so a banner predating destinations behaves exactly as
+    // it always did.
+    if (banner.ctaType === 'screen') {
+      const route = resolveBannerDestination(banner.ctaDestination);
+      /*
+       * An unknown id — a retired destination, or a row created by a newer admin than this build —
+       * yields null, and the CTA disappears rather than crashing or guessing. The artwork and the
+       * message are still true; only the link is gone. Silently sending the customer to Home instead
+       * would be worse: it promises one thing and does another.
+       */
+      return route ? { kind: 'screen' as const, route } : null;
+    }
+    if (banner.ctaType === 'none') return null;
+    return banner.ctaUrl ? { kind: 'url' as const, url: banner.ctaUrl } : null;
+  })();
+
   const openCta = () => {
-    if (banner.ctaUrl) void Linking.openURL(banner.ctaUrl).catch(() => {});
+    if (!target) return;
+    if (target.kind === 'url') {
+      void Linking.openURL(target.url).catch(() => {});
+      return;
+    }
+    /*
+     * A normal in-app navigation, on purpose.
+     *
+     * Every guard therefore applies exactly as it does for any other button: `AppLockGate` above the
+     * navigator, `SectionPinGate` on the Cards tab, and each KYC-gated screen's own tier check. The
+     * banner has no special path and cannot bypass anything — it navigates, and the destination
+     * protects itself.
+     */
+    router.push(target.route as never);
   };
 
   return (
@@ -138,7 +182,7 @@ export const PromoBanner = React.memo(function PromoBanner({
             <View style={styles.scrim}>
               {banner.title ? <Text style={styles.imageTitle}>{banner.title}</Text> : null}
               {banner.message ? <Text style={styles.imageMessage}>{banner.message}</Text> : null}
-              {banner.ctaText && banner.ctaUrl ? (
+              {banner.ctaText && target ? (
                 <TouchableOpacity style={styles.imageCta} onPress={openCta} accessibilityRole="button">
                   <Text style={styles.imageCtaText}>{banner.ctaText}</Text>
                 </TouchableOpacity>
@@ -150,7 +194,7 @@ export const PromoBanner = React.memo(function PromoBanner({
         <View style={[styles.plain, { backgroundColor: banner.bgColor || '#D0472F' }]}>
           <Text style={[styles.plainTitle, { color: banner.textColor || '#FFFFFF' }]}>{banner.title}</Text>
           <Text style={[styles.plainMessage, { color: banner.textColor || '#FFFFFF' }]}>{banner.message}</Text>
-          {banner.ctaText && banner.ctaUrl ? (
+          {banner.ctaText && target ? (
             <TouchableOpacity style={styles.plainCta} onPress={openCta} accessibilityRole="button">
               <Text style={[styles.plainCtaText, { color: banner.textColor || '#FFFFFF' }]}>{banner.ctaText}</Text>
             </TouchableOpacity>

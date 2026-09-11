@@ -1576,6 +1576,25 @@ export const appBanners = pgTable("app_banners", {
   ctaText: text("cta_text"),
   ctaUrl: text("cta_url"),
   /**
+   * How the banner's tap is resolved: `none` | `screen` | `url`.
+   *
+   * Defaults to `url`, NOT `none`, and that choice is about the rows that already exist. Every
+   * banner created before this column was a free-text `cta_url` opened with `Linking.openURL`, so
+   * `url` is what they are — defaulting to `none` would have silently made every live banner
+   * unclickable. A banner with no `cta_url` renders no button either way, so the default is
+   * harmless for the rows that never had one.
+   */
+  ctaType: text("cta_type").default("url").notNull(),
+  /**
+   * A stable destination id from `api-server/src/bannerDestinations.ts` when `cta_type = 'screen'`.
+   *
+   * Deliberately an ID and not a route. Routes are an implementation detail of the mobile app and
+   * move when screens are reorganised; a banner created in March has to still work in November.
+   * The mobile registry maps id → route, and a parity test keeps the two sides carrying the same
+   * ids so a destination can never point at a screen that does not exist.
+   */
+  ctaDestination: text("cta_destination"),
+  /**
    * Which surface this banner appears on. `home` | `support`.
    *
    * Added so the Support Centre's notice area is admin-managed content rather
