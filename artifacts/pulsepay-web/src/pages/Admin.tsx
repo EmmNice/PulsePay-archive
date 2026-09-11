@@ -1301,16 +1301,32 @@ function AuditLogPanel({ apiBase }: { apiBase: string }) {
               </tr>
             </thead>
             <tbody className="divide-y divide-border/40">
-              {filtered.map((log: any) => (
-                <tr key={log.id} className="hover:bg-muted/30 transition-colors">
-                  <td className="px-4 py-3 text-muted-foreground whitespace-nowrap">{new Date(log.createdAt).toLocaleString("en-NG", {dateStyle:"short",timeStyle:"short"})}</td>
-                  <td className="px-4 py-3 font-medium text-foreground truncate max-w-[120px]">{log.adminEmail?.split("@")[0]}</td>
-                  <td className="px-4 py-3"><span className="px-2 py-0.5 rounded-full bg-primary/10 text-primary font-semibold text-micro">{log.adminRole}</span></td>
-                  <td className="px-4 py-3 font-semibold text-foreground">{log.action.replace(/_/g," ")}</td>
-                  <td className="px-4 py-3"><span className={`px-2 py-0.5 rounded-full text-micro font-semibold ${categoryColors[log.category] || "bg-muted text-muted-foreground"}`}>{log.category}</span></td>
-                  <td className="px-4 py-3 text-muted-foreground truncate max-w-[100px]">{log.targetId || "—"}</td>
-                </tr>
-              ))}
+              {filtered.map((log: any) => {
+                /*
+                 * The endpoint returns snake_case keys with `timestamp` (not `createdAt`) and
+                 * `log_id`/`target_user_id`. Reading camelCase here is what showed "Invalid Date"
+                 * and blank Admin/Role on every row while Action (no underscore) rendered fine.
+                 */
+                const when = log.timestamp ? new Date(log.timestamp) : null;
+                const admin = log.admin_email?.split("@")[0] || log.admin_id || "—";
+                const role = String(log.admin_role || "").replace(/_/g, " ") || "—";
+                return (
+                  <tr key={log.log_id ?? `${log.timestamp}-${log.action}`} className="hover:bg-muted/30 transition-colors">
+                    <td className="px-4 py-3 text-muted-foreground whitespace-nowrap">
+                      {when && !Number.isNaN(when.getTime())
+                        ? when.toLocaleString("en-NG", { dateStyle: "short", timeStyle: "short" })
+                        : "—"}
+                    </td>
+                    <td className="px-4 py-3 font-medium text-foreground truncate max-w-[120px]">{admin}</td>
+                    <td className="px-4 py-3">
+                      <span className="px-2 py-0.5 rounded-full bg-primary/10 text-primary font-semibold text-micro capitalize">{role}</span>
+                    </td>
+                    <td className="px-4 py-3 font-semibold text-foreground">{String(log.action ?? "").replace(/_/g, " ")}</td>
+                    <td className="px-4 py-3"><span className={`px-2 py-0.5 rounded-full text-micro font-semibold ${categoryColors[log.category] || "bg-muted text-muted-foreground"}`}>{log.category}</span></td>
+                    <td className="px-4 py-3 text-muted-foreground truncate max-w-[100px]">{log.target_user_id || "—"}</td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>
