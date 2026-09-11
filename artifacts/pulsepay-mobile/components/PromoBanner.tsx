@@ -168,8 +168,31 @@ export const PromoBanner = React.memo(function PromoBanner({
     router.push(target.route as never);
   };
 
+  /*
+   * ── THE WHOLE BANNER IS THE TAP TARGET ──────────────────────────────────────
+   *
+   * Reported as "I add banner and go to app and click nothing is working", and this is why: the only
+   * tappable thing was the small CTA label, which renders only when the admin typed `ctaText`. A
+   * banner published with a destination but no CTA text therefore had NOTHING to press — the artwork
+   * looked like a button and was inert.
+   *
+   * Nobody hunts for a caption on a promo tile; they tap the tile. So the whole card is now the
+   * target whenever a destination resolves, and the CTA label stays as a visible affordance for
+   * banners that have one. `Wrapper` is a plain `View` when there is nowhere to go, so a
+   * non-clickable announcement is still not falsely pressable.
+   */
+  const Wrapper: any = target ? TouchableOpacity : View;
+  const wrapperProps = target
+    ? {
+        onPress: openCta,
+        activeOpacity: 0.9,
+        accessibilityRole: 'button' as const,
+        accessibilityLabel: banner.title || banner.ctaText || 'Open',
+      }
+    : {};
+
   return (
-    <View style={styles.frame}>
+    <Wrapper style={styles.frame} {...wrapperProps}>
       {banner.imageUrl ? (
         <View>
           <Image
@@ -212,7 +235,7 @@ export const PromoBanner = React.memo(function PromoBanner({
           ))}
         </View>
       )}
-    </View>
+    </Wrapper>
   );
 });
 

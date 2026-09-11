@@ -303,7 +303,7 @@ export function receiptFileName(
  * regardless. See `docs/receipt-tagline-compliance.md`.
  */
 export const RECEIPT_TAGLINE =
-  'Instant payments. Borderless commerce. Uncompromising security. PulsePay makes everyday banking fast, effortless, and dependable. Powered by 9PSB, a licensed financial institution. Funds are held with 9PSB and NDIC insured.';
+  'Instant payments. Borderless commerce. Uncompromising security. PulsePay makes everyday banking fast, effortless, and dependable. Powered by a licensed financial institution.';
 
 export function formatReceiptTimestamp(iso?: string | null): string {
   if (!iso) return "—";

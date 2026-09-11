@@ -294,14 +294,16 @@ describe('the receipt footer', () => {
   it('is defined once and exported', () => {
     expect(RECEIPT_TAGLINE).toContain('Instant payments.');
     /*
-     * The insurance is attributed to 9PSB, not PulsePay — corrected on instruction, because
-     * PulsePay holds no banking licence and it is 9PSB's deposits that carry NDIC cover. The
-     * subject of the claim must be the institution that actually carries it.
+     * Reverted to the original wording on the owner's instruction, with "NDIC insured" removed:
+     * "take it back to the first state but now remove the NDIC insured and keep the rest".
+     *
+     * Dropping it is also the safer end of a regulated claim — deposit insurance belongs to the
+     * licensed institution, not to PulsePay, and a receipt is exactly where a customer reads such a
+     * line as a promise about their own money. Naming no scheme makes no claim to correct later.
      */
-    expect(RECEIPT_TAGLINE).toContain('Powered by 9PSB, a licensed financial institution.');
-    expect(RECEIPT_TAGLINE).toContain('Funds are held with 9PSB and NDIC insured.');
-    // The old wording implied PulsePay itself was an NDIC-insured bank.
-    expect(RECEIPT_TAGLINE).not.toContain('Powered by a licensed financial institution.');
+    expect(RECEIPT_TAGLINE).toContain('Powered by a licensed financial institution.');
+    expect(RECEIPT_TAGLINE, 'NDIC must not be claimed on a receipt').not.toContain('NDIC');
+    expect(RECEIPT_TAGLINE, 'and the provider is not named to customers here').not.toContain('9PSB');
   });
 
   it('is used by the in-app receipt card, not retyped there', () => {
