@@ -87,6 +87,7 @@ import { runRecurringChargesMigration } from "./migrate_recurring_charges";
 import { runSubscriptionDeliveryMigration } from "./migrate_subscription_delivery";
 import { runBannerPlacementMigration } from "./migrate_banner_placement";
 import { runBannerDestinationMigration } from "./migrate_banner_destination";
+import { runSupportCsatMigration } from "./migrate_support_csat";
 import { runVaultAutoFundMigration } from "./migrate_vault_autofund";
 import { runVaultPayoutMigration } from "./migrate_vault_payouts";
 import { runVaultStaleBalanceMigration } from "./migrate_vault_stale_balances";
@@ -1465,6 +1466,7 @@ app.use("/api/", generalApiLimiter);
      * banner already works. Degraded, not broken, and nothing about money touches this.
      */
     await runBannerDestinationMigration();
+    await runSupportCsatMigration();
   } catch (e) {
     logger.warn(
       { err: e },

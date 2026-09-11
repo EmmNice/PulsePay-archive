@@ -183,8 +183,15 @@ describe("support gets reconciliation scoped to the one transaction", () => {
      * The snapshot is what the complaint was about and it goes stale. "Has the requery landed yet"
      * is the question being asked, and only the current row can answer it.
      */
-    const block = ROUTES_CODE.slice(ROUTES_CODE.indexOf("let linkedTransaction"), 20_000);
-    expect(block.slice(0, 900)).toMatch(/\.from\(transactions\)/);
+    /*
+     * Sliced RELATIVE to the match, not to a fixed offset. The first version used
+     * `slice(indexOf(...), 20_000)`, which silently produced an empty string the moment unrelated edits
+     * pushed this block past character 20,000 — an assertion that passes on nothing and then fails for
+     * a reason unconnected to what it tests.
+     */
+    const at = ROUTES_CODE.indexOf("let linkedTransaction");
+    expect(at, "the linked-transaction block must exist").toBeGreaterThan(-1);
+    expect(ROUTES_CODE.slice(at, at + 900)).toMatch(/\.from\(transactions\)/);
   });
 
   it("names which provider holds it, using the SAME module as the trace", () => {

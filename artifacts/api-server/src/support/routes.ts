@@ -83,6 +83,42 @@ function toCustomerTicket(ticket: any) {
       ticket.reopenCount < MAX_REOPENS,
     reopensRemaining: Math.max(0, MAX_REOPENS - ticket.reopenCount),
     /*
+     * ── THE TWO FLAGS THE SCREEN COULD NOT DERIVE ───────────────────────────
+     *
+     * `status` here is the CUSTOMER-FACING step, and `customerFacingForTicket` maps the internal
+     * `CLOSED` onto the step `resolved`. That is right for presentation and it made two distinct
+     * states indistinguishable to the client, which produced the reported screen:
+     *
+     *   · a CLOSED case still rendered the primary button "This is resolved", because the screen
+     *     tested `status === 'resolved'`. Pressing it got a 409 — `confirmResolution` accepts only an
+     *     internal `RESOLVED` — so the one prominent action on a finished case was guaranteed to fail;
+     *   · and the "reopened the maximum number of times" sentence fired for ANY closed case, because
+     *     `canReopen` is false for `CLOSED` whatever the count. A case closed on the first pass was
+     *     told it had been reopened twice.
+     *
+     * So both facts are now sent explicitly rather than guessed from a presentation value:
+     *
+     *   `canConfirm`  — an internal RESOLVED awaiting the customer's confirmation. The ONLY state in
+     *                   which "This is resolved" can succeed, so it is the only state that shows it.
+     *   `isClosed`    — terminal. Nothing to confirm, nothing to reopen; the screen offers a new
+     *                   ticket instead of controls that cannot work.
+     *
+     * `reopenLimitReached` is separate from `isClosed` for the same reason: "you have used your
+     * reopens" and "this case is finished" are different sentences and the customer deserves the one
+     * that is true.
+     */
+    canConfirm: ticket.status === "RESOLVED",
+    isClosed: ticket.status === "CLOSED",
+    /*
+     * Whether the satisfaction question has been answered, so the screen asks once and then stops.
+     * The ANSWER is deliberately not sent back: re-rendering "you said this was not resolved" on a
+     * case the customer is still waiting on adds nothing they do not know and reads as an argument.
+     */
+    satisfactionAnswered: ticket.satisfactionAt != null,
+    reopenLimitReached:
+      (ticket.status === "RESOLVED" || ticket.status === "REJECTED") &&
+      ticket.reopenCount >= MAX_REOPENS,
+    /*
      * What the customer is told about timing.
      *
      * There was no response commitment shown anywhere, so "when will someone look
@@ -589,6 +625,44 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
   app.post("/api/support/tickets/:reference/confirm", isAuthenticated, async (req: any, res) => {
     const ticket = await loadOwnTicket(req, res);
     if (!ticket) return;
+
+    /*
+     * ── "WAS YOUR ISSUE RESOLVED?" IS ANSWERED HERE ──────────────────────────
+     *
+     * Recorded on the confirm route rather than on a route of its own, because the answer and the
+     * confirmation are the same customer action. The screen asks one question — Yes / No — and "Yes"
+     * IS the confirmation this endpoint already models. A separate `/satisfaction` endpoint would have
+     * meant two writes for one tap, able to disagree about whether the customer answered.
+     *
+     * `resolved` is optional so an older client that just posts `{}` still confirms exactly as before.
+     * When absent the satisfaction columns are left NULL — "not asked" — which is the honest record
+     * rather than a `true` inferred from the fact they pressed a button.
+     *
+     * A "No" does NOT confirm. It is written as the satisfaction answer and the case is left in
+     * RESOLVED for the customer to reopen with a reason, because "no, it isn't fixed" is the reopen
+     * signal and silently closing a case on it would be the exact opposite of what they said.
+     */
+    const hasAnswer = typeof req.body?.resolved === "boolean";
+    const answeredResolved: boolean | null = hasAnswer ? Boolean(req.body.resolved) : null;
+    // Capped where the input arrives. A comment is only meaningful on a "No".
+    const comment =
+      answeredResolved === false && typeof req.body?.comment === "string"
+        ? req.body.comment.trim().slice(0, 500) || null
+        : null;
+
+    if (answeredResolved === false) {
+      const updated = await TicketService.recordSatisfaction(ticket.id, {
+        resolved: false,
+        comment,
+      });
+      if (!updated) {
+        res.status(409).json({ message: "Only a resolved case can be rated." });
+        return;
+      }
+      res.json(toCustomerTicket(updated));
+      return;
+    }
+
     const updated = await TicketService.confirmResolution(ticket.id, {
       type: "customer",
       id: ticket.userId,
@@ -598,7 +672,15 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
       res.status(409).json({ message: "Only a resolved case can be confirmed." });
       return;
     }
-    res.json(toCustomerTicket(updated));
+    /*
+     * Written after the confirmation, and only when the customer actually answered. Not folded into
+     * `confirmResolution` because that function is also called by paths with no customer answer to
+     * record, and giving it an optional satisfaction argument would let a caller imply one.
+     */
+    const withAnswer = hasAnswer
+      ? await TicketService.recordSatisfaction(ticket.id, { resolved: true, comment: null })
+      : null;
+    res.json(toCustomerTicket(withAnswer ?? updated));
   });
 
   app.post("/api/support/tickets/:reference/reopen", isAuthenticated, checkSuspension, async (req: any, res) => {
