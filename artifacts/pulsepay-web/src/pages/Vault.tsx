@@ -11,7 +11,8 @@ import { apiRequest, newIdempotencyKey } from "@/lib/queryClient";
 import { useWallet } from "@/hooks/use-wallet";
 import {
   PiggyBank, Plus, Lock, AlertTriangle, Loader2,
-  CheckCircle2, ChevronRight, Calendar, X, ChevronDown, Check, Wallet, Clock, ShieldCheck, Undo2
+  CheckCircle2, ChevronRight, Calendar, X, ChevronDown, Check, Wallet, Clock, ShieldCheck, Undo2,
+  Trash2
 } from "lucide-react";
 import { formatDistanceToNow } from "date-fns";
 import { formatDate } from "@/lib/formatDate";
@@ -328,6 +329,63 @@ export default function Vault() {
     </div>
   );
 
+  /**
+   * Close an empty vault.
+   *
+   * Reported as *"I created a vault by mistake and now I can't see where to cancel it"* — and there
+   * was nowhere: no close endpoint, no delete control, and the only exit was to withdraw ₦0.00,
+   * which is now correctly refused. Without this, that fix would leave the customer with a vault
+   * they could neither use nor remove.
+   *
+   * No PIN, unlike `withdrawMutation` above, and that is not an inconsistency: the server enforces
+   * emptiness as a compare-and-set, so nothing here can move money. Demanding a PIN to delete
+   * nothing teaches customers to type it on request.
+   */
+  const closeMutation = useMutation({
+    mutationFn: (id: number) =>
+      apiRequest("POST", `/api/vault/${id}/close`, undefined, {
+        // A double click on a slow connection must not become a second attempt whose answer is a
+        // confusing "not found" on an action that had in fact just worked.
+        idempotencyKey: newIdempotencyKey(),
+      }).then((r) => r.json()),
+    onSuccess: (data: any) => {
+      queryClient.invalidateQueries({ queryKey: ["/api/vault"] });
+      /*
+       * Closing cancels the vault's auto-fund schedule server-side, in the same transaction. Left
+       * stale, this page would show a next funding date on a vault that no longer exists.
+       */
+      queryClient.invalidateQueries({ queryKey: ["/api/vault/auto-fund"] });
+      // Back to the list: the vault this view is about has just ceased to exist.
+      setView({ screen: "home" });
+      toast({ title: "Vault closed", description: data?.message ?? "The vault has been removed." });
+    },
+    onError: (e: any) => {
+      // Refetched, because "still holds money" and "withdrawal in progress" both mean this page is
+      // out of date — and the control should disappear rather than invite another attempt.
+      queryClient.invalidateQueries({ queryKey: ["/api/vault"] });
+      toast({
+        title: "Could not close this vault",
+        description: toUserMessage(e, "transfer"),
+        variant: "destructive",
+      });
+    },
+  });
+
+  /**
+   * Confirm, then close. Irreversible — there is no reopen — so it is not a one-tap action.
+   */
+  const closeVault = (v: { id: number; name: string }) => {
+    if (
+      !window.confirm(
+        `Close "${v.name}"?\n\nThis vault is empty, so nothing will be moved. ` +
+          `It will be removed from your vaults and this cannot be undone.`,
+      )
+    ) {
+      return;
+    }
+    closeMutation.mutate(v.id);
+  };
+
   const withdrawMutation = useMutation({
     mutationFn: ({ id, auth }: { id: number; auth: { pin?: string; webauthnAuthorization?: string } }) =>
       apiRequest(
@@ -481,12 +539,20 @@ export default function Vault() {
             Confirmation is blocked until the server has quoted the cost. Letting
             the customer confirm against a placeholder would be agreeing to a
             charge they were never shown.
+
+            ── And blocked when there is nothing to withdraw ────────────────────
+            This tested `!quote` — whether a quote ARRIVED — and never its value. An empty vault is
+            quoted honestly as `payout: 0`, so both apps offered a live "Withdraw ₦0.00" button, and
+            it went through: the vault was retired, its auto-funding cancelled and a receipt emailed
+            for nothing. `storage.withdrawFromVault` now refuses it outright; this stops the option
+            being offered. The deposit control on this page has always been gated on a positive
+            amount — only withdraw was missing it.
           */}
           <Button
             variant="destructive"
             className="w-full h-11 font-semibold"
             onClick={() => { setPinError(null); setWithdrawPinOpen(true); }}
-            disabled={withdrawMutation.isPending || quoteLoading || !quote}
+            disabled={withdrawMutation.isPending || quoteLoading || !quote || payout <= 0}
             data-testid={`button-confirm-withdraw-${v.id}`}
           >
             {withdrawMutation.isPending || quoteLoading ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : null}
@@ -494,8 +560,15 @@ export default function Vault() {
               ? "Working out your payout…"
               : !quote
                 ? "Payout unavailable"
-                : `Withdraw ₦${payout.toLocaleString("en-NG", { minimumFractionDigits: 2 })}`}
+                : payout <= 0
+                  ? "Nothing to withdraw"
+                  : `Withdraw ₦${payout.toLocaleString("en-NG", { minimumFractionDigits: 2 })}`}
           </Button>
+          {quote && payout <= 0 ? (
+            <p className="text-xs text-muted-foreground mt-2 text-center">
+              This vault is empty. Add money to it, or close it from the vault list.
+            </p>
+          ) : null}
 
           {/*
             The step-up. Closing it returns to the confirmation with the quote intact — nothing has
@@ -717,18 +790,44 @@ export default function Vault() {
                   <Plus className="w-4 h-4 mr-2" /> Add Funds
                 </Button>
               )}
-              <Button
-                variant="ghost"
-                className="w-full h-11 text-destructive hover:text-destructive hover:bg-destructive/10"
-                onClick={() => setView({ screen: "withdraw", vault: v })}
-                data-testid={`button-withdraw-${v.id}`}
-              >
-                {locked ? (
-                  <><Lock className="w-4 h-4 mr-2" />Break Vault ({EARLY_BREAK_RATE_COPY} penalty)</>
-                ) : (
-                  "Withdraw All Funds"
-                )}
-              </Button>
+              {/*
+                ── AN EMPTY VAULT GETS "CLOSE", NOT "WITHDRAW" ───────────────────
+                
+                Withdraw is hidden at a zero balance for the same reason it is hidden on a broken
+                vault two lines up: it could only ever answer "there is nothing to withdraw". It
+                used to be offered and it used to WORK — retiring the vault, cancelling its
+                auto-funding and emailing a ₦0.00 receipt.
+                
+                In its place, the exit that did not exist. A vault created by mistake could not be
+                removed by any means: no close endpoint, no delete control, and the only way out was
+                that ₦0.00 withdrawal. Offered ONLY at a zero balance, so closing can never become a
+                second way to move money out of a vault and bypass the thirty-minute hold.
+              */}
+              {parseFloat(v.savedAmount) <= 0 ? (
+                <Button
+                  variant="ghost"
+                  className="w-full h-11 text-muted-foreground hover:text-foreground"
+                  onClick={() => closeVault(v)}
+                  disabled={closeMutation.isPending}
+                  data-testid={`button-close-vault-${v.id}`}
+                >
+                  <Trash2 className="w-4 h-4 mr-2" />
+                  {closeMutation.isPending ? "Closing…" : "Close this vault"}
+                </Button>
+              ) : (
+                <Button
+                  variant="ghost"
+                  className="w-full h-11 text-destructive hover:text-destructive hover:bg-destructive/10"
+                  onClick={() => setView({ screen: "withdraw", vault: v })}
+                  data-testid={`button-withdraw-${v.id}`}
+                >
+                  {locked ? (
+                    <><Lock className="w-4 h-4 mr-2" />Break Vault ({EARLY_BREAK_RATE_COPY} penalty)</>
+                  ) : (
+                    "Withdraw All Funds"
+                  )}
+                </Button>
+              )}
             </div>
           )}
           {v.isBroken && !pending && (

@@ -221,6 +221,7 @@ export interface IStorage {
   }): Promise<VaultSaving>;
   depositToVault(vaultId: number, amount: number): Promise<VaultSaving>;
   withdrawFromVault(vaultId: number, userId: string): Promise<{ vault: VaultSaving; penalty: number; payout: number }>;
+  closeEmptyVault(vaultId: number, userId: string): Promise<VaultSaving>;
   refundTransaction(txId: number): Promise<{ refundTransaction: Transaction; amount: string } | null>;
 
   // Platform Revenue
@@ -2141,6 +2142,41 @@ export class DatabaseStorage implements IStorage {
         .limit(1);
       if (!beforeClaim) throw new Error("Vault not found or already withdrawn");
 
+      /*
+       * ── AN EMPTY VAULT CANNOT BE WITHDRAWN FROM ─────────────────────────────
+       *
+       * Reported: *"how can someone withdraw 0 naira? How is that even possible?"* It was
+       * possible because nothing anywhere checked. The route reads no amount (a withdrawal is
+       * always the whole principal), `quoteVaultBreak` honestly returns `payout: 0` for an empty
+       * vault, and the mobile confirm button was gated only on whether a quote had ARRIVED —
+       * never on its value. So a ₦0.00 withdrawal was accepted, and it was not a no-op:
+       *
+       *   · `is_broken` was set, which retires a vault the customer had not finished with;
+       *   · a real `pending` row went into `vault_payouts`;
+       *   · the customer was emailed about a withdrawal of nothing;
+       *   · the vault sat in "Withdrawing" for thirty minutes with a Cancel button;
+       *   · auto-fund schedules on that vault were deactivated as `vault_cancelled`;
+       *   · and `vault/settle.ts` then short-circuited on `gross <= 0`, so it settled as
+       *     `credited` having moved no money at all.
+       *
+       * A withdrawal that closes a vault, cancels its funding schedule and sends a receipt while
+       * transferring nothing is not a harmless no-op — it is a state change dressed up as a
+       * money movement, and the ledger has no record explaining it.
+       *
+       * Checked HERE, before the claim, so a refusal mutates nothing. It is inside the same
+       * transaction and reads the `FOR UPDATE` row, so it cannot race a concurrent deposit: a
+       * deposit that commits first is visible to this read, and one that has not committed
+       * cannot until this transaction ends.
+       *
+       * `<= 0` rather than `=== 0`: `saved_amount` is `numeric` arriving as a string, so this
+       * also refuses a negative — which should be impossible and must not be paid out if a bug
+       * ever makes it possible.
+       */
+      const principal = Number(beforeClaim.savedAmount);
+      if (!Number.isFinite(principal) || principal <= 0) {
+        throw new Error("This vault is empty, so there is nothing to withdraw");
+      }
+
       const [updated] = await tx
         .update(vaultSavings)
         .set({
@@ -2211,6 +2247,132 @@ export class DatabaseStorage implements IStorage {
       await deactivateSchedulesForVault(tx, vaultId, "vault_cancelled");
 
       return { vault: updated, penalty, payout, payoutRecord };
+    });
+  }
+
+  /**
+   * Close a vault that holds nothing.
+   *
+   * ## The report
+   *
+   * *"I created a vault by mistake and now I can't see where to cancel it."* They were right that
+   * there was nowhere: no close endpoint, no delete endpoint, no archive column, and no control in
+   * either app. `vault_savings` has three booleans and no status, and the ONLY way a vault left
+   * the list was a withdrawal that settled. So the sole route out of a mistake was to withdraw
+   * ₦0.00 from it — which is the other half of this same report, and which is now correctly
+   * refused. Fixing that one without adding this would have left the customer with a vault they
+   * could neither use nor remove.
+   *
+   * ## Why closing is restricted to an EMPTY vault
+   *
+   * This is the whole design, not a limitation of it. An empty vault holds no money, so closing
+   * one moves no money: there is no payout, no penalty to quote, no thirty-minute hold to honour,
+   * no ledger row to write and no wallet to credit. That makes this a pure lifecycle operation,
+   * and it is why it needs no PIN and cannot be a money bug.
+   *
+   * A FUNDED vault must still go through `withdrawFromVault`, with its penalty quote, its hold
+   * and its cancellation window. Adding a "close and pay out" shortcut would create a second
+   * money-moving path out of a vault — and, worse, one that bypasses the hold the withdrawal
+   * path exists to impose. The customer-facing answer for a funded vault is "withdraw first",
+   * which already works.
+   *
+   * ## Why the emptiness test is part of the UPDATE
+   *
+   * `saved_amount = '0.00'` is in the WHERE clause rather than checked in a preceding SELECT.
+   * Read-then-write would leave a window in which a deposit — or an auto-fund occurrence, which
+   * runs on a worker and answers to nobody's UI — lands between the check and the write, and the
+   * vault would be closed with money in it, hidden from the list and unreachable by any endpoint.
+   * As a compare-and-set the database decides, and a lost race simply updates no rows.
+   *
+   * ## Why `is_broken` rather than a new column
+   *
+   * `autoFund.ts` already states the schema's own convention: *"vault_savings has no status
+   * column — closure is isBroken"*, and `getVaultSavings` hides `is_broken` rows that have no
+   * outstanding payout. So this reuses the existing meaning of "this vault is finished" and the
+   * vault disappears from the list immediately, with no migration and no second notion of closed
+   * for other readers to disagree about.
+   *
+   * It does conflate two histories under one flag, so the distinction is worth stating: a vault
+   * broken by a withdrawal has a `vault_payouts` row recording the principal, and one closed here
+   * has none and never held anything. `is_broken = true AND NOT EXISTS (payout)` is precisely
+   * "closed while empty", so the two remain distinguishable in the data.
+   *
+   * The row is retained rather than DELETEd — `vault_payouts.vault_id` references it with no
+   * `ON DELETE`, and a vault the customer once created is history worth keeping.
+   *
+   * ## Lock is irrelevant here, deliberately
+   *
+   * The vault in the report showed a "Locked" badge, and a lock is a PRICING signal — it sets
+   * the early-break penalty on a withdrawal. A penalty is a percentage of the principal, and the
+   * principal is zero, so there is nothing for the lock to govern. Refusing to close an empty
+   * locked vault would trap a customer for up to a year over a typo.
+   */
+  async closeEmptyVault(vaultId: number, userId: string): Promise<VaultSaving> {
+    return await db.transaction(async (tx) => {
+      /*
+       * A pending payout blocks the close, and this is not a formality.
+       *
+       * `cancelVaultPayout` restores a payout's principal by writing it back into `saved_amount`
+       * and clearing `is_broken`. If a vault were closed while a payout was still cancellable,
+       * that cancellation would resurrect a closed vault and put money into it. Refusing here
+       * keeps the two lifecycle paths from ever overlapping.
+       *
+       * In practice a vault with a pending payout is not empty either — but that is a
+       * consequence of today's withdrawal rules, and this guard must not depend on them.
+       */
+      const [outstanding] = await tx
+        .select({ id: vaultPayouts.id })
+        .from(vaultPayouts)
+        .where(and(eq(vaultPayouts.vaultId, vaultId), eq(vaultPayouts.status, "pending")))
+        .limit(1);
+      if (outstanding) {
+        throw new Error("This vault has a withdrawal in progress, so it cannot be closed yet");
+      }
+
+      const [closed] = await tx
+        .update(vaultSavings)
+        .set({ isBroken: true, isCompleted: false })
+        .where(
+          and(
+            eq(vaultSavings.id, vaultId),
+            eq(vaultSavings.userId, userId),
+            eq(vaultSavings.isBroken, false),
+            // The compare-and-set. See the docblock: this is what makes the guarantee true.
+            eq(vaultSavings.savedAmount, "0.00"),
+          ),
+        )
+        .returning();
+
+      if (!closed) {
+        /*
+         * Zero rows means one of: no such vault, not this customer's, already closed, or NOT
+         * EMPTY. They are separated here only as far as is safe — the balance is re-read to tell
+         * the customer the actionable thing ("withdraw first") without confirming the existence
+         * of a vault that may belong to somebody else. The ownership predicate is on this read
+         * too, so a stranger's vault still answers "not found".
+         */
+        const [existing] = await tx
+          .select({ savedAmount: vaultSavings.savedAmount, isBroken: vaultSavings.isBroken })
+          .from(vaultSavings)
+          .where(and(eq(vaultSavings.id, vaultId), eq(vaultSavings.userId, userId)))
+          .limit(1);
+        if (!existing || existing.isBroken) throw new Error("Vault not found");
+        throw new Error(
+          "This vault still holds money. Withdraw it first, then the vault can be closed",
+        );
+      }
+
+      /*
+       * The schedule must go with the vault, for the same reason the withdrawal path deactivates
+       * it: a closed vault carrying a live auto-fund schedule is the state that requirement
+       * forbids. Without this the customer would keep seeing a next funding date for a vault that
+       * no longer exists, and the worker would re-decide the same skip every cadence for ever.
+       *
+       * Same transaction as the close, so the two cannot disagree.
+       */
+      await deactivateSchedulesForVault(tx, vaultId, "vault_cancelled");
+
+      return closed;
     });
   }
 

@@ -301,3 +301,194 @@ describe("spending requires a provisioned funding account", () => {
     expect(registration).toMatch(/requireFundingAccount\(getUserId\)/);
   });
 });
+
+
+/**
+ * You cannot withdraw ₦0.00, and you can get rid of a vault you created by mistake.
+ *
+ * ## Both halves of one report
+ *
+ * > "How can someone withdraw 0 naira? How is that even possible? And again I create vault by
+ * > mistake and now I can't see where to cancel it."
+ *
+ * It was possible because nothing checked, anywhere. A withdrawal takes no amount — it always
+ * pays out the whole principal — so `quoteVaultBreak` honestly answered `payout: 0` for an empty
+ * vault, and both apps gated their confirm button on whether a quote had ARRIVED rather than on
+ * what it said. The deposit control on the same screen has always been gated `> 0`; only withdraw
+ * was missing it, because a figure from our own API reads as trustworthy in a way a typed one
+ * does not.
+ *
+ * And it was not a harmless no-op. A ₦0.00 withdrawal set `is_broken`, wrote a real `pending`
+ * `vault_payouts` row, emailed a receipt, held the vault in "Withdrawing" for thirty minutes with
+ * a Cancel button, deactivated the vault's auto-fund schedule as `vault_cancelled`, and then
+ * settled as `credited` via `vault/settle.ts`'s `gross <= 0` short-circuit having moved nothing.
+ * A state change dressed up as a money movement, with no ledger row to explain it.
+ *
+ * The two halves are one fix. Refusing the ₦0.00 withdrawal removes the ONLY exit a mistakenly
+ * created vault had — there was no close endpoint, no delete route and no archive column — so
+ * closing an empty vault had to exist for the refusal not to trap the customer.
+ */
+describe("an empty vault cannot be withdrawn from", () => {
+  const storage = code("storage.ts");
+  const fn =
+    storage.slice(
+      storage.indexOf("async withdrawFromVault"),
+      storage.indexOf("\n  async ", storage.indexOf("async withdrawFromVault") + 10),
+    ) || "";
+
+  it("was found, so the assertions below mean something", () => {
+    expect(fn).not.toBe("");
+  });
+
+  it("refuses a zero or negative principal", () => {
+    expect(fn).toMatch(/principal\s*<=\s*0/);
+    expect(fn).toMatch(/nothing to withdraw/i);
+  });
+
+  it("checks BEFORE the claim, so a refusal mutates nothing", () => {
+    /*
+     * Order is the whole property. Checked after the claim, the throw would roll back — but only
+     * because it happens to be inside the transaction. Placing it before the UPDATE means the
+     * refusal never depends on rollback for its correctness.
+     */
+    const guardAt = fn.search(/principal\s*<=\s*0/);
+    const claimAt = fn.indexOf("isBroken: true");
+    expect(guardAt).toBeGreaterThan(-1);
+    expect(claimAt).toBeGreaterThan(-1);
+    expect(guardAt).toBeLessThan(claimAt);
+  });
+
+  it("reads the principal from the FOR UPDATE row, so a deposit cannot race it", () => {
+    // The guard reads `beforeClaim`, which is selected `.for("update")` — so a concurrent deposit
+    // either committed before this read and is visible, or cannot commit until this transaction ends.
+    expect(fn).toMatch(/const principal = Number\(beforeClaim\.savedAmount\)/);
+    expect(fn).toMatch(/\.for\("update"\)/);
+  });
+
+  it("answers 400, not 500 — it is a refusal the customer can act on", () => {
+    const at = ROUTES.indexOf('app.post("/api/vault/:id/withdraw"');
+    const body = ROUTES.slice(at, ROUTES.indexOf('app.post("/api/vault/:id/close"', at));
+    expect(body).toMatch(/nothing to withdraw/i);
+    expect(body).toMatch(/\?\s*400/);
+  });
+});
+
+describe("an empty vault can be closed, and only an empty one", () => {
+  const storage = code("storage.ts");
+  const fn =
+    storage.slice(
+      storage.indexOf("async closeEmptyVault"),
+      storage.indexOf("\n  async ", storage.indexOf("async closeEmptyVault") + 10),
+    ) || "";
+
+  it("exists at all — there was previously no way to remove a vault", () => {
+    expect(fn).not.toBe("");
+    expect(ROUTES).toMatch(/app\.post\(\s*"\/api\/vault\/:id\/close"/);
+  });
+
+  it("tests emptiness INSIDE the update, not in a preceding read", () => {
+    /*
+     * THE safety property. Read-then-write leaves a window in which a deposit — or an auto-fund
+     * occurrence, which runs on a worker and answers to nobody's UI — lands between the check and
+     * the write, and the vault is closed with money in it: hidden from the list and unreachable by
+     * any endpoint. As a compare-and-set the database decides and a lost race updates no rows.
+     *
+     * Scoped to the UPDATE statement specifically. Asserting against the whole function would pass
+     * on a `savedAmount` check sitting in the pending-payout SELECT above it, which is exactly the
+     * read-then-write shape this forbids.
+     */
+    const updateAt = fn.indexOf(".update(vaultSavings)");
+    expect(updateAt, "the close must issue an UPDATE on vault_savings").toBeGreaterThan(-1);
+    const statement = fn.slice(updateAt, fn.indexOf(".returning()", updateAt));
+    expect(statement).toMatch(/isBroken: true/);
+    expect(statement, "emptiness must be part of the UPDATE's own WHERE").toMatch(
+      /eq\(vaultSavings\.savedAmount, "0\.00"\)/,
+    );
+  });
+
+  it("scopes the close to the owner and to an unclosed vault", () => {
+    expect(fn).toMatch(/eq\(vaultSavings\.userId, userId\)/);
+    expect(fn).toMatch(/eq\(vaultSavings\.isBroken, false\)/);
+  });
+
+  it("refuses while a payout is pending", () => {
+    /*
+     * Not a formality. `cancelVaultPayout` restores a payout by writing `gross_amount` back into
+     * `saved_amount` and clearing `is_broken` — so closing a vault with a cancellable payout
+     * against it would let that cancellation resurrect a closed vault AND put money in it.
+     */
+    expect(fn).toMatch(/vaultPayouts\.status, "pending"/);
+    expect(fn).toMatch(/withdrawal in progress/i);
+  });
+
+  it("never moves money: no wallet, no ledger, no payout row", () => {
+    /*
+     * The reason this needs no PIN and no thirty-minute hold. If closing could ever credit a
+     * wallet it would be a second money-moving path out of a vault — and one that bypasses the
+     * hold the withdrawal path exists to impose.
+     */
+    expect(fn).not.toMatch(/creditWallet|debitWallet|insert\(transactions\)|insert\(vaultPayouts\)/);
+    expect(fn).not.toMatch(/savedAmount:\s*"/); // it does not write a balance either
+  });
+
+  it("cancels the vault's auto-fund schedule, in the same transaction", () => {
+    // A closed vault carrying a live schedule is the state that requirement forbids — and without
+    // this the worker re-decides the same skip every cadence, for ever.
+    expect(fn).toMatch(/deactivateSchedulesForVault\(tx, vaultId, "vault_cancelled"\)/);
+  });
+
+  it("does not confirm the existence of somebody else's vault", () => {
+    // The disambiguating re-read is scoped by userId too, so a stranger's vault answers "not found"
+    // rather than "this vault still holds money".
+    const reread = fn.slice(fn.indexOf("if (!closed)"));
+    expect(reread).toMatch(/eq\(vaultSavings\.userId, userId\)/);
+  });
+
+  it("is not PIN-gated, and is still suspension- and rate-limited", () => {
+    const at = ROUTES.indexOf('app.post(\n    "/api/vault/:id/close"');
+    const body = ROUTES.slice(at, at + 900);
+    expect(body).toMatch(/isAuthenticated/);
+    expect(body).toMatch(/checkSuspension/);
+    expect(body).toMatch(/financialLimiter/);
+    expect(body).toMatch(/idempotent\("vault\.close"/);
+    expect(body).not.toMatch(/requirePinForDebit/);
+  });
+
+  it("answers 409 for the two states that are facts rather than client errors", () => {
+    const at = ROUTES.indexOf('app.post(\n    "/api/vault/:id/close"');
+    const body = ROUTES.slice(at, ROUTES.indexOf("app.post(", at + 10));
+    expect(body).toMatch(/still holds money\|withdrawal in progress/);
+    expect(body).toMatch(/409/);
+  });
+});
+
+describe("neither app offers a withdrawal it cannot honour", () => {
+  const mobile = readFileSync(
+    join(__dirname, "..", "..", "..", "pulsepay-mobile", "app", "vault-detail.tsx"),
+    "utf8",
+  );
+  const web = readFileSync(
+    join(__dirname, "..", "..", "..", "pulsepay-web", "src", "pages", "Vault.tsx"),
+    "utf8",
+  );
+
+  it("both gate the confirm button on the payout's VALUE, not just its arrival", () => {
+    expect(mobile).toMatch(/quote\.payout <= 0/);
+    expect(web).toMatch(/payout <= 0/);
+  });
+
+  it("both offer a close control at a zero balance", () => {
+    expect(mobile).toMatch(/testID="button-vault-close"/);
+    expect(web).toMatch(/button-close-vault-/);
+  });
+
+  it("neither offers close on a FUNDED vault — withdrawal is the only way money leaves", () => {
+    /*
+     * The guarantee is enforced server-side as a compare-and-set, so this is about not offering a
+     * control that would be refused. Both branch the close control on a zero balance.
+     */
+    expect(mobile).toMatch(/vault\.balance <= 0/);
+    // Web reads the raw row, so its balance is `savedAmount` as a numeric string.
+    expect(web).toMatch(/parseFloat\(v\.savedAmount\) <= 0/);
+  });
+});
