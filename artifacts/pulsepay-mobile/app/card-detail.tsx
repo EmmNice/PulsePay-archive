@@ -1876,10 +1876,19 @@ function CardDetailScreen() {
             {/* ── WITHDRAW: PIN ── */}
             {mode === 'withdraw-pin' && (
               <PinStepUp
+                /*
+                  Short enough to fit, and it still names both ends of the movement.
+                  
+                  Was "Move ₦1,001.00 from your card ending 0296 to your wallet." — reported as the
+                  amount being cut off. `••0296` is the masked form used everywhere else on this screen
+                  and saves fourteen characters, which is the difference between two comfortable lines
+                  and a third that gets clipped. The authorisation still states exactly what it
+                  authorises, which is the rule for this prompt: how much, from where, to where.
+                */
                 summary={
                   isUsd && withdrawPreview.data?.conversion
-                    ? `Move ${formatCardAmount(withdrawAmountNum, 'USD')} from your card ending ${last4} to your wallet — ${formatCardAmount(withdrawPreview.data.conversion.amountNgn, 'NGN')}.`
-                    : `Move ${formatCardAmount(withdrawAmountNum, card?.currency ?? 'NGN')} from your card ending ${last4} to your wallet.`
+                    ? `Withdraw ${formatCardAmount(withdrawAmountNum, 'USD')} from ••${last4} to your wallet — ${formatCardAmount(withdrawPreview.data.conversion.amountNgn, 'NGN')}.`
+                    : `Withdraw ${formatCardAmount(withdrawAmountNum, card?.currency ?? 'NGN')} from ••${last4} to your wallet.`
                 }
                 onComplete={(pin) => submitWithdraw(pin)}
                 onBack={goBack}

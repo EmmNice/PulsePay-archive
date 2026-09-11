@@ -317,7 +317,16 @@ export function PinStepUp({
         same sentence twice.
       */}
       <View style={styles.reason}>
-        <View style={{ flex: 1 }}>
+        {/*
+          `minWidth: 0` so the text block can never push the row wider than the panel.
+
+          A `flex: 1` child in a row still refuses to go below its content's intrinsic width unless
+          told it may, and a long single line — "Withdraw ₦1,001.00 from ••0296 to your wallet." — is
+          exactly that kind of content. Without this the row can overflow horizontally instead of the
+          text wrapping, which is the reported amount running off the right edge. Same fix, and the
+          same reason, as the card statement row.
+        */}
+        <View style={{ flex: 1, minWidth: 0 }}>
           {/*
             ── THE OVERRIDDEN TITLE, WHICH IS NOT DECORATION ──────────────────────
             
@@ -749,7 +758,15 @@ const styles = StyleSheet.create({
    * only reaches its cap when the copy itself is genuinely long.
    */
   sheetCopy: { flexGrow: 0, flexShrink: 0, maxHeight: 140 },
-  sheetCopyContent: { gap: 18 },
+  /*
+   * `width: '100%'` pins the content container to the ScrollView's own width.
+   *
+   * A ScrollView's content container is sized by its CONTENT on the scrolling axis, and left to itself
+   * it can also stretch on the cross axis to fit an unbreakable child — at which point a long line of
+   * copy widens the container instead of wrapping inside it, and the overflow is simply not visible.
+   * Stating the width removes that possibility: the text has a fixed box to wrap in.
+   */
+  sheetCopyContent: { gap: 18, width: '100%' },
   grabber: { alignSelf: 'center', width: 40, height: 4, borderRadius: 2, marginBottom: 10 },
   biometricRow: {
     flexDirection: 'row',
