@@ -1176,6 +1176,85 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
     res.json({ ok: true, ticket: updated });
   });
 
+  /**
+   * Attach a transaction to a case that has none.
+   *
+   * The gap this closes was reported by comparing two real cases: one raised FROM a transaction
+   * carried the reference, amount, provider ref and reconciliation state, and was "easier for admin
+   * to tackle"; one raised from generic in-app support showed "no details", so an agent read
+   * "the transfer did not go through" with no payment to check against.
+   *
+   * Ownership is verified inside `TicketService` against the customer's own wallets, so this cannot be
+   * used to staple a stranger's payment to a case. It records evidence only — no status change, no
+   * money — which is what keeps a complaint incapable of paying anybody.
+   */
+  app.post("/api/admin/support/tickets/:reference/attach-transaction", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+    const reference = normaliseTicketReference(req.params.reference);
+    const ticket = reference ? await TicketService.getByReference(reference) : null;
+    if (!ticket) {
+      res.status(404).json({ message: "Ticket not found" });
+      return;
+    }
+    /*
+     * No customer, no ownership check possible. Refused rather than attached on trust: the whole
+     * defence is that the transaction belongs to the person complaining, and with no account on the
+     * case there is nothing to compare against. The console offers "link a customer" first for
+     * exactly this reason.
+     */
+    if (!ticket.userId) {
+      res.status(409).json({
+        code: "NO_CUSTOMER_LINKED",
+        message: "Link this case to a customer account first — a transaction can only be attached once there is an account to verify it against.",
+      });
+      return;
+    }
+    if (ticket.transactionId) {
+      /*
+       * Not an overwrite. Correcting a wrong attachment is a different decision from filling an empty
+       * one, and replacing the evidence on a case somebody is working should not happen by accident.
+       */
+      res.status(409).json({
+        code: "ALREADY_ATTACHED",
+        message: `This case already references transaction ${ticket.transactionReference ?? `#${ticket.transactionId}`}.`,
+      });
+      return;
+    }
+
+    const transactionId = Number(req.body?.transactionId);
+    if (!Number.isFinite(transactionId) || transactionId <= 0) {
+      res.status(400).json({ message: "Choose a transaction to attach." });
+      return;
+    }
+
+    /*
+     * Named, not just id'd. The timeline entry this writes is read by whoever picks the case up next,
+     * and "attached by an id" is not something a person can act on. Same resolution the priority and
+     * assignment routes use.
+     */
+    const adminId = getUserId(req);
+    const [admin] = await db.select().from(users).where(eq(users.id, adminId));
+    const adminName =
+      [admin?.firstName, admin?.lastName].filter(Boolean).join(" ").trim() || "PulsePay Support";
+
+    const updated = await TicketService.attachTransactionToTicket({
+      ticketId: ticket.id,
+      userId: ticket.userId,
+      transactionId,
+      actor: { type: "agent", id: adminId, name: adminName },
+    });
+    if (!updated) {
+      /*
+       * Deliberately does not distinguish "no such transaction" from "not this customer's". Saying
+       * which would turn this into a way to test whether an arbitrary transaction id exists.
+       */
+      res.status(404).json({ message: "That transaction was not found on this customer's account." });
+      return;
+    }
+
+    await auditLog(req, "SUPPORT_ATTACH_TRANSACTION", "support_ticket", ticket.reference, { transactionId });
+    res.json({ ok: true, ticket: updated });
+  });
+
   /** Associate a public complaint with a customer account. */
   app.post("/api/admin/support/tickets/:reference/link-customer", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
     const reference = normaliseTicketReference(req.params.reference);
