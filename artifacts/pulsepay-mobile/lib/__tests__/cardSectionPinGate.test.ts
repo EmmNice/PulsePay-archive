@@ -133,24 +133,43 @@ describe('a read-only screen cannot be bricked by the money lockout', () => {
     expect(biometricFn).toMatch(/if \(outcome\.unlocked\)/);
   });
 
-  it('never auto-fires the device biometric — the PIN pad is the door', () => {
+  it('prompts the biometric only while this screen is focused, never from a bare mount', () => {
     /*
-     * Reversed on the owner's instruction, given twice: the auto-prompt was unwanted. On a Samsung
-     * handset it is the OS "Powered by Knox" dialog, appearing unbidden every time the section
-     * opened. The section now shows the transaction PIN pad (as originally requested) and the
-     * biometric is an OPTIONAL button; the OS sheet appears only when the customer taps it.
+     * ── THE REQUIREMENT, AND WHY IT MOVED ──────────────────────────────────────
      *
-     * So the gate must NOT call the biometric from an effect. The only `runBiometric()` call is the
-     * button's `onPress`. `autoPrompted` and the auto-prompt decision are gone entirely.
+     * Asked for directly: *"all biometric and pin should be one on the platform for any transaction
+     * then pin should be fallback like standard how all this big finicial institutions operate"* —
+     * i.e. the fingerprint/face sheet comes up when you open the protected section and the PIN sits
+     * under it. An earlier round had removed the auto-prompt outright, which then read as the
+     * biometric having been deleted: *"they is no fingerprint or face ID again as i went to card
+     * tap"*.
+     *
+     * The original complaint was never that the sheet appeared — it was that it appeared on HOME.
+     * `useScreenInstance` remounts the Cards subtree when the customer LEAVES the section, so a
+     * mount-driven attempt fired over whatever screen they had moved to.
+     *
+     * FOCUS is what separates the wanted case from the bug, so that is what this asserts:
+     *   • the attempt lives in `useFocusEffect` — a remount behind the customer's back is unfocused
+     *     and therefore silent;
+     *   • the availability effect still never fires the sheet;
+     *   • the attempt is once per mount, so regaining focus cannot re-summon a dismissed dialog.
      */
-    expect(GATE).not.toContain('autoPrompted');
-    expect(GATE).not.toContain('shouldAutoPromptBiometric');
-    // The mount effect detects availability only; it does not fire the sheet.
+    expect(GATE).toContain('useFocusEffect');
+    const focusEffect = GATE.slice(GATE.indexOf('useFocusEffect('), GATE.indexOf('const submit'));
+    expect(focusEffect, 'the biometric must be attempted from the focus effect').toContain('runBiometric()');
+    expect(focusEffect, 'and only when there is something to unlock').toContain('!gated');
+    expect(focusEffect, 'and only when the device can actually do it').toContain("biometric?.available");
+    // Once per mount: a ref, checked and set before the attempt.
+    expect(focusEffect).toContain('attempted.current');
+
+    // The availability effect remains detection-only — it must never summon the OS sheet.
     const effectStart = GATE.indexOf('let cancelled = false');
     const effectBody = GATE.slice(effectStart, GATE.indexOf('}, [gated]', effectStart));
     expect(effectBody, 'the availability effect must not summon the OS sheet').not.toContain('runBiometric');
-    // The single runBiometric call site is the button.
-    expect(GATE).toMatch(/onPress=\{\(\) => void runBiometric\(\)\}/);
+
+    // The old route-sniffing machinery stays gone; focus is the signal now.
+    expect(GATE).not.toContain('autoPrompted');
+    expect(GATE).not.toContain('shouldAutoPromptBiometric');
   });
 
   it('tells a locked-out customer the route that still works', () => {
@@ -167,7 +186,30 @@ describe('a read-only screen cannot be bricked by the money lockout', () => {
   it('hides the biometric affordance when the device has none', () => {
     // An unlock button that cannot work is worse than no button, which is why availability
     // distinguishes not_enrolled from no_hardware in lib/appLock.ts.
-    expect(GATE).toMatch(/\{biometric\?\.available \? \(/);
+    expect(GATE).toMatch(/biometric\?\.available \? \(/);
+  });
+
+  it('draws the fallback INSIDE the sheet panel, where the tab bar cannot cover it', () => {
+    /*
+     * Reported as the biometric having disappeared: *"they is no fingerprint or face ID again as i
+     * went to card tap"*. It had not been removed — it was rendered as a SIBLING after `PinStepUp`,
+     * whose root is `flex: 1`. The sibling therefore got the last strip of the screen, which is
+     * exactly where `(tabs)/_layout.tsx` floats the tab bar (`tabBarStyle: { position: 'absolute' }`).
+     * The button was drawn underneath it: invisible and untappable, on the one screen where it is the
+     * only way in for a customer whose PIN is locked.
+     *
+     * `belowKeypad` renders inside the panel, above the reserved `sheetBottomInset`, so it clears the
+     * bar by construction rather than by luck.
+     */
+    expect(GATE).toMatch(/belowKeypad=\{/);
+    expect(GATE, 'the affordance must not be a sibling of PinStepUp').not.toMatch(
+      /\/>\s*\{biometric\?\.available \? \(/,
+    );
+    // And the slot exists in the prompt, inside the panel rather than after it.
+    const PROMPT = codeOnly(read('components/PinStepUp.tsx'));
+    expect(PROMPT).toContain('belowKeypad');
+    const panelTail = PROMPT.slice(PROMPT.indexOf('{body}'));
+    expect(panelTail.slice(0, 200)).toContain('{belowKeypad}');
   });
 
   it('names the biometric from what is enrolled, not from the platform', () => {
@@ -213,11 +255,22 @@ describe('the unlock is a session that survives navigation inside the section', 
 
   it('no longer re-locks on focus loss', () => {
     /*
-     * `useFocusEffect` firing on the tab's blur — which a modal push over it causes — is the
-     * whole bug. It must be gone from the gate entirely; the session decides when to lock.
+     * The bug was `useFocusEffect` RE-LOCKING on the tab's blur, which a modal push over it causes —
+     * so the PIN was demanded again on every card opened.
+     *
+     * The gate now uses `useFocusEffect` again, for a different job: deciding when it is legitimate
+     * to OFFER the biometric (see "prompts only while this screen is focused"). That is safe and the
+     * re-lock is not, so the assertion is about locking rather than about the hook. The gate holds no
+     * lock of its own — it destructures only `unlocked` and `unlock` — and the session, keyed on the
+     * route, is the only thing that ends a session.
      */
-    expect(GATE).not.toContain('useFocusEffect');
     expect(GATE).not.toContain('setUnlocked');
+    // No lock is reachable from the gate at all: it never takes one from the session.
+    expect(GATE).toMatch(/const \{ unlocked, unlock \} = useCardSession\(\)/);
+    expect(GATE, 'the gate must not be able to lock').not.toMatch(/\block\(\)/);
+    // And nothing in the focus effect touches the session's state.
+    const focusEffect = GATE.slice(GATE.indexOf('useFocusEffect('));
+    expect(focusEffect.slice(0, 400)).not.toContain('unlock(');
   });
 
   it('unlocks the session when the server confirms the PIN', () => {
@@ -294,8 +347,13 @@ describe('the card section never raises an unbidden biometric sheet', () => {
    * firing automatically, the "wrong screen" bug is not merely guarded — it is impossible.
    */
 
-  it('does not summon the biometric from any effect', () => {
-    // The availability effect keys on `[gated]` only and must not call runBiometric.
+  it('does not summon the biometric from the availability effect', () => {
+    /*
+     * The attempt belongs to the FOCUS effect, not to a plain mount effect — that distinction is the
+     * whole difference between "prompts when you open Cards" (wanted) and "prompts on Home after you
+     * leave Cards" (the bug). The availability effect keys on `[gated]`, runs on mount whether or not
+     * the screen is in front of the customer, and must therefore only DETECT.
+     */
     const effectStart = GATE.indexOf('let cancelled = false');
     const effectBody = GATE.slice(effectStart, GATE.indexOf('}, [gated]', effectStart));
     expect(effectBody).not.toContain('runBiometric');
@@ -307,8 +365,12 @@ describe('the card section never raises an unbidden biometric sheet', () => {
     expect(GATE).not.toContain('cardGateLogic');
   });
 
-  it('offers the biometric only as a button the customer taps', () => {
-    // The escape hatch for a locked-out PIN — see the "read-only screen cannot be bricked" tests.
+  it('keeps a tappable biometric route as well as the automatic one', () => {
+    /*
+     * Both routes have to exist. The automatic attempt covers the ordinary case; the button covers
+     * the customer who cancelled the OS sheet, and it is the ONLY way in for a customer whose
+     * transaction PIN is locked for 24 hours — see the "read-only screen cannot be bricked" tests.
+     */
     expect(GATE).toContain('testID="section-gate-biometric"');
     expect(GATE).toMatch(/onPress=\{\(\) => void runBiometric\(\)\}/);
   });

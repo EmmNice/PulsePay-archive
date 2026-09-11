@@ -68,6 +68,7 @@ export function PinStepUp({
   onBiometricAuthorized,
   sheetContext = 'payment',
   onBack,
+  belowKeypad,
 }: {
   /**
    * Which PIN is being asked for.
@@ -200,6 +201,16 @@ export function PinStepUp({
    * return to — passing this makes the two prompts behave identically as well as look it.
    */
   onBack?: () => void;
+  /**
+   * A caller's own control, drawn under the keypad and INSIDE the sheet panel.
+   *
+   * For the alternative route into whatever this prompt is guarding — the card gate's
+   * "use your fingerprint instead". It has to be a slot rather than the caller rendering it
+   * next to this component, because this component's root is `flex: 1`: a sibling placed
+   * after it lands in the strip the absolutely-positioned tab bar floats over, where it is
+   * invisible and untappable. See the note at the render site.
+   */
+  belowKeypad?: React.ReactNode;
 }) {
   const colors = useColors();
   /*
@@ -606,6 +617,24 @@ export function PinStepUp({
           {biometricRow}
         </ScrollView>
         {body}
+        {/*
+          ── A CALLER'S OWN AFFORDANCE, INSIDE THE PANEL ────────────────────────────
+          
+          Rendered here, within `sheetPanel` and therefore ABOVE `paddingBottom: sheetBottomInset`,
+          because outside it there is nowhere safe to put anything.
+          
+          Reported as "there is no fingerprint or face ID when I go to card tap". The button existed
+          and was even correctly gated on the device having an enrolled biometric — `SectionPinGate`
+          simply rendered it as a SIBLING after this component. This root is `flex: 1`, so the sibling
+          got the last ~44pt of the screen, which is exactly the strip the tab bar occupies:
+          `(tabs)/_layout.tsx` sets `tabBarStyle: { position: 'absolute' }`, so the bar floats OVER
+          content rather than sitting beside it. The button was drawn underneath it — invisible and
+          untappable, on the one screen whose fallback it is.
+          
+          A slot inside the panel makes that impossible for any caller: `sheetBottomInset` already
+          reserves the bar's height, so anything placed here clears it by construction.
+        */}
+        {belowKeypad}
       </View>
     </View>
   );
