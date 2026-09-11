@@ -108,7 +108,6 @@ export async function sendMoney(params: {
    */
   destinationAccountName: string;
   sourceAccountNumber?: string; // 9PSB wallet accountNumber for this user, if provisioned
-  idempotencyKey: string;
 }): Promise<DisbursementResult> {
   if (!params.sourceAccountNumber) {
     throw new Error(
@@ -118,7 +117,7 @@ export async function sendMoney(params: {
   }
 
   const result = await waas.walletToOtherBank({
-    reference: params.idempotencyKey,
+    reference: params.reference,
     amount: params.amount,
     narration: params.narration,
     destinationAccountNumber: params.destinationAccountNumber,
@@ -152,7 +151,9 @@ export async function sendMoney(params: {
   const status = waas.mapDisbursementStatus(result.responseCode);
   return {
     status,
-    transactionReference: params.idempotencyKey,
+    // 9PSB's dispatch envelope does not return a separate reference field. Do not relabel the
+    // PulsePay value we submitted as a provider-minted response; it is persisted by the caller.
+    transactionReference: null,
     providerResponseCode: result.responseCode,
     providerMessage: result.message,
   };

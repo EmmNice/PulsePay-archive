@@ -162,6 +162,32 @@ describe("the attach endpoint keeps its guarantees", () => {
   });
 });
 
+describe("support separates the customer reference from the 9PSB submitted correlation", () => {
+  it("uses the public reference only for the customer-facing snapshot", () => {
+    const attach = SERVICE_CODE.slice(
+      SERVICE_CODE.indexOf("async function attachTransaction"),
+      SERVICE_CODE.indexOf("async function findTransactionByReferenceImpl"),
+    );
+    expect(attach).toContain("bankTransfer?.publicReference ??");
+    expect(attach).toContain("transactionProviderRef:");
+    expect(attach).toContain("transferProviderReference(bankTransfer)");
+  });
+
+  it("preserves the same submitted-reference fallback in the live admin projection", () => {
+    const at = ROUTES_CODE.indexOf("let linkedTransaction");
+    const linked = ROUTES_CODE.slice(at, ROUTES_CODE.indexOf("res.json({", at));
+    expect(linked).toContain("id: bankTransfers.id");
+    expect(linked).toContain("transferProviderReference(bankTransfer)");
+    expect(linked).not.toMatch(/providerReference:\s*bankTransfer\?\.publicReference/);
+  });
+
+  it("labels the admin-only field as the reference submitted to 9PSB", () => {
+    expect(CONSOLE_CODE).toContain('label="Reference submitted to 9PSB"');
+    expect(CONSOLE_CODE).toContain("linkedTransaction?.providerReference ?? ticket.transactionProviderRef");
+    expect(CONSOLE_CODE).not.toContain('label="Provider ref"');
+  });
+});
+
 describe("support gets reconciliation scoped to the one transaction", () => {
   it("the ticket response carries the live reconciliation state", () => {
     const block = ROUTES_CODE.slice(

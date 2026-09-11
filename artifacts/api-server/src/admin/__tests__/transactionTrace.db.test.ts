@@ -325,6 +325,39 @@ describe("a renamed webhook row is still found", () => {
   });
 });
 
+describe("authenticated 9PSB reversal evidence is distinguished from matching receipts", () => {
+  it("keeps dispatch unknown for unauthenticated, unrelated, and unsuccessful matching rows", async () => {
+    await seedTransferWithReleasedWebhook();
+    await client.exec(`
+      INSERT INTO webhook_logs (provider, event_ref, event_type, status, processed_at) VALUES
+        ('psb', 'receipt_${REF}', 'reversal', 'rejected_bad_auth', '2026-09-01 10:06:00'),
+        ('psb', '${REF}', 'reversal', 'auth_ok', '2026-09-01 10:07:00'),
+        ('flutterwave', '${REF}', 'reversal', 'processed', '2026-09-01 10:08:00'),
+        ('psb', '${REF}', 'bank_credit', 'processed', '2026-09-01 10:09:00'),
+        ('psb', '${REF}', 'reversal', 'failed', '2026-09-01 10:10:00');
+    `);
+
+    const trace = (await traceTransaction(5001))!;
+    expect(trace.webhooks).toHaveLength(6);
+    expect(trace.timeline.find((s) => s.stage === "provider_called")!.state).toBe("unknown");
+  });
+
+  it("uses only the processed 9PSB reversal row as dispatch evidence", async () => {
+    await seedTransferWithReleasedWebhook();
+    await client.exec(`
+      INSERT INTO webhook_logs (provider, event_ref, event_type, status, processed_at)
+        VALUES ('psb', '${REF}', 'reversal', 'processed', '2026-09-01 10:11:00');
+    `);
+
+    const step = (await traceTransaction(5001))!.timeline.find(
+      (candidate) => candidate.stage === "provider_called",
+    )!;
+    expect(step.state).toBe("done");
+    expect(step.at).toBe("2026-09-01T10:11:00.000Z");
+    expect(step.detail).toMatch(/authenticated, processed 9PSB reversal/i);
+  });
+});
+
 describe("a transfer the provider never acknowledged is still correlated", () => {
   beforeEach(async () => {
     /*

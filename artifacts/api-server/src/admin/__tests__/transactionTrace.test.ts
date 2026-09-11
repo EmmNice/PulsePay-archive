@@ -31,6 +31,7 @@ const {
   buildTimeline,
   correlationKeys,
   describeEvidenceGaps,
+  isAuthenticatedPsbReversalEvidence,
   isBillTransaction,
   normaliseEventRef,
   traceToCsv,
@@ -273,8 +274,48 @@ describe("the timeline distinguishes the three ways a payment can be stuck", () 
     expect(step.detail).toMatch(/never dispatched, or the response was lost/);
   });
 
-  it("calls the provider leg done once there is a reference", () => {
-    expect(stage(buildTimeline({ ...base, gatewayReference: "PSB-1" }), "provider_called").state).toBe("done");
+  it("does not treat a prepared correlation as proof that 9PSB received the dispatch", () => {
+    const step = stage(
+      buildTimeline({ ...base, gatewayReference: "PPY632PPXOMZKD" }),
+      "provider_called",
+    );
+    expect(step.state).toBe("unknown");
+    expect(step.detail).toMatch(/stored reference alone does not prove dispatch/i);
+  });
+
+  it("does not promote a generic or unauthenticated webhook receipt to dispatch evidence", () => {
+    const step = stage(
+      buildTimeline({ ...base, gatewayReference: "PPY632PPXOMZKD", webhookAt: new Date() }),
+      "provider_called",
+    );
+    expect(step.state).toBe("unknown");
+    expect(step.detail).toMatch(/unauthenticated receipt does not prove/i);
+  });
+
+  it("marks dispatch evidence done only for authenticated processed 9PSB reversal evidence", () => {
+    const evidenceAt = new Date("2026-09-01T10:05:00Z");
+    const step = stage(
+      buildTimeline({ ...base, gatewayReference: "PPY632PPXOMZKD", providerEvidenceAt: evidenceAt }),
+      "provider_called",
+    );
+    expect(step.state).toBe("done");
+    expect(step.at).toBe(evidenceAt.toISOString());
+    expect(step.detail).toMatch(/authenticated, processed 9PSB reversal matched/i);
+  });
+
+  it("qualifies 9PSB reversal evidence by provider, event type, and final status", () => {
+    expect(isAuthenticatedPsbReversalEvidence({
+      provider: "psb", eventType: "reversal", status: "processed",
+    })).toBe(true);
+    for (const candidate of [
+      { provider: "psb", eventType: "reversal", status: "rejected_bad_auth" },
+      { provider: "psb", eventType: "reversal", status: "auth_ok" },
+      { provider: "flutterwave", eventType: "reversal", status: "processed" },
+      { provider: "psb", eventType: "bank_credit", status: "processed" },
+      { provider: "psb", eventType: "reversal", status: "failed" },
+    ]) {
+      expect(isAuthenticatedPsbReversalEvidence(candidate), JSON.stringify(candidate)).toBe(false);
+    }
   });
 
   it("distinguishes 'no webhook yet' from 'a webhook that failed'", () => {

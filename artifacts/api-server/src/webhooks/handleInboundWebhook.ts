@@ -22,7 +22,7 @@
  */
 
 import type { Request, Response } from "express";
-import { and, eq, isNull, lt, sql } from "drizzle-orm";
+import { and, eq, isNull, lt, or, sql } from "drizzle-orm";
 import { db } from "../db";
 import { creditNoteTag, isDuplicateCreditMarker, isUniqueViolation } from "../idempotency";
 import { users, wallets, transactions, virtualAccounts, webhookLogs, webhookQueue, bankTransfers } from "@workspace/db";
@@ -1051,10 +1051,23 @@ async function applyPayoutReversal(evt: NormalizedInboundEvent, tag: string): Pr
     return;
   }
 
+  const legacyMatch = /^PP-XFER-(\d+)$/.exec(ref);
+  const matchConditions = [
+    eq(bankTransfers.gatewayReference, ref),
+    ...(legacyMatch?.[1]
+      ? [
+          and(
+            eq(bankTransfers.id, Number(legacyMatch[1])),
+            or(isNull(bankTransfers.gatewayReference), eq(bankTransfers.gatewayReference, ref)),
+          ),
+        ]
+      : []),
+  ];
+
   const [transfer] = await db
     .select({ id: bankTransfers.id, status: bankTransfers.status, amount: bankTransfers.amount })
     .from(bankTransfers)
-    .where(eq(bankTransfers.gatewayReference, ref));
+    .where(or(...matchConditions));
 
   if (!transfer) {
     // Do not guess which transfer this belongs to — a wrong match would refund

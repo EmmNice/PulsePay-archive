@@ -3,6 +3,7 @@ import { and, desc, eq, ilike, inArray, or, sql } from "drizzle-orm";
 import { db } from "../db.js";
 import { parseCustomerTransactionReference } from "./customerReference.js";
 import {
+  bankTransfers,
   supportTicketEvents,
   supportTicketMessages,
   supportTickets,
@@ -10,6 +11,7 @@ import {
   users,
 } from "@workspace/db";
 import { generateTicketReference } from "./reference.js";
+import { transferProviderReference } from "../transfers/publicReference.js";
 import { buildCustomerReportAlert, isFraudReport } from "../fraud/customerReportAlert.js";
 import { recordCustomerReportAlert } from "../fraud/engine.js";
 import {
@@ -125,16 +127,44 @@ async function attachTransaction(
     (tx as any).senderName ??
     null;
 
+  const internalTransferMatch =
+    tx.type === "bank_transfer"
+      ? /^PP-XFER-(\d+)$/.exec(String((tx as any).gatewayTransactionReference ?? ""))
+      : null;
+  let bankTransfer: {
+    id: number;
+    publicReference: string | null;
+    gatewayReference: string | null;
+  } | undefined;
+  if (internalTransferMatch?.[1]) {
+    [bankTransfer] = await db
+      .select({
+        id: bankTransfers.id,
+        publicReference: bankTransfers.publicReference,
+        gatewayReference: bankTransfers.gatewayReference,
+      })
+      .from(bankTransfers)
+      .where(eq(bankTransfers.id, Number(internalTransferMatch[1])))
+      .limit(1);
+  }
+
   return {
     transactionId: tx.id,
+    // Customer-safe snapshot: a public opaque reference or the wallet UUID. The
+    // historical PP-XFER join is never substituted into this customer field.
     transactionReference:
-      (tx as any).walletTransactionReference ?? (tx as any).referenceId ?? null,
+      bankTransfer?.publicReference ?? (tx as any).walletTransactionReference ?? (tx as any).referenceId ?? null,
     transactionType: tx.type ?? null,
     transactionAmount: tx.amount != null ? String(tx.amount) : null,
     transactionStatus: tx.status ?? null,
     transactionDate: tx.createdAt ?? null,
     transactionCounterparty: counterparty,
-    transactionProviderRef: (tx as any).gatewayTransactionReference ?? null,
+    // Separate admin-only correlation: exactly what was submitted to 9PSB. For
+    // historical null-gateway rows, the legacy PP-XFER join is the only truthful fallback.
+    transactionProviderRef:
+      tx.type === "bank_transfer" && bankTransfer
+        ? transferProviderReference(bankTransfer)
+        : (tx as any).gatewayTransactionReference ?? null,
   };
 }
 
@@ -220,8 +250,8 @@ async function findTransactionByReferenceImpl(
     SELECT t.id
       FROM transactions t
       LEFT JOIN bank_transfers bt ON bt.id = (
-        CASE WHEN t.gateway_transaction_reference LIKE 'PP-XFER-%'
-             THEN NULLIF(regexp_replace(t.gateway_transaction_reference, '^PP-XFER-', ''), '')::int
+        CASE WHEN t.gateway_transaction_reference ~ '^PP-XFER-[0-9]+$'
+             THEN regexp_replace(t.gateway_transaction_reference, '^PP-XFER-', '')::int
              ELSE NULL END
       )
      WHERE (t.from_wallet_id IN (SELECT id FROM owned) OR t.to_wallet_id IN (SELECT id FROM owned))

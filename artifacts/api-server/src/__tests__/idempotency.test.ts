@@ -341,6 +341,34 @@ describe("failure handling", () => {
     const second = await withIdempotency(args(200));
     expect(second.status).toBe(200);
   });
+
+  it("replays an explicitly persisted terminal 502 without running the handler twice", async () => {
+    const calls = { n: 0 };
+    const response = {
+      success: false,
+      code: "TRANSFER_NOT_SENT",
+      outcome: "failed",
+      receipt: { reference: "PP7K2M9RX4TQC", status: "failed" },
+    };
+    const args = {
+      userId: USER,
+      scope: "transfer.external",
+      clientKey: "definitive-refusal",
+      request: { accountNumber: "0123456789", amount: "1000.00" },
+      persistStatuses: [502] as const,
+      handler: async () => {
+        calls.n++;
+        return { status: 502, body: response };
+      },
+    };
+
+    const first = await withIdempotency(args);
+    const replay = await withIdempotency(args);
+
+    expect(calls.n).toBe(1);
+    expect(first).toEqual({ status: 502, body: response });
+    expect(replay).toEqual(first);
+  });
 });
 
 describe("server-derived keys, for clients that send none", () => {

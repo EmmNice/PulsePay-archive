@@ -118,7 +118,6 @@ const sendMoney = async (overrides: Record<string, unknown> = {}) => {
     destinationAccountNumber: "0123456789",
     destinationAccountName: "PULSEPAY/LORD XALLY",
     sourceAccountNumber: "1100000001",
-    idempotencyKey: "PP-XFER-3",
     ...overrides,
   } as any);
 };
@@ -437,9 +436,19 @@ describe("POST /api/transfers/external", () => {
     expect(block.slice(catchIdx, catchIdx + 3000)).toContain("notifyAdminsTransferNeedsRefund");
   });
 
-  it("does not answer 200 for a transfer it knows did not go", () => {
-    expect(block).toMatch(/status:\s*settled === "failed" \? 502 : 200/);
-    expect(block).toMatch(/success:\s*settled !== "failed"/);
+  it("uses distinct HTTP and business outcomes for completed, pending, and failed transfers", () => {
+    expect(block).toMatch(/status:\s*settled === "failed" \? 502 : settled === "pending" \? 202 : 200/);
+    expect(block).toMatch(/success:\s*settled === "completed"/);
+    expect(block).toContain('"pending_confirmation"');
+    expect(block).toMatch(/settled === "pending" \? \{ accepted: true \}/);
+  });
+
+  it("persists the terminal 502 idempotency result so a retry cannot create another transfer", () => {
+    const idempotencyCall = block.slice(
+      block.indexOf("withIdempotency({"),
+      block.indexOf("handler: async", block.indexOf("withIdempotency({")),
+    );
+    expect(idempotencyCall).toContain("persistStatuses: [502]");
   });
 
   it("does not email 'Transfer Initiated' for a transfer that was refused", () => {

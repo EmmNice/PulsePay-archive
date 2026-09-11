@@ -482,18 +482,23 @@ export const bankTransfers = pgTable("bank_transfers", {
   recipientAccountName: text("recipient_account_name").notNull(),
   narration: text("narration"),
   status: text("status").default("pending").notNull(), // pending | completed | failed
+  /**
+   * The exact correlation submitted to 9PSB as `transaction.reference` and used for TSQ.
+   * PulsePay generates and commits it before dispatch; it is provider-recognised, not
+   * provider-minted. Legacy rows may contain `PP-XFER-<id>` or null.
+   */
   gatewayReference: text("gateway_reference"),
   /**
    * The reference a CUSTOMER sees — random, not sequential.
    *
-   * `PP-XFER-<id>` is this row's primary key and it was being shown to customers with a copy
-   * button, printed in statements, and sent to the provider as the transfer reference (which lands
-   * on the recipient's bank statement). So every transfer disclosed the platform's cumulative
-   * transfer count, including to people who are not customers.
+   * `PP-XFER-<id>` is this row's primary key wrapper and it was being shown to customers with a
+   * copy button, printed in statements, and sent to the provider as the transfer reference. So
+   * every transfer disclosed the platform's cumulative transfer count, including to recipients.
    *
-   * This is added ALONGSIDE `PP-XFER-<id>`, not instead of it: that value is still the join key,
-   * the provider idempotency key and the requery identifier, and being stable and derivable is
-   * what makes it good at those. One value per job. See `transfers/publicReference.ts`.
+   * New rows store this same value in `gateway_reference` and send it to 9PSB. The private
+   * `PP-XFER-<id>` value remains only the ledger-to-transfer join. Historical rows are not
+   * rewritten: reconciliation uses their stored gateway reference, or that legacy join only when
+   * no submitted reference was captured. See `transfers/publicReference.ts`.
    */
   publicReference: text("public_reference"),
   /**

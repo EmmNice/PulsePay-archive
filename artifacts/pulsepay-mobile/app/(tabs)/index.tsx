@@ -124,6 +124,7 @@ function HomeScreen() {
         queryFn: () => api.get<Wallet>(DASHBOARD_QUERIES.wallet.path),
         staleTime: DASHBOARD_QUERIES.wallet.staleTime,
         retry: 1,
+        notifyOnChangeProps: ['data', 'isPending', 'isError', 'isFetchedAfterMount'],
         ...live(DASHBOARD_QUERIES.wallet.liveIntervalMs),
       },
       {
@@ -234,6 +235,7 @@ function HomeScreen() {
     queryFn: () => api.get<unknown[]>(DASHBOARD_QUERIES.banners.path),
     staleTime: DASHBOARD_QUERIES.banners.staleTime,
     retry: false,
+    refetchInterval: false,
   });
   const reserveBanner = shouldReserveBannerSlot({
     isPending: bannerQ.isPending,

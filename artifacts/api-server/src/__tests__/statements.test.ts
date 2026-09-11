@@ -112,6 +112,7 @@ beforeAll(async () => {
       recipient_bank_name text NOT NULL, recipient_account_name text NOT NULL,
       recipient_bank_code text NOT NULL DEFAULT '000',
       recipient_account_number text NOT NULL DEFAULT '0000000000',
+      public_reference text,
       status text NOT NULL DEFAULT 'completed', created_at timestamp DEFAULT now()
     );
   `);
@@ -215,7 +216,8 @@ describe("the movement columns", () => {
     await seedPeriod();
     const s = await assembleStatement({ userId: USER, from: FROM, to: TO });
 
-    const transfer = s.rows.find((r) => r.providerReference === "PP-XFER-42")!;
+    const transfer = s.rows.find((r) => r.description.startsWith("Bank transfer"))!;
+    expect(transfer.providerReference).toBeNull();
     expect(transfer.fee).toBe(50);
     // An empty cell means "no fee recorded against this row", which is not the
     // same claim as zero.
@@ -303,8 +305,9 @@ describe("a transfer names the other party", () => {
   it("names an external recipient from the customer's own bank transfer record", async () => {
     await client.exec(`
       INSERT INTO bank_transfers (id, user_id, wallet_id, amount, recipient_bank_name,
-        recipient_account_name, recipient_account_number)
-      VALUES (77, '${USER}', ${WALLET}, 5000.00, 'GTBank', 'CHIDI NWANKWO', '0123456789');
+        recipient_account_name, recipient_account_number, public_reference)
+      VALUES (77, '${USER}', ${WALLET}, 5000.00, 'GTBank', 'CHIDI NWANKWO', '0123456789',
+              'PPY632PPXOMZKD');
       INSERT INTO transactions (from_wallet_id, to_wallet_id, amount, available_balance_before,
         available_balance_after, type, direction, status, note, created_at, gateway_transaction_reference)
       VALUES (${WALLET}, NULL, 5000.00, 10000.00, 5000.00, 'bank_transfer', 'DEBIT', 'completed',
@@ -312,6 +315,8 @@ describe("a transfer names the other party", () => {
     `);
     const s = await assembleStatement({ userId: USER, from: FROM, to: TO });
     expect(s.rows[0]!.description).toBe("Transfer to CHIDI NWANKWO · GTBank");
+    expect(s.rows[0]!.reference).toBe("PPY632PPXOMZKD");
+    expect(s.rows[0]!.providerReference).toBeNull();
   });
 
   it("replaces the 'Transfer to user' placeholder with the internal recipient's name", async () => {

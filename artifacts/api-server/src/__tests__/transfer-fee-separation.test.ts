@@ -115,7 +115,6 @@ describe("the amount instructed to 9PSB is the principal", () => {
       destinationAccountNumber: "0123456789",
       destinationAccountName: "PULSEPAY/TEST BENEFICIARY",
       sourceAccountNumber: "1100000001",
-      idempotencyKey: "PP-XFER-1",
     });
 
     expect(dispatchCalls()).toHaveLength(1);
@@ -144,7 +143,6 @@ describe("the amount instructed to 9PSB is the principal", () => {
       destinationAccountNumber: "0123456789",
       destinationAccountName: "PULSEPAY/TEST BENEFICIARY",
       sourceAccountNumber: "1100000001",
-      idempotencyKey: "PP-XFER-2",
     });
 
     const merchant = dispatchCalls()[0]!.body?.merchant;

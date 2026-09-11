@@ -123,6 +123,13 @@ const ADMIN_ONLY_FILES = [
    */
   "components/admin/TransactionTrace.tsx",
   /*
+   * The case-scoped Support console. It names 9PSB only on the admin investigation field that
+   * identifies the exact correlation submitted on that rail; genericising that label would make
+   * a legacy PP-XFER fallback look provider-minted. The customer ticket projection is separate,
+   * and the import-graph assertions below keep this component out of the customer bundle.
+   */
+  "components/admin/SupportCenter.tsx",
+  /*
    * The bill catalogue. Mapping a package to a provider is the screen's entire purpose, so the
    * provider is the SUBJECT of the interface rather than an implementation detail leaking into it.
    *

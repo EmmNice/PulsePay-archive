@@ -8,9 +8,10 @@
  * provider as the transfer reference — which typically appears on the RECIPIENT's bank statement.
  * `PP-XFER-3` therefore told its holder this was the platform's third external transfer ever.
  *
- * It is NOT replaced internally. `PP-XFER-<id>` remains the join key, the provider idempotency key
- * and the requery identifier, because being stable and derivable is exactly what those need. The
- * assertions below pin both halves of that split.
+ * Internally, `PP-XFER-<id>` remains the ledger join only. New transfers persist the random public
+ * reference before dispatch, submit that exact value to 9PSB, and use it for status queries.
+ * Historical rows without a persisted provider correlation still fall back to their original
+ * `PP-XFER-<id>` wire value. The assertions below pin both halves of that split.
  */
 import { describe, it, expect } from "vitest";
 import fs from "node:fs";
@@ -22,6 +23,7 @@ import {
   PUBLIC_REFERENCE_RANDOM_CHARS,
   generatePublicReference,
   isPublicReference,
+  transferProviderReference,
 } from "../publicReference.js";
 
 describe("the generated reference", () => {
@@ -104,6 +106,22 @@ describe("isPublicReference", () => {
   });
 });
 
+describe("provider status-query reference selection", () => {
+  it("uses the persisted submitted correlation for new and captured legacy rows", () => {
+    expect(transferProviderReference({ id: 8, gatewayReference: "PPY632PPXOMZKD" }))
+      .toBe("PPY632PPXOMZKD");
+  });
+
+  it("does not mistake a backfilled public reference for a legacy provider correlation", () => {
+    const historical = {
+      id: 8,
+      gatewayReference: null,
+      publicReference: "PPY632PPXOMZKD",
+    };
+    expect(transferProviderReference(historical)).toBe("PP-XFER-8");
+  });
+});
+
 // ── The split between the two references ────────────────────────────────────
 
 const SRC = path.resolve(__dirname, "../..");
@@ -112,26 +130,39 @@ const read = (rel: string) => fs.readFileSync(path.join(SRC, rel), "utf8");
 const codeOnly = (s: string) =>
   s.replace(/\/\*[\s\S]*?\*\//g, " ").replace(/^\s*\/\/.*$/gm, " ");
 
-describe("the internal reference is deliberately unchanged", () => {
+describe("the internal join and provider correlation stay distinct", () => {
   const storage = codeOnly(read("storage.ts"));
   const routes = codeOnly(read("routes/routes.ts"));
+  const providerAdapter = codeOnly(read("psb-transfers.ts"));
+  const webhookHandler = codeOnly(read("webhooks/handleInboundWebhook.ts"));
 
   it("still derives PP-XFER-<id> as the ledger join key", () => {
     expect(storage).toMatch(/return `PP-XFER-\$\{transferId\}`/);
   });
 
-  it("still sends PP-XFER-<id> to the provider as reference AND idempotency key", () => {
-    /*
-     * These must not become random. The provider reference is what a requery looks the transfer up
-     * by, and the idempotency key must be derivable from the transfer id so a retry after a lost
-     * response cannot create a second payout.
-     */
-    expect(routes).toMatch(/reference: `PP-XFER-\$\{transfer\.id\}`/);
-    expect(routes).toMatch(/idempotencyKey: `PP-XFER-\$\{transfer\.id\}`/);
+  it("persists one generated opaque reference before dispatch", () => {
+    expect(routes).toMatch(/const transferReference = generatePublicReference\(\)/);
+    expect(routes).toMatch(/publicReference: transferReference/);
+    expect(routes).toMatch(/gatewayReference: transferReference/);
   });
 
-  it("generates a public reference when the transfer is created", () => {
-    expect(routes).toMatch(/publicReference: generatePublicReference\(\)/);
+  it("sends the opaque persisted reference to 9PSB", () => {
+    expect(routes).toMatch(/reference: transferReference/);
+    expect(providerAdapter).toMatch(/reference: params\.reference/);
+    expect(routes).not.toMatch(/reference: `PP-XFER-\$\{transfer\.id\}`/);
+  });
+
+  it("uses the shared legacy-safe selector for every status query", () => {
+    expect(routes.match(/transferProviderReference\(/g)?.length).toBeGreaterThanOrEqual(3);
+  });
+
+  it("never correlates a provider reversal by a backfilled public reference", () => {
+    const start = webhookHandler.indexOf("async function applyPayoutReversal");
+    const lookup = webhookHandler.slice(start, webhookHandler.indexOf("const [transfer]", start));
+    expect(start).toBeGreaterThan(-1);
+    expect(lookup).toContain("bankTransfers.gatewayReference");
+    expect(lookup).toContain("isNull(bankTransfers.gatewayReference)");
+    expect(lookup).not.toContain("bankTransfers.publicReference");
   });
 });
 
@@ -263,13 +294,10 @@ describe("the receipt shows the customer-facing reference, not the join key", ()
     expect(decl, "the sequential id must not be a fallback").not.toMatch(/PP-XFER-/);
   });
 
-  it("keeps externalRef for provider correlation, which is its actual job", () => {
-    /*
-     * It is not deleted. Requery and settlement match on the provider's reference, and
-     * `transferLedgerReference` is the join key for the statement line. The fix is that neither is
-     * shown to a person — not that they stop existing.
-     */
-    expect(code).toMatch(/const externalRef = capturedExternalRef \?\?/);
+  it("does not invent a provider-returned reference from PulsePay's submitted value", () => {
+    const providerAdapter = codeOnly(read("psb-transfers.ts"));
+    expect(providerAdapter).toMatch(/transactionReference:\s*null/);
+    expect(providerAdapter).not.toMatch(/transactionReference:\s*params\.reference/);
   });
 
   it("captures the ledger row's own reference to make the fallback possible", () => {

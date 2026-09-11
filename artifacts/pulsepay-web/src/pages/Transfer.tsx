@@ -719,19 +719,23 @@ export default function Transfer() {
       queryClient.invalidateQueries({ queryKey: ["/api/transactions"] });
       queryClient.invalidateQueries({ queryKey: ["/api/transfers/history"] });
       const receipt = data.receipt;
+      const completed = data.status === "completed" && data.success === true;
+      const pending = !completed;
       setReceiptData({
-        status: "success",
+        status: pending ? "pending" : "success",
         type: "external",
         amount: parseFloat(String(externalAmount).replace(/,/g, "")),
         fee: feePreview?.fee ?? 0,
-        reference: receipt?.reference ?? `PP-EXT-${Date.now()}`,
+        // The server always supplies the PulsePay reference recognised by 9PSB. If an older or
+        // malformed response omits it, say so rather than inventing a timestamp-based payment id.
+        reference: receipt?.reference ?? "Unavailable",
         timestamp: receipt?.timestamp ?? new Date().toISOString(),
         recipientName: verifiedAccount?.accountName || accountNumber,
         recipientAccount: accountNumber,
         recipientBank: selectedBankName,
         narration: narration || undefined,
         onDone: () => { resetForm(); navigate("/dashboard"); },
-        onSendAgain: () => { resetForm(); },
+        ...(pending ? {} : { onSendAgain: () => { resetForm(); } }),
       });
       setStep("result");
     },

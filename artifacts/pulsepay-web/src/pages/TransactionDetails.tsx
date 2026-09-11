@@ -20,6 +20,7 @@ import {
 import { cn } from "@/lib/utils";
 
 import { copyText } from "@/lib/clipboard";
+import { customerTransactionReference } from "@/lib/customerTransactionReference";
 function fmt(n: number | string) {
   const v = typeof n === "string" ? parseFloat(n) : n;
   if (isNaN(v)) return "\u20a6--";
@@ -89,7 +90,8 @@ export default function TransactionDetails() {
 
   const handleShare = async () => {
     if (!tx) return;
-    const shareText = `Transaction: ${typeLabel(tx.type)}\nAmount: ${fmt(tx.amount)}\nStatus: ${tx.status}\nRef: ${tx.walletTransactionReference || "N/A"}\nDate: ${tx.createdAt ? formatDate(tx.createdAt, "PPpp") : "N/A"}`;
+    const reference = customerTransactionReference(tx);
+    const shareText = `Transaction: ${typeLabel(tx.type)}\nAmount: ${fmt(tx.amount)}\nStatus: ${tx.status}\nRef: ${reference || "N/A"}\nDate: ${tx.createdAt ? formatDate(tx.createdAt, "PPpp") : "N/A"}`;
     if (navigator.share) {
       try {
         await navigator.share({ title: "Transaction Receipt", text: shareText });
@@ -134,6 +136,7 @@ export default function TransactionDetails() {
   const status = statusConfig(tx.status);
   const StatusIcon = status.icon;
   const createdAt = tx.createdAt ? new Date(tx.createdAt) : null;
+  const customerReference = customerTransactionReference(tx);
 
   // Status timeline steps
   const timelineSteps = [
@@ -228,16 +231,17 @@ export default function TransactionDetails() {
             <DetailRow label="Type" value={typeLabel(tx.type)} />
             {tx.note && <DetailRow label="Note" value={tx.note} />}
             {tx.transferNote && <DetailRow label="Transfer Note" value={tx.transferNote} />}
-            {tx.walletTransactionReference && (
+            {customerReference && (
               <DetailRow
                 label="Reference"
-                value={tx.walletTransactionReference}
-                action={() => copyToClipboard(tx.walletTransactionReference, "Reference")}
+                value={customerReference}
+                action={() => copyToClipboard(customerReference, "Reference")
+                }
                 actionIcon={<Copy className="w-3.5 h-3.5" />}
               />
             )}
-            {tx.gatewayTransactionReference && (
-              <DetailRow label="Gateway Ref" value={tx.gatewayTransactionReference} />
+            {tx.type !== "bank_transfer" && tx.gatewayTransactionReference && (
+              <DetailRow label="Provider reference" value={tx.gatewayTransactionReference} />
             )}
             {/*
               `createdAt` above is `tx.createdAt ? new Date(tx.createdAt) : null`, and an
@@ -262,9 +266,9 @@ export default function TransactionDetails() {
             <Share2 className="w-4 h-4" />
             Share Receipt
           </button>
-          {tx.walletTransactionReference && (
+          {customerReference && (
             <button
-              onClick={() => copyToClipboard(tx.walletTransactionReference, "Reference")}
+              onClick={() => copyToClipboard(customerReference, "Reference")}
               className="flex-1 flex items-center justify-center gap-2 py-3 rounded-xl border border-border bg-card text-foreground text-sm font-semibold hover:bg-muted active:scale-[0.97] transition-all"
             >
               <Copy className="w-4 h-4" />

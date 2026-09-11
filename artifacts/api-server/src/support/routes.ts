@@ -4,7 +4,8 @@ import { and, eq, notInArray, sql } from "drizzle-orm";
 import { AIService } from "../ai/index.js";
 import { attributeLedgerRow } from "../admin/attributeLedger.js";
 import { db, executeRows } from "../db.js";
-import { supportTicketAttachments, supportTickets, transactions, users } from "@workspace/db";
+import { bankTransfers, supportTicketAttachments, supportTickets, transactions, users } from "@workspace/db";
+import { isPublicReference, transferProviderReference } from "../transfers/publicReference.js";
 import { activeEmailProviderName, inboundEmailEnabled } from "../email/send.js";
 import { activeEmailProvider } from "../email/registry.js";
 import { TicketService, type Actor } from "./TicketService.js";
@@ -54,7 +55,22 @@ interface Deps {
 }
 
 /** The customer's own view of a ticket. Internal fields never cross this line. */
-function toCustomerTicket(ticket: any) {
+async function toCustomerTicket(ticket: any) {
+  let livePublicReference: string | null = null;
+  if (ticket.transactionId) {
+    const rows = await db.execute(sql`
+      SELECT bt.public_reference AS "publicReference"
+        FROM transactions t
+        JOIN bank_transfers bt
+          ON t.gateway_transaction_reference ~ '^PP-XFER-[0-9]+$'
+         AND bt.id = regexp_replace(t.gateway_transaction_reference, '^PP-XFER-', '')::int
+       WHERE t.id = ${ticket.transactionId}
+         AND t.type = 'bank_transfer'
+       LIMIT 1
+    `);
+    livePublicReference =
+      ((rows.rows as Array<{ publicReference: string | null }>) ?? [])[0]?.publicReference ?? null;
+  }
   // Ticket-aware: closes the CLOSED resolved-vs-declined ambiguity and applies the
   // deliberately-neutral wording a fraud/unauthorised report gets while open. Still
   // a pure projection of stored state (status + resolutionCode + category), never a
@@ -183,7 +199,10 @@ function toCustomerTicket(ticket: any) {
            * than showing nothing.
            */
           reference:
-            formatCustomerTransactionReference(ticket.transactionId) ?? ticket.transactionReference,
+            livePublicReference ??
+            (isPublicReference(ticket.transactionReference)
+              ? ticket.transactionReference
+              : formatCustomerTransactionReference(ticket.transactionId) ?? ticket.transactionReference),
           internalReference: ticket.transactionReference,
           type: ticket.transactionType,
           amount: ticket.transactionAmount,
@@ -521,7 +540,7 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
        * fraud/unauthorised claims still open a dedicated fraud investigation inside
        * TicketService.create — both independent of this ticket's status.
        */
-      res.status(201).json(toCustomerTicket(ticket));
+      res.status(201).json(await toCustomerTicket(ticket));
     } catch (e: any) {
       console.error("[Support] ticket creation failed:", e?.message);
       res.status(500).json({ message: "Could not create your ticket. Please try again." });
@@ -548,7 +567,7 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
       TicketService.events(ticket.id),
     ]);
     res.json({
-      ...toCustomerTicket(ticket),
+      ...(await toCustomerTicket(ticket)),
       messages: messages.map((m) => ({
         id: m.id,
         author: m.authorType,
@@ -594,7 +613,7 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
       body,
     });
     const fresh = await TicketService.getById(ticket.id);
-    res.json(toCustomerTicket(fresh));
+    res.json(await toCustomerTicket(fresh));
   });
 
   // ── Customer: ask PulseAssist about this case ──────────────────────────
@@ -618,7 +637,7 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
       res.status(409).json({ message: "This case can no longer be escalated." });
       return;
     }
-    res.json(toCustomerTicket(updated));
+    res.json(await toCustomerTicket(updated));
   });
 
   // ── Customer: confirm resolution / reopen ──────────────────────────────
@@ -659,7 +678,7 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
         res.status(409).json({ message: "Only a resolved case can be rated." });
         return;
       }
-      res.json(toCustomerTicket(updated));
+      res.json(await toCustomerTicket(updated));
       return;
     }
 
@@ -790,10 +809,32 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
         .where(eq(transactions.id, ticket.transactionId))
         .limit(1);
       if (tx) {
+        const internalTransferMatch =
+          tx.type === "bank_transfer"
+            ? /^PP-XFER-(\d+)$/.exec(String((tx as any).gatewayTransactionReference ?? ""))
+            : null;
+        const [bankTransfer] = internalTransferMatch?.[1]
+          ? await db
+              .select({
+                id: bankTransfers.id,
+                publicReference: bankTransfers.publicReference,
+                gatewayReference: bankTransfers.gatewayReference,
+              })
+              .from(bankTransfers)
+              .where(eq(bankTransfers.id, Number(internalTransferMatch[1])))
+              .limit(1)
+          : [];
         linkedTransaction = {
           id: tx.id,
-          reference: (tx as any).walletTransactionReference ?? null,
-          providerReference: (tx as any).gatewayTransactionReference ?? null,
+          reference:
+            bankTransfer?.publicReference ?? (tx as any).walletTransactionReference ?? null,
+          // Admin-only investigation field: exactly the correlation submitted to
+          // 9PSB. A historical null gateway uses the legacy PP-XFER wire fallback;
+          // the customer's public reference is never mistaken for provider evidence.
+          providerReference:
+            tx.type === "bank_transfer" && bankTransfer
+              ? transferProviderReference(bankTransfer)
+              : (tx as any).gatewayTransactionReference ?? null,
           type: tx.type,
           direction: (tx as any).direction ?? null,
           amount: tx.amount,
