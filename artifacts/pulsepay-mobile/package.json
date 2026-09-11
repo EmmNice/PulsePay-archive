@@ -13,6 +13,7 @@
     "eas:android": "EAS_NO_VCS=1 npx eas-cli@latest build --platform android --profile preview",
     "eas:android:production": "EAS_NO_VCS=1 npx eas-cli@latest build --platform android --profile production",
     "eas:ios": "EAS_NO_VCS=1 npx eas-cli@latest build --platform ios --profile preview",
+    "ota": "bash scripts/ota.sh",
     "prebuild:android": "expo prebuild --platform android --no-install",
     "prebuild:ios": "expo prebuild --platform ios --no-install",
     "android": "expo run:android",
