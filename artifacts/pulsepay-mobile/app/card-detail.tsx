@@ -516,6 +516,24 @@ function CardDetailScreen() {
        * issuer may already have moved the money, so telling the customer to try again is
        * the one instruction that could cost them twice.
        */
+      /*
+       * ── PIN AND LOCKOUT FAILURES FIRST, AND THIS LINE WAS MISSING ──────────────
+       *
+       * Reported: *"I am been restricted for transaction but I did transaction on card, it was silent,
+       * no message or anything — I don't know whether because I am restricted."*
+       *
+       * That is exactly what this function did. `submitFund`, `submitTerminate`, the card controls and
+       * the card-PIN flow all begin their catch with `handlePinFailure`; withdrawal was the one that
+       * did not. So a server `ACCOUNT_LOCKED` never reached the dialog that explains money-out is
+       * paused, fell through to the generic branch, and was written to `actionError` — which the
+       * `withdraw-pin` step does not render (it renders `pinError`). The message was set into a state
+       * nothing was displaying: the customer entered four digits and the screen simply sat there.
+       *
+       * This matters more since the card SECTION stopped honouring the money-out lock: a customer can
+       * now reach the card screen while restricted, so the first they learn of it is here.
+       */
+      if (handlePinFailure(err)) return;
+
       const code = err?.code as string | undefined;
       if (code === 'WITHDRAWAL_ALREADY_PENDING' || code === 'WITHDRAWAL_UNDER_REVIEW') {
         setMode('detail');
@@ -529,7 +547,17 @@ function CardDetailScreen() {
         });
         return;
       }
-      setActionError(toUserMessage(err, 'card'));
+      /*
+       * Put the message where the customer is actually looking.
+       *
+       * `actionError` is rendered on the amount step; the PIN step renders `pinError`. Writing only to
+       * `actionError` while the keypad is up is the silent-failure shape this function shipped with —
+       * so when the authorisation step is what produced the error, it is surfaced there too. Both are
+       * set rather than one chosen, because going back from the keypad must not lose the reason.
+       */
+      const message = toUserMessage(err, 'card');
+      setActionError(message);
+      if (pin || biometricAuthorization) setPinError(message);
     } finally {
       setBusy(false);
     }
