@@ -207,6 +207,14 @@ const OPS_ONLY: Record<string, string> = {
   "/api/admin/business/:userId/revoke": "KYB console not built yet",
   "/api/admin/disputes": "dispute console not built yet",
   "/api/admin/disputes/:id": "dispute console not built yet",
+  /*
+   * The dispute LIST endpoint. Recorded here rather than wired, and the distinction matters:
+   * a customer's open disputes DO reach an operator — `CardSupportPanel` shows them from the
+   * `card-support/search` response, beside the transactions they relate to, which is where somebody
+   * investigating a charge actually needs them. What does not exist is a console for working the
+   * dispute queue as a queue, which is the screen this endpoint was written for.
+   */
+  "/api/admin/card-disputes": "dispute queue console not built yet — a customer's open disputes surface in Card Support",
   "/api/admin/card-disputes/:id": "dispute console not built yet",
   "/api/admin/accounts/lifecycle": "closure queue not built yet",
   "/api/admin/bills/catalog": "biller mapping screen not built yet",
@@ -244,6 +252,18 @@ const OPS_ONLY: Record<string, string> = {
 
   // ── Superseded. The console reaches the same data by a better route.
   "/api/admin/members": "superseded — the admin members tab filters /api/admin/users",
+  /*
+   * Both are superseded by `card-support/search`, which returns a customer's cards AND their card
+   * transactions together for every identifier an agent can actually search on — email, phone, card
+   * last 4, provider reference, transaction id, issuer card id, customer id. These two require the
+   * internal user id, which is the one thing a customer cannot read out, so reaching them meant
+   * looking the id up on another screen first.
+   *
+   * They are kept rather than deleted because they are the narrower, cheaper reads and a future
+   * Customer-360 card section is the natural caller.
+   */
+  "/api/admin/users/:userId/cards": "superseded — Card Support reads cards via card-support/search",
+  "/api/admin/users/:userId/card-transactions": "superseded — Card Support reads transactions via card-support/search",
 
   // ── Break-glass. A button for these is a button somebody presses to see what happens.
   "/api/admin/verify-lock": "break-glass, deliberately not one click",

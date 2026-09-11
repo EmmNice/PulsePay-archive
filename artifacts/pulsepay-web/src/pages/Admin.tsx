@@ -138,7 +138,7 @@ import {
 import { ConfirmDialog } from "@/components/ds/ConfirmDialog";
 
 import { copyText } from "@/lib/clipboard";
-type AdminTab = "overview" | "users" | "customer-360" | "customer-controls" | "transactions" | "support" | "support-ai" | "admin-members" | "controls" | "cards" | "banners" | "notifications" | "email-broadcast" | "email-compose" | "email-campaigns" | "email-audiences" | "email-subscribers" | "email-inbound" | "audit" | "revenue" | "security" | "kyc" | "limit-upgrades" | "audit-log" | "pricing" | "referrals" | "compliance" | "fraud" | "risk" | "approvals" | "tx-monitor" | "doc-vault" | "str-report" | "psb-integration" | "brands" | "biller-pricing" | "profile-changes" | "bill-reconciliation" | "bill-catalogue";
+type AdminTab = "overview" | "users" | "customer-360" | "customer-controls" | "transactions" | "support" | "support-ai" | "admin-members" | "controls" | "cards-support" | "cards-ops" | "cards-settings" | "banners" | "notifications" | "email-broadcast" | "email-compose" | "email-campaigns" | "email-audiences" | "email-subscribers" | "email-inbound" | "audit" | "revenue" | "security" | "kyc" | "limit-upgrades" | "audit-log" | "pricing" | "referrals" | "compliance" | "fraud" | "risk" | "approvals" | "tx-monitor" | "doc-vault" | "str-report" | "psb-integration" | "brands" | "biller-pricing" | "profile-changes" | "bill-reconciliation" | "bill-catalogue";
 type SupportFilter = "all" | "open" | "resolved";
 
 class TabErrorBoundary extends Component<{ label: string; children: ReactNode }, { error: Error | null }> {
@@ -2217,12 +2217,12 @@ export default function Admin() {
 
   const { data: cardSettingsData, isLoading: cardSettingsLoading, refetch: refetchCardSettings } = useQuery<any[]>({
     queryKey: ["/api/admin/card-settings"],
-    enabled: tab === "cards" && isSuperAdmin,
+    enabled: tab === "cards-settings" && isSuperAdmin,
   });
 
   const { data: cardTxsData, isLoading: cardTxsLoading } = useQuery<any[]>({
     queryKey: ["/api/admin/card-transactions"],
-    enabled: tab === "cards" && isSuperAdmin,
+    enabled: tab === "cards-settings" && isSuperAdmin,
   });
 
   /**
@@ -2251,7 +2251,7 @@ export default function Admin() {
     totals: { count: number; ngnConverted: number; usdCredited: number; fxSpreadNgn: number };
   }>({
     queryKey: ["/api/admin/cards/fx-conversions"],
-    enabled: tab === "cards" && isSuperAdmin,
+    enabled: tab === "cards-settings" && isSuperAdmin,
   });
 
   /*
@@ -2295,75 +2295,25 @@ export default function Admin() {
    */
   const fxWithdrawalEffective = fxWithdrawalBaseNum * (1 - fxWithdrawalMarkupNum);
 
-  const { data: cardSupportCards, isLoading: cardSupportCardsLoading } = useQuery<any[]>({
-    queryKey: ["/api/admin/users", cardSupportUserId, "cards"],
-    queryFn: async () => {
-      const r = await fetch(`${API_BASE}/api/admin/users/${cardSupportUserId}/cards`, { credentials: "include" });
-      if (!r.ok) throw new Error("Failed to load user cards");
-      return r.json();
-    },
-    enabled: tab === "cards" && !!cardSupportUserId,
-  });
-
-  const { data: cardSupportTxs, isLoading: cardSupportTxsLoading } = useQuery<any[]>({
-    queryKey: ["/api/admin/users", cardSupportUserId, "card-transactions"],
-    queryFn: async () => {
-      const r = await fetch(`${API_BASE}/api/admin/users/${cardSupportUserId}/card-transactions`, { credentials: "include" });
-      if (!r.ok) throw new Error("Failed to load user card transactions");
-      return r.json();
-    },
-    enabled: tab === "cards" && !!cardSupportUserId,
-  });
-
-  // PCI DSS Card Compliance Search (by userId | txId | RRN)
-  const { data: cardSearchResults, isLoading: cardSearchLoading, refetch: refetchCardSearch } = useQuery<{
-    transactions: any[]; cards: any[]; disputes: any[];
-  }>({
-    queryKey: ["/api/admin/card-support/search", cardSearchTriggered, cardSearchTypeTriggered],
-    queryFn: async () => {
-      const r = await fetch(`${API_BASE}/api/admin/card-support/search?q=${encodeURIComponent(cardSearchTriggered)}&type=${cardSearchTypeTriggered}`, { credentials: "include" });
-      if (!r.ok) { const e = await r.json(); throw new Error(e.message || "Search failed"); }
-      return r.json();
-    },
-    enabled: tab === "cards" && !!cardSearchTriggered,
-  });
-
-  // Card disputes list
-  const { data: cardDisputesData, isLoading: cardDisputesLoading, refetch: refetchDisputes } = useQuery<any[]>({
-    queryKey: ["/api/admin/card-disputes", cardDisputeFilter],
-    queryFn: async () => {
-      const params = cardDisputeFilter !== "ALL" ? `?status=${cardDisputeFilter}` : "";
-      const r = await fetch(`${API_BASE}/api/admin/card-disputes${params}`, { credentials: "include" });
-      if (!r.ok) throw new Error("Failed to load disputes");
-      return r.json();
-    },
-    enabled: tab === "cards",
-  });
-
-  const initiateChargebackMutation = useMutation({
-    mutationFn: (data: any) => apiRequest("POST", "/api/admin/card-disputes", data),
-    onSuccess: () => {
-      setShowChargebackDialog(false);
-      setChargebackReason(""); setChargebackRrn(""); setChargebackTxId(null);
-      refetchDisputes();
-      refetchCardSearch();
-      toast({ title: "Dispute initiated", description: "Chargeback dispute query has been logged." });
-    },
-    onError: (e: any) => toast({ title: "Error", description: e.message || "Failed to initiate dispute.", variant: "destructive" }),
-  });
-
-
-  const cardReversalMutation = useMutation({
-    mutationFn: ({ txId, reason }: { txId: number; reason: string }) =>
-      apiRequest("POST", `/api/admin/card-transactions/${txId}/reverse`, { reason }),
-    onSuccess: (_, { txId }) => {
-      setShowReversalConfirm(false); setReversalTxTarget(null); setReversalReason("");
-      refetchCardSearch();
-      queryClient.invalidateQueries({ queryKey: ["/api/admin/users"] });
-      toast({ title: "Reversal processed", description: "Wallet has been credited successfully." });
-    },
-    onError: (e: any) => toast({ title: "Reversal failed", description: e.message, variant: "destructive" }),
-  });
+  /*
+   * ── THE DEAD CARD-SUPPORT CODE THAT USED TO SIT HERE IS GONE ────────────────
+   *
+   * Five queries and two mutations — `cardSupportCards`, `cardSupportTxs`, `cardSearchResults`,
+   * `cardDisputesData`, `initiateChargebackMutation` and `cardReversalMutation` — were declared here
+   * and rendered by NOTHING. They had been written for a per-customer card screen that was never
+   * built, so the capability existed in the bundle, ran on no page, and made the Cards tab look
+   * wired when it was not.
+   *
+   * `components/admin/CardSupportPanel.tsx` now does this job properly and owns its own queries, so
+   * keeping these would be two implementations of one screen, one of them unreachable. They were
+   * also the reason `tab === "cards"` still appeared in this file after the tab was split three ways,
+   * which is how the compiler found them.
+   *
+   * The chargeback CREATE mutation went with them: raising a dispute belongs on the dispute console,
+   * which is still not built, and a button that existed nowhere was not protecting anybody. The GET
+   * list endpoint is recorded in the wiring audit's OPS_ONLY for the same reason — open disputes for
+   * a customer DO surface, in Card Support, via the search response.
+   */
 
   const cardSettingMutation = useMutation({
     mutationFn: ({ key, value }: { key: string; value: string }) =>
@@ -3683,7 +3633,38 @@ export default function Admin() {
      */
     { key: "support-ai", label: "AI Support Centre", icon: Bot, count: handoffWaitingCount },
     ...(isSuperAdmin ? [{ key: "controls" as const, label: "Kill Switches", icon: SlidersHorizontal }] : []),
-    ...(isSuperAdmin || isCardAdmin ? [{ key: "cards" as const, label: isSuperAdmin ? "Card Settings" : "Card Support", icon: CreditCard }] : []),
+    /*
+     * ── THREE CARD SCREENS, NOT ONE ─────────────────────────────────────────────
+     *
+     * This was a single `cards` tab holding seven unrelated things: the stuck-withdrawal queue,
+     * inbound funding reconciliation, the per-customer support desk, balance-drift reconciliation,
+     * the FX rate, card pricing and declined transactions. Reported as everything being "stack
+     * inside there which does not make sense and may look uncomfortable for staff" — correctly. An
+     * agent answering a call about one charge had to scroll past two reconciliation tables and a
+     * rate editor to reach the only panel they wanted.
+     *
+     * They are split by JOB, because different people do them:
+     *   Card Support    — one customer, one charge. Support/card admins.
+     *   Card Operations — the queues where money is currently in neither place. Card admins.
+     *   Card Settings   — FX rate, pricing, declined-transaction diagnostics. Super admin only,
+     *                     matching the server gating on those routes.
+     *
+     * The label used to switch between "Card Settings" and "Card Support" depending on the role,
+     * which was a hint that one tab was doing two jobs.
+     *
+     * ── AND IT FIXES A REAL BUG ─────────────────────────────────────────────────
+     *
+     * The tab was offered to `isCardAdmin`, labelled "Card Support" — and its entire body was
+     * wrapped in `tab === "cards" && isSuperAdmin`. So a card admin clicked "Card Support" and got
+     * a blank page. The support desk was invisible to precisely the staff it was built for.
+     */
+    ...(isSuperAdmin || isCardAdmin
+      ? [
+          { key: "cards-support" as const, label: "Card Support", icon: CreditCard },
+          { key: "cards-ops" as const, label: "Card Operations", icon: CreditCard },
+        ]
+      : []),
+    ...(isSuperAdmin ? [{ key: "cards-settings" as const, label: "Card Settings", icon: SlidersHorizontal }] : []),
     { key: "banners", label: "Banners", icon: Megaphone },
     { key: "brands", label: "Brand Logos", icon: ImageIcon },
     { key: "notifications", label: "Notifications", icon: Bell },
@@ -4329,7 +4310,9 @@ export default function Admin() {
     { label: "Cases & Disputes", items: tabs.filter(t => ["support", "support-ai"].includes(t.key)) },
     // Fraud & Security — the dedicated investigation and monitoring surfaces.
     { label: "Fraud & Security", items: tabs.filter(t => ["fraud", "risk", "security", "compliance", "tx-monitor", "doc-vault", "str-report"].includes(t.key)) },
-    { label: "Cards", items: tabs.filter(t => ["cards"].includes(t.key)) },
+    // Cards — the support desk, the operational queues, and the configuration, in that order:
+    // most-used first, and the one that changes pricing last.
+    { label: "Cards", items: tabs.filter(t => ["cards-support", "cards-ops", "cards-settings"].includes(t.key)) },
     // Refunds & Approvals — the money-correction dual-control workflow (refunds, reversals,
     // balance adjustments, restrictions) all land here for a second pair of eyes.
     { label: "Refunds & Approvals", items: tabs.filter(t => ["approvals"].includes(t.key)) },
@@ -6494,8 +6477,41 @@ export default function Admin() {
           hand in the database, which is why the customer-facing screen could not
           be trusted to display it.
         */}
-        {tab === "cards" && isSuperAdmin && (
+        {/*
+          ── CARD SUPPORT ────────────────────────────────────────────────────────
+          
+          One customer, one charge — and nothing else on the screen. Available to card admins as well
+          as super admins, which is the point: the old combined tab was offered to card admins and
+          then rendered nothing for them, so the desk was invisible to the staff who use it.
+        */}
+        {tab === "cards-support" && (isSuperAdmin || isCardAdmin) && (
           <div className="space-y-6">
+            <div>
+              <h2 className="text-lg font-bold text-foreground">Card Support</h2>
+              <p className="text-sm text-muted-foreground">
+                Find a customer's card from what they can tell you, read the charge they are calling
+                about, and give money back the right way.
+              </p>
+            </div>
+            <CardSupportPanel active={tab === "cards-support"} />
+          </div>
+        )}
+
+        {/*
+          ── CARD OPERATIONS ─────────────────────────────────────────────────────
+          
+          The queues, in the order money is most at risk. Every block here is a list that renders
+          nothing when it is empty, so a quiet day is a short screen.
+        */}
+        {tab === "cards-ops" && (isSuperAdmin || isCardAdmin) && (
+          <div className="space-y-6">
+            <div>
+              <h2 className="text-lg font-bold text-foreground">Card Operations</h2>
+              <p className="text-sm text-muted-foreground">
+                Money that is currently in neither the card nor the wallet, and the checks that find
+                it. Read-only apart from approving a reversal the server has already derived.
+              </p>
+            </div>
             {/*
               ── STUCK WITHDRAWALS FIRST ─────────────────────────────────────────
               
@@ -6510,7 +6526,7 @@ export default function Admin() {
               was no operator queue, so a card debited with no wallet credit was resolvable only by
               somebody noticing in the database. See components/admin/CardWithdrawalReviewQueue.tsx.
             */}
-            <CardWithdrawalReviewQueue active={tab === "cards"} />
+            <CardWithdrawalReviewQueue active={tab === "cards-ops"} />
 
             {/*
               Money coming IN, checked against 9PSB's own ledger.
@@ -6524,7 +6540,7 @@ export default function Admin() {
               list was already implemented and had zero callers. See
               components/admin/InboundFundingReconciliation.tsx for why it reports and does not credit.
             */}
-            <InboundFundingReconciliation active={tab === "cards"} />
+            <InboundFundingReconciliation active={tab === "cards-ops"} />
 
             {/*
               Card money integrity: the issuer's balance against ours, unresolved fundings, provider
@@ -6536,16 +6552,23 @@ export default function Admin() {
               already derived from the ledger; there is deliberately no way to type a card balance.
               See components/admin/CardReconciliationPanel.tsx.
             */}
-            {/*
-              Card SUPPORT sits above card RECONCILIATION, and the order is the point.
+            <CardReconciliationPanel active={tab === "cards-ops"} />
+          </div>
+        )}
 
-              Reconciliation is the machine's view — drift, funding mismatches, events nobody matched.
-              Support is a person with a customer on the phone about one charge. That is the more
-              common reason to open this tab and the one that had no screen at all, so it comes first.
-            */}
-            <CardSupportPanel active={tab === "cards"} />
-            <CardReconciliationPanel active={tab === "cards"} />
-
+        {/*
+          ── CARD SETTINGS ───────────────────────────────────────────────────────
+          
+          Configuration only, and super-admin only — which matches the server: every route behind
+          these controls is super-admin gated, so showing them to anyone else would render a screen
+          whose every request 404s.
+          
+          Separated from the queues above because they are different jobs on different days. Changing
+          the FX rate re-prices every future conversion; it does not belong on the screen somebody
+          opens twenty times a shift to answer calls.
+        */}
+        {tab === "cards-settings" && isSuperAdmin && (
+          <div className="space-y-6">
             <div>
               <h2 className="text-lg font-bold text-foreground">USD Card FX</h2>
               <p className="text-sm text-muted-foreground">
