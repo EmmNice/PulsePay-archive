@@ -1576,7 +1576,13 @@ function SendExternalScreen() {
          * every figure follows from it.
          */
         utilityFee={feeQuote?.fee}
-        feeLabels={{ base: 'Transfer amount', fee: 'Fee', total: 'Total to be debited' }}
+        /*
+          "PulsePay fee", not "Fee". The fee is ours, and naming it is the difference between a
+          customer reading the ₦15 as something PulsePay charges and assuming their recipient's
+          bank is deducting it from what arrives. The recipient receives the full transfer amount —
+          the fee is added on top of it, never taken out of it — so the label has to say whose it is.
+        */
+        feeLabels={{ base: 'Transfer amount', fee: 'PulsePay fee', total: 'Total to be debited' }}
         /*
          * Blocks confirm when the fee could not be read.
          *

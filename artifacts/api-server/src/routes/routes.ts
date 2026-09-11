@@ -16328,11 +16328,27 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
       const thirtyDaysAgo = new Date();
       thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
 
-      // Get all transactions from last 30 days
+      /*
+       * Completed transactions in the window, EXCLUDING the mirrored internal-transfer leg.
+       *
+       * A PulsePay→PulsePay transfer writes TWO ledger rows for one movement of money —
+       * `transfer_out` on the sender and `transfer_in` on the recipient (see the internal
+       * transfer route). Summing both counted every internal transfer twice, so "30-Day
+       * Volume" and "Transactions" were inflated and "Avg. Transaction" was computed from a
+       * doubled numerator AND a doubled denominator. `transfer_out` is kept because it is the
+       * side that actually leaves a wallet; `transfer_in` is the same naira arriving.
+       *
+       * `adminFinance.ts` excludes both legs from its perimeter flow figures for this same
+       * reason — this endpoint was the one that never got the treatment.
+       */
       const txRows = await db
         .select({ type: transactions.type, amount: transactions.amount, status: transactions.status, createdAt: transactions.createdAt })
         .from(transactions)
-        .where(and(gte(transactions.createdAt, thirtyDaysAgo), eq(transactions.status, "completed")));
+        .where(and(
+          gte(transactions.createdAt, thirtyDaysAgo),
+          eq(transactions.status, "completed"),
+          sql`${transactions.type} <> 'transfer_in'`,
+        ));
 
       // Build daily volume map
       const dailyMap: Record<string, { date: string; volume: number; count: number }> = {};
@@ -16366,10 +16382,39 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
         .from(platformRevenue)
         .where(gte(platformRevenue.createdAt, thirtyDaysAgo));
       const totalRevenue = koboToNumber(sumKobo(revenueRows.map((r) => r.amount)));
-      const totalProviderCost = koboToNumber(sumKobo(revenueRows.map((r) => r.wholesaleCost)));
       const totalProfit = koboToNumber(
         sumKobo(revenueRows.map((r) => (r.netMargin != null ? r.netMargin : r.amount))),
       );
+      /*
+       * ── COST OF REVENUE IS DERIVED, NOT SUMMED ──────────────────────────────
+       *
+       * `platform_revenue.wholesale_cost` does not mean the same thing on every row:
+       *
+       *   transfer_margin  → a genuine per-transaction provider FEE (₦10–₦40), which really
+       *                      does reduce the fee we kept.
+       *   airtime/data/bills → the FACE VALUE the provider charged us to deliver the product
+       *                      (see billProviderCost.ts `wholesaleCost: facts.totalCharged`).
+       *                      The customer's own payment covers it — a pass-through, not a
+       *                      cost of our revenue.
+       *
+       * Summing the column therefore mixed pass-throughs with real costs and produced a
+       * provider-cost figure larger than gross fees — the "₦181 of fees against ₦1,164 of
+       * cost" shape that reads as a catastrophic loss on a platform that never lost money.
+       * It also made the reported triple incoherent, because
+       * `totalRevenue − totalProviderCost` did not equal `totalProfit`.
+       *
+       * `net_margin` is per-row and correct in both cases, so the cost that actually reduces
+       * our income is `gross − net`. Derived that way the invariant
+       * `totalRevenue − totalProviderCost === totalProfit` holds by construction.
+       *
+       * `adminFinance.ts` (the financial-position view) already reasoned this out and fixed
+       * it there; this endpoint kept the summed column, so the two admin screens reported
+       * different provider costs over the same ledger. The raw sum is still returned, as
+       * `providerSettlement` — "what did we hand to providers" is a real question, just not
+       * this one — using the same name and meaning as financial-position.
+       */
+      const providerSettlement = koboToNumber(sumKobo(revenueRows.map((r) => r.wholesaleCost)));
+      const totalProviderCost = koboToNumber(subKobo(toKobo(totalRevenue), toKobo(totalProfit)));
 
       res.json({
         daily: Object.values(dailyMap),
@@ -16378,7 +16423,12 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
           totalVolume: Math.round(totalVolume),
           totalCount,
           totalRevenue: Math.round(totalRevenue),      // gross fees charged
-          totalProviderCost: Math.round(totalProviderCost), // what we paid providers
+          // Cost of revenue, derived so gross − cost === profit. NOT the summed
+          // wholesale_cost column, which mixes pass-throughs in. See above.
+          totalProviderCost: Math.round(totalProviderCost),
+          // Raw sum of wholesale_cost: everything handed to providers, pass-throughs
+          // included. Same name and meaning as financial-position's providerSettlement.
+          providerSettlement: Math.round(providerSettlement),
           totalProfit: Math.round(totalProfit),        // true net margin
           avgTransaction: totalCount > 0 ? Math.round(totalVolume / totalCount) : 0,
         },

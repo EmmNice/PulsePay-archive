@@ -2280,7 +2280,10 @@ export default function Admin() {
       totalVolume: number;
       totalCount: number;
       totalRevenue: number;
+      /** Cost of revenue, derived so gross − cost === profit. */
       totalProviderCost: number;
+      /** Raw total handed to providers, pass-throughs included. Not the cost of revenue. */
+      providerSettlement: number;
       totalProfit: number;
       avgTransaction: number;
     };
@@ -5279,11 +5282,20 @@ export default function Admin() {
             ) : revenueAnalytics ? (
               <>
                 {/* Summary cards */}
-                <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
+                {/*
+                  Gross fees, cost of revenue and net profit are shown TOGETHER, because the three
+                  only mean anything as a set: gross − cost = profit, and that identity now holds by
+                  construction on the server (cost is derived from net margin, not summed from
+                  `wholesale_cost`, which mixes in pass-through bill face values). Showing gross and
+                  profit without the cost between them was how a ₦983 "loss" could be inferred from
+                  two numbers that were each individually right.
+                */}
+                <div className="grid grid-cols-2 lg:grid-cols-6 gap-3">
                   {[
-                    { label: "30-Day Volume", value: adminMoney(revenueAnalytics.summary.totalVolume), icon: TrendingUp, color: "text-blue-500", hint: "Completed transactions only." },
-                    { label: "Transactions", value: revenueAnalytics.summary.totalCount.toLocaleString(), icon: Activity, color: "text-green-500", hint: "Completed count over 30 days." },
+                    { label: "30-Day Volume", value: adminMoney(revenueAnalytics.summary.totalVolume), icon: TrendingUp, color: "text-blue-500", hint: "Completed transactions. Internal transfers counted once, not on both sides." },
+                    { label: "Transactions", value: revenueAnalytics.summary.totalCount.toLocaleString(), icon: Activity, color: "text-green-500", hint: "Completed count over 30 days, internal transfers counted once." },
                     { label: "Gross Fees", value: adminMoney(revenueAnalytics.summary.totalRevenue), icon: DollarSign, color: "text-yellow-500", hint: "What we charged customers, before provider cost. Not profit." },
+                    { label: "Cost of Revenue", value: adminMoney(revenueAnalytics.summary.totalProviderCost), icon: DollarSign, color: "text-orange-500", hint: "The part of those fees that went to providers. Gross fees − this = net profit." },
                     { label: "Net Profit", value: adminMoney(revenueAnalytics.summary.totalProfit), icon: DollarSign, color: "text-emerald-500", hint: "Gross fees less what those fees cost us. This is the earnings figure." },
                     { label: "Avg. Transaction", value: adminMoney(revenueAnalytics.summary.avgTransaction), icon: BarChart3, color: "text-purple-500", hint: "Volume ÷ count." },
                   ].map(({ label, value, icon: Icon, color, hint }) => (
