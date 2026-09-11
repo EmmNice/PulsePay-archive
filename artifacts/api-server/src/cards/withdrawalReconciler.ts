@@ -144,6 +144,16 @@ export async function reconcileUnsettledWithdrawals(opts?: {
       currency: cardWithdrawals.currency,
       providerTransactionId: cardWithdrawals.providerTransactionId,
       /*
+       * The issuer's reference from the WITHDRAW RESPONSE — not `provider_ref`, which is written at
+       * confirmation and is therefore null on every row this sweep looks at.
+       *
+       * Selected so tier 1b can use it when the issuer returned no transaction id. Without it those
+       * rows fell through to the category-plus-amount heuristic and were often counted
+       * `unmatchable`, leaving the hold on a customer's card while the settlement sat in a ledger
+       * this sweep had already read.
+       */
+      providerAuthReference: cardWithdrawals.providerAuthReference,
+      /*
        * The issuer that took THIS instruction, recorded on the withdrawal row at authorisation.
        *
        * Read from the withdrawal rather than re-derived from the card or from currency routing. Same
@@ -234,7 +244,10 @@ export async function reconcileUnsettledWithdrawals(opts?: {
      * A diagnostic with its own copy of this logic would eventually reassure an operator that a
      * withdrawal is matchable while the reconciler quietly disagrees.
      */
-    const analysis = analyseLedgerForWithdrawal(row, ledger);
+    const analysis = analyseLedgerForWithdrawal(
+      { ...row, providerReference: row.providerAuthReference },
+      ledger,
+    );
 
     if (analysis.ambiguous) {
       out.unmatchable += 1;

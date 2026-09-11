@@ -74,10 +74,13 @@ import * as cardAdapter from "../card_provider_adapter";
  * `export { x } from "…"` alone would not create a local binding, and this file applies the rule
  * itself in `matchPendingWithdrawal`.
  */
-import { settlementAmountVerdict } from "./issuerLedgerMatch";
+import { analyseLedgerForWithdrawal, settlementAmountVerdict } from "./issuerLedgerMatch";
 import { db } from "../db";
+import { isSwervWithdrawalCategory } from "../payment/adapters/swerv/status";
 import { recordProviderFailure } from "../providerDiag";
 import { emailWalletCredit } from "../email/walletAlerts";
+import { formatMoney } from "../moneyFormat";
+import { notifyUser } from "../notifications/notifyUser";
 import { storage } from "../storage";
 import * as cardFx from "./fx";
 import { getControlBool } from "../controls";
@@ -521,6 +524,64 @@ export async function withdrawFromCard(params: {
    */
   await recordAuthorisationReceipt(withdrawalId, outcome);
 
+  /*
+   * ── "WHY IS IT ALWAYS PROCESSING WHEN IT'S SUCCESSFUL?" ─────────────────────
+   *
+   * Because nothing ever asked. `settlement` is decided purely from the adapter's capability
+   * constant — Swerv declares `withdrawalSettlement = "CONFIRMED_BY_WEBHOOK"`, so
+   * `card_provider_adapter` returns `PENDING_CONFIRMATION` for every withdrawal, and the withdraw
+   * response's own status is not even read. The route then returns `pending: true`, always, and the
+   * mobile dialog says "Withdrawal Processing" — on every withdrawal this platform has ever done.
+   *
+   * The "Withdrawal complete" branch has been written and correct in the client the whole time. It
+   * has never once executed.
+   *
+   * And the customer is right that it is usually already done: the money is theirs, moving from their
+   * own card to their own wallet, and the issuer settles it in seconds. So the dialog was telling
+   * them to wait for something that had already happened, and then — because a settled withdrawal
+   * sends only an email and no push — nothing ever told them otherwise.
+   *
+   * ## The fix, and why it is the same shape as the funding one
+   *
+   * Ask the card's own ledger whether the withdrawal has landed, in a bounded window, before giving up
+   * and returning `pending`. Exactly `confirmFundingInLedger`'s argument: the capability constant is
+   * right that the RESPONSE is not proof, and that does not mean the outcome is unknowable — it means
+   * it has to be read rather than assumed.
+   *
+   * Four rules make this safe, and the last is the important one:
+   *
+   *   1. **An identifier match is mandatory.** Only tier 1 of `analyseLedgerForWithdrawal` — the
+   *      recorded transaction id, or its auth reference when no id came back. Tier 2 (category plus
+   *      amount plus a time window) is deliberately NOT used here: it is a reasonable heuristic for a
+   *      ten-minute-old row under a reconciler with an operator watching, and it is not something to
+   *      credit a wallet on inside a request.
+   *   2. **The category must be a withdrawal.** A DEBIT of the same amount could be a purchase, and
+   *      crediting the customer for money they SPENT is the one mistake here that creates money.
+   *   3. **The amount must reconcile**, via the same `settlementAmountVerdict` both other paths use.
+   *   4. **This can only ever turn pending into settled.** A `DECLINED` or `FAILED` row seen here is
+   *      NOT escalated to a failure — releasing the hold is `failWithdrawal`'s decision, made by the
+   *      webhook or the reconciler, and a refusal read inside a request would take that decision away
+   *      from the paths designed to make it.
+   *
+   * Racing the webhook is safe by construction: `confirmWithdrawal` claims the row with a conditional
+   * UPDATE off the settleable statuses, so whichever arrives second finds nothing to claim.
+   */
+  if (outcome.settlement !== "CONFIRMED") {
+    const settledNow = await confirmWithdrawalFromLedger({
+      withdrawalId,
+      cardId,
+      // Narrowed the same way the adapter call above narrows it: the ledger read is per-currency.
+      currency: currency === "NGN" ? "NGN" : "USD",
+      provider: (heldCard as { provider?: string | null }).provider ?? null,
+      amount,
+      providerTransactionId: outcome.providerTransactionId ?? null,
+      providerAuthReference: outcome.providerRef ?? null,
+    });
+    if (settledNow) {
+      outcome = { ...outcome, settlement: "CONFIRMED", providerRef: settledNow.providerRef };
+    }
+  }
+
   // ── Settled synchronously? Then confirm now. Otherwise wait. ─────────────
   if (outcome.settlement === "CONFIRMED") {
     const confirmed = await confirmWithdrawal({
@@ -564,6 +625,111 @@ export async function withdrawFromCard(params: {
     amountNgn: quote.amountNgn,
     fx: currency === "USD" ? quote : undefined,
   };
+}
+
+/**
+ * How long to spend asking the card's ledger whether a withdrawal has landed, before returning
+ * `pending` and leaving it to the webhook.
+ *
+ * ~3.5s worst case, spent while the customer is watching a spinner they expect. Deliberately the same
+ * budget as `SwervAdapter.FUND_CONFIRM_DELAYS_MS`, because it is the same trade: the fallback is not a
+ * failure, it is the "processing" answer that already worked plus a webhook that usually lands within
+ * seconds and a reconciler behind that. A longer wait would buy a slightly better message at the cost
+ * of holding a money request open, which is the wrong way round.
+ *
+ * Public and mutable so tests can zero it, rather than branching on `NODE_ENV` inside the loop —
+ * production and tests must execute the same code, and the only thing a test needs to change is how
+ * long it waits.
+ */
+export let WITHDRAW_CONFIRM_DELAYS_MS: readonly number[] = [600, 1100, 1800];
+
+/** Test seam. See `WITHDRAW_CONFIRM_DELAYS_MS`. */
+export function __setWithdrawConfirmDelays(delays: readonly number[]): void {
+  WITHDRAW_CONFIRM_DELAYS_MS = delays;
+}
+
+/**
+ * Ask the card's own ledger whether a just-authorised withdrawal has already settled.
+ *
+ * Returns the confirming provider reference, or `null` for "could not prove it" — which covers a
+ * genuine not-yet, a refusal (rule 4: a refusal here is NOT escalated to a failure), an ambiguous
+ * ledger, and every kind of failure to ask.
+ *
+ * See the call site in `withdrawFromCard` for the four rules and why each one is load-bearing.
+ */
+async function confirmWithdrawalFromLedger(args: {
+  withdrawalId: number;
+  cardId: string;
+  currency: "USD" | "NGN";
+  provider: string | null;
+  amount: number;
+  providerTransactionId: string | null;
+  providerAuthReference: string | null;
+}): Promise<{ providerRef: string } | null> {
+  /*
+   * Rule 1, enforced before anything else: no identifier, no attempt. Matching a withdrawal by amount
+   * and time inside a request would credit a wallet on a heuristic, and two withdrawals of the same
+   * amount minutes apart are indistinguishable that way. Returning early also saves three pointless
+   * round trips on the one shape of response that can never be confirmed.
+   */
+  if (!args.providerTransactionId && !args.providerAuthReference) return null;
+
+  const authorisedAt = new Date();
+  for (const waitMs of WITHDRAW_CONFIRM_DELAYS_MS) {
+    await new Promise((resolve) => setTimeout(resolve, waitMs));
+
+    let ledger: Awaited<ReturnType<typeof cardAdapter.getCardTransactions>>;
+    try {
+      ledger = await cardAdapter.getCardTransactions(args.cardId, args.currency, args.provider);
+    } catch {
+      /*
+       * We failed to ASK. That is not a statement about the money, and it must never become one — the
+       * fallback is the `pending` response, which is correct and already handled. Same reasoning as
+       * the funding confirmation's swallowed read and the reconciler's NETWORK_ERROR verdict.
+       */
+      continue;
+    }
+
+    const analysis = analyseLedgerForWithdrawal(
+      {
+        amount: args.amount,
+        createdAt: authorisedAt,
+        providerTransactionId: args.providerTransactionId,
+        providerReference: args.providerAuthReference,
+      },
+      (ledger ?? []) as never,
+    );
+
+    /*
+     * Tier 1 only. `matchedBy === "id"` is returned by both identifier tiers and by nothing else, so
+     * this single check enforces rule 1 for the match itself: a tier-2 category-and-amount candidate
+     * reports `matchedBy: "category"` and is refused here even though the reconciler would accept it
+     * ten minutes later with an operator watching.
+     */
+    if (!analysis.match || analysis.matchedBy !== "id") continue;
+
+    const entry = analysis.match as { status?: string; category?: string | null; amount?: number };
+    const status = String(entry.status ?? "").trim().toUpperCase();
+    if (status !== "SUCCESS") continue; // Rule 4: PROCESSING waits; DECLINED/FAILED is not ours to act on.
+
+    // Rule 2. A DEBIT of the same amount could be a purchase, and paying a customer for money they
+    // SPENT is the one mistake on this path that creates money out of nothing.
+    if (!isSwervWithdrawalCategory(entry.category)) continue;
+
+    // Rule 3, via the same arithmetic the webhook and the reconciler use.
+    const verdict = settlementAmountVerdict({ expected: args.amount, reported: Number(entry.amount) });
+    if (!verdict.consistent) continue;
+
+    const providerRef =
+      args.providerTransactionId ?? args.providerAuthReference ?? String((entry as { id?: string }).id ?? "");
+    console.log(
+      `[CardWithdraw] withdrawal ${args.withdrawalId} confirmed from the card ledger inside the ` +
+        `request (ref ${providerRef}) — settling now instead of reporting it as processing`,
+    );
+    return { providerRef };
+  }
+
+  return null;
 }
 
 /**
@@ -738,6 +904,40 @@ export async function confirmWithdrawal(args: {
       description: `Withdrawal from ${result.row.currency} card ···${String(result.row.cardId).slice(-4)}`,
       newBalanceNgn: result.newWalletBalanceNgn,
       dedupeKey: `card-withdrawal:${result.row.id}`,
+    });
+
+    /*
+     * ── AND A PUSH, WHICH THE DIALOG PROMISED AND NOTHING SENT ────────────────
+     *
+     * The withdrawal dialog says, in as many words, "You will receive a notification once the
+     * transfer completes". Nothing sent one. This function fired an email and returned; there was no
+     * `notifyUser` anywhere in this file, and `creditWallet` does not push either.
+     *
+     * So a customer whose withdrawal settled minutes after they closed the dialog had no way to learn
+     * it except opening the app and checking their balance — which is exactly the "where is my money"
+     * the thirty-minute-hold work was done to prevent, arrived at from the other direction.
+     *
+     * It matters less now that most withdrawals confirm inside the request and say so immediately,
+     * and that is the reason to add it rather than a reason to skip it: what is left on this path is
+     * the MINORITY that genuinely took a while, which is precisely the case where the customer has
+     * stopped looking and needs telling.
+     *
+     * Keyed on the withdrawal row id, which the conditional UPDATE above has already claimed — so a
+     * redelivered webhook takes the `alreadyConfirmed` branch and never reaches here, and `dedupeKey`
+     * is a second guard behind that rather than the only one.
+     *
+     * `void`, after the credit has committed: a push queue must never be able to fail a settled
+     * withdrawal or make the issuer redeliver a money event.
+     */
+    void notifyUser({
+      userId: result.row.userId,
+      title: "Withdrawal complete",
+      body:
+        `${formatMoney(result.netNgn, "NGN")} from your card is now in your PulsePay wallet.`,
+      type: "success",
+      channelId: "transactions",
+      data: { url: "/(tabs)" },
+      dedupeKey: `card-withdrawal-settled:${result.row.id}`,
     });
 
     const feeNgn = parseFloat(String(result.row.feeNgn ?? "0"));

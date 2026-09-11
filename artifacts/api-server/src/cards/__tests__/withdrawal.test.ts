@@ -371,7 +371,27 @@ postal_code                   varchar
   `);
 });
 
+/**
+ * The in-request ledger confirmation as it ships, captured before any test zeroes it.
+ *
+ * Read at module load: the `beforeEach` below sets the live value to zeros so the suite does not
+ * sleep, and something still has to assert that what PRODUCTION waits is short and bounded.
+ */
+const REAL_WITHDRAW_CONFIRM_DELAYS = withdrawal.WITHDRAW_CONFIRM_DELAYS_MS;
+
 beforeEach(async () => {
+  /*
+   * Zero the withdrawal confirmation waits for every test in this file.
+   *
+   * `withdrawFromCard` now spends ~3.5s asking the card ledger whether a just-authorised withdrawal
+   * already settled — correct in front of a customer, pointless in a suite. Without this, two tests
+   * that do a withdrawal AND a follow-up crossed vitest's 5s default and failed on the clock rather
+   * than on behaviour, which is the worst kind of red.
+   *
+   * Zeroed here rather than branched on NODE_ENV inside the loop, so every test still executes the
+   * same code path production does.
+   */
+  withdrawal.__setWithdrawConfirmDelays([0, 0, 0]);
   providerCalls.length = 0;
   issuer.shouldFail = false;
   issuer.settlement = "CONFIRMED";
@@ -1669,5 +1689,180 @@ describe("the reconciliation path is actually reachable", () => {
     }
     // The pure module must not import the database, or it becomes untestable again.
     expect(pure).not.toMatch(/from "\.\.\/db"/);
+  });
+});
+
+
+/**
+ * A withdrawal that has already settled says so, instead of "processing".
+ *
+ * ## The report
+ *
+ * > "Why is it always processing when it's successful? Immediately after processing I do get the
+ * > funds, so check and see why."
+ *
+ * Because nothing ever asked. `settlement` is decided purely from the adapter's capability constant —
+ * Swerv declares `withdrawalSettlement = "CONFIRMED_BY_WEBHOOK"`, so `card_provider_adapter` returns
+ * `PENDING_CONFIRMATION` for every withdrawal and the withdraw response's own status is not even
+ * read. The route returns `pending: true`, always, and the client shows "Withdrawal Processing" on
+ * every withdrawal this platform has ever performed.
+ *
+ * The client's "Withdrawal complete" branch has been written and correct the whole time. It had never
+ * once executed.
+ *
+ * And the customer is right that it is usually already done: this is their own money moving from their
+ * own card to their own wallet, and the issuer settles it in seconds. So the dialog told them to wait
+ * for something that had already happened — and then nothing told them otherwise, because a settled
+ * withdrawal sent an email and no push.
+ *
+ * ## What these tests are protecting
+ *
+ * Not that it confirms — that it confirms only on PROOF. The capability constant is right that the
+ * response is not evidence; the fix is to read the issuer's ledger, not to trust the response. Four
+ * rules, and the tests below are mostly about the three that refuse.
+ */
+describe("a withdrawal confirms inside the request when the ledger already shows it settled", () => {
+  const walletBalance = async (): Promise<number> =>
+    Number(
+      ((await client.query(`SELECT balance FROM wallets WHERE user_id = '${USER}'`)).rows[0] as any)
+        .balance,
+    );
+
+  it("keeps the real confirmation window short and bounded", () => {
+    /*
+     * The fallback is not a failure — it is the "processing" answer that already worked, plus a
+     * webhook that usually lands within seconds and a reconciler behind that. So a slow issuer must
+     * never be able to hold a money request open.
+     */
+    const total = REAL_WITHDRAW_CONFIRM_DELAYS.reduce((a, b) => a + b, 0);
+    expect(REAL_WITHDRAW_CONFIRM_DELAYS.length).toBeLessThanOrEqual(3);
+    expect(total).toBeLessThanOrEqual(5_000);
+    expect(REAL_WITHDRAW_CONFIRM_DELAYS[0]).toBeGreaterThan(0);
+  });
+
+  it("reports the withdrawal as COMPLETE, not pending, when the ledger confirms it", async () => {
+    issuer.settlement = "PENDING_CONFIRMATION";
+    issuerLedger = [{ id: "issuer-txn-1", status: "SUCCESS", amount: 1, category: "WITHDRAW" }];
+
+    const result = await withdrawal.withdrawFromCard({ userId: USER, cardId: CARD, amount: 1 });
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    // THE assertion: this is the field the mobile dialog branches on.
+    expect(result.pending).toBe(false);
+    // And the customer actually has the money, not just a nicer message.
+    expect(await walletBalance()).toBe(expectedNgn(1));
+  });
+
+  it("still returns pending when the ledger has not caught up", async () => {
+    issuer.settlement = "PENDING_CONFIRMATION";
+    issuerLedger = [];
+
+    const result = await withdrawal.withdrawFromCard({ userId: USER, cardId: CARD, amount: 1 });
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.pending).toBe(true);
+    expect(await walletBalance()).toBe(0);
+  });
+
+  it("refuses to confirm a PURCHASE of the same amount", async () => {
+    /*
+     * Rule 2, and the one mistake on this path that creates money out of nothing: a DEBIT of the same
+     * amount could be the customer spending at a merchant, and crediting their wallet for money they
+     * SPENT pays them twice for one movement.
+     */
+    issuer.settlement = "PENDING_CONFIRMATION";
+    issuerLedger = [{ id: "issuer-txn-1", status: "SUCCESS", amount: 1, category: "Transaction" }];
+
+    const result = await withdrawal.withdrawFromCard({ userId: USER, cardId: CARD, amount: 1 });
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.pending).toBe(true);
+    expect(await walletBalance()).toBe(0);
+  });
+
+  it("does NOT fail the withdrawal when the ledger says DECLINED", async () => {
+    /*
+     * Rule 4. Seeing a refusal here looks like grounds to release the hold, and it is not: that
+     * decision belongs to `failWithdrawal`, reached through the webhook or the reconciler, which have
+     * a grace period and an operator. A refusal read inside a request would take a money decision
+     * away from the paths designed to make it — so this stays pending and untouched.
+     */
+    issuer.settlement = "PENDING_CONFIRMATION";
+    issuerLedger = [{ id: "issuer-txn-1", status: "DECLINED", amount: 1, category: "WITHDRAW" }];
+
+    const result = await withdrawal.withdrawFromCard({ userId: USER, cardId: CARD, amount: 1 });
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.pending).toBe(true);
+    const row = (
+      await client.query(
+        `SELECT status FROM card_withdrawals WHERE user_id = '${USER}' ORDER BY id DESC LIMIT 1`,
+      )
+    ).rows[0] as any;
+    expect(row.status).toBe("PENDING");
+  });
+
+  it("refuses to confirm when the ledger reports MORE than left the card", async () => {
+    /*
+     * Rule 3, via the same `settlementAmountVerdict` the webhook and reconciler use. Less can
+     * legitimately come back (the issuer deducts its own fee); more means this is not the movement we
+     * think it is.
+     */
+    issuer.settlement = "PENDING_CONFIRMATION";
+    issuerLedger = [{ id: "issuer-txn-1", status: "SUCCESS", amount: 99, category: "WITHDRAW" }];
+
+    const result = await withdrawal.withdrawFromCard({ userId: USER, cardId: CARD, amount: 1 });
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.pending).toBe(true);
+  });
+
+  it("does not read the ledger at all when the issuer returned no identifier", async () => {
+    /*
+     * Rule 1. With no id and no reference there is nothing to match on, and matching a withdrawal by
+     * amount and time inside a request would credit a wallet on a heuristic — two withdrawals of the
+     * same amount minutes apart are indistinguishable that way. So no read is even issued.
+     */
+    issuer.settlement = "PENDING_CONFIRMATION";
+    issuer.providerTransactionId = null;
+    issuerLedger = [{ id: "whatever", status: "SUCCESS", amount: 1, category: "WITHDRAW" }];
+
+    const result = await withdrawal.withdrawFromCard({ userId: USER, cardId: CARD, amount: 1 });
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.pending).toBe(true);
+    expect(providerCalls.filter((c) => c.startsWith("ledger"))).toHaveLength(0);
+  });
+
+  it("refuses to match a ledger entry belonging to a different instruction", async () => {
+    // A settled withdrawal that is not OURS must not settle ours.
+    issuer.settlement = "PENDING_CONFIRMATION";
+    issuerLedger = [
+      { id: "somebody-elses-txn", status: "SUCCESS", amount: 1, category: "WITHDRAW" },
+    ];
+
+    const result = await withdrawal.withdrawFromCard({ userId: USER, cardId: CARD, amount: 1 });
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.pending).toBe(true);
+    expect(await walletBalance()).toBe(0);
+  });
+
+  it("survives a ledger read that throws — failing to ask is not a statement about the money", async () => {
+    issuer.settlement = "PENDING_CONFIRMATION";
+    issuer.ledgerFails = true;
+
+    const result = await withdrawal.withdrawFromCard({ userId: USER, cardId: CARD, amount: 1 });
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.pending).toBe(true);
   });
 });
