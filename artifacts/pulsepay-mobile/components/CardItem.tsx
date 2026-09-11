@@ -115,6 +115,32 @@ export function MastercardMark({ size = 26 }: { size?: number }) {
 }
 
 /**
+ * The Visa wordmark, as a single filled path.
+ *
+ * Source: `aaronfagan/svg-credit-card-payment-icons`, `flat/visa.svg`, Apache-2.0. Its
+ * plate is 780×500 with the wordmark in white over Visa blue `#1434CB`; this is the
+ * white path alone, so the caller supplies the colour and can put it on a card face or
+ * on a light tile.
+ *
+ * Extracted verbatim. Not reformatted, not re-plotted, not "tidied" — the whole point
+ * of taking real artwork is that nothing here is my interpretation of a curve.
+ */
+const VISA_WORDMARK_PATH =
+  'M489.823 143.111C442.988 143.111 401.134 167.393 401.134 212.256C401.134 263.706 ' +
+  '475.364 267.259 475.364 293.106C475.364 303.989 462.895 313.731 441.6 313.731C411.377 ' +
+  '313.731 388.789 300.119 388.789 300.119L379.123 345.391C379.123 345.391 405.145 ' +
+  '356.889 439.692 356.889C490.898 356.889 531.19 331.415 531.19 285.784C531.19 231.419 ' +
+  '456.652 227.971 456.652 203.981C456.652 195.455 466.887 186.114 488.122 186.114C512.081 ' +
+  '186.114 531.628 196.014 531.628 196.014L541.087 152.289C541.087 152.289 519.818 143.111 ' +
+  '489.823 143.111ZM61.3294 146.411L60.1953 153.011C60.1953 153.011 79.8988 156.618 ' +
+  '97.645 163.814C120.495 172.064 122.122 176.868 125.971 191.786L167.905 353.486H224.118' +
+  'L310.719 146.411H254.635L198.989 287.202L176.282 167.861C174.199 154.203 163.651 ' +
+  '146.411 150.74 146.411H61.3294ZM333.271 146.411L289.275 353.486H342.756L386.598 ' +
+  '146.411H333.271ZM631.554 146.411C618.658 146.411 611.825 153.318 606.811 165.386L528.458 ' +
+  '353.486H584.542L595.393 322.136H663.72L670.318 353.486H719.805L676.633 146.411H631.554Z' +
+  'M638.848 202.356L655.473 280.061H610.935L638.848 202.356Z';
+
+/**
  * The Visa wordmark.
  *
  * ## Why this exists at all
@@ -135,10 +161,25 @@ export function MastercardMark({ size = 26 }: { size?: number }) {
  * White, because this only ever sits on the dark graphite or coral card faces —
  * both of which the brand's own reversed treatment is intended for.
  *
- * NOTE ON ARTWORK: as with the Mastercard symbol above, this is a faithful vector
- * reconstruction rather than the licensed file from Visa's brand portal. It is a
- * large improvement on typed text and is resolution-independent; swapping in the
- * official asset is still the right move before a store release.
+ * ## The letterforms are no longer mine
+ *
+ * Everything above described a hand-drawn reconstruction: four paths I plotted on a
+ * 132×44 grid. Rendered side by side against the Mastercard symbol it was the weak
+ * mark of the pair, and the report was specific — *"look at how Mastercard has logo
+ * our card Mastercard and look how clean its"*. It was right. Hand-plotting a
+ * logotype's curves gets the silhouette and misses the fit: my `S` went thin through
+ * the lower bowl and the `A`'s counter was the wrong shape, both visible the moment
+ * it was enlarged.
+ *
+ * So the geometry below is the REAL Visa wordmark, taken from
+ * `aaronfagan/svg-credit-card-payment-icons` (Apache-2.0), which ships the marks as
+ * proper vector artwork. One path instead of four, correct in every curve, and still
+ * resolution-independent.
+ *
+ * `viewBox="60 143 660 214"` crops the source's 780×500 plate to the ink: the
+ * wordmark occupies x 60.2→719.8 and y 143.1→356.9 inside it, so the untrimmed box
+ * is mostly the blue background and would have rendered the mark tiny and
+ * off-centre in its slot.
  */
 export function VisaMark({ width = 46, color = '#FFFFFF' }: { width?: number; color?: string }) {
   /*
@@ -151,48 +192,119 @@ export function VisaMark({ width = 46, color = '#FFFFFF' }: { width?: number; co
    * on-spec rather than a workaround.
    */
   /*
-   * The viewBox is cropped to the ink rather than left at `0 0 132 44`.
-   *
-   * The glyphs start at x=10 and the A ends exactly at x=132, so the untrimmed box
-   * carries 10 units of blank on the left and none on the right — which pushed the
-   * whole mark visibly off-centre in its slot and made the gap to the CVV field
-   * look like a mistake. Cropping to `8 3 124 40` balances it and gives a 3.1:1
-   * box, near enough the wordmark's own 3:1.
+   * 660×214 is the wordmark's own bounding box, so `height` follows from `width` and
+   * the mark can never be stretched by a caller passing a mismatched pair.
    */
-  const height = (width * 40) / 124;
+  const height = (width * 214) / 660;
   return (
-    <Svg width={width} height={height} viewBox="8 3 124 40" fill="none">
-      {/* V — two strokes meeting at a low apex. */}
-      <Path d="M10 6 L23 6 L34 31 L45 6 L58 6 L39 38 L27 38 Z" fill={color} />
-      {/* I — a single obliqued bar. */}
-      <Path d="M63 6 L75 6 L67 38 L55 38 Z" fill={color} />
-      {/*
-        S — the one curved glyph. Cubic segments rather than arcs so the stroke
-        weight stays even through both bowls, which is where a naive S goes thin.
-      */}
+    <Svg width={width} height={height} viewBox="60 143 660 214" fill="none">
       <Path
-        d="M104 7.5 C100.5 6 96 5 91 5 C81 5 74 10 74 17.5 C74 23 79 26 84 28.2
-           C88 30 89.5 31 89.5 32.6 C89.5 35 86.5 36.2 83 36.2 C78 36.2 73.5 34.5 70.5 32.6
-           L68.5 39.5 C72 41.2 77 42 82 42 C93 42 100 37 100 29 C100 23.6 96 20.4 90.5 18
-           C86.5 16.2 84.5 15.2 84.5 13.6 C84.5 11.8 87 10.6 90.5 10.6 C94.5 10.6 98 11.6 100.5 12.8 Z"
-        fill={color}
-      />
-      {/*
-        A — no crossbar. That absence is the single most identifying feature of the
-        mark, and adding one would make it read as generic italic type.
-      */}
-      <Path
-        d="M124 6 L112 6 L96 38 L107 38 L110 31 L122 31 L122.5 38 L132 38 L129 6 Z M113 24 L118.5 12 L119.5 24 Z"
+        d={VISA_WORDMARK_PATH}
         fill={color}
         /*
-         * evenodd, so the second subpath punches the counter out. Under the default
-         * nonzero rule a hole only appears if the inner contour winds OPPOSITE to the
-         * outer one, which is a silent dependency on the order I happened to type the
-         * points in — the A would have rendered as a solid blob.
+         * evenodd, because the `A`'s counter is a subpath inside the same `d` rather than
+         * a separate element. Under the default nonzero rule the hole only appears if the
+         * inner contour happens to wind opposite to the outer one — a silent dependency on
+         * the source file's point order, and the difference between an `A` and a blob.
          */
         fillRule="evenodd"
       />
     </Svg>
+  );
+}
+
+/**
+ * The Verve lockup: navy panel, red disc, white "Verve".
+ *
+ * ## Why this exists
+ *
+ * It did not, and `NetworkMark` said so in as many words: *"Anything we do not have
+ * artwork for is still rendered as text — Verve is the live example."* So every naira
+ * card — which is every Verve card, and the default product — carried the word VERVE
+ * set in the app's own UI font in the corner where a customer looks for a scheme mark.
+ * Beside a Mastercard card it did not look like a different network; it looked
+ * unfinished. The report: *"I want both Verve and Visa to also have their standard
+ * brand or logo on the card too so that customers can easily differentiate."*
+ *
+ * ## The proportions are measured, not guessed
+ *
+ * Taken off the reference artwork on Verve International's Wikipedia article, by
+ * decoding the PNG and finding the actual pixel bounds of each element:
+ *
+ *   · panel        2038 × 795  → 2.564 : 1
+ *   · navy         #00425F     (sampled, not eyeballed)
+ *   · red disc     #EE312A, centred at 22.8% of the panel's width and 47.8% of its
+ *                  height, radius 36.7% of the height
+ *   · wordmark     starts at 11.5% of the width, cap height 51% of the panel
+ *
+ * Every number below is expressed as a fraction of `height`, so the lockup is correct
+ * at any size and there is no second set of constants to keep in step.
+ *
+ * ## Why the wordmark is TYPE rather than paths
+ *
+ * Because hand-plotting five glyphs is exactly what went wrong with the Visa mark
+ * above — the silhouette comes out right and the fit does not. Plus Jakarta Sans
+ * ExtraBold is a real typeface, already in the bundle, and close to the reference's
+ * geometric-sans letterforms. A professionally drawn approximation beats my own
+ * bezier work, and the distinctive part of this lockup is the navy-panel-and-red-disc
+ * construction rather than the precise shape of the `e`.
+ *
+ * NOTE ON ARTWORK: as with the two marks above, this is a faithful reconstruction and
+ * not Interswitch's licensed file. It reproduces the lockup's structure, measured
+ * proportions and exact brand colours; dropping in the official asset from Verve's
+ * brand centre is still the right move before a store release. The reference used for
+ * measurement is CC BY-SA and is deliberately NOT bundled — a share-alike asset has no
+ * business inside a proprietary app, and it was only ever a ruler.
+ */
+export function VerveMark({ height = 26 }: { height?: number }) {
+  const width = height * 2.564;
+  const discR = height * 0.3673;
+  return (
+    <View
+      style={{
+        width,
+        height,
+        backgroundColor: '#00425F',
+        borderRadius: height * 0.06,
+        /*
+         * The disc is positioned from the panel's own edges and would otherwise paint
+         * outside the rounded corners on Android, which does not clip children to a
+         * parent's border radius unless told to.
+         */
+        overflow: 'hidden',
+        justifyContent: 'center',
+      }}
+    >
+      <View
+        style={{
+          position: 'absolute',
+          left: width * 0.2282 - discR,
+          top: height * 0.478 - discR,
+          width: discR * 2,
+          height: discR * 2,
+          borderRadius: discR,
+          backgroundColor: '#EE312A',
+        }}
+      />
+      <Text
+        style={{
+          fontFamily: 'PlusJakartaSans_800ExtraBold',
+          fontSize: height * 0.7,
+          lineHeight: height,
+          color: '#FFFFFF',
+          marginLeft: width * 0.115,
+          letterSpacing: -height * 0.02,
+          /*
+           * Android adds vertical padding inside a Text box from the font's own metrics,
+           * which pushes the baseline down and knocks the wordmark off the disc's centre —
+           * on a mark this small that reads as a misprint rather than as a few pixels.
+           */
+          includeFontPadding: false,
+        }}
+      >
+        Verve
+      </Text>
+    </View>
   );
 }
 
@@ -202,19 +314,27 @@ export function VisaMark({ width = 46, color = '#FFFFFF' }: { width?: number; co
  * Deliberately does NOT default to any network's artwork. Printing a network logo on
  * a card issued by a different network is a factual claim about where the card is
  * accepted, and getting it wrong sends a customer to a checkout that declines them.
- * Anything we do not have artwork for is still rendered as text — Verve is the live
- * example, and it stays as text rather than being approximated.
+ * So the text fallback stays for anything unrecognised — it is now genuinely a
+ * fallback rather than, as it was, the branch every naira card took.
  */
 function NetworkMark({ cardType }: { cardType?: string | null }) {
   const network = (cardType ?? '').trim().toUpperCase();
   /*
-   * 24 and 38 are chosen so the two marks occupy near-identical width — the
-   * Mastercard symbol is 1.55×24 ≈ 37px, the Visa wordmark 38px. Without that the
-   * bottom row reflows depending on which network issued the card, and the holder
-   * name gets a different amount of room on two cards in the same list.
+   * Sized so all three marks carry comparable visual weight, which is the substance of
+   * the report rather than a detail of it: three cards in one list must not look like
+   * one finished product and two drafts.
+   *
+   *   Mastercard  1.55 × 24            ≈ 37 × 24, plus the wordmark beneath  ≈ 37 × 32
+   *   Visa        48 wide, 660:214     ≈ 48 × 16
+   *   Verve       26 tall, 2.564:1     ≈ 67 × 26
+   *
+   * Visa went from 38 to 48 because a 12px-tall wordmark beside a 32px Mastercard mark
+   * read as half the brand — the marks were width-matched, and width is the wrong axis
+   * when one mark is a two-line stack and the other a single line of type.
    */
   if (network === 'MASTERCARD') return <MastercardMark size={24} />;
-  if (network === 'VISA') return <VisaMark width={38} />;
+  if (network === 'VISA') return <VisaMark width={48} />;
+  if (network === 'VERVE') return <VerveMark height={26} />;
   return (
     <Text
       style={{

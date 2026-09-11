@@ -29,6 +29,14 @@ import {
   PlusJakartaSans_500Medium,
   PlusJakartaSans_600SemiBold,
   PlusJakartaSans_700Bold,
+  /*
+   * ExtraBold exists for exactly one thing: the Verve wordmark in `components/CardItem`.
+   * A scheme lockup set in a lighter weight than the reference reads as a lookalike, and
+   * the whole point of that mark is that a customer recognises it instantly. Registered
+   * here rather than loaded on demand because `useFonts` is the only font gate in the app
+   * and a card can be the first screen after a cold start.
+   */
+  PlusJakartaSans_800ExtraBold,
 } from '@expo-google-fonts/plus-jakarta-sans';
 import { useFonts } from 'expo-font';
 import { Stack } from 'expo-router';
@@ -175,6 +183,7 @@ export default function RootLayout() {
     PlusJakartaSans_500Medium,
     PlusJakartaSans_600SemiBold,
     PlusJakartaSans_700Bold,
+    PlusJakartaSans_800ExtraBold,
   });
 
   /*

@@ -200,30 +200,113 @@ function MastercardLogo({ size = 30 }: { size?: number }) {
  * distribute approved SVGs through their brand portal and those should replace this
  * before a store release; the geometry is right, only provenance differs.
  */
-function VisaLogo({ width = 38, color = "#FFFFFF" }: { width?: number; color?: string }) {
+/**
+ * The Visa wordmark, as a single filled path.
+ *
+ * Source: `aaronfagan/svg-credit-card-payment-icons`, `flat/visa.svg`, Apache-2.0 — the
+ * white wordmark path from its 780×500 plate, so the caller supplies the colour.
+ *
+ * This replaces four paths I plotted by hand on a 132×44 grid. Rendered next to the
+ * Mastercard symbol that reconstruction was visibly the weaker mark — the `S` thinned
+ * through its lower bowl and the `A`'s counter was the wrong shape — which is what
+ * "look how clean Mastercard is" was pointing at. Real artwork instead of my beziers.
+ *
+ * Kept byte-identical to the mobile copy in `components/CardItem.tsx`; `cardParity`
+ * exists precisely so the two apps cannot drift on the card face.
+ */
+const VISA_WORDMARK_PATH =
+  "M489.823 143.111C442.988 143.111 401.134 167.393 401.134 212.256C401.134 263.706 " +
+  "475.364 267.259 475.364 293.106C475.364 303.989 462.895 313.731 441.6 313.731C411.377 " +
+  "313.731 388.789 300.119 388.789 300.119L379.123 345.391C379.123 345.391 405.145 " +
+  "356.889 439.692 356.889C490.898 356.889 531.19 331.415 531.19 285.784C531.19 231.419 " +
+  "456.652 227.971 456.652 203.981C456.652 195.455 466.887 186.114 488.122 186.114C512.081 " +
+  "186.114 531.628 196.014 531.628 196.014L541.087 152.289C541.087 152.289 519.818 143.111 " +
+  "489.823 143.111ZM61.3294 146.411L60.1953 153.011C60.1953 153.011 79.8988 156.618 " +
+  "97.645 163.814C120.495 172.064 122.122 176.868 125.971 191.786L167.905 353.486H224.118" +
+  "L310.719 146.411H254.635L198.989 287.202L176.282 167.861C174.199 154.203 163.651 " +
+  "146.411 150.74 146.411H61.3294ZM333.271 146.411L289.275 353.486H342.756L386.598 " +
+  "146.411H333.271ZM631.554 146.411C618.658 146.411 611.825 153.318 606.811 165.386L528.458 " +
+  "353.486H584.542L595.393 322.136H663.72L670.318 353.486H719.805L676.633 146.411H631.554Z" +
+  "M638.848 202.356L655.473 280.061H610.935L638.848 202.356Z";
+
+function VisaLogo({ width = 48, color = "#FFFFFF" }: { width?: number; color?: string }) {
   /*
-   * `color` because this mark now appears on two opposite backgrounds. On a card face it sits on
-   * graphite or coral, so white stays the default; on the create picker it sits on a dark swatch for
-   * exactly that reason. Visa's guidance permits a single-colour reversed or positive treatment.
+   * `color` because this mark appears on two opposite backgrounds. On a card face it sits on
+   * graphite or coral, so white stays the default; on the create picker it sits on a dark
+   * swatch. Visa's guidance permits a single-colour reversed or positive treatment.
+   *
+   * `viewBox="60 143 660 214"` crops the source plate to the ink — the wordmark occupies
+   * x 60.2→719.8, y 143.1→356.9 — so the mark is not rendered tiny inside mostly-background.
    */
-  const height = (width * 40) / 124;
+  const height = (width * 214) / 660;
   return (
-    <svg width={width} height={height} viewBox="8 3 124 40" fill="none" aria-hidden="true">
-      <path d="M10 6 L23 6 L34 31 L45 6 L58 6 L39 38 L27 38 Z" fill={color} />
-      <path d="M63 6 L75 6 L67 38 L55 38 Z" fill={color} />
-      <path
-        d="M104 7.5 C100.5 6 96 5 91 5 C81 5 74 10 74 17.5 C74 23 79 26 84 28.2
-           C88 30 89.5 31 89.5 32.6 C89.5 35 86.5 36.2 83 36.2 C78 36.2 73.5 34.5 70.5 32.6
-           L68.5 39.5 C72 41.2 77 42 82 42 C93 42 100 37 100 29 C100 23.6 96 20.4 90.5 18
-           C86.5 16.2 84.5 15.2 84.5 13.6 C84.5 11.8 87 10.6 90.5 10.6 C94.5 10.6 98 11.6 100.5 12.8 Z"
-        fill={color}
-      />
-      <path
-        d="M124 6 L112 6 L96 38 L107 38 L110 31 L122 31 L122.5 38 L132 38 L129 6 Z M113 24 L118.5 12 L119.5 24 Z"
-        fill={color}
-        fillRule="evenodd"
-      />
+    <svg width={width} height={height} viewBox="60 143 660 214" fill="none" aria-hidden="true">
+      {/*
+        evenodd: the `A`'s counter is a subpath of the same `d`, and under the default
+        nonzero rule the hole only appears if it happens to wind the opposite way to the
+        outer contour. That is a silent dependency on the source's point order.
+      */}
+      <path d={VISA_WORDMARK_PATH} fill={color} fillRule="evenodd" />
     </svg>
+  );
+}
+
+/**
+ * The Verve lockup: navy panel, red disc, white "Verve".
+ *
+ * Every naira card is a Verve card, and until now every one of them showed the word
+ * VERVE set in the app's UI font where a customer looks for a scheme mark — the text
+ * fallback in `NetworkLogo`, which was described as a fallback but was in practice the
+ * branch the default product always took.
+ *
+ * Proportions and colours were measured off the reference artwork on Verve
+ * International's Wikipedia article by decoding the PNG and reading the actual pixel
+ * bounds: panel 2038×795 (2.564:1), navy `#00425F`, disc `#EE312A` centred at 22.8% of
+ * the width and 47.8% of the height with radius 36.7% of the height, wordmark starting
+ * at 11.5% of the width. Expressed as fractions of `height` so one number scales it.
+ *
+ * The wordmark is TYPE rather than paths, for the reason the Visa mark above just
+ * learned: hand-plotting glyphs gets the silhouette and misses the fit. The distinctive
+ * part of this lockup is the navy-panel-and-red-disc construction, not the shape of the
+ * `e`.
+ *
+ * NOTE ON ARTWORK: a faithful reconstruction with exact brand colours, not Interswitch's
+ * licensed file — swap that in before a store release. The reference is CC BY-SA and is
+ * deliberately not bundled; it was a ruler, not an asset.
+ */
+function VerveLogo({ height = 26 }: { height?: number }) {
+  const width = height * 2.564;
+  const discR = height * 0.3673;
+  return (
+    <div
+      className="relative overflow-hidden shrink-0"
+      style={{ width, height, backgroundColor: "#00425F", borderRadius: height * 0.06 }}
+      aria-hidden="true"
+    >
+      <div
+        className="absolute rounded-full"
+        style={{
+          left: width * 0.2282 - discR,
+          top: height * 0.478 - discR,
+          width: discR * 2,
+          height: discR * 2,
+          backgroundColor: "#EE312A",
+        }}
+      />
+      <div
+        className="absolute inset-0 flex items-center"
+        style={{
+          paddingLeft: width * 0.115,
+          fontWeight: 800,
+          color: "#FFFFFF",
+          fontSize: height * 0.7,
+          letterSpacing: -height * 0.02,
+          lineHeight: 1,
+        }}
+      >
+        Verve
+      </div>
+    </div>
   );
 }
 
@@ -345,12 +428,21 @@ function MerchantLogo({
 function NetworkLogo({ cardType }: { cardType: string }) {
   const network = (cardType || "").trim().toUpperCase();
   /*
-   * 24 and 38 so the two marks occupy near-identical width — the Mastercard symbol is
-   * 1.55×24 ≈ 37px, the Visa wordmark 38px. Without that the card's bottom row reflows
-   * depending on which network issued it.
+   * Sized so all three marks carry comparable visual weight — the substance of the
+   * report, not a detail of it. Three cards in one list must not read as one finished
+   * product and two drafts.
+   *
+   *   Mastercard  1.55 × 24         ≈ 37 × 24, plus the wordmark beneath  ≈ 37 × 32
+   *   Visa        48 wide, 660:214  ≈ 48 × 16
+   *   Verve       26 tall, 2.564:1  ≈ 67 × 26
+   *
+   * Visa went from 38 to 48: the marks had been WIDTH-matched, and width is the wrong
+   * axis when one is a two-line stack and the other a single line of type. A 12px-tall
+   * wordmark next to a 32px symbol reads as half the brand.
    */
   if (network === "MASTERCARD") return <MastercardLogo size={24} />;
-  if (network === "VISA") return <VisaLogo width={38} />;
+  if (network === "VISA") return <VisaLogo width={48} />;
+  if (network === "VERVE") return <VerveLogo height={26} />;
   return (
     <span
       className="text-white/85 font-bold tracking-[0.1em]"
