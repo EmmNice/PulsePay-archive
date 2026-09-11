@@ -270,3 +270,42 @@ export function isPersistableKey(key: readonly unknown[] | undefined): boolean {
  * persisted without being prefetched.
  */
 export const SUPPORT_CATEGORIES = DASHBOARD_QUERIES.supportCategories;
+
+
+/**
+ * The banner query for a placement, as one spec both readers share.
+ *
+ * ## Why this is a function and not two constants
+ *
+ * `PromoBanner` is generic over its placement and builds its own key and path from it. The Home
+ * screen ALSO runs the banner query itself — not to render anything, but so its paint gate can hold
+ * the banner's 150px slot open in the skeleton under exactly the conditions `PromoBanner` will
+ * reserve it under a moment later. Two readers of one cache entry, and if their key or their
+ * `staleTime` ever disagreed there would be two entries: the screen would reserve space based on one
+ * request while the component drew from another, and the layout shift the reservation exists to
+ * prevent would come back with an extra request behind it.
+ *
+ * Home got away with a hand-written spec entry (`DASHBOARD_QUERIES.banners`, hardcoded to `home`)
+ * because it has exactly one placement. The support screen needs the same treatment for `support`,
+ * and a second hardcoded copy is how the first drift happens. So the shape is derived once, here.
+ *
+ * `retry: false` is part of the spec rather than a call-site choice: a banner is the least important
+ * thing on any screen it appears on, and a retry would extend how long a paint gate waits for it.
+ */
+export function bannerQuerySpec(placement: 'home' | 'support'): {
+  key: readonly [string, string];
+  path: string;
+  staleTime: number;
+  retry: false;
+} {
+  return {
+    key: ['active-banners', placement] as const,
+    path: `/api/marketing/active-banners?placement=${placement}`,
+    /*
+     * A minute. Long enough that navigating between two screens that both show banners does not
+     * re-request, short enough that a campaign switched off in admin disappears promptly.
+     */
+    staleTime: 60_000,
+    retry: false,
+  };
+}

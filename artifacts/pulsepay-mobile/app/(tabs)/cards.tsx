@@ -15,6 +15,7 @@ import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
 import { useScreenLayout } from '@/hooks/useScreenLayout';
 import { api } from '@/lib/api';
+import { useManualRefresh } from '@/lib/useManualRefresh';
 import { CardCarousel } from '@/components/CardCarousel';
 import { SectionPinGate } from '@/components/SectionPinGate';
 import { Banner } from '@/components/StateViews';
@@ -74,11 +75,14 @@ function CardsScreen() {
   const colors = useColors();
   const { heroTopPad, tabBarClearance } = useScreenLayout();
 
-  const { data, isLoading, refetch, isRefetching } = useQuery({
+  const { data, isLoading, refetch } = useQuery({
     queryKey: ['cards'],
     queryFn: () => api.get<Card[]>('/api/cards'),
     retry: 1,
   });
+
+  /* The spinner belongs to the pull, not to the 15-second poll. See `lib/useManualRefresh.ts`. */
+  const manual = useManualRefresh(refetch);
 
   const cards = data ?? [];
 
@@ -223,7 +227,11 @@ function CardsScreen() {
         contentContainerStyle={{ paddingBottom: tabBarClearance }}
         showsVerticalScrollIndicator={false}
         refreshControl={
-          <RefreshControl refreshing={isRefetching} onRefresh={refetch} tintColor={colors.primary} />
+          <RefreshControl
+            refreshing={manual.refreshing}
+            onRefresh={manual.onRefresh}
+            tintColor={colors.primary}
+          />
         }
       >
         {/* ── Hero ── */}

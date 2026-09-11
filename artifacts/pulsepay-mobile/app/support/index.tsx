@@ -43,7 +43,7 @@
  * credit and appears nowhere else in the copy.
  */
 
-import React, { useCallback, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   RefreshControl,
@@ -55,12 +55,19 @@ import {
 } from 'react-native';
 import { router, useFocusEffect } from 'expo-router';
 import { useQuery } from '@tanstack/react-query';
-import { SUPPORT_CATEGORIES } from '@/lib/dashboardQueries';
+import { SUPPORT_CATEGORIES, bannerQuerySpec } from '@/lib/dashboardQueries';
+import { useManualRefresh } from '@/lib/useManualRefresh';
+import {
+  REVEAL_BUDGET_MS,
+  shouldHoldForOnePaint,
+  shouldReserveBannerSlot,
+} from '@/lib/dashboardState';
 import Animated, { FadeIn, LinearTransition } from 'react-native-reanimated';
 import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
 import { ScreenHeader } from '@/components/ScreenHeader';
 import { PromoBanner } from '@/components/PromoBanner';
+import { SupportSkeleton } from '@/components/SupportSkeleton';
 import { Avatar } from '@/components/Avatar';
 import { useAuth } from '@/context/AuthContext';
 import { initials } from '@/lib/profileLogic';
@@ -95,7 +102,7 @@ export default function SupportHomeScreen() {
   const [helpTab, setHelpTab] = useState<QuickHelpGroup>('hot');
   const [expandedHelp, setExpandedHelp] = useState<string | null>(null);
 
-  const { data, isLoading, isError, refetch, isRefetching } = useQuery({
+  const { data, isLoading, isPending, isError, refetch } = useQuery({
     queryKey: ['support', 'tickets'],
     queryFn: () => api.get<{ tickets: SupportTicket[] }>('/api/support/tickets'),
     retry: 1,
@@ -127,6 +134,79 @@ export default function SupportHomeScreen() {
     staleTime: SUPPORT_CATEGORIES.staleTime,
     retry: 1,
   });
+
+  /*
+   * ── THE NOTICE BANNER, READ HERE AS WELL AS BY THE COMPONENT ───────────────────────────────────
+   *
+   * Not to render it — `PromoBanner` still does that. This is so the paint gate below can hold the
+   * banner's slot open under exactly the conditions the component will reserve it under a moment
+   * later, which is the same reason the dashboard runs its own copy of this query.
+   *
+   * Both go through `bannerQuerySpec`, so there is one cache entry and one request. A hand-written
+   * second copy that drifted on the key or the staleTime would give the screen and the component
+   * separate entries: the gate would wait on one response while the banner drew from another, and the
+   * shift the reservation exists to prevent would come back with an extra request behind it.
+   */
+  const bannerSpec = bannerQuerySpec('support');
+  const bannerQ = useQuery({
+    queryKey: [...bannerSpec.key],
+    queryFn: () => api.get<unknown[]>(bannerSpec.path),
+    staleTime: bannerSpec.staleTime,
+    retry: bannerSpec.retry,
+  });
+
+  /*
+   * ── A CEILING ON HOW LONG "ALL AT ONCE" MAY COST ──────────────────────────────────────────────
+   *
+   * Set once, from mount, and never reset — it measures this visit, not the current request. A timer
+   * that restarted on refetch could hold the skeleton open indefinitely on the 20-second poll.
+   *
+   * Waiting for all three sections is right when all three are a moment away and wrong when one has
+   * stalled. Past the budget the screen reveals whatever has arrived and every section that has not
+   * shows its own honest state: the taxonomy its spinner, the cases their retry card, the banner
+   * nothing at all.
+   */
+  const [waitedPastBudget, setWaitedPastBudget] = useState(false);
+  useEffect(() => {
+    const timer = setTimeout(() => setWaitedPastBudget(true), REVEAL_BUDGET_MS);
+    return () => clearTimeout(timer);
+  }, []);
+
+  /*
+   * ── ONE PAINT, NOT THREE ──────────────────────────────────────────────────────────────────────
+   *
+   * All three server-driven sections, or the gate is decoration — a section left out still arrives on
+   * its own afterwards, which is the reported defect. See `shouldHoldForOnePaint` for why this keys on
+   * `isPending` rather than `isFetching` (so a background poll never flashes grey over content) and
+   * why an ERRORED section does not hold it shut.
+   */
+  const holdForOnePaint = shouldHoldForOnePaint({
+    sections: [
+      { hasData: data !== undefined, isPending, isError },
+      { hasData: taxonomyQ.data !== undefined, isPending: taxonomyQ.isPending, isError: taxonomyQ.isError },
+      { hasData: bannerQ.data !== undefined, isPending: bannerQ.isPending, isError: bannerQ.isError },
+    ],
+    waitedPastBudget,
+  });
+
+  /*
+   * Whether the skeleton holds the banner's 150px. The same predicate `PromoBanner` uses, off the
+   * same cache entry — otherwise the fix trades one shift for another: a skeleton with no banner
+   * block, then a content pass that immediately reserves 150px.
+   */
+  const reserveBanner = shouldReserveBannerSlot({
+    isPending: bannerQ.isPending,
+    bannerCount: bannerQ.data?.length ?? 0,
+  });
+
+  /*
+   * A pull refreshes BOTH server-driven sections, not just the cases.
+   *
+   * The taxonomy is cached for an hour, so a customer whose topic tiles failed to load had no way to
+   * retry them at all — the gesture that looks like "reload this screen" only ever reloaded half of
+   * it, and the half that was missing stayed missing until the cache expired.
+   */
+  const manual = useManualRefresh(refetch, taxonomyQ.refetch, bannerQ.refetch);
 
   /*
    * Refetch cases on focus. The poll only helps somebody already on the screen; arriving from
@@ -189,147 +269,182 @@ export default function SupportHomeScreen() {
       <ScrollView
         contentContainerStyle={[styles.content, { paddingBottom: bottomPad + 100 }]}
         refreshControl={
-          <RefreshControl refreshing={isRefetching} onRefresh={refetch} tintColor={colors.primary} />
+          /*
+            `manual.refreshing`, not `isRefetching` — see `lib/useManualRefresh.ts`. This screen
+            polls its cases every 20 seconds and used to drive the pull-to-refresh spinner from the
+            poll, so it announced itself three times a minute to somebody reading it.
+          */
+          <RefreshControl
+            refreshing={manual.refreshing}
+            onRefresh={manual.onRefresh}
+            tintColor={colors.primary}
+          />
         }
         showsVerticalScrollIndicator={false}
       >
-        {/* ── Admin-posted notice ─────────────────────────────────────────
-            Replaces what would have been a hardcoded "scheduled maintenance"
-            card. An operator posts an incident or maintenance notice from the
-            banners screen and it appears here, no release. Renders nothing when
-            there is nothing active. */}
-        <PromoBanner placement="support" />
+        {/*
+          ── THE THREE SERVER-DRIVEN SECTIONS ARRIVE TOGETHER ────────────────
+          
+          Reported: *"support screen doesn't load automatically, it loads one after the other"*.
+          
+          They were never sequential — all three requests start at once and none waits on another.
+          What made it read as sequential is that each section had its own loading gate, and the
+          three gates reserved three DIFFERENT heights, so the screen re-laid-out three times:
+          150px of banner collapsing to nothing at the very top, a 24px spinner becoming ~300px of
+          topic tiles, and a four-way feedback branch whose states are all different heights again.
+          
+          One gate now covers all three. Below it the sections render unconditionally, which is why
+          the branches inside them are still there but now only reachable in the degraded case —
+          past the reveal budget, when one request has stalled and the screen shows what it has
+          rather than holding a grey box indefinitely.
+          
+          Everything AFTER this block — "Help you may need", the live-chat button — is local and
+          renders immediately either way. That only works because the skeleton is the same height as
+          what replaces it; otherwise the static half would still be shoved down.
+        */}
+        {holdForOnePaint ? (
+          <SupportSkeleton reserveBanner={reserveBanner} />
+        ) : (
+          <>
+            {/* ── Admin-posted notice ─────────────────────────────────────────
+                Replaces what would have been a hardcoded "scheduled maintenance"
+                card. An operator posts an incident or maintenance notice from the
+                banners screen and it appears here, no release. Renders nothing when
+                there is nothing active. */}
+            <PromoBanner placement="support" />
 
-        {/* ── Topics: a text grid, four across ────────────────────────────
+            {/* ── Topics: a text grid, four across ────────────────────────────
             No big icons — short labels, as the reference has them. Each opens a
             case already classified into that category; "More" opens the report
             form on no preset so the customer can pick. */}
-        {taxonomyQ.isLoading ? (
-          <ActivityIndicator style={styles.gridLoader} color={colors.primary} />
-        ) : (
-          /*
-            Icon above label, on a raised tile.
+            {taxonomyQ.isLoading ? (
+              <ActivityIndicator style={styles.gridLoader} color={colors.primary} />
+            ) : (
+              /*
+                Icon above label, on a raised tile.
 
-            The tiles were text-only: eight grey rectangles of wrapped words, which is
-            slower to scan than eight distinct shapes and left "Verification (KYC)"
-            breaking across three lines in a 23%-wide box. The glyph comes from
-            lib/supportCategoryIcons.ts, which derives it from the server-supplied id or
-            label and falls back to a neutral one — the taxonomy is server-driven, so a
-            category added tomorrow must not arrive with an empty tile.
-          */
-          <View style={styles.grid}>
-            {topics.map((c) => (
-              <TouchableOpacity
-                key={c.id}
-                style={[styles.topicTile, { backgroundColor: colors.card, borderColor: colors.border }]}
-                onPress={() => openReport(c.id)}
-                activeOpacity={0.75}
-                accessibilityRole="button"
-                accessibilityLabel={c.label}
-                testID={`support-topic-${c.id}`}
-              >
-                <View style={[styles.topicIcon, { backgroundColor: `${colors.primary}1F` }]}>
-                  <Feather name={categoryIcon(c.id, c.label)} size={18} color={colors.primary} />
-                </View>
-                <Text
-                  style={[styles.topicLabel, { color: colors.foreground }]}
-                  numberOfLines={2}
-                  /*
-                    Capped scaling. At 1.3× a two-word label becomes three lines and the
-                    tile grows past its neighbours, breaking the grid — the wrapping
-                    complaint. The label still scales for accessibility, just not far
-                    enough to reflow the row.
-                  */
-                  maxFontSizeMultiplier={1.2}
+                The tiles were text-only: eight grey rectangles of wrapped words, which is
+                slower to scan than eight distinct shapes and left "Verification (KYC)"
+                breaking across three lines in a 23%-wide box. The glyph comes from
+                lib/supportCategoryIcons.ts, which derives it from the server-supplied id or
+                label and falls back to a neutral one — the taxonomy is server-driven, so a
+                category added tomorrow must not arrive with an empty tile.
+              */
+              <View style={styles.grid}>
+                {topics.map((c) => (
+                  <TouchableOpacity
+                    key={c.id}
+                    style={[styles.topicTile, { backgroundColor: colors.card, borderColor: colors.border }]}
+                    onPress={() => openReport(c.id)}
+                    activeOpacity={0.75}
+                    accessibilityRole="button"
+                    accessibilityLabel={c.label}
+                    testID={`support-topic-${c.id}`}
+                  >
+                    <View style={[styles.topicIcon, { backgroundColor: `${colors.primary}1F` }]}>
+                      <Feather name={categoryIcon(c.id, c.label)} size={18} color={colors.primary} />
+                    </View>
+                    <Text
+                      style={[styles.topicLabel, { color: colors.foreground }]}
+                      numberOfLines={2}
+                      /*
+                        Capped scaling. At 1.3× a two-word label becomes three lines and the
+                        tile grows past its neighbours, breaking the grid — the wrapping
+                        complaint. The label still scales for accessibility, just not far
+                        enough to reflow the row.
+                      */
+                      maxFontSizeMultiplier={1.2}
+                    >
+                      {c.label}
+                    </Text>
+                  </TouchableOpacity>
+                ))}
+                <TouchableOpacity
+                  style={[styles.topicTile, { backgroundColor: colors.card, borderColor: colors.border }]}
+                  onPress={() => openReport()}
+                  activeOpacity={0.75}
+                  accessibilityRole="button"
+                  accessibilityLabel="More topics"
+                  testID="support-topic-more"
                 >
-                  {c.label}
-                </Text>
-              </TouchableOpacity>
-            ))}
-            <TouchableOpacity
-              style={[styles.topicTile, { backgroundColor: colors.card, borderColor: colors.border }]}
-              onPress={() => openReport()}
-              activeOpacity={0.75}
-              accessibilityRole="button"
-              accessibilityLabel="More topics"
-              testID="support-topic-more"
-            >
-              <View style={[styles.topicIcon, { backgroundColor: `${colors.primary}1F` }]}>
-                <Feather name="grid" size={18} color={colors.primary} />
+                  <View style={[styles.topicIcon, { backgroundColor: `${colors.primary}1F` }]}>
+                    <Feather name="grid" size={18} color={colors.primary} />
+                  </View>
+                  <Text
+                    style={[styles.topicLabel, { color: colors.primary }]}
+                    maxFontSizeMultiplier={1.2}
+                  >
+                    More
+                  </Text>
+                </TouchableOpacity>
               </View>
-              <Text
-                style={[styles.topicLabel, { color: colors.primary }]}
-                maxFontSizeMultiplier={1.2}
-              >
-                More
-              </Text>
-            </TouchableOpacity>
-          </View>
+            )}
+
+            {/*
+              ── My feedback: ONE row, opening the full list ────────────────────
+              This was an inline list of three cases with a More/Less toggle that expanded in place. Two
+              problems with that on a screen customers open in order to DO something:
+
+                · it grew without bound, pushing "Help you may need" and the live-chat button off the
+                  bottom for anyone who had raised a few things;
+                · it put a list nobody came looking for in the middle of the screen.
+
+              Now: a row with a count, and `support/tickets.tsx` holds the list, grouped open-then-closed.
+              The same number of taps to read a case, and this screen is a fixed height again.
+
+              The count comes from the same cache entry the list screen reads, so the two cannot disagree.
+            */}
+            <View style={styles.section}>
+              <Text style={[styles.sectionTitle, { color: colors.foreground }]}>My feedback</Text>
+
+              {isError && feedback.length === 0 ? (
+                <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
+                  <Text style={[styles.emptyText, { color: colors.mutedForeground }]}>
+                    Couldn't load your cases.
+                  </Text>
+                  <TouchableOpacity onPress={() => refetch()} accessibilityRole="button">
+                    <Text style={[styles.retry, { color: colors.primary }]}>Try again</Text>
+                  </TouchableOpacity>
+                </View>
+              ) : isLoading && feedback.length === 0 ? (
+                <ActivityIndicator style={{ marginVertical: 16 }} color={colors.primary} />
+              ) : feedback.length === 0 ? (
+                <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
+                  <Text style={[styles.emptyText, { color: colors.mutedForeground }]}>
+                    You haven't raised anything yet. Pick a topic above or start a live chat.
+                  </Text>
+                </View>
+              ) : (
+                <TouchableOpacity
+                  style={[styles.group, styles.summaryRow, { backgroundColor: colors.card, borderColor: colors.border }]}
+                  onPress={() => router.push('/support/tickets')}
+                  accessibilityRole="button"
+                  accessibilityLabel={`My feedback, ${feedback.length} case${feedback.length === 1 ? '' : 's'}`}
+                  testID="support-feedback-open-list"
+                >
+                  <View style={[styles.summaryIcon, { backgroundColor: `${colors.primary}18` }]}>
+                    <Feather name="message-square" size={17} color={colors.primary} />
+                  </View>
+                  <View style={{ flex: 1, gap: 3 }}>
+                    <Text style={[styles.summaryTitle, { color: colors.foreground }]}>
+                      {feedback.length} {feedback.length === 1 ? 'case' : 'cases'}
+                    </Text>
+                    {/*
+                      The open count is the actionable half — a customer scanning this wants to know
+                      whether anything is still with us, not the lifetime total.
+                    */}
+                    <Text style={[styles.summaryMeta, { color: colors.mutedForeground }]} numberOfLines={1}>
+                      {open.length > 0
+                        ? `${open.length} still open — tap to see all`
+                        : 'All resolved — tap to see them'}
+                    </Text>
+                  </View>
+                  <Feather name="chevron-right" size={18} color={colors.mutedForeground} />
+                </TouchableOpacity>
+              )}
+            </View>
+          </>
         )}
-
-        {/*
-          ── My feedback: ONE row, opening the full list ────────────────────
-          This was an inline list of three cases with a More/Less toggle that expanded in place. Two
-          problems with that on a screen customers open in order to DO something:
-
-            · it grew without bound, pushing "Help you may need" and the live-chat button off the
-              bottom for anyone who had raised a few things;
-            · it put a list nobody came looking for in the middle of the screen.
-
-          Now: a row with a count, and `support/tickets.tsx` holds the list, grouped open-then-closed.
-          The same number of taps to read a case, and this screen is a fixed height again.
-
-          The count comes from the same cache entry the list screen reads, so the two cannot disagree.
-        */}
-        <View style={styles.section}>
-          <Text style={[styles.sectionTitle, { color: colors.foreground }]}>My feedback</Text>
-
-          {isError && feedback.length === 0 ? (
-            <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
-              <Text style={[styles.emptyText, { color: colors.mutedForeground }]}>
-                Couldn't load your cases.
-              </Text>
-              <TouchableOpacity onPress={() => refetch()} accessibilityRole="button">
-                <Text style={[styles.retry, { color: colors.primary }]}>Try again</Text>
-              </TouchableOpacity>
-            </View>
-          ) : isLoading && feedback.length === 0 ? (
-            <ActivityIndicator style={{ marginVertical: 16 }} color={colors.primary} />
-          ) : feedback.length === 0 ? (
-            <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
-              <Text style={[styles.emptyText, { color: colors.mutedForeground }]}>
-                You haven't raised anything yet. Pick a topic above or start a live chat.
-              </Text>
-            </View>
-          ) : (
-            <TouchableOpacity
-              style={[styles.group, styles.summaryRow, { backgroundColor: colors.card, borderColor: colors.border }]}
-              onPress={() => router.push('/support/tickets')}
-              accessibilityRole="button"
-              accessibilityLabel={`My feedback, ${feedback.length} case${feedback.length === 1 ? '' : 's'}`}
-              testID="support-feedback-open-list"
-            >
-              <View style={[styles.summaryIcon, { backgroundColor: `${colors.primary}18` }]}>
-                <Feather name="message-square" size={17} color={colors.primary} />
-              </View>
-              <View style={{ flex: 1, gap: 3 }}>
-                <Text style={[styles.summaryTitle, { color: colors.foreground }]}>
-                  {feedback.length} {feedback.length === 1 ? 'case' : 'cases'}
-                </Text>
-                {/*
-                  The open count is the actionable half — a customer scanning this wants to know
-                  whether anything is still with us, not the lifetime total.
-                */}
-                <Text style={[styles.summaryMeta, { color: colors.mutedForeground }]} numberOfLines={1}>
-                  {open.length > 0
-                    ? `${open.length} still open — tap to see all`
-                    : 'All resolved — tap to see them'}
-                </Text>
-              </View>
-              <Feather name="chevron-right" size={18} color={colors.mutedForeground} />
-            </TouchableOpacity>
-          )}
-        </View>
 
         {/* ── Help you may need: tasks, on their own panel ────────────────── */}
         <View

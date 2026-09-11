@@ -26,10 +26,14 @@ import {
   occurrenceSentence,
   occurrenceTone,
   scheduleSentence,
+  stoppedCadenceSentence,
+  stoppedReasonSentence,
   toAutoFundOccurrences,
   toAutoFundSchedule,
+  toStoppedAutoFund,
   type AutoFundDraft,
   type RawAutoFundSchedule,
+  type RawStoppedAutoFund,
 } from '@/lib/autoFundLogic';
 import {
   payoutEtaLabel,
@@ -172,17 +176,27 @@ function VaultDetailScreen() {
   const autoFundQ = useQuery({
     queryKey: ['vault', params.id, 'auto-fund'],
     queryFn: async () => {
-      const res = await api.get<{ schedule: RawAutoFundSchedule | null; occurrences: unknown }>(
-        `/api/vault/${params.id}/auto-fund`,
-      );
+      const res = await api.get<{
+        schedule: RawAutoFundSchedule | null;
+        stoppedSchedule: RawStoppedAutoFund | null;
+        occurrences: unknown;
+      }>(`/api/vault/${params.id}/auto-fund`);
       return {
         schedule: toAutoFundSchedule(res?.schedule ?? null),
+        /*
+         * The schedule that ENDED, and only sent when there is no live one. See the route's own
+         * comment for why: a cancelled schedule used to be filtered out of the response entirely,
+         * so this screen showed "Move a set amount into this vault on a schedule" — the never-set-up
+         * copy — over a standing instruction the platform itself had stopped.
+         */
+        stoppedSchedule: toStoppedAutoFund(res?.stoppedSchedule ?? null),
         occurrences: toAutoFundOccurrences(res?.occurrences),
       };
     },
     enabled: !!params.id,
   });
   const schedule = autoFundQ.data?.schedule ?? null;
+  const stoppedSchedule = autoFundQ.data?.stoppedSchedule ?? null;
   const occurrences = autoFundQ.data?.occurrences ?? [];
 
   /**
@@ -768,6 +782,16 @@ function VaultDetailScreen() {
                     <View style={[styles.pill, { backgroundColor: `${colors.primary}18` }]}>
                       <Text style={[styles.pillText, { color: colors.primary }]}>On</Text>
                     </View>
+                  ) : stoppedSchedule ? (
+                    /*
+                      "Stopped", not "Off" and not blank. The state this card was in before is what
+                      the report was about: no pill at all, over copy that read as *never set up*.
+                      A neutral pill rather than a red one — the schedule ending is not an error, and
+                      the sentence below it carries the cause.
+                    */
+                    <View style={[styles.pill, { backgroundColor: `${colors.mutedForeground}1F` }]}>
+                      <Text style={[styles.pillText, { color: colors.mutedForeground }]}>Stopped</Text>
+                    </View>
                   ) : null}
                 </View>
 
@@ -845,6 +869,48 @@ function VaultDetailScreen() {
                         testID="button-autofund-cancel"
                       />
                     </View>
+                  </>
+                ) : stoppedSchedule ? (
+                  /*
+                    ── A SCHEDULE THAT ENDED IS NOT A SCHEDULE THAT NEVER EXISTED ────
+                    
+                    Reported: *"the Vault screen shows a cancelled Auto-Fund schedule as 'Never set
+                    up'"*. This branch is the fix's visible half. Before it, `schedule === null` had
+                    exactly one rendering — the invitation to set one up — and that same invitation
+                    was shown to a customer whose standing instruction the platform had ended by
+                    itself when their vault closed. The screen was not being vague, it was stating
+                    something untrue.
+                    
+                    Three things, in the order a customer asks them: what it was doing, why it
+                    stopped, and when. The cadence is past tense ("Was moving ₦5,000 every day at
+                    9am") so nothing here can be misread as a debit still coming.
+                    
+                    The set-up button stays, unchanged, because it is still the only thing that can
+                    be done from here — `cancelled` is terminal, so there is no resume to offer and
+                    pretending otherwise would be a button that can only return a 409. The stopped
+                    card REPLACES the empty state rather than sitting above it: two blocks both
+                    talking about automatic funding, one in the past and one in the imperative, is
+                    how the "Recent funding" list ended up needing its own explanation.
+                  */
+                  <>
+                    <Text style={[styles.autoFundLine, { color: colors.foreground }]}>
+                      {stoppedCadenceSentence(stoppedSchedule, formatNaira)}
+                    </Text>
+                    <Text
+                      style={[styles.autoFundStopped, { color: colors.mutedForeground }]}
+                      testID="autofund-stopped-reason"
+                    >
+                      {stoppedReasonSentence(stoppedSchedule)}
+                      {stoppedSchedule.stoppedAt
+                        ? ` Stopped on ${stoppedSchedule.stoppedAt.toLocaleDateString()}.`
+                        : ''}
+                    </Text>
+                    <Button
+                      title="Set up automatic funding"
+                      variant="outline"
+                      onPress={startAutoFund}
+                      testID="button-autofund-start"
+                    />
                   </>
                 ) : (
                   <>
@@ -1227,6 +1293,12 @@ const styles = StyleSheet.create({
   pillText: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 11, letterSpacing: 0.3 },
   autoFundLine: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 14, lineHeight: 20 },
   autoFundNext: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12.5, marginTop: -6 },
+  autoFundStopped: {
+    fontFamily: 'PlusJakartaSans_400Regular',
+    fontSize: 13,
+    lineHeight: 19,
+    marginTop: -6,
+  },
   autoFundActions: { flexDirection: 'row', gap: 8 },
   autoFundIntro: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 14, lineHeight: 20 },
   occList: { gap: 10, marginTop: 4 },

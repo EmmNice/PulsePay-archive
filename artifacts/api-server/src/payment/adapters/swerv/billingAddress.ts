@@ -7,8 +7,8 @@
  * (Address Verification Service): the billing address typed into the checkout form
  * is compared against the address on file at the issuer. A mismatch is declined.
  *
- * Swerv assigns each USD card its own **US** billing address and returns it on the
- * card object — observed on `card_U8wCYK4WotDsTdgnNEGC`:
+ * Our card issuer returns a **US** billing address on the card object — observed on
+ * `card_U8wCYK4WotDsTdgnNEGC`:
  *
  *   address_street "1603 Capitol Avenue", address_city "Cheyenne",
  *   address_state "Wyoming", address_postal_code "82001", address_country "US"
@@ -17,6 +17,24 @@
  * A customer who types their own address at a US checkout fails AVS and the payment
  * is declined — with nothing in PulsePay to tell them why, because these five fields
  * were declared in `types.ts` and read by nothing.
+ *
+ * ## It is ONE address for the whole programme, not one per card
+ *
+ * This module was originally written on the belief that each card is assigned its own
+ * address. It is not. Captured responses across five cards, two currencies and two
+ * different cardholders all carry the identical Cheyenne address — it belongs to the
+ * card programme, not to a card or to a person.
+ *
+ * Two consequences, and both are the caller's problem rather than this module's:
+ *
+ *   1. It is returned on NAIRA cards too, which never meet an AVS check. A domestic
+ *      card has no use for a Wyoming address, and presenting one as *its* registered
+ *      address is worse than presenting nothing. The reveal route therefore gates on
+ *      currency; this function does not, because its job is to read what the issuer
+ *      said and a currency test buried in a parser is a rule nobody finds.
+ *   2. Nothing here may be described to a customer as specific to their card. The copy
+ *      in both clients says "the billing address we hold for your dollar cards", which
+ *      is what is actually true.
  *
  * The postal code Swerv requires at KYC (`information.postal_code`) and the postal
  * code on the card are therefore different values with different purposes: the first

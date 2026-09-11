@@ -229,8 +229,23 @@ describe('the pieces that must survive a rewrite', () => {
   });
 
   it('keeps pull-to-refresh', () => {
+    /*
+     * The gesture, not the identifier.
+     *
+     * This asserted `onRefresh={refetch}` — the query's own refetcher, wired straight to the control.
+     * That is now `manual.onRefresh`, because the spinner it drove was ALSO being lit by the
+     * 20-second poll: `refreshing={isRefetching}` cannot tell a customer's pull from a timer, so the
+     * screen announced every poll with the one animation that means "you asked me to reload". See
+     * `backgroundRefreshIsInvisible.test.ts` for the property, and `lib/useManualRefresh.ts` for why
+     * the flag has to be owned by the gesture.
+     *
+     * What this test is for is that the gesture still EXISTS, so the assertion is about the control
+     * having a handler rather than about which function it happens to be. `manual` refetches the
+     * cases, the taxonomy and the notice banner together — strictly more than `refetch` did.
+     */
     expect(SCREEN_CODE).toContain('RefreshControl');
-    expect(SCREEN_CODE).toContain('onRefresh={refetch}');
+    expect(SCREEN_CODE).toMatch(/onRefresh=\{manual\.onRefresh\}/);
+    expect(SCREEN_CODE).toContain('useManualRefresh(refetch, taxonomyQ.refetch, bannerQ.refetch)');
   });
 
   it('credits the engine once, at the foot, and names the product', () => {

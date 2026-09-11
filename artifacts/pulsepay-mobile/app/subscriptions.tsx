@@ -18,6 +18,7 @@ import { useScreenLayout } from '@/hooks/useScreenLayout';
 import { SHEET_BOTTOM_BREATHING_ROOM } from '@/lib/layout';
 import { Button } from '@/components/Button';
 import { api, formatDate, formatNaira } from '@/lib/api';
+import { useManualRefresh } from '@/lib/useManualRefresh';
 import { useScreenInstance } from '@/hooks/useScreenInstance';
 import {
   frequencyLabel,
@@ -61,11 +62,14 @@ function SubscriptionsScreen() {
     reason: string | null;
   };
 
-  const { data, isLoading, isError, refetch, isRefetching } = useQuery({
+  const { data, isLoading, isError, refetch } = useQuery({
     queryKey: SUBS_KEY,
     queryFn: () => api.get<Subscription[]>('/api/subscriptions'),
     retry: 1,
   });
+
+  /* The spinner belongs to the pull, not to the 15-second poll. See `lib/useManualRefresh.ts`. */
+  const manual = useManualRefresh(refetch);
 
   const subs = useMemo(() => data ?? [], [data]);
 
@@ -116,8 +120,8 @@ function SubscriptionsScreen() {
         data={subs}
         keyExtractor={(s) => String(s.id)}
         contentContainerStyle={[styles.list, { paddingBottom: bottomPad + 24 }]}
-        onRefresh={refetch}
-        refreshing={isRefetching}
+        onRefresh={manual.onRefresh}
+        refreshing={manual.refreshing}
         ItemSeparatorComponent={() => <View style={{ height: 12 }} />}
         renderItem={({ item }) => {
           const status = subscriptionStatusPresentation(item);

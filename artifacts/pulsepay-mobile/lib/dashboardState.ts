@@ -94,9 +94,59 @@ export function shouldShowDashboardSkeleton(input: {
    */
   waitedPastBudget?: boolean;
 }): boolean {
+  return shouldHoldForOnePaint({
+    sections: [input.wallet, input.transactions, input.account],
+    hydrated: input.hydrated,
+    waitedPastBudget: input.waitedPastBudget,
+  });
+}
+
+/**
+ * One paint for a whole screen, for any screen — the rule above, without the dashboard's field names.
+ * ─────────────────────────────────────────────────────────────────────────────
+ * Reported: *"support screen doesn't load automatically, it loads one after the other — I thought you
+ * fixed this issue on all PulsePay app"*. The second half is the important half. The dashboard was
+ * fixed; the rule was fixed only for the dashboard's three specific queries, so no other screen could
+ * use it, and the support screen was still revealing itself in three independent pieces.
+ *
+ * That is a design failure and not an oversight: `shouldShowDashboardSkeleton` takes `wallet`,
+ * `transactions` and `account`, which is a signature only one screen can ever satisfy. The
+ * reasoning inside it was never about wallets. It is about four properties that hold for any screen
+ * assembled from several requests, and every one of them was learned the hard way:
+ *
+ *   · `isPending`, never `isFetching`. "No data yet" and "fetching" are different questions, and
+ *     using the second means the skeleton returns on every refresh and every background poll,
+ *     flashing grey over figures already on screen.
+ *   · An ERRORED section does not hold the gate. `isPending` is false on failure either way, so a
+ *     dead endpoint reveals the screen and the section states its own failure. A skeleton cannot
+ *     express "unavailable", and holding one is a lie shaped like patience.
+ *   · A BUDGET, because waiting for everything is right when everything is a moment away and wrong
+ *     when one request has stalled. See `REVEAL_BUDGET_MS`.
+ *   · Data restored from disk short-circuits it entirely — a returning customer has real content in
+ *     hand, and covering it to wait for one straggler makes the cache actively harmful.
+ *
+ * `shouldShowDashboardSkeleton` now calls this, so the dashboard and every screen that adopts it
+ * cannot drift apart. It keeps its own signature because its three sections have a documented reason
+ * to be exactly those three.
+ */
+export function shouldHoldForOnePaint(input: {
+  /**
+   * Every section of the screen that comes from the server.
+   *
+   * All of them, or the gate is decoration: a section left out is a section that will still appear
+   * on its own afterwards, which is the defect. The support screen's three are its cases, its topic
+   * taxonomy and its notice banner — the banner included precisely because it sits at the TOP, so
+   * its late arrival pushes everything below it down.
+   */
+  sections: readonly QueryFacts[];
+  /** The cache was restored from disk this launch, so real content is already on hand. */
+  hydrated?: boolean;
+  /** The wait for the slowest section has gone on too long — see `REVEAL_BUDGET_MS`. */
+  waitedPastBudget?: boolean;
+}): boolean {
   if (input.hydrated) return false;
   if (input.waitedPastBudget) return false;
-  return [input.wallet, input.transactions, input.account].some((q) => q.isPending);
+  return input.sections.some((q) => q.isPending);
 }
 
 /**
@@ -266,14 +316,23 @@ export function describeCacheAge(ageMs: number | null | undefined): string | nul
  * ## Why an interval of 0 must mean "no timer" and not "poll continuously"
  *
  * React Query treats `refetchInterval: 0` as falsy and disables the timer, which is the behaviour we
- * want — but relying on that is relying on a coercion. Returning an object with no
- * `refetchInterval` key at all is explicit, and it means a spec that has not opted in cannot be
- * accidentally polled by a truthiness bug.
+ * want — but relying on that is relying on a coercion.
+ *
+ * The first version returned `{}` for a non-positive interval, on the reasoning that an absent key is
+ * more explicit than a falsy value. That was wrong, and wrong in the one direction that matters: an
+ * absent key does not mean "off", it means "INHERIT". `queryClient.ts` sets a 15-second
+ * `refetchInterval` as a global default, so every caller that asked this function for *no polling*
+ * got the global poll instead — the opposite of what it requested, silently, with no way to tell from
+ * the call site.
+ *
+ * So a non-positive interval now returns `refetchInterval: false`, which is react-query's explicit
+ * "no timer on this query" and cannot be overridden by a default. `false` rather than `0` because
+ * `0` would still be a number a future edit could treat arithmetically.
  */
 export function live(intervalMs: number): {
-  refetchInterval?: number;
+  refetchInterval: number | false;
   refetchIntervalInBackground?: false;
 } {
-  if (!Number.isFinite(intervalMs) || intervalMs <= 0) return {};
+  if (!Number.isFinite(intervalMs) || intervalMs <= 0) return { refetchInterval: false };
   return { refetchInterval: intervalMs, refetchIntervalInBackground: false };
 }

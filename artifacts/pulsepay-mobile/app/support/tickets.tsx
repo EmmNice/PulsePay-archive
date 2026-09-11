@@ -8,6 +8,7 @@ import { SupportTicketRow } from '@/components/SupportTicketRow';
 import { useScreenLayout } from '@/hooks/useScreenLayout';
 import { api } from '@/lib/api';
 import { partitionTickets, type SupportTicket } from '@/lib/supportLogic';
+import { useManualRefresh } from '@/lib/useManualRefresh';
 
 /**
  * Every support case the customer has raised.
@@ -41,11 +42,18 @@ export default function SupportTicketsScreen() {
    * the cache entry also means the list is already there when the row is tapped — a second key would
    * refetch and show a spinner for data the app was holding a moment earlier.
    */
-  const { data, isLoading, isError, refetch, isRefetching } = useQuery({
+  const { data, isLoading, isError, refetch } = useQuery({
     queryKey: ['support', 'tickets'],
     queryFn: () => api.get<{ tickets: SupportTicket[] }>('/api/support/tickets'),
     retry: 1,
   });
+
+  /*
+   * The spinner belongs to the pull, not to the poll. See `lib/useManualRefresh.ts` — this shares a
+   * cache entry with the support home screen, which polls it every 20 seconds, so `isRefetching`
+   * here was being driven by a timer on another screen.
+   */
+  const manual = useManualRefresh(refetch);
 
   const tickets = data?.tickets ?? [];
   const { open, past } = useMemo(() => partitionTickets(tickets), [tickets]);
@@ -74,7 +82,11 @@ export default function SupportTicketsScreen() {
       <ScrollView
         contentContainerStyle={[styles.content, { paddingBottom: bottomPad + 32 }]}
         refreshControl={
-          <RefreshControl refreshing={isRefetching} onRefresh={refetch} tintColor={colors.primary} />
+          <RefreshControl
+            refreshing={manual.refreshing}
+            onRefresh={manual.onRefresh}
+            tintColor={colors.primary}
+          />
         }
         showsVerticalScrollIndicator={false}
       >
