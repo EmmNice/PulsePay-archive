@@ -43,6 +43,29 @@ export const queryClient = new QueryClient({
     queries: {
       staleTime: 30 * 1000,
       retry: 1,
+
+      /*
+       * ── QUIET BACKGROUND REFRESH ────────────────────────────────────────────
+       *
+       * Asked for directly: the app should keep itself current "every 15 seconds or the standard
+       * seconds ... users shouldn't know so that it won't look frustrating".
+       *
+       * 15s is short enough that a balance or a case status is never visibly stale, and react-query
+       * makes it genuinely invisible: a background refetch leaves the previous data on screen and
+       * swaps it only once the new response lands, so nothing flashes, empties or scrolls. That is
+       * the difference between this and a pull-to-refresh, which blanks the screen.
+       *
+       * `refetchIntervalInBackground` is deliberately FALSE (the default, stated here because it is
+       * a decision): a phone in someone's pocket must not poll the API every 15 seconds for hours.
+       * Polling runs only while a screen is actually mounted and the app is foregrounded, which is
+       * also what keeps this off the battery and off a metered connection.
+       *
+       * `staleTime: 30s` above is longer than the interval on purpose and does not fight it: the
+       * timer refetches regardless of staleness, while `staleTime` still suppresses the extra fetch
+       * a remount or a refocus would otherwise trigger seconds after one just completed.
+       */
+      refetchInterval: 15 * 1000,
+      refetchIntervalInBackground: false,
     },
   },
 });

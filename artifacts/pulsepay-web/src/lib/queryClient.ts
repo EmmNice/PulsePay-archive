@@ -179,6 +179,35 @@ export const queryClient = new QueryClient({
       // This is the core guard that prevents metric cards from flashing to 0
       // when the query transitions from "success" → "fetching".
       placeholderData: (previousData: any) => previousData,
+
+      /*
+       * ── QUIET BACKGROUND REFRESH, EVERY 15 SECONDS ──────────────────────────
+       *
+       * Asked for directly: the console should keep itself current without the operator doing
+       * anything, and "users shouldn't know so that it won't look frustrating".
+       *
+       * This is the right screen for it. An operations desk is judged on noticing things — a stuck
+       * withdrawal, a new case, a drift row — and until now every one of those queues only updated
+       * when somebody thought to reload. A queue you have to refresh is a queue that looks empty.
+       *
+       * It is invisible because of the two options directly above: `placeholderData` keeps the
+       * previous values on screen for the whole refetch, so tables and metric cards never blank,
+       * flash to zero, or lose scroll position — the new data simply replaces the old once it lands.
+       *
+       * `refetchIntervalInBackground` is deliberately FALSE: a console left open on a spare monitor
+       * overnight must not poll every 15 seconds until morning. Polling only runs while the tab is
+       * actually visible, which is also why this does not multiply load across a room of staff who
+       * all have it open behind something else.
+       *
+       * `staleTime: 5min` above does not fight this. The interval refetches regardless of staleness;
+       * `staleTime` still suppresses the duplicate fetch that a tab-focus or a remount would fire
+       * moments after one has just completed.
+       *
+       * Individual queries may still override this — several already set their own interval, and a
+       * couple of expensive reference reads deliberately set a long `staleTime`.
+       */
+      refetchInterval: 15 * 1000,
+      refetchIntervalInBackground: false,
     },
     mutations: {
       retry: false,
