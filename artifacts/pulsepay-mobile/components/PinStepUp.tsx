@@ -701,7 +701,20 @@ const styles = StyleSheet.create({
    * The explanatory copy: allowed to shrink and scroll, so the keypad below it cannot be displaced.
    * `flexGrow: 0` so it never claims space the keypad needs when the copy is short.
    */
-  sheetCopy: { flexGrow: 0, flexShrink: 1 },
+  /*
+   * `minHeight` is the guard against the copy being sliced rather than scrolled.
+   *
+   * This is the only child of the panel that may shrink, which is correct — the keypad must never be
+   * what gives way. But "may shrink" had no floor, so on a shorter handset it was squeezed to a few
+   * pixels and the text was clipped THROUGH THE MIDDLE OF THE LETTERS: reported with a screenshot
+   * showing "Your cards are protected" cut in half. A ScrollView that short is not scrollable in any
+   * useful sense either, so nothing recovered it.
+   *
+   * One line of `reasonBody` is 19pt and the header row is ~20pt, so 44 keeps a readable line and a
+   * reachable scroll. Past that the content scrolls, which is the behaviour the ScrollView is here
+   * for; below it, it clipped.
+   */
+  sheetCopy: { flexGrow: 0, flexShrink: 1, minHeight: 44 },
   sheetCopyContent: { gap: 18 },
   grabber: { alignSelf: 'center', width: 40, height: 4, borderRadius: 2, marginBottom: 10 },
   biometricRow: {

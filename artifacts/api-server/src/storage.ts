@@ -248,7 +248,7 @@ export interface IStorage {
   getAllBanners(): Promise<AppBanner[]>;
   getActiveBanner(): Promise<AppBanner | undefined>;
   getActiveBanners(placement?: string): Promise<AppBanner[]>;
-  createBanner(data: { title: string; message: string; bgColor?: string; textColor?: string; imageUrl?: string; ctaText?: string; ctaUrl?: string; createdBy?: string }): Promise<AppBanner>;
+  createBanner(data: { title: string; message: string; bgColor?: string; textColor?: string; imageUrl?: string; ctaText?: string; ctaUrl?: string; createdBy?: string; placement?: string; ctaType?: string; ctaDestination?: string | null }): Promise<AppBanner>;
   updateBanner(id: number, data: Partial<AppBanner>): Promise<AppBanner>;
   deleteBanner(id: number): Promise<void>;
   setActiveBanner(id: number): Promise<void>;
@@ -2525,7 +2525,7 @@ export class DatabaseStorage implements IStorage {
       .orderBy(appBanners.id);
   }
 
-  async createBanner(data: { title: string; message: string; bgColor?: string; textColor?: string; imageUrl?: string; ctaText?: string; ctaUrl?: string; createdBy?: string; placement?: string }): Promise<AppBanner> {
+  async createBanner(data: { title: string; message: string; bgColor?: string; textColor?: string; imageUrl?: string; ctaText?: string; ctaUrl?: string; createdBy?: string; placement?: string; ctaType?: string; ctaDestination?: string | null }): Promise<AppBanner> {
     const [banner] = await db.insert(appBanners).values({
       title: data.title,
       message: data.message,
@@ -2538,6 +2538,15 @@ export class DatabaseStorage implements IStorage {
       // Defaults to the dashboard, matching every banner that existed before
       // placements were a thing.
       placement: data.placement === "support" ? "support" : "home",
+      /*
+       * How the tap resolves, and where to. `url` is the default for the same reason the column's is:
+       * every banner that predates these fields is an external `cta_url`, so anything else would have
+       * made the existing ones unclickable. The destination is only meaningful for a `screen` banner
+       * and is stored null otherwise, so switching a banner's type cannot leave a stale target behind
+       * to be resurrected later. The route validates both before calling this.
+       */
+      ctaType: data.ctaType ?? "url",
+      ctaDestination: data.ctaType === "screen" ? (data.ctaDestination ?? null) : null,
       isActive: true,
     }).returning();
     return banner;

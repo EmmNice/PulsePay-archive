@@ -198,7 +198,13 @@ function CardsScreen() {
     */
     <SectionPinGate
       title="Your cards are protected"
-      summary="Enter your transaction PIN to see your card numbers, balances and spending controls."
+      /*
+        One short line. It was "…your card numbers, balances and spending controls.", which wrapped to
+        three lines on a normal handset and, stacked under both the ENTER PIN header and the title, was
+        what squeezed the copy block until it clipped. It still names what the PIN protects — the
+        anti-phishing requirement `cardSectionPinGate.test.ts` pins — just without the third clause.
+      */
+      summary="Enter your transaction PIN to see your card numbers and balances."
     >
     <View style={[styles.flex, { backgroundColor: colors.background }]}>
       {/*

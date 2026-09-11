@@ -497,6 +497,7 @@ import * as feeWaterfall from "../cards/feeWaterfall";
 import * as cardFx from "../cards/fx";
 import { CARD_WITHDRAWAL_MINIMUM_USD } from "../cards/providerConstants.js";
 import { reverseCardTransaction } from "../cards/reversal";
+import { BANNER_CTA_TYPES, BANNER_DESTINATIONS, validateBannerCta } from "../bannerDestinations";
 import { refundCardTransactionToCard } from "../cards/cardRefund";
 import * as cardWithdrawal from "../cards/withdrawal";
 import * as cardWithdrawalReconciler from "../cards/withdrawalReconciler";
@@ -15141,8 +15142,55 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
           cards = await db.select().from(virtualCards).where(eq(virtualCards.userId, txs[0].userId));
           await logCardAdminView(req, txs[0].userId, `card support search by RRN=${q.trim()}`);
         }
+      } else if (type === "contact") {
+        /*
+         * Email or phone — the identifiers a customer actually gives on a call.
+         *
+         * A support agent has whatever the customer can read out, which is almost never their
+         * internal user id. Without this the agent had to find the id on another screen first and
+         * paste it back, and an id copied by hand between screens is an id that gets mistyped onto
+         * the wrong account.
+         *
+         * Matched case-insensitively on email and on the tail of the phone, because a customer says
+         * "0803…" for a number stored as +234803…
+         */
+        const needle = q.trim().toLowerCase();
+        const [match] = await db
+          .select({ id: users.id })
+          .from(users)
+          .where(sql`lower(${users.email}) = ${needle} OR ${users.phone} LIKE ${"%" + needle.replace(/^0/, "") }`)
+          .limit(1);
+        if (match?.id) {
+          txs = await db.select().from(cardTransactions).where(eq(cardTransactions.userId, match.id)).orderBy(desc(cardTransactions.createdAt)).limit(50);
+          cards = await db.select().from(virtualCards).where(eq(virtualCards.userId, match.id)).orderBy(desc(virtualCards.createdAt));
+          await logCardAdminView(req, match.id, `card support search by contact`);
+        }
+      } else if (type === "cardId") {
+        // The issuer's card id, as it appears on a provider ticket or a webhook payload.
+        cards = await db.select().from(virtualCards).where(eq(virtualCards.cardId, q.trim()));
+        txs = await db.select().from(cardTransactions).where(eq(cardTransactions.cardId, q.trim())).orderBy(desc(cardTransactions.createdAt)).limit(50);
+        if (cards.length > 0) await logCardAdminView(req, cards[0].userId, `card support search by cardId`);
+      } else if (type === "last4") {
+        /*
+         * The last four digits — what a customer can read off their own card, and the ONLY part of
+         * the number an agent is ever allowed to ask for.
+         *
+         * Matched against `masked_number`, which is already the masked form (`•••• 1234`); the full
+         * PAN is not stored in a form this can search, which is the point. Four digits are not
+         * unique, so this legitimately returns several cards and the agent confirms with the
+         * customer — better than inviting them to read out more of the number.
+         */
+        const last4 = q.trim().replace(/\D/g, "").slice(-4);
+        if (last4.length === 4) {
+          cards = await db.select().from(virtualCards).where(sql`${virtualCards.maskedNumber} LIKE ${"%" + last4}`).orderBy(desc(virtualCards.createdAt)).limit(20);
+          if (cards.length > 0) {
+            const ids = cards.map((c) => c.cardId);
+            txs = await db.select().from(cardTransactions).where(inArray(cardTransactions.cardId, ids)).orderBy(desc(cardTransactions.createdAt)).limit(50);
+            await logCardAdminView(req, cards[0].userId, `card support search by last4`);
+          }
+        }
       } else {
-        { res.status(400).json({ message: "Invalid search type. Use: userId | txId | rrn" }); return; }
+        { res.status(400).json({ message: "Invalid search type. Use: userId | txId | rrn | contact | cardId | last4" }); return; }
       }
 
       // Apply PCI DSS masking to all card objects
@@ -16560,10 +16608,31 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
     }
   });
 
+  /**
+   * GET /api/admin/banner-destinations — the closed list of screens a banner may open.
+   *
+   * Served rather than compiled into the admin bundle so the dropdown cannot drift from what the
+   * server will accept: the same array validates every write. An operator therefore cannot be shown
+   * an option that saving would reject, and a destination retired here disappears from the picker on
+   * the next load instead of failing at save time.
+   */
+  app.get("/api/admin/banner-destinations", isAuthenticated, isAdminMiddleware, async (_req, res) => {
+    res.json({ ctaTypes: BANNER_CTA_TYPES, destinations: BANNER_DESTINATIONS });
+  });
+
   app.post("/api/admin/banners", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
     try {
-      const { title, message, bgColor, textColor, imageUrl, ctaText, ctaUrl, placement } = req.body;
+      const { title, message, bgColor, textColor, imageUrl, ctaText, ctaUrl, placement, ctaType, ctaDestination } = req.body;
       if (!imageUrl && !title) { res.status(400).json({ message: "Either an image or a title is required." }); return; }
+      /*
+       * Where the banner goes, validated by the shared rule so create and update cannot disagree —
+       * a banner that can be created but not edited is its own bug. See bannerDestinations.ts: a
+       * `screen` must name a destination from the closed catalogue, a `url` must be http(s) (which
+       * also refuses a hand-written `pulsepay://` deep link, since internal destinations must come
+       * from the catalogue), and `none` is the legitimate "announcement, not a link" case.
+       */
+      const ctaProblem = validateBannerCta({ ctaType, ctaDestination, ctaUrl, ctaText });
+      if (ctaProblem) { res.status(400).json({ message: ctaProblem }); return; }
       const adminId = getUserId(req);
       const banner = await storage.createBanner({
         title: title || "",
@@ -16571,6 +16640,14 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
         bgColor: bgColor || "#6366f1",
         textColor: textColor || "#ffffff",
         imageUrl, ctaText, ctaUrl, createdBy: adminId,
+        /*
+         * Defaults mirror the column defaults, so an older admin build that sends neither field
+         * keeps creating the external-link banners it always did.
+         */
+        ctaType: typeof ctaType === "string" ? ctaType : "url",
+        // Only meaningful for a screen banner; stored as null otherwise so a type change cannot
+        // leave a stale destination behind to be resurrected later.
+        ctaDestination: ctaType === "screen" ? String(ctaDestination) : null,
         /*
          * Which surface this appears on. `support` puts it in the Support Centre's
          * notice area, which is what replaced the hardcoded maintenance card there.
@@ -17076,9 +17153,31 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
   app.patch("/api/admin/banners/:id", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
     try {
       const id = Number(req.params.id);
-      const { title, message, bgColor, textColor, imageUrl, ctaText, ctaUrl, isActive, placement } = req.body;
+      const { title, message, bgColor, textColor, imageUrl, ctaText, ctaUrl, isActive, placement, ctaType, ctaDestination } = req.body;
+      /*
+       * Validated only when the tap configuration is actually being changed. A PATCH that merely
+       * flips `isActive` must not be refused because of a field it never sent — but the moment a
+       * type or a destination IS supplied it faces the same rule as creation.
+       */
+      if (ctaType !== undefined || ctaDestination !== undefined) {
+        const ctaProblem = validateBannerCta({
+          ctaType: ctaType ?? "screen",
+          ctaDestination,
+          ctaUrl,
+          ctaText,
+        });
+        if (ctaProblem) { res.status(400).json({ message: ctaProblem }); return; }
+      }
       const updated = await storage.updateBanner(id, {
         title, message, bgColor, textColor, imageUrl, ctaText, ctaUrl, isActive,
+        ...(ctaType !== undefined ? { ctaType: String(ctaType) } : {}),
+        // Cleared when the banner is switched away from `screen`, so a later switch back cannot
+        // silently reuse a destination the operator did not re-choose.
+        ...(ctaType !== undefined
+          ? { ctaDestination: ctaType === "screen" ? String(ctaDestination) : null }
+          : ctaDestination !== undefined
+            ? { ctaDestination: String(ctaDestination) }
+            : {}),
         // Only when explicitly supplied — an omitted field must not silently move a
         // live banner to another surface.
         ...(placement === "support" || placement === "home" ? { placement } : {}),
