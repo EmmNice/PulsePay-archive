@@ -165,17 +165,27 @@ export interface CustomerFacingStatus {
  */
 export function customerFacing(status: TicketStatus): CustomerFacingStatus {
   switch (status) {
+    /*
+     * "Your ticket has been passed to support." — the requested sentence, in the place where it
+     * is TRUE. It was asked for on the report form, which is before the customer has submitted
+     * anything; the form now carries the short present-tense version ("This goes straight to our
+     * support team.") and this is the confirmation the customer lands on immediately after
+     * submitting, since `create.tsx` replaces the form with the case screen on success.
+     *
+     * Short on purpose: "no long talk". A customer who has just described a problem with their
+     * money wants to know it reached a person, and nothing else.
+     */
     case "SUBMITTED":
       return {
         label: "Submitted",
         step: "submitted",
-        help: "Your report has been submitted.",
+        help: "Your ticket has been passed to support.",
       };
     case "RECEIVED":
       return {
         label: "Submitted",
         step: "submitted",
-        help: "Your report has been submitted. Our team will begin reviewing it shortly.",
+        help: "Your ticket has been passed to support. Our team will review it shortly.",
       };
     case "UNDER_REVIEW":
       return {
@@ -189,11 +199,24 @@ export function customerFacing(status: TicketStatus): CustomerFacingStatus {
         step: "waiting_for_you",
         help: "We need some information from you to continue.",
       };
+    /*
+     * ── A third-party leak nobody had reported yet ────────────────────────────
+     *
+     * This said "Checking With Provider" / "We're checking this transaction with our payment
+     * partner." It is the single most explicit statement in the product that PulsePay is a
+     * middleman waiting on somebody else — and it is shown to a customer who has just complained
+     * about their money, which is the worst possible moment to tell them their money is at a
+     * company they have never heard of and cannot contact.
+     *
+     * The internal status name is unchanged: `AWAITING_PROVIDER` is what it is, and operators
+     * need that word. Only what the customer reads changes. `step` is left alone because the
+     * mobile progress tracker keys off it.
+     */
     case "AWAITING_PROVIDER":
       return {
-        label: "Checking With Provider",
+        label: "Being Checked",
         step: "checking_provider",
-        help: "We're checking this transaction with our payment partner.",
+        help: "We're checking this transaction and will update you as soon as we have an answer.",
       };
     case "ESCALATED":
       return {

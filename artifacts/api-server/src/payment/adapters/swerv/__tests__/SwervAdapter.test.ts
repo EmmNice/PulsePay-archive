@@ -31,6 +31,15 @@ const CVV = "123";
 // ── Mock the client and the customer mapping ─────────────────────────────────
 
 const request = vi.fn();
+
+/**
+ * The funding-confirmation schedule as it ships, captured before any test zeroes it.
+ *
+ * Read at module load on purpose: the `beforeEach` below sets the live value to `[0,0,0]` so the
+ * suite does not sleep, and something still has to assert that what production waits is short and
+ * bounded. A test reading the live value would only ever confirm its own override.
+ */
+const REAL_DELAYS = SwervAdapter.FUND_CONFIRM_DELAYS_MS;
 vi.mock("../SwervClient.js", async () => {
   const actual = await vi.importActual<typeof import("../SwervClient.js")>("../SwervClient.js");
   return {
@@ -95,6 +104,20 @@ beforeEach(() => {
   process.env.SWERV_BASE_URL = "https://sandbox.swervpay.co/api/v1";
   vi.clearAllMocks();
   getProviderCustomerId.mockResolvedValue("cus_swerv_001");
+  /*
+   * Zero the funding confirmation waits for EVERY test in this file.
+   *
+   * `fundVirtualCard` now spends ~3.5s asking the card ledger whether a PROCESSING funding
+   * landed. That is correct in front of a customer and pointless in a suite: without this, the
+   * four `treats %s as INDETERMINATE` cases below alone added 14 seconds of sleeping, and one
+   * more delay step would have pushed each of them past vitest's 5s default timeout — a
+   * production timing constant silently becoming a test failure.
+   *
+   * The real schedule is asserted directly, from a copy captured at module load, in
+   * `fundVirtualCard confirms a PROCESSING funding`. Zeroed here rather than branched on
+   * NODE_ENV inside the adapter, so every test still executes the same loop production runs.
+   */
+  SwervAdapter.FUND_CONFIRM_DELAYS_MS = [0, 0, 0];
   adapter = new SwervAdapter();
   vi.spyOn(console, "log").mockImplementation(() => {});
   vi.spyOn(console, "warn").mockImplementation(() => {});
@@ -706,6 +729,20 @@ describe("getCardTransactions", () => {
       merchantName: "Google Inc",
       date: "2026-08-31T10:00:00Z",
       status: "SUCCESS",
+      /*
+       * ── AND SO IS THE REFERENCE, for the same reason one layer along ───────────
+       *
+       * `reference` was dropped here too, and dropping it quietly disarmed a check that already
+       * existed: `fundingReconciler`'s `verifyWithIssuer` matches a funding against
+       * `[t.id, t.providerRef, t.reference]`, and two of those three were never present on the
+       * object it was handed. So reconciliation could only ever match by `id`, and a ledger row
+       * keyed by reference read as NOT_FOUND — the verdict that starts a refund conversation
+       * about money that had in fact moved.
+       *
+       * Distinct from `id`, which falls back to `reference` only when there is no id. This is the
+       * reference in its own right, present even on a row that has both.
+       */
+      reference: "ref_1",
       /*
        * ── CARRIED THROUGH, NOT FOLDED AWAY ──────────────────────────────────────
        *
@@ -1516,5 +1553,182 @@ describe("Swerv's tier is a word, not a number", () => {
   it("still refuses a blacklisted customer whatever the tier says", async () => {
     request.mockResolvedValueOnce({ id: "cus_1", status: "APPROVED", tier: "TWO", is_blacklisted: true });
     expect((await adapter.getCustomer("cus_1")).cardEligible).toBe(false);
+  });
+});
+
+
+/**
+ * A funding that PROCESSES then lands must report SUCCESS to the customer.
+ *
+ * ## The defect
+ *
+ * `POST /cards/{id}/fund` returns `PROCESSING`, not `COMPLETED` — verified on a live sandbox card
+ * for both currencies — and then settles within seconds. `classifyFundResponse` correctly calls
+ * that indeterminate, so `fundVirtualCard` threw on EVERY top-up, the route took its 202 branch on
+ * every top-up, and the customer was told "we are still confirming this funding" every time,
+ * including the overwhelming majority that had already succeeded.
+ *
+ * The plain-success response, the funded email and the receipt were dead code in production. The
+ * report was blunt about the symptom: *"I have never seen card transaction said successful even
+ * when its successful."*
+ *
+ * ## Why the fix is not to widen the settled set
+ *
+ * `settled` is permission to create card balance. `PROCESSING` is the issuer saying it has not
+ * decided, and crediting on it is the phantom-money defect `fundSettlement.ts` exists to prevent.
+ * So the funding is proven instead — located in the issuer's own card ledger by the identifier the
+ * fund call returned — and only a terminal success there settles it. The bar is unchanged; the
+ * evidence is a second read rather than an assumption about the first.
+ */
+describe("fundVirtualCard confirms a PROCESSING funding from the card ledger", () => {
+  /*
+   * The real schedule is ~3.5s of deliberate waiting, which is right in front of a customer
+   * watching a spinner and wrong inside a test suite. Zeroed here rather than branching on
+   * NODE_ENV in the adapter, so these tests execute the same loop production does.
+   */
+  beforeEach(() => {
+    process.env.SWERV_ALLOW_MONEY_MOVEMENT = "true";
+  });
+
+  /**
+   * The verified live shape of a fund response: `PROCESSING`, with both identifiers present.
+   *
+   * Its own fixture rather than the `fundCompleted` one above, because the identifiers have to
+   * line up with the ledger rows each test returns — that correspondence IS the thing under test,
+   * and a fixture whose ids silently failed to match would make every assertion here vacuous.
+   */
+  const fundProcessing = (over: Record<string, unknown> = {}) => ({
+    message: "Card funding is processing",
+    transaction: {
+      id: "txn_1",
+      reference: "ref_1",
+      status: "PROCESSING",
+      category: "FUNDING",
+      type: "CREDIT",
+      ...over,
+    },
+  });
+
+  /** Whatever `getVirtualCard` needs after a confirmation; these tests assert on the receipt. */
+  const CARD_ROW = { id: "card_123456789", status: "active", currency: "USD", balance: 10 };
+
+  it("keeps the real schedule short and bounded", () => {
+    /*
+     * The fallback is not a failure — it is the 202 that already worked, plus a reconciler that
+     * settles the row within two minutes. So a slow provider must never be able to hold a money
+     * request open, and the budget is capped rather than generous.
+     */
+    const total = REAL_DELAYS.reduce((a, b) => a + b, 0);
+    expect(REAL_DELAYS.length).toBeLessThanOrEqual(3);
+    expect(total).toBeLessThanOrEqual(5_000);
+    expect(REAL_DELAYS[0]).toBeGreaterThan(0);
+  });
+
+  it("returns a settled receipt once the ledger shows the funding COMPLETED", async () => {
+    request
+      .mockResolvedValueOnce(fundProcessing())
+      .mockResolvedValueOnce([{ id: "txn_1", status: "COMPLETED", category: "FUNDING" }])
+      .mockResolvedValue(CARD_ROW);
+
+    const receipt = await adapter.fundVirtualCard("card_123456789", 10, "USD");
+    expect(receipt.providerStatus).toBe("COMPLETED");
+  });
+
+  it("reads the ledger, not the fund endpoint again — a retry would double-fund", async () => {
+    /*
+     * The single most important property here. Confirmation must be a READ. Re-POSTing to
+     * `/fund` to "check" would instruct a second funding against a wallet already debited once.
+     */
+    request
+      .mockResolvedValueOnce(fundProcessing())
+      .mockResolvedValueOnce([{ id: "txn_1", status: "COMPLETED" }])
+      .mockResolvedValue(CARD_ROW);
+
+    await adapter.fundVirtualCard("card_123456789", 10, "USD");
+
+    const fundCalls = request.mock.calls.filter(
+      (c) => String(c[0]).toUpperCase() === "POST" && String(c[1]).includes("/fund"),
+    );
+    expect(fundCalls).toHaveLength(1);
+    const ledgerCalls = request.mock.calls.filter(
+      (c) => String(c[0]).toUpperCase() === "GET" && String(c[1]).includes("/transactions"),
+    );
+    expect(ledgerCalls.length).toBeGreaterThanOrEqual(1);
+  });
+
+  it("retries the ledger read, because settlement takes a moment", async () => {
+    request
+      .mockResolvedValueOnce(fundProcessing())
+      // Not there yet, then still processing, then settled.
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([{ id: "txn_1", status: "PROCESSING" }])
+      .mockResolvedValueOnce([{ id: "txn_1", status: "COMPLETED" }])
+      .mockResolvedValue(CARD_ROW);
+
+    const receipt = await adapter.fundVirtualCard("card_123456789", 10, "USD");
+    expect(receipt.providerStatus).toBe("COMPLETED");
+  });
+
+  it("stays INDETERMINATE when the ledger never confirms — the 202 path is preserved", async () => {
+    request
+      .mockResolvedValueOnce(fundProcessing())
+      .mockResolvedValue([{ id: "txn_1", status: "PROCESSING" }]);
+
+    const err = await adapter.fundVirtualCard("card_123456789", 10, "USD").catch((e) => e);
+    expect(err).toBeInstanceOf(SwervFundNotSettledError);
+    expect((err as SwervFundNotSettledError).isDefiniteFailure).toBe(false);
+  });
+
+  it("does NOT become a definite failure when the ledger reports DECLINED", async () => {
+    /*
+     * `isDefiniteFailure` is the route's permission to refund. A refusal discovered on a ledger
+     * read must not grant it: refunding a funding the issuer actually applied leaves the card
+     * funded AND the naira returned, and that decision belongs to the reconciler, which has a
+     * grace period and — for a refund — a human.
+     */
+    request
+      .mockResolvedValueOnce(fundProcessing())
+      .mockResolvedValue([{ id: "txn_1", status: "DECLINED" }]);
+
+    const err = await adapter.fundVirtualCard("card_123456789", 10, "USD").catch((e) => e);
+    expect(err).toBeInstanceOf(SwervFundNotSettledError);
+    expect(fundingDefinitelyFailed(err)).toBe(false);
+  });
+
+  it("does not attempt a confirmation at all when the response carried no identifier", async () => {
+    /*
+     * An identifier match is mandatory — matching by amount and time would settle one top-up on
+     * another's evidence. With no identifier there is nothing honest to do, so no ledger read is
+     * even issued.
+     */
+    request.mockResolvedValueOnce({ message: "Card funding is processing" });
+    await adapter.fundVirtualCard("card_123456789", 10, "USD").catch(() => {});
+    expect(
+      request.mock.calls.filter((c) => String(c[1]).includes("/transactions")),
+    ).toHaveLength(0);
+  });
+
+  it("survives a ledger read that throws — failing to ask is not a statement about the money", async () => {
+    request
+      .mockResolvedValueOnce(fundProcessing())
+      .mockRejectedValue(new Error("socket hang up"));
+
+    const err = await adapter.fundVirtualCard("card_123456789", 10, "USD").catch((e) => e);
+    expect(err).toBeInstanceOf(SwervFundNotSettledError);
+    expect(fundingDefinitelyFailed(err)).toBe(false);
+  });
+
+  it("never tries to confirm an explicit terminal refusal", async () => {
+    /*
+     * A named DECLINED from the fund call is already the route's cue to refund. A ledger read
+     * cannot improve on it, and three round trips before every refund would delay the one branch
+     * where the customer is currently out of pocket.
+     */
+    request.mockResolvedValueOnce(fundProcessing({ status: "FAILED" }));
+    const err = await adapter.fundVirtualCard("card_123456789", 10, "USD").catch((e) => e);
+    expect(fundingDefinitelyFailed(err)).toBe(true);
+    expect(
+      request.mock.calls.filter((c) => String(c[1]).includes("/transactions")),
+    ).toHaveLength(0);
   });
 });

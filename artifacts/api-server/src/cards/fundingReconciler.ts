@@ -30,6 +30,8 @@ import { cardFundingReconciliation, virtualCards } from "@workspace/db";
 
 import * as cardAdapter from "../card_provider_adapter";
 import { db } from "../db";
+import { formatMoney } from "../moneyFormat";
+import { notifyUser } from "../notifications/notifyUser";
 import { logSecurityEvent } from "../securityTelemetry";
 import {
   classifyProviderFundingRecord,
@@ -205,6 +207,58 @@ export async function reconcileIndeterminateFundings(
           .where(eq(cardFundingReconciliation.id, row.id));
         summary.settled += 1;
         console.log(`[CardFundRecon] ${row.id} settled: the issuer confirms the funding applied`);
+
+        /*
+         * ── And TELL THE CUSTOMER, which nothing did ──────────────────────────
+         *
+         * The dialog that closed this customer's funding says, in as many words, "you will
+         * receive a notification when it completes". Nothing sent one. Not this branch, which
+         * flipped a row and moved on; not the settlement webhook, whose notice is gated to
+         * `type === "DEBIT"` because a CREDIT is "a funding announced by the funding path"; and
+         * not the funding path, whose announcement lives on a success branch that PROCESSING
+         * made unreachable. Three places each correctly assumed one of the other two.
+         *
+         * So the customer's last word on their own money was "we are still confirming this",
+         * for ever — even though the balance had been correct for minutes. That is the half of
+         * this defect a success response does not fix: it fixes the fundings that confirm inside
+         * the request, and these are precisely the ones that did not.
+         *
+         * Sent from HERE rather than from the webhook, and only on this transition:
+         *
+         *   · The row's status transition is the reliable once-only event. PENDING →
+         *     SETTLED_SUCCESS happens exactly once per funding, under the attempt-counter CAS
+         *     that claimed the row, so a redelivered webhook or an overlapping sweep cannot
+         *     produce a second notice. `dedupeKey` then makes that guarantee explicit rather
+         *     than incidental.
+         *   · The webhook's DEBIT gate stays exactly as it is. Widening it to CREDIT would
+         *     announce this same funding a second time, and "your card has been funded" twice
+         *     for one top-up reads as being charged twice — the alarm those alerts exist to
+         *     raise honestly.
+         *
+         * NAIRA, not the card currency. This figure has to be recognisable against the debit the
+         * customer actually saw leave their wallet; `row.amount` is the card-side figure, which
+         * on a USD card is dollars and matches nothing they were shown. `formatMoney` for the
+         * same reason the critical alert on this path was corrected to use it.
+         *
+         * No balance is quoted. This branch deliberately writes no balance — the issuer's figure
+         * is authoritative and arrives on its own webhook — so quoting one here would be
+         * asserting a number this code has not proven, which is how the receipt would come to
+         * disagree with the card.
+         *
+         * `void`: a notification queue must never be able to fail a settled reconciliation or
+         * send this row back round the loop.
+         */
+        void notifyUser({
+          userId: row.userId,
+          title: "Card funded",
+          body:
+            `${formatMoney(row.amountNgn, "NGN")} has landed on your card. ` +
+            `Your balance is up to date.`,
+          type: "success",
+          channelId: "transactions",
+          data: { url: "/cards" },
+          dedupeKey: `card-funding-settled:${row.id}`,
+        });
         continue;
       }
 

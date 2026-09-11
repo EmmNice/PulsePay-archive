@@ -83,6 +83,7 @@ import { swervClient, toPaymentError } from "./swerv/SwervClient.js";
 import { fromWireAmount, toWireAmount } from "./swerv/amounts.js";
 import {
   classifyFundResponse,
+  confirmFundingInLedger,
   SwervFundNotSettledError,
   type FundSettlement,
 } from "./swerv/fundSettlement.js";
@@ -553,6 +554,31 @@ export class SwervAdapter implements IPaymentProvider {
      * provider decline is never mistaken for a transport fault.
      */
     if (settlement.kind !== "settled") {
+      /*
+       * Before giving up on it: PROCESSING is what this endpoint actually returns, so an
+       * indeterminate answer here is the ORDINARY case, not the exception. Ask the card's own
+       * ledger whether it has landed. See `confirmFundingInLedger` for why this is a proof and
+       * not a relaxation of the settled standard.
+       *
+       * `failed` is excluded deliberately — the issuer has named a terminal refusal, the route
+       * is about to refund on it, and a ledger read cannot improve on an explicit decline.
+       */
+      if (settlement.kind === "indeterminate") {
+        const confirmed = await this.confirmFundingFromLedger(cardId, settlement);
+        if (confirmed) {
+          return {
+            card: await this.getVirtualCard(cardId),
+            providerTransactionId: settlement.providerTransactionId,
+            providerReference: settlement.providerReference,
+            /*
+             * The status the LEDGER gave, not the `PROCESSING` from the fund call. This value
+             * reaches `card_transactions` and the audit trail, and recording `PROCESSING` next
+             * to a credited balance would misdescribe the evidence the credit rests on.
+             */
+            providerStatus: confirmed,
+          };
+        }
+      }
       throw new SwervFundNotSettledError(settlement);
     }
 
@@ -562,6 +588,96 @@ export class SwervAdapter implements IPaymentProvider {
       providerReference: settlement.providerReference,
       providerStatus: settlement.providerStatus,
     };
+  }
+
+  /**
+   * Attempts made to find a PROCESSING funding in the card ledger, and the wait before each.
+   *
+   * Swerv's own verified note is that the balance moves "within seconds", so the budget is a few
+   * seconds and no more: ~3.5s worst case, spent while the customer is still looking at a
+   * spinner they expect. It is capped rather than generous on purpose — the fallback is not a
+   * failure, it is the 202 that already worked, plus a reconciler that will settle the row
+   * within two minutes. Trading a long request for a slightly earlier answer would be the wrong
+   * way round, and a slow provider must not be able to hold a money request open.
+   *
+   * The first attempt waits before reading. A read issued in the same instant as the fund call
+   * would essentially always miss, and would burn one of three chances to learn anything.
+   */
+  /*
+   * Public and mutable so tests can zero it. Not `readonly`, and not hidden behind a
+   * `NODE_ENV === "test"` branch: production and tests must run the SAME code path, and the only
+   * thing a test needs to change is how long it waits. A `NODE_ENV` check would mean the confirm
+   * loop that runs in production is not the loop any test has ever executed.
+   */
+  static FUND_CONFIRM_DELAYS_MS: readonly number[] = [600, 1100, 1800];
+
+  /**
+   * Ask the card's ledger whether an indeterminate funding has landed.
+   *
+   * Returns the confirmed provider status, or `null` for "could not prove it" — which covers a
+   * genuine not-yet, a refusal (see rule 2 in `fundSettlement.ts`: a refusal found here is NOT
+   * escalated to a definite failure) and every kind of failure to ask.
+   *
+   * Reads the RAW ledger rather than going through `getCardTransactions`, because
+   * `toCardTransactionDTO` projects the provider's `reference` away for most consumers and this
+   * match needs both `id` and `reference` — the fund response mints one of each and the ledger
+   * may key the row by either.
+   */
+  private async confirmFundingFromLedger(
+    cardId: string,
+    settlement: Extract<FundSettlement, { kind: "indeterminate" }>,
+  ): Promise<string | null> {
+    const identifiers = [settlement.providerTransactionId, settlement.providerReference];
+    /*
+     * No identifier, no attempt. An identifier match is mandatory: matching by amount and time
+     * would let one top-up be settled using the evidence of another. Returning early also saves
+     * three pointless round trips on the one shape of response that can never be confirmed.
+     */
+    if (!identifiers.some((v) => typeof v === "string" && v.trim() !== "")) return null;
+
+    let lastReason = "not attempted";
+    for (const waitMs of SwervAdapter.FUND_CONFIRM_DELAYS_MS) {
+      await new Promise((resolve) => setTimeout(resolve, waitMs));
+      let raw: SwervCardTransaction[] | undefined;
+      try {
+        raw = await swervClient.request<SwervCardTransaction[]>(
+          "GET",
+          `/cards/${encodeURIComponent(cardId)}/transactions`,
+          undefined,
+          { query: { page: 1, limit: 50 } },
+        );
+      } catch (err) {
+        /*
+         * Swallowed, and this is the one place in the funding path where swallowing is right.
+         * We failed to ASK; that is not a statement about the money. Throwing would convert a
+         * transient read failure into a funding error and lose the 202 — the outcome that
+         * correctly says "unknown, kept, queued". Same reasoning as the reconciler's
+         * `NETWORK_ERROR` verdict, which carries no financial authority.
+         */
+        lastReason = `the ledger could not be read (${(err as any)?.message ?? "unknown error"})`;
+        continue;
+      }
+
+      const outcome = confirmFundingInLedger(Array.isArray(raw) ? raw : [], identifiers);
+      if (outcome.kind === "confirmed") {
+        console.log(
+          `[Swerv] funding on ${cardId} confirmed from the card ledger as ` +
+            `${outcome.providerStatus} (${settlement.providerStatus ?? "no status"} at the call)`,
+        );
+        return outcome.providerStatus;
+      }
+      lastReason = outcome.reason;
+    }
+
+    /*
+     * Logged, not raised. This is the normal path to a 202, which is already alarmed as
+     * `card_funding_indeterminate` by the route with the reconciliation row id in it. A second
+     * alarm here would double every genuine incident's noise.
+     */
+    console.log(
+      `[Swerv] funding on ${cardId} not confirmed within the request window: ${lastReason}`,
+    );
+    return null;
   }
 
   /**
@@ -1599,6 +1715,14 @@ export class SwervAdapter implements IPaymentProvider {
        * put a second interpretation of the same field in a second place.
        */
       category: nonEmpty(t.category) ?? null,
+      /*
+       * Carried through so a correlation can match on either key. Note `id` above already falls
+       * back to `reference` when the row has no id — this is NOT that. This is the reference in
+       * its own right, so a caller comparing against a funding's `transaction.reference` finds it
+       * even on a row that DOES have an id. `nonEmpty` rather than the raw value, so an empty
+       * string never becomes an identifier that could match another empty one.
+       */
+      reference: nonEmpty(t.reference) ?? null,
     };
   }
 

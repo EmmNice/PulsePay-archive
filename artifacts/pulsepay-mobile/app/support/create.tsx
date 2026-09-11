@@ -267,8 +267,18 @@ export default function CreateTicketScreen() {
             <View style={[styles.sensitive, { borderColor: `${colors.primary}40`, backgroundColor: `${colors.primary}10` }]}>
               <Feather name="shield" size={16} color={colors.primary} />
               <Text style={[styles.sensitiveText, { color: colors.foreground }]}>
-                This goes straight to our support team rather than our assistant, because it involves
-                your money or account security.
+                {/*
+                  Short, on request: "remove, just say your ticket has been passed to support.
+                  Simple, no long talk."
+
+                  Present tense rather than the past tense asked for, and that is the one liberty
+                  taken: this banner is on the FORM, before anything has been submitted. "Your
+                  ticket has been passed to support" here would be telling the customer something
+                  had happened when they have not yet typed their problem. The past-tense line is
+                  the right sentence in the wrong place — so it now appears on the confirmation
+                  after submit, where it is true.
+                */}
+                This goes straight to our support team.
               </Text>
             </View>
           )}

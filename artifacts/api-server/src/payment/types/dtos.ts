@@ -479,6 +479,26 @@ export interface CardTransactionDTO {
    * absent as "cannot tell" — never as "probably a withdrawal".
    */
   category?: string | null;
+  /**
+   * The provider's SECONDARY identifier for this movement, verbatim.
+   *
+   * Distinct from `id`, and both are needed. A card funding response mints two keys — a
+   * `transaction.id` and a `transaction.reference` — and a provider's ledger may key the same
+   * movement by either. Anything correlating our record against theirs therefore has to compare
+   * both, which is the lesson `swervWebhook`'s dedupe learned the expensive way: it checked one
+   * of the pair and silently matched nothing for months.
+   *
+   * This field was previously projected away here, which quietly disarmed a check that already
+   * existed: `cards/fundingReconciler.ts`'s `verifyWithIssuer` matches on
+   * `[t.id, t.providerRef, t.reference]`, and two of those three were never present on the
+   * object it was given. So reconciliation could only ever match by `id`, and a ledger row keyed
+   * by reference read as NOT_FOUND — the verdict that starts a refund conversation.
+   *
+   * Optional and nullable: a provider with a single identifier must leave it absent rather than
+   * have `id` copied into it, which would make a one-key provider look like a corroborated
+   * two-key match.
+   */
+  reference?: string | null;
 }
 
 // ── Customer / KYC ────────────────────────────────────────────────────────────

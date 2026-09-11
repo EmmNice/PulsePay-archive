@@ -31,10 +31,12 @@ import { describe, it, expect } from "vitest";
 
 import {
   classifyFundResponse,
+  confirmFundingInLedger,
   fundingDefinitelyFailed,
   SwervFundNotSettledError,
   SWERV_FUND_SETTLED_STATUS,
   SWERV_FUND_FAILED_STATUSES,
+  SWERV_FUND_LEDGER_CONFIRMED_STATUSES,
 } from "../fundSettlement.js";
 import type { SwervTransactionEnvelope } from "../types.js";
 
@@ -304,5 +306,155 @@ describe("the identifiers on a NON-settled outcome", () => {
     if (settlement.kind === "settled") throw new Error("expected indeterminate");
     expect(settlement.providerTransactionId).toBeNull();
     expect(settlement.providerReference).toBeNull();
+  });
+});
+
+
+/**
+ * Confirming a PROCESSING funding against the issuer's own ledger.
+ *
+ * ## The defect
+ *
+ * Everything above reads ONE response correctly, and there is a fact about that response nobody
+ * had connected to the customer: `COMPLETED` is not what the fund endpoint returns. It returns
+ * `PROCESSING`, verified on a live sandbox card for both currencies, and then settles within
+ * seconds. So `classifyFundResponse` answered `indeterminate` on every single top-up, the route
+ * took its 202 branch on every single top-up, and every customer was told "we are still
+ * confirming this" — including the overwhelming majority whose money had already landed.
+ *
+ * The success branch, the funded receipt and the confirmation were unreachable in production. A
+ * customer of this platform had never once seen a card funding confirmed.
+ *
+ * ## Why the fix is not `SWERV_FUND_SETTLED_STATUS = "PROCESSING"`
+ *
+ * Because `settled` is the permission to CREATE CARD BALANCE, and `PROCESSING` is the issuer
+ * saying it has not decided. Crediting on it is phantom money — spendable before anyone notices —
+ * which is the exact defect this module was written to stop. The status being the common one does
+ * not make it proven.
+ *
+ * So the funding is PROVEN instead: the record is located in the issuer's own card ledger by the
+ * identifier the fund call returned, and settles only if that record reports a terminal success.
+ * The bar for creating balance is unchanged. Only the evidence is: a second read rather than an
+ * assumption about the first.
+ */
+describe("confirming a funding against the issuer's card ledger", () => {
+  const IDS = ["txn_abc", "ref_abc"];
+
+  it("confirms when a record matching the transaction id reports COMPLETED", () => {
+    const outcome = confirmFundingInLedger(
+      [{ id: "txn_other", status: "COMPLETED" }, { id: "txn_abc", status: "COMPLETED" }],
+      IDS,
+    );
+    expect(outcome.kind).toBe("confirmed");
+    if (outcome.kind !== "confirmed") return;
+    expect(outcome.providerStatus).toBe("COMPLETED");
+  });
+
+  it("matches on the REFERENCE too, not just the id", () => {
+    /*
+     * The fund response mints two keys — a `txn_…` and a `ref_…` — and the ledger may key the
+     * same movement by either. `swervWebhook`'s dedupe compared only one of the pair and
+     * silently matched nothing for months; this is the same trap, so both are checked.
+     */
+    const outcome = confirmFundingInLedger([{ reference: "ref_abc", status: "SUCCESS" }], IDS);
+    expect(outcome.kind).toBe("confirmed");
+  });
+
+  it("reports the LEDGER's status, not the PROCESSING we started from", () => {
+    /*
+     * This value is written to `card_transactions` and the audit trail. Recording `PROCESSING`
+     * beside a credited balance would misdescribe the evidence the credit rests on.
+     */
+    const outcome = confirmFundingInLedger([{ id: "txn_abc", status: "approved" }], IDS);
+    if (outcome.kind !== "confirmed") throw new Error("expected confirmed");
+    expect(outcome.providerStatus).toBe("APPROVED");
+  });
+
+  it("accepts exactly COMPLETED, SUCCESS and APPROVED — the reconciler's set, not a wider one", () => {
+    /*
+     * Deliberately identical to `classifyProviderFundingRecord` in `cards/fundingVerdict.ts`,
+     * which reads this same ledger two minutes later. If the in-request confirmation and the
+     * sweep could disagree about what one record means, a funding could settle one way now and
+     * the other way later.
+     */
+    expect([...SWERV_FUND_LEDGER_CONFIRMED_STATUSES].sort()).toEqual([
+      "APPROVED",
+      "COMPLETED",
+      "SUCCESS",
+    ]);
+  });
+
+  it("does NOT confirm a funding that is still processing", () => {
+    const outcome = confirmFundingInLedger([{ id: "txn_abc", status: "PROCESSING" }], IDS);
+    expect(outcome.kind).toBe("not-confirmed");
+    if (outcome.kind !== "not-confirmed") return;
+    expect(outcome.reason).toMatch(/PROCESSING/);
+  });
+
+  it("does NOT turn a ledger refusal into a failure — a refund is not this function's decision", () => {
+    /*
+     * The load-bearing safety rule. Seeing DECLINED looks like grounds to refund, and it is not:
+     * refunding is the dangerous direction, and refunding a funding the issuer actually applied
+     * leaves the card funded AND the naira returned. A refund decision belongs to the
+     * reconciler, which has a grace period, a retry budget and a human for `FLAG_FOR_REFUND`.
+     *
+     * So every non-success is the SAME outcome — `not-confirmed` — and this function has exactly
+     * one direction it can move money in: the one where the issuer has already been paid.
+     */
+    for (const status of ["DECLINED", "FAILED", "REVERSED", "CANCELLED", "EXPIRED"]) {
+      const outcome = confirmFundingInLedger([{ id: "txn_abc", status }], IDS);
+      expect(outcome.kind, `${status} must not confirm`).toBe("not-confirmed");
+      if (outcome.kind !== "not-confirmed") continue;
+      expect(outcome.reason, `${status} must be named in the reason`).toContain(status);
+    }
+  });
+
+  it("refuses to confirm without an identifier, however suggestive the ledger looks", () => {
+    /*
+     * The other load-bearing rule: an identifier match is MANDATORY, never amount-and-time. Two
+     * ₦1,000 top-ups a minute apart are indistinguishable by amount, and settling one on the
+     * other's evidence would credit a funding that never happened. Same rule
+     * `decideFundingAction` enforces with `matchedOnProviderIdentifier`.
+     */
+    const ledgerFullOfSuccesses = [
+      { id: "txn_1", status: "COMPLETED" },
+      { id: "txn_2", status: "COMPLETED" },
+    ];
+    for (const identifiers of [[], [null], [undefined], [""], ["   "]]) {
+      const outcome = confirmFundingInLedger(ledgerFullOfSuccesses, identifiers);
+      expect(outcome.kind).toBe("not-confirmed");
+      if (outcome.kind !== "not-confirmed") continue;
+      expect(outcome.reason).toMatch(/no identifier/i);
+    }
+  });
+
+  it("does not match an empty ledger identifier against an empty search key", () => {
+    /*
+     * A blank on both sides must not be a match. `classifyFundResponse` already normalises `""`
+     * to `null` for this reason; this is the same guard one layer down, because a match here
+     * credits money.
+     */
+    expect(confirmFundingInLedger([{ id: "", reference: "  ", status: "COMPLETED" }], IDS).kind).toBe(
+      "not-confirmed",
+    );
+  });
+
+  it("does not confirm when the funding is simply not in the ledger yet", () => {
+    const outcome = confirmFundingInLedger([{ id: "txn_someone_else", status: "COMPLETED" }], IDS);
+    expect(outcome.kind).toBe("not-confirmed");
+    if (outcome.kind !== "not-confirmed") return;
+    expect(outcome.reason).toMatch(/no ledger record matches/i);
+  });
+
+  it("treats a matching record with no status as unproven", () => {
+    for (const status of [undefined, null, "", "   "]) {
+      const outcome = confirmFundingInLedger([{ id: "txn_abc", status }], IDS);
+      expect(outcome.kind).toBe("not-confirmed");
+    }
+  });
+
+  it("handles an empty ledger without throwing", () => {
+    // This runs immediately after a wallet debit. Throwing here would be the worst moment.
+    expect(confirmFundingInLedger([], IDS).kind).toBe("not-confirmed");
   });
 });

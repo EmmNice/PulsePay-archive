@@ -1504,11 +1504,12 @@ export default function VirtualCards() {
        */
       if (updated?.code === "FUNDING_CONFIRMING") {
         toast({
-          title: "Funding processing",
+          title: "Funding in progress",
+          // PulsePay's voice, not a middleman's. See the same dialog in the mobile card screen.
           description:
             updated.message ??
-            "We are still confirming this funding with your card issuer. Your card balance " +
-              "will update once confirmed — please do not repeat this funding.",
+            "Your funding is being processed. Your card balance will update shortly — " +
+              "please do not repeat this funding.",
         });
         /*
          * Back to the card the customer was funding — read from `view`, not from the
@@ -1636,9 +1637,15 @@ export default function VirtualCards() {
         result?.pending
           ? {
               title: "Withdrawal on its way",
+              /*
+               * "once your card issuer confirms" — twice — made the customer wait on a third
+               * party's decision for money they had already asked PulsePay to move. The mobile
+               * equivalent was corrected months ago; this copy is the same sentence and was
+               * missed because the voice test only ever walked the mobile app. It walks both now.
+               */
               description: naira
-                ? `${naira} will land in your wallet once your card issuer confirms — usually within a few minutes.`
-                : "Your wallet will be credited once your card issuer confirms.",
+                ? `${naira} will be credited to your wallet shortly.`
+                : "Your wallet will be credited shortly.",
             }
           : {
               title: "Withdrawn to wallet",
@@ -2518,7 +2525,7 @@ export default function VirtualCards() {
                 <p className="text-muted-foreground text-sm">
                   {issuerHoldsPin
                     ? "Your card PIN is now active. Use it for POS, ATM and online payments."
-                    : "Your card PIN is now active for card actions inside PulsePay. Your card issuer doesn't hold a PIN for this card type, so a card machine won't ask for it."}
+                    : "Your card PIN is now active for card actions inside PulsePay. This card type has no PIN at a cash machine or terminal, so one will never be asked for."}
                 </p>
               </div>
               <Button className="w-full h-12 rounded-xl" onClick={() => setView({ screen: "detail", card })}>
@@ -2559,8 +2566,8 @@ export default function VirtualCards() {
                     data-testid="text-card-pin-issuer-notice"
                   >
                     <p className="text-xs text-muted-foreground leading-relaxed">
-                      Your card issuer doesn't hold a PIN for this card type, so a card machine
-                      won't ask for it. This PIN protects card actions inside PulsePay.
+                      This card type has no PIN at a cash machine or terminal, so one will never
+                      be asked for. This PIN protects card actions inside PulsePay.
                     </p>
                   </div>
                 )}
@@ -3227,7 +3234,7 @@ export default function VirtualCards() {
                     <div>
                       <p className="text-sm font-bold text-destructive">Terminate this card?</p>
                       <ul className="text-xs text-muted-foreground mt-1.5 space-y-1 list-disc pl-4">
-                        <li>The card will be cancelled with our card issuer and will stop working immediately.</li>
+                        <li>The card will be cancelled and will stop working immediately.</li>
                         <li><strong>This cannot be undone.</strong> A terminated card can never be reactivated.</li>
                         <li>You will need to create a new card if you want another one.</li>
                         <li>Withdraw any remaining balance first — terminate does not move funds for you.</li>
@@ -3803,8 +3810,8 @@ export default function VirtualCards() {
                 ₦{Number(recovery.outstandingNgn).toLocaleString("en-NG", { minimumFractionDigits: 2 })} to settle
               </p>
               <p className="text-sm text-warning/90 mt-0.5">
-                A card withdrawal was reversed by the issuer after it had been paid to your wallet.
-                Outgoing payments are paused until it is settled — add money and we'll recover it
+                A card withdrawal was reversed after it had been paid to your wallet. Outgoing
+                payments are paused until it is settled — add money and we'll recover it
                 automatically, then everything returns to normal.
               </p>
             </div>
