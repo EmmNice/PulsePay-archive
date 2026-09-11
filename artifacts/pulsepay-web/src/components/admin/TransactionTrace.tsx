@@ -146,7 +146,7 @@ export interface TraceData {
 export const STAGE_LABELS: Record<string, string> = {
   initiated: "User Initiated",
   ledger: "Local Ledger Debited",
-  provider_called: "Provider API Called",
+  provider_called: "9PSB Dispatch Evidence",
   webhook: "Webhook Received",
   settled: "Final Status Settlement",
 };
@@ -181,7 +181,7 @@ const LEDGER_FIELDS: Array<[label: string, key: string]> = [
   ["Fee", "fee"],
   ["Narration", "narration"],
   ["Internal reference", "walletTransactionReference"],
-  ["Provider reference", "gatewayTransactionReference"],
+  ["Ledger correlation", "gatewayTransactionReference"],
   ["Created (UTC)", "createdAtUtc"],
   ["Created (WAT)", "createdAtWat"],
 ];
@@ -773,7 +773,7 @@ export default function TransactionTrace({
           <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
             <Field label="Transfer id" value={trace.transfer.id} />
             <Field label="Transfer status" value={trace.transfer.status} />
-            <Field label="Provider reference" value={trace.transfer.gatewayReference} />
+            <Field label="Reference sent to 9PSB" value={trace.transfer.gatewayReference} />
             <Field label="Refund status" value={trace.transfer.refundStatus} />
             <Field label="Refund reason" value={trace.transfer.refundReason} />
             <Field label="Correlated by" value={trace.transfer.matchedBy ?? "provider reference"} />

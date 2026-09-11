@@ -320,8 +320,14 @@ export async function withIdempotency<T>(opts: {
   clientKey: string | undefined;
   request: unknown;
   handler: () => Promise<IdempotentOutcome<T>>;
+  /**
+   * Error statuses that represent a terminal, money-path outcome and therefore
+   * must replay just like a success. Opt-in per route: ordinary 4xx/5xx responses
+   * remain releasable so a customer can correct a request and retry it.
+   */
+  persistStatuses?: readonly number[];
 }): Promise<IdempotentOutcome<unknown>> {
-  const { userId, scope, clientKey, request, handler } = opts;
+  const { userId, scope, clientKey, request, handler, persistStatuses } = opts;
   const fingerprint = fingerprintRequest(request);
   const derived = !clientKey;
   const requestKey = clientKey ?? `auto:${fingerprint}`;
@@ -345,7 +351,7 @@ export async function withIdempotency<T>(opts: {
   const rowId = claim.rowId;
   try {
     const outcome = await handler();
-    await settle(rowId, outcome);
+    await settle(rowId, outcome, persistStatuses);
     return outcome;
   } catch (err) {
     if (err instanceof MoneyMayHaveMovedError) {
@@ -426,11 +432,16 @@ async function claimKey(args: {
   return { kind: "in_progress" };
 }
 
-async function settle(rowId: number, outcome: IdempotentOutcome<unknown>): Promise<void> {
-  // Only a successful outcome is worth replaying. A 4xx is a rejected request:
-  // storing it would pin the customer to their own mistake for the life of the
-  // key, so the key is released instead and they can correct and resubmit.
-  if (outcome.status >= 400) {
+async function settle(
+  rowId: number,
+  outcome: IdempotentOutcome<unknown>,
+  persistStatuses: readonly number[] = [],
+): Promise<void> {
+  // Rejected or unexpected responses are normally released so the customer can
+  // correct and retry. A route may opt a terminal money-path status into replay:
+  // external transfer 502, for example, means the debit and exactly-once reversal
+  // already happened, so releasing that key could create another transfer.
+  if (outcome.status >= 400 && !persistStatuses.includes(outcome.status)) {
     await db.delete(idempotencyKeys).where(eq(idempotencyKeys.id, rowId)).catch(() => {});
     return;
   }

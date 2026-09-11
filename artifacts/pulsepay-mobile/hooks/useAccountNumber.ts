@@ -71,6 +71,7 @@ export function useAccountNumber() {
         missing?: string[];
       }>('/api/onboarding/status'),
     staleTime: 60_000,
+    refetchInterval: false,
   });
 
   const provisioned = !!statusQ.data?.account?.provisioned;
@@ -103,6 +104,7 @@ export function useAccountNumber() {
      */
     retry: false,
     staleTime: 10 * 60_000,
+    refetchInterval: false,
   });
 
   return {

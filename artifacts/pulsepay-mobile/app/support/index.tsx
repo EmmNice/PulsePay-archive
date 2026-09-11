@@ -153,6 +153,9 @@ export default function SupportHomeScreen() {
     queryFn: () => api.get<unknown[]>(bannerSpec.path),
     staleTime: bannerSpec.staleTime,
     retry: bannerSpec.retry,
+    // This observer only holds the paint-gate slot. Inheriting the global interval
+    // would keep the shared support banner query polling behind PromoBanner's back.
+    refetchInterval: false,
   });
 
   /*

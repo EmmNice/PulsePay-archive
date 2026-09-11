@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { InteractionManager, View } from 'react-native';
+import { AppState, type AppStateStatus, InteractionManager, View } from 'react-native';
 /*
  * The shared client from `@/lib/queryClient`, not a locally constructed one.
  *
@@ -10,7 +10,7 @@ import { InteractionManager, View } from 'react-native';
  * the previous customer's data after a sign-in. That is exactly the leak fixed on
  * web in #211, and it must not be reintroduced on mobile through a merge.
  */
-import { QueryClientProvider } from '@tanstack/react-query';
+import { focusManager, QueryClientProvider } from '@tanstack/react-query';
 import { queryClient } from '@/lib/queryClient';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { KeyboardProvider } from 'react-native-keyboard-controller';
@@ -185,6 +185,20 @@ export default function RootLayout() {
     PlusJakartaSans_700Bold,
     PlusJakartaSans_800ExtraBold,
   });
+
+  useEffect(() => {
+    const updateQueryFocus = (state: AppStateStatus) => {
+      focusManager.setFocused(state === 'active');
+    };
+
+    updateQueryFocus(AppState.currentState);
+    const subscription = AppState.addEventListener('change', updateQueryFocus);
+
+    return () => {
+      subscription.remove();
+      focusManager.setFocused(undefined);
+    };
+  }, []);
 
   /*
    * Pull and apply an over-the-air update on launch and on foreground, so a published

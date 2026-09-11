@@ -96,6 +96,23 @@ export function normaliseEventRef(eventRef: string | null | undefined): string |
   return eventRef;
 }
 
+/**
+ * Only a post-authentication, successfully applied 9PSB reversal is evidence.
+ * Receipt rows are written before authentication, so correlation alone — even
+ * with `auth_ok` or `rejected_bad_auth` — cannot prove provider dispatch.
+ */
+export function isAuthenticatedPsbReversalEvidence(input: {
+  provider?: string | null;
+  eventType?: string | null;
+  status?: string | null;
+}): boolean {
+  return (
+    String(input.provider ?? "").trim().toLowerCase() === "psb" &&
+    String(input.eventType ?? "").trim().toLowerCase() === "reversal" &&
+    String(input.status ?? "").trim().toLowerCase() === "processed"
+  );
+}
+
 /** Every provider reference worth searching for, given a ledger row and its transfer. */
 export function correlationKeys(input: {
   gatewayReference: string | null;
@@ -141,6 +158,7 @@ export function buildTimeline(input: {
   transferCreatedAt?: Date | string | null;
   webhookAt?: Date | string | null;
   webhookStatus?: string | null;
+  providerEvidenceAt?: Date | string | null;
   settledAt?: Date | string | null;
 }): TraceTimelineStep[] {
   const iso = (v: Date | string | null | undefined) =>
@@ -169,21 +187,17 @@ export function buildTimeline(input: {
     detail: `Internal status: ${input.ledgerStatus ?? "unknown"}`,
   });
 
-  const providerCalled = !!input.gatewayReference || !!input.transferStatus;
+  const providerDispatchConfirmed = !!input.providerEvidenceAt;
   steps.push({
     stage: "provider_called",
-    label: "Provider API called",
-    at: iso(input.transferCreatedAt ?? input.createdAt),
-    state: providerCalled ? "done" : "unknown",
+    label: "9PSB dispatch evidence",
+    at: providerDispatchConfirmed ? iso(input.providerEvidenceAt) : null,
+    state: providerDispatchConfirmed ? "done" : "unknown",
     detail: input.gatewayReference
-      ? `Provider reference ${input.gatewayReference}`
-      : /*
-         * No reference is genuinely ambiguous and is labelled as such. It means either the call
-         * was never made, or it was made and the response was lost — and an admin adjustment
-         * legitimately has no provider leg at all. Guessing "not called" here would invite a
-         * refund for money that may already be in flight.
-         */
-        "No provider reference recorded — either never dispatched, or the response was lost",
+      ? providerDispatchConfirmed
+        ? `Authenticated, processed 9PSB reversal matched PulsePay correlation ${input.gatewayReference}`
+        : `PulsePay correlation prepared for 9PSB: ${input.gatewayReference}. A stored reference alone does not prove dispatch; an unauthenticated receipt does not prove it either.`
+      : "No 9PSB correlation recorded — either never dispatched, or the response was lost",
   });
 
   steps.push({
@@ -625,6 +639,17 @@ export async function traceTransaction(txId: number): Promise<TransactionTrace |
       .where(eq(bankTransfers.gatewayReference, gatewayReference))
       .limit(1);
   }
+  if (!transfer && gatewayReference) {
+    const internalTransferMatch = /^PP-XFER-(\d+)$/.exec(gatewayReference);
+    if (internalTransferMatch?.[1]) {
+      [transfer] = await db
+        .select()
+        .from(bankTransfers)
+        .where(eq(bankTransfers.id, Number(internalTransferMatch[1])))
+        .limit(1);
+      if (transfer) transfer = { ...transfer, matchedBy: "internal ledger join (exact)" };
+    }
+  }
   if (!transfer && ledger.fromWalletId) {
     /*
      * Fall back to the deterministic `PP-XFER-<id>` shape by matching the wallet and amount.
@@ -644,7 +669,10 @@ export async function traceTransaction(txId: number): Promise<TransactionTrace |
     if (candidates.length) transfer = { ...candidates[0], matchedBy: "wallet+amount (probable)" };
   }
 
-  const keys = correlationKeys({ gatewayReference, bankTransferId: transfer?.id ?? null });
+  const keys = correlationKeys({
+    gatewayReference: transfer?.gatewayReference ?? gatewayReference,
+    bankTransferId: transfer?.id ?? null,
+  });
 
   // ── The card leg, via the hard link ────────────────────────────────────────
   let cardLeg: TransactionTrace["cardLeg"] = null;
@@ -785,6 +813,13 @@ export async function traceTransaction(txId: number): Promise<TransactionTrace |
   const billReconciliation = await buildBillReconciliation(ledger);
 
   const firstWebhook = webhooks[0] as any;
+  const providerEvidence = webhooks.find((row: any) =>
+    isAuthenticatedPsbReversalEvidence({
+      provider: row.provider,
+      eventType: row.eventType,
+      status: row.status,
+    }),
+  ) as any;
 
   /*
    * ── WHOSE SYSTEM HOLDS THIS ────────────────────────────────────────────────
@@ -848,11 +883,12 @@ export async function traceTransaction(txId: number): Promise<TransactionTrace |
       createdAt: ledger.createdAt,
       ledgerStatus: ledger.status,
       direction: ledger.direction,
-      gatewayReference,
+      gatewayReference: transfer?.gatewayReference ?? gatewayReference,
       transferStatus: transfer?.status ?? null,
       transferCreatedAt: transfer?.createdAt ?? null,
       webhookAt: firstWebhook?.processedAt ?? null,
       webhookStatus: firstWebhook?.status ?? null,
+      providerEvidenceAt: providerEvidence?.processedAt ?? null,
       settledAt: (cardLeg?.withdrawal as any)?.confirmedAt ?? transfer?.refundActionedAt ?? null,
     }),
     evidenceGaps: describeEvidenceGaps({

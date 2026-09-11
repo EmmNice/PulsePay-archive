@@ -175,7 +175,6 @@ const dispatch = async (code: string) => {
     destinationAccountNumber: "0123456789",
     destinationAccountName: "JOHN A DOE",
     sourceAccountNumber: "1100000001",
-    idempotencyKey: "PP-XFER-1",
   });
 };
 

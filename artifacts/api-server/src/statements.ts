@@ -559,6 +559,7 @@ export async function assembleStatement(params: {
    * transaction history, so printing them on their own statement discloses nothing new.
    */
   const externalNameByRef = new Map<string, string>();
+  const externalPublicReferenceByRef = new Map<string, string>();
   if (transferIdsOnStatement.length > 0) {
     const CHUNK = 500;
     for (let i = 0; i < transferIdsOnStatement.length; i += CHUNK) {
@@ -568,12 +569,15 @@ export async function assembleStatement(params: {
           id: bankTransfers.id,
           name: bankTransfers.recipientAccountName,
           bank: bankTransfers.recipientBankName,
+          publicReference: bankTransfers.publicReference,
         })
         .from(bankTransfers)
         .where(and(eq(bankTransfers.userId, userId), inArray(bankTransfers.id, slice)));
       for (const t of rows) {
         const label = [t.name, t.bank].filter(Boolean).join(" · ");
-        if (label) externalNameByRef.set(`PP-XFER-${t.id}`, label);
+        const ledgerReference = `PP-XFER-${t.id}`;
+        if (label) externalNameByRef.set(ledgerReference, label);
+        if (t.publicReference) externalPublicReferenceByRef.set(ledgerReference, t.publicReference);
       }
     }
   }
@@ -635,14 +639,21 @@ export async function assembleStatement(params: {
     if (isCredit) credits += amount;
     else debits += amount;
 
+    const bankTransferPublicReference =
+      r.type === "bank_transfer"
+        ? externalPublicReferenceByRef.get(r.gatewayTransactionReference ?? "") ?? null
+        : null;
+
     statementRows.push({
       date: r.createdAt,
       description: describe({
         ...r,
         counterparty: counterpartyFor(r, wallet.id, externalNameByRef, internalNameByWallet),
       }),
-      reference: r.walletTransactionReference ?? null,
-      providerReference: r.gatewayTransactionReference ?? null,
+      reference: bankTransferPublicReference ?? r.walletTransactionReference ?? null,
+      // For bank transfers this column contains PulsePay's private PP-XFER ledger join, not a
+      // provider-minted identifier. Keep it out of the customer statement.
+      providerReference: r.type === "bank_transfer" ? null : r.gatewayTransactionReference ?? null,
       debit: isCredit ? null : amount,
       credit: isCredit ? amount : null,
       fee,

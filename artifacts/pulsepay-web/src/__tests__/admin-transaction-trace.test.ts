@@ -189,7 +189,7 @@ describe("the timeline reads as the five stages, and keeps unknown separate from
     expect(Object.values(STAGE_LABELS)).toEqual([
       "User Initiated",
       "Local Ledger Debited",
-      "Provider API Called",
+      "9PSB Dispatch Evidence",
       "Webhook Received",
       "Final Status Settlement",
     ]);

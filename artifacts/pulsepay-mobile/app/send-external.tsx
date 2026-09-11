@@ -58,7 +58,7 @@ import { useScreenInstance } from '@/hooks/useScreenInstance';
  * the summary they just agreed to, which is the whole point — a full-screen redirect
  * replaced the figures being confirmed with an empty keypad.
  */
-type Step = 'form' | 'success' | 'outcome';
+type Step = 'form' | 'success' | 'pending' | 'outcome';
 
 /**
  * Tap-to-fill transfer amounts.
@@ -576,7 +576,13 @@ function SendExternalScreen() {
        * guarded below: an older build that answers without it must degrade to the plain confirmation,
        * not to a card with holes in it.
        */
-      const sent = await api.post<{ receipt?: TransferReceiptPayload }>(
+      const sent = await api.post<{
+        success?: boolean;
+        accepted?: boolean;
+        status?: 'completed' | 'pending' | 'failed';
+        outcome?: 'completed' | 'pending_confirmation' | 'failed';
+        receipt?: TransferReceiptPayload;
+      }>(
         '/api/transfers/external',
         {
           bankCode,
@@ -603,12 +609,24 @@ function SendExternalScreen() {
         },
         { idempotencyKey: idempotencyKey ?? newIdempotencyKey() },
       );
-      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       setReviewOpen(false);
       if (sent?.receipt) {
         setTransferReceipt(buildTransferReceipt(sent.receipt, receiptOwner, narration));
       }
-      setStep('success');
+      if (sent?.status === 'completed' && sent?.success === true) {
+        void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+        setStep('success');
+      } else if (sent?.status === 'pending' || sent?.outcome === 'pending_confirmation') {
+        // Accepted is not settled. A warning pulse and a locked receipt prevent a second send while
+        // PulsePay confirms the receiving-bank outcome.
+        void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
+        setStep('pending');
+      } else {
+        // A resolved but unrecognised 2xx response is still not evidence of settlement. Keep the
+        // attempted transfer in the no-resubmit pending state rather than manufacturing success.
+        void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
+        setStep('pending');
+      }
     } catch (err: unknown) {
       const view = describeError(err);
 
@@ -1307,6 +1325,24 @@ function SendExternalScreen() {
                 }}
               />
             )}
+          </View>
+        )}
+
+        {step === 'pending' && (
+          <View style={styles.successContainer}>
+            <SuccessHeader
+              tone="pending"
+              title="Being confirmed"
+              subtitle="Your transfer is pending confirmation. Do not send it again — you can follow its status in your activity."
+            />
+            {transferReceipt ? (
+              <>
+                <ReceiptCard ref={receiptRef} data={transferReceipt} />
+                <ViewFullReceipt receipt={transferReceipt} />
+                <ShareReceipt receipt={transferReceipt} variant="link" />
+              </>
+            ) : null}
+            <Button title="Done" onPress={() => router.replace('/(tabs)')} style={{ marginTop: 16 }} />
           </View>
         )}
 

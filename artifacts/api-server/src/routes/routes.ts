@@ -4,7 +4,7 @@ import { createHash, randomBytes, timingSafeEqual, randomInt } from "crypto";
 import path from "path";
 import fs from "fs";
 import { storage, transferLedgerReference, TRANSACTION_PAGE_DEFAULT, TRANSACTION_PAGE_MAX } from "../storage";
-import { generatePublicReference } from "../transfers/publicReference";
+import { generatePublicReference, transferProviderReference } from "../transfers/publicReference";
 import { resolveRecipientBankName } from "../transfers/bankName";
 import { withCounterparties } from "../transactions/counterparty.js";
 import { db, executeRows, pool } from "../db";
@@ -5778,8 +5778,9 @@ export async function registerRoutes(
       // to check monnify.monnifyEnabled, which meant the requery silently
       // no-op'd whenever the active provider wasn't Monnify.
       if (transfers.transferProviderEnabled) {
-        // Deterministic reference lets us requery even if the response was lost on dispatch.
-        const providerRef = t.gatewayReference || `PP-XFER-${t.id}`;
+        // New rows persist the exact opaque correlation before dispatch; rows created before that
+        // rollout safely fall back to the PP-XFER ledger join they originally sent to 9PSB.
+        const providerRef = transferProviderReference(t);
         let providerStatus: string | null = "PENDING";
         let providerReachable = true;
         try {
@@ -11811,6 +11812,9 @@ export async function registerRoutes(
           amount: parsed.toFixed(2),
           narration: narration ?? null,
         },
+        // A definitive refusal has already traversed the debit/reversal money path.
+        // Replaying its 502 is safer than releasing the key and creating another transfer.
+        persistStatuses: [502],
         handler: async () => {
       // Create transfer record + debit wallet atomically (includes token-based fee logic)
       let TRANSFER_FEE = 0;
@@ -11822,6 +11826,7 @@ export async function registerRoutes(
        * reference when a transfer somehow has no `public_reference`. See `customerFacingRef`.
        */
       let ledgerRowReference: string | null = null;
+      const transferReference = generatePublicReference();
       const transfer = await db.transaction(async (tx) => {
         // BINDING limit check — see the internal transfer route for why the
         // middleware pre-flight is not sufficient on its own. The limit applies
@@ -11862,11 +11867,12 @@ export async function registerRoutes(
           narration: narration || "PulsePay Transfer",
           status: "pending",
           /*
-           * The customer-facing reference, generated here so it exists from the moment the
-           * transfer does — the row is what the statement line and the receipt both read from,
-           * and a reference added later would leave early rows without one.
+           * One opaque PulsePay reference, committed before any network call. 9PSB recognises this
+           * exact value as `transaction.reference`, so it is also the reproducible TSQ key if the
+           * dispatch response is lost. `PP-XFER-<id>` remains only the private ledger join below.
            */
-          publicReference: generatePublicReference(),
+          publicReference: transferReference,
+          gatewayReference: transferReference,
         }).returning();
 
         // Module 1: record the margin split on EVERY transfer, including
@@ -11931,7 +11937,6 @@ export async function registerRoutes(
       // `bank_transfers.status` still said `pending`. Statement, admin panel and
       // provider disagreed about the same payment, and the one the customer sees
       // was the one that was wrong.
-      let capturedExternalRef: string | null = null;
       let settled: "completed" | "pending" | "failed" = "pending";
       if (transfers.transferProviderEnabled) {
         try {
@@ -11946,9 +11951,9 @@ export async function registerRoutes(
           if (sourceAccount) {
             const result = await transfers.sendMoney({
               amount: parsed,
-              // Deterministic reference (matches idempotencyKey) so a lost response
-              // can always be reconciled by requerying the provider — never guessed.
-              reference: `PP-XFER-${transfer.id}`,
+              // PulsePay mints this opaque value; 9PSB recognises it as transaction.reference.
+              // It was persisted before this call, so a lost response can be queried safely.
+              reference: transferReference,
               narration: narration || "PulsePay Transfer",
               destinationBankCode: bankCode,
               destinationAccountNumber: accountNumber,
@@ -11965,9 +11970,12 @@ export async function registerRoutes(
                */
               destinationAccountName: accountName,
               sourceAccountNumber: sourceAccount,
-              idempotencyKey: `PP-XFER-${transfer.id}`, // Stable: prevents double-debit on retries
             });
-            capturedExternalRef = result.transactionReference || null;
+            /*
+             * The send adapter does not pretend our submitted correlation was returned by 9PSB.
+             * `gateway_reference` already holds the submitted TSQ key; a genuinely provider-minted
+             * response identifier would need its own field rather than overwriting that key.
+             */
             /*
              * Honour a CONFIRMED failure as a failure.
              *
@@ -12018,7 +12026,7 @@ export async function registerRoutes(
               );
             } else {
               settled = result.status === "SUCCESS" ? "completed" : "pending";
-              await storage.updateBankTransferStatus(transfer.id, settled, result.transactionReference ?? undefined);
+              await storage.updateBankTransferStatus(transfer.id, settled, transferReference);
             }
           } else {
             /*
@@ -12098,7 +12106,7 @@ export async function registerRoutes(
           if (transfers.isRefusedBeforeDispatch(mErr)) {
             let verdict: Awaited<ReturnType<typeof transfers.getDisbursementStatus>> | null = null;
             try {
-              verdict = await transfers.getDisbursementStatus(`PP-XFER-${transfer.id}`);
+              verdict = await transfers.getDisbursementStatus(transferProviderReference(transfer));
             } catch (qErr: any) {
               console.error(`[Transfer] Post-refusal TSQ failed for transfer ${transfer.id}:`, qErr?.message);
             }
@@ -12146,7 +12154,8 @@ export async function registerRoutes(
       } else if (!isProductionEnv) {
         // Local development only: no provider credentials, so complete locally
         // with a clearly-marked synthetic reference.
-        capturedExternalRef = `PP-EXT-${new Date().getFullYear()}-${randomBytes(8).toString("hex").toUpperCase()}`;
+        // Local development still completes without a live provider, but the row keeps the same
+        // opaque reference shape as production so customer and reconciliation surfaces do not fork.
         settled = "completed";
         await storage.updateBankTransferStatus(transfer.id, "completed");
       } else {
@@ -12251,32 +12260,13 @@ export async function registerRoutes(
         .onConflictDoUpdate({ target: [savedBeneficiaries.userId, savedBeneficiaries.accountNumber], set: { accountName, bankCode: bankCode || "external", bankName, transferType: "external", lastUsedAt: new Date(), useCount: sql`${savedBeneficiaries.useCount} + 1` } })
         .catch(() => {});
 
-      const externalRef = capturedExternalRef ?? `PP-XFER-${transfer.id}`;
-
       /*
        * ── THE REFERENCE THE CUSTOMER IS SHOWN ─────────────────────────────────
        *
-       * `externalRef` is the wrong thing to put on a receipt, and this is the leak #493 was
-       * supposed to close. It falls back to `PP-XFER-<bank_transfers.id>` whenever the provider
-       * returns no reference of its own — which is every transfer 9PSB does not acknowledge — so
-       * the success screen printed `PP-XFER-6`, disclosing PulsePay's cumulative transfer count to
-       * the customer, and to the recipient's bank when it travels as the narration reference.
-       *
-       * #493 added `public_reference` and rewrote it into the transactions LIST response, so the
-       * detail screen already showed the right value. The receipt block built its own
-       * `reference: externalRef` and was missed — which is why one transfer showed `PP-XFER-6` on
-       * the success screen and `PP0BJDQ7JYRDRX` on the detail screen. One transfer must have one
-       * customer-facing reference, or the customer quoting it to support is quoting something
-       * support cannot find.
-       *
-       * `externalRef` is NOT removed: it stays the provider correlation key for requery and
-       * settlement, which is the job it is good at. It is simply no longer the thing shown to a
-       * person.
-       *
-       * The fallback chain is deliberate and ends at the ledger row's UUID rather than at
-       * `PP-XFER-<id>`: a random UUID is useless to a customer but discloses nothing, whereas the
-       * sequential id is exactly what must not be shown. A missing public reference is a defect to
-       * find in the logs, not a reason to reintroduce the leak.
+       * The receipt uses the same opaque PulsePay reference that 9PSB recognises for dispatch and
+       * requery. The fallback ends at the ledger row's random UUID rather than the private
+       * `PP-XFER-<id>` join: a missing public reference is a defect to surface, not a reason to
+       * disclose a database sequence.
        */
       const customerFacingRef =
         transfer.publicReference ?? ledgerRowReference ?? null;
@@ -12291,16 +12281,23 @@ export async function registerRoutes(
              * customer "Transfer initiated — we are confirming it with the receiving
              * bank". There was nothing to confirm and nobody to confirm it with.
              *
-             * 502 because the failure is upstream of us and is not the caller's
-             * mistake: the request was valid, the provider refused it. `pending`
-             * stays 200 — the money has left the wallet and the outcome is genuinely
-             * still open, which is what that response says.
+             * 502 means a definitive upstream failure, 200 means confirmed completion, and 202
+             * means PulsePay accepted the transfer but the receiving-bank outcome is still open.
+             * The 202 is intentionally below 400 so the idempotency response remains durable; it
+             * is intentionally not `success: true`, so clients cannot turn acceptance into settlement.
              */
-            status: settled === "failed" ? 502 : 200,
+            status: settled === "failed" ? 502 : settled === "pending" ? 202 : 200,
             body: {
-              success: settled !== "failed",
+              success: settled === "completed",
               transferId: transfer.id,
               status: settled,
+              outcome:
+                settled === "completed"
+                  ? "completed"
+                  : settled === "pending"
+                    ? "pending_confirmation"
+                    : "failed",
+              ...(settled === "pending" ? { accepted: true } : {}),
               ...(settled === "failed" ? { code: "TRANSFER_NOT_SENT" } : {}),
               // "Initiated" is accurate for both outcomes and does not overclaim:
               // the funds have left the wallet either way, but only `completed`
@@ -25967,8 +25964,8 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
    * A bank transfer must never sit "pending" forever. Every five minutes the transfers stuck
    * pending are settled the bank-standard way:
    *
-   *   - Ask the provider for the real outcome, using the deterministic `PP-XFER-<id>` reference,
-   *     so even a response that was lost at dispatch can still be resolved.
+   *   - Ask the provider for the real outcome using the persisted transaction reference (with a
+   *     `PP-XFER-<id>` fallback only for rows created before opaque correlations were stored),
    *       SUCCESS           → mark completed.
    *       FAILED / REVERSED → mark failed AND return the money (amount + fee) to the wallet.
    *   - No provider configured at all, past the hard-fail window → the payout cannot have been
@@ -26005,12 +26002,9 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
           const ageMin = (Date.now() - new Date(t.createdAt ?? Date.now()).getTime()) / 60000;
           try {
             if (transfers.transferProviderEnabled) {
-              // Always ask the provider for the real outcome. The dispatch reference is
-              // deterministic (`PP-XFER-<id>`), so even if the response was lost when the
-              // transfer was created, we can still requery it. We ONLY refund when the
-              // provider explicitly says FAILED/REVERSED — never on a guess — because the
-              // money may still be settling.
-              const providerRef = t.gatewayReference || `PP-XFER-${t.id}`;
+              // New rows persist the opaque 9PSB transaction.reference before dispatch. Legacy
+              // rows without one fall back to the PP-XFER value they originally sent.
+              const providerRef = transferProviderReference(t);
               let providerStatus = "PENDING";
               let providerEvidence = "";
               try {

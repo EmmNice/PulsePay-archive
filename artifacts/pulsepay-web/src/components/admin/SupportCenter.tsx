@@ -585,7 +585,11 @@ function TicketWorkspace({
                   }
                 />
                 <Row label="Other party" value={ticket.transactionCounterparty} />
-                <Row label="Provider ref" value={ticket.transactionProviderRef} mono />
+                <Row
+                  label="Reference submitted to 9PSB"
+                  value={linkedTransaction?.providerReference ?? ticket.transactionProviderRef}
+                  mono
+                />
               </dl>
 
               {/*

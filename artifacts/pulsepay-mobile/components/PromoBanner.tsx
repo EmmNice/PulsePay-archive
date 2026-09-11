@@ -1,5 +1,6 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React from 'react';
 import { Linking, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { Feather } from '@expo/vector-icons';
 import { router } from 'expo-router';
 import { resolveBannerDestination } from '@/lib/bannerDestinations';
 import { bannerQuerySpec } from '@/lib/dashboardQueries';
@@ -16,10 +17,10 @@ import { api } from '@/lib/api';
  * called the endpoint at all, so every banner the team posted was invisible to
  * app users — which is exactly what was reported.
  *
- * Mirrors web's behaviour: image banners render the artwork as uploaded with a
- * text scrim over the bottom, text-only banners render on the admin-chosen
- * background colour, several banners auto-rotate every 4 seconds, and dots
- * appear only when there is more than one.
+ * Mirrors web's banner presentation: image banners render the artwork as uploaded with a
+ * text scrim over the bottom, and text-only banners render on the admin-chosen
+ * background colour. Home never rotates campaigns automatically: when several
+ * are active, customers move between them only through the explicit controls.
  *
  * Artwork and colours are ADMIN-OWNED: rendered exactly as configured, never
  * recoloured or substituted by the app. That is deliberate — a marketing asset
@@ -41,17 +42,12 @@ interface AppBanner {
   ctaDestination?: string | null;
 }
 
-const ROTATE_MS = 4000;
-
 /*
  * Memoised.
  *
  * `babel-plugin-react-compiler` is a devDependency but is NOT enabled in `babel.config.js`
- * (the preset list is just `babel-preset-expo`), so nothing memoises automatically and the
- * whole app had zero `React.memo` in it. This component holds a 4-second rotation interval and
- * an `expo-image`; re-rendering it on every dashboard state change — of which there are now
- * several per second while queries settle — restarts nothing but does real reconciliation work
- * during the launch animation.
+ * (the preset list is just `babel-preset-expo`), so nothing memoises automatically.
+ * Banner artwork still avoids reconciliation on unrelated dashboard updates.
  *
  * Its props are a single optional string, so the default shallow comparison is exactly right.
  */
@@ -66,9 +62,6 @@ export const PromoBanner = React.memo(function PromoBanner({
    */
   placement = 'home',
 }: { placement?: 'home' | 'support' } = {}) {
-  const [current, setCurrent] = useState(0);
-  const timer = useRef<ReturnType<typeof setInterval> | null>(null);
-
   /*
    * `retry: false` and a silent failure: a marketing banner is the least
    * important thing on this screen. If the endpoint is unreachable the section
@@ -92,24 +85,15 @@ export const PromoBanner = React.memo(function PromoBanner({
     queryFn: () => api.get<AppBanner[]>(spec.path),
     staleTime: spec.staleTime,
     retry: spec.retry,
+    refetchInterval: false,
   });
 
+  const [current, setCurrent] = React.useState(0);
   const banners = data ?? [];
-  const count = banners.length;
-
-  useEffect(() => {
-    if (timer.current) clearInterval(timer.current);
-    if (count > 1) {
-      timer.current = setInterval(() => setCurrent((c) => (c + 1) % count), ROTATE_MS);
-    }
-    return () => {
-      if (timer.current) clearInterval(timer.current);
-    };
-  }, [count]);
-
-  // Guard the index as well as the count: a banner being deactivated in admin
-  // shrinks the list under us, and `current` could otherwise point past the end.
-  const banner = count > 0 ? banners[current % count] : undefined;
+  // Derive a clamped index rather than changing it from an effect. This keeps
+  // campaign changes passive and prevents any data refresh from looking like rotation.
+  const currentIndex = banners.length > 0 ? Math.min(current, banners.length - 1) : 0;
+  const banner = banners[currentIndex];
 
   /*
    * ── The worst layout shift on the dashboard ────────────────────────────────
@@ -202,7 +186,8 @@ export const PromoBanner = React.memo(function PromoBanner({
     : {};
 
   return (
-    <Wrapper style={styles.frame} {...wrapperProps}>
+    <View style={styles.frame}>
+      <Wrapper style={styles.bannerSurface} {...wrapperProps}>
       {banner.imageUrl ? (
         <View>
           <Image
@@ -234,23 +219,70 @@ export const PromoBanner = React.memo(function PromoBanner({
           ) : null}
         </View>
       )}
-
-      {count > 1 && (
-        <View style={styles.dots} pointerEvents="none">
-          {banners.map((b, i) => (
-            /* Fixed white rather than a theme token: these sit on top of
-               arbitrary admin artwork, and a themed colour disappears against
-               darker images. Same reasoning as web's note on its own dots. */
-            <View key={b.id} style={[styles.dot, i === current % count ? styles.dotActive : styles.dotIdle]} />
-          ))}
+      </Wrapper>
+      {banners.length > 1 ? (
+        <View
+          style={styles.navigation}
+          accessibilityLabel={`Promotion ${currentIndex + 1} of ${banners.length}`}
+        >
+          <TouchableOpacity
+            style={styles.navigationButton}
+            onPress={() => setCurrent((currentIndex - 1 + banners.length) % banners.length)}
+            accessibilityRole="button"
+            accessibilityLabel="Previous promotion"
+            hitSlop={10}
+            testID="promo-banner-previous"
+          >
+            <Feather name="chevron-left" size={18} color="#FFFFFF" />
+          </TouchableOpacity>
+          <Text style={styles.navigationPosition} accessibilityLiveRegion="polite">
+            {currentIndex + 1} of {banners.length}
+          </Text>
+          <TouchableOpacity
+            style={styles.navigationButton}
+            onPress={() => setCurrent((currentIndex + 1) % banners.length)}
+            accessibilityRole="button"
+            accessibilityLabel="Next promotion"
+            hitSlop={10}
+            testID="promo-banner-next"
+          >
+            <Feather name="chevron-right" size={18} color="#FFFFFF" />
+          </TouchableOpacity>
         </View>
-      )}
-    </Wrapper>
+      ) : null}
+    </View>
   );
 });
 
 const styles = StyleSheet.create({
   frame: { borderRadius: 18, overflow: 'hidden', position: 'relative' },
+  bannerSurface: { width: '100%' },
+  navigation: {
+    position: 'absolute',
+    top: 8,
+    right: 8,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 4,
+    paddingVertical: 3,
+    borderRadius: 16,
+    backgroundColor: 'rgba(0,0,0,0.58)',
+  },
+  navigationButton: {
+    width: 28,
+    height: 28,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: 14,
+  },
+  navigationPosition: {
+    minWidth: 34,
+    textAlign: 'center',
+    fontFamily: 'PlusJakartaSans_700Bold',
+    fontSize: 10,
+    color: '#FFFFFF',
+  },
   image: { width: '100%', height: 150 },
   /*
    * The slot held open while we do not yet know whether there is a campaign. Exactly
@@ -295,16 +327,4 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(255,255,255,0.22)',
   },
   plainCtaText: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 12 },
-  dots: {
-    position: 'absolute',
-    bottom: 8,
-    left: 0,
-    right: 0,
-    flexDirection: 'row',
-    justifyContent: 'center',
-    gap: 6,
-  },
-  dot: { height: 6, borderRadius: 3 },
-  dotActive: { width: 16, backgroundColor: '#FFFFFF' },
-  dotIdle: { width: 6, backgroundColor: 'rgba(255,255,255,0.55)' },
 });
