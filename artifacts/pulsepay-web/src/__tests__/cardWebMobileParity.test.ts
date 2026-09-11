@@ -86,41 +86,100 @@ describe("the Mastercard geometry agrees, and is correct", () => {
   });
 });
 
-describe("the Visa letterforms are the same paths", () => {
+describe("the scheme marks are the same artwork on both platforms", () => {
   /*
-   * Compared literally. Two hand-authored wordmarks that merely look similar is how
-   * the same account ends up looking like two different products, which is the drift
-   * `CardItem.tsx`'s own header says it was written to stop.
+   * This used to compare FOUR hand-plotted glyph paths, matched by their leading
+   * coordinates (`M10 6`, `M63 6`, …). That was the right test for what existed: two
+   * hand-authored wordmarks that merely look similar is how one account comes to look
+   * like two different products.
+   *
+   * There is now one path, and it is not hand-authored — it is the real Visa wordmark
+   * from `aaronfagan/svg-credit-card-payment-icons` (Apache-2.0). So the assertion gets
+   * stronger rather than weaker: instead of four silhouettes agreeing with each other,
+   * both platforms must carry the SAME single path, byte for byte, with no interpretation
+   * on either side.
    */
-  const paths = (src: string) =>
-    [...src.matchAll(/d="(M(?:10 6|63 6|104 7\.5|124 6)[^"]*)"/g)].map((m) =>
-      m[1].replace(/\s+/g, " ").trim(),
-    );
+  const wordmark = (src: string): string | null => {
+    const at = src.indexOf("VISA_WORDMARK_PATH =");
+    if (at === -1) return null;
+    const decl = src.slice(at, src.indexOf(";", at));
+    // The constant is a concatenation of quoted chunks; rejoin them and drop the seams.
+    const chunks = [...decl.matchAll(/["']([^"']*)["']/g)].map((m) => m[1]);
+    return chunks.length ? chunks.join("").replace(/\s+/g, " ").trim() : null;
+  };
 
-  it("finds all four glyphs on each platform", () => {
-    expect(paths(web)).toHaveLength(4);
-    expect(paths(mobile)).toHaveLength(4);
+  it("both platforms declare the wordmark as one extracted path", () => {
+    expect(wordmark(web), "web must use the real artwork, not plotted glyphs").toBeTruthy();
+    expect(wordmark(mobile), "mobile must use the real artwork too").toBeTruthy();
   });
 
-  it("the glyph paths are identical", () => {
-    expect(paths(web)).toEqual(paths(mobile));
+  it("the path is byte-identical across the two apps", () => {
+    expect(wordmark(web)).toEqual(wordmark(mobile));
+  });
+
+  it("the path is the extracted artwork and not a redraw", () => {
+    /*
+     * Spot-checks against the source file rather than a length check: the first and last
+     * commands, and the `A` counter's subpath. A redraw would not reproduce these
+     * coordinates, and a truncated copy-paste would not end where the source ends.
+     */
+    const w = wordmark(web)!;
+    expect(w.startsWith("M489.823 143.111")).toBe(true);
+    expect(w.endsWith("M638.848 202.356L655.473 280.061H610.935L638.848 202.356Z")).toBe(true);
+    // Four ZM/Z-separated contours: the S, the V, the I and the A-with-its-counter.
+    expect(w.match(/Z/g)!.length).toBeGreaterThanOrEqual(5);
   });
 
   it("both crop the viewBox to the ink", () => {
-    // Untrimmed, the ink starts at x=10 and ends at x=132, so the mark sits visibly
-    // off-centre in its slot.
-    expect(web).toMatch(/viewBox="8 3 124 40"/);
-    expect(mobile).toMatch(/viewBox="8 3 124 40"/);
+    /*
+     * The source plate is 780×500 and mostly Visa blue; the wordmark occupies
+     * x 60.2→719.8, y 143.1→356.9. Untrimmed, the mark renders small and off-centre in
+     * its slot — the same defect the old `8 3 124 40` crop existed to fix, one plate on.
+     */
+    expect(web).toMatch(/viewBox="60 143 660 214"/);
+    expect(mobile).toMatch(/viewBox="60 143 660 214"/);
   });
 
   it("punches the A counter with evenodd on both", () => {
     /*
      * Under the default nonzero rule the hole only appears if the inner contour winds
-     * opposite to the outer one — a silent dependency on the order the points were
-     * typed. Without it the A is a solid blob.
+     * opposite to the outer one — a silent dependency on the source's point order.
+     * Without it the A is a solid blob.
      */
     expect(web).toMatch(/fillRule="evenodd"/);
     expect(mobile).toMatch(/fillRule="evenodd"/);
+  });
+
+  it("Verve gets the same measured lockup on both, not a text fallback", () => {
+    /*
+     * Every naira card is a Verve card, so the text fallback was the branding on the
+     * default product rather than a fallback. The numbers below are measured off the
+     * reference artwork (panel 2.564:1; disc at 22.82% × 47.8%, radius 36.73% of height),
+     * and they are pinned on BOTH platforms because a lockup that differs between the two
+     * apps is the drift this file exists to catch.
+     */
+    for (const [name, src] of [["web", web], ["mobile", mobile]] as const) {
+      expect(src, `${name} renders a Verve lockup`).toMatch(/Verve(Logo|Mark)/);
+      expect(src, `${name} uses the sampled navy`).toContain("#00425F");
+      expect(src, `${name} uses the sampled red`).toContain("#EE312A");
+      expect(src, `${name} keeps the measured panel ratio`).toContain("2.564");
+      expect(src, `${name} keeps the measured disc centre`).toContain("0.2282");
+      expect(src, `${name} keeps the measured disc radius`).toContain("0.3673");
+    }
+  });
+
+  it("gives the three marks comparable visual weight", () => {
+    /*
+     * The report was that Mastercard looked finished and the others did not, and the
+     * mechanism was sizing: the marks had been WIDTH-matched, which is wrong when one is a
+     * symbol with a wordmark stacked under it (~32pt tall) and another is a single line of
+     * type (~12pt at width 38). Pinned as numbers because that is what the requirement is.
+     */
+    for (const [name, src] of [["web", web], ["mobile", mobile]] as const) {
+      expect(src, `${name} sizes Mastercard at 24`).toMatch(/Mastercard(Logo|Mark) size=\{24\}/);
+      expect(src, `${name} sizes Visa at 48, not 38`).toMatch(/Visa(Logo|Mark) width=\{48\}/);
+      expect(src, `${name} sizes Verve at 26`).toMatch(/Verve(Logo|Mark) height=\{26\}/);
+    }
   });
 });
 

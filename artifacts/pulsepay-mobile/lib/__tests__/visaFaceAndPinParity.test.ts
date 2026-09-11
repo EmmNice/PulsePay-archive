@@ -315,8 +315,39 @@ describe('a Visa card has its own face', () => {
   it('keeps the white Visa mark bottom-right and the watermark behind it', () => {
     // Both already existed; asserted so the new face cannot be shipped without them.
     expect(CARD).toContain("network === 'VISA'");
-    expect(CARD).toMatch(/<VisaMark width=\{38\} \/>/);
+    /*
+     * 48, not 38. The two marks used to be width-matched, which is the wrong axis: the
+     * Mastercard mark is a symbol with a wordmark stacked under it (~32pt tall) and Visa is
+     * a single line of type, so equal widths made Visa half the visual weight. The size is
+     * pinned rather than left loose because "all three marks look like the same product"
+     * is the requirement, and it is a requirement about numbers.
+     */
+    expect(CARD).toMatch(/<VisaMark width=\{48\} \/>/);
     expect(CARD).toContain('PulsePayMarkWhite');
+  });
+
+  it('gives Verve its own lockup rather than the text fallback', () => {
+    /*
+     * Every naira card is a Verve card, so the text fallback — the word VERVE in the app's
+     * UI font — was not a fallback in practice, it was the branding on the default product.
+     */
+    expect(CARD).toContain("network === 'VERVE'");
+    expect(CARD).toMatch(/<VerveMark height=\{26\} \/>/);
+    // The measured brand colours, so a later "tidy the palette" cannot quietly recolour a
+    // scheme mark: a wrong colour on a card face is a false claim about the instrument.
+    expect(CARD).toContain('#00425F');
+    expect(CARD).toContain('#EE312A');
+    // Set in a real typeface, not hand-plotted glyphs — see the VerveMark note.
+    expect(CARD).toContain('PlusJakartaSans_800ExtraBold');
+  });
+
+  it('registers the ExtraBold face the Verve wordmark needs', () => {
+    /*
+     * A missing font does not throw in React Native — it silently substitutes, and the mark
+     * would ship in the wrong weight looking like a lookalike of itself.
+     */
+    const layout = code('app', '_layout.tsx');
+    expect(layout).toContain('PlusJakartaSans_800ExtraBold');
   });
 
   it('passes the real card type in, not a hardcoded network', () => {
