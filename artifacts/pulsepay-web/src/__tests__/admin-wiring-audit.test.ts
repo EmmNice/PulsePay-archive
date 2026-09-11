@@ -216,7 +216,9 @@ const OPS_ONLY: Record<string, string> = {
   "/api/admin/integrations/status": "provider health screen not built yet",
   "/api/admin/referrals/summary": "referral tab shows the list, not the roll-up",
   "/api/admin/support/attachments/:id": "served directly to the browser, not fetched",
-  "/api/admin/support/tickets/:reference/link-customer": "not surfaced in the case view yet",
+  // link-customer is NO LONGER LISTED: `SupportCenter` now offers it on any case that arrived from
+  // the public form, which is the whole reason the endpoint existed. Leaving the entry would fail
+  // the staleness check below.
   "/api/admin/support/tickets/:reference/priority": "not surfaced in the case view yet",
   "/api/admin/cards/pci-status": "card ops screen not built yet",
   "/api/admin/cards/sync-health": "card ops screen not built yet",
