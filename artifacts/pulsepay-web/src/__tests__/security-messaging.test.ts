@@ -82,8 +82,14 @@ const SERVER_MESSAGES: Record<string, string> = {
   WITHDRAWAL_ALREADY_PENDING:
     "A withdrawal from this card is still being confirmed. Wait for it to complete before starting another.",
   // cards/withdrawal.ts — ISSUER_INDETERMINATE, surfaced as WITHDRAWAL_UNDER_REVIEW by routes.ts
+  /*
+   * Synced to `cards/withdrawal.ts:476`, which says "yet" rather than "with the card issuer".
+   * The fixture had drifted from the server it exists to mirror, so it was asserting the length
+   * of a sentence no customer could receive — and it preserved, in the one file whose job is to
+   * pin customer copy, the third-party phrasing the server had already dropped.
+   */
   WITHDRAWAL_UNDER_REVIEW:
-    "We could not confirm this withdrawal with the card issuer. It is under review and your balance will be corrected automatically — please do not retry.",
+    "We could not confirm this withdrawal yet. It is under review and your balance will be corrected automatically — please do not retry.",
   // cards/withdrawal.ts — the conversion fee would consume the proceeds
   PROCEEDS_TOO_SMALL: "This amount is too small to withdraw — the conversion fee would consume it.",
   // cards/withdrawal.ts — the longer of the two branches

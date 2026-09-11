@@ -98,7 +98,13 @@ export const STEP_LABELS: Record<CustomerTicketStep, string> = {
   submitted: 'Submitted',
   under_review: 'Under Review',
   waiting_for_you: 'Waiting for You',
-  checking_provider: 'Checking With Provider',
+  /*
+   * Not "Checking With Provider". The step key keeps its internal name — renaming it would touch
+   * the server contract for no customer benefit — but the customer reads that PulsePay is
+   * checking, not that PulsePay is asking somebody else. Mirrors `customerFacing()` in
+   * `support/status.ts`, which these labels are required to stay in step with.
+   */
+  checking_provider: 'Being Checked',
   escalated: 'Escalated',
   resolved: 'Resolved',
   declined: 'Declined',
@@ -167,9 +173,9 @@ const IN_REVIEW_STEPS: ReadonlySet<CustomerTicketStep> = new Set<CustomerTicketS
  * The case tracker state.
  *
  * The interim states collapse onto the review dot (see `IN_REVIEW_STEPS`), and the
- * dot's label shows which party we're waiting on, so a customer whose case is with
- * the payment partner sees "Checking With Provider" on the middle step rather than
- * a bare "Under Review". A finished case (resolved OR declined) reads as fully
+ * dot's label says what stage the case is at, so a customer whose transaction is being
+ * verified sees "Being Checked" on the middle step rather than a bare "Under Review"
+ * — without being told whose desk it is sitting on. A finished case (resolved OR declined) reads as fully
  * complete — every dot done — because showing the last dot as "active" implied work
  * still in progress on a case nobody is working. A declined case shows its final
  * dot as "Declined" rather than "Resolved".

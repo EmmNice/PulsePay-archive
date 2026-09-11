@@ -348,11 +348,23 @@ function CardDetailScreen() {
       if (result?.code === 'FUNDING_CONFIRMING') {
         setDialog({
           tone: 'info',
-          title: 'Funding Processing',
+          title: 'Funding in progress',
+          /*
+           * PulsePay's own voice. This said "is being confirmed with your card issuer", which
+           * told the customer that their money was somewhere else, waiting on somebody else's
+           * decision. No tier-one bank writes that: the customer banks with PulsePay, and who
+           * PulsePay banks with is not their business. The status is stated, and it is PulsePay's
+           * status to state.
+           *
+           * The notification promise stays — and is now actually kept. It was a promise nothing
+           * in the server delivered: the reconciler settled these rows silently and the
+           * settlement webhook only announces DEBITs. `fundingReconciler` now notifies on the
+           * SETTLE_SUCCESS transition, so this sentence is true for the first time.
+           */
           message:
-            `Your ${formatCardAmount(fundNgn, 'NGN')} funding is being confirmed with your card ` +
-            'issuer. Your card balance will update once confirmed — please do not repeat this ' +
-            'funding. You will receive a notification when it completes.',
+            `Your ${formatCardAmount(fundNgn, 'NGN')} funding is being processed. Your card ` +
+            'balance will update shortly — please do not repeat this funding. You will receive ' +
+            'a notification once it completes.',
           actions: [{ label: 'Done' }],
         });
         return;
@@ -1326,8 +1338,8 @@ function CardDetailScreen() {
                     )}
                     {reveal.cvvAvailable === false && (
                       <Text style={[styles.revealNote, { color: colors.mutedForeground }]}>
-                        Your card issuer did not return a CVV for this card. Contact support if you
-                        need it for a payment.
+                        No CVV is available for this card. Contact support if you need it for a
+                        payment.
                       </Text>
                     )}
                     {reveal.billingAddress && (

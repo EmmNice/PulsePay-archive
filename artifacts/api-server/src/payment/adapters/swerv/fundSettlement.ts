@@ -228,3 +228,169 @@ export class SwervFundNotSettledError extends Error {
 export function fundingDefinitelyFailed(err: unknown): boolean {
   return err instanceof SwervFundNotSettledError && err.isDefiniteFailure;
 }
+
+
+/* ─────────────────────────────────────────────────────────────────────────────
+ * Confirming a PROCESSING funding against the issuer's own card ledger
+ * ────────────────────────────────────────────────────────────────────────────*/
+
+/**
+ * The defect this half exists to close: **a funding never reported success.**
+ *
+ * Everything above is about reading ONE response. It is right, and it has an operational
+ * consequence nobody wrote down: `COMPLETED` is not what the fund call actually returns.
+ * PROVIDER VERIFIED 2026-09-09, and quoted verbatim in `FundSettlement` above —
+ * `POST /cards/{id}/fund` answers `{"message":"Card funding is processing", …
+ * "status":"PROCESSING"}`, for BOTH currencies, and *then* the balance moves within seconds.
+ *
+ * So `classifyFundResponse` returned `indeterminate` on every top-up, the route took its 202
+ * branch on every top-up, and the customer was told "we are still confirming this" on every
+ * top-up — including the overwhelming majority that had already succeeded. The plain-success
+ * branch, the funded email and the receipt were dead code in production. A customer of this
+ * platform had literally never seen a card funding confirmed.
+ *
+ * ## Why the fix is NOT to add PROCESSING to the settled set
+ *
+ * That is the obvious one-line change and it would reintroduce the exact defect this module was
+ * written to stop. `settled` authorises the route to create card balance in PulsePay's books.
+ * `PROCESSING` is the issuer saying "I have not decided yet" — crediting on it means crediting a
+ * funding that may still fail, which is phantom money, spendable before anybody notices. The
+ * header above spends four paragraphs on why an unproven status may not create balance, and
+ * that reasoning does not stop being true because the unproven status turns out to be the
+ * common one.
+ *
+ * ## What is done instead: prove it, then settle
+ *
+ * A `PROCESSING` response carries `transaction.id` and `transaction.reference`. Those make the
+ * funding **findable** in the issuer's own card ledger (`GET /cards/{id}/transactions`), which
+ * is the same evidence `cards/fundingReconciler.ts` already relies on to settle these rows two
+ * minutes later. This moves that read forward to while the customer is still watching:
+ *
+ *   · Find a ledger record whose id or reference matches the one the fund call returned.
+ *   · If its status is terminal-success, the funding is PROVEN and settles — with the
+ *     confirmed status recorded, not the `PROCESSING` we were originally handed.
+ *   · Anything else stays indeterminate and takes the 202 path exactly as before.
+ *
+ * The safety property is unchanged: PulsePay still only creates card balance against a status
+ * the issuer has committed to. It is simply obtained from a second read rather than assumed
+ * from the first.
+ *
+ * ## Two rules that make this safe rather than merely convenient
+ *
+ * **1. An identifier match is mandatory.** Never amount-and-time. Two ₦1,000 top-ups a minute
+ * apart are indistinguishable by amount, and matching one against the other's ledger row would
+ * settle a funding that had not happened using the evidence of one that had. This is the same
+ * rule `decideFundingAction` enforces with `matchedOnProviderIdentifier`, for the same reason.
+ * No identifier in the fund response ⇒ no confirmation attempt at all.
+ *
+ * **2. A confirmation may only ever turn indeterminate into SUCCESS — never into failure.**
+ * Seeing `DECLINED` in the ledger looks like grounds to refund, and it is not: refunding is the
+ * dangerous direction, and a refund decision belongs to the reconciler, which has a grace
+ * period, a retry budget and — for `FLAG_FOR_REFUND` — a human. So a refusal found here is
+ * reported as "not confirmed" and left to that path. This function can move money in one
+ * direction only, and that direction is the one where the issuer has already been paid.
+ */
+
+/**
+ * Ledger statuses that PROVE a funding applied.
+ *
+ * Wider than `SWERV_FUND_SETTLED_STATUS` by exactly two members, and the difference is the
+ * question being asked, not a relaxation of the standard:
+ *
+ *   · `SWERV_FUND_SETTLED_STATUS` answers "may I credit on the strength of this fund
+ *     response alone?" — one value, because the response is a single unverified claim.
+ *   · This set answers "does the issuer's settled ledger show this funding as done?" — where
+ *     the record has already been located by identifier, and the vocabulary is the issuer's
+ *     own for a finished transaction.
+ *
+ * These are the same three values `classifyProviderFundingRecord` in `cards/fundingVerdict.ts`
+ * treats as SUCCESS when the reconciler reads this identical ledger. Deliberately identical:
+ * the in-request confirmation and the two-minute sweep must not be able to disagree about
+ * whether the same record means the same thing.
+ */
+export const SWERV_FUND_LEDGER_CONFIRMED_STATUSES: ReadonlySet<string> = new Set([
+  "COMPLETED",
+  "SUCCESS",
+  "APPROVED",
+]);
+
+/** The outcome of looking for a funding in the issuer's card ledger. */
+export type LedgerConfirmation =
+  | {
+      kind: "confirmed";
+      /** The status the LEDGER reported — the proof — not the `PROCESSING` we started from. */
+      providerStatus: string;
+    }
+  | {
+      kind: "not-confirmed";
+      /** Why, in words fit for a log line and an audit trail. */
+      reason: string;
+    };
+
+/** A ledger row, reduced to the fields this decision may rest on. */
+export interface LedgerRecord {
+  id?: string | null;
+  reference?: string | null;
+  status?: string | null;
+}
+
+/**
+ * Look for a funding in a page of the issuer's card ledger.
+ *
+ * Pure, so the rules above are testable without a provider: the caller does the I/O and hands
+ * over what it found, exactly as `classifyProviderFundingRecord` is arranged.
+ *
+ * `identifiers` are the values the fund response returned. An empty list is not an error and
+ * not a failure — it is a case where no honest answer is available, and it is reported as such.
+ */
+export function confirmFundingInLedger(
+  records: readonly LedgerRecord[],
+  identifiers: readonly (string | null | undefined)[],
+): LedgerConfirmation {
+  const keys = identifiers.filter((v): v is string => typeof v === "string" && v.trim() !== "");
+  if (keys.length === 0) {
+    return {
+      kind: "not-confirmed",
+      reason: "the funding response carried no identifier, so its ledger record cannot be located",
+    };
+  }
+
+  const match = records.find((r) => {
+    /*
+     * Both fields, because the two sides of this comparison are minted independently. The fund
+     * response's `transaction.id` is a `txn_…` and its `reference` a `ref_…`; a ledger row may
+     * be keyed by either. `swervWebhook`'s dedupe was broken for months by checking only one of
+     * the pair — see its `dedupeKeys` note — and this is the same trap.
+     */
+    const candidates = [r?.id, r?.reference]
+      .filter((v): v is string => typeof v === "string" && v.trim() !== "")
+      .map((v) => v.trim());
+    return candidates.some((c) => keys.includes(c));
+  });
+
+  if (!match) {
+    return {
+      kind: "not-confirmed",
+      reason: `no ledger record matches ${keys.join(" or ")} yet`,
+    };
+  }
+
+  const status = String(match.status ?? "").trim().toUpperCase();
+  if (status === "") {
+    return { kind: "not-confirmed", reason: "the matching ledger record carried no status" };
+  }
+  if (SWERV_FUND_LEDGER_CONFIRMED_STATUSES.has(status)) {
+    return { kind: "confirmed", providerStatus: status };
+  }
+
+  /*
+   * Includes DECLINED, FAILED and REVERSED. Rule 2: a refusal seen here is NOT converted into a
+   * definite failure, because that would authorise an automatic refund from inside a request.
+   * It is named in the reason so the 202's reconciliation row records what was seen, and the
+   * refund decision stays with the reconciler and its human.
+   */
+  return {
+    kind: "not-confirmed",
+    reason: `the matching ledger record reports ${status}, which is not a confirmed settlement`,
+  };
+}

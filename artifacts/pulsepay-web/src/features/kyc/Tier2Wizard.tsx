@@ -468,8 +468,8 @@ export function Tier2Wizard({
               data-testid="input-postal-code"
             />
             <p className="text-xs text-muted-foreground">
-              Six digits, for your area — not your street. Your card provider requires it, so
-              entering it now means you won't be asked again when you create a card.
+              Six digits, for your area — not your street. It's required for a card, so entering
+              it now means you won't be asked again when you create one.
             </p>
           </Field>
           <Field label="Place of birth (optional)">

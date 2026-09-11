@@ -190,8 +190,9 @@ export function customerSlaMessage(ticket: Parameters<typeof evaluateSla>[0], no
   if (ticket.status === "REJECTED")
     return "We reviewed your report and could not approve the requested resolution.";
   if (ticket.status === "ACTION_REQUIRED") return "We're waiting for your reply before we can continue.";
+  // No "payment partner". See `customerFacing`'s AWAITING_PROVIDER note in `status.ts`.
   if (ticket.status === "AWAITING_PROVIDER")
-    return "We're checking this transaction with our payment partner. You'll see every update here.";
+    return "We're checking this transaction. You'll see every update here.";
 
   /*
    * The internal SLA still exists and is still measured — `evaluateSla` and the breach

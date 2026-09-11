@@ -190,10 +190,8 @@ export function CreateTicket({
            */
           <div className="flex items-start gap-2 rounded-xl border border-primary/25 bg-primary-surface px-3.5 py-3">
             <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-primary" />
-            <p className="text-xs text-foreground">
-              This goes straight to our support team rather than our assistant, because it involves
-              your money or account security.
-            </p>
+            {/* Short, on request. See the mobile form for why this stays present tense. */}
+            <p className="text-xs text-foreground">This goes straight to our support team.</p>
           </div>
         )}
 

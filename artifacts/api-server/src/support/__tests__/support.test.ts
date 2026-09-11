@@ -77,8 +77,13 @@ describe("customer-facing status", () => {
    * reads, and pin the rule that every internal status maps to one of the seven.
    */
   const EXPECTED: Record<TicketStatus, { label: string; step: string; help: RegExp }> = {
-    SUBMITTED: { label: "Submitted", step: "submitted", help: /your report has been submitted/i },
-    RECEIVED: { label: "Submitted", step: "submitted", help: /your report has been submitted/i },
+    /*
+     * "passed to support", on request: the report form's long explanation was cut to one line,
+     * and the past-tense sentence that was asked for moved here — the confirmation the customer
+     * lands on straight after submitting, which is the first place it is true.
+     */
+    SUBMITTED: { label: "Submitted", step: "submitted", help: /ticket has been passed to support/i },
+    RECEIVED: { label: "Submitted", step: "submitted", help: /ticket has been passed to support/i },
     UNDER_REVIEW: { label: "Under Review", step: "under_review", help: /reviewing your report/i },
     ACTION_REQUIRED: {
       label: "Waiting for You",
@@ -86,9 +91,9 @@ describe("customer-facing status", () => {
       help: /need some information from you to continue/i,
     },
     AWAITING_PROVIDER: {
-      label: "Checking With Provider",
+      label: "Being Checked",
       step: "checking_provider",
-      help: /checking this transaction with our payment partner/i,
+      help: /checking this transaction and will update you/i,
     },
     ESCALATED: {
       label: "Escalated",
