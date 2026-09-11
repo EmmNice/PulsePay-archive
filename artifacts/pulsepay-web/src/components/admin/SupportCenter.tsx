@@ -18,7 +18,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Badge } from "@/components/ui/badge";
 import { apiRequest } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
-import { formatNaira } from "@/lib/format";
+import { formatNaira, humanise } from "@/lib/format";
 import { PulseAssistMark } from "@/components/brand/AssistMark";
 
 /**
@@ -209,7 +209,7 @@ export function SupportCenter({
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="font-mono text-xs text-muted-foreground">{t.reference}</span>
-                    <Badge variant={STATUS_TONE[t.status] ?? "info"}>{t.status.replace(/_/g, " ")}</Badge>
+                    <Badge variant={STATUS_TONE[t.status] ?? "info"}>{humanise(t.status)}</Badge>
                     <Badge variant="outline">{SOURCE_LABEL[t.source] ?? t.source}</Badge>
                     {t.priority === "high" && <Badge variant="warning">High</Badge>}
                     {t.aiAssisted && (
@@ -381,7 +381,7 @@ function TicketWorkspace({
               </div>
               <div className="flex flex-col items-end gap-1">
                 <Badge variant={STATUS_TONE[ticket.status] ?? "info"}>
-                  {ticket.status.replace(/_/g, " ")}
+                  {humanise(ticket.status)}
                 </Badge>
                 <span className="text-micro text-muted-foreground">
                   Customer sees: {ticket.customerFacingStatus?.label}
@@ -507,13 +507,22 @@ function TicketWorkspace({
               <p className="text-sm font-semibold text-foreground">Related transaction</p>
               <dl className="mt-2 space-y-1.5 text-xs">
                 <Row label="Reference" value={ticket.transactionReference} mono />
-                <Row label="Type" value={ticket.transactionType} />
+                <Row label="Type" value={ticket.transactionType ? humanise(ticket.transactionType) : null} />
                 <Row
                   label="Amount"
                   value={ticket.transactionAmount ? formatNaira(Number(ticket.transactionAmount)) : null}
                 />
                 {/* Live status where we have it, falling back to the snapshot taken at open. */}
-                <Row label="Status" value={linkedTransaction?.status ?? ticket.transactionStatus} />
+                <Row
+                  label="Status"
+                  value={
+                    linkedTransaction?.status
+                      ? humanise(linkedTransaction.status)
+                      : ticket.transactionStatus
+                        ? humanise(ticket.transactionStatus)
+                        : null
+                  }
+                />
                 <Row label="Other party" value={ticket.transactionCounterparty} />
                 <Row label="Provider ref" value={ticket.transactionProviderRef} mono />
               </dl>
@@ -523,8 +532,18 @@ function TicketWorkspace({
                 <div className="mt-3 border-t border-border/50 pt-2">
                   <p className="text-micro font-semibold text-muted-foreground">Provider investigation</p>
                   <dl className="mt-1.5 space-y-1.5 text-xs">
-                    <Row label="Provider status" value={linkedTransaction.providerStatus ?? "—"} />
-                    <Row label="Reconciliation" value={linkedTransaction.reconciliationStatus ?? "—"} />
+                    <Row
+                      label="Provider status"
+                      value={linkedTransaction.providerStatus ? humanise(linkedTransaction.providerStatus) : "—"}
+                    />
+                    <Row
+                      label="Reconciliation"
+                      value={
+                        linkedTransaction.reconciliationStatus
+                          ? humanise(linkedTransaction.reconciliationStatus)
+                          : "—"
+                      }
+                    />
                     <Row
                       label="Last requery"
                       value={
@@ -705,7 +724,7 @@ function TicketWorkspace({
                       disabled={setStatus.isPending}
                       data-testid={`btn-status-${s}`}
                     >
-                      {s.replace(/_/g, " ")}
+                      {humanise(s)}
                     </Button>
                   ))}
               </div>
@@ -717,8 +736,8 @@ function TicketWorkspace({
             <ol className="mt-2 space-y-2">
               {timeline.map((e: any) => (
                 <li key={e.id} className="text-xs">
-                  <span className="font-medium text-foreground">{e.type.replace(/_/g, " ")}</span>
-                  {e.toStatus && <span className="text-muted-foreground"> → {e.toStatus.replace(/_/g, " ")}</span>}
+                  <span className="font-medium text-foreground">{humanise(e.type)}</span>
+                  {e.toStatus && <span className="text-muted-foreground"> → {humanise(e.toStatus)}</span>}
                   <span className="block text-micro text-muted-foreground">
                     {e.actorName ?? e.actorType} · {formatDate(e.createdAt, "d MMM, h:mm a")}
                   </span>
