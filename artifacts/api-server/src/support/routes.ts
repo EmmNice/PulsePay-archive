@@ -443,17 +443,23 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
       );
 
       /*
-       * All tickets are routed directly to a human agent. AI assistance has
-       * been disabled so every case starts with the support team immediately.
+       * The ticket stays at RECEIVED, so the customer sees "Submitted" and it lands in the
+       * admin Open queue for an agent to pick up.
+       *
+       * It is deliberately NOT auto-escalated any more. Escalating every new ticket on creation
+       * had three reported consequences: the customer saw a brand-new report as "Escalated"
+       * instead of "Submitted"; fresh submissions were buried under the alarming Escalated
+       * bucket instead of appearing as new; and an agent moving the case to "Under review" looked
+       * like it did nothing, because Escalated and Under review sit on the same step of the
+       * customer's tracker. Escalation is now a deliberate move an agent makes when a case
+       * genuinely needs a specialist.
+       *
+       * Every case still reaches a human — RECEIVED tickets are in the Open queue; AI assist is
+       * disabled. Sensitive/fraud reports keep their raised priority (initialPriority), and
+       * fraud/unauthorised claims still open a dedicated fraud investigation inside
+       * TicketService.create — both independent of this ticket's status.
        */
-      await TicketService.escalate(
-        ticket!.id,
-        { type: "system", name: "PulsePay" },
-        "Automatically routed to an agent: all tickets go to human support",
-      );
-
-      const fresh = await TicketService.getById(ticket!.id);
-      res.status(201).json(toCustomerTicket(fresh));
+      res.status(201).json(toCustomerTicket(ticket));
     } catch (e: any) {
       console.error("[Support] ticket creation failed:", e?.message);
       res.status(500).json({ message: "Could not create your ticket. Please try again." });

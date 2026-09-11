@@ -388,7 +388,10 @@ function TicketWorkspace({
                 </span>
               </div>
             </div>
-            <p className="mt-3 whitespace-pre-wrap rounded-lg bg-muted/40 p-3 text-sm text-foreground">
+            <p className="mt-3 text-micro font-semibold uppercase tracking-wide text-muted-foreground">
+              Reported issue
+            </p>
+            <p className="mt-1 whitespace-pre-wrap rounded-lg bg-muted/40 p-3 text-sm text-foreground">
               {ticket.description}
             </p>
           </div>
@@ -501,6 +504,19 @@ function TicketWorkspace({
               )}
             </dl>
           </div>
+
+          {/* No transaction attached — say so, and explain why there is no provider check here. */}
+          {!ticket.transactionReference && (
+            <div className="rounded-xl border border-border/60 bg-card p-4">
+              <p className="text-sm font-semibold text-foreground">Related transaction</p>
+              <p className="mt-1.5 text-xs text-muted-foreground">
+                No transaction is linked to this case, so there is nothing to check with the
+                payment partner here. If it is about a specific payment, ask the customer to report
+                it from that transaction (“Report a problem”), or open the customer in Customer 360
+                and use its transaction history and trace to investigate the provider.
+              </p>
+            </div>
+          )}
 
           {ticket.transactionReference && (
             <div className="rounded-xl border border-border/60 bg-card p-4">
