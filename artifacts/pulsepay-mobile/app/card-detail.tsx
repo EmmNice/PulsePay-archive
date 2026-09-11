@@ -37,6 +37,7 @@ import { MerchantMark } from '@/components/MerchantMark';
 import {
   merchantLocation,
   transactionTitle,
+  ownOperationLabel,
   type CardTransaction,
 } from '@/lib/cardMerchants';
 import type { Card, CardReveal, MerchantToken } from '@/lib/types';
@@ -2422,6 +2423,8 @@ function CardDetailScreen() {
                   >
                     {(txQ.data ?? []).map((tx, i, arr) => {
                       const title = transactionTitle(tx);
+                      // Non-null when this is PulsePay's own operation rather than a purchase.
+                      const ownOp = ownOperationLabel(tx);
                       const location = merchantLocation(tx);
                       const amount = Number(tx.amount);
                       /*
@@ -2451,8 +2454,40 @@ function CardDetailScreen() {
                             },
                           ]}
                         >
-                          <MerchantMark merchant={tx.merchant} title={title} size={40} />
-                          <View style={{ flex: 1, marginLeft: 12 }}>
+                          {/*
+                            A PulsePay operation gets a GLYPH; only a merchant gets a mark.
+                            
+                            Reported as the statement not looking premium: funding, withdrawal and fee
+                            rows were drawing two-letter initials taken from the internal description —
+                            `FU`, `FN`, `WT`, `CI`. Initials stand for a business, and none of these
+                            rows has one: nobody was paid, the money moved between the customer's own
+                            card and wallet, or a fee was charged. A card glyph says what the row is;
+                            `CI` says nothing at all.
+                          */}
+                          {ownOp ? (
+                            <View
+                              style={{
+                                width: 40,
+                                height: 40,
+                                borderRadius: 12,
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                backgroundColor: `${colors.mutedForeground}1A`,
+                              }}
+                            >
+                              <Feather name={ownOp.icon} size={17} color={colors.mutedForeground} />
+                            </View>
+                          ) : (
+                            <MerchantMark merchant={tx.merchant} title={title} size={40} />
+                          )}
+                          {/*
+                            `minWidth: 0` is what lets the label truncate instead of shoving the amount
+                            off the screen. Without it a long description keeps its intrinsic width, the
+                            row overflows, and the figure is the thing that gets clipped — which is the
+                            `+₦1.00` and `-₦2,500.00` cut off mid-number in the report. On a statement the
+                            amount is the one element that must never be the casualty.
+                          */}
+                          <View style={{ flex: 1, minWidth: 0, marginLeft: 12, marginRight: 8 }}>
                             <Text
                               numberOfLines={1}
                               style={[styles.rowLabel, { color: colors.foreground }]}
@@ -2574,12 +2609,29 @@ function ToggleRow({
       <View style={[styles.rowIcon, { backgroundColor: `${colors.primary}18` }]}>
         <Feather name={icon} size={17} color={colors.primary} />
       </View>
-      <View style={{ flex: 1 }}>
+      {/*
+        `minWidth: 0` + `marginRight`, and the label may shrink.
+
+        Reported with a screenshot: on "Contactless / Tap-to-Pay" the ENABLED badge was drawn UNDER the
+        switch. The label had its intrinsic width, the badge sat after it, and together they overflowed
+        the row — so the badge and the control collided. A toggle whose state label is hidden behind the
+        toggle is worse than no label.
+
+        The label truncates and the badge does not: which control this is stays readable from the icon
+        and the hint beneath, whereas a clipped "ENABL…" is just wrong.
+      */}
+      <View style={{ flex: 1, minWidth: 0, marginRight: 10 }}>
         <View style={styles.rowLabelLine}>
-          <Text style={[styles.rowLabel, { color: colors.foreground }]}>{label}</Text>
+          <Text
+            numberOfLines={1}
+            style={[styles.rowLabel, { color: colors.foreground, flexShrink: 1 }]}
+          >
+            {label}
+          </Text>
           <View
             style={[
               styles.rowBadge,
+              { flexShrink: 0 },
               { backgroundColor: value ? `${colors.success}1F` : `${colors.destructive}1F` },
             ]}
           >

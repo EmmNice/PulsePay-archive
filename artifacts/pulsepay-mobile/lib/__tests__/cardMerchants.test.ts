@@ -111,10 +111,43 @@ describe('transactionTitle', () => {
     expect(transactionTitle(tx({ displayLabel: 'Netflix' }))).toBe('Netflix');
   });
 
-  it('falls back to the raw description last', () => {
-    expect(transactionTitle(tx({ description: 'Fund NGN card from wallet' }))).toBe(
-      'Fund NGN card from wallet',
+  it("names PulsePay's own operations rather than printing the ledger description", () => {
+    /*
+     * Reported as the card statement not looking "premium and standard": the rows read `(FUNDING)`,
+     * `Fund NGN card ...`, `Card issuance f...`, `Withdraw to wa...`. Those are internal ledger
+     * descriptions — the words the code writes for its own bookkeeping — and a statement is the most
+     * formal thing a bank shows a customer. No tier-one statement prints a parenthesised enum.
+     */
+    expect(transactionTitle(tx({ description: 'Fund NGN card from wallet' }))).toBe('Card funded');
+    expect(transactionTitle(tx({ description: '(FUNDING)' }))).toBe('Card funded');
+    expect(transactionTitle(tx({ description: 'Withdraw to wallet' }))).toBe('Withdrawal to wallet');
+    expect(transactionTitle(tx({ description: 'Card issuance fee' }))).toBe('Card issuance fee');
+    expect(transactionTitle(tx({ description: 'Card maintenance fee — September' }))).toBe(
+      'Card maintenance fee',
     );
+  });
+
+  it('still falls back to the raw description for anything it does not recognise', () => {
+    /*
+     * The matching is conservative on purpose. A new operation nobody has taught this about shows its
+     * raw description, which is plain but true — being WRONG about a line on a statement is worse than
+     * being plain, and silently mis-naming a real payment is the failure mode to avoid.
+     */
+    expect(transactionTitle(tx({ description: 'Something nobody mapped yet' }))).toBe(
+      'Something nobody mapped yet',
+    );
+  });
+
+  it('never relabels a real merchant, however its description reads', () => {
+    /*
+     * A shop legitimately called "Fund" keeps its own name. A resolved merchant means a purchase, full
+     * stop — the own-operation rules are only consulted when there is no merchant at all.
+     */
+    expect(
+      transactionTitle(
+        tx({ merchant: { label: 'Fund', bg: '#111111', fg: '#FFFFFF' } as any, description: '(FUNDING)' }),
+      ),
+    ).toBe('Fund');
   });
 
   it('never renders empty, even for a row with nothing usable', () => {
