@@ -158,6 +158,68 @@ async function recordEvent(params: {
 }
 
 export const TicketService = {
+  /**
+   * Attach a transaction to a case that has none, after the fact.
+   *
+   * ## Why this is needed
+   *
+   * A case opened FROM a transaction carries a snapshot of it — reference, amount, status,
+   * counterparty, provider ref — and the console can then show the provider investigation panel and
+   * offer a requery and a trace. A case opened from generic in-app support carries nothing, so the
+   * agent reads a complaint like "the transfer did not go through" with no payment to check.
+   *
+   * That difference was reported directly, comparing two real cases: the one raised from a
+   * transaction was "easier for admin to tackle", and the one raised from the support screen showed
+   * "no details". The customer often cannot re-report from the right place by then — the case already
+   * exists and is being worked — so the agent needs to be able to attach it themselves.
+   *
+   * ## The rules it keeps
+   *
+   * - **Ownership is verified, not trusted.** Reuses the same `attachTransaction` the creation path
+   *   uses, which checks the transaction belongs to one of this customer's wallets. Attaching someone
+   *   else's payment would leak their counterparty and amounts to whoever opens the case.
+   * - **The case must be linked to a customer first.** With no `userId` there is nobody to verify
+   *   against, so there is no safe way to decide the transaction is theirs. Link the customer, then
+   *   attach.
+   * - **It does not overwrite.** A case that already has a transaction is left alone; correcting a
+   *   wrong attachment is a different decision from filling an empty one, and silently replacing the
+   *   evidence on a case being worked is not something an agent should be able to do by accident.
+   * - **It moves no money and changes no status.** It records evidence. The refund and reversal paths
+   *   are untouched, which is what keeps a complaint incapable of paying anybody.
+   *
+   * Returns `null` when the transaction is not the customer's (or does not exist), so the caller can
+   * answer 404 rather than leaking whether it exists at all.
+   */
+  async attachTransactionToTicket(params: {
+    ticketId: number;
+    userId: string;
+    transactionId: number;
+    actor: Actor;
+  }) {
+    const attached = await attachTransaction(params.userId, params.transactionId);
+    if (!attached) return null;
+
+    const [updated] = await db
+      .update(supportTickets)
+      .set({ ...attached, updatedAt: new Date() })
+      .where(eq(supportTickets.id, params.ticketId))
+      .returning();
+
+    /*
+     * A timeline entry, because the evidence on a case changing is itself a fact about the case. Six
+     * months later somebody reading it should be able to see that the payment was identified during
+     * the investigation rather than supplied by the customer at the start.
+     */
+    await recordEvent({
+      ticketId: params.ticketId,
+      type: "system",
+      actor: params.actor,
+      detail: `Transaction ${attached.transactionReference ?? `#${params.transactionId}`} attached to this case`,
+    });
+
+    return updated;
+  },
+
   async create(input: CreateTicketInput, actor: Actor, channel?: EmailChannelMeta) {
     const attached =
       input.transactionId && input.userId

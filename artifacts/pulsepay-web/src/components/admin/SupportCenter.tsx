@@ -260,6 +260,8 @@ function TicketWorkspace({
   // Served from the server so the picker can never offer a code the route rejects.
   /** The customer id being typed to attach a public submission to an account. */
   const [linkUserId, setLinkUserId] = useState("");
+  /** Whether the agent is currently choosing a transaction to attach. Closed by default. */
+  const [pickingTx, setPickingTx] = useState(false);
 
   const { data: outcomeData } = useQuery<{ outcomes: ResolutionOutcome[] }>({
     queryKey: ["/api/admin/support/resolution-outcomes"],
@@ -285,6 +287,46 @@ function TicketWorkspace({
   const refresh = () => queryClient.invalidateQueries({ queryKey: key });
   const fail = (e: unknown) =>
     toast({ title: "Action failed", description: (e as Error)?.message ?? "Try again", variant: "destructive" });
+
+  /*
+   * The candidate list, fetched ONLY while the agent is choosing.
+   *
+   * A case is not a place to browse somebody's account — that was the correction to an earlier attempt
+   * at this, which showed the whole history on every case. So this is gated on `pickingTx`: nothing is
+   * requested until the agent asks to find the transaction, and the panel closes again afterwards.
+   *
+   * Reuses `/api/admin/users/:userId/details`, which already returns the customer's transactions and
+   * is already used by the users tab — so this adds a picker, not an endpoint.
+   */
+  /*
+   * Hoisted rather than inlined as `${data?.ticket?.userId}`, and not only for readability: the admin
+   * wiring audit strips a URL at the first `?` to drop query strings, so optional chaining inside the
+   * template made the path parse as `/api/admin/users/${data` and read as a call to a route that does
+   * not exist. A plain identifier keeps the path legible to that check.
+   */
+  const candidateUserId = data?.ticket?.userId ?? "";
+  const candidates = useQuery<any>({
+    queryKey: ["/api/admin/users", candidateUserId, "attach-candidates"],
+    queryFn: async () =>
+      (await apiRequest("GET", `/api/admin/users/${candidateUserId}/details`)).json(),
+    enabled: pickingTx && !!candidateUserId,
+    staleTime: 30_000,
+    retry: false,
+  });
+  const candidateRows: any[] = Array.isArray(candidates.data)
+    ? candidates.data
+    : (candidates.data?.transactions ?? []);
+
+  const attachTransaction = useMutation({
+    mutationFn: async (transactionId: number) =>
+      apiRequest("POST", `/api/admin/support/tickets/${reference}/attach-transaction`, { transactionId }),
+    onSuccess: () => {
+      setPickingTx(false);
+      refresh();
+      toast({ title: "Transaction attached to the case" });
+    },
+    onError: fail,
+  });
 
   const linkCustomer = useMutation({
     mutationFn: async (userId: string) =>
@@ -422,15 +464,100 @@ function TicketWorkspace({
             honour that by putting it where the complaint is, not two screens away.
           */}
           {/* No transaction attached — say so, and explain why there is no provider check here. */}
+          {/*
+            ── AN EMPTY CASE CAN BE FILLED IN, NOT JUST APOLOGISED FOR ─────────────
+            
+            This used to be prose telling the agent to go and look somewhere else: ask the customer to
+            re-report from the transaction, or open Customer 360. Neither helps on a case already being
+            worked — the customer has moved on, and the agent is on this screen precisely because this
+            is where the complaint is.
+            
+            Reported by comparing two real cases: one raised FROM a transaction carried the reference,
+            amount, provider ref and reconciliation state and was "easier for admin to tackle"; this
+            one showed "no details". So the agent can now attach it here.
+            
+            The picker is CLOSED until asked for. A case is not a place to browse somebody's account —
+            that was the correction to my previous attempt at this — so the list appears only while an
+            agent is doing this specific job, and disappears again once it is done.
+          */}
           {!ticket.transactionReference && (
             <div className="rounded-xl border border-border/60 bg-card p-4">
               <p className="text-sm font-semibold text-foreground">Related transaction</p>
               <p className="mt-1.5 text-xs text-muted-foreground">
-                No transaction is linked to this case, so there is nothing to check with the
-                payment partner here. If it is about a specific payment, ask the customer to report
-                it from that transaction (“Report a problem”), or open the customer in Customer 360
-                and use its transaction history and trace to investigate the provider.
+                No transaction is attached, so there is nothing to check with the payment partner yet.
               </p>
+
+              {!ticket.userId ? (
+                /*
+                 * Ownership cannot be verified without an account, and the server refuses for the same
+                 * reason. Says which order to do it in rather than offering a control that would fail.
+                 */
+                <p className="mt-2 text-micro text-warning">
+                  Link this case to a customer account first — a transaction can only be attached once
+                  there is an account to verify it against.
+                </p>
+              ) : !pickingTx ? (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="mt-2.5 text-xs"
+                  onClick={() => setPickingTx(true)}
+                  data-testid="btn-find-transaction"
+                >
+                  <Search className="mr-1.5 h-3.5 w-3.5" />
+                  Find and attach the transaction
+                </Button>
+              ) : (
+                <div className="mt-2.5 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <p className="text-micro font-medium text-muted-foreground">
+                      This customer's recent transactions
+                    </p>
+                    <button
+                      onClick={() => setPickingTx(false)}
+                      className="text-micro text-muted-foreground hover:text-foreground"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+
+                  {candidates.isLoading ? (
+                    <p className="text-xs text-muted-foreground">Loading…</p>
+                  ) : candidateRows.length === 0 ? (
+                    <p className="text-xs text-muted-foreground">
+                      This customer has no transactions on record.
+                    </p>
+                  ) : (
+                    <div className="max-h-64 space-y-1.5 overflow-y-auto">
+                      {candidateRows.slice(0, 15).map((t: any) => (
+                        <button
+                          key={t.id}
+                          onClick={() => attachTransaction.mutate(t.id)}
+                          disabled={attachTransaction.isPending}
+                          className="flex w-full items-start gap-2 rounded-lg bg-muted/40 p-2 text-left text-xs transition-colors hover:bg-muted disabled:opacity-50"
+                          data-testid={`btn-attach-tx-${t.id}`}
+                        >
+                          <div className="min-w-0 flex-1">
+                            <p className="truncate font-medium text-foreground">{t.note || t.type}</p>
+                            <p className="text-micro text-muted-foreground">
+                              {t.type} · {t.status}
+                              {t.createdAt
+                                ? ` · ${new Date(t.createdAt).toLocaleString("en-NG", { dateStyle: "medium", timeStyle: "short" })}`
+                                : ""}
+                            </p>
+                          </div>
+                          <span className="shrink-0 font-semibold tabular-nums text-foreground">
+                            ₦{Number(t.amount ?? 0).toLocaleString("en-NG")}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                  <p className="text-micro text-muted-foreground">
+                    Attaching records which payment the case is about. It moves no money.
+                  </p>
+                </div>
+              )}
             </div>
           )}
 
