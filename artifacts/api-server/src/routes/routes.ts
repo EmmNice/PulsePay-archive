@@ -15837,10 +15837,82 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
       });
     } catch (e: any) {
       const msg = e.message || "Failed to withdraw";
-      const status = msg.includes("not found") || msg.includes("already withdrawn") ? 404 : 500;
+      /*
+       * An empty vault is a 400, not a 500. It is a refusal the customer can act on, and a 500
+       * would put a "something went wrong" toast on a request that worked exactly as intended —
+       * as well as raising an alert for an operator with nothing to investigate.
+       */
+      const status = msg.includes("not found") || msg.includes("already withdrawn")
+        ? 404
+        : /nothing to withdraw/i.test(msg)
+          ? 400
+          : 500;
       res.status(status).json({ message: msg });
     }
   });
+
+  /**
+   * Close a vault that holds nothing.
+   *
+   * Reported as *"I created a vault by mistake and now I can't see where to cancel it"* — and
+   * there genuinely was nowhere: no close route, no delete route, no archive column, no control
+   * in either app. The only exit was to withdraw ₦0.00, which is the other half of the same
+   * report and is now refused, so this route is what stops that fix from trapping the customer.
+   *
+   * ## Why no PIN, and why that is not an inconsistency
+   *
+   * `requirePinForDebit` guards the withdraw route because it moves money. This moves none: the
+   * vault is empty by the time any of it runs — `closeEmptyVault` enforces that as a
+   * compare-and-set, not as an assumption — so the worst an attacker achieves is removing an
+   * empty container. Demanding a PIN to delete nothing would be theatre, and it would put a
+   * money-grade prompt in front of an action with no money in it.
+   *
+   * `checkSuspension` and `financialLimiter` still apply: it is a write on a money object, so it
+   * does not belong on the blanket per-IP ceiling. `idempotent` because a double tap on a slow
+   * connection must not turn into a second attempt whose answer is a confusing "not found".
+   *
+   * NOTE ON ROUTE ORDER: this is a POST on `/api/vault/:id/close`, so it cannot be shadowed by
+   * `GET /api/vault/:id`. The ordering hazard `vaultPayoutsRouteOrder` guards is between the
+   * literal `/payouts` path and the `:id` parameter, and `close` is a suffix rather than a
+   * competing first segment.
+   */
+  app.post(
+    "/api/vault/:id/close",
+    isAuthenticated,
+    idempotent("vault.close", fingerprintOf({ params: ["id"] })),
+    checkSuspension,
+    financialLimiter,
+    async (req: any, res) => {
+      try {
+        const userId = getUserId(req);
+        const vaultId = parseInt(String(req.params.id), 10);
+        if (!Number.isFinite(vaultId)) {
+          res.status(400).json({ message: "Invalid vault id" });
+          return;
+        }
+
+        const closed = await storage.closeEmptyVault(vaultId, userId);
+        res.json({
+          vault: closed,
+          message: `${closed.name} has been closed.`,
+        });
+      } catch (e: any) {
+        const msg = e.message || "Could not close this vault";
+        /*
+         * 404 for "not found", which deliberately also covers somebody else's vault — the two are
+         * indistinguishable to the caller on purpose. 409 for the two states that are not client
+         * errors but facts the customer needs told: the vault still holds money, or a withdrawal
+         * is already in flight on it.
+         */
+        const status = msg.includes("not found")
+          ? 404
+          : /still holds money|withdrawal in progress/i.test(msg)
+            ? 409
+            : 500;
+        res.status(status).json({ message: msg });
+      }
+    },
+  );
 
   /**
    * Call back a pending withdrawal. The principal goes back into the vault.

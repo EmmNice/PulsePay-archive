@@ -672,13 +672,149 @@ describe("withdrawal remains claim-once", () => {
     expect(await ledger()).toHaveLength(2);
   });
 
-  it("does not pay out or write rows for an empty vault", async () => {
+  /**
+   * An empty vault is REFUSED, and refusing it changes nothing.
+   *
+   * ## What this test used to say
+   *
+   * It asserted `penalty === 0`, `payout === 0`, no balance change and no ledger rows — and every
+   * one of those was true. It described the symptom accurately and mistook it for the intended
+   * behaviour: because no money moved, a ₦0.00 withdrawal looked like a harmless no-op.
+   *
+   * It was not one. Reported as *"how can someone withdraw 0 naira? How is that even possible?"*,
+   * and what actually happened to that customer was:
+   *
+   *   · `is_broken` was set, retiring a vault they had not finished with;
+   *   · a real `pending` row went into `vault_payouts`;
+   *   · they were emailed a receipt for a withdrawal of nothing;
+   *   · the vault showed "Withdrawing" for thirty minutes with a Cancel button;
+   *   · the vault's auto-fund schedule was deactivated as `vault_cancelled`;
+   *   · and settlement then marked it `credited` via the `gross <= 0` short-circuit.
+   *
+   * A state change dressed up as a money movement, with nothing in the ledger to explain it. The
+   * old assertions were all about the ledger, which is the one place the damage did NOT show.
+   *
+   * So this now asserts the refusal, and — more importantly — that the refusal is inert. The
+   * ledger checks are kept and the state checks the old test was missing are added.
+   */
+  it("refuses to withdraw from an empty vault, and changes nothing when it does", async () => {
     const vaultId = await seedVault({ saved: 0, locked: true, lockOffsetHours: 48 });
-    const { penalty, payout } = await withdrawAndSettle(vaultId);
-    expect(penalty).toBe(0);
-    expect(payout).toBe(0);
+
+    await expect(storage.withdrawFromVault(vaultId, USER)).rejects.toThrow(/nothing to withdraw/i);
+
+    // No money moved and no ledger row — as before.
     expect(await balance()).toBe(OPENING);
     expect(await ledger()).toHaveLength(0);
+
+    // And nothing else moved either, which is what the old test did not check.
+    expect(await payouts(), "no payout row may be written").toHaveLength(0);
+    const { rows } = await client.query<{ is_broken: boolean; saved_amount: string }>(
+      `SELECT is_broken, saved_amount FROM vault_savings WHERE id = ${vaultId}`,
+    );
+    expect(rows[0]!.is_broken, "the vault must still be usable").toBe(false);
+    expect(Number(rows[0]!.saved_amount)).toBe(0);
+  });
+
+  it("still refuses an empty vault that is NOT locked", async () => {
+    /*
+     * The lock is a pricing signal — it sets the early-break penalty, which is a percentage of the
+     * principal. With a zero principal it governs nothing, so the refusal must not depend on it in
+     * either direction. The vault in the report happened to be locked; an unlocked empty one is the
+     * same refusal for the same reason.
+     */
+    const vaultId = await seedVault({ saved: 0, locked: false });
+    await expect(storage.withdrawFromVault(vaultId, USER)).rejects.toThrow(/nothing to withdraw/i);
+    expect(await payouts()).toHaveLength(0);
+  });
+});
+
+/**
+ * Closing an empty vault: the exit that did not exist.
+ *
+ * *"I create vault by mistake and now I can't see where to cancel it."* There was nowhere — no
+ * close route, no delete route, no archive column, and the only way a vault ever left the list was
+ * a withdrawal that settled. Which means the sole escape from a typo was the ₦0.00 withdrawal
+ * refused above, so this had to exist for that refusal not to trap the customer.
+ *
+ * A DB test rather than a source assertion because the guarantee is a compare-and-set, and the
+ * thing worth proving is what the DATABASE does when the vault is not empty.
+ */
+describe("an empty vault can be closed", () => {
+  it("removes an empty vault from the customer's list", async () => {
+    const vaultId = await seedVault({ saved: 0, locked: true, lockOffsetHours: 48 });
+
+    const closed = await storage.closeEmptyVault(vaultId, USER);
+    expect(closed.isBroken).toBe(true);
+
+    // Gone from the list — `getVaultSavings` hides broken vaults with no outstanding payout.
+    const listed = await storage.getVaultSavings(USER);
+    expect(listed.map((v) => v.id)).not.toContain(vaultId);
+  });
+
+  it("moves no money and writes no payout row", async () => {
+    /*
+     * The property that makes this safe to leave unguarded by a PIN. If closing could ever credit
+     * a wallet it would be a second money-moving path out of a vault — and one that bypasses the
+     * thirty-minute hold the withdrawal path exists to impose.
+     */
+    const vaultId = await seedVault({ saved: 0, locked: false });
+    await storage.closeEmptyVault(vaultId, USER);
+    expect(await balance()).toBe(OPENING);
+    expect(await ledger()).toHaveLength(0);
+    expect(await payouts()).toHaveLength(0);
+  });
+
+  it("REFUSES to close a vault that still holds money", async () => {
+    /*
+     * The whole design in one assertion. A funded vault must go through `withdrawFromVault`, with
+     * its penalty quote and its cancellation window. Closing is a lifecycle operation and must
+     * never become a way to make money disappear from a vault — which is exactly what would happen
+     * here, since closing writes no payout and credits no wallet.
+     */
+    const vaultId = await seedVault({ saved: 5_000, locked: false });
+
+    await expect(storage.closeEmptyVault(vaultId, USER)).rejects.toThrow(/still holds money/i);
+
+    const { rows } = await client.query<{ is_broken: boolean; saved_amount: string }>(
+      `SELECT is_broken, saved_amount FROM vault_savings WHERE id = ${vaultId}`,
+    );
+    expect(rows[0]!.is_broken, "the vault must be untouched").toBe(false);
+    expect(Number(rows[0]!.saved_amount), "and must still hold every naira").toBe(5_000);
+  });
+
+  it("refuses to close somebody else's vault, and says only 'not found'", async () => {
+    /*
+     * Indistinguishable from a vault that does not exist, on purpose: the disambiguating "still
+     * holds money" message must never confirm the existence of a stranger's vault.
+     */
+    const vaultId = await seedVault({ saved: 0, locked: false });
+    await expect(storage.closeEmptyVault(vaultId, "someone-else")).rejects.toThrow(/not found/i);
+
+    const { rows } = await client.query<{ is_broken: boolean }>(
+      `SELECT is_broken FROM vault_savings WHERE id = ${vaultId}`,
+    );
+    expect(rows[0]!.is_broken).toBe(false);
+  });
+
+  it("refuses to close a vault twice", async () => {
+    const vaultId = await seedVault({ saved: 0, locked: false });
+    await storage.closeEmptyVault(vaultId, USER);
+    // Already broken, so the CAS matches nothing — and the re-read reports it as gone.
+    await expect(storage.closeEmptyVault(vaultId, USER)).rejects.toThrow(/not found/i);
+  });
+
+  it("refuses while a withdrawal is still pending on the vault", async () => {
+    /*
+     * Not a formality. `cancelVaultPayout` restores a payout by writing `gross_amount` back into
+     * `saved_amount` and clearing `is_broken` — so closing a vault with a cancellable payout
+     * against it would let that cancellation resurrect a closed vault AND put money into it.
+     */
+    const vaultId = await seedVault({ saved: 3_000, locked: false });
+    await storage.withdrawFromVault(vaultId, USER);
+
+    await expect(storage.closeEmptyVault(vaultId, USER)).rejects.toThrow(
+      /withdrawal in progress/i,
+    );
   });
 });
 

@@ -12,6 +12,7 @@ import { PinStepUp } from '@/components/PinStepUp';
 import { ProcessingOverlay } from '@/components/ProcessingOverlay';
 import { CurrencyInput } from '@/components/CurrencyInput';
 import { Button } from '@/components/Button';
+import { AppDialog, type DialogAction, type DialogTone } from '@/components/AppDialog';
 import { VaultItem } from '@/components/VaultItem';
 import { VaultAutoFundForm } from '@/components/VaultAutoFundForm';
 import { toUserMessage } from '@/lib/errors';
@@ -96,6 +97,15 @@ function VaultDetailScreen() {
   const [draftError, setDraftError] = useState('');
   /** True while a pause/resume/stop is in flight, so the buttons cannot be double-tapped. */
   const [autoFundBusy, setAutoFundBusy] = useState(false);
+  /** Confirmation and result dialogs — closing a vault is irreversible, so it is confirmed. */
+  const [dialog, setDialog] = useState<{
+    tone?: DialogTone;
+    title: string;
+    message?: string;
+    actions?: DialogAction[];
+  } | null>(null);
+  /** True while the close request is in flight, so the option cannot be tapped twice. */
+  const [closing, setClosing] = useState(false);
 
   const vaultQ = useQuery({
     queryKey: ['vault', params.id],
@@ -217,6 +227,54 @@ function VaultDetailScreen() {
     setDepositAmount('');
     setIdemKey(null);
     setMode(next);
+  };
+
+  /**
+   * Close an empty vault, after confirming.
+   *
+   * Confirmed because it cannot be undone — there is no reopen, and the vault leaves the list the
+   * moment this succeeds. Not PIN-gated, because an empty vault holds no money and the server
+   * proves it is empty as a compare-and-set rather than trusting this screen; a money-grade prompt
+   * in front of an action with no money in it teaches customers to type their PIN on request.
+   *
+   * `closing` guards the double tap: a second request would arrive after the vault had gone and
+   * answer "not found", which reads as a failure on an action that had just worked.
+   */
+  const closeVault = () => {
+    setDialog({
+      tone: 'warning',
+      title: 'Close this vault?',
+      message:
+        `${vault?.name ?? 'This vault'} is empty, so nothing will be moved. ` +
+        'It will be removed from your vaults and this cannot be undone.',
+      actions: [
+        { label: 'Keep it', quiet: true },
+        {
+          label: 'Close vault',
+          onPress: async () => {
+            if (closing) return;
+            setClosing(true);
+            try {
+              await api.post(`/api/vault/${params.id}/close`, {});
+              invalidateAll();
+              /*
+               * Back to the list rather than staying here. This screen's whole subject has just
+               * ceased to exist, and every control on it would answer "not found".
+               */
+              router.back();
+            } catch (e) {
+              setDialog({
+                tone: 'error',
+                title: 'Could not close this vault',
+                message: toUserMessage(e, 'transfer'),
+              });
+            } finally {
+              setClosing(false);
+            }
+          },
+        },
+      ],
+    });
   };
 
   /** Commit an amount and move to the PIN step, minting the key for this intent. */
@@ -613,7 +671,38 @@ function VaultDetailScreen() {
               <Text style={[styles.closedNote, { color: colors.mutedForeground }]}>
                 This vault has been closed.
               </Text>
-            ) : pending ? null : (
+            ) : pending ? null : vault.balance <= 0 ? (
+              /*
+                ── AN EMPTY VAULT: DEPOSIT, OR CLOSE IT ────────────────────────────
+                
+                No Withdraw button, by the same argument the comment above makes about a closed
+                vault: it could only ever return "there is nothing to withdraw". Before this it was
+                offered, it was tappable, and it went through — retiring the vault, cancelling its
+                auto-funding and emailing a receipt for ₦0.00.
+                
+                And "Close this vault", which is the missing exit. A vault created by mistake had no
+                removal path at all: no close endpoint, no delete control, and the only way out was
+                the ₦0.00 withdrawal that is now correctly refused. Offered ONLY at a zero balance —
+                a funded vault has to be withdrawn from first, so that closing can never be a second
+                way to move money out of one.
+              */
+              <>
+                <View style={styles.actionRow}>
+                  <Button title="Deposit" style={styles.fullBtn} onPress={() => startFlow('deposit')} />
+                </View>
+                <TouchableOpacity
+                  onPress={closeVault}
+                  disabled={closing}
+                  style={styles.closeVaultBtn}
+                  testID="button-vault-close"
+                >
+                  <Feather name="trash-2" size={14} color={colors.mutedForeground} />
+                  <Text style={[styles.closeVaultText, { color: colors.mutedForeground }]}>
+                    {closing ? 'Closing…' : 'Close this vault'}
+                  </Text>
+                </TouchableOpacity>
+              </>
+            ) : (
               <View style={styles.actionRow}>
                 <Button title="Deposit" style={styles.halfBtn} onPress={() => startFlow('deposit')} />
                 <Button title="Withdraw" variant="outline" style={styles.halfBtn} onPress={() => startFlow('withdraw')} />
@@ -970,13 +1059,37 @@ function VaultDetailScreen() {
             {/*
               Confirmation is blocked until the server has quoted the cost. Letting the customer
               confirm against a placeholder would be agreeing to a charge they were never shown.
+
+              ── AND blocked when there is nothing to withdraw ─────────────────────
+              This gate read `!quote || quoteQ.isLoading`, which tests whether a quote ARRIVED and
+              never what it says. An empty vault is quoted honestly as `payout: 0`, so the screen
+              offered a live "Withdraw ₦0.00" button — and tapping it really did retire the vault,
+              cancel its auto-funding and email a receipt for nothing. See `withdrawFromVault`,
+              which now refuses this on the server; this is the half that stops the customer being
+              shown the option at all.
+
+              The deposit button on this same screen has always been gated `depositValue > 0`. Only
+              withdraw was missing it, because deposit takes an amount from the customer and
+              withdraw takes one from the server — and a figure from our own API reads as
+              trustworthy in a way a typed one does not.
             */}
             <Button
-              title={quote ? `Withdraw ${formatNaira(quote.payout)}` : 'Payout unavailable'}
+              title={
+                quote && quote.payout <= 0
+                  ? 'Nothing to withdraw'
+                  : quote
+                    ? `Withdraw ${formatNaira(quote.payout)}`
+                    : 'Payout unavailable'
+              }
               onPress={confirmAmount}
-              disabled={!quote || quoteQ.isLoading}
+              disabled={!quote || quoteQ.isLoading || quote.payout <= 0}
               testID="button-vault-withdraw-continue"
             />
+            {quote && quote.payout <= 0 ? (
+              <Text style={[styles.inlineHint, { color: colors.mutedForeground }]}>
+                This vault is empty. Add money to it, or close it from the vault screen.
+              </Text>
+            ) : null}
           </>
         )}
 
@@ -1002,6 +1115,19 @@ function VaultDetailScreen() {
           </>
         )}
       </ScrollView>
+
+      {/*
+        Outside the ScrollView so the dialog is not scrolled with the content behind it, and last so
+        it renders above everything. Same placement and same component as the card screens.
+      */}
+      <AppDialog
+        visible={!!dialog}
+        tone={dialog?.tone}
+        title={dialog?.title ?? ''}
+        message={dialog?.message}
+        actions={dialog?.actions}
+        onDismiss={() => setDialog(null)}
+      />
     </View>
   );
 }
@@ -1033,6 +1159,21 @@ const styles = StyleSheet.create({
   divider: { width: StyleSheet.hairlineWidth, height: '100%' },
   actionRow: { flexDirection: 'row', gap: 12 },
   halfBtn: { flex: 1 },
+  fullBtn: { flex: 1 },
+  /*
+   * A quiet destructive control: an icon and muted text rather than a filled button. Closing an
+   * empty vault is a tidy-up, not a decision the screen should be pushing the customer toward, and
+   * a prominent red button next to Deposit would read as the primary action on the screen.
+   */
+  closeVaultBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingVertical: 12,
+    marginTop: 4,
+  },
+  closeVaultText: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 13 },
   thirdBtn: { flex: 1 },
   autoFundCard: { borderWidth: 1, padding: 16, gap: 12 },
   autoFundHead: { flexDirection: 'row', alignItems: 'center', gap: 8 },
