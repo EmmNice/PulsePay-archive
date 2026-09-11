@@ -137,6 +137,86 @@ async function attachTransaction(
   };
 }
 
+/**
+ * Find one of THIS customer's transactions by a reference they quoted.
+ *
+ * ## Why this replaces a list
+ *
+ * The console used to attach a transaction by showing the agent the customer's recent history and
+ * letting them click one. That was corrected once already — the first version showed the whole
+ * history on every case — and gating it behind a button was not enough:
+ *
+ * > "When a customer submits a ticket, please don't add other of the customer's transactions, only
+ * > that ticket's details, because I went to reconciliation and I am seeing other transactions."
+ *
+ * A case is a record of one complaint about one payment. Putting an account statement inside it is
+ * both more than the agent needs and more than they should have: every unrelated payment on that
+ * list is a counterparty, an amount and a habit belonging to a customer who complained about
+ * something else entirely.
+ *
+ * So the agent now types the reference the customer gave them, and gets exactly that transaction or
+ * nothing. Nobody's history is rendered, which is a stronger guarantee than a list that is usually
+ * closed.
+ *
+ * ## Scoped from the first clause, not filtered afterwards
+ *
+ * The customer's wallets are resolved first and the search is constrained to them in SQL. A lookup
+ * that found any transaction and then checked ownership would still have read a stranger's row into
+ * memory, and would answer measurably differently for a reference that exists and one that does not
+ * — which is a way to probe whether an arbitrary reference is real. Here a reference that is not
+ * this customer's is simply absent.
+ *
+ * ## Which references are accepted, and why all four
+ *
+ * A customer quotes whatever their receipt showed them, and that differs by product:
+ *
+ *   · `wallet_transaction_reference` — the internal reference shown on a wallet receipt.
+ *   · `gateway_transaction_reference` — the provider's, which appears on bank statements and is
+ *     what a customer forwards when their bank is the one asking.
+ *   · `bank_transfers.public_reference` — the `PP…` form deliberately built to be the one a
+ *     customer reads out, and therefore the most likely thing to be typed here.
+ *
+ * Trimmed and matched case-insensitively, because this arrives from a human retyping something off
+ * a screenshot. Not a `LIKE` prefix match: a partial reference matching one of several transactions
+ * would attach the wrong payment to a complaint, and being told "not found" is recoverable in a way
+ * that silently attaching the wrong evidence is not.
+ */
+async function findTransactionByReferenceImpl(
+  userId: string,
+  reference: string,
+): Promise<number | null> {
+  const ref = reference.trim();
+  if (ref === "") return null;
+
+  const rows = await db.execute(sql`
+    WITH owned AS (SELECT id FROM wallets WHERE user_id = ${userId})
+    SELECT t.id
+      FROM transactions t
+      LEFT JOIN bank_transfers bt ON bt.id = (
+        CASE WHEN t.gateway_transaction_reference LIKE 'PP-XFER-%'
+             THEN NULLIF(regexp_replace(t.gateway_transaction_reference, '^PP-XFER-', ''), '')::int
+             ELSE NULL END
+      )
+     WHERE (t.from_wallet_id IN (SELECT id FROM owned) OR t.to_wallet_id IN (SELECT id FROM owned))
+       AND (
+            upper(t.wallet_transaction_reference) = upper(${ref})
+         OR upper(t.gateway_transaction_reference) = upper(${ref})
+         OR upper(bt.public_reference) = upper(${ref})
+       )
+     ORDER BY t.created_at DESC
+     LIMIT 2
+  `);
+
+  const list = (rows.rows as Array<{ id: number }>) ?? [];
+  /*
+   * Two rows requested so ambiguity is detectable. If one reference somehow matches two of this
+   * customer's transactions, attaching "the newest" would be a guess on the evidence a dispute
+   * rests on — so it refuses and the agent uses the trace instead.
+   */
+  if (list.length !== 1) return null;
+  return list[0]!.id;
+}
+
 async function recordEvent(params: {
   ticketId: number;
   type: string;
@@ -158,6 +238,15 @@ async function recordEvent(params: {
 }
 
 export const TicketService = {
+  /**
+   * Resolve one of a customer's own transactions from a reference they quoted.
+   *
+   * Exposed on the service because the attach endpoint is its only caller and the ownership scoping
+   * is the whole point — see `findTransactionByReferenceImpl` for why the search is constrained to
+   * the customer's wallets in SQL rather than filtered afterwards.
+   */
+  findTransactionByReference: findTransactionByReferenceImpl,
+
   /**
    * Attach a transaction to a case that has none, after the fact.
    *

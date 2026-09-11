@@ -42,8 +42,28 @@ const MODULE_SRC = readFileSync(path.join(HERE, "transactionTrace.ts"), "utf8");
 const ROUTES_SRC = readFileSync(path.join(HERE, "..", "routes", "routes.ts"), "utf8");
 
 /** Source with block and line comments removed, so prose ABOUT a call is not read as the call. */
+/**
+ * Source with comments removed — LINE comments first, and the order is load-bearing.
+ *
+ * Stripping block comments first looks equivalent and is not. `transactionTrace.ts` contains the line
+ *
+ *     // Bare specifier, matching the majority of `src`/`**` and ...
+ *
+ * whose backticked glob contains a slash-star. A block-comment pass run first reads that as the START
+ * of a comment and deletes everything up to the next close — which silently swallowed the entire
+ * import block beneath it. Assertions about those imports then failed for a reason with nothing to do
+ * with the code under test, which is a long detour to arrive at a regex.
+ *
+ * Removing whole line-comment lines first makes that impossible: the fragment never survives to be
+ * misread. The line-comment pattern is anchored to the start of a line, so a URL's double slash
+ * inside real code is untouched.
+ *
+ * Worth recording that writing THIS comment hit the same class of bug twice over: an earlier draft
+ * quoted the line-comment regex literally, and the star-then-slash inside it closed this docblock at
+ * that point, leaving the rest as syntax. Which is a fair demonstration that the hazard is real.
+ */
 const stripComments = (s: string): string =>
-  s.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+  s.replace(/^\s*\/\/.*$/gm, "").replace(/\/\*[\s\S]*?\*\//g, "");
 
 const MODULE_CODE = stripComments(MODULE_SRC);
 
@@ -557,6 +577,10 @@ describe("only bills get a bill leg", () => {
 });
 
 
+const ATTRIBUTE_CODE = stripComments(
+  readFileSync(path.join(HERE, "attributeLedger.ts"), "utf8"),
+);
+
 /**
  * The card correlation is scoped to the customer, and the docblock is no longer aspirational.
  *
@@ -571,11 +595,18 @@ describe("only bills get a bill leg", () => {
  * the worst one this screen has available — an operator investigating customer A's card funding
  * shown customer B's issuer reference, presented as evidence, on the page where the decision to
  * refund gets made. The tool built to prevent a money mistake was manufacturing one.
+ *
+ * ## Why these assertions read `attributeLedger.ts`
+ *
+ * The query moved there when the support console needed the same answer. That is the point of the
+ * move: two places deciding which rail a movement is on would drift apart the first time either was
+ * touched, and support and finance disagreeing about one transaction is how a customer gets two
+ * different answers. So the scoping is asserted once, against the one implementation.
  */
 describe("the card provider reference belongs to the right customer", () => {
-  const fn = MODULE_CODE.slice(
-    MODULE_CODE.indexOf("async function cardProviderReferenceFor"),
-    MODULE_CODE.indexOf("export async function traceTransaction"),
+  const fn = ATTRIBUTE_CODE.slice(
+    ATTRIBUTE_CODE.indexOf("export async function cardIssuerFor"),
+    ATTRIBUTE_CODE.indexOf("async function fundingAccountProviderFor"),
   );
 
   it("was found, so the assertions below mean something", () => {
@@ -587,8 +618,8 @@ describe("the card provider reference belongs to the right customer", () => {
   });
 
   it("refuses to correlate at all without a user id", () => {
-    // An unscoped match IS the bug, so the absence of a user must return nothing rather than widen.
-    expect(fn).toMatch(/if \(!ledger\.userId\) return NONE/);
+    // An unscoped match IS the bug, so the absence of an owner must return nothing rather than widen.
+    expect(fn).toMatch(/if \(!ownerId\) return NONE/);
   });
 
   it("keeps the window tight rather than compensating for the new scoping", () => {
@@ -623,21 +654,32 @@ describe("the card provider reference belongs to the right customer", () => {
  * card issuer's reference read as a 9PSB one to whoever was deciding whether to refund it.
  */
 describe("the trace states whose system holds the movement", () => {
-  it("returns an attribution with the row, the reference and any conflict", () => {
-    expect(MODULE_CODE).toMatch(/providerAttribution:/);
-    expect(MODULE_CODE).toMatch(/attributeRail\(/);
-    expect(MODULE_CODE).toMatch(/describeReference\(/);
-    expect(MODULE_CODE).toMatch(/attributionConflict\(/);
+  it("delegates to the shared attribution module rather than deciding locally", () => {
+    /*
+     * Called, not reimplemented — so this screen and the support console cannot disagree about which
+     * rail a movement is on.
+     */
+    expect(MODULE_CODE).toMatch(/providerAttribution,/);
+    expect(MODULE_CODE).toMatch(/attributeLedgerRow\(ledger, \{/);
+    expect(MODULE_CODE).toMatch(/from "\.\/attributeLedger\.js"/);
+  });
+
+  it("hands over what it already resolved, so the card row is not queried twice", () => {
+    const at = MODULE_CODE.indexOf("attributeLedgerRow(ledger, {");
+    const call = MODULE_CODE.slice(at, at + 400);
+    expect(call).toMatch(/knownOwnerId: ledgerOwnerId/);
+    expect(call).toMatch(/knownGatewayReference: gatewayReference/);
+    expect(call).toMatch(/knownCardProvider/);
   });
 
   it("feeds attribution from STORED columns, not from the transaction type alone", () => {
     /*
-     * The difference between `proven` and `declared`, and the reason this is worth the extra reads:
+     * The difference between `proven` and `declared`, and the reason the extra reads are worth it:
      * every one of these is a column somebody wrote deliberately.
      */
-    expect(MODULE_CODE).toMatch(/billProvider: ledger\.billProvider/);
-    expect(MODULE_CODE).toMatch(/cardProvider: cardIssuer/);
-    expect(MODULE_CODE).toMatch(/fundingAccountProvider/);
+    expect(ATTRIBUTE_CODE).toMatch(/billProvider/);
+    expect(ATTRIBUTE_CODE).toMatch(/cardProvider/);
+    expect(ATTRIBUTE_CODE).toMatch(/fundingAccountProvider/);
   });
 
   it("reads the funding account's provider by user, exactly, with no time window", () => {
@@ -646,22 +688,19 @@ describe("the trace states whose system holds the movement", () => {
      * credited wallet to owner, owner to account — so unlike the card leg there is no correlation
      * and no ambiguity to concede.
      */
-    const block = MODULE_CODE.slice(
-      MODULE_CODE.indexOf("let fundingAccountProvider"),
-      MODULE_CODE.indexOf("const keys = correlationKeys"),
+    const block = ATTRIBUTE_CODE.slice(
+      ATTRIBUTE_CODE.indexOf("async function fundingAccountProviderFor"),
+      ATTRIBUTE_CODE.indexOf("async function ownerOf"),
     );
     expect(block).toMatch(/eq\(virtualAccounts\.userId, ownerId\)/);
     expect(block).not.toMatch(/BETWEEN|90_000/);
   });
 
-  it("still cannot write anything — attribution is derived, never persisted", () => {
+  it("the attribution module cannot write anything either", () => {
     /*
-     * The module-level guarantee this file opens with. Attribution was deliberately NOT implemented
-     * as a new `transactions.provider` column: the ledger is written from a dozen places, and a
-     * column only some of them populate reads as authoritative while being blank for whole classes
-     * of row. See `providerAttribution.ts`.
+     * The same guarantee the trace module carries, extended to the module it now delegates to —
+     * otherwise the read-only property would have been quietly relocated out of its own test.
      */
-    const block = MODULE_CODE.slice(MODULE_CODE.indexOf("providerAttribution:"));
-    expect(block.slice(0, 900)).not.toMatch(/\.insert\(|\.update\(|\.delete\(/);
+    expect(ATTRIBUTE_CODE).not.toMatch(/\.insert\(|\.update\(|\.delete\(|creditWallet|debitWallet/);
   });
 });

@@ -65,12 +65,11 @@ import {
 // `vi.mock("../../db")` the PGlite integration test uses to swap the handle.
 import { db } from "../db";
 import {
-  attributeRail,
-  attributionConflict,
-  describeReference,
-  type RailAttribution,
-  type ReferenceOrigin,
-} from "./providerAttribution.js";
+  attributeLedgerRow,
+  cardIssuerFor,
+  CARD_LEDGER_TYPES as CARD_ATTRIBUTION_TYPES,
+} from "./attributeLedger.js";
+import { type RailAttribution, type ReferenceOrigin } from "./providerAttribution.js";
 
 // ── Provider reference correlation ───────────────────────────────────────────
 
@@ -516,82 +515,6 @@ async function buildBillReconciliation(
 const CARD_LEDGER_TYPES = new Set(["card_funding", "card_withdrawal", "card_creation_fee"]);
 
 /**
- * The issuer's reference for a card operation, and the issuer that holds the card.
- *
- * There is no foreign key between `transactions` and `card_transactions` — the two were built
- * separately — so this correlates rather than joins. The window is deliberately tight (90
- * seconds either side) and the newest match wins, because the two rows are written inside the
- * same request: card funding inserts its wallet debit and its card credit moments apart.
- *
- * Returns null rather than guessing when nothing matches. "No reference" is an honest answer;
- * a reference borrowed from a different operation would be a wrong one presented as evidence.
- *
- * ## The scoping this docblock claimed and the query did not have
- *
- * It said "matched by user, direction and time". The SQL matched on **time alone** — no user, no
- * direction, no amount — so the newest card transaction anywhere on the platform within a
- * three-minute window won. On a quiet system that is almost always the right row, which is
- * precisely why it survived: it is wrong only under load, and only in a way that looks plausible.
- *
- * The failure mode is the worst one available on this screen. An operator investigating customer
- * A's card funding could be shown customer B's issuer reference, presented as evidence, on the page
- * whose purpose is deciding whether to refund. That is the "money mistake" this work exists to
- * prevent, and it was being manufactured by the tool meant to prevent it.
- *
- * `user_id` is now part of the match. It is on `card_transactions` and it is `NOT NULL`, so this
- * costs nothing and closes the cross-customer hole entirely. Time still does the work of picking
- * which of that customer's own card movements it was — two card operations by one customer inside
- * 90 seconds remain ambiguous, and that residual ambiguity is honest and narrow.
- *
- * ## And the issuer, which is why this returns a pair
- *
- * `virtual_cards.provider` is a STORED column, so joining to it turns card attribution from a
- * guess into something read from the database — the difference between `proven` and `declared` in
- * `providerAttribution.ts`. It is nullable, and `null` is returned as `null` rather than defaulted:
- * an empty provider column is a data gap the operator should be told about, not a blank to fill in
- * with the vendor we happen to use.
- */
-async function cardProviderReferenceFor(ledger: {
-  createdAt: Date | null;
-  type: string | null;
-  userId: string | null;
-}): Promise<{ reference: string | null; provider: string | null }> {
-  const NONE = { reference: null, provider: null };
-  try {
-    const at = ledger.createdAt ?? new Date();
-    /*
-     * Without a user id there is nothing to scope to, and an unscoped match is the bug above. A
-     * ledger row always has one, so this is a guard rather than a branch anybody reaches.
-     */
-    if (!ledger.userId) return NONE;
-    const rows = await db.execute(sql`
-      SELECT ct.provider_ref, vc.provider
-        FROM card_transactions ct
-        LEFT JOIN virtual_cards vc ON vc.card_id = ct.card_id
-       WHERE ct.provider_ref IS NOT NULL
-         AND ct.user_id = ${ledger.userId}
-         AND ct.created_at BETWEEN ${new Date(at.getTime() - 90_000)} AND ${new Date(at.getTime() + 90_000)}
-       ORDER BY ct.created_at DESC
-       LIMIT 1
-    `);
-    const list =
-      (rows as unknown as {
-        rows?: Array<{ provider_ref?: string | null; provider?: string | null }>;
-      }).rows ?? [];
-    const hit = list[0];
-    if (!hit) return NONE;
-    return { reference: hit.provider_ref ?? null, provider: hit.provider ?? null };
-  } catch {
-    /*
-     * A trace is a read-only investigation aid. If the correlation query fails — a missing table
-     * on a partially migrated database, say — the rest of the timeline is still worth showing,
-     * and the step falls back to the honest "no reference recorded".
-     */
-    return NONE;
-  }
-}
-
-/**
  * Assemble everything known about one transaction. Read-only.
  *
  * Returns null when the id does not exist, so the route can 404 rather than render an empty
@@ -672,12 +595,14 @@ export async function traceTransaction(txId: number): Promise<TransactionTrace |
       | { userId?: string | null }
       | undefined)?.userId ?? null;
 
-  if (CARD_LEDGER_TYPES.has(String(ledger.type ?? "").toLowerCase())) {
-    const card = await cardProviderReferenceFor({
-      createdAt: ledger.createdAt,
-      type: ledger.type,
-      userId: ledgerOwnerId,
-    });
+  if (CARD_ATTRIBUTION_TYPES.has(String(ledger.type ?? "").toLowerCase())) {
+    /*
+     * The SAME query the support console's attribution uses, imported rather than repeated. Called
+     * here because the trace needs the reference as well as the issuer — the transfer lookup and the
+     * timeline below both read `gatewayReference` — and the resolved issuer is then handed to
+     * `attributeLedgerRow` so the card row is not queried twice.
+     */
+    const card = await cardIssuerFor(ledgerOwnerId, ledger.createdAt ?? null);
     /*
      * The lookup runs for every card row rather than only when the wallet column is empty, because
      * it carries the ISSUER as well as the reference. Skipping it when a reference already exists
@@ -717,39 +642,6 @@ export async function traceTransaction(txId: number): Promise<TransactionTrace |
       .orderBy(desc(bankTransfers.createdAt))
       .limit(1);
     if (candidates.length) transfer = { ...candidates[0], matchedBy: "wallet+amount (probable)" };
-  }
-
-  /*
-   * ── THE PROVIDER THAT OPENED THE ACCOUNT THE MONEY ARRIVED IN ───────────────
-   *
-   * Read for inbound credits only, and read from `virtual_accounts.provider`, which is `NOT NULL`.
-   * That column exists because of an incident recorded in `schema.ts`: before it, telling one
-   * provider's account from another's meant regexing a bank name, and a `?? "9PSB"` fallback
-   * "stamped the approved provider's name onto a record the approved provider never opened".
-   *
-   * So this is the one attribution on this screen that is genuinely settled in the data, and it is
-   * read rather than assumed for exactly that reason. `"legacy"` — the default on rows written
-   * before the column existed — deliberately maps to Unknown in `providerAttribution`, not to 9PSB.
-   */
-  let fundingAccountProvider: string | null | undefined;
-  if (["deposit", "funding", "inbound_transfer"].includes(String(ledger.type ?? "").toLowerCase())) {
-    fundingAccountProvider = null;
-    /*
-     * Keyed by USER, not by wallet — `virtual_accounts` has no wallet id. The user comes off the
-     * credited wallet, so this is two hops and both are exact: no time windows, no amount matching.
-     */
-    const ownerId =
-      ((walletById.get(ledger.toWalletId ?? -1)) as { userId?: string | null } | undefined)?.userId ??
-      null;
-    if (ownerId) {
-      const [account] = await db
-        .select({ provider: virtualAccounts.provider })
-        .from(virtualAccounts)
-        .where(eq(virtualAccounts.userId, ownerId))
-        .limit(1)
-        .catch(() => []);
-      fundingAccountProvider = account?.provider ?? null;
-    }
   }
 
   const keys = correlationKeys({ gatewayReference, bankTransferId: transfer?.id ?? null });
@@ -894,6 +786,25 @@ export async function traceTransaction(txId: number): Promise<TransactionTrace |
 
   const firstWebhook = webhooks[0] as any;
 
+  /*
+   * ── WHOSE SYSTEM HOLDS THIS ────────────────────────────────────────────────
+   *
+   * The console had no answer for this at all: it printed "Provider reference" with a bare value and
+   * no provider beside it, inside a page whose tab and neighbouring panels all say 9PSB — so a card
+   * issuer's reference read as a 9PSB one to whoever was deciding whether to refund it.
+   *
+   * Delegated to `attributeLedgerRow` rather than computed here, so the support console and this
+   * screen cannot disagree about which rail a movement is on. The owner, the resolved gateway
+   * reference and the card issuer are all already in hand, so this adds at most one query.
+   */
+  const providerAttribution = await attributeLedgerRow(ledger, {
+    knownOwnerId: ledgerOwnerId,
+    knownGatewayReference: gatewayReference,
+    ...(CARD_ATTRIBUTION_TYPES.has(String(ledger.type ?? "").toLowerCase())
+      ? { knownCardProvider: cardIssuer ?? null }
+      : {}),
+  });
+
   return {
     ledger: {
       ...ledger,
@@ -925,17 +836,7 @@ export async function traceTransaction(txId: number): Promise<TransactionTrace |
      * carrying `ref_…` agrees and stays silent; a row attributed to a bank rail carrying an
      * issuer-shaped reference does not, and that is the moment to read rather than press refund.
      */
-    providerAttribution: (() => {
-      const row = attributeRail({
-        type: ledger.type,
-        billProvider: ledger.billProvider ?? null,
-        cardProvider: cardIssuer,
-        fundingAccountProvider: fundingAccountProvider,
-        hasTransferLeg: Boolean(transfer),
-      });
-      const reference = describeReference(gatewayReference);
-      return { row, reference, conflict: attributionConflict(row, reference) };
-    })(),
+    providerAttribution,
     transfer: transfer ?? null,
     cardLeg,
     billReconciliation,

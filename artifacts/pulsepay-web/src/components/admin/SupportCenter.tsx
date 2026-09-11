@@ -262,6 +262,8 @@ function TicketWorkspace({
   const [linkUserId, setLinkUserId] = useState("");
   /** Whether the agent is currently choosing a transaction to attach. Closed by default. */
   const [pickingTx, setPickingTx] = useState(false);
+  /** The reference the agent types. There is no list to pick from, by design. */
+  const [txReferenceInput, setTxReferenceInput] = useState("");
 
   const { data: outcomeData } = useQuery<{ outcomes: ResolutionOutcome[] }>({
     queryKey: ["/api/admin/support/resolution-outcomes"],
@@ -289,39 +291,33 @@ function TicketWorkspace({
     toast({ title: "Action failed", description: (e as Error)?.message ?? "Try again", variant: "destructive" });
 
   /*
-   * The candidate list, fetched ONLY while the agent is choosing.
+   * ── NO CANDIDATE LIST. THE AGENT TYPES THE REFERENCE ────────────────────────
    *
-   * A case is not a place to browse somebody's account — that was the correction to an earlier attempt
-   * at this, which showed the whole history on every case. So this is gated on `pickingTx`: nothing is
-   * requested until the agent asks to find the transaction, and the panel closes again afterwards.
+   * This used to fetch `/api/admin/users/:userId/details` — the customer's whole account — and render
+   * "This customer's recent transactions" for the agent to click through. That was corrected once
+   * already (the first version showed the history on every case, unprompted) and gating it behind a
+   * button was not enough:
    *
-   * Reuses `/api/admin/users/:userId/details`, which already returns the customer's transactions and
-   * is already used by the users tab — so this adds a picker, not an endpoint.
+   *   "When a customer submits a ticket, please don't add other of the customer's transactions, only
+   *    that ticket's details, because I went to reconciliation and I am seeing other transactions."
+   *
+   * A case is a record of one complaint about one payment. An account statement inside it is both
+   * more than the agent needs and more than they should have: every unrelated row is a counterparty,
+   * an amount and a spending habit belonging to somebody who complained about something else.
+   *
+   * So the query is gone — not hidden, gone — and the agent types the reference the customer gave
+   * them. The server resolves it against that customer's own wallets only, so an unknown reference
+   * and someone else's reference are the same answer. Nobody's history is rendered anywhere, which is
+   * a stronger guarantee than a list that is usually closed.
    */
-  /*
-   * Hoisted rather than inlined as `${data?.ticket?.userId}`, and not only for readability: the admin
-   * wiring audit strips a URL at the first `?` to drop query strings, so optional chaining inside the
-   * template made the path parse as `/api/admin/users/${data` and read as a call to a route that does
-   * not exist. A plain identifier keeps the path legible to that check.
-   */
-  const candidateUserId = data?.ticket?.userId ?? "";
-  const candidates = useQuery<any>({
-    queryKey: ["/api/admin/users", candidateUserId, "attach-candidates"],
-    queryFn: async () =>
-      (await apiRequest("GET", `/api/admin/users/${candidateUserId}/details`)).json(),
-    enabled: pickingTx && !!candidateUserId,
-    staleTime: 30_000,
-    retry: false,
-  });
-  const candidateRows: any[] = Array.isArray(candidates.data)
-    ? candidates.data
-    : (candidates.data?.transactions ?? []);
-
   const attachTransaction = useMutation({
-    mutationFn: async (transactionId: number) =>
-      apiRequest("POST", `/api/admin/support/tickets/${reference}/attach-transaction`, { transactionId }),
+    mutationFn: async (txReference: string) =>
+      apiRequest("POST", `/api/admin/support/tickets/${reference}/attach-transaction`, {
+        reference: txReference,
+      }),
     onSuccess: () => {
       setPickingTx(false);
+      setTxReferenceInput("");
       refresh();
       toast({ title: "Transaction attached to the case" });
     },
@@ -505,58 +501,64 @@ function TicketWorkspace({
                   data-testid="btn-find-transaction"
                 >
                   <Search className="mr-1.5 h-3.5 w-3.5" />
-                  Find and attach the transaction
+                  Attach the transaction
                 </Button>
               ) : (
-                <div className="mt-2.5 space-y-2">
-                  <div className="flex items-center justify-between">
-                    <p className="text-micro font-medium text-muted-foreground">
-                      This customer's recent transactions
-                    </p>
+                <form
+                  className="mt-2.5 space-y-2"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    const value = txReferenceInput.trim();
+                    if (value) attachTransaction.mutate(value);
+                  }}
+                >
+                  <label className="block text-micro font-medium text-muted-foreground">
+                    Transaction reference, as the customer gave it
+                  </label>
+                  <Input
+                    value={txReferenceInput}
+                    onChange={(e) => setTxReferenceInput(e.target.value)}
+                    placeholder="e.g. PP7QK3M2XA9V"
+                    className="h-9 font-mono text-xs"
+                    autoFocus
+                    data-testid="input-attach-tx-reference"
+                  />
+                  {/*
+                    The three references a customer can actually be holding, named so the agent knows
+                    what to ask for instead of guessing which one is "the" reference. The server
+                    accepts any of them, matched exactly and case-insensitively against this
+                    customer's own transactions.
+                  */}
+                  <p className="text-micro text-muted-foreground">
+                    The reference on their receipt, their bank statement, or the{" "}
+                    <span className="font-mono">PP…</span> code from the app. Only this customer's own
+                    transactions are searched.
+                  </p>
+                  <div className="flex items-center gap-2">
+                    <Button
+                      type="submit"
+                      size="sm"
+                      className="text-xs"
+                      disabled={!txReferenceInput.trim() || attachTransaction.isPending}
+                      data-testid="btn-attach-tx-by-reference"
+                    >
+                      {attachTransaction.isPending ? "Attaching…" : "Attach"}
+                    </Button>
                     <button
-                      onClick={() => setPickingTx(false)}
+                      type="button"
+                      onClick={() => {
+                        setPickingTx(false);
+                        setTxReferenceInput("");
+                      }}
                       className="text-micro text-muted-foreground hover:text-foreground"
                     >
                       Cancel
                     </button>
                   </div>
-
-                  {candidates.isLoading ? (
-                    <p className="text-xs text-muted-foreground">Loading…</p>
-                  ) : candidateRows.length === 0 ? (
-                    <p className="text-xs text-muted-foreground">
-                      This customer has no transactions on record.
-                    </p>
-                  ) : (
-                    <div className="max-h-64 space-y-1.5 overflow-y-auto">
-                      {candidateRows.slice(0, 15).map((t: any) => (
-                        <button
-                          key={t.id}
-                          onClick={() => attachTransaction.mutate(t.id)}
-                          disabled={attachTransaction.isPending}
-                          className="flex w-full items-start gap-2 rounded-lg bg-muted/40 p-2 text-left text-xs transition-colors hover:bg-muted disabled:opacity-50"
-                          data-testid={`btn-attach-tx-${t.id}`}
-                        >
-                          <div className="min-w-0 flex-1">
-                            <p className="truncate font-medium text-foreground">{t.note || t.type}</p>
-                            <p className="text-micro text-muted-foreground">
-                              {t.type} · {t.status}
-                              {t.createdAt
-                                ? ` · ${new Date(t.createdAt).toLocaleString("en-NG", { dateStyle: "medium", timeStyle: "short" })}`
-                                : ""}
-                            </p>
-                          </div>
-                          <span className="shrink-0 font-semibold tabular-nums text-foreground">
-                            ₦{Number(t.amount ?? 0).toLocaleString("en-NG")}
-                          </span>
-                        </button>
-                      ))}
-                    </div>
-                  )}
                   <p className="text-micro text-muted-foreground">
                     Attaching records which payment the case is about. It moves no money.
                   </p>
-                </div>
+                </form>
               )}
             </div>
           )}
@@ -586,10 +588,86 @@ function TicketWorkspace({
                 <Row label="Provider ref" value={ticket.transactionProviderRef} mono />
               </dl>
 
-              {/* ── Provider investigation (live) ─────────────────────────── */}
+              {/*
+                ── RECONCILIATION, SCOPED TO THIS CASE ─────────────────────────
+                
+                The other half of the report: "if you can create separate reconciliation for support
+                to be able to handle customer issues diligently."
+                
+                Every reconciliation surface in this console is platform-wide — six panels, and not
+                one of them accepts a ticket or a customer. So an agent working a payment complaint
+                had to open a global queue and find their customer's row among everybody else's,
+                which is both the wrong tool and how unrelated transactions ended up in front of
+                somebody handling one case.
+                
+                This is that view, scoped to exactly the one transaction the case is about. It reads
+                the live `transactions` row rather than the snapshot taken when the case opened,
+                because "has the requery landed yet" is the question being asked and the snapshot
+                cannot answer it. Read-only: the money actions stay behind the finance-gated
+                transaction trace, which the button below opens.
+              */}
               {linkedTransaction && (
                 <div className="mt-3 border-t border-border/50 pt-2">
-                  <p className="text-micro font-semibold text-muted-foreground">Provider investigation</p>
+                  <p className="text-micro font-semibold text-muted-foreground">
+                    Reconciliation for this transaction
+                  </p>
+
+                  {/*
+                    WHICH provider holds it — the same computation the transaction trace uses, from
+                    the same module. An agent about to tell a customer "we're checking with the
+                    provider" needs to know which one, and the reported confusion was reading a card
+                    issuer's reference inside a 9PSB-branded screen and concluding 9PSB.
+                    
+                    The confidence is shown, not hidden: "from stored data" was read from a provider
+                    column on this transaction's own rows, while "from this build's routing" is
+                    derived from how this build routes that kind of movement — true today and not
+                    evidence. On a screen where somebody is about to promise a customer something,
+                    that difference is the difference between checking and assuming.
+                  */}
+                  {linkedTransaction.providerAttribution?.row && (
+                    <div className="mt-1.5 rounded-lg bg-muted/40 px-2.5 py-2">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="text-micro text-muted-foreground">Held by</span>
+                        <span
+                          className="text-xs font-semibold text-foreground"
+                          data-testid="text-support-attributed-rail"
+                        >
+                          {linkedTransaction.providerAttribution.row.rail}
+                        </span>
+                        <span
+                          className={`text-[10px] px-1.5 py-0.5 rounded ${
+                            linkedTransaction.providerAttribution.row.confidence === "proven"
+                              ? "bg-success/15 text-success"
+                              : linkedTransaction.providerAttribution.row.confidence === "declared"
+                                ? "bg-warning/15 text-warning"
+                                : "bg-muted text-muted-foreground"
+                          }`}
+                        >
+                          {linkedTransaction.providerAttribution.row.confidence === "proven"
+                            ? "from stored data"
+                            : linkedTransaction.providerAttribution.row.confidence === "declared"
+                              ? "from this build's routing"
+                              : "not established"}
+                        </span>
+                      </div>
+                      <p className="mt-1 text-micro leading-relaxed text-muted-foreground">
+                        {linkedTransaction.providerAttribution.row.basis}
+                      </p>
+                      {/*
+                        Only when the row and its reference point at different providers. Silence is
+                        the normal case; this speaking is the cue to read rather than promise.
+                      */}
+                      {linkedTransaction.providerAttribution.conflict && (
+                        <p
+                          className="mt-1.5 text-micro font-medium leading-relaxed text-destructive"
+                          data-testid="warn-support-attribution-conflict"
+                        >
+                          {linkedTransaction.providerAttribution.conflict}
+                        </p>
+                      )}
+                    </div>
+                  )}
+
                   <dl className="mt-1.5 space-y-1.5 text-xs">
                     <Row
                       label="Provider status"
@@ -609,6 +687,19 @@ function TicketWorkspace({
                         linkedTransaction.lastRequeryAt
                           ? formatDate(linkedTransaction.lastRequeryAt, "d MMM, h:mm a")
                           : "Not yet requeried"
+                      }
+                    />
+                    {/*
+                      The attempt count, which was fetched and never shown. It is the difference
+                      between "we have not asked" and "we have asked eleven times and it is still
+                      unresolved" — and the second one is an escalation, not a wait.
+                    */}
+                    <Row
+                      label="Requery attempts"
+                      value={
+                        linkedTransaction.requeryAttempts == null
+                          ? "—"
+                          : String(linkedTransaction.requeryAttempts)
                       }
                     />
                   </dl>
