@@ -481,7 +481,7 @@ import {
 import { FUNDING_CARD_REVOKED } from "@workspace/db";
 import { listRecurringMerchants } from "../cards/recurringMerchants";
 import { isCreatableSubscriptionKind, resolveBillerTarget } from "../subscriptions/billerTarget";
-import { withSubscriptionDisplay } from "../subscriptions/displaySerialiser";
+import { withSubscriptionDisplayAndCharge } from "../subscriptions/displaySerialiser";
 import { requireFundingAccount } from "../requireFundingAccount";
 import {
   applyTransferHold,
@@ -2475,7 +2475,28 @@ export async function registerRoutes(
        * Additive — same array of the same objects with up to two extra keys, so a client that
        * ignores them behaves exactly as before. See subscriptions/displaySerialiser.ts.
        */
-      res.json(withSubscriptionDisplay(subs));
+      /*
+       * ── AND WHAT THE CYCLE ACTUALLY COSTS ─────────────────────────────────────
+       *
+       * Reported: the subscription card read ₦4,400.00 while the billing history under it read
+       * ₦4,600.00. Both were true. ₦4,400 is `subscriptions.amount`, the stored PACKAGE price;
+       * ₦4,600 is what `priceRecurringCharge` debited — the package plus the `vas_convenience_fees`
+       * convenience fee. Neither figure was labelled, so the screen showed one number above another
+       * and explained neither.
+       *
+       * The two are NOT being reconciled into one figure: ₦4,400 as the charge would hide a fee the
+       * customer really paid, and ₦4,600 as the package price would misstate what the package
+       * costs. So both are sent, named, and the clients state the breakdown.
+       *
+       * `computeUtilityConvenienceFee` only — deliberately NOT `livePriceFor` and NOT
+       * `checkMandate`. This is a list request on a screen a customer opens to cancel something: it
+       * must not make provider catalogue calls, and whether a charge is permitted is a billing
+       * decision the engine makes at billing time with the mandate ceiling in hand. What is sent is
+       * an estimate of the standing charge, and the clients word it as one.
+       *
+       * `amount` is still echoed byte-identical. Nothing stored changes.
+       */
+      res.json(await withSubscriptionDisplayAndCharge(subs, computeUtilityConvenienceFee));
     } catch (err: any) {
       console.error("[GET /api/subscriptions] Error:", err.message);
       res.status(500).json({ message: "Failed to load subscriptions. Please try again." });

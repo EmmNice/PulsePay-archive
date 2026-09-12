@@ -84,7 +84,20 @@ export interface CardTransaction {
   providerTransactionId?: string | null;
   /** Legacy untyped provider identifier, retained for audit/history compatibility. */
   providerRef?: string | null;
-  /** Issuer namespace for exact transaction identity, e.g. "swerv". */
+  /**
+   * Issuer namespace for exact transaction identity, e.g. "swerv". **NEVER RENDERED.**
+   *
+   * It is kept because a provider reference is only unique WITHIN an issuer, so identity and
+   * dedupe both need to know which issuer minted it — two rails can legitimately mint the same
+   * reference string, and treating them as one transaction would collapse two real charges.
+   *
+   * It must not reach a customer's screen. The card transaction ticket rendered it as "Processed
+   * by: swerv" and the customer reported it: they bank with PulsePay, and who PulsePay banks with
+   * is not their business. Admin surfaces are the opposite case and may show it, because staff
+   * correspond with the issuer directly.
+   *
+   * `lib/__tests__/cardTicketPresentation.test.ts` enforces the "never rendered" half.
+   */
   providerName?: string | null;
   /** Merchant Category Code, e.g. "5815". Shown only when the provider sent one. */
   merchantMcc?: string | null;

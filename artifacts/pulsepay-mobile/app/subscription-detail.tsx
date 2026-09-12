@@ -18,15 +18,18 @@ import { useScreenLayout } from '@/hooks/useScreenLayout';
 import { Button } from '@/components/Button';
 import { ProviderMark } from '@/components/ProviderMark';
 import { api, ApiError, formatDate, formatNaira } from '@/lib/api';
+import { formatReadableDate } from '@/lib/displayFormatters';
 import { useScreenInstance } from '@/hooks/useScreenInstance';
 import {
   attemptOutcomeLabel,
+  attemptRowMeta,
   attemptSucceeded,
   canCancel,
   canPause,
   canResume,
   frequencyLabel,
   subscriptionBrandMark,
+  subscriptionChargeDisplay,
   subscriptionStatusPresentation,
   subscriptionTargetLine,
   subscriptionTitle,
@@ -154,6 +157,12 @@ function SubscriptionDetailScreen() {
   const displayName = subscriptionTitle(sub);
   const billerSummary = subscriptionTargetLine(sub as any);
   /*
+   * The price as a customer should read it: the expected charge, and what it is made of. Falls back
+   * to the stored amount alone when the server sends no fee fields, which is what this screen has
+   * always shown. See `subscriptionChargeDisplay`.
+   */
+  const charge = subscriptionChargeDisplay(sub, formatNaira);
+  /*
    * Auto-debit is on when the subscription is still being billed.
    *
    * Derived from `isActive` rather than tracked in local state, so the switch always reflects
@@ -194,7 +203,24 @@ function SubscriptionDetailScreen() {
               <Text style={[styles.badgeText, { color: tone }]}>{status.label}</Text>
             </View>
           </View>
-          <Text style={[styles.amount, { color: colors.foreground }]}>{formatNaira(Number(sub.amount))}</Text>
+          {/*
+            ── THE HERO FIGURE IS THE CHARGE, NOT THE STORED PACKAGE PRICE ────────
+            This rendered `sub.amount` — ₦4,400.00 — directly above a Billing history list whose
+            rows read ₦4,600.00. Both numbers were right: the stored amount is the package price and
+            the charge adds the convenience fee, so an unqualified figure sat above fee-inclusive
+            rows contradicting it.
+
+            The two are deliberately NOT made equal. Forcing the hero up to ₦4,600 would misstate
+            what the package costs, and forcing the history rows down to ₦4,400 would hide a fee
+            that was really debited. Each figure is labelled instead: the hero is what leaves the
+            wallet, and the caption names the package price and the fee it is made of.
+          */}
+          <Text style={[styles.amount, { color: colors.foreground }]}>{charge.headline}</Text>
+          {charge.caption && (
+            <Text style={[styles.chargeBreakdown, { color: colors.mutedForeground }]}>
+              {charge.caption}
+            </Text>
+          )}
           {/*
             What the money actually buys. The name is free text the customer typed; this
             is derived from the stored biller target, so it says what will really happen.
@@ -267,19 +293,34 @@ function SubscriptionDetailScreen() {
                       <Text style={[styles.historyMeta, { color: colors.mutedForeground }]}>
                         {/*
                           The raw `cycle` key is no longer shown.
-                          
+
                           It is an internal identifier that happens to look like a date —
                           `2026-09-02` — so rendering it beside the real attempt date produced
                           "Charged 2026-09-02 · attempt 1 · 1 Sept 2026": one row, two
                           different-looking dates, neither explained. A customer reading their
                           billing history cannot tell which one they were charged on, and the
                           answer is the second.
-                          
+
                           The date the money moved is what belongs here, formatted the same way
                           as every other date on this screen. The cycle it belonged to is an
                           implementation detail of the biller, not billing history.
                         */}
-                        attempt {a.attempt} · {formatDate(a.at)}
+                        {/*
+                          ── AND NEITHER IS `attempt`, WHICH IS THE ENGINE'S RETRY COUNTER ──────
+                          This line read "attempt 1 · 9 Sept 2026". `attempt` exists so the dunning
+                          ladder knows how many times it has tried; it means nothing to the person
+                          reading it, and "attempt 1" faintly implies trouble on a row for a payment
+                          that succeeded first time.
+
+                          The OUTCOME goes here instead — the real one, per row. A failed or pending
+                          attempt must never read as successful, so this is derived from the same
+                          `outcome` the icon and the colour already come from rather than hardcoded.
+                          The retry count is still available on the "Retries" row above, which is the
+                          same fact in a form somebody can act on.
+
+                          `formatReadableDate` gives "9 Sep 2026", matching every other date here.
+                        */}
+                        {attemptRowMeta(a, formatReadableDate)}
                       </Text>
                     </View>
                     <Text style={[styles.historyAmount, { color: colors.foreground }]}>
@@ -394,8 +435,14 @@ function SubscriptionDetailScreen() {
           reversible.
         */}
         {canCancel(sub) && (
+          /*
+           * "Cancel Subscription", matching the confirm modal's own primary action below. It read
+           * "End subscription" while the dialogue it opens says "Cancel subscription" — two names
+           * for one action, one of them appearing only after the customer has already committed to
+           * pressing it.
+           */
           <Button
-            title="End subscription"
+            title="Cancel Subscription"
             variant="outline"
             onPress={() => setShowCancel(true)}
           />
@@ -464,6 +511,11 @@ const styles = StyleSheet.create({
   name: { fontFamily: 'Outfit_700Bold', fontSize: 20, textTransform: 'capitalize' },
   freq: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13, marginTop: 2 },
   billerSummary: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 13, marginTop: 6 },
+  /*
+   * The breakdown under the hero — "Expected: ₦4,400.00 package + ₦200.00 fee". Annotates the
+   * figure above it, so it is deliberately quieter than `billerSummary`, which says what is bought.
+   */
+  chargeBreakdown: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12.5, marginTop: 6 },
   toggleRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 14 },
   toggleTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 15.5 },
   toggleHint: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12.5, lineHeight: 18, marginTop: 3 },

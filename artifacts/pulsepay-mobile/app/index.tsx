@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Redirect, router } from 'expo-router';
 import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { Feather } from '@expo/vector-icons';
@@ -7,11 +7,19 @@ import { useColors } from '@/hooks/useColors';
 import { runProbes } from '@/lib/diagnostics';
 import {
   classify,
-  customerExplanationFor,
+  sessionRecoveryBodyFor,
   sessionRecoveryHeadlineFor,
   sessionRecoveryIconFor,
   type Verdict,
 } from '@/lib/diagnosticsLogic';
+import {
+  afterFailedRetry,
+  afterSuccessfulRetry,
+  NO_RETRY_BACKOFF,
+  retryButtonLabel,
+  retryWaitSeconds,
+  type RetryBackoff,
+} from '@/lib/retryBackoff';
 
 /**
  * The launch decision: which destination a cold start lands on.
@@ -167,10 +175,62 @@ function LaunchWait() {
  * runs `bindDeviceAndKillOtherSessions`, also evicts the customer's other device. Making
  * the destructive path the obvious one is how a transient network blip turns into two
  * devices fighting over a binding.
+ *
+ * ── AND THERE IS NO "SIGN IN INSTEAD" LINK AT ALL ANY MORE ────────────────────
+ *
+ * It used to sit under the Retry button as a secondary action, and it was actively destructive for
+ * the reason above: every login runs `bindDeviceAndKillOtherSessions`, so a customer whose signal
+ * dipped could evict their own other device by pressing the quieter of the two buttons on screen.
+ *
+ * Removing it is safe, and that is verified rather than assumed. A genuine 401 never reaches this
+ * screen: `initAuth` diverts an unauthenticated session to `/(auth)/login` BEFORE it sets
+ * `sessionCheckFailed`, so by construction every failure that renders this component is one where
+ * the credential is intact and unverified — a timeout, a 502 mid-deploy, no signal. None of them
+ * needs re-authentication, and offering it invited a customer to solve a network problem by
+ * destroying a working session.
  */
 function ConnectionRetry({ onRetry }: { onRetry: () => Promise<void> }) {
   const colors = useColors();
   const [retrying, setRetrying] = useState(false);
+  /*
+   * The backoff, so a customer cannot hammer a request that cannot yet succeed. The FIRST press is
+   * always immediate — walking back into signal and pressing once is the common case — and only a
+   * press that has just failed arms a wait. Schedule and labels live in `lib/retryBackoff.ts`, which
+   * is pure and tested: this screen cannot be rendered in the test suite, so a schedule written
+   * inline here would be unverifiable.
+   */
+  const [backoff, setBackoff] = useState<RetryBackoff>(NO_RETRY_BACKOFF);
+  const [waitSeconds, setWaitSeconds] = useState(0);
+  /*
+   * Whether this component is still on screen when a retry resolves. `retrySessionCheck` cannot
+   * report success — it awaits `initAuth()`, which sets context state rather than returning an
+   * outcome — so "still mounted afterwards" IS the failure signal, and it is the same signal the
+   * `setRetrying(false)` below has always relied on.
+   */
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+
+  /*
+   * One tick a second while a wait is armed, and nothing at all when it is not. Driven from
+   * `readyAt`, an instant, rather than by decrementing a counter — a decrementing counter drifts
+   * against the clock and stops entirely if the OS throttles timers with the app backgrounded, which
+   * would leave the button disabled with a countdown frozen mid-number.
+   */
+  useEffect(() => {
+    if (backoff.readyAt <= Date.now()) {
+      setWaitSeconds(0);
+      return;
+    }
+    const tick = () => setWaitSeconds(retryWaitSeconds(backoff, Date.now()));
+    tick();
+    const timer = setInterval(tick, 250);
+    return () => clearInterval(timer);
+  }, [backoff]);
   /*
    * Which of the three failures this actually is. Null while the probes run — the copy makes
    * no claim until there is an answer, rather than asserting "check your connection" and
@@ -195,6 +255,9 @@ function ConnectionRetry({ onRetry }: { onRetry: () => Promise<void> }) {
   }, [diagnose]);
 
   const attempt = async () => {
+    // Guarded as well as disabled: a hardware keyboard or an accessibility action can activate a
+    // control whose `disabled` prop is only advisory.
+    if (retrying || waitSeconds > 0) return;
     setRetrying(true);
     try {
       await onRetry();
@@ -203,6 +266,18 @@ function ConnectionRetry({ onRetry }: { onRetry: () => Promise<void> }) {
       // failed we are still here and the button has to become pressable again.
       setRetrying(false);
     }
+    /*
+     * Arm the next wait, or clear the schedule.
+     *
+     * Both branches are meaningful. Still mounted means the retry did not get the customer in, so
+     * the next press waits longer. Unmounted means it worked — the schedule is discarded with the
+     * component either way, and resetting it explicitly is what keeps that correct if this screen
+     * ever stops unmounting on success. A backoff that outlives a success is a punishment rather
+     * than a protection: the next genuine blip would open with a 30-second wait for no reason.
+     */
+    setBackoff((current) =>
+      mounted.current ? afterFailedRetry(current, Date.now()) : afterSuccessfulRetry(),
+    );
     // Re-diagnose after a failed retry: the cause may have changed (signal came back but the
     // API is still down), and repeating a stale verdict is how a customer stops trusting it.
     void diagnose();
@@ -221,64 +296,57 @@ function ConnectionRetry({ onRetry }: { onRetry: () => Promise<void> }) {
         <Feather name={sessionRecoveryIconFor(verdict)} size={30} color={colors.warning} />
       </View>
       {/*
-        ── Say which of the three things went wrong ────────────────────────────
-        This screen used to state, unconditionally: "You are still signed in. We just could
-        not confirm it — check your connection and try again."
+        ── ONE TITLE, WHATEVER THE PROBES FOUND ────────────────────────────────
+        This rendered a different headline per verdict — "You're offline", "We can't connect right
+        now", "PulsePay is having trouble". Each was accurate and each answered a question the
+        customer had not asked: they asked to be let into their account. It also meant the first
+        words of the app changed under them as the probes landed, from "Reconnecting…" to a
+        diagnosis.
 
-        That sentence is right for one of the three reasons a customer lands here and
-        actively misleading for the other two. It tells somebody whose signal is fine to go
-        and look at their signal, and it takes the blame off us when the fault IS ours — the
-        pinning incident behind the /diagnostics link was exactly that, and it cost three
-        builds of guessing.
+        The title now names what did not happen, which is the same fact in all five cases, and the
+        BODY below carries the verdict. `sessionRecoveryHeadlineFor` still owns the string so the
+        copy lives in a tested module rather than in JSX.
 
-        So the probes now run HERE, on mount, and the wording follows the answer. They
-        already existed one tap away behind "Why can't it connect?"; the only thing missing
-        was running them before asking the customer to draw the conclusion. While they are in
-        flight the copy makes no claim at all rather than guessing and correcting itself.
-      */}
-      {/*
-        While the probes are in flight this said "Can't reach PulsePay" — an accusation made before
-        anything had been checked, and the first words of the app on a weak signal. "Reconnecting"
-        is what is actually happening, and it is true whichever way the checks come out.
-      */}
-      {/*
-        ── `sessionRecoveryHeadlineFor`, NOT `headlineFor` ──────────────────────
-        
-        This called `headlineFor`, whose `healthy` string is "Connection to PulsePay is working".
-        That is the right answer inside /diagnostics, where the customer asked about the
-        connection. Here they asked to be let into their account, so it put a success sentence at
-        the top of a screen with an error icon, a Try again button and a Sign in instead link.
-        
-        Reported as exactly that. The two screens ask different questions and need different
-        answers for this one verdict; the other four delegate, so they cannot drift apart.
+        Rendered unconditionally, including while the probes are in flight: the title makes no claim
+        about the CAUSE, so there is nothing to wait for and nothing to correct a beat later.
       */}
       <Text style={[styles.title, { color: colors.foreground }]}>
-        {verdict ? sessionRecoveryHeadlineFor(verdict) : 'Reconnecting…'}
+        {sessionRecoveryHeadlineFor(verdict ?? 'unknown')}
       </Text>
       <Text style={[styles.body, { color: colors.mutedForeground }]}>
-        {verdict
-          ? /*
-             * The CUSTOMER explanation, plus the one reassurance that is true in every case:
-             * nothing has signed them out. The fear this screen creates is "have I lost my
-             * account", and the answer is no.
-             *
-             * This rendered `explanationFor(...)`, which is written for /diagnostics — it names
-             * certificate pinning, DNS and the API host, and ends "Send this screen to support."
-             * Accurate, and the output of a network tool on the first screen a customer sees. The
-             * headline had already been made human; this paragraph had not, which is what kept
-             * being reported as not standard. The full diagnosis is one tap away, under "Why
-             * can't it connect?", where somebody looking for a cause will actually read it.
-             */
-              `${customerExplanationFor(verdict)} You are still signed in.`
-          : 'Checking your connection…'}
+        {/*
+          ── THE REQUESTED BODY IS THE DEFAULT, NOT THE ONLY ANSWER ────────────
+          "We couldn't refresh your account data. Please check your connection and try again." is
+          what most customers here need, so it is what `offline` and `unknown` get, verbatim.
+
+          It is NOT used for the three verdicts that have already disproved it. This screen runs
+          real probes on mount — ours and a neutral third party — and `ours_blocked`,
+          `ours_erroring` and `healthy` each mean the customer's connection has been observed
+          working. Telling them to check it is the exact defect those probes were added to
+          eliminate: three release builds were spent chasing a certificate-pinning failure that
+          looked identical to lost signal, with everybody staring at the one thing that was fine.
+
+          `sessionRecoveryBodyFor` holds all five sentences. It is deliberately NOT
+          `explanationFor`, which names pinning, DNS and the API host and ends "Send this screen to
+          support" — that is a network tool's output and it stays on /diagnostics.
+
+          While the probes are in flight the copy still makes no claim, exactly as before.
+        */}
+        {verdict ? sessionRecoveryBodyFor(verdict) : 'Checking your connection…'}
       </Text>
       <TouchableOpacity
         onPress={attempt}
-        disabled={retrying}
+        disabled={retrying || waitSeconds > 0}
         testID="button-retry-session"
+        accessibilityRole="button"
+        accessibilityState={{ disabled: retrying || waitSeconds > 0 }}
         style={[
           styles.button,
-          { backgroundColor: colors.primary, borderRadius: colors.radius, opacity: retrying ? 0.6 : 1 },
+          {
+            backgroundColor: colors.primary,
+            borderRadius: colors.radius,
+            opacity: retrying || waitSeconds > 0 ? 0.6 : 1,
+          },
         ]}
       >
         {/*
@@ -287,37 +355,39 @@ function ConnectionRetry({ onRetry }: { onRetry: () => Promise<void> }) {
           anything showing through a hung request has to degrade to stillness rather than
           to a spinner. That rule is about the loading canvas above, but honouring it here
           too costs nothing and a word says more than a spinner anyway.
+
+          It matters more now that there is a wait to describe. "Retry in 4s" says the button is
+          counting down; a spinner over a disabled button would say only that something is
+          happening, which is the one thing the customer can already see is not true.
         */}
         <Text style={[styles.buttonText, { color: colors.primaryForeground }]}>
-          {retrying ? 'Trying…' : 'Try again'}
-        </Text>
-      </TouchableOpacity>
-      <TouchableOpacity onPress={() => router.replace('/(auth)/login')} style={styles.secondary}>
-        <Text style={[styles.secondaryText, { color: colors.mutedForeground }]}>
-          Sign in instead
+          {retryButtonLabel({ retrying, waitSeconds })}
         </Text>
       </TouchableOpacity>
       {/*
-        The way out of a diagnosis loop.
+        ── A SUPPORT LINK, NOT A DIAGNOSTICS ONE ───────────────────────────────
+        This read "Why can't it connect?" and opened `/diagnostics` — the on-device probe report,
+        which exists so that a pinning failure can be told apart from lost signal in a form somebody
+        can photograph. It earned its place: three builds were spent guessing at exactly that.
 
-        "Check your connection and try again" is the right thing to tell somebody whose
-        connection is genuinely down, and useless when it is not — and it was not: the phone
-        had working internet and this app alone could not reach its own API, because
-        certificate pinning was refusing a rotated certificate. From here that looked
-        identical to a lost signal, so three builds were spent guessing at it.
+        It is still the wrong thing to put in front of a customer as their only way forward. What
+        they want from this screen is a person. So this is "Contact Support" and it opens `/support`.
+        `/diagnostics` is NOT deleted — only this link to it is. It remains reachable from Settings,
+        which is where somebody hunting a cause looks, and the probes still run here and still shape
+        the words above.
 
-        `/diagnostics` distinguishes the two on the device, in a form somebody can
-        photograph. Placed last and styled quietly: most people who see this screen really
-        do just have bad signal, and should press the button above.
+        One honest caveat: `/support` sits in the authenticated stack, and the state that renders
+        this screen is precisely one where the session could not be confirmed — so it may not fully
+        load. That is accepted. An escape hatch that sometimes fails is better than none, and the
+        alternative is offering a customer a network diagnostic as their only option.
       */}
       <TouchableOpacity
-        onPress={() => router.push('/diagnostics')}
+        onPress={() => router.push('/support')}
         style={styles.secondary}
-        testID="button-open-diagnostics"
+        testID="button-contact-support"
+        accessibilityRole="button"
       >
-        <Text style={[styles.secondaryText, { color: colors.primary }]}>
-          Why can't it connect?
-        </Text>
+        <Text style={[styles.secondaryText, { color: colors.primary }]}>Contact Support</Text>
       </TouchableOpacity>
     </View>
   );
