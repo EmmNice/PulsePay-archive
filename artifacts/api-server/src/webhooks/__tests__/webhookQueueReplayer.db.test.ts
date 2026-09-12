@@ -37,9 +37,17 @@ import { PGlite } from "@electric-sql/pglite";
 import { drizzle } from "drizzle-orm/pglite";
 
 process.env.DATABASE_URL ??= "postgres://unused:unused@127.0.0.1:5432/unused";
-// A real 32-byte key, so the encrypted section of the payload is genuinely exercised
-// rather than falling through to the development fallback.
-process.env.KYC_ENCRYPTION_KEY = "a".repeat(64);
+/*
+ * A real 32-byte key, so the encrypted section of the payload is genuinely exercised rather
+ * than falling through to the development fallback.
+ *
+ * `??=`, not `=`, and that matters. Assigning unconditionally clobbers the key for any file
+ * that shares the worker, and `date-of-birth-encryption.test.ts` — which sets its own with
+ * `??=` — then encrypts and decrypts across a key change and fails. It passed in isolation
+ * and failed in the full run, which is the signature of exactly this. These tests need only
+ * SOME valid key, never a specific one, so deferring to whatever is already set is free.
+ */
+process.env.KYC_ENCRYPTION_KEY ??= "a".repeat(64);
 
 const schema = await import("@workspace/db");
 const client = new PGlite();
@@ -92,6 +100,7 @@ const { replayInboundWebhookQueue, REPLAY_ATTEMPT_BUDGET, countUnrecoveredWebhoo
 );
 const { encodeQueuePayload, decodeQueuePayload, revealSensitiveSection, meterTokenFingerprint } =
   await import("../webhookQueuePayload.js");
+const { countStalledWebhooks } = await import("../webhookQueueReplayer.js");
 const { creditQuarantineCommands } = await import("../../migrate_credit_quarantine.js");
 const { creditNoteTag } = await import("../../idempotency.js");
 
@@ -406,14 +415,105 @@ describe("the attempt budget", () => {
     expect((await queueRow(qid)).attempts).toBe(REPLAY_ATTEMPT_BUDGET);
   });
 
-  it("defers a recently-failed row instead of hammering the provider", async () => {
+  it("does not even SELECT a recently-failed row, so it cannot consume a slot", async () => {
     const evt = bankCreditEvent();
     await seedCrashedDelivery(evt, { status: "failed", attempts: 3, agedMinutes: 0 });
     await client.exec(`UPDATE webhook_queue SET processed_at = now()`);
 
     const swept = await replayInboundWebhookQueue();
 
-    expect(swept.skipped).toBe(1);
+    /*
+     * `examined: 0`, not `skipped: 1`. The backoff is enforced in SQL now, so a deferred
+     * row is never a candidate — which is the whole point. When it was filtered in
+     * JavaScript after `ORDER BY id LIMIT 25`, a deferred row still occupied one of the 25
+     * slots, and 25 low-id rows in backoff could starve every newer row (including crash
+     * orphans holding real money) for hours.
+     */
+    expect(swept.examined).toBe(0);
+    expect(swept.skipped).toBe(0);
+    expect(confirmImpl).not.toHaveBeenCalled();
+  });
+
+  it("does not let a backlog of deferred rows starve a crash orphan", async () => {
+    /*
+     * The starvation scenario, made concrete: MAX_PER_SWEEP is 25, so seed 30 deferred
+     * `failed` rows with LOW ids and then one orphan with a HIGH id. Under the old
+     * post-selection filter the 25 lowest ids were selected, all discarded as deferred, and
+     * the orphan — the only row holding money the provider will never redeliver — was never
+     * reached.
+     */
+    for (let i = 0; i < 30; i += 1) {
+      await client.query(
+        `INSERT INTO webhook_queue (provider, payload, status, attempts, created_at, processed_at)
+         VALUES ('psb', $1, 'failed', 3, now(), now())`,
+        [encodeQueuePayload(bankCreditEvent({ providerRef: `deferred-${i}` }))],
+      );
+    }
+    const evt = bankCreditEvent({ providerRef: "orphan-holding-money" });
+    const orphanId = await seedCrashedDelivery(evt);
+
+    const swept = await replayInboundWebhookQueue();
+
+    expect(swept.replayed).toBe(1);
+    expect((await queueRow(orphanId)).status).toBe("done");
+    expect(await balanceOf(OWNER)).toBe("1500.00");
+  });
+
+  it("prioritises orphans over retries when both are eligible", async () => {
+    // An orphan holds a 200 the provider will never retry; a `failed` row still has
+    // 9PSB's own retry schedule behind it. Orphans are selected first for that reason.
+    for (let i = 0; i < 30; i += 1) {
+      await client.query(
+        `INSERT INTO webhook_queue (provider, payload, status, attempts, created_at, processed_at)
+         VALUES ('psb', $1, 'failed', 1, now() - interval '10 days', now() - interval '10 days')`,
+        [encodeQueuePayload(bankCreditEvent({ providerRef: `eligible-retry-${i}` }))],
+      );
+    }
+    const orphanId = await seedCrashedDelivery(bankCreditEvent({ providerRef: "the-orphan" }));
+
+    await replayInboundWebhookQueue();
+
+    // The orphan was reached despite 30 eligible lower-id retries ahead of it.
+    expect((await queueRow(orphanId)).status).toBe("done");
+  });
+
+  it("reports a row stuck mid-processing, which no report covered before", async () => {
+    /*
+     * The sweep this replayer replaced flipped stale `processing` rows to `failed`, which at
+     * least made them visible to the admin diag. Replacing it with real replay closed the
+     * recovery gap and would have opened a visibility one: neither the exhaustion count nor
+     * the diag endpoint matches a `processing` row.
+     */
+    await seedCrashedDelivery(bankCreditEvent(), { agedMinutes: 120 });
+    expect(await countStalledWebhooks()).toBe(1);
+    // A fresh row is not reported, because it may legitimately still be in flight.
+    await client.exec(`UPDATE webhook_queue SET processed_at = now()`);
+    expect(await countStalledWebhooks()).toBe(0);
+  });
+
+  it("re-examines a claim that died mid-replay, rather than stranding it", async () => {
+    /*
+     * A replay that dies leaves the row in `replaying`. If the orphan query did not include
+     * that status the row would be stranded by its own claim — the new status would have
+     * created the very problem it was added to prevent.
+     */
+    const evt = bankCreditEvent();
+    const qid = await seedCrashedDelivery(evt, { status: "replaying", agedMinutes: 30 });
+
+    const swept = await replayInboundWebhookQueue();
+
+    expect(swept.replayed).toBe(1);
+    expect((await queueRow(qid)).status).toBe("done");
+  });
+
+  it("does not touch a FRESH claim, so a live replay is not yanked out from under itself", async () => {
+    const evt = bankCreditEvent();
+    const qid = await seedCrashedDelivery(evt, { status: "replaying", agedMinutes: 2 });
+
+    const swept = await replayInboundWebhookQueue();
+
+    expect(swept.examined).toBe(0);
+    expect((await queueRow(qid)).status).toBe("replaying");
     expect(confirmImpl).not.toHaveBeenCalled();
   });
 

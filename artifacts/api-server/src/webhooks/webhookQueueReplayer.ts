@@ -75,14 +75,56 @@ export const REPLAY_ATTEMPT_BUDGET = 10;
  */
 const ORPHAN_AFTER_MS = 10 * 60 * 1000;
 
-/** Exponential backoff, capped. attempts=1 → 2min, 2 → 4min, … 5+ → 60min. */
+/**
+ * Exponential backoff, capped. attempts=1 → 2min, 2 → 4min, … 5+ → 60min.
+ *
+ * Mirrored in SQL by `BACKOFF_ELAPSED_SQL` so the filter happens in the database rather
+ * than after selection — see the candidate query for why that distinction is load-bearing.
+ * The two must agree; this is the readable copy and the SQL is the enforced one.
+ */
 function backoffMsFor(attempts: number): number {
   const minutes = Math.min(2 ** Math.max(1, attempts), 60);
   return minutes * 60 * 1000;
 }
 
+/**
+ * The same ladder as `backoffMsFor`, evaluated in Postgres.
+ *
+ * `LEAST(POWER(2, GREATEST(attempts,1)), 60)` minutes since the row was last touched.
+ * Applied in the WHERE clause because applying it in JavaScript after `LIMIT` was a
+ * starvation bug: a deferred row still consumed one of the slots, so a backlog of
+ * low-id rows inside their backoff could block every newer row — including the crash
+ * orphans this exists for — for hours.
+ */
+const BACKOFF_ELAPSED_SQL = sql`
+  COALESCE(${webhookQueue.processedAt}, ${webhookQueue.createdAt})
+    < now() - (LEAST(POWER(2, GREATEST(${webhookQueue.attempts}, 1)), 60) * interval '1 minute')
+`;
+
 /** Bound on one sweep, so a large backlog cannot make a tick run forever. */
 const MAX_PER_SWEEP = 25;
+
+/**
+ * The status a row wears while this replayer owns it.
+ *
+ * ── WHY A THIRD STATUS AND NOT JUST `processing` ─────────────────────────────
+ *
+ * The claim used to be `SET status='processing' WHERE status = <the status we read>`, and
+ * for an orphaned row that status IS `processing` — so the predicate and the assignment
+ * were the same value. Two concurrent sweepers both matched, both updated, and both got a
+ * row back from `RETURNING`. It read like a compare-and-swap and excluded nobody, in
+ * exactly the case the replayer exists to serve.
+ *
+ * That is not hypothetical: the boot sweep added alongside this means every instance in a
+ * rolling deploy sweeps the same orphans within milliseconds, and `sweepInFlight` is a
+ * module-level boolean that only excludes overlap inside one process.
+ *
+ * `processing → replaying` is a real transition, so the loser's predicate genuinely fails.
+ * A replay that dies mid-flight leaves the row in `replaying`, which the orphan query
+ * picks up again once it is older than the window — so the new status cannot strand a row
+ * either.
+ */
+const CLAIMED = "replaying";
 
 /**
  * Marker appended to `last_error` so the exhaustion alert fires once, not every tick.
@@ -112,72 +154,85 @@ export async function replayInboundWebhookQueue(): Promise<ReplaySweepResult> {
   sweepInFlight = true;
 
   try {
-    const now = Date.now();
-    const orphanCutoff = new Date(now - ORPHAN_AFTER_MS);
+    const orphanCutoff = new Date(Date.now() - ORPHAN_AFTER_MS);
+
+    const columns = {
+      id: webhookQueue.id,
+      provider: webhookQueue.provider,
+      payload: webhookQueue.payload,
+      status: webhookQueue.status,
+      attempts: webhookQueue.attempts,
+      lastError: webhookQueue.lastError,
+    };
 
     /*
-     * Candidates are the two states a dropped event can be in:
+     * ── ORPHANS FIRST, AND SEPARATELY ────────────────────────────────────────────
      *
-     *   processing + stale  — the inline attempt died after the ack (the crash window)
-     *   failed + under budget + past backoff — a handled failure worth another go
+     * Two queries rather than one `OR`, because the two populations are not equally
+     * urgent and mixing them inverted the priority.
      *
-     * `COALESCE(processed_at, created_at)` is the "last touched" clock. `processed_at`
-     * is set on every attempt, not only on success, precisely so it can serve as that
-     * clock without adding a column — which would mean a schema migration inside a
-     * money-critical change, and every test that hand-rolls this table's DDL would
-     * have to be updated in the same commit.
+     * An orphan is money the provider believes it has delivered: it holds our 200, so it
+     * will NEVER redeliver, and this replayer is the only thing that can settle it. A
+     * `failed` row still has 9PSB's own retry schedule behind it.
+     *
+     * The old single query ordered by id and applied backoff after `LIMIT`, so 25 low-id
+     * `failed` rows sitting in backoff could consume the whole window and starve every
+     * newer row for hours — and `backoffMsFor` caps at 60 minutes, so one row can hold a
+     * slot across roughly six hours of budget. The rows that lost were the highest ids:
+     * the most recent, which is exactly where an orphan from the deploy that just ended
+     * sits. Worse, the condition that fills the queue with `failed` rows (9PSB
+     * unreachable) is the same condition that produces orphans, so the sweep starved
+     * precisely when it was needed.
+     *
+     * `replaying` is included in the orphan query so a replay that itself died is picked
+     * up again once it is stale, rather than being stranded by its own claim.
      */
-    const candidates = await db
-      .select({
-        id: webhookQueue.id,
-        provider: webhookQueue.provider,
-        payload: webhookQueue.payload,
-        status: webhookQueue.status,
-        attempts: webhookQueue.attempts,
-        lastError: webhookQueue.lastError,
-      })
+    const staleClaim = sql`COALESCE(${webhookQueue.processedAt}, ${webhookQueue.createdAt}) < ${orphanCutoff.toISOString()}`;
+
+    const orphans = await db
+      .select(columns)
       .from(webhookQueue)
       .where(
         and(
           lt(webhookQueue.attempts, REPLAY_ATTEMPT_BUDGET),
-          or(
-            and(
-              eq(webhookQueue.status, "processing"),
-              sql`COALESCE(${webhookQueue.processedAt}, ${webhookQueue.createdAt}) < ${orphanCutoff.toISOString()}`,
-            ),
-            eq(webhookQueue.status, "failed"),
-          ),
+          or(eq(webhookQueue.status, "processing"), eq(webhookQueue.status, CLAIMED)),
+          staleClaim,
         ),
       )
       .orderBy(webhookQueue.id)
       .limit(MAX_PER_SWEEP);
 
-    for (const row of candidates) {
+    /*
+     * Retries, with the backoff enforced IN SQL. A row still inside its window is never
+     * selected, so it cannot consume a slot it is not going to use.
+     */
+    const retries =
+      orphans.length >= MAX_PER_SWEEP
+        ? []
+        : await db
+            .select(columns)
+            .from(webhookQueue)
+            .where(
+              and(
+                lt(webhookQueue.attempts, REPLAY_ATTEMPT_BUDGET),
+                eq(webhookQueue.status, "failed"),
+                BACKOFF_ELAPSED_SQL,
+              ),
+            )
+            .orderBy(webhookQueue.id)
+            .limit(MAX_PER_SWEEP - orphans.length);
+
+    for (const row of [...orphans, ...retries]) {
       result.examined += 1;
 
-      // Backoff applies to previously-failed rows. An orphan has already waited out
-      // ORPHAN_AFTER_MS, which is its own delay.
-      if (row.status === "failed" && row.attempts > 0) {
-        const [fresh] = await db
-          .select({ last: sql<string | null>`COALESCE(${webhookQueue.processedAt}, ${webhookQueue.createdAt})` })
-          .from(webhookQueue)
-          .where(eq(webhookQueue.id, row.id))
-          .limit(1);
-        const lastMs = fresh?.last ? new Date(fresh.last).getTime() : 0;
-        if (lastMs && now - lastMs < backoffMsFor(row.attempts)) {
-          result.skipped += 1;
-          continue;
-        }
-      }
-
       /*
-       * Claim it. The conditional update is the only thing serialising this against a
-       * second sweeper or a concurrently-restarted instance: exactly one caller can move
-       * the row out of the status it was read in.
+       * Claim it. `processing`/`failed`/`replaying` → `replaying` is a real transition, so
+       * exactly one caller can win — see CLAIMED for why the previous version excluded
+       * nobody on the orphan path.
        */
       const claimed = await db
         .update(webhookQueue)
-        .set({ status: "processing", processedAt: new Date() })
+        .set({ status: CLAIMED, processedAt: new Date() })
         .where(and(eq(webhookQueue.id, row.id), eq(webhookQueue.status, row.status)))
         .returning({ id: webhookQueue.id });
       if (!claimed.length) {
@@ -230,11 +285,19 @@ async function replayOne(row: {
    * `billspayment/status` does not return one. Saying so plainly beats a replay that
    * silently records an empty token.
    */
-  if (decoded.kind === "meter_token" && !decoded.hasSensitive) {
-    await terminal(row.id, "meter_token row predates encrypted payload storage — token was never persisted");
+  if (decoded.kind === "meter_token" && !decoded.sensitiveReadable) {
+    /*
+     * Either the row predates encrypted payload storage, or the blob is present and no
+     * longer decrypts — a KYC_ENCRYPTION_KEY rotation. Distinguished in the reason, because
+     * "never stored" and "stored and now unreadable" send an operator to different places.
+     */
+    const why = decoded.hasSensitive
+      ? "meter_token payload is present but no longer decrypts — KYC_ENCRYPTION_KEY may have been rotated"
+      : "meter_token row predates encrypted payload storage — token was never persisted";
+    await terminal(row.id, why);
     await alertOnce(
       row,
-      "a prepaid electricity token notification was dropped before the token could be stored. " +
+      `a prepaid electricity token notification cannot be replayed: ${why}. ` +
         "The customer has paid and has no token. Recover it from 9PSB's records by meter number and time",
     );
     return "exhausted";
@@ -243,12 +306,26 @@ async function replayOne(row: {
   const evt = queuePayloadToEvent(decoded, row.payload);
 
   /*
-   * Mirror the live path's mutex handling. If the original `webhook_logs` row is still
-   * sitting `pending` (the crash case) we settle it exactly as the inline attempt
-   * would have. If the live path already released it — renamed to
-   * `released:<ts>:<ref>` — there is nothing to find and these become no-ops, which is
-   * correct: the ref is free, and the credit guards inside `processInboundEvent` are
-   * what prevent a double credit, not this row.
+   * Settle the live path's mutex row if it is still there — but note what this does NOT
+   * do, because an earlier version of this comment claimed it "mirrors the live path's
+   * mutex handling" and that was an overstatement worth correcting.
+   *
+   * It READS the `(provider, event_ref)` row. It never inserts or claims it. The live
+   * path's actual mutual exclusion is `INSERT … ON CONFLICT` against
+   * `UNIQUE(provider, event_ref)`, and the replay path does not participate in it at all.
+   * So a replay CAN run concurrently with a live redelivery of the same event, and
+   * nothing here serialises them.
+   *
+   * That is survivable, and it is worth being precise about why: the real gate on a double
+   * credit is `uniq_transactions_credit_marker`, the partial unique index on
+   * `transactions.note` created by `migrate_wallet_integrity`. It is a database-level
+   * constraint rather than a read, so the loser of any race takes
+   * `isDuplicateCreditMarker` and settles as `processed`. For the inbound credit path that
+   * index is now the ONLY line of defence, which is a dependency a reader should be told
+   * about rather than left to infer.
+   *
+   * If the live path already released the ref — renamed to `released:<ts>:<ref>` — there
+   * is nothing to find and these become no-ops. The ref is free, which is correct.
    */
   const [logRow] = await db
     .select({ id: webhookLogs.id })
@@ -276,16 +353,36 @@ async function replayOne(row: {
   let settled: "done" | "failed" | null = null;
   const markQueue = async (status: "done" | "failed", error?: string) => {
     settled = status;
-    await db
-      .update(webhookQueue)
-      .set({
-        status,
-        processedAt: new Date(),
-        lastError: error ? String(error).slice(0, 500) : null,
-        attempts: sql`${webhookQueue.attempts} + 1`,
-      })
-      .where(eq(webhookQueue.id, row.id))
-      .catch(() => {});
+    try {
+      await db
+        .update(webhookQueue)
+        .set({
+          status,
+          processedAt: new Date(),
+          lastError: error ? String(error).slice(0, 500) : null,
+          attempts: sql`${webhookQueue.attempts} + 1`,
+        })
+        .where(eq(webhookQueue.id, row.id));
+    } catch (err: any) {
+      /*
+       * The attempts increment is what bounds this loop, so losing it silently is not a
+       * bookkeeping problem — it is an unbounded replay.
+       *
+       * This used to be `.catch(() => {})`. A row whose increment kept failing would be
+       * re-selected every sweep for ever, re-driving a provider call each time, and would
+       * never reach the budget that triggers the manual-review alert. That directly
+       * contradicted the comment claiming the counter "closes that loop".
+       *
+       * It still must not throw — the money work has already happened by this point and
+       * unwinding it is not an option — but it is now loud, and the row stays in `replaying`
+       * so the orphan query re-examines it rather than the retry query hammering it.
+       */
+      console.error(
+        `${tag} ⛔ could not settle queue #${row.id} as ${status}: ${err?.message ?? err}. ` +
+          "The attempt counter did not advance, so this row's replay budget is not being " +
+          "spent — it will be re-examined as a stale claim.",
+      );
+    }
   };
 
   console.log(
@@ -419,6 +516,33 @@ export async function countUnrecoveredWebhooks(): Promise<number> {
     .select({ id: webhookQueue.id })
     .from(webhookQueue)
     .where(and(eq(webhookQueue.status, "failed"), sql`${webhookQueue.attempts} >= ${REPLAY_ATTEMPT_BUDGET}`))
+    .limit(200);
+  return rows.length;
+}
+
+/**
+ * Rows sitting in a non-terminal state that no longer look alive.
+ *
+ * Reported because the sweep this replayer replaced used to flip stuck `processing` rows to
+ * `failed`, which at least made them visible to `/api/admin/diag/webhook-failures`. Removing
+ * that flip in favour of real replay closed the recovery gap and opened a VISIBILITY gap:
+ * neither the diag endpoint nor `countUnrecoveredWebhooks` matches a `processing` or
+ * `replaying` row, so an orphan the replayer cannot drain would have appeared nowhere.
+ *
+ * A non-zero count here means events are stuck BEFORE the budget is spent — a different
+ * problem from exhaustion, and one an operator should be able to see without reading logs.
+ */
+export async function countStalledWebhooks(): Promise<number> {
+  const cutoff = new Date(Date.now() - ORPHAN_AFTER_MS * 3);
+  const rows = await db
+    .select({ id: webhookQueue.id })
+    .from(webhookQueue)
+    .where(
+      and(
+        or(eq(webhookQueue.status, "processing"), eq(webhookQueue.status, CLAIMED)),
+        sql`COALESCE(${webhookQueue.processedAt}, ${webhookQueue.createdAt}) < ${cutoff.toISOString()}`,
+      ),
+    )
     .limit(200);
   return rows.length;
 }

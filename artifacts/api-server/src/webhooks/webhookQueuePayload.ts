@@ -91,8 +91,25 @@ export interface DecodedQueuePayload {
   reversalOriginalRef: string | null;
   meterCustomerId: string | null;
   meterBillerId: string | null;
-  /** True when an encrypted section is present and decryptable. */
+  /**
+   * True when an encrypted section is PRESENT. Says nothing about whether it can be read.
+   *
+   * The distinction matters and an earlier version of this comment blurred it by claiming
+   * "present and decryptable". After a `KYC_ENCRYPTION_KEY` rotation the blob is still
+   * there and `revealSensitiveSection` returns `{}`, so a caller trusting this flag would
+   * replay a quarantine row with no sender identity — losing the very thing encrypting it
+   * rather than dropping it was meant to preserve.
+   *
+   * Use `sensitiveReadable` when the question is "can I actually get the values".
+   */
   hasSensitive: boolean;
+  /**
+   * True when the encrypted section is present AND decrypts to something.
+   *
+   * Distinct from `hasSensitive` so a key rotation is visible as a key rotation rather
+   * than as data that was never stored.
+   */
+  sensitiveReadable: boolean;
 }
 
 /**
@@ -167,6 +184,8 @@ export function decodeQueuePayload(raw: string | null | undefined): DecodedQueue
   const kind = String(obj?.kind ?? "").trim();
   if (!ref || !kind) return null;
 
+  const hasSensitive = typeof obj?.sensEnc === "string" && obj.sensEnc.length > 0;
+
   return {
     version: Number(obj?.v ?? 1),
     ref,
@@ -178,7 +197,8 @@ export function decodeQueuePayload(raw: string | null | undefined): DecodedQueue
     reversalOriginalRef: obj?.reversalOriginalRef ?? null,
     meterCustomerId: obj?.meterCustomerId ?? null,
     meterBillerId: obj?.meterBillerId ?? null,
-    hasSensitive: typeof obj?.sensEnc === "string" && obj.sensEnc.length > 0,
+    hasSensitive,
+    sensitiveReadable: hasSensitive && Object.keys(revealSensitiveSection(raw)).length > 0,
   };
 }
 

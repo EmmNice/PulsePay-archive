@@ -203,6 +203,7 @@ import { handleInboundWebhook } from "../webhooks/handleInboundWebhook";
 import {
   replayInboundWebhookQueue,
   countUnrecoveredWebhooks,
+  countStalledWebhooks,
   REPLAY_ATTEMPT_BUDGET,
 } from "../webhooks/webhookQueueReplayer";
 import { handleSwervWebhook } from "../webhooks/swervWebhook";
@@ -20054,8 +20055,19 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
    *                recent entry is not yet a problem. One older than the
    *                provider's retry window is money that needs reconciling.
    *
-   *   exhausted  — webhook_queue rows past 5 attempts. Nothing further will
-   *                happen to these on its own.
+   *   exhausted  — webhook_queue rows that have spent the FULL replay budget.
+   *                Nothing further will happen to these on its own.
+   *
+   *   stalled    — rows mid-processing for far longer than the replay window whose
+   *                attempt counter is not advancing. Automatic recovery is not
+   *                progressing, and this is the list that would otherwise have had
+   *                no home once the old stuck-row sweep was replaced by real replay.
+   *
+   * The exhausted threshold is REPLAY_ATTEMPT_BUDGET, not 5. It was hardcoded to 5 and
+   * described those rows as ones "nothing further will happen to", which stopped being
+   * true when the replayer began working to 10: a row at 5 attempts is still actively
+   * being retried, so listing it as terminal sent operators to reconcile money that was
+   * still in hand.
    *
    * Also reports indeterminate outbound payments, so the one screen covers both
    * directions of unreconciled money.
@@ -20085,7 +20097,36 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
           createdAt: webhookQueue.createdAt,
         })
         .from(webhookQueue)
-        .where(and(eq(webhookQueue.status, "failed"), sql`${webhookQueue.attempts} >= 5`))
+        .where(
+          and(
+            eq(webhookQueue.status, "failed"),
+            sql`${webhookQueue.attempts} >= ${REPLAY_ATTEMPT_BUDGET}`,
+          ),
+        )
+        .orderBy(desc(webhookQueue.createdAt))
+        .limit(100);
+
+      /*
+       * Non-terminal rows that no longer look alive. Three orphan windows, so this is
+       * "the replayer should have drained this by now and has not" rather than "this is
+       * in flight".
+       */
+      const stalled = await db
+        .select({
+          id: webhookQueue.id,
+          provider: webhookQueue.provider,
+          status: webhookQueue.status,
+          attempts: webhookQueue.attempts,
+          lastError: webhookQueue.lastError,
+          createdAt: webhookQueue.createdAt,
+        })
+        .from(webhookQueue)
+        .where(
+          and(
+            or(eq(webhookQueue.status, "processing"), eq(webhookQueue.status, "replaying")),
+            sql`COALESCE(${webhookQueue.processedAt}, ${webhookQueue.createdAt}) < now() - interval '30 minutes'`,
+          ),
+        )
         .orderBy(desc(webhookQueue.createdAt))
         .limit(100);
 
@@ -20105,8 +20146,17 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         },
         exhausted: {
           count: exhausted.length,
-          note: "Past 5 attempts. These will not recover on their own.",
+          note:
+            `Spent the full replay budget (${REPLAY_ATTEMPT_BUDGET} attempts). These will not ` +
+            "recover on their own.",
           items: exhausted,
+        },
+        stalled: {
+          count: stalled.length,
+          note:
+            "Mid-processing for far longer than the replay window without the attempt counter " +
+            "advancing. Automatic recovery is NOT progressing for these.",
+          items: stalled,
         },
         indeterminatePayments: {
           count: indeterminatePayments,
@@ -25804,6 +25854,23 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
             `[WebhookQueue] ${unrecovered} inbound event(s) exhausted BOTH provider retries and ` +
             `automatic replay (${REPLAY_ATTEMPT_BUDGET} attempts each) and were never credited — ` +
             `manual reconciliation required. See /api/admin/diag/webhook-failures.`,
+          );
+        }
+
+        /*
+         * Stuck BEFORE the budget is spent, which is a different problem from exhaustion.
+         *
+         * The sweep this replayer replaced flipped stale `processing` rows to `failed`, which
+         * at least made them visible. Replacing it with real replay closed the recovery gap
+         * and would have opened a visibility one: a row the replayer cannot drain matches
+         * neither the diag endpoint nor the exhaustion count.
+         */
+        const stalled = await countStalledWebhooks();
+        if (stalled > 0) {
+          console.warn(
+            `[WebhookQueue] ${stalled} inbound event(s) have been mid-processing for far longer ` +
+            `than the replay window without their attempt counter advancing. Automatic recovery ` +
+            `is NOT progressing for them — investigate before assuming they are in hand.`,
           );
         }
       } catch (err: any) {
