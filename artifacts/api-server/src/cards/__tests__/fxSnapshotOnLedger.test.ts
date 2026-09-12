@@ -3,26 +3,15 @@
  *
  * ## The question this answers
  *
- * HANDOVER.md reported that "funding rows record `fx_rate`, `fx_base_rate` and `fx_markup_rate` as
- * NULL while withdrawal rows record them", citing `card_transactions` 13 against 14, and concluded
- * "that is why the spread looks unapplied in the records".
+ * Funding can first be observed by the webhook and later matched by the synchronous route. The
+ * webhook must not invent a naira/FX leg it never quoted, while the matching route must fill only
+ * still-null route-owned snapshot columns on that same row. This keeps the evidence complete
+ * without making enrichment permission to apply the card balance twice.
  *
- * That is not true of the current code, and it matters that it be checked rather than assumed: the
- * funding insert in `routes/routes.ts` writes all four FX columns and has done since PR #118 on
- * 2026-08-15. So the NULLs on row 13 are one of two things, neither of which is a live defect in
- * the funding path:
- *
- *   1. a row written BEFORE #118, which no code change can retrofit — the rate it used was never
- *      recorded, and inventing one now would be fabricating a price; or
- *   2. a funding recorded by the Swerv webhook rather than by the funding route.
- *
- * The second case is the interesting one and it is CORRECT behaviour. `swervWebhook.ts` records a
- * `card.transaction` event with no FX columns because in that path there is no naira leg to
- * describe: the route that debits a wallet is the only thing that ever quotes a rate, and it
- * already writes the row and stores the issuer's transaction id so the webhook dedupes against it.
- * A webhook-recorded funding with no matching row is a movement PulsePay did not price. Writing
- * today's configured rate onto it would put a number in the ledger that no customer was ever
- * charged — worse than the NULL, because a NULL is visibly absent and a wrong rate is not.
+ * Rows predating the FX snapshot remain NULL because no code can reconstruct the actual quote
+ * honestly. Likewise, an unmatched webhook-only funding remains NULL: no PulsePay route priced it.
+ * A webhook-first row that is subsequently matched by issuer transaction id is different—the route
+ * owns the real quote and null-only enrichment records it.
  *
  * ## Why these assertions are structural
  *
@@ -43,20 +32,24 @@ const read = (rel: string) => readFileSync(join(SRC, rel), "utf8");
 const FX_SNAPSHOT_FIELDS = ["fxRate", "fxBaseRate", "fxMarkupRate", "fxSpreadNgn"] as const;
 
 /**
- * Pull the `.values({ … })` object of the insert CONTAINING a marker string.
- *
- * The marker is a distinctive line from inside the object — a description template — so the search
- * for `.values({` runs BACKWARDS from it. Searching forwards found the next unrelated insert in the
- * file instead, which made the assertions describe a `card_settings` write.
+ * Pull the object containing a marker from either a direct `.values({ … })` insert or the funding
+ * observation helper call. The funding route moved insertion behind that helper so identity,
+ * settlement claiming and null-only audit enrichment share one transaction.
  *
  * Brace-matched rather than regex-captured, because these objects contain nested comments, braces
- * and template literals that a lazy `[\s\S]*?` would stop at the wrong one.
+ * and template literals that a lazy expression would stop at incorrectly.
  */
 function insertValuesContaining(src: string, marker: string): string {
   const from = src.indexOf(marker);
   if (from < 0) throw new Error(`marker not found: ${marker}`);
-  const valuesAt = src.lastIndexOf(".values({", from);
-  if (valuesAt < 0) throw new Error(`no .values({ before: ${marker}`);
+  const directInsert = src.lastIndexOf(".values({", from);
+  const fundingObservation = src.lastIndexOf(
+    "observeFundingTransaction(tx, fundingIdentity, {",
+    from,
+  );
+  const webhookValues = src.lastIndexOf("const transactionValues = {", from);
+  const valuesAt = Math.max(directInsert, fundingObservation, webhookValues);
+  if (valuesAt < 0) throw new Error(`no transaction values object before: ${marker}`);
   const open = src.indexOf("{", valuesAt);
   let depth = 0;
   for (let i = open; i < src.length; i++) {
@@ -80,6 +73,14 @@ describe("a quoted conversion records its rate", () => {
       expect(values, `funding row is missing ${field}`).toContain(`${field}:`);
     }
     expect(values).toContain("sourceAmountNgn:");
+
+    const identityHelper = read("cards/fundingTransactionIdentity.ts");
+    for (const field of ["sourceAmountNgn", ...FX_SNAPSHOT_FIELDS]) {
+      expect(identityHelper, `${field} must enrich only a NULL webhook-first field`).toContain(
+        `COALESCE(\${cardTransactions.${field}}, \${values.${field}})`,
+      );
+    }
+    expect(identityHelper).toContain("fundingBalanceAppliedAt");
   });
 
   it("the withdrawal insert records the full FX snapshot", () => {

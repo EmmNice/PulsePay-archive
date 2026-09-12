@@ -32,6 +32,7 @@ import * as cardAdapter from "../card_provider_adapter";
 import { db } from "../db";
 import { formatMoney } from "../moneyFormat";
 import { notifyUser } from "../notifications/notifyUser";
+import { matchesExactProviderTransactionId } from "../payment/providerTransactionId";
 import { logSecurityEvent } from "../securityTelemetry";
 import {
   classifyProviderFundingRecord,
@@ -80,6 +81,15 @@ async function verifyWithIssuer(row: {
   providerTransactionId: string | null;
   providerReference: string | null;
 }): Promise<{ verdict: ProviderFundingVerdict; matchedOnProviderIdentifier: boolean; error?: string }> {
+  const exactProviderTransactionId = row.providerTransactionId?.trim();
+  if (!exactProviderTransactionId) {
+    /*
+     * providerReference is audit evidence only. It can be reused by distinct issuer events, so a
+     * reference-only row must remain pending/manual even if issuer history contains that value.
+     */
+    return { verdict: "UNKNOWN", matchedOnProviderIdentifier: false };
+  }
+
   const currency = row.currency.toUpperCase() === "NGN" ? "NGN" : "USD";
   let history: any[];
   try {
@@ -92,28 +102,34 @@ async function verifyWithIssuer(row: {
     return { verdict: "NETWORK_ERROR", matchedOnProviderIdentifier: false, error: e?.message };
   }
 
-  const identifiers = [row.providerTransactionId, row.providerReference].filter(Boolean) as string[];
-  if (identifiers.length > 0) {
-    const match = history.find((t) => {
-      const candidates = [t?.id, t?.providerRef, t?.reference].filter(Boolean).map(String);
-      return candidates.some((c) => identifiers.includes(c));
-    });
-    /*
-     * Found by identifier, or provably absent from the issuer's own history for this card.
-     * Both are deterministic, which is what lets either support a decision.
-     */
-    return {
-      verdict: match ? classifyProviderFundingRecord(match) : "NOT_FOUND",
-      matchedOnProviderIdentifier: true,
-    };
-  }
-
   /*
-   * No identifier was ever returned. Nothing here can be deterministic, so the verdict is
-   * reported with `matchedOnProviderIdentifier: false` and the decision layer downgrades it to
-   * a retry or an escalation. It is recorded rather than guessed at.
+   * The comparison is the whole decision, so it is made in one shared place rather than inline here.
+   *
+   * `matchesExactProviderTransactionId` reads the adapter's dedicated transaction-id field, which is
+   * never filled from a reference, and coerces a numeric or bigint id to its digits before an exact
+   * trimmed comparison. Both halves matter and both were wrong in one direction each:
+   *
+   *   · the previous inline `typeof issuerTransactionId === "string"` made a JSON NUMBER invisible
+   *     rather than different. The entry stopped being found, the funding read as provably absent,
+   *     and past the grace window `decideFundingAction` turns absence into FLAG_FOR_REFUND — a
+   *     naira refund queued for a funding that had actually settled, because of a JSON type;
+   *   · reading `entry.id` made the "a reference never enters this decision" claim untrue, because
+   *     the Swerv DTO sets `id` to `t.id ?? t.reference ?? ""`.
+   *
+   * Everything else is unchanged and deliberately so: no amount, no time window, no `provider_ref`,
+   * no reference, and an absent id on either side is never a match.
    */
-  return { verdict: "UNKNOWN", matchedOnProviderIdentifier: false };
+  const match = history.find((transaction) =>
+    matchesExactProviderTransactionId(transaction, exactProviderTransactionId),
+  );
+  /*
+   * Exact transaction id found, or provably absent from this card's issuer history. A reference,
+   * providerRef, amount, or time window never enters this decision.
+   */
+  return {
+    verdict: match ? classifyProviderFundingRecord(match) : "NOT_FOUND",
+    matchedOnProviderIdentifier: true,
+  };
 }
 
 /**
@@ -138,7 +154,26 @@ export async function reconcileIndeterminateFundings(
     .from(cardFundingReconciliation)
     .where(
       and(
-        inArray(cardFundingReconciliation.status, ["PENDING", "NEEDS_REVIEW"]),
+        inArray(cardFundingReconciliation.status, [...SWEEPABLE_STATUSES]),
+        /*
+         * CUSTOMER FUNDINGS ONLY.
+         *
+         * Every verdict below is a statement about a customer's naira: SETTLE_SUCCESS tells them
+         * their top-up landed, FLAG_FOR_REFUND asks a person to give their money back. An
+         * administrator's card refund has no naira leg and no customer waiting on it, so those
+         * verdicts do not apply to it — announcing "your card has been funded" for a refund the
+         * customer never asked for, or raising a refund decision on a wallet that was never
+         * debited, would both be wrong in the direction that moves money.
+         *
+         * Refund rows are still recorded and still reviewable (the admin panel reads the same
+         * table); they are simply resolved by a human against issuer evidence rather than swept.
+         *
+         * This predicate is the second of two guards, and deliberately not the only one. It is
+         * only true of code that is deployed, and during a rolling deploy the PREVIOUS sweep — no
+         * `operation_kind` filter at all — is still running. A refund row is therefore also born
+         * in a status no sweep's `IN (...)` list selects; see `initialReconciliationStatus`.
+         */
+        eq(cardFundingReconciliation.operationKind, "CUSTOMER_FUNDING"),
         options.force ? sql`true` : lte(cardFundingReconciliation.nextAttemptAt, new Date()),
       ),
     )
@@ -334,38 +369,118 @@ export async function reconcileIndeterminateFundings(
   return summary;
 }
 
+/** The two kinds of unresolved issuer credit this queue holds. See `operationKind` on the table. */
+export type CardReconciliationOperationKind = "CUSTOMER_FUNDING" | "CARD_REFUND";
+
 /**
- * Record a funding whose outcome the issuer did not state.
+ * The status a row is BORN in, decided by what kind of credit it is.
  *
- * Called from the funding route's indeterminate branch. Never throws: it runs immediately
- * after a wallet debit, and a failure to write a reconciliation row must not turn a recorded
- * debit into an unhandled error. A failure here loses the queue entry, which the drift
- * detector would still surface — losing the customer's response would be worse.
+ * ## Why a refund does not start as PENDING
+ *
+ * Excluding refunds from the sweep by `operation_kind` is correct but not sufficient, because it is
+ * only true of code that has been deployed. During a rolling deploy an OLD instance is still
+ * serving, and its sweep is the previous one: `status IN ('PENDING','NEEDS_REVIEW')`, no
+ * `operation_kind` predicate, and a `provider_reference` match still accepted. A refund row is due
+ * sixty seconds after it is created — comfortably inside the drain window — so that old sweep could
+ * pick one up and reach a customer-funding verdict on it: push "your card has been funded" for a
+ * refund the customer never asked for (with a null naira amount in the copy), or set
+ * REFUND_REQUIRED for naira nobody ever debited.
+ *
+ * `MANUAL_REVIEW` makes that structurally impossible instead of merely unlikely: no sweep, old or
+ * new, selects a status outside its `IN (...)` list, so there is no version of this code that can
+ * claim the row. It is not `NEEDS_REVIEW`, which the sweep DOES select and which means "this
+ * outlived its SLA"; this row has no SLA to outlive, because it was never going to be resolved by a
+ * machine. The admin reconciliation screen reads the table without a status filter, so these rows
+ * are still surfaced for review — see docs/releasing.md §4a for how one is closed.
  */
-export async function recordIndeterminateFunding(input: {
-  cardId: string;
-  userId: string;
-  provider: string | null;
-  amount: number;
-  currency: string;
-  amountNgn: number;
-  walletTransactionId: number | null;
-  providerTransactionId: string | null;
-  providerReference: string | null;
-  providerStatusAtCall: string | null;
-  reasonAtCall: string;
-}): Promise<{ id: number } | null> {
-  try {
-    const [row] = await db
+export const MANUAL_REVIEW_STATUS = "MANUAL_REVIEW";
+
+/** Statuses any sweep may claim. A row born outside this set is a row only a person resolves. */
+export const SWEEPABLE_STATUSES = ["PENDING", "NEEDS_REVIEW"] as const;
+
+export function initialReconciliationStatus(
+  operationKind: CardReconciliationOperationKind,
+): string {
+  return operationKind === "CARD_REFUND" ? MANUAL_REVIEW_STATUS : "PENDING";
+}
+
+/**
+ * Record an issuer credit whose outcome the issuer did not state, or did not identify.
+ *
+ * Called from the funding route's indeterminate and no-transaction-id branches, and from the
+ * admin card refund when the issuer reports settlement without a transaction id.
+ *
+ * ## Throwing, and the two callers that need opposite answers
+ *
+ * With no `executor`, this never throws. That is the route's requirement: it runs immediately
+ * after a wallet debit, and a failure to write a reconciliation row must not turn a recorded
+ * debit into an unhandled error. A lost queue entry is still surfaced by the drift detector;
+ * losing the customer's response would be worse.
+ *
+ * With an `executor` — a caller's transaction, or `db` itself — errors PROPAGATE.
+ * `cards/cardRefund.ts` passes one precisely because it wants to know that the evidence did not
+ * persist, so it can raise a critical alert carrying the whole receipt instead of leaving a settled
+ * refund invisible.
+ *
+ * ## A null return means NOT RECORDED, and a caller must treat it as a failure
+ *
+ * The insert is `onConflictDoNothing()`, so it can complete without producing a row: another writer
+ * already holds this issuer transaction id. That is benign for the funding route, whose row already
+ * exists. It is not benign for a caller whose row is the only durable evidence of a settled credit —
+ * `cardRefund` therefore alarms on `null` exactly as it does on a throw, so a silently dropped row
+ * can never be invisible.
+ */
+export async function recordIndeterminateFunding(
+  input: {
+    cardId: string;
+    userId: string;
+    provider: string | null;
+    amount: number;
+    currency: string;
+    /** Null when there is no naira leg at all — an admin card refund crosses no currency. */
+    amountNgn: number | null;
+    walletTransactionId: number | null;
+    providerTransactionId: string | null;
+    providerReference: string | null;
+    providerStatusAtCall: string | null;
+    reasonAtCall: string;
+    /** Defaults to a customer top-up, which is what every pre-existing caller records. */
+    operationKind?: CardReconciliationOperationKind;
+    /** The ledger observation written alongside this row, so resolution reads the link. */
+    observationCardTransactionId?: number | null;
+    /** For a refund, the original charge that stays claimed and must never be retried. */
+    sourceCardTransactionId?: number | null;
+    requestedBy?: string | null;
+    /** FX spread earned but not booked, because identity was never established. */
+    pendingFxSpreadNgn?: number | null;
+  },
+  executor?: any,
+): Promise<{ id: number } | null> {
+  const operationKind = input.operationKind ?? "CUSTOMER_FUNDING";
+
+  const insert = async (exec: any): Promise<{ id: number } | null> => {
+    const [row] = await exec
       .insert(cardFundingReconciliation)
       .values({
         cardId: input.cardId,
         userId: input.userId,
         provider: input.provider,
+        operationKind,
+        /*
+         * The status comes from the KIND, here, rather than from a caller passing one. A refund is
+         * born outside every sweep's selectable set — including the previous release's, which is
+         * still running during a rolling deploy. See `initialReconciliationStatus`.
+         */
+        status: initialReconciliationStatus(operationKind),
         amount: String(input.amount),
         currency: input.currency,
-        amountNgn: String(input.amountNgn),
+        amountNgn: input.amountNgn == null ? null : String(input.amountNgn),
         walletTransactionId: input.walletTransactionId,
+        observationCardTransactionId: input.observationCardTransactionId ?? null,
+        sourceCardTransactionId: input.sourceCardTransactionId ?? null,
+        requestedBy: input.requestedBy ?? null,
+        pendingFxSpreadNgn:
+          input.pendingFxSpreadNgn == null ? null : String(input.pendingFxSpreadNgn),
         providerTransactionId: input.providerTransactionId,
         providerReference: input.providerReference,
         providerStatusAtCall: input.providerStatusAtCall,
@@ -379,6 +494,13 @@ export async function recordIndeterminateFunding(input: {
       .onConflictDoNothing()
       .returning({ id: cardFundingReconciliation.id });
     return row ?? null;
+  };
+
+  /* Inside a caller's transaction the caller owns the failure. See the docblock. */
+  if (executor) return insert(executor);
+
+  try {
+    return await insert(db);
   } catch (e: any) {
     console.error(`[CardFundRecon] could not record indeterminate funding for ${input.cardId}:`, e?.message);
     return null;

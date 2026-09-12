@@ -12,6 +12,7 @@ import {
   intendedStatusAfter,
   isSwervInProgressStatus,
   mapSwervCardStatus,
+  mapSwervFundingStatus,
   mapSwervTransactionStatus,
   mapSwervTransactionType,
 } from "../status.js";
@@ -139,6 +140,20 @@ describe("transaction status mapping", () => {
     // A transaction wrongly recorded as SUCCESS is a ledger entry nobody revisits.
     for (const raw of ["WOBBLE", "", undefined, null, 5]) {
       expect(mapSwervTransactionStatus(raw)).toBe("UNKNOWN");
+    }
+  });
+});
+
+describe("funding settlement status mapping", () => {
+  it("keeps authorization and in-progress states pending", () => {
+    for (const raw of ["APPROVED", "AUTHORIZED", "AUTHORISED", "PENDING", "PROCESSING"]) {
+      expect(mapSwervFundingStatus(raw), raw).toBe("PENDING");
+    }
+  });
+
+  it("settles only definitive completion wording", () => {
+    for (const raw of ["COMPLETED", "SUCCESS", "SUCCESSFUL", "SETTLED"]) {
+      expect(mapSwervFundingStatus(raw), raw).toBe("SUCCESS");
     }
   });
 });

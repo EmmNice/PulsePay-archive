@@ -115,6 +115,9 @@ beforeAll(async () => {
       currency text NOT NULL,
       type text NOT NULL,
       status text NOT NULL DEFAULT 'SUCCESS',
+      provider_name text, provider_transaction_id text, provider_reference text, provider_event_type text,
+      funding_settled_at timestamp, funding_balance_applied_at timestamp,
+      funding_balance_reversed_at timestamp,
       created_at timestamp NOT NULL DEFAULT now()
     );
     CREATE TABLE card_settings (

@@ -83,6 +83,10 @@ postal_code                   varchar
       status text NOT NULL DEFAULT 'SUCCESS',
       description text,
       provider_ref text,
+      provider_name text,
+      provider_transaction_id text,
+      provider_reference text,
+      provider_event_type text,
       -- Merchant identity, added with migrate_card_merchants.ts. Present here
       -- because drizzle selects every column in the schema, so a table without
       -- them fails the SELECT rather than just the INSERT.
@@ -103,6 +107,9 @@ postal_code                   varchar
       fx_base_rate numeric(14,4),
       fx_markup_rate numeric(10,6),
       fx_spread_ngn numeric(14,2),
+      funding_settled_at timestamp,
+      funding_balance_applied_at timestamp,
+      funding_balance_reversed_at timestamp,
       reversed_at timestamp,
       reversed_by text,
       created_at timestamp DEFAULT now()

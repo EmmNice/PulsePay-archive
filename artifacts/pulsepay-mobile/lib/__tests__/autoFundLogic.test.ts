@@ -101,18 +101,18 @@ describe('the sentence says exactly what will happen', () => {
      * "Weekly" alone does not let anybody notice they picked Tuesday when they meant Thursday. This is
      * the assertion behind that claim.
      */
-    expect(cadenceSentence('weekly', 4, 9)).toBe('Every Thursday at 9am');
-    expect(cadenceSentence('weekly', 1, 18)).toBe('Every Monday at 6pm');
+    expect(cadenceSentence('weekly', 4, 9)).toBe('Every Thursday at 9:00 AM');
+    expect(cadenceSentence('weekly', 1, 18)).toBe('Every Monday at 6:00 PM');
   });
 
   it('names the day of the month with an ordinal', () => {
-    expect(cadenceSentence('monthly', 1, 9)).toBe('The 1st of each month at 9am');
-    expect(cadenceSentence('monthly', 22, 7)).toBe('The 22nd of each month at 7am');
-    expect(cadenceSentence('monthly', 23, 0)).toBe('The 23rd of each month at 12am');
+    expect(cadenceSentence('monthly', 1, 9)).toBe('The 1st of each month at 9:00 AM');
+    expect(cadenceSentence('monthly', 22, 7)).toBe('The 22nd of each month at 7:00 AM');
+    expect(cadenceSentence('monthly', 23, 0)).toBe('The 23rd of each month at 12:00 AM');
   });
 
   it('says nothing about a day when there is not one', () => {
-    expect(cadenceSentence('daily', null, 6)).toBe('Every day at 6am');
+    expect(cadenceSentence('daily', null, 6)).toBe('Every day at 6:00 AM');
   });
 
   it('gets the awkward ordinals right', () => {
@@ -129,21 +129,21 @@ describe('the sentence says exactly what will happen', () => {
      * 0 and 12 are where a 24h-to-12h conversion goes wrong: "0am" and "0pm" are not things, and
      * midnight is a legitimate choice for a funding time.
      */
-    expect(timeLabel(0)).toBe('12am');
-    expect(timeLabel(12)).toBe('12pm');
-    expect(timeLabel(13)).toBe('1pm');
-    expect(timeLabel(23)).toBe('11pm');
+    expect(timeLabel(0)).toBe('12:00 AM');
+    expect(timeLabel(12)).toBe('12:00 PM');
+    expect(timeLabel(13)).toBe('1:00 PM');
+    expect(timeLabel(23)).toBe('11:00 PM');
   });
 
   it('includes a minute only when there is one', () => {
-    expect(timeLabel(9, 0)).toBe('9am');
-    expect(timeLabel(9, 30)).toBe('9:30am');
-    expect(timeLabel(9, 5)).toBe('9:05am');
+    expect(timeLabel(9, 0)).toBe('9:00 AM');
+    expect(timeLabel(9, 30)).toBe('9:30 AM');
+    expect(timeLabel(9, 5)).toBe('9:05 AM');
   });
 
   it('puts the amount and the cadence in one line for the card', () => {
     const schedule = toAutoFundSchedule(RAW)!;
-    expect(scheduleSentence(schedule, money)).toContain('every thursday at 9am');
+    expect(scheduleSentence(schedule, money)).toContain('Every Thursday at 9:00 AM');
     expect(scheduleSentence(schedule, money)).toContain('5,000');
   });
 

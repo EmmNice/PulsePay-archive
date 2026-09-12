@@ -61,6 +61,7 @@
  */
 
 import type { SwervTransactionEnvelope } from "./types.js";
+import { mapSwervFundingStatus } from "./status.js";
 
 /** Swerv's confirmed settled status for a synchronous card funding. */
 export const SWERV_FUND_SETTLED_STATUS = "COMPLETED";
@@ -308,10 +309,12 @@ export function fundingDefinitelyFailed(err: unknown): boolean {
  * the in-request confirmation and the two-minute sweep must not be able to disagree about
  * whether the same record means the same thing.
  */
+/** Raw issuer ledger statuses that definitively prove funding completion. */
 export const SWERV_FUND_LEDGER_CONFIRMED_STATUSES: ReadonlySet<string> = new Set([
   "COMPLETED",
   "SUCCESS",
-  "APPROVED",
+  "SUCCESSFUL",
+  "SETTLED",
 ]);
 
 /** The outcome of looking for a funding in the issuer's card ledger. */
@@ -340,38 +343,29 @@ export interface LedgerRecord {
  * Pure, so the rules above are testable without a provider: the caller does the I/O and hands
  * over what it found, exactly as `classifyProviderFundingRecord` is arranged.
  *
- * `identifiers` are the values the fund response returned. An empty list is not an error and
- * not a failure — it is a case where no honest answer is available, and it is reported as such.
+ * `providerTransactionId` is the exact id returned by the fund response. Provider references are
+ * evidence only and are deliberately not accepted here: references can be reused, so matching one
+ * could settle the wrong debit.
  */
 export function confirmFundingInLedger(
   records: readonly LedgerRecord[],
-  identifiers: readonly (string | null | undefined)[],
+  providerTransactionId: string | null | undefined,
 ): LedgerConfirmation {
-  const keys = identifiers.filter((v): v is string => typeof v === "string" && v.trim() !== "");
-  if (keys.length === 0) {
+  const exactId = nonEmpty(providerTransactionId);
+  if (!exactId) {
     return {
       kind: "not-confirmed",
-      reason: "the funding response carried no identifier, so its ledger record cannot be located",
+      reason:
+        "the funding response carried no provider transaction id, so its ledger record cannot be located deterministically",
     };
   }
 
-  const match = records.find((r) => {
-    /*
-     * Both fields, because the two sides of this comparison are minted independently. The fund
-     * response's `transaction.id` is a `txn_…` and its `reference` a `ref_…`; a ledger row may
-     * be keyed by either. `swervWebhook`'s dedupe was broken for months by checking only one of
-     * the pair — see its `dedupeKeys` note — and this is the same trap.
-     */
-    const candidates = [r?.id, r?.reference]
-      .filter((v): v is string => typeof v === "string" && v.trim() !== "")
-      .map((v) => v.trim());
-    return candidates.some((c) => keys.includes(c));
-  });
+  const match = records.find((record) => nonEmpty(record?.id) === exactId);
 
   if (!match) {
     return {
       kind: "not-confirmed",
-      reason: `no ledger record matches ${keys.join(" or ")} yet`,
+      reason: `no ledger record matches provider transaction id ${exactId} yet`,
     };
   }
 
@@ -379,7 +373,7 @@ export function confirmFundingInLedger(
   if (status === "") {
     return { kind: "not-confirmed", reason: "the matching ledger record carried no status" };
   }
-  if (SWERV_FUND_LEDGER_CONFIRMED_STATUSES.has(status)) {
+  if (mapSwervFundingStatus(status) === "SUCCESS") {
     return { kind: "confirmed", providerStatus: status };
   }
 

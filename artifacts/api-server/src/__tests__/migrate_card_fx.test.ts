@@ -39,6 +39,7 @@ beforeAll(async () => {
       status TEXT NOT NULL DEFAULT 'SUCCESS',
       description TEXT,
       provider_ref TEXT,
+      funding_balance_reversed_at TIMESTAMP,
       created_at TIMESTAMP DEFAULT NOW()
     );
     CREATE TABLE card_settings (

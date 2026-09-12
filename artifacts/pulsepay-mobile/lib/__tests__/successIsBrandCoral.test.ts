@@ -156,6 +156,7 @@ describe('credit is used only where it means money arriving', () => {
    */
   const ALLOWED: Record<string, string> = {
     'components/TransactionItem.tsx': 'credit vs debit in the transaction list',
+    'app/card-detail.tsx': 'incoming vs outgoing card activity amounts',
     'app/transaction-detail.tsx': 'incoming vs outgoing on one transaction',
     'app/transactions.tsx': 'the Received and Net summary cards',
     'app/(tabs)/money.tsx': 'the Money-in tile, net change, income categories',

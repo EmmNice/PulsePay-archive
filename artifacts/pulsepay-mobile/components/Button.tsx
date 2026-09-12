@@ -15,6 +15,8 @@ interface ButtonProps extends TouchableOpacityProps {
   size?: 'sm' | 'md' | 'lg';
   loading?: boolean;
   icon?: React.ReactNode;
+  /** Let this control grow/wrap for accessibility text instead of enforcing a fixed height. */
+  adaptiveHeight?: boolean;
 }
 
 export function Button({
@@ -23,6 +25,7 @@ export function Button({
   size = 'md',
   loading = false,
   icon,
+  adaptiveHeight = false,
   style,
   disabled,
   ...props
@@ -70,7 +73,9 @@ export function Button({
           backgroundColor: bgColor,
           borderColor,
           borderWidth: variant === 'outline' ? 1.5 : 0,
-          height,
+          ...(adaptiveHeight
+            ? { minHeight: height, paddingVertical: size === 'sm' ? 10 : 12 }
+            : { height }),
           borderRadius: colors.radius,
           opacity: disabled || loading ? 0.6 : 1,
         },
@@ -85,7 +90,10 @@ export function Button({
       ) : (
         <View style={styles.inner}>
           {icon && <View style={styles.icon}>{icon}</View>}
-          <Text style={[styles.label, { color: textColor, fontSize }]}>
+          <Text
+            style={[styles.label, adaptiveHeight && styles.adaptiveLabel, { color: textColor, fontSize }]}
+            numberOfLines={adaptiveHeight ? undefined : 1}
+          >
             {title}
           </Text>
         </View>
@@ -113,5 +121,9 @@ const styles = StyleSheet.create({
   label: {
     fontFamily: 'Outfit_600SemiBold',
     letterSpacing: 0.1,
+  },
+  adaptiveLabel: {
+    flexShrink: 1,
+    textAlign: 'center',
   },
 });

@@ -11,6 +11,7 @@ import { CurrencyInput } from '@/components/CurrencyInput';
 import { Button } from '@/components/Button';
 import { LockDatePicker } from '@/components/LockDatePicker';
 import { useScreenInstance } from '@/hooks/useScreenInstance';
+import { formatVaultDisplayName } from '@/lib/displayFormatters';
 import {
   LOCK_OPTIONS,
   EARLY_BREAK_RATE_COPY,
@@ -49,9 +50,11 @@ function VaultCreateScreen() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState(false);
+  const [createdName, setCreatedName] = useState('');
 
   const handleCreate = async () => {
-    if (!name.trim()) { setError('Enter a vault name'); return; }
+    const displayName = formatVaultDisplayName(name);
+    if (!displayName) { setError('Enter a vault name'); return; }
     const t = parseFloat(target);
     if (!t || t < 100) { setError('Target must be at least ₦100'); return; }
     setError('');
@@ -61,6 +64,7 @@ function VaultCreateScreen() {
       // which is what this screen used to produce by omission rather than by choice.
       await api.post('/api/vault/create', { name: name.trim(), targetAmount: t, lockDays });
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      setCreatedName(displayName);
       setSuccess(true);
     } catch (err: any) {
       setError(err?.message || 'Failed to create vault');
@@ -77,7 +81,7 @@ function VaultCreateScreen() {
         </View>
         <Text style={[styles.successTitle, { color: colors.foreground }]}>Vault Created!</Text>
         <Text style={[styles.successSub, { color: colors.mutedForeground }]}>
-          Start saving towards "{name}"
+          Start saving towards "{createdName}"
         </Text>
         <Button title="Go to Vault" onPress={() => router.replace('/(tabs)/more')} style={{ marginTop: 16, width: '80%' }} />
       </View>
@@ -122,6 +126,7 @@ function VaultCreateScreen() {
           placeholder="e.g. New phone, Travel, Emergency"
           value={name}
           onChangeText={(t) => { setName(t); setError(''); }}
+          autoCapitalize="words"
           autoFocus
           leftIcon={<Feather name="target" size={16} color={colors.mutedForeground} />}
         />

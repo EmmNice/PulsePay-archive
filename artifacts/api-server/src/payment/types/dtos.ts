@@ -499,6 +499,28 @@ export interface CardTransactionDTO {
    * two-key match.
    */
   reference?: string | null;
+  /**
+   * The provider's TRANSACTION ID and nothing else — the only field a money decision may key on.
+   *
+   * ## Why `id` above could not be that field
+   *
+   * `id` is the display/compatibility identifier and, on Swerv, it is
+   * `t.id ?? t.reference ?? ""`. So a ledger row with no transaction id arrives with a REFERENCE in
+   * `id`, and any consumer comparing against it is comparing against a reference without being able
+   * to tell. `cards/fundingReconciler.ts` documents, correctly, that "a reference, providerRef,
+   * amount, or time window never enters this decision" — and that claim was untrue for exactly that
+   * fallback. This field is what makes it true: it is populated from the provider's transaction id
+   * alone and is never filled from a reference.
+   *
+   * `null` is a statement — "this row has no transaction id, so it can prove no identity" — and
+   * consumers treat it as absent rather than falling back to anything else. `undefined` means the
+   * adapter has not been taught this field yet, which is the only case where a consumer may fall
+   * back to `id`.
+   *
+   * Typed to allow a number because that is what a provider may actually put on the wire; see
+   * `payment/providerTransactionId.ts`, which is the one place the coercion is decided.
+   */
+  providerTransactionId?: string | number | bigint | null;
 }
 
 // ── Customer / KYC ────────────────────────────────────────────────────────────

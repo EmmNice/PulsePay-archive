@@ -145,8 +145,8 @@ describe("reading the provider's own record", () => {
     expect(classifyProviderFundingRecord(null)).toBe("NOT_FOUND");
   });
 
-  it("maps the issuer's settled wording to SUCCESS", () => {
-    for (const status of ["COMPLETED", "completed", "SUCCESS", "APPROVED"]) {
+  it("maps only definitive completed/success/settled wording to SUCCESS", () => {
+    for (const status of ["COMPLETED", "completed", "SUCCESS", "SUCCESSFUL", "SETTLED"]) {
       expect(classifyProviderFundingRecord({ status }), status).toBe("SUCCESS");
     }
   });
@@ -157,9 +157,10 @@ describe("reading the provider's own record", () => {
     }
   });
 
-  it("keeps PROCESSING and PENDING as unresolved", () => {
-    expect(classifyProviderFundingRecord({ status: "PROCESSING" })).toBe("PROCESSING");
-    expect(classifyProviderFundingRecord({ status: "PENDING" })).toBe("PROCESSING");
+  it("keeps authorisation and in-progress funding states unresolved", () => {
+    for (const status of ["APPROVED", "AUTHORIZED", "PENDING", "PROCESSING"]) {
+      expect(classifyProviderFundingRecord({ status }), status).toBe("PROCESSING");
+    }
   });
 
   it("refuses to guess at a status it does not recognise", () => {

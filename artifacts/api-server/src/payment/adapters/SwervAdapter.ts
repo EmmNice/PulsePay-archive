@@ -79,6 +79,7 @@ import type {
   WebhookEventDTO,
 } from "../types/dtos.js";
 import { getProviderCustomerId } from "../providerCustomers.js";
+import { exactProviderTransactionId } from "../providerTransactionId.js";
 import { swervClient, toPaymentError } from "./swerv/SwervClient.js";
 import { fromWireAmount, toWireAmount } from "./swerv/amounts.js";
 import {
@@ -627,13 +628,12 @@ export class SwervAdapter implements IPaymentProvider {
     cardId: string,
     settlement: Extract<FundSettlement, { kind: "indeterminate" }>,
   ): Promise<string | null> {
-    const identifiers = [settlement.providerTransactionId, settlement.providerReference];
+    const providerTransactionId = settlement.providerTransactionId;
     /*
-     * No identifier, no attempt. An identifier match is mandatory: matching by amount and time
-     * would let one top-up be settled using the evidence of another. Returning early also saves
-     * three pointless round trips on the one shape of response that can never be confirmed.
+     * No exact transaction id, no attempt. A provider reference is evidence for an operator but
+     * is not identity: Swerv may reuse it, so it cannot authorize card-balance creation.
      */
-    if (!identifiers.some((v) => typeof v === "string" && v.trim() !== "")) return null;
+    if (!providerTransactionId?.trim()) return null;
 
     let lastReason = "not attempted";
     for (const waitMs of SwervAdapter.FUND_CONFIRM_DELAYS_MS) {
@@ -658,7 +658,10 @@ export class SwervAdapter implements IPaymentProvider {
         continue;
       }
 
-      const outcome = confirmFundingInLedger(Array.isArray(raw) ? raw : [], identifiers);
+      const outcome = confirmFundingInLedger(
+        Array.isArray(raw) ? raw : [],
+        providerTransactionId,
+      );
       if (outcome.kind === "confirmed") {
         console.log(
           `[Swerv] funding on ${cardId} confirmed from the card ledger as ` +
@@ -1723,6 +1726,15 @@ export class SwervAdapter implements IPaymentProvider {
        * string never becomes an identifier that could match another empty one.
        */
       reference: nonEmpty(t.reference) ?? null,
+      /*
+       * The transaction id ALONE, with no reference fallback — unlike `id` above, which keeps its
+       * long-standing `t.id ?? t.reference` behaviour for display and for callers that predate this
+       * field. `exactProviderTransactionId` rather than `nonEmpty` because Swerv may send the id as
+       * a JSON number, and a number that is dropped here reads downstream as "this funding is not
+       * in the issuer's history" — the verdict that starts a refund. See
+       * payment/providerTransactionId.ts.
+       */
+      providerTransactionId: exactProviderTransactionId(t.id),
     };
   }
 

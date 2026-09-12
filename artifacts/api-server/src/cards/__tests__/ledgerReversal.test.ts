@@ -223,11 +223,14 @@ async function resetDb() {
       id serial PRIMARY KEY, card_id text NOT NULL, user_id varchar NOT NULL,
       amount numeric(14,4) NOT NULL, currency text NOT NULL, type text NOT NULL,
       status text NOT NULL DEFAULT 'SUCCESS', description text, provider_ref text,
+      provider_name text, provider_transaction_id text, provider_reference text, provider_event_type text,
       merchant_name text, merchant_key text, merchant_mcc text, merchant_mid text,
       merchant_city text, merchant_country text,
       provider_category text, is_recurring boolean NOT NULL DEFAULT FALSE, recurring_reason text,
       source_amount_ngn numeric(14,2), fx_rate numeric(14,4),
       fx_base_rate numeric(14,4), fx_markup_rate numeric(10,6), fx_spread_ngn numeric(14,2),
+      funding_settled_at timestamp, funding_balance_applied_at timestamp,
+      funding_balance_reversed_at timestamp,
       reversed_at timestamp, reversed_by text, created_at timestamp DEFAULT now()
     );
     -- The CHECK is the point: it is a database guarantee, not a code guard.

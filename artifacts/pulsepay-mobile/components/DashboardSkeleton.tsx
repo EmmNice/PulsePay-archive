@@ -27,8 +27,12 @@ import { useColors } from '@/hooks/useColors';
 export const SKELETON_BALANCE_HEIGHT = 160;
 /** Matches `PromoBanner`'s `styles.image`. See the note on reserving its space. */
 export const SKELETON_BANNER_HEIGHT = 150;
-/** Matches `styles.actionIcon` (56) plus the two reserved label lines. */
+/** Matches `styles.actionIcon`. */
 export const SKELETON_ACTION_HEIGHT = 56;
+/** Matches the two-line reservation in `styles.actionLabel`. */
+const SKELETON_ACTION_LABEL_HEIGHT = 28;
+/** Matches the icon that determines the quick-services toggle row height. */
+const SKELETON_ACTION_TOGGLE_HEIGHT = 16;
 /** Matches `styles.txSkeleton`. */
 export const SKELETON_TX_HEIGHT = 56;
 /** Matches `HOME_RECENT_TX_COUNT`'s row count on the dashboard. */
@@ -64,22 +68,26 @@ export const DashboardSkeleton = memo(function DashboardSkeleton({
 }) {
   return (
     <View style={styles.root} accessibilityLabel="Loading your dashboard" accessible>
-      {/* Balance card */}
-      <Block height={SKELETON_BALANCE_HEIGHT} radius={20} />
+      <View style={styles.primarySections}>
+        {/* Balance card */}
+        <Block height={SKELETON_BALANCE_HEIGHT} radius={20} />
 
-      {showBanner ? <Block height={SKELETON_BANNER_HEIGHT} radius={16} /> : null}
-
-      {/*
-        Quick actions. Four tiles at 25% width, matching the real row — this block had no
-        placeholder at all before, which is why the actions appearing shoved the recent
-        activity down the page.
-      */}
-      <View style={styles.actions}>
-        {Array.from({ length: 4 }).map((_, i) => (
-          <View key={i} style={styles.actionItem}>
-            <Block height={SKELETON_ACTION_HEIGHT} width={56} radius={16} />
+        {/* Collapsed quick services: one complete row plus the expansion control. */}
+        <View>
+          <View style={styles.actions}>
+            {Array.from({ length: 4 }).map((_, i) => (
+              <View key={i} style={styles.actionItem}>
+                <Block height={SKELETON_ACTION_HEIGHT} width={56} radius={16} />
+                <Block height={SKELETON_ACTION_LABEL_HEIGHT} width={48} radius={6} />
+              </View>
+            ))}
           </View>
-        ))}
+          <View style={styles.actionsToggle}>
+            <Block height={SKELETON_ACTION_TOGGLE_HEIGHT} width={96} radius={6} />
+          </View>
+        </View>
+
+        {showBanner ? <Block height={SKELETON_BANNER_HEIGHT} radius={16} /> : null}
       </View>
 
       {/* Recent activity: the section heading, then the rows. */}
@@ -94,9 +102,12 @@ export const DashboardSkeleton = memo(function DashboardSkeleton({
 });
 
 const styles = StyleSheet.create({
-  /* `gap: 20` matches the dashboard's `content` gap, so blocks sit where cards will. */
+  /* Preserve the dashboard's global rhythm outside the three primary sections. */
   root: { gap: 20 },
+  /* Matches `styles.primarySections` on the dashboard. */
+  primarySections: { gap: 16 },
   actions: { flexDirection: 'row', flexWrap: 'wrap' },
-  actionItem: { width: '25%', alignItems: 'center' },
+  actionItem: { width: '25%', alignItems: 'center', gap: 8 },
+  actionsToggle: { alignItems: 'center', paddingVertical: 10, marginTop: 4 },
   section: { gap: 10 },
 });

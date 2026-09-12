@@ -30,6 +30,25 @@ const routes = fsMod.readFileSync(
   pathMod.join(__dirname, "..", "..", "routes", "routes.ts"),
   "utf8",
 );
+const fundingIdentityHelper = fsMod.readFileSync(
+  pathMod.join(__dirname, "..", "fundingTransactionIdentity.ts"),
+  "utf8",
+);
+const fundingIdentityMigration = fsMod.readFileSync(
+  pathMod.join(__dirname, "..", "..", "cardTransactionIdentityMigration.ts"),
+  "utf8",
+);
+const fundingIdentityMigrationCli = fsMod.readFileSync(
+  pathMod.join(__dirname, "..", "..", "migrate_card_transaction_identity.ts"),
+  "utf8",
+);
+const transactionActivity = fsMod.readFileSync(
+  pathMod.join(__dirname, "..", "transactionActivity.ts"),
+  "utf8",
+);
+const { isCompatibleCardTransactionIdentityIndex } = await import(
+  "../../cardTransactionIdentityMigration.js"
+);
 const cardAdapterModule = await import("../../card_provider_adapter.js");
 
 /**
@@ -524,13 +543,14 @@ describe("USD card funding takes the money before it funds the card", () => {
   });
 
   it("refunds the customer when the issuer refuses after we have taken the money", () => {
-    // Window widened from 2500, then to 6000, now to 8000. Each time for the same reason and
-    // it is worth stating rather than just bumping: what sits between the issuer call and the
-    // refund keeps growing because that gap IS the indeterminate handling. It now also
-    // enqueues the funding for reconciliation (`recordIndeterminateFunding`), which is what
-    // finally resolves the state this test's sibling below protects.
+    // Window widened from 2500, then to 6000, then to 8000, now to 9500. Each time for the same
+    // reason and it is worth stating rather than just bumping: what sits between the issuer call
+    // and the refund keeps growing because that gap IS the indeterminate handling. It enqueues
+    // the funding for reconciliation (`recordIndeterminateFunding`), which is what finally
+    // resolves the state this test's sibling below protects, and that row now also carries the
+    // wallet transaction it debited — plus the 202 copy no longer promises a duration.
     const issuerIdx = routes.indexOf("cardAdapter.fundCardAtIssuer");
-    const after = routes.slice(issuerIdx, issuerIdx + 8000);
+    const after = routes.slice(issuerIdx, issuerIdx + 9500);
     expect(after).toMatch(/creditWallet/);
     expect(after).toMatch(/ISSUER_REFUSED/);
     // And the case where the refund ITSELF fails is reported distinctly, because
@@ -563,17 +583,94 @@ describe("USD card funding takes the money before it funds the card", () => {
     expect(guard).not.toMatch(/creditWallet/);
   });
 
-  it("stores the issuer's transaction id on the funding row, so the webhook cannot double-credit", () => {
+  it("stores only the issuer transaction id as funding identity and claims application separately", () => {
+    const observeIdx = routes.indexOf("observeFundingTransaction(tx, fundingIdentity, {");
+    expect(observeIdx).toBeGreaterThan(-1);
+    const row = routes.slice(observeIdx, observeIdx + 2200);
+    expect(row).toMatch(/providerRef:\s*\n?\s*fundingIdentity\.providerTransactionId/);
+    expect(row).toContain('status: fundingIdentity.providerTransactionId ? "SUCCESS" : "PENDING"');
+    expect(routes).toContain("fundingLog.balanceApplicationClaimed");
+    const noIdGuard = routes.indexOf("if (!fundingIdentity.providerTransactionId)", observeIdx);
+    expect(noIdGuard).toBeGreaterThan(observeIdx);
+    // Window widened from 2600 to 4800: the branch now also records the evidence that makes the
+    // row resolvable by hand — the wallet debit, the ledger observation and the unbooked spread.
+    const noIdBranch = routes.slice(noIdGuard, noIdGuard + 4800);
+    expect(noIdBranch).toContain("recordIndeterminateFunding");
+    expect(noIdBranch).toContain("providerReference: fundingIdentity.providerReference");
+    expect(noIdBranch).toContain('res.status(202).json({');
+    expect(noIdBranch).toContain("local relative balance application was withheld");
     /*
-     * The `card.transaction` / `category: FUNDING` webhook adjusts `virtual_cards.balance` by a
-     * RELATIVE delta and arrives after the synchronous credit. Without a correlation key on the
-     * row the route writes, the same dollars are added twice.
+     * The row has to be resolvable without matching money by amount and time. All three of these
+     * were hardcoded null or simply not passed, on the branch whose rows only a human can close:
+     * the naira debit this funding took, the ledger observation written for it, and the FX spread
+     * that was earned and deliberately not booked because identity was never established.
      */
-    // The description is now built per currency, so the marker is the ledger insert itself.
-    const insertIdx = routes.indexOf("insert(cardTransactions).values({\n          cardId,\n          userId,\n          amount: String(quote.amountUsd)");
-    expect(insertIdx).toBeGreaterThan(-1);
-    const row = routes.slice(insertIdx, insertIdx + 1600);
-    expect(row).toMatch(/providerRef: fundingReceipt\.providerTransactionId/);
+    expect(noIdBranch).toContain("walletTransactionId: fundingDebit?.id ?? null");
+    expect(noIdBranch).toContain("observationCardTransactionId: fundingObservationId");
+    expect(noIdBranch).toContain('pendingFxSpreadNgn: cardCurrency === "NGN" ? null : quote.fxSpreadNgn');
+    expect(noIdBranch).not.toContain("walletTransactionId: null");
+
+    expect(fundingIdentityHelper).toContain("eq(cardTransactions.providerTransactionId");
+    expect(fundingIdentityHelper).not.toContain("eq(cardTransactions.providerReference");
+    expect(fundingIdentityHelper).toContain("isNull(cardTransactions.fundingBalanceAppliedAt)");
+
+    expect(fundingIdentityMigration).toContain("CREATE UNIQUE INDEX CONCURRENTLY");
+    expect(fundingIdentityMigration).not.toMatch(/CREATE UNIQUE INDEX[^\n]*provider_ref_idx/);
+    expect(fundingIdentityMigration).toContain("verifyCardTransactionIdentityMigration");
+    expect(fundingIdentityMigration).toContain("ERRCODE = '57P03'");
+    expect(fundingIdentityMigration).not.toContain("process.argv");
+    expect(fundingIdentityMigrationCli).toContain("runCardTransactionIdentityDeploymentMigration");
+    expect(fundingIdentityMigrationCli).toContain('phase !== "prepare" && phase !== "finalize"');
+    expect(fundingIdentityMigrationCli).not.toContain("pathToFileURL");
+
+    expect(transactionActivity).toContain("provider && transactionId");
+    expect(transactionActivity).not.toContain("legacyReference");
+    expect(transactionActivity).not.toContain("reference ? `${provider}:reference");
+  });
+
+  it("rejects narrower, broader, and stale same-named funding identity indexes", () => {
+    const predicate =
+      "provider_event_type = 'FUNDING'::text AND provider_transaction_id IS NOT NULL OR " +
+      "provider_event_type IS NULL AND provider_name IS NULL AND provider_transaction_id IS NULL " +
+      "AND provider_ref IS NOT NULL AND (source_amount_ngn IS NOT NULL OR " +
+      "description ~~ 'Refund of tx #% to card:%'::text) AND type = 'CREDIT'::text";
+    const expected = {
+      is_unique: true,
+      is_valid: true,
+      is_ready: true,
+      key_count: 2,
+      attribute_count: 2,
+      access_method: "btree",
+      key_expressions: ["card_id", "COALESCE(provider_transaction_id, provider_ref)"],
+      definition: "unused: structural fields are authoritative",
+      predicate,
+    };
+
+    expect(isCompatibleCardTransactionIdentityIndex(expected)).toBe(true);
+    expect(
+      isCompatibleCardTransactionIdentityIndex({
+        ...expected,
+        predicate: predicate.replace(
+          " OR description ~~ 'Refund of tx #% to card:%'::text",
+          "",
+        ),
+      }),
+    ).toBe(false);
+    expect(
+      isCompatibleCardTransactionIdentityIndex({
+        ...expected,
+        predicate: predicate.replace(" AND provider_name IS NULL", ""),
+      }),
+    ).toBe(false);
+    expect(
+      isCompatibleCardTransactionIdentityIndex({
+        ...expected,
+        key_expressions: ["card_id", "provider_ref"],
+      }),
+    ).toBe(false);
+    expect(
+      isCompatibleCardTransactionIdentityIndex({ ...expected, attribute_count: 3 }),
+    ).toBe(false);
   });
 
   it("no longer exposes a function that converts and funds in one step", () => {
@@ -606,6 +703,22 @@ describe("USD card funding takes the money before it funds the card", () => {
     expect(call).toMatch(/quote\.fxSpreadNgn/);
     // The old expression must be gone entirely.
     expect(routes).not.toMatch(/fxProfit/);
+
+    /*
+     * And it is booked ONLY once the issuer's identity is established.
+     *
+     * The no-transaction-id branch returns before this write, on purpose: recognising revenue on a
+     * credit whose identity is unproven reports income for money that may not have moved. That
+     * makes the spread unbooked rather than unearned, so the reconciliation row carries the figure
+     * (`pendingFxSpreadNgn`) and resolution books it. Asserted by position, because the whole
+     * property is which side of the early return the write sits on.
+     */
+    const noIdGuardIdx = routes.indexOf("if (!fundingIdentity.providerTransactionId)");
+    expect(noIdGuardIdx).toBeGreaterThan(-1);
+    expect(noIdGuardIdx, "the revenue write must come AFTER the no-identity return").toBeLessThan(
+      revenueIdx,
+    );
+    expect(routes.slice(noIdGuardIdx, revenueIdx)).toMatch(/pendingFxSpreadNgn/);
   });
 
   it("persists the rate on the ledger row so history cannot be restated", () => {

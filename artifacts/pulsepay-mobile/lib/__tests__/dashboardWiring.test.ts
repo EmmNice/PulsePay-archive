@@ -234,8 +234,12 @@ describe('one skeleton, and nothing that pops in under it', () => {
     const banner = code('components/PromoBanner.tsx');
     const imageHeight = banner.match(/image:\s*\{[^}]*height:\s*(\d+)/)?.[1];
     const reservedHeight = banner.match(/reserved:\s*\{[^}]*height:\s*(\d+)/)?.[1];
+    const frameHeight = banner.match(/frame:\s*\{[^}]*height:\s*(\d+)/)?.[1];
+    const plainHeight = banner.match(/plain:\s*\{[^}]*height:\s*(\d+)/)?.[1];
     expect(imageHeight).toBeDefined();
     expect(reservedHeight).toBe(imageHeight);
+    expect(frameHeight).toBe(imageHeight);
+    expect(plainHeight).toBe(imageHeight);
 
     const skeleton = code('components/DashboardSkeleton.tsx');
     const declared = skeleton.match(/SKELETON_BANNER_HEIGHT\s*=\s*(\d+)/)?.[1];

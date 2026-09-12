@@ -46,6 +46,9 @@ beforeEach(async () => {
       id serial PRIMARY KEY, card_id text NOT NULL, user_id varchar NOT NULL,
       amount numeric(14,4) NOT NULL, currency text NOT NULL, type text NOT NULL,
       status text NOT NULL DEFAULT 'SUCCESS', description text, provider_ref text,
+      provider_name text, provider_transaction_id text, provider_reference text, provider_event_type text,
+      funding_settled_at timestamp, funding_balance_applied_at timestamp,
+      funding_balance_reversed_at timestamp,
       reversed_at timestamp, reversed_by text, created_at timestamp DEFAULT now()
     );
     -- The naira card's shape: a backed ₦1, ₦5,000 of unbacked credits, ₦2,002 of debits, a fee.

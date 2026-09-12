@@ -4,6 +4,7 @@ import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
 import { CurrencyInput } from '@/components/CurrencyInput';
 import { DateField } from '@/components/DateField';
+import { formatReadableDate } from '@/lib/displayFormatters';
 import {
   cadenceSentence,
   toDateInput,
@@ -25,8 +26,8 @@ import {
  *
  * ## The sentence at the bottom is the point
  *
- * "Weekly" and "Tuesday" and "9am" as three separate labels do not let anybody notice they picked
- * Tuesday when they meant Thursday. One sentence — *"Every Thursday at 9am"* — does, and it is the
+ * "Weekly" and "Tuesday" and "9:00 AM" as three separate labels do not let anybody notice they picked
+ * Tuesday when they meant Thursday. One sentence — *"Every Thursday at 9:00 AM"* — does, and it is the
  * same string `cadenceSentence` puts on the summary card and in the PIN confirmation, so what they
  * approve is what they were shown.
  *
@@ -255,7 +256,7 @@ export function VaultAutoFundForm({
             draft.executionDay,
             draft.executionHour,
           )}
-          {draft.endDate ? `, until ${draft.endDate}` : ''}
+          {draft.endDate ? `, until ${formatReadableDate(draft.endDate)}` : ''}
         </Text>
       </View>
 

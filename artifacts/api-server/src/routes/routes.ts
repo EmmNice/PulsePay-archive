@@ -214,6 +214,14 @@ import {
   ngnCardMovementRefusal,
 } from "../cards/ngnContainment";
 import * as cardFundingReconciler from "../cards/fundingReconciler";
+import {
+  observeFundingTransaction,
+  fundingProviderIdentity,
+} from "../cards/fundingTransactionIdentity";
+import {
+  collapseExactFundingDuplicates,
+  customerCardOperationLabel,
+} from "../cards/transactionActivity";
 import { sweepCardBalanceDrift } from "../cards/driftSweep";
 import { sweepWalletBalanceDrift } from "../wallet/driftSweep";
 import { replayDeferredCardEvents } from "../cards/deferredCardEvents";
@@ -5922,9 +5930,17 @@ export async function registerRoutes(
         FROM card_balance_drift d
         LEFT JOIN virtual_cards vc ON vc.card_id = d.card_id
         ORDER BY (d.status = 'OPEN') DESC, d.last_checked_at DESC LIMIT 200`);
+      /*
+       * No status filter, deliberately — every row is returned, and the status only decides the
+       * ORDER. `MANUAL_REVIEW` is in the attention list because a row in it is one no sweep will
+       * ever touch (a CARD_REFUND, excluded from every release's sweep by design), so this screen is
+       * the only place it will ever be seen. Omitting it here would have buried exactly the rows
+       * that require a person.
+       */
       const funding = await executeRows(sql`
         SELECT * FROM card_funding_reconciliation
-        ORDER BY (status IN ('PENDING','REFUND_REQUIRED','NEEDS_REVIEW')) DESC, created_at DESC
+        ORDER BY (status IN ('PENDING','REFUND_REQUIRED','NEEDS_REVIEW','MANUAL_REVIEW')) DESC,
+                 created_at DESC
         LIMIT 200`);
       /*
        * Deferred and abandoned provider events — "unmatched provider money movements".
@@ -14020,7 +14036,18 @@ export async function registerRoutes(
         cardCurrency === "NGN"
           ? `Fund NGN card ···${last4Card} — ₦${quote.amountUsd.toLocaleString("en-NG")}`
           : `Fund USD card ···${last4Card} — $${quote.amountUsd.toFixed(2)} at ₦${quote.effectiveRate.toFixed(2)}/$`;
-      await storage.debitWallet(
+      /*
+       * The debit's own transaction row is KEPT, not discarded.
+       *
+       * `debitWallet` has always returned `{ wallet, transaction }` and this call threw the
+       * result away, so every reconciliation row written below carried
+       * `wallet_transaction_id: null` — the one field that links an unresolved funding to the
+       * naira it took. Whoever answered the alert had to find the debit by amount and
+       * timestamp, which is precisely the money-matching this path refuses to do anywhere
+       * else, and it is worst on the rows where it matters most: the ones a person must
+       * decide a refund on.
+       */
+      const { transaction: fundingDebit } = await storage.debitWallet(
         wallet.id,
         requestedNgn,
         fundingNote,
@@ -14078,7 +14105,8 @@ export async function registerRoutes(
             amount: quote.amountUsd,
             currency: cardCurrency,
             amountNgn: requestedNgn,
-            walletTransactionId: null,
+            /* The naira this funding actually took, linked rather than inferred later. */
+            walletTransactionId: fundingDebit?.id ?? null,
             providerTransactionId: settlement?.providerTransactionId ?? null,
             providerReference: settlement?.providerReference ?? null,
             providerStatusAtCall: settlement?.providerStatus ?? null,
@@ -14112,11 +14140,25 @@ export async function registerRoutes(
                 : `The reconciliation row could NOT be written, so this one needs reconciling by hand.`),
           }).catch(() => {});
           recordProviderFailure("card-funding", "fundVirtualCardIndeterminate", issuerErr);
+          /*
+           * No duration, and no promise that it finishes on its own.
+           *
+           * This said the card would be updated "shortly" and to come back "within a few
+           * hours". Neither is ours to promise: the outcome is unknown, and a funding that
+           * never gains an issuer transaction id cannot resolve itself — a person closes it
+           * against issuer evidence. Naming a deadline we do not control is how a truthful
+           * "we are checking" becomes "you said it would be done by now".
+           *
+           * What is kept is everything that is true and everything the customer must act on:
+           * we are confirming it with the issuer, the balance has not changed yet, do NOT try
+           * again (a retry debits the wallet a second time), and support can give them the
+           * current position.
+           */
           res.status(202).json({
             code: "FUNDING_CONFIRMING",
             message:
-              "We are still confirming this funding. Your card will be updated " +
-              "shortly — please do not try again, and contact support if it has not appeared within a few hours.",
+              "We are confirming this funding with the card issuer. Your card balance is " +
+              "unchanged for now. Please do not try again — contact support for an update.",
           });
           return;
         }
@@ -14175,7 +14217,58 @@ export async function registerRoutes(
        * re-prices itself in the admin ledger whenever the rate moves, which makes
        * the FX revenue figure unreconcilable.
        */
+      const fundingIdentity = fundingProviderIdentity({
+        providerName: (card as any).provider ?? cardIssuer.cardIssuerName(cardCurrency),
+        providerTransactionId: fundingReceipt.providerTransactionId,
+        providerReference: fundingReceipt.providerReference,
+      });
+
+      /*
+       * Held outside the transaction so the no-identity branch below can name the ledger row it
+       * just wrote. Without the link, closing that row by hand means matching a card transaction
+       * by amount and time.
+       */
+      let fundingObservationId: number | null = null;
+
       const updated = await db.transaction(async (tx) => {
+        /*
+         * Observe the provider row independently from claiming its successful balance effect.
+         * A prior PENDING/UNKNOWN webhook can therefore be promoted and applied here, while an
+         * already-applied SUCCESS only receives any still-null route-owned FX evidence.
+         */
+        const fundingLog = await observeFundingTransaction(tx, fundingIdentity, {
+          cardId,
+          userId,
+          amount: String(quote.amountUsd),
+          currency: cardCurrency,
+          type: "CREDIT",
+          status: fundingIdentity.providerTransactionId ? "SUCCESS" : "PENDING",
+          description:
+            cardCurrency === "NGN"
+              ? `Fund from wallet — ₦${quote.amountNgn.toLocaleString("en-NG")}`
+              : `Fund from ₦${quote.amountNgn.toLocaleString("en-NG")} at ₦${quote.effectiveRate.toFixed(2)}/$`,
+          /* Keep the legacy value for old audit consumers; it is not used as typed identity. */
+          providerRef:
+            fundingIdentity.providerTransactionId ?? fundingIdentity.providerReference,
+          providerCategory: "FUNDING",
+          sourceAmountNgn: quote.amountNgn.toFixed(2),
+          fxRate: quote.effectiveRate.toFixed(4),
+          fxBaseRate: quote.baseRate.toFixed(4),
+          fxMarkupRate: quote.markupRate.toFixed(6),
+          fxSpreadNgn: quote.fxSpreadNgn.toFixed(2),
+        });
+        fundingObservationId = fundingLog.id;
+
+        if (!fundingLog.balanceApplicationClaimed) {
+          const [existingCard] = await tx
+            .select()
+            .from(virtualCards)
+            .where(eq(virtualCards.cardId, cardId))
+            .limit(1);
+          if (!existingCard) throw new Error("Funded card disappeared while recording transaction");
+          return existingCard;
+        }
+
         const [u] = await tx.update(virtualCards)
           .set({
             balance: sql`${virtualCards.balance} + ${quote.amountUsd.toFixed(2)}::numeric`,
@@ -14201,38 +14294,83 @@ export async function registerRoutes(
           })
           .where(eq(virtualCards.cardId, cardId))
           .returning();
-        await tx.insert(cardTransactions).values({
-          cardId,
-          userId,
-          amount: String(quote.amountUsd),
-          currency: cardCurrency,
-          type: "CREDIT",
-          status: "SUCCESS",
-          description:
-            cardCurrency === "NGN"
-              ? `Fund from wallet — ₦${quote.amountNgn.toLocaleString("en-NG")}`
-              : `Fund from ₦${quote.amountNgn.toLocaleString("en-NG")} at ₦${quote.effectiveRate.toFixed(2)}/$`,
-          /*
-           * The issuer's transaction id, so the FUNDING webhook does not credit this twice.
-           *
-           * `handleCardTransaction` adjusts `virtual_cards.balance` by a RELATIVE delta for a
-           * settled funding event. The route has already incremented it, so without a
-           * correlation key on this row the webhook that follows adds the same dollars again —
-           * and the customer ends up with double the balance PulsePay bought. The webhook now
-           * looks for this `providerRef` and treats a match as already recorded.
-           *
-           * Null for an issuer that returns no transaction envelope, which is exactly
-           * the behaviour that existed before: no key, no dedupe, same as always.
-           */
-          providerRef: fundingReceipt.providerTransactionId,
-          sourceAmountNgn: quote.amountNgn.toFixed(2),
-          fxRate: quote.effectiveRate.toFixed(4),
-          fxBaseRate: quote.baseRate.toFixed(4),
-          fxMarkupRate: quote.markupRate.toFixed(6),
-          fxSpreadNgn: quote.fxSpreadNgn.toFixed(2),
-        });
+        if (!u) throw new Error("Funded card disappeared while updating balance");
         return u;
       });
+
+      if (!fundingIdentity.providerTransactionId) {
+        /*
+         * A request idempotency key cannot correlate the independent webhook channel. Crediting a
+         * no-id route response relatively would let a later webhook that supplies transaction_id
+         * (but no card_balance) credit the same funding again. Preserve the provider reference and
+         * a visibly confirming ledger observation above, but fail closed on local balance
+         * application until the reconciler or an identified webhook supplies exact identity.
+         */
+        const reconciliationRow = await cardFundingReconciler.recordIndeterminateFunding({
+          cardId,
+          userId,
+          provider: (card as any).provider ?? null,
+          amount: quote.amountUsd,
+          currency: cardCurrency,
+          amountNgn: requestedNgn,
+          /* The naira this funding took, and the ledger row that observed it. Both linked. */
+          walletTransactionId: fundingDebit?.id ?? null,
+          observationCardTransactionId: fundingObservationId,
+          providerTransactionId: null,
+          providerReference: fundingIdentity.providerReference,
+          providerStatusAtCall: "SUCCESS_WITHOUT_TRANSACTION_ID",
+          reasonAtCall: "Issuer reported success without the correlation transaction id",
+          /*
+           * The FX spread this conversion earned, parked rather than booked.
+           *
+           * This branch returns BEFORE the `platform_revenue` write below, deliberately: revenue
+           * must only be recognised on a movement whose identity the issuer has confirmed.
+           * Recording the figure here means resolution can book it, instead of the spread being
+           * silently dropped for every unidentified funding. Null for a naira card, which
+           * crosses no currency and earns no spread.
+           */
+          pendingFxSpreadNgn: cardCurrency === "NGN" ? null : quote.fxSpreadNgn,
+        });
+        logSecurityEvent("card_funding_indeterminate", {
+          userId,
+          severity: "critical",
+          ipAddress: getClientIp(req),
+          endpoint: "/api/cards/:cardId/fund",
+          details:
+            `Card ${cardId}: issuer reported successful ${formatMoney(quote.amountUsd, cardCurrency)} ` +
+            `funding without transaction_id. The wallet debit was kept, the provider reference was ` +
+            `preserved, and local relative balance application was withheld to prevent a later webhook ` +
+            `from double-crediting. ` +
+            (reconciliationRow
+              ? `Queued for reconciliation as row ${reconciliationRow.id}.`
+              : "The reconciliation row could not be written and requires manual review."),
+        }).catch(() => {});
+        /*
+         * No promise that the balance updates by itself.
+         *
+         * "Your card balance will update when confirmation completes" is a guarantee this row
+         * cannot keep. A funding with no issuer transaction id has nothing the reconciler can
+         * verify against — `verifyWithIssuer` returns UNKNOWN for exactly this case, because a
+         * provider reference can be reused by distinct events and matching on amount and time is
+         * how the wrong funding gets settled. So it ends with a person, not with a webhook.
+         *
+         * The substance that IS true stays: we are confirming with the issuer, the balance is
+         * unchanged for now, do NOT try again, and support can tell them where it stands.
+         */
+        res.status(202).json({
+          code: "FUNDING_CONFIRMING",
+          message:
+            "We are confirming this funding with the card issuer. Your card balance is " +
+            "unchanged for now. Please do not try again — contact support for an update.",
+        });
+        /*
+         * Returning here also means the FX revenue below is NOT booked. That is intentional:
+         * revenue is recognised only once the issuer's identity for this movement is
+         * established, and the unbooked spread is carried on the reconciliation row
+         * (`pendingFxSpreadNgn`) so it is recoverable at resolution rather than lost.
+         */
+        return;
+      }
 
       /*
        * Revenue in NAIRA.
@@ -15774,6 +15912,12 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
               res
                 .status(409)
                 .json({ message: "This card is terminated and cannot receive a refund. Use a wallet reversal instead." });
+              return;
+            case "PROVIDER_ID_MISSING":
+              res.status(502).json({
+                code: "REFUND_RECONCILIATION_REQUIRED",
+                message: result.failure.message,
+              });
               return;
             case "PROVIDER_FAILED":
               res.status(502).json({
@@ -25170,7 +25314,12 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
           ),
         );
       if (!card) { res.status(404).json({ message: "Card not found" }); return; }
-      const txs = await db.select().from(cardTransactions).where(eq(cardTransactions.cardId, card.issuerCardId)).orderBy(desc(cardTransactions.createdAt)).limit(100);
+      const rawTransactions = await db.select().from(cardTransactions).where(eq(cardTransactions.cardId, card.issuerCardId)).orderBy(desc(cardTransactions.createdAt)).limit(100);
+      /*
+       * Customer history hides only duplicates proven by an exact provider identity. The helper
+       * never compares amounts, timestamps, labels or differently-namespaced txn_/ref_ values.
+       */
+      const txs = collapseExactFundingDuplicates(rawTransactions);
 
       /*
        * ── Attach the merchant ──────────────────────────────────────────────────
@@ -25189,10 +25338,14 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
          * `displayLabel` is resolved server-side, in this order:
          *
          *   1. the curated brand label  — "Netflix"
-         *   2. the descriptor, parsed   — "POS-NETFLIX-US" → "Netflix"
-         *   3. the raw description      — funding/fee rows, already sentences
+         *   2. PulsePay-owned movement  — "Card Top-Up" / "Wallet Withdrawal"
+         *   3. the descriptor, parsed   — "POS-NETFLIX-US" → "Netflix"
+         *   4. the raw description      — unrecognised fee/operation rows
          *
-         * Step 2 is what fixes HISTORY. Every row written before the merchant
+         * The customer operation label is derived for display only. `description` remains the
+         * untouched ledger text in both the database and response for auditability.
+         *
+         * Step 3 is what fixes HISTORY. Every row written before the merchant
          * columns existed has a null `merchantKey` and only the old flattened
          * description, so without it the app would show cleaned names for new
          * purchases and raw acquirer strings for old ones — in the same list, which
@@ -25206,8 +25359,9 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
           ? null
           : parseMerchantDescriptor(descriptorFor({ merchantName: tx.merchantName, description: tx.description }));
 
+        const customerOperation = merchant ? null : customerCardOperationLabel(tx);
         const displayLabel =
-          merchant?.label ?? parsed?.label ?? tx.description ?? "Card transaction";
+          merchant?.label ?? customerOperation ?? parsed?.label ?? tx.description ?? "Card transaction";
 
         /*
          * `merchantMid` is withheld. It is the acquirer's internal merchant id —

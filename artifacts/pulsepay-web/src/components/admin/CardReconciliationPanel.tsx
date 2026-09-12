@@ -154,7 +154,14 @@ const Pill = ({ tone, children }: { tone: "bad" | "warn" | "ok" | "mute"; childr
 );
 
 const statusTone = (s: string): "bad" | "warn" | "ok" | "mute" => {
-  if (["REFUND_REQUIRED", "NEEDS_REVIEW", "BLOCKED", "FAILED", "OPEN"].includes(s)) return "bad";
+  /*
+   * MANUAL_REVIEW reads as "bad" alongside NEEDS_REVIEW, because it means the same thing to the
+   * person looking at it: nothing automatic will ever resolve this row. It is the status every
+   * `CARD_REFUND` row is born in, deliberately outside any sweep's reach — so this screen is the
+   * only place one surfaces, and it must not be styled as routine.
+   */
+  if (["REFUND_REQUIRED", "NEEDS_REVIEW", "MANUAL_REVIEW", "BLOCKED", "FAILED", "OPEN"].includes(s))
+    return "bad";
   if (["PENDING", "PROPOSED", "APPROVED", "deferred", "EXECUTING"].includes(s)) return "warn";
   if (["SETTLED_SUCCESS", "EXECUTED", "RESOLVED"].includes(s)) return "ok";
   return "mute";
@@ -252,7 +259,8 @@ export function CardReconciliationPanel({ active }: { active: boolean }) {
 
   const openDrift = (data?.drift ?? []).filter((d) => d.status === "OPEN");
   const liveFunding = (data?.funding ?? []).filter((f) =>
-    ["PENDING", "REFUND_REQUIRED", "NEEDS_REVIEW"].includes(f.status),
+    /* MANUAL_REVIEW counts as live: a row no sweep can claim stays unresolved until a person acts. */
+    ["PENDING", "REFUND_REQUIRED", "NEEDS_REVIEW", "MANUAL_REVIEW"].includes(f.status),
   );
   const awaiting = (data?.reversals ?? []).filter((r) => ["PROPOSED", "APPROVED"].includes(r.status));
 

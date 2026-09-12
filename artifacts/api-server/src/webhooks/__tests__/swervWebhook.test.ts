@@ -184,6 +184,10 @@ postal_code                   varchar
       status text NOT NULL DEFAULT 'SUCCESS',
       description text,
       provider_ref text,
+      provider_name text,
+      provider_transaction_id text,
+      provider_reference text,
+      provider_event_type text,
       -- The merchant fields the handler now records. Present here because drizzle
       -- selects every column the schema declares, so a table missing them fails
       -- reads as well as writes.
@@ -204,10 +208,28 @@ postal_code                   varchar
       fx_base_rate numeric(14,4),
       fx_markup_rate numeric(10,6),
       fx_spread_ngn numeric(14,2),
+      funding_settled_at timestamp,
+      funding_balance_applied_at timestamp,
+      funding_balance_reversed_at timestamp,
       reversed_at timestamp,
       reversed_by text,
       created_at timestamp DEFAULT now()
     );
+    CREATE UNIQUE INDEX card_transactions_funding_provider_txn_idx
+      ON card_transactions (card_id, (COALESCE(provider_transaction_id, provider_ref)))
+      WHERE
+        (provider_event_type = 'FUNDING' AND provider_transaction_id IS NOT NULL)
+        OR (
+          provider_event_type IS NULL
+          AND provider_name IS NULL
+          AND provider_transaction_id IS NULL
+          AND provider_ref IS NOT NULL
+          AND (
+            source_amount_ngn IS NOT NULL
+            OR description LIKE 'Refund of tx #% to card:%'
+          )
+          AND type = 'CREDIT'
+        );
 
     /*
      * The discovered merchant catalogue.
@@ -1275,13 +1297,60 @@ describe("the card balance follows settled transactions", () => {
     expect(Number(card.balance)).toBe(6);
   });
 
-  it("credits the card on a funding transaction", async () => {
-    await handleSwervWebhook(
-      makeReq(transactionEvent({ amount: 500, category: "FUNDING", type: "CREDIT", status: "COMPLETED" })),
-      makeRes().res,
-    );
+  it("keeps an approved funding pending, then credits its completed transition exactly once", async () => {
+    await client.exec(`
+      CREATE TABLE card_balance_write_audit (id serial PRIMARY KEY);
+      CREATE FUNCTION audit_card_balance_write() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN
+        INSERT INTO card_balance_write_audit DEFAULT VALUES;
+        RETURN NEW;
+      END;
+      $$;
+      CREATE TRIGGER audit_card_balance_write
+        AFTER UPDATE OF balance ON virtual_cards
+        FOR EACH ROW EXECUTE FUNCTION audit_card_balance_write();
+    `);
+    const pending = transactionEvent({
+      amount: 500,
+      category: "FUNDING",
+      type: "CREDIT",
+      status: "APPROVED",
+      transaction_id: "txn_pending_then_success",
+      reference: "ref_pending_then_success",
+    });
+    const success = transactionEvent({
+      amount: 500,
+      category: "FUNDING",
+      type: "CREDIT",
+      status: "COMPLETED",
+      transaction_id: "txn_pending_then_success",
+      reference: "ref_pending_then_success",
+      card_balance: 1500,
+    });
+
+    await processSwervEvent("card.transaction", pending);
+    expect(Number((await rows(`SELECT balance FROM virtual_cards WHERE card_id = '${CARD_ID}'`))[0].balance)).toBe(10);
+    expect(
+      (await rows(
+        "SELECT status FROM card_transactions WHERE provider_transaction_id = 'txn_pending_then_success'",
+      ))[0].status,
+    ).toBe("PENDING");
+
+    await processSwervEvent("card.transaction", success);
+    await processSwervEvent("card.transaction", success);
+
     const [card] = await rows(`SELECT * FROM virtual_cards WHERE card_id = '${CARD_ID}'`);
     expect(Number(card.balance)).toBe(15);
+    const ledger = await rows(
+      `SELECT status, funding_settled_at, funding_balance_applied_at
+         FROM card_transactions
+        WHERE provider_transaction_id = 'txn_pending_then_success'`,
+    );
+    expect(ledger).toHaveLength(1);
+    expect(ledger[0].status).toBe("SUCCESS");
+    expect(ledger[0].funding_settled_at).toBeTruthy();
+    expect(ledger[0].funding_balance_applied_at).toBeTruthy();
+    expect(await rows("SELECT id FROM card_balance_write_audit")).toHaveLength(1);
   });
 
   it("does NOT credit a funding this server already recorded synchronously", async () => {
@@ -1296,8 +1365,15 @@ describe("the card balance follows settled transactions", () => {
      * what makes the synchronous credit and this event the same event.
      */
     await client.exec(`
-      INSERT INTO card_transactions (card_id, user_id, amount, currency, type, status, description, provider_ref)
-      VALUES ('${CARD_ID}', '${USER_ID}', '5.0000', 'USD', 'CREDIT', 'SUCCESS', 'Fund from wallet', 'txn_sync_fund');
+      INSERT INTO card_transactions (
+        card_id, user_id, amount, currency, type, status, description, provider_ref,
+        source_amount_ngn, fx_rate, fx_base_rate, fx_markup_rate, fx_spread_ngn
+      )
+      VALUES (
+        '${CARD_ID}', '${USER_ID}', '5.0000', 'USD', 'CREDIT', 'SUCCESS',
+        'Fund from wallet', 'txn_sync_fund', '8000.00', '1600.0000', '1580.0000',
+        '0.012658', '100.00'
+      );
     `);
     const before = await rows(`SELECT balance FROM virtual_cards WHERE card_id = '${CARD_ID}'`);
 
@@ -1319,31 +1395,74 @@ describe("the card balance follows settled transactions", () => {
 
     // And it does not append a second ledger row for the same funding either.
     const ledger = await rows(
-      `SELECT id FROM card_transactions WHERE card_id = '${CARD_ID}' AND provider_ref = 'txn_sync_fund'`,
+      `SELECT id, provider_transaction_id, funding_balance_applied_at
+         FROM card_transactions
+        WHERE card_id = '${CARD_ID}' AND provider_ref = 'txn_sync_fund'`,
     );
     expect(ledger.length).toBe(1);
+    expect(ledger[0].provider_transaction_id).toBe("txn_sync_fund");
+    expect(ledger[0].funding_balance_applied_at).toBeTruthy();
   });
 
-  it("still credits a funding it has NOT seen before", async () => {
-    /*
-     * The other half. The dedupe must not swallow a genuine funding that happened outside
-     * PulsePay's flow, or one from an issuer that returns no transaction id — which is exactly
-     * the other-issuer case, and the behaviour that existed before the guard.
-     */
-    await handleSwervWebhook(
-      makeReq(
-        transactionEvent({
-          amount: 500,
-          category: "FUNDING",
-          type: "CREDIT",
-          status: "COMPLETED",
-          transaction_id: "txn_never_seen",
-        }),
-      ),
-      makeRes().res,
-    );
+  it("preserves distinct fundings that reuse one provider reference", async () => {
+    /* providerReference is reconciliation evidence, so it must never suppress a second event. */
+    for (const transactionId of ["txn_reference_reuse_a", "txn_reference_reuse_b"]) {
+      await handleSwervWebhook(
+        makeReq(
+          transactionEvent({
+            amount: 500,
+            category: "FUNDING",
+            type: "CREDIT",
+            status: "COMPLETED",
+            transaction_id: transactionId,
+            reference: "ref_shared_reconciliation_value",
+          }),
+        ),
+        makeRes().res,
+      );
+    }
+
+    const unidentifiedA = transactionEvent({
+      amount: 200,
+      category: "FUNDING",
+      type: "CREDIT",
+      status: "COMPLETED",
+      transaction_id: undefined,
+      reference: "ref_unidentified_shared",
+      updated_at: "2026-09-09T12:00:00Z",
+    });
+    const unidentifiedB = transactionEvent({
+      amount: 300,
+      category: "FUNDING",
+      type: "CREDIT",
+      status: "COMPLETED",
+      transaction_id: undefined,
+      reference: "ref_unidentified_shared",
+      card_balance: 1300,
+      updated_at: "2026-09-09T12:01:00Z",
+    });
+    await handleSwervWebhook(makeReq(unidentifiedA), makeRes().res);
+    await handleSwervWebhook(makeReq(unidentifiedB), makeRes().res);
+    const duplicate = makeRes();
+    await handleSwervWebhook(makeReq(unidentifiedA), duplicate.res);
+
     const [card] = await rows(`SELECT balance FROM virtual_cards WHERE card_id = '${CARD_ID}'`);
-    expect(Number(card.balance)).toBe(15);
+    expect(Number(card.balance)).toBe(20);
+    expect(
+      await rows(
+        `SELECT id FROM card_transactions WHERE provider_reference = 'ref_shared_reconciliation_value'`,
+      ),
+    ).toHaveLength(2);
+    const unidentifiedRows = await rows(
+      `SELECT status, funding_settled_at, funding_balance_applied_at
+         FROM card_transactions
+        WHERE provider_reference = 'ref_unidentified_shared'`,
+    );
+    expect(unidentifiedRows).toHaveLength(2);
+    expect(unidentifiedRows.every((row) => row.status === "PENDING")).toBe(true);
+    expect(unidentifiedRows.every((row) => row.funding_settled_at == null)).toBe(true);
+    expect(unidentifiedRows.every((row) => row.funding_balance_applied_at == null)).toBe(true);
+    expect(duplicate.captured.body).toMatchObject({ duplicate: true });
   });
 
   it("does not let the funding dedupe suppress a card SPEND that reuses an id", async () => {
@@ -1374,15 +1493,147 @@ describe("the card balance follows settled transactions", () => {
     expect(Number(card.balance)).toBe(14);
   });
 
-  it("leaves the balance untouched for a declined or failed transaction", async () => {
-    // No money moved, so nothing to adjust.
+  it("removes an applied funding exactly once when reversal has no card balance snapshot", async () => {
+    const identity = {
+      amount: 500,
+      category: "FUNDING",
+      type: "CREDIT",
+      transaction_id: "txn_funding_reversed_relative",
+      reference: "ref_funding_reversed_relative",
+    };
+
+    await processSwervEvent(
+      "card.transaction",
+      transactionEvent({ ...identity, status: "COMPLETED" }),
+    );
+    expect(
+      Number((await rows(`SELECT balance FROM virtual_cards WHERE card_id = '${CARD_ID}'`))[0].balance),
+    ).toBe(15);
+
+    const reversed = await processSwervEvent(
+      "card.transaction",
+      transactionEvent({ ...identity, status: "REVERSE" }),
+    );
+    await processSwervEvent(
+      "card.transaction",
+      transactionEvent({ ...identity, status: "REVERSE" }),
+    );
+
+    expect(
+      Number((await rows(`SELECT balance FROM virtual_cards WHERE card_id = '${CARD_ID}'`))[0].balance),
+    ).toBe(10);
+    const [ledger] = await rows(
+      `SELECT status, funding_balance_applied_at, funding_balance_reversed_at
+         FROM card_transactions
+        WHERE provider_transaction_id = 'txn_funding_reversed_relative'`,
+    );
+    expect(ledger.status).toBe("REVERSED");
+    expect(ledger.funding_balance_applied_at).toBeTruthy();
+    expect(ledger.funding_balance_reversed_at).toBeTruthy();
+    expect(reversed.note).toContain("prior funding credit removed");
+  });
+
+  it("claims an applied funding reversal once and uses its authoritative balance snapshot", async () => {
+    const identity = {
+      amount: 500,
+      category: "FUNDING",
+      type: "CREDIT",
+      transaction_id: "txn_funding_reversed_snapshot",
+      reference: "ref_funding_reversed_snapshot",
+    };
+
+    await processSwervEvent(
+      "card.transaction",
+      transactionEvent({ ...identity, status: "COMPLETED" }),
+    );
+    const reversed = await processSwervEvent(
+      "card.transaction",
+      transactionEvent({ ...identity, status: "REVERSE", card_balance: 700 }),
+    );
+    await processSwervEvent(
+      "card.transaction",
+      transactionEvent({ ...identity, status: "REVERSE", card_balance: 300 }),
+    );
+
+    expect(
+      Number((await rows(`SELECT balance FROM virtual_cards WHERE card_id = '${CARD_ID}'`))[0].balance),
+    ).toBe(7);
+    const [ledger] = await rows(
+      `SELECT funding_balance_reversed_at FROM card_transactions
+        WHERE provider_transaction_id = 'txn_funding_reversed_snapshot'`,
+    );
+    expect(ledger.funding_balance_reversed_at).toBeTruthy();
+    expect(reversed.note).toContain("issuer balance snapshot applied");
+  });
+
+  it("does not apply a reversal before success and blocks a later success", async () => {
+    await client.exec(`
+      CREATE TABLE terminal_balance_write_audit (id serial PRIMARY KEY);
+      CREATE FUNCTION audit_terminal_balance_write() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN
+        INSERT INTO terminal_balance_write_audit DEFAULT VALUES;
+        RETURN NEW;
+      END;
+      $$;
+      CREATE TRIGGER audit_terminal_balance_write
+        AFTER UPDATE OF balance ON virtual_cards
+        FOR EACH ROW EXECUTE FUNCTION audit_terminal_balance_write();
+    `);
+    // Failure and reversal observations must never masquerade as a successful top-up claim.
     await handleSwervWebhook(makeReq(transactionEvent({ amount: 400, status: "DECLINED" })), makeRes().res);
     await handleSwervWebhook(
       makeReq(transactionEvent({ amount: 400, status: "FAILED", reference: "ref_two" })),
       makeRes().res,
     );
+    await processSwervEvent(
+      "card.transaction",
+      transactionEvent({
+        amount: 500,
+        category: "FUNDING",
+        type: "CREDIT",
+        status: "FAILED",
+        transaction_id: "txn_failed_funding",
+        reference: "ref_failed_funding",
+      }),
+    );
+    const reversed = await processSwervEvent(
+      "card.transaction",
+      transactionEvent({
+        amount: 500,
+        category: "FUNDING",
+        type: "CREDIT",
+        status: "REVERSE",
+        card_balance: 800,
+        transaction_id: "txn_reversed_funding",
+        reference: "ref_reversed_funding",
+      }),
+    );
+    await processSwervEvent(
+      "card.transaction",
+      transactionEvent({
+        amount: 500,
+        category: "FUNDING",
+        type: "CREDIT",
+        status: "COMPLETED",
+        card_balance: 1500,
+        transaction_id: "txn_reversed_funding",
+        reference: "ref_reversed_funding",
+      }),
+    );
     const [card] = await rows(`SELECT * FROM virtual_cards WHERE card_id = '${CARD_ID}'`);
     expect(Number(card.balance)).toBe(10);
+    const fundingRows = await rows(
+      `SELECT status, funding_settled_at, funding_balance_applied_at, funding_balance_reversed_at
+         FROM card_transactions
+        WHERE provider_transaction_id IN ('txn_failed_funding', 'txn_reversed_funding')
+        ORDER BY provider_transaction_id`,
+    );
+    expect(fundingRows.map((row) => row.status)).toEqual(["FAILED", "REVERSED"]);
+    expect(fundingRows.every((row) => row.funding_settled_at == null)).toBe(true);
+    expect(fundingRows.every((row) => row.funding_balance_applied_at == null)).toBe(true);
+    expect(fundingRows.every((row) => row.funding_balance_reversed_at == null)).toBe(true);
+    expect(await rows("SELECT id FROM terminal_balance_write_audit")).toHaveLength(0);
+    expect(reversed.note).toContain("successful top-up not applied");
   });
 
   it("never drives the balance negative", async () => {
@@ -1419,16 +1670,25 @@ describe("infrastructure failures ask Swerv to retry", () => {
     expect(await rows("SELECT * FROM card_transactions")).toHaveLength(0);
   });
 
-  it("releases the claim and answers 503 when processing fails transiently", async () => {
-    // Dropping card_transactions makes the insert fail with 42P01 (undefined table),
-    // which is an unfinished migration rather than a bad payload.
-    await client.exec(`DROP TABLE card_transactions;`);
+  it("releases the claim and answers 503 when the rollout gate pauses a legacy webhook", async () => {
+    /* The deployment trigger deliberately uses a retryable database code. */
+    await client.exec(`
+      CREATE FUNCTION test_pause_legacy_funding() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN
+        RAISE EXCEPTION USING ERRCODE = '57P03', MESSAGE = 'typed identity rollout in progress';
+      END;
+      $$;
+      CREATE TRIGGER test_pause_legacy_funding
+        BEFORE INSERT ON card_transactions
+        FOR EACH ROW EXECUTE FUNCTION test_pause_legacy_funding();
+    `);
 
+    const event = transactionEvent({ category: "FUNDING", type: "CREDIT", status: "COMPLETED" });
     const { res, captured } = makeRes();
-    await handleSwervWebhook(makeReq(transactionEvent()), res);
+    await handleSwervWebhook(makeReq(event), res);
 
     expect(captured.status).toBe(503);
-    // The claim must be gone, so Swerv's retry is not answered "duplicate".
+    // The claim must be gone, so the provider retry is not answered "duplicate".
     expect(await rows("SELECT * FROM card_webhook_events")).toHaveLength(0);
   });
 
@@ -2133,6 +2393,7 @@ describe("out-of-order, duplicate and stale balance events", () => {
   const funding = (cardBalance: number, at: string, over: Record<string, unknown> = {}) =>
     transactionEvent({
       id: `txn_${at}`,
+      transaction_id: `txn_${at}`,
       reference: `ref_${at}`,
       amount: 100,
       type: "CREDIT",
@@ -2359,25 +2620,12 @@ describe("a provider event for a card that is not persisted YET", () => {
 });
 
 
-// ── The funding dedupe, on the field it actually writes ──────────────────────
+// ── Funding transaction identity through the direct dispatcher ───────────────
 /**
- * A replayed funding must not credit twice, whichever identifier the row was written with.
- *
- * ## The hole
- *
- * `providerTxnId` prefers `data.transaction_id`; the INSERT writes `providerRef`, which prefers
- * `data.reference`. The dedupe compared `provider_ref` against `providerTxnId` ALONE — so for
- * any payload carrying both fields, which is every real funding, it searched for `txn_…` in a
- * column holding `ref_…` and never matched.
- *
- * PROVEN IN PRODUCTION 2026-09-10: replaying the USD card's creation funding twice produced two
- * $1.00 CREDIT rows (34 and 35), both `ref_gSw6EwyGpCxcBJY3T1vh`, taking the derived figure to
- * $3.34 against a stored $2.34.
- *
- * It never bit before for two accidental reasons — `card_webhook_events` dedupes provider
- * redeliveries on `event_key`, and the funding route stores the issuer's `transaction.id` in
- * `provider_ref`, which is the one value the comparison did match. The hole became reachable the
- * moment a replay path existed. A dedupe that holds only while nobody replays is not a dedupe.
+ * A replayed funding must apply once by exact provider transaction id. The reconciliation
+ * reference is retained on the row but never suppresses another event. Legacy provider_ref rows
+ * interoperate only when route-owned source/FX evidence proves that the legacy value is the
+ * synchronous route's issuer transaction id.
  */
 describe("a funding replayed through the dispatcher", () => {
   const funding = () =>
@@ -2408,37 +2656,40 @@ describe("a funding replayed through the dispatcher", () => {
     expect(ledger).toHaveLength(1);
   });
 
-  it("reports the repeat as already recorded rather than silently ignoring it", async () => {
+  it("reports the repeat as already applied rather than silently ignoring it", async () => {
     await processSwervEvent("card.transaction", funding());
     const second = await processSwervEvent("card.transaction", funding());
     expect(second.status).toBe("processed");
-    expect(second.note).toContain("already recorded");
+    expect(second.note).toContain("already applied");
   });
 
-  it("matches a row written by the ROUTE, which stores the transaction id", async () => {
-    /*
-     * The route writes `providerRef: fundingReceipt.providerTransactionId` — the `txn_…` value.
-     * The webhook that follows carries both fields, and must recognise that row.
-     */
+  it("matches a legacy row written by the ROUTE, which proves provider_ref is the transaction id", async () => {
     await client.exec(
-      `INSERT INTO card_transactions (card_id, user_id, amount, currency, type, status, provider_ref)
-       VALUES ('${CARD_ID}', '${USER_ID}', '1.00', 'USD', 'CREDIT', 'SUCCESS', 'txn_creation_min')`,
+      `INSERT INTO card_transactions (
+         card_id, user_id, amount, currency, type, status, provider_ref,
+         source_amount_ngn, fx_rate, fx_base_rate, fx_markup_rate, fx_spread_ngn
+       ) VALUES (
+         '${CARD_ID}', '${USER_ID}', '1.00', 'USD', 'CREDIT', 'SUCCESS',
+         'txn_creation_min', '1600.00', '1600.0000', '1580.0000', '0.012658', '20.00'
+       )`,
     );
     const outcome = await processSwervEvent("card.transaction", funding());
 
-    expect(outcome.note).toContain("already recorded");
-    expect(await rows(`SELECT * FROM card_transactions WHERE card_id = '${CARD_ID}'`)).toHaveLength(1);
+    expect(outcome.note).toContain("already applied");
+    const ledger = await rows(`SELECT * FROM card_transactions WHERE card_id = '${CARD_ID}'`);
+    expect(ledger).toHaveLength(1);
+    expect(ledger[0].provider_transaction_id).toBe("txn_creation_min");
   });
 
-  it("matches a row written by an earlier DELIVERY, which stores the reference", async () => {
+  it("keeps an unverifiable legacy DELIVERY reference visible instead of guessing identity", async () => {
     await client.exec(
       `INSERT INTO card_transactions (card_id, user_id, amount, currency, type, status, provider_ref)
        VALUES ('${CARD_ID}', '${USER_ID}', '1.00', 'USD', 'CREDIT', 'SUCCESS', 'ref_creation_min')`,
     );
     const outcome = await processSwervEvent("card.transaction", funding());
 
-    expect(outcome.note).toContain("already recorded");
-    expect(await rows(`SELECT * FROM card_transactions WHERE card_id = '${CARD_ID}'`)).toHaveLength(1);
+    expect(outcome.note).toContain("CREDIT/SUCCESS");
+    expect(await rows(`SELECT * FROM card_transactions WHERE card_id = '${CARD_ID}'`)).toHaveLength(2);
   });
 
   it("still records a genuinely different funding", async () => {

@@ -63,7 +63,7 @@ describe('mapping the API row to what the screens render', () => {
   it('keeps the name and id', () => {
     const v = toVault(raw({ id: 7, name: 'School fees' }));
     expect(v.id).toBe(7);
-    expect(v.name).toBe('School fees');
+    expect(v.name).toBe('School Fees');
   });
 });
 

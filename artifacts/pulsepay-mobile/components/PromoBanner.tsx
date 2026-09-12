@@ -255,8 +255,8 @@ export const PromoBanner = React.memo(function PromoBanner({
 });
 
 const styles = StyleSheet.create({
-  frame: { borderRadius: 18, overflow: 'hidden', position: 'relative' },
-  bannerSurface: { width: '100%' },
+  frame: { height: 150, borderRadius: 18, overflow: 'hidden', position: 'relative' },
+  bannerSurface: { width: '100%', height: 150 },
   navigation: {
     position: 'absolute',
     top: 8,
@@ -289,9 +289,8 @@ const styles = StyleSheet.create({
    * `image.height`, so the banner arriving replaces the reserved space rather than adding to
    * it. Transparent and unstyled: it is absence of an answer, not a placeholder for one.
    *
-   * `dashboardSkeletonGeometry.test.ts` asserts this stays equal to the image height and to
-   * `SKELETON_BANNER_HEIGHT`, because three numbers that must agree in three files is how the
-   * shift comes back.
+   * `dashboardWiring.test.ts` asserts this stays equal to the image, plain-banner and skeleton
+   * heights, because duplicated geometry is otherwise easy to drift apart.
    */
   reserved: { width: '100%', height: 150 },
   scrim: {
@@ -315,7 +314,7 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(255,255,255,0.24)',
   },
   imageCtaText: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 12, color: '#FFFFFF' },
-  plain: { padding: 16, gap: 3, minHeight: 88, justifyContent: 'center' },
+  plain: { height: 150, padding: 16, gap: 3, justifyContent: 'center' },
   plainTitle: { fontFamily: 'Outfit_700Bold', fontSize: 15 },
   plainMessage: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12.5, opacity: 0.92 },
   plainCta: {

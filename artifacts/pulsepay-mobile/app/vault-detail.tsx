@@ -1,5 +1,13 @@
 import React, { useState } from 'react';
-import { ActivityIndicator, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import {
+  ActivityIndicator,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TouchableOpacity,
+  useWindowDimensions,
+  View,
+} from 'react-native';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -16,6 +24,7 @@ import { AppDialog, type DialogAction, type DialogTone } from '@/components/AppD
 import { VaultItem } from '@/components/VaultItem';
 import { VaultAutoFundForm } from '@/components/VaultAutoFundForm';
 import { toUserMessage } from '@/lib/errors';
+import { formatReadableDate } from '@/lib/displayFormatters';
 import { useScreenInstance } from '@/hooks/useScreenInstance';
 import {
   cadenceSentence,
@@ -72,6 +81,8 @@ interface WithdrawQuote {
 function VaultDetailScreen() {
   const colors = useColors();
   const insets = useSafeAreaInsets();
+  const { width, fontScale } = useWindowDimensions();
+  const stackAutoFundActions = width < 380 || fontScale >= 1.2;
   const { verifyPin } = useAuth();
   const queryClient = useQueryClient();
   const params = useLocalSearchParams<{ id: string }>();
@@ -808,16 +819,22 @@ function VaultDetailScreen() {
                     */}
                     {schedule.status === 'active' && schedule.nextRunAt ? (
                       <Text style={[styles.autoFundNext, { color: colors.mutedForeground }]}>
-                        Next on {schedule.nextRunAt.toLocaleDateString()}
+                        Next on {formatReadableDate(schedule.nextRunAt)}
                       </Text>
                     ) : null}
-                    <View style={styles.autoFundActions}>
+                    <View
+                      style={[
+                        styles.autoFundActions,
+                        stackAutoFundActions && styles.autoFundActionsStacked,
+                      ]}
+                    >
                       {schedule.status === 'active' ? (
                         <Button
                           title="Pause"
                           variant="outline"
                           size="sm"
-                          style={styles.thirdBtn}
+                          adaptiveHeight
+                          style={[styles.thirdBtn, stackAutoFundActions && styles.stackedBtn]}
                           disabled={autoFundBusy}
                           onPress={() => void handleAutoFundAction('pause')}
                           testID="button-autofund-pause"
@@ -826,17 +843,19 @@ function VaultDetailScreen() {
                         <Button
                           title="Turn on"
                           size="sm"
-                          style={styles.thirdBtn}
+                          adaptiveHeight
+                          style={[styles.thirdBtn, stackAutoFundActions && styles.stackedBtn]}
                           disabled={autoFundBusy}
                           onPress={() => void handleAutoFundAction('resume')}
                           testID="button-autofund-resume"
                         />
                       )}
                       <Button
-                        title="Change"
+                        title="Edit"
                         variant="outline"
                         size="sm"
-                        style={styles.thirdBtn}
+                        adaptiveHeight
+                        style={[styles.thirdBtn, stackAutoFundActions && styles.stackedBtn]}
                         onPress={startAutoFund}
                         testID="button-autofund-edit"
                       />
@@ -860,10 +879,11 @@ function VaultDetailScreen() {
                         reading them.
                       */}
                       <Button
-                        title="Stop"
+                        title="Cancel"
                         variant="ghost"
                         size="sm"
-                        style={styles.thirdBtn}
+                        adaptiveHeight
+                        style={[styles.thirdBtn, stackAutoFundActions && styles.stackedBtn]}
                         disabled={autoFundBusy}
                         onPress={confirmStopAutoFund}
                         testID="button-autofund-cancel"
@@ -902,7 +922,7 @@ function VaultDetailScreen() {
                     >
                       {stoppedReasonSentence(stoppedSchedule)}
                       {stoppedSchedule.stoppedAt
-                        ? ` Stopped on ${stoppedSchedule.stoppedAt.toLocaleDateString()}.`
+                        ? ` Stopped on ${formatReadableDate(stoppedSchedule.stoppedAt)}.`
                         : ''}
                     </Text>
                     <Button
@@ -969,7 +989,7 @@ function VaultDetailScreen() {
                             </Text>
                             {occ.scheduledFor ? (
                               <Text style={[styles.occDate, { color: colors.mutedForeground }]}>
-                                {occ.scheduledFor.toLocaleDateString()}
+                                {formatReadableDate(occ.scheduledFor)}
                               </Text>
                             ) : null}
                           </View>
@@ -1160,7 +1180,7 @@ function VaultDetailScreen() {
 
                 {quote.penalty > 0 && quote.lockUntil ? (
                   <Text style={[styles.inlineHint, { color: colors.mutedForeground }]}>
-                    This vault is locked until {new Date(quote.lockUntil).toLocaleDateString('en-NG', { day: '2-digit', month: 'short', year: 'numeric' })}.
+                    This vault is locked until {formatReadableDate(quote.lockUntil)}.
                     Breaking it early is what triggers the {quote.penaltyRateLabel} penalty.
                   </Text>
                 ) : null}
@@ -1285,7 +1305,8 @@ const styles = StyleSheet.create({
     marginTop: 4,
   },
   closeVaultText: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 13 },
-  thirdBtn: { flex: 1 },
+  thirdBtn: { flex: 1, minWidth: 0, paddingHorizontal: 4 },
+  stackedBtn: { flex: 0, width: '100%', minWidth: '100%', paddingHorizontal: 12 },
   autoFundCard: { borderWidth: 1, padding: 16, gap: 12 },
   autoFundHead: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   autoFundTitle: { flex: 1, fontFamily: 'Outfit_600SemiBold', fontSize: 15 },
@@ -1299,7 +1320,8 @@ const styles = StyleSheet.create({
     lineHeight: 19,
     marginTop: -6,
   },
-  autoFundActions: { flexDirection: 'row', gap: 8 },
+  autoFundActions: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
+  autoFundActionsStacked: { flexDirection: 'column', alignItems: 'stretch' },
   autoFundIntro: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 14, lineHeight: 20 },
   occList: { gap: 10, marginTop: 4 },
   occHeading: {

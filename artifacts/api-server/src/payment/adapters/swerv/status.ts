@@ -158,6 +158,51 @@ export function intendedStatusAfter(
   }
 }
 
+export type SwervFundingStatus =
+  | "SUCCESS"
+  | "PENDING"
+  | "DECLINED"
+  | "FAILED"
+  | "REVERSED"
+  | "UNKNOWN";
+
+/**
+ * Classify a raw Swerv funding status for money application.
+ *
+ * This is intentionally narrower than `mapSwervTransactionStatus`: APPROVED/AUTHORIZED are
+ * useful lifecycle evidence but are not settlement, so they must never consume the one-time
+ * funding balance claim. Only words that unambiguously describe completion map to SUCCESS.
+ */
+export function mapSwervFundingStatus(raw: unknown): SwervFundingStatus {
+  switch (canonical(raw)) {
+    case "completed":
+    case "success":
+    case "successful":
+    case "settled":
+      return "SUCCESS";
+    case "approved":
+    case "authorized":
+    case "authorised":
+    case "pending":
+    case "processing":
+      return "PENDING";
+    case "declined":
+    case "rejected":
+      return "DECLINED";
+    case "failed":
+    case "cancelled":
+    case "canceled":
+    case "expired":
+      return "FAILED";
+    case "reverse":
+    case "reversed":
+    case "reversal":
+      return "REVERSED";
+    default:
+      return "UNKNOWN";
+  }
+}
+
 /**
  * Normalise a Swerv card *transaction* status onto a stable vocabulary for
  * PulsePay's `card_transactions.status` column.
