@@ -36,7 +36,7 @@ import { PGlite } from "@electric-sql/pglite";
 import { drizzle } from "drizzle-orm/pglite";
 
 process.env.DATABASE_URL ??= "postgres://unused:unused@127.0.0.1:5432/unused";
-process.env.KYC_ENCRYPTION_KEY = "d".repeat(64);
+process.env.KYC_ENCRYPTION_KEY ??= "d".repeat(64);
 
 const schema = await import("@workspace/db");
 const client = new PGlite();
