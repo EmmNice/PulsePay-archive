@@ -176,6 +176,22 @@ const OPS_ONLY: Record<string, string> = {
    * away from, so it is driven by hand after reading the queue's `recentFailures`.
    */
   "/api/admin/diag/email/outbox/retry": "recovery action, run by hand after an incident",
+  /*
+   * Deliberately NOT given a button, for the same reason as the outbox retry above.
+   *
+   * Releasing a parked idempotency key permits a retry of a payment whose provider outcome
+   * was never established — so it can produce a second debit. `reconcileBoundIdempotencyKeys`
+   * already releases every key whose bound transaction has settled, automatically and within
+   * minutes; this endpoint exists only for what that sweep reports and cannot action: a
+   * binding that does not parse, or one naming a transaction that no longer exists.
+   *
+   * Those are rare and each one needs the operator to have read the provider's own record
+   * first. A button invites clearing a block without doing that, which is how a customer gets
+   * charged twice. Driven by hand after reading `indeterminatePayments.needsAHuman` on
+   * `diag/webhook-failures`, and audited as `admin_idempotency_key_released`.
+   */
+  "/api/admin/diag/idempotency-keys/:id/release":
+    "recovery action, run by hand after reading the provider record — a button invites a double debit",
   "/api/admin/diag/performance": "diagnostic, run by hand",
   "/api/admin/diag/provider-errors": "diagnostic, run by hand",
   "/api/admin/diag/psb/config": "diagnostic, run by hand",
