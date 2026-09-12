@@ -33,6 +33,8 @@ export const SKELETON_ACTION_HEIGHT = 56;
 const SKELETON_ACTION_LABEL_HEIGHT = 28;
 /** Matches the icon that determines the quick-services toggle row height. */
 const SKELETON_ACTION_TOGGLE_HEIGHT = 16;
+/** A section heading — "Quick services", "Recent activity". Matches `sectionTitle`'s 16pt line. */
+const SKELETON_SECTION_TITLE_HEIGHT = 18;
 /** Matches `styles.txSkeleton`. */
 export const SKELETON_TX_HEIGHT = 56;
 /** Matches `HOME_RECENT_TX_COUNT`'s row count on the dashboard. */
@@ -72,8 +74,19 @@ export const DashboardSkeleton = memo(function DashboardSkeleton({
         {/* Balance card */}
         <Block height={SKELETON_BALANCE_HEIGHT} radius={20} />
 
-        {/* Collapsed quick services: one complete row plus the expansion control. */}
+        {/*
+          Collapsed quick services: the section HEADER, then one complete row.
+
+          The header is above the grid because that is where the real screen puts it. The
+          expansion control used to be a centred block UNDER the row, and this mirrored that; if
+          only one of the two moved, the grid would jump by the header's height at the moment the
+          data landed — which is the single class of bug this component exists to prevent.
+        */}
         <View>
+          <View style={styles.actionsHeader}>
+            <Block height={SKELETON_SECTION_TITLE_HEIGHT} width={110} radius={6} />
+            <Block height={SKELETON_ACTION_TOGGLE_HEIGHT} width={48} radius={6} />
+          </View>
           <View style={styles.actions}>
             {Array.from({ length: 4 }).map((_, i) => (
               <View key={i} style={styles.actionItem}>
@@ -82,9 +95,6 @@ export const DashboardSkeleton = memo(function DashboardSkeleton({
               </View>
             ))}
           </View>
-          <View style={styles.actionsToggle}>
-            <Block height={SKELETON_ACTION_TOGGLE_HEIGHT} width={96} radius={6} />
-          </View>
         </View>
 
         {showBanner ? <Block height={SKELETON_BANNER_HEIGHT} radius={16} /> : null}
@@ -92,7 +102,7 @@ export const DashboardSkeleton = memo(function DashboardSkeleton({
 
       {/* Recent activity: the section heading, then the rows. */}
       <View style={styles.section}>
-        <Block height={18} width={120} radius={6} />
+        <Block height={SKELETON_SECTION_TITLE_HEIGHT} width={120} radius={6} />
         {Array.from({ length: SKELETON_TX_ROWS }).map((_, i) => (
           <Block key={i} height={SKELETON_TX_HEIGHT} radius={8} />
         ))}
@@ -108,6 +118,12 @@ const styles = StyleSheet.create({
   primarySections: { gap: 16 },
   actions: { flexDirection: 'row', flexWrap: 'wrap' },
   actionItem: { width: '25%', alignItems: 'center', gap: 8 },
-  actionsToggle: { alignItems: 'center', paddingVertical: 10, marginTop: 4 },
+  /* Matches `styles.sectionHeader` on the dashboard, so the grid does not move on data arrival. */
+  actionsHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingBottom: 8,
+  },
   section: { gap: 10 },
 });
