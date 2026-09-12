@@ -155,7 +155,6 @@ describe("the trace adds no new money endpoint", () => {
       const at = ROUTES_SRC.indexOf(route);
       expect(at, `${route} not found`).toBeGreaterThan(-1);
       const signature = ROUTES_SRC.slice(at, ROUTES_SRC.indexOf("async (req", at));
-      expect(signature).toContain("isAuthenticated");
       expect(signature).toContain("isAdminMiddleware");
       expect(signature).toContain("isFinanceAdminMiddleware");
       expect(signature).toContain('requirePermission("transactions.review")');

@@ -236,14 +236,15 @@ describe("the drift event is recorded, but no longer alerts by default", () => {
     expect(SEVERITY_MAP).toHaveProperty("admin_session_ip_drift");
   });
 
-  const ROUTES = fs.readFileSync(
-    path.join(path.resolve(__dirname, ".."), "routes", "routes.ts"),
+  // The IP-drift handling moved into the staff→admin-console bridge with the cutover.
+  const BRIDGE = fs.readFileSync(
+    path.join(path.resolve(__dirname, ".."), "staff", "staffAdminBridge.ts"),
     "utf8",
   );
   const middleware = (() => {
-    const at = ROUTES.indexOf("if (sessionResult.ipDrift) {");
+    const at = BRIDGE.indexOf("session.cookieClaim.ipDrift");
     expect(at, "the ipDrift branch was not found").toBeGreaterThan(-1);
-    return ROUTES.slice(at, at + 3000);
+    return BRIDGE.slice(at, at + 3000);
   })();
 
   it("escalates to high only when the address left the network", () => {

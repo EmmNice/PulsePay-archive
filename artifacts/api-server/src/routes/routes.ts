@@ -66,6 +66,14 @@ import {
   describeAdminAuthority,
   type AdminPermission,
 } from "../adminPermissions";
+/*
+ * The standalone staff identity is now the ONLY way into the admin console. The gates below
+ * authenticate a staff session (never a customer session) and authorise from staff roles.
+ */
+import { authenticateStaffAdmin } from "../staff/staffAdminBridge";
+import { resolveStaffSession } from "../staff/staffGate";
+import { getStaffAccountById, staffConsoleAccess } from "../staff/staffAccounts";
+import { describeStaffAuthority, normaliseRoles as normaliseStaffRoles } from "../staff/staffPermissions";
 import { AIService } from "../ai";
 import { aiConfig } from "../ai/config/AIConfig";
 import { buildFinancialContext, dailyClosingBalances } from "../ai/finContext";
@@ -1596,11 +1604,16 @@ export async function registerRoutes(
   // ── Audit log helper ─────────────────────────────────────────────────────────
   const auditLog = async (req: any, action: string, targetType?: string, targetId?: string, details?: any) => {
     try {
-      const adminId = getUserId(req);
-      const [adminUser] = await db.select({ email: users.email }).from(users).where(eq(users.id, adminId));
+      // The acting administrator is a STAFF identity now. Attribute the trail to the staff
+      // account (id + corporate email); the customer users table is not consulted.
+      const adminId = req.staff?.id ?? getUserId(req);
+      const adminEmail =
+        req.staff?.email ??
+        (await db.select({ email: users.email }).from(users).where(eq(users.id, adminId)))[0]?.email ??
+        undefined;
       await storage.createAuditTrail({
         adminId,
-        adminEmail: adminUser?.email ?? undefined,
+        adminEmail,
         action,
         targetType,
         targetId: targetId ? String(targetId) : undefined,
@@ -3030,320 +3043,94 @@ export async function registerRoutes(
    * docblock arguing for exactly this since the honeypot guard was written; that
    * guard was never mounted.
    */
+  /*
+   * ── The admin console gate, re-pointed onto the standalone staff identity ──────
+   *
+   * Every /api/admin route now authenticates a STAFF session (the pulse_staff_session cookie or the
+   * X-Staff-Token bearer) — never a customer session, and with no `users` lookup.
+   * `authenticateStaffAdmin` re-reads the staff account on every request (so a suspension takes
+   * effect immediately) and presents it as `req.staff` / `req.staffFlags` / `req.localUser` — the
+   * users-row-shaped view the role predicates and `getUserId` already read, but sourced ONLY from the
+   * staff account's roles. A customer, however they are authenticated on the consumer side, holds no
+   * staff session and is refused here. See staff/staffAdminBridge.ts.
+   */
   const isAdminMiddleware = async (req: any, res: any, next: any) => {
-    /*
-     * One reply for every refusal: the same 404 an unknown endpoint gets.
-     *
-     * Distinguishing "not logged in" from "not an admin" from "2FA required" told an
-     * unauthenticated prober the shape of the admin surface. The console knows which
-     * of those applies because it also calls /api/admin/session, which answers
-     * honestly to a caller who has already proven they are an admin.
-     */
-    const deny = () => res.status(404).json({ message: "Not found" });
-
-    const userId = getUserId(req);
-    if (!userId) return deny();
-
-    // DB lookup — single source of truth for admin/super-admin status.
-    let adminUser: any = null;
-    try {
-      const rows = await db.select().from(users).where(eq(users.id, userId));
-      adminUser = rows[0] ?? null;
-    } catch (_) {}
-    if (!adminUser) return deny();
-    if (!adminUser.isAdmin && !adminUser.isSuperAdmin) {
-      logSecurityEvent("admin_forbidden", {
-        userId,
-        ipAddress: getClientIp(req),
-        endpoint: req.path,
-        severity: "high",
-        details: "Non-admin account attempted an admin route",
-      }).catch(() => {});
-      return deny();
-    }
-
-    /*
-     * The admin session cookie is the second factor, for everyone.
-     *
-     * `adminOtpVerifiedAt` in the database, the in-memory `adminVerifiedMap` and the
-     * session flag were three parallel sources of the same truth, any one of which
-     * sufficed — so the strictest of them was decorative. The cookie replaces all
-     * three: it is minted only by /api/admin/otp/verify, it carries its own signed
-     * expiry and idle stamp, and it cannot be reached from a consumer route.
-     */
-    /*
-     * `readAdminSessionForRequest`, not `readAdminSession`: the cookie is bound to the
-     * address and browser that completed two-factor, and that comparison belongs here
-     * rather than in each of the six places this cookie is read.
-     */
-    const sessionResult = readAdminSessionForRequest(req);
-    const claim = sessionResult.ok ? sessionResult.claim : null;
-    if (!claim || claim.userId !== userId) {
-      const rejection = sessionResult.ok ? "wrong_user" : sessionResult.reason;
-      logSecurityEvent("admin_suspicious", {
-        userId,
-        ipAddress: getClientIp(req),
-        endpoint: req.path,
-        severity: rejection === "ip_changed" || rejection === "user_agent_changed" ? "high" : "medium",
-        details: claim
-          ? `Admin session cookie names ${claim.userId} but the session belongs to ${userId}`
-          : rejection === "ip_changed"
-            ? "Admin session terminated: the client address changed mid-session"
-            : rejection === "user_agent_changed"
-              ? "Admin session terminated: the browser changed mid-session"
-              : "Admin route reached without a valid admin session — two-factor not completed, expired, or idle",
-      }).catch(() => {});
-      /*
-       * Clear the cookie on a binding change.
-       *
-       * The credential is now known to be presented from somewhere other than where it
-       * was issued. Leaving it in the browser would let the console keep retrying with a
-       * cookie that can never work again, and if it HAS been exfiltrated the copy in the
-       * legitimate browser is not the one we care about — re-authenticating mints a new
-       * one and the old value stops matching anything.
-       */
-      if (rejection === "ip_changed" || rejection === "user_agent_changed") {
-        clearAdminSessionCookie(res);
-      }
-      // A code the console can act on, but no confirmation that this is an admin
-      // route: the caller has already proven they hold an admin ACCOUNT to get here.
-      return res.status(401).json({
-        code: "ADMIN_2FA_REQUIRED",
-        message: "Sign in through the admin console to continue.",
-      });
-    }
-
-    /*
-     * The address changed and the session was honoured anyway.
-     *
-     * Under the default ADMIN_SESSION_IP_BINDING mode this is not a refusal — carrier NAT
-     * reassigns a mobile administrator's public address every few minutes, and terminating
-     * on that signed the real operator out mid-task in a loop.
-     *
-     * It is still recorded, because "which addresses has this session been used from" is
-     * the question an investigation actually asks. What changed is the volume and the
-     * severity: once per address rather than once per request, and at "low" unless the
-     * address moved to another network. Recording it at HIGH on every request emailed the
-     * operator hundreds of times about their own session, which exhausted the alerting
-     * quota and made the channel worthless.
-     */
-    if (sessionResult.ipDrift) {
-      /*
-       * `req.ip` — the same value the binding check compared — not `getClientIp(req)`.
-       *
-       * `getClientIp` returns the LEFT-MOST `X-Forwarded-For` entry, which is whatever
-       * the caller chose to send: the proxy appends, it does not replace. So the address
-       * this event reported was attacker-nameable, while the address the session was
-       * actually judged against was `req.ip`, derived by Express through the trusted proxy
-       * depth. An investigation would have been reading a field the suspect could set.
-       */
-      const observedIp = req.ip ?? "unknown";
-      const issuedIp = sessionResult.claim.ip;
-
-      /*
-       * Record once per (session, address), not once per request.
-       *
-       * An administrator clicking through the console makes dozens of API calls from the
-       * same rotated address, and each one wrote an identical row. That buried the signal
-       * the event exists for — the SET of addresses a session has been used from — under
-       * hundreds of duplicates, and grew the table for no information gain. One row per
-       * new address preserves exactly the useful part.
-       */
-      if (shouldRecordAdminIpDrift(userId, sessionResult.claim.verifiedAt, observedIp)) {
-        /*
-         * Severity depends on whether this looks like carrier rotation or a move to
-         * another network. See `sameAdminNetwork` — rotation inside the operator's own
-         * allocation is routine and recorded quietly; anything else is the case strict
-         * mode used to block, and is alerted.
-         */
-        const routine = sameAdminNetwork(issuedIp, observedIp);
-        logSecurityEvent("admin_session_ip_drift", {
-          userId,
-          severity: routine ? "low" : "high",
-          ipAddress: observedIp,
-          endpoint: req.path,
-          details: routine
-            ? `Admin session presented from ${observedIp}, a different address on the same ` +
-              `network as the one it was issued to (${issuedIp}) — consistent with carrier ` +
-              `reassignment. Honoured because ADMIN_SESSION_IP_BINDING is not strict.`
-            : `Admin session presented from ${observedIp}, which is on a DIFFERENT network ` +
-              `from the address it was issued to (${issuedIp}). Not explained by carrier ` +
-              `reassignment. Honoured because ADMIN_SESSION_IP_BINDING is not strict — set it ` +
-              `to "strict" to terminate on this instead of recording it.`,
-        }).catch(() => {});
-      }
-    }
-
-    /*
-     * ── The staffing record's own kill switch ────────────────────────────────
-     *
-     * `admin_profiles.status = SUSPENDED` revokes the console, and it is checked HERE so that it
-     * actually does. A status column that is only rendered on a screen is worse than no column: it
-     * reads as a control, so somebody suspends an account, sees the badge change, and believes
-     * access is gone.
-     *
-     * Deliberately separate from `users.isSuspended`. In this data model an admin is also a
-     * customer — the privilege booleans sit on their `users` row — so suspending that would freeze
-     * the person's own wallet as a side effect of an HR decision. This revokes the console and
-     * touches nothing else.
-     *
-     * The profile is looked up on every admin request. That is one indexed read on a primary key
-     * against a table with as many rows as there are staff, on a surface whose traffic is a handful
-     * of operators — the cost is irrelevant next to a revocation that takes effect only on the next
-     * login.
-     *
-     * A MISSING profile is not a refusal. Admins predate this table, `ensureAdminProfile` fills the
-     * gap on the way through, and refusing until it exists would lock every operator out of the
-     * console on the deploy that introduced staff IDs. Absent means "not yet recorded"; only an
-     * explicit SUSPENDED means "not allowed".
-     */
-    try {
-      const profile = await profileForUser(userId);
-      if (profile?.status === "SUSPENDED") {
-        logSecurityEvent("admin_forbidden", {
-          userId,
-          ipAddress: getClientIp(req),
-          endpoint: req.path,
-          severity: "high",
-          details: `Suspended admin ${profile.staffId} attempted an admin route`,
-        }).catch(() => {});
-        clearAdminSessionCookie(res);
-        return res.status(403).json({
-          code: "ADMIN_SUSPENDED",
-          message: "Your admin access has been suspended. Contact a super administrator.",
-        });
-      }
-      /*
-       * No profile — issue one, in the background.
-       *
-       * Not awaited, and failures are swallowed: this is a backfill convenience, and an admin must
-       * not be held up or refused because a staffing record could not be written. The audit row for
-       * THIS request will carry a null staff ID, which is honest; the next one will carry the id.
-       */
-      if (!profile) {
-        void ensureAdminProfile(adminUser).catch((err: any) =>
-          console.error(`[AdminProfiles] could not issue a profile for ${userId}: ${err?.message}`),
-        );
-      }
-    } catch (err: any) {
-      /*
-       * The lookup itself failed — a database blip. Fail OPEN, loudly.
-       *
-       * Failing closed here would mean a transient error on this one table locks every operator out
-       * of the console, including during the incident they would be responding to. Suspension is an
-       * HR control, not a security boundary: the boundaries above it (admin flags, the 2FA cookie,
-       * its IP binding, the allowlist) have all already passed by this point.
-       */
-      console.error(`[AdminProfiles] status check failed for ${userId}: ${err?.message}`);
-    }
-
-    // Real activity, so the idle window moves. A status poll must not do this — see
-    // the comment on GET /api/admin/session.
-    touchAdminSessionCookie(res, claim);
+    const identity = await authenticateStaffAdmin(req, res);
+    if (!identity) return; // the bridge has already written the refusal
     next();
   };
 
   /*
-   * ── One role gate, five roles ────────────────────────────────────────────────
+   * One role gate, sourced from staff roles.
    *
-   * This was four near-identical 25-line middleware bodies. Duplication in an
-   * authorisation gate is not a tidiness problem: it is the shape of a fix that
-   * lands in three copies and not the fourth. Everything that must hold for EVERY
-   * role check — the admin session, the IP/User-Agent binding, the refusal record,
-   * the 404 rather than a 403 — now exists in exactly one place.
-   *
-   * Two deliberate tightenings live in here:
-   *
-   *  1. `allowBootstrap` is set on the super-admin gate ONLY. The ADMIN_USER_ID
-   *     identity exists to recover an installation where no super-admin flag was
-   *     ever written to the database. That is not a reason for it to also satisfy
-   *     the finance, compliance, support and card checks, which is what it did.
-   *     Every use of it is now recorded, because a credential that lives in an
-   *     environment variable and outranks the database must not be the one that
-   *     leaves no trace.
-   *
-   *  2. The support and card predicates no longer accept a bare `isAdmin`. A role
-   *     that every admin already holds distinguishes nobody, and the requirement is
-   *     explicit that support staff must not reach raw account details or
-   *     money-moving endpoints. Consequence, stated plainly: staff who today hold
-   *     only `isAdmin` lose the support and card consoles until a super-admin grants
-   *     them the specific role via PATCH /api/admin/users/:userId/rbac. Super-admins
-   *     are unaffected.
+   * Authenticates the staff session (idempotent if `isAdminMiddleware` already ran) and checks the
+   * role predicate against `req.staffFlags` — the users-row-shaped projection of the staff account's
+   * roles. The predicates are unchanged; only their SOURCE moved from a customer row to the staff
+   * account. There is deliberately no ADMIN_USER_ID customer bootstrap: a staff super-admin is the
+   * recovery path, and a break-glass identity that outranks the database is not reintroduced here.
    */
   const requireAdminRole = (
     roleLabel: string,
     hasRole: (user: any) => boolean,
-    options: { allowBootstrap?: boolean } = {},
+    _options: { allowBootstrap?: boolean } = {},
   ) => async (req: any, res: any, next: any) => {
-    const userId = getUserId(req);
-    if (!userId) return res.status(404).json({ message: "Not found" });
-    /*
-     * The admin session is checked here too, and BEFORE the bootstrap identity is
-     * considered: 24 routes mount a role middleware without isAdminMiddleware in
-     * front of it, so for those this is the only place two-factor is enforced.
-     */
-    const roleClaim = readAdminSessionForRequest(req).claim;
-    if (!roleClaim || roleClaim.userId !== userId) {
-      return res.status(401).json({
-        code: "ADMIN_2FA_REQUIRED",
-        message: "Sign in through the admin console to continue.",
-      });
-    }
-    if (options.allowBootstrap && isBootstrapSuperAdmin(userId)) {
-      logSecurityEvent("admin_bootstrap_role_use", {
-        userId,
-        ipAddress: getClientIp(req),
-        endpoint: req.path,
-        details: `Bootstrap ADMIN_USER_ID identity satisfied ${roleLabel} without a database role`,
-      }).catch(() => {});
-      return next();
-    }
-    const userRecord = await storage.getUserById(userId);
-    if (hasRole(userRecord)) return next();
-    logSecurityEvent("admin_forbidden", { userId, ipAddress: getClientIp(req), endpoint: req.path, details: `Insufficient role: ${roleLabel} required` });
-    return res.status(404).json({ message: "Not found" });
+    const identity = await authenticateStaffAdmin(req, res);
+    if (!identity) return;
+    if (hasRole(req.staffFlags)) return next();
+    console.warn(`[StaffConsole] ${identity.staffId} lacks role "${roleLabel}" for ${req.path}`);
+    return res.status(403).json({ code: "STAFF_FORBIDDEN", message: "You do not have permission for this action." });
   };
 
   /**
-   * Authorise by PERMISSION rather than by role name.
-   *
-   * Built on `requireAdminRole` on purpose, so it inherits — rather than re-implements — the
-   * admin-session check, the IP/User-Agent binding, the refusal logging and the uniform 404.
-   * Those four are the properties that must hold for EVERY admin gate, and the reason
-   * `requireAdminRole` was consolidated in the first place was that a fix landing in three
-   * copies and not the fourth is the shape of an authorization bug.
-   *
-   * Mounted ADDITIVELY beside the existing role middleware rather than replacing it. Two
-   * reasons, both deliberate:
-   *
-   *  1. A deployment cannot LOSE a control by adopting this. The role gate keeps working; the
-   *     permission gate is a second, narrower question asked after it.
-   *  2. The role→permission table is the reviewable answer to "who can do what", so a route
-   *     naming its permission is self-documenting in a way `isFinanceAdminMiddleware` is not.
-   *
-   * Super Admin and the bootstrap identity satisfy every permission, so a single-Super-Admin
-   * platform is unaffected. See `adminPermissions.ts` for the table and the escalation guards.
+   * Authorise by PERMISSION. Built on `requireAdminRole`, so it inherits the staff-session check.
+   * `hasPermission` reads the same `req.staffFlags` shape, now sourced from staff roles.
    */
   const requirePermission = (permission: AdminPermission) =>
-    requireAdminRole(
-      `permission ${permission}`,
-      (u) => hasPermission(u, permission),
-      // The ADMIN_USER_ID recovery identity outranks the database for the super-admin gate;
-      // it must therefore also satisfy a permission check, or recovery would be able to reach
-      // the console and nothing inside it.
-      { allowBootstrap: true },
-    );
+    requireAdminRole(`permission ${permission}`, (u) => hasPermission(u, permission));
 
-  // Super Admin: the database flag, or the bootstrap environment identity.
-  const isSuperAdminMiddleware = requireAdminRole("Super Admin", (u) => !!u?.isSuperAdmin, { allowBootstrap: true });
-  // Finance Admin: revenue, balance adjustments, settlement and reconciliation.
+  const isSuperAdminMiddleware = requireAdminRole("Super Admin", (u) => !!u?.isSuperAdmin);
   const isFinanceAdminMiddleware = requireAdminRole("Finance Admin", (u) => !!(u?.isSuperAdmin || u?.isFinanceAdmin));
-  // Compliance Admin: KYC/AML review, sanctions, fraud alerts, STR export.
   const isComplianceAdminMiddleware = requireAdminRole("Compliance Admin", (u) => !!(u?.isSuperAdmin || u?.isComplianceAdmin));
-  // Support Admin: tickets and chat. No raw PII, no money movement.
   const isSupportAdminMiddleware = requireAdminRole("Support Admin", (u) => !!(u?.isSuperAdmin || u?.isSupportAdmin));
-  // Card Admin: card issuing, freezing, disputes and card reconciliation.
   const isCardAdminMiddleware = requireAdminRole("Card Admin", (u) => !!(u?.isSuperAdmin || u?.isCardAdmin));
+
+  /*
+   * ── The old customer-based admin login and management are removed ─────────────
+   *
+   * Admin authentication, passkeys, invitations and staff management now live entirely under
+   * /api/staff/* on the standalone staff identity. These legacy endpoints operated on the CUSTOMER
+   * users table (login into the console, users-keyed passkeys, users-flag role edits). They are
+   * intercepted here and answer 410 Gone, so the old model cannot be used as a fallback. Registered
+   * before their original definitions later in this file, so this interception wins by order.
+   */
+  const REMOVED_ADMIN_ROUTES: Array<{ path: string; use: string }> = [
+    { path: "/api/admin/otp/send", use: "/api/staff/auth/otp/send" },
+    { path: "/api/admin/otp/verify", use: "/api/staff/auth/otp/verify" },
+    { path: "/api/admin/second-factor", use: "/api/staff/auth/second-factor" },
+    { path: "/api/admin/webauthn/login/options", use: "/api/staff/auth/webauthn/login/options" },
+    { path: "/api/admin/webauthn/login/verify", use: "/api/staff/auth/webauthn/login/verify" },
+    { path: "/api/admin/webauthn/register/options", use: "/api/staff/webauthn/register/options" },
+    { path: "/api/admin/webauthn/register/verify", use: "/api/staff/webauthn/register/verify" },
+    { path: "/api/admin/webauthn/credentials", use: "/api/staff/webauthn/credentials" },
+    { path: "/api/admin/webauthn/credentials/:id", use: "/api/staff/webauthn/credentials/:id" },
+    { path: "/api/admin/invites", use: "/api/staff/invites" },
+    { path: "/api/admin/invites/:id", use: "/api/staff/invites/:id" },
+    { path: "/api/admin/invites/verify/:token", use: "/api/staff/invites/verify/:token" },
+    { path: "/api/admin/invites/accept", use: "/api/staff/invites/accept" },
+    { path: "/api/admin/staff", use: "/api/staff/accounts" },
+    { path: "/api/admin/staff/:userId", use: "/api/staff/accounts/:id" },
+    { path: "/api/admin/staff/:userId/status", use: "/api/staff/accounts/:id/status" },
+    { path: "/api/admin/users/:id/role", use: "/api/staff/accounts/:id/roles" },
+    { path: "/api/admin/users/:userId/rbac", use: "/api/staff/accounts/:id/roles" },
+  ];
+  for (const { path: removedPath, use } of REMOVED_ADMIN_ROUTES) {
+    app.all(removedPath, (_req: any, res: any) =>
+      res.status(410).json({
+        code: "ADMIN_ENDPOINT_MOVED",
+        message: `This endpoint has moved to the staff console. Use ${use}.`,
+      }),
+    );
+  }
 
   /*
    * Provider configuration diagnostics — admin only now.
@@ -3419,7 +3206,7 @@ export async function registerRoutes(
    * business id — so a business id shorter than 32 characters silently breaks PAN decryption
    * while authenticating perfectly well.
    */
-  app.get(["/api/diag/swerv", "/api/admin/diag/swerv"], isAuthenticated, isAdminMiddleware, async (_req, res) => {
+  app.get(["/api/diag/swerv", "/api/admin/diag/swerv"], isAdminMiddleware, async (_req, res) => {
     const { paymentConfig: cfg } = await import("../payment/config/PaymentConfig.js");
     const { PaymentProviderFactory } = await import("../payment/PaymentProviderFactory.js");
     const { cardProviderNameFor } = await import("../cards/provider-routing.js");
@@ -3497,7 +3284,7 @@ export async function registerRoutes(
     });
   });
 
-  app.get(["/api/diag/psb", "/api/admin/diag/psb"], isAuthenticated, isAdminMiddleware, async (_req, res) => {
+  app.get(["/api/diag/psb", "/api/admin/diag/psb"], isAdminMiddleware, async (_req, res) => {
     const waasConfigured = psbWaas.psbWaasEnabled;
     const vasConfigured = psbVas.psbVasEnabled;
     const [waasAuth, vasAuth] = await Promise.all([
@@ -3535,7 +3322,7 @@ export async function registerRoutes(
    * Returns boolean presence of each required environment variable.
    * Useful for diagnosing why BVN verification is not responding.
    */
-  app.get(["/api/diag/kyc-provider", "/api/admin/diag/kyc-provider"], isAuthenticated, isAdminMiddleware, async (_req, res) => {
+  app.get(["/api/diag/kyc-provider", "/api/admin/diag/kyc-provider"], isAdminMiddleware, async (_req, res) => {
     const envVars = {
       PSB_WAAS_USERNAME:      !!process.env.PSB_WAAS_USERNAME,
       PSB_WAAS_PASSWORD:      !!process.env.PSB_WAAS_PASSWORD,
@@ -3567,7 +3354,7 @@ export async function registerRoutes(
 
   // ── Admin Session Lock ───────────────────────────────────────────────────────
   // Verify admin password to unlock an idle session (no session change — just confirms identity)
-  app.post("/api/admin/verify-lock", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+  app.post("/api/admin/verify-lock", isAdminMiddleware, async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const { password } = req.body;
@@ -3627,7 +3414,7 @@ export async function registerRoutes(
    * changes nothing about what the API accepts.
    */
   registerEmailAdminRoutes(app, {
-    isAdmin: [isAuthenticated, isAdminMiddleware],
+    isAdmin: [isAdminMiddleware],
     requirePermission: (permission: string) => requirePermission(permission as AdminPermission),
     actor: async (req: any) => {
       const actorId = getUserId(req);
@@ -3653,7 +3440,7 @@ export async function registerRoutes(
    * `bills.catalogue.manage` (operations, super_admin). Enforced per route inside the module.
    */
   registerBillCatalogueAdminRoutes(app, {
-    isAdmin: [isAuthenticated, isAdminMiddleware],
+    isAdmin: [isAdminMiddleware],
     requirePermission: (permission: string) => requirePermission(permission as AdminPermission),
     auditLog,
     actor: async (req: any) => {
@@ -3692,7 +3479,7 @@ export async function registerRoutes(
 
   // ── Admin Invite System ──────────────────────────────────────────────────────
 
-  app.post("/api/admin/invites", isAuthenticated, isSuperAdminMiddleware, async (req: any, res) => {
+  app.post("/api/admin/invites", isSuperAdminMiddleware, async (req: any, res) => {
     try {
       const { email, role } = req.body;
       if (!email || !role) { res.status(400).json({ message: "Email and role are required" }); return; }
@@ -3755,14 +3542,14 @@ export async function registerRoutes(
     } catch (e: any) { internalError(res, e, "Failed to send invitation"); }
   });
 
-  app.get("/api/admin/invites", isAuthenticated, isSuperAdminMiddleware, async (_req, res) => {
+  app.get("/api/admin/invites", isSuperAdminMiddleware, async (_req, res) => {
     try {
       const invites = await db.select().from(adminInvites).orderBy(desc(adminInvites.createdAt)).limit(100);
       res.json(invites);
     } catch (e: any) { internalError(res, e, "Failed to load invitations"); }
   });
 
-  app.delete("/api/admin/invites/:id", isAuthenticated, isSuperAdminMiddleware, async (req: any, res) => {
+  app.delete("/api/admin/invites/:id", isSuperAdminMiddleware, async (req: any, res) => {
     try {
       await db.update(adminInvites).set({ usedAt: new Date() }).where(eq(adminInvites.id, parseInt(req.params.id)));
       res.json({ message: "Invitation revoked" });
@@ -3965,7 +3752,7 @@ export async function registerRoutes(
    * line is attributed by, and letting any admin edit the mapping from ids to people would let
    * somebody rewrite who appears to have done what — without touching the immutable table at all.
    */
-  app.get("/api/admin/staff", isAuthenticated, isSuperAdminMiddleware, async (_req, res) => {
+  app.get("/api/admin/staff", isSuperAdminMiddleware, async (_req, res) => {
     try {
       const profiles = await listAdminProfiles();
       res.json({
@@ -4031,7 +3818,7 @@ export async function registerRoutes(
    * action taken under it, which is the one thing the audit table's UPDATE trigger exists to prevent,
    * achieved by editing a different table instead.
    */
-  app.patch("/api/admin/staff/:userId", isAuthenticated, isSuperAdminMiddleware, async (req: any, res) => {
+  app.patch("/api/admin/staff/:userId", isSuperAdminMiddleware, async (req: any, res) => {
     try {
       const { userId } = req.params;
       const existing = await profileForUser(userId);
@@ -4091,7 +3878,7 @@ export async function registerRoutes(
    * the way they are on their own name, and a request channel for them would be a channel for asking
    * to be promoted.
    */
-  app.post("/api/admin/me/name-change-request", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+  app.post("/api/admin/me/name-change-request", isAdminMiddleware, async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const profile = await profileForUser(userId);
@@ -4164,7 +3951,7 @@ export async function registerRoutes(
   });
 
   /** The staff member's own view of their request, so they can see it was received. */
-  app.get("/api/admin/me/name-change-request", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+  app.get("/api/admin/me/name-change-request", isAdminMiddleware, async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const rows = await db
@@ -4190,7 +3977,7 @@ export async function registerRoutes(
   });
 
   /** The super admin's queue. Oldest first, because a name correction blocks nothing and waits. */
-  app.get("/api/admin/name-change-requests", isAuthenticated, isSuperAdminMiddleware, async (_req: any, res) => {
+  app.get("/api/admin/name-change-requests", isSuperAdminMiddleware, async (_req: any, res) => {
     try {
       const rows = await db
         .select()
@@ -4221,7 +4008,7 @@ export async function registerRoutes(
    *     is how the audit trail and the profile page come to disagree, which is worse than either being
    *     wrong on its own.
    */
-  app.post("/api/admin/name-change-requests/:id/review", isAuthenticated, isSuperAdminMiddleware, async (req: any, res) => {
+  app.post("/api/admin/name-change-requests/:id/review", isSuperAdminMiddleware, async (req: any, res) => {
     try {
       const id = parseInt(String(req.params.id), 10);
       if (!Number.isFinite(id)) { res.status(400).json({ message: "Invalid request id" }); return; }
@@ -4318,7 +4105,7 @@ export async function registerRoutes(
     } catch (e: any) { internalError(res, e, "Failed to review the request"); }
   });
 
-  app.patch("/api/admin/staff/:userId/status", isAuthenticated, isSuperAdminMiddleware, async (req: any, res) => {
+  app.patch("/api/admin/staff/:userId/status", isSuperAdminMiddleware, async (req: any, res) => {
     try {
       const { userId } = req.params;
       const status = String(req.body?.status ?? "").trim().toUpperCase();
@@ -4392,7 +4179,7 @@ export async function registerRoutes(
     next();
   }
 
-  app.get("/api/admin/stats", resolveAdminCrossOriginAuth, isAuthenticated, isAdminMiddleware, async (_req, res) => {
+  app.get("/api/admin/stats", resolveAdminCrossOriginAuth, isAdminMiddleware, async (_req, res) => {
     const stats = await storage.getAdminStats();
     res.json(stats);
   });
@@ -4417,7 +4204,7 @@ export async function registerRoutes(
    * Public enquiries now go to POST /api/support/contact (src/support/routes.ts),
    * which creates a real case with a reference the sender can quote.
    */
-  app.get("/api/admin/users", resolveAdminCrossOriginAuth, isAuthenticated, isAdminMiddleware, async (_req, res) => {
+  app.get("/api/admin/users", resolveAdminCrossOriginAuth, isAdminMiddleware, async (_req, res) => {
     /*
      * Masked here, not in the browser.
      *
@@ -4430,12 +4217,12 @@ export async function registerRoutes(
     res.json(allUsers.map(maskAdminUser));
   });
 
-  app.get("/api/admin/transactions", resolveAdminCrossOriginAuth, isAuthenticated, isAdminMiddleware, async (_req, res) => {
+  app.get("/api/admin/transactions", resolveAdminCrossOriginAuth, isAdminMiddleware, async (_req, res) => {
     const allTxs = await storage.getAllTransactions();
     res.json(allTxs);
   });
 
-  app.patch("/api/admin/users/:id/role", isAuthenticated, isSuperAdminMiddleware, async (req: any, res) => {
+  app.patch("/api/admin/users/:id/role", isSuperAdminMiddleware, async (req: any, res) => {
     try {
       const requesterId = getUserId(req);
       const { id } = req.params;
@@ -4566,10 +4353,10 @@ export async function registerRoutes(
    *
    * Behind the ordinary admin gate: it discloses only the caller's own authority.
    */
-  app.get("/api/admin/me/authority", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+  app.get("/api/admin/me/authority", isAdminMiddleware, async (req: any, res) => {
     try {
-      const me = await storage.getUserById(getUserId(req));
-      res.json(describeAdminAuthority(me));
+      // Authority is the staff account's roles and their derived permissions — nothing else.
+      res.json(describeStaffAuthority(normaliseStaffRoles(req.staff?.roles)));
     } catch (e: any) {
       internalError(res, e, "Could not resolve your admin authority");
     }
@@ -4749,7 +4536,7 @@ export async function registerRoutes(
    * `identityStatus` is therefore resolved alongside the tier, in the direction the
    * new tier implies.
    */
-  app.patch("/api/admin/users/:userId/kyc", isAuthenticated, isAdminMiddleware, isComplianceAdminMiddleware, requirePermission("kyc.tier.change"), async (req: any, res) => {
+  app.patch("/api/admin/users/:userId/kyc", isAdminMiddleware, isComplianceAdminMiddleware, requirePermission("kyc.tier.change"), async (req: any, res) => {
     try {
       const { userId } = req.params;
       const { kycTier } = req.body;
@@ -4861,7 +4648,7 @@ export async function registerRoutes(
    * asks about a queue of this shape is "flagged against what?" — and the thresholds are now
    * configurable, so the answer is not in the source.
    */
-  app.get("/api/admin/risk/summary", isAuthenticated, isAdminMiddleware, isComplianceAdminMiddleware, async (_req: any, res) => {
+  app.get("/api/admin/risk/summary", isAdminMiddleware, isComplianceAdminMiddleware, async (_req: any, res) => {
     try {
       const { highValueSummary } = await import("../risk/highValue.js");
       res.json({ ok: true, ...(await highValueSummary()) });
@@ -4879,7 +4666,7 @@ export async function registerRoutes(
    * exceeded what their tier normally permits. Without it the queue is mostly law-abiding
    * power users, and a queue like that stops being read.
    */
-  app.get("/api/admin/risk/high-spenders", isAuthenticated, isAdminMiddleware, isComplianceAdminMiddleware, async (req: any, res) => {
+  app.get("/api/admin/risk/high-spenders", isAdminMiddleware, isComplianceAdminMiddleware, async (req: any, res) => {
     try {
       const { listHighValueFlags } = await import("../risk/highValue.js");
       const status = ["open", "reviewed", "all"].includes(String(req.query.status))
@@ -4908,7 +4695,7 @@ export async function registerRoutes(
    * error: the UPDATE is conditional on `status = 'open'`, so a second click cannot overwrite
    * who looked first.
    */
-  app.post("/api/admin/risk/high-spenders/review", isAuthenticated, isAdminMiddleware, isComplianceAdminMiddleware, async (req: any, res) => {
+  app.post("/api/admin/risk/high-spenders/review", isAdminMiddleware, isComplianceAdminMiddleware, async (req: any, res) => {
     try {
       const { markHighValueReviewed } = await import("../risk/highValue.js");
       const ids = Array.isArray(req.body?.ids)
@@ -4966,7 +4753,7 @@ export async function registerRoutes(
    * Applying is immediate; lifting needs a second pair of eyes (USER_PND_LIFT), because
    * applying protects and lifting is the action an attacker needs.
    */
-  app.patch("/api/admin/users/:userId/pnd", isAuthenticated, isAdminMiddleware, isComplianceAdminMiddleware, dualControl(DUAL_CONTROL_ACTIONS.USER_PND_LIFT), async (req: any, res) => {
+  app.patch("/api/admin/users/:userId/pnd", isAdminMiddleware, isComplianceAdminMiddleware, dualControl(DUAL_CONTROL_ACTIONS.USER_PND_LIFT), async (req: any, res) => {
     try {
       const { userId } = req.params;
       const restricted = req.body?.restricted === true || req.body?.restricted === "true";
@@ -5087,7 +4874,7 @@ export async function registerRoutes(
     }
   });
 
-  app.patch("/api/admin/users/:userId/suspend", isAuthenticated, isAdminMiddleware, dualControl(DUAL_CONTROL_ACTIONS.USER_UNSUSPEND), async (req: any, res) => {
+  app.patch("/api/admin/users/:userId/suspend", isAdminMiddleware, dualControl(DUAL_CONTROL_ACTIONS.USER_UNSUSPEND), async (req: any, res) => {
     try {
       const { userId } = req.params;
       const { suspend, reason } = req.body;
@@ -5135,7 +4922,7 @@ export async function registerRoutes(
   });
 
   // Admin: CBN override — clear device binding (Super Admin + Support Admin)
-  app.post("/api/admin/users/:userId/clear-device", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+  app.post("/api/admin/users/:userId/clear-device", isAdminMiddleware, async (req: any, res) => {
     try {
       const { userId } = req.params;
       const adminId = getUserId(req);
@@ -5154,7 +4941,7 @@ export async function registerRoutes(
   });
 
   // Admin: update user permissions (partial restrictions)
-  app.patch("/api/admin/users/:userId/permissions", isAuthenticated, isAdminMiddleware, async (req, res) => {
+  app.patch("/api/admin/users/:userId/permissions", isAdminMiddleware, async (req, res) => {
     try {
       const { userId } = req.params;
       const { canBuyAirtime, canBuyData, canPayElectricity, canPayCableTV, canFundWallet, canUseWallet, restrictionReason } = req.body;
@@ -5213,7 +5000,7 @@ export async function registerRoutes(
 
   // Admin: refund a transaction (atomic credit back to wallet). Finance-admin only —
   // any wallet credit is a money movement and must be finance-approved.
-  app.post("/api/admin/transactions/:txId/refund", isAuthenticated, isAdminMiddleware, isFinanceAdminMiddleware, async (req, res) => {
+  app.post("/api/admin/transactions/:txId/refund", isAdminMiddleware, isFinanceAdminMiddleware, async (req, res) => {
     try {
       const txId = Number(req.params.txId);
       // Atomic: claim + wallet credit + mark-refunded all happen in one DB transaction.
@@ -5259,7 +5046,7 @@ export async function registerRoutes(
   // them from that scan. `adminAuthLimiter` last so it counts only authenticated admin
   // attempts — harvesting is the abuse case, one reveal is legitimate and two hundred is a
   // breach.
-  app.post("/api/admin/users/:userId/reveal-contact", isAuthenticated, isAdminMiddleware, adminAuthLimiter, async (req: any, res) => {
+  app.post("/api/admin/users/:userId/reveal-contact", isAdminMiddleware, adminAuthLimiter, async (req: any, res) => {
       try {
         const adminId = getUserId(req);
         const { userId } = req.params;
@@ -5342,7 +5129,7 @@ export async function registerRoutes(
       }
   });
 
-  app.get("/api/admin/users/:userId/details", isAuthenticated, isAdminMiddleware, async (req, res) => {
+  app.get("/api/admin/users/:userId/details", isAdminMiddleware, async (req, res) => {
     try {
       const { userId } = req.params;
       const [userRow] = await db.select().from(users).where(eq(users.id, userId));
@@ -5407,7 +5194,6 @@ export async function registerRoutes(
    */
   app.get(
     "/api/admin/customers/by-account",
-    isAuthenticated,
     isAdminMiddleware,
     accountLookupLimiter,
     async (req: any, res) => {
@@ -5476,7 +5262,6 @@ export async function registerRoutes(
    */
   app.get(
     "/api/admin/customers/search",
-    isAuthenticated,
     isAdminMiddleware,
     accountLookupLimiter,
     async (req: any, res) => {
@@ -5511,7 +5296,6 @@ export async function registerRoutes(
    */
   app.get(
     "/api/admin/customers/:userId/profile",
-    isAuthenticated,
     isAdminMiddleware,
     async (req: any, res) => {
       try {
@@ -5557,7 +5341,7 @@ export async function registerRoutes(
    * `USER_BALANCE_ADJUST` policy entry in `fourEyes.ts` is intentionally left in place so nothing
    * else has to be rebuilt. See `.kiro/steering/go-live-checklist.md`.
    */
-  app.patch("/api/admin/users/:userId/balance", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+  app.patch("/api/admin/users/:userId/balance", isAdminMiddleware, async (req: any, res) => {
     try {
       const { userId } = req.params;
       const { amount, note, sourceTransactionId } = req.body;
@@ -5679,7 +5463,7 @@ export async function registerRoutes(
   });
 
   // Admin: update transaction status
-  app.patch("/api/admin/transactions/:txId/status", isAuthenticated, isAdminMiddleware, isFinanceAdminMiddleware, requirePermission("transactions.review"), requireMutableTx(), async (req, res) => {
+  app.patch("/api/admin/transactions/:txId/status", isAdminMiddleware, isFinanceAdminMiddleware, requirePermission("transactions.review"), requireMutableTx(), async (req, res) => {
     try {
       const { status } = req.body;
       if (!["pending", "completed", "failed"].includes(status)) {
@@ -5750,7 +5534,7 @@ export async function registerRoutes(
    * complete picture of one customer's money that this platform can produce, including a third
    * party's bank details on the far leg. Reading it is itself recorded as a security event.
    */
-  app.get("/api/admin/transactions/:txId/trace", isAuthenticated, isAdminMiddleware, isFinanceAdminMiddleware, requirePermission("transactions.review"), async (req: any, res) => {
+  app.get("/api/admin/transactions/:txId/trace", isAdminMiddleware, isFinanceAdminMiddleware, requirePermission("transactions.review"), async (req: any, res) => {
     try {
       const txId = Number(req.params.txId);
       if (!Number.isInteger(txId) || txId <= 0) { res.status(400).json({ message: "Invalid transaction id" }); return; }
@@ -5782,7 +5566,7 @@ export async function registerRoutes(
   });
 
   // Admin: the same trace as a CSV, for attaching to a bank dispute or a regulator's request.
-  app.get("/api/admin/transactions/:txId/trace.csv", isAuthenticated, isAdminMiddleware, isFinanceAdminMiddleware, requirePermission("transactions.review"), async (req: any, res) => {
+  app.get("/api/admin/transactions/:txId/trace.csv", isAdminMiddleware, isFinanceAdminMiddleware, requirePermission("transactions.review"), async (req: any, res) => {
     try {
       const txId = Number(req.params.txId);
 
@@ -5813,7 +5597,7 @@ export async function registerRoutes(
   });
 
   // Admin: list bank transfers currently stuck in "pending".
-  app.get("/api/admin/transfers/pending", isAuthenticated, isAdminMiddleware, async (_req: any, res) => {
+  app.get("/api/admin/transfers/pending", isAdminMiddleware, async (_req: any, res) => {
     try {
       const rows = await db.select().from(bankTransfers).where(eq(bankTransfers.status, "pending")).orderBy(bankTransfers.createdAt);
       /*
@@ -5833,7 +5617,7 @@ export async function registerRoutes(
   // Admin: requery a pending bank transfer with the provider and resolve its STATUS.
   // This NEVER moves money. SUCCESS → completed; FAILED → flagged for refund approval;
   // still pending → left as-is. The wallet is only credited later via approve-refund.
-  app.post("/api/admin/transfers/:id/requery", isAuthenticated, isAdminMiddleware, isFinanceAdminMiddleware, async (req: any, res) => {
+  app.post("/api/admin/transfers/:id/requery", isAdminMiddleware, isFinanceAdminMiddleware, async (req: any, res) => {
     try {
       const id = Number(req.params.id);
       /*
@@ -5925,7 +5709,6 @@ export async function registerRoutes(
    */
   app.post(
     "/api/admin/diag/idempotency-keys/:id/release",
-    isAuthenticated,
     isAdminMiddleware,
     isFinanceAdminMiddleware,
     requirePermission("refunds.approve"),
@@ -5962,7 +5745,7 @@ export async function registerRoutes(
   );
 
   // Admin: list transfers awaiting a refund decision.
-  app.get("/api/admin/refunds/pending", isAuthenticated, isAdminMiddleware, requirePermission("refunds.read"), async (_req: any, res) => {
+  app.get("/api/admin/refunds/pending", isAdminMiddleware, requirePermission("refunds.read"), async (_req: any, res) => {
     try {
       res.json((await storage.getPendingRefunds()).map(maskAdminTransfer));
     } catch (e: any) {
@@ -6000,7 +5783,7 @@ export async function registerRoutes(
    * refund legitimately rejected, re-requested and approved days later is a new operation, not a
    * replay of the old one.
    */
-  app.post("/api/admin/transfers/:id/approve-refund", isAuthenticated, isAdminMiddleware, isFinanceAdminMiddleware, requirePermission("refunds.approve"), idempotent("refund.approve", fingerprintOf({ params: ["id"] })), async (req: any, res) => {
+  app.post("/api/admin/transfers/:id/approve-refund", isAdminMiddleware, isFinanceAdminMiddleware, requirePermission("refunds.approve"), idempotent("refund.approve", fingerprintOf({ params: ["id"] })), async (req: any, res) => {
     try {
       const id = Number(req.params.id);
       const adminId = getUserId(req);
@@ -6042,7 +5825,7 @@ export async function registerRoutes(
    * PulsePay's side goes through the proposal/approval/execution workflow below so that the
    * amount is derived from the ledger rather than from a person.
    */
-  app.get("/api/admin/cards/reconciliation", isAuthenticated, isAdminMiddleware, async (_req: any, res) => {
+  app.get("/api/admin/cards/reconciliation", isAdminMiddleware, async (_req: any, res) => {
     try {
       const drift = await executeRows(sql`
         SELECT d.*, vc.masked_number
@@ -6107,7 +5890,7 @@ export async function registerRoutes(
    * `computeUnbackedRefund`, which derives it twice from two independent ledgers and refuses if
    * they disagree. See cards/ledgerReversal.ts.
    */
-  app.post("/api/admin/cards/:cardId/propose-reversal", isAuthenticated, isAdminMiddleware, isFinanceAdminMiddleware, async (req: any, res) => {
+  app.post("/api/admin/cards/:cardId/propose-reversal", isAdminMiddleware, isFinanceAdminMiddleware, async (req: any, res) => {
     try {
       const cardId = String(req.params.cardId);
       const reason = String(req.body?.reason ?? "").trim();
@@ -6144,7 +5927,7 @@ export async function registerRoutes(
    * APPROVE and execute. The only path in this codebase that credits a wallet for unbacked card
    * movement, and it recomputes the ledger inside its own transaction before paying anything.
    */
-  app.post("/api/admin/cards/reversals/:id/approve", isAuthenticated, isAdminMiddleware, isFinanceAdminMiddleware, async (req: any, res) => {
+  app.post("/api/admin/cards/reversals/:id/approve", isAdminMiddleware, isFinanceAdminMiddleware, async (req: any, res) => {
     try {
       const id = Number(req.params.id);
       const adminId = getUserId(req);
@@ -6178,7 +5961,7 @@ export async function registerRoutes(
   });
 
   /** REJECT a proposal → no money moves, and the row records who declined it. */
-  app.post("/api/admin/cards/reversals/:id/reject", isAuthenticated, isAdminMiddleware, isFinanceAdminMiddleware, async (req: any, res) => {
+  app.post("/api/admin/cards/reversals/:id/reject", isAdminMiddleware, isFinanceAdminMiddleware, async (req: any, res) => {
     try {
       const id = Number(req.params.id);
       const rejected = await executeRows(sql`
@@ -6207,7 +5990,7 @@ export async function registerRoutes(
    *
    * Its own scope, so a rejection's cached response can never be served to an approval.
    */
-  app.post("/api/admin/transfers/:id/reject-refund", isAuthenticated, isAdminMiddleware, isFinanceAdminMiddleware, requirePermission("refunds.approve"), idempotent("refund.reject", fingerprintOf({ params: ["id"] })), async (req: any, res) => {
+  app.post("/api/admin/transfers/:id/reject-refund", isAdminMiddleware, isFinanceAdminMiddleware, requirePermission("refunds.approve"), idempotent("refund.reject", fingerprintOf({ params: ["id"] })), async (req: any, res) => {
     try {
       const id = Number(req.params.id);
       const adminId = getUserId(req);
@@ -6980,7 +6763,7 @@ export async function registerRoutes(
    * Audited either way, because "who let this name change" is the first question anybody asks about a
    * renamed staff account.
    */
-  app.patch("/api/admin/users/:id/unlock-name-edit", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+  app.patch("/api/admin/users/:id/unlock-name-edit", isAdminMiddleware, async (req: any, res) => {
     try {
       const targetId = req.params.id;
       const { allow } = req.body; // true = grant, false = revoke
@@ -9339,7 +9122,7 @@ export async function registerRoutes(
   // ── Admin: KYC Tier 3 Review ──────────────────────────────────────────────
 
   // GET /api/admin/kyc/pending — List users awaiting KYC review (Tier 2 and Tier 3)
-  app.get("/api/admin/kyc/pending", isAuthenticated, isAdminMiddleware, async (_req, res) => {
+  app.get("/api/admin/kyc/pending", isAdminMiddleware, async (_req, res) => {
     try {
       /*
        * Every applicant waiting on a KYC decision, across all three buckets.
@@ -9436,7 +9219,7 @@ export async function registerRoutes(
   });
 
   // GET /api/admin/kyc/docs/generate/:userId — Issue 60-second signed URL for an uploaded KYC doc
-  app.get("/api/admin/kyc/docs/generate/:userId", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+  app.get("/api/admin/kyc/docs/generate/:userId", isAdminMiddleware, async (req: any, res) => {
     try {
       const { userId } = req.params;
       const [user] = await db.select({ kycDocPath: users.kycDocPath }).from(users).where(eq(users.id, userId));
@@ -9450,7 +9233,7 @@ export async function registerRoutes(
 
   // POST /api/admin/kyc/review — Approve or reject a Tier 3 KYC submission
   // Body: { userId: string, action: "APPROVE" | "REJECT", reason?: string }
-  app.post("/api/admin/kyc/review", isAuthenticated, isAdminMiddleware, isComplianceAdminMiddleware, requirePermission("kyc.review"), async (req: any, res) => {
+  app.post("/api/admin/kyc/review", isAdminMiddleware, isComplianceAdminMiddleware, requirePermission("kyc.review"), async (req: any, res) => {
     try {
       const adminId = getUserId(req);
       const { userId, action, reason } = req.body;
@@ -9739,7 +9522,6 @@ export async function registerRoutes(
    */
   app.get(
     "/api/admin/limit-upgrade-requests",
-    isAuthenticated,
     isAdminMiddleware,
     isComplianceAdminMiddleware,
     async (_req: any, res) => {
@@ -9760,7 +9542,6 @@ export async function registerRoutes(
    */
   app.get(
     "/api/admin/limit-upgrade-requests/:id/document",
-    isAuthenticated,
     isAdminMiddleware,
     isComplianceAdminMiddleware,
     async (req: any, res) => {
@@ -9838,7 +9619,6 @@ export async function registerRoutes(
    */
   app.post(
     "/api/admin/limit-upgrade-requests/:id/review",
-    isAuthenticated,
     isAdminMiddleware,
     isComplianceAdminMiddleware,
     requirePermission("kyc.review"),
@@ -9951,7 +9731,6 @@ export async function registerRoutes(
   /** GET /api/admin/profile-change-requests — oldest first, because that is who is waiting. */
   app.get(
     "/api/admin/profile-change-requests",
-    isAuthenticated,
     isAdminMiddleware,
     isComplianceAdminMiddleware,
     async (req: any, res) => {
@@ -10076,7 +9855,6 @@ export async function registerRoutes(
    */
   app.get(
     "/api/admin/profile-change-requests/:id/packet",
-    isAuthenticated,
     isAdminMiddleware,
     isComplianceAdminMiddleware,
     async (req: any, res) => {
@@ -10192,7 +9970,6 @@ export async function registerRoutes(
    */
   app.post(
     "/api/admin/profile-change-requests/:id/review",
-    isAuthenticated,
     isAdminMiddleware,
     isComplianceAdminMiddleware,
     async (req: any, res) => {
@@ -10851,7 +10628,6 @@ export async function registerRoutes(
    */
   app.post(
     "/api/admin/users/:userId/virtual-account/repair",
-    isAuthenticated,
     isSuperAdminMiddleware,
     async (req: any, res) => {
       const { userId } = req.params;
@@ -10987,7 +10763,6 @@ export async function registerRoutes(
    */
   app.get(
     "/api/admin/credit-quarantine",
-    isAuthenticated,
     isAdminMiddleware,
     async (req: any, res) => {
       try {
@@ -11037,7 +10812,6 @@ export async function registerRoutes(
    */
   app.post(
     "/api/admin/credit-quarantine/:id/resolve",
-    isAuthenticated,
     isSuperAdminMiddleware,
     async (req: any, res) => {
       try {
@@ -15062,7 +14836,7 @@ export async function registerRoutes(
    * posture can be confirmed against the live database rather than inferred from
    * the fact that a migration ran: `plaintextPan` and `storedCvv` must both be 0.
    */
-  app.get("/api/admin/cards/pci-status", isAuthenticated, isAdminMiddleware, async (_req, res) => {
+  app.get("/api/admin/cards/pci-status", isAdminMiddleware, async (_req, res) => {
     try {
       const result: any = await db.execute(sql`
         SELECT
@@ -15088,7 +14862,7 @@ export async function registerRoutes(
     }
   });
 
-  app.get("/api/admin/card-settings", isAuthenticated, isAdminMiddleware, async (_req, res) => {
+  app.get("/api/admin/card-settings", isAdminMiddleware, async (_req, res) => {
     const settings = await db.select().from(cardSettings);
     res.json(settings);
   });
@@ -15109,7 +14883,7 @@ export async function registerRoutes(
    *
    * Super-admin, because this is the price of money.
    */
-  app.patch("/api/admin/card-settings/:key", isAuthenticated, isSuperAdminMiddleware, async (req: any, res) => {
+  app.patch("/api/admin/card-settings/:key", isSuperAdminMiddleware, async (req: any, res) => {
     try {
       const { key } = req.params;
       const { value } = req.body;
@@ -15214,7 +14988,7 @@ export async function registerRoutes(
    * ledger that re-prices itself when the operator changes the rate cannot be
    * reconciled against the revenue it produced.
    */
-  app.get("/api/admin/cards/fx-conversions", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+  app.get("/api/admin/cards/fx-conversions", isAdminMiddleware, async (req: any, res) => {
     try {
       const limit = Math.min(parseInt(String(req.query.limit ?? "100"), 10) || 100, 500);
       const rows = await db
@@ -15267,7 +15041,7 @@ export async function registerRoutes(
   });
 
   // ── Card Transactions (admin view) ─────────────────────────────────────────
-  app.get("/api/admin/card-transactions", isAuthenticated, isAdminMiddleware, async (_req, res) => {
+  app.get("/api/admin/card-transactions", isAdminMiddleware, async (_req, res) => {
     const txs = await db.select().from(cardTransactions).orderBy(desc(cardTransactions.createdAt)).limit(200);
     res.json(txs);
   });
@@ -15703,7 +15477,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
 
   // Admin support override: revoke a merchant token on behalf of a user
   // Used when the user calls in — logs admin ID alongside user ID
-  app.delete("/api/admin/cards/:cardId/merchant-tokens/:tokenId", isAuthenticated, isAdminMiddleware, isCardAdminMiddleware, async (req: any, res) => {
+  app.delete("/api/admin/cards/:cardId/merchant-tokens/:tokenId", isAdminMiddleware, isCardAdminMiddleware, async (req: any, res) => {
     try {
       const adminId = getUserId(req);
       const { cardId, tokenId } = req.params;
@@ -15786,7 +15560,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
 
   // ── Card Support Search (by txId | userId | rrn/providerRef) ─────────────
   // PCI DSS: NO search by raw card number — only by system IDs
-  app.get("/api/admin/card-support/search", isAuthenticated, isAdminMiddleware, isCardAdminMiddleware, async (req: any, res) => {
+  app.get("/api/admin/card-support/search", isAdminMiddleware, isCardAdminMiddleware, async (req: any, res) => {
     try {
       const { q, type } = req.query as { q: string; type: string };
       if (!q || q.trim().length < 3) { res.status(400).json({ message: "Query must be at least 3 characters." }); return; }
@@ -15884,7 +15658,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
   // ── Chargeback Dispute Management ─────────────────────────────────────────
 
   // GET /api/admin/card-disputes — list disputes (filterable by status)
-  app.get("/api/admin/card-disputes", isAuthenticated, isAdminMiddleware, isCardAdminMiddleware, async (req: any, res) => {
+  app.get("/api/admin/card-disputes", isAdminMiddleware, isCardAdminMiddleware, async (req: any, res) => {
     try {
       const { status, userId } = req.query as { status?: string; userId?: string };
       let query = db.select().from(cardChargebacks).$dynamic();
@@ -15896,7 +15670,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
   });
 
   // POST /api/admin/card-disputes — initiate chargeback dispute query
-  app.post("/api/admin/card-disputes", isAuthenticated, isAdminMiddleware, isCardAdminMiddleware, async (req: any, res) => {
+  app.post("/api/admin/card-disputes", isAdminMiddleware, isCardAdminMiddleware, async (req: any, res) => {
     try {
       const adminId = getUserId(req);
       const { userId, cardId, txId, rrn, providerRef, reason } = req.body;
@@ -15927,7 +15701,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
   });
 
   // PATCH /api/admin/card-disputes/:id — update dispute status/notes (support admin)
-  app.patch("/api/admin/card-disputes/:id", isAuthenticated, isAdminMiddleware, isCardAdminMiddleware, async (req: any, res) => {
+  app.patch("/api/admin/card-disputes/:id", isAdminMiddleware, isCardAdminMiddleware, async (req: any, res) => {
     try {
       const { id } = req.params;
       const { status, notes } = req.body;
@@ -15947,7 +15721,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
 
   // POST /api/admin/card-transactions/:id/reverse — manual wallet credit (Finance Admin only)
   // Used when aggregator confirms a failed-debit settlement error
-  app.post("/api/admin/card-transactions/:id/reverse", isAuthenticated, isAdminMiddleware, isFinanceAdminMiddleware, async (req: any, res) => {
+  app.post("/api/admin/card-transactions/:id/reverse", isAdminMiddleware, isFinanceAdminMiddleware, async (req: any, res) => {
     try {
       const { id } = req.params;
       const { reason } = req.body;
@@ -16002,7 +15776,6 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
    */
   app.post(
     "/api/admin/card-transactions/:id/refund-to-card",
-    isAuthenticated,
     isAdminMiddleware,
     isFinanceAdminMiddleware,
     async (req: any, res) => {
@@ -17127,7 +16900,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
 
   // ── Admin Revenue ───────────────────────────────────────────────────────────
 
-  app.get("/api/admin/revenue", isAuthenticated, isAdminMiddleware, isFinanceAdminMiddleware, async (_req, res) => {
+  app.get("/api/admin/revenue", isAdminMiddleware, isFinanceAdminMiddleware, async (_req, res) => {
     try {
       /*
        * The listed rows are the most recent 200; the totals are NOT.
@@ -17191,7 +16964,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
    *
    * See src/adminFinance.ts for what each number means and why.
    */
-  app.get("/api/admin/financial-position", isAuthenticated, isAdminMiddleware, isFinanceAdminMiddleware, async (_req, res) => {
+  app.get("/api/admin/financial-position", isAdminMiddleware, isFinanceAdminMiddleware, async (_req, res) => {
     try {
       res.json(await financialPosition());
     } catch (e: any) {
@@ -17202,7 +16975,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
 
   // ── Revenue Analytics ────────────────────────────────────────────────────────
 
-  app.get("/api/admin/revenue/analytics", isAuthenticated, isAdminMiddleware, isFinanceAdminMiddleware, async (_req, res) => {
+  app.get("/api/admin/revenue/analytics", isAdminMiddleware, isFinanceAdminMiddleware, async (_req, res) => {
     try {
       const thirtyDaysAgo = new Date();
       thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
@@ -17327,7 +17100,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
    * attacker. Still returns no secret values — only whether each is set, and
    * whether lengths meet the minimums the code enforces.
    */
-  app.get("/api/admin/diag/security-config", isAuthenticated, isAdminMiddleware, async (_req, res) => {
+  app.get("/api/admin/diag/security-config", isAdminMiddleware, async (_req, res) => {
     res.json(computeSecurityConfig(
       process.env,
       {
@@ -17354,7 +17127,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
     ));
   });
 
-  app.get("/api/admin/controls", isAuthenticated, isAdminMiddleware, async (_req, res) => {
+  app.get("/api/admin/controls", isAdminMiddleware, async (_req, res) => {
     try {
       const controls = await storage.getAllControls();
       res.json(controls);
@@ -17363,7 +17136,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
     }
   });
 
-  app.patch("/api/admin/controls/:key", isAuthenticated, isSuperAdminMiddleware, async (req: any, res) => {
+  app.patch("/api/admin/controls/:key", isSuperAdminMiddleware, async (req: any, res) => {
     try {
       const { key } = req.params;
       const { value, description } = req.body;
@@ -17431,7 +17204,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
 
   // ── App Banners ──────────────────────────────────────────────────────────────
 
-  app.get("/api/admin/banners", isAuthenticated, isAdminMiddleware, async (_req, res) => {
+  app.get("/api/admin/banners", isAdminMiddleware, async (_req, res) => {
     try {
       res.json(await storage.getAllBanners());
     } catch (e: any) {
@@ -17447,11 +17220,11 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
    * an option that saving would reject, and a destination retired here disappears from the picker on
    * the next load instead of failing at save time.
    */
-  app.get("/api/admin/banner-destinations", isAuthenticated, isAdminMiddleware, async (_req, res) => {
+  app.get("/api/admin/banner-destinations", isAdminMiddleware, async (_req, res) => {
     res.json({ ctaTypes: BANNER_CTA_TYPES, destinations: BANNER_DESTINATIONS });
   });
 
-  app.post("/api/admin/banners", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+  app.post("/api/admin/banners", isAdminMiddleware, async (req: any, res) => {
     try {
       const { title, message, bgColor, textColor, imageUrl, ctaText, ctaUrl, placement, ctaType, ctaDestination } = req.body;
       if (!imageUrl && !title) { res.status(400).json({ message: "Either an image or a title is required." }); return; }
@@ -17766,7 +17539,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
    * Read-only, and it reuses the same cached `getDataPlanCatalogue` the customer path
    * uses — so opening this screen cannot cost a fresh provider call per keystroke.
    */
-  app.get("/api/admin/billers/data-plans", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+  app.get("/api/admin/billers/data-plans", isAdminMiddleware, async (req: any, res) => {
     try {
       const phone = String(req.query.phone ?? "").replace(/\D/g, "");
       if (phone.length < 10) {
@@ -17784,7 +17557,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
   });
 
   /** Admin: read the discount rules for the Biller Settings editor. */
-  app.get("/api/admin/billers/discounts", isAuthenticated, isAdminMiddleware, async (_req: any, res) => {
+  app.get("/api/admin/billers/discounts", isAdminMiddleware, async (_req: any, res) => {
     try {
       res.json({ rules: await getDiscountRules() });
     } catch (e: any) {
@@ -17804,7 +17577,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
    * reports what was dropped so the panel can say so rather than silently showing the
    * operator a saved state that does not match what they typed.
    */
-  app.put("/api/admin/billers/discounts", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+  app.put("/api/admin/billers/discounts", isAdminMiddleware, async (req: any, res) => {
     try {
       const requested = req.body?.rules ?? {};
       const saved = await setDiscountRules(requested);
@@ -17842,7 +17615,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
   });
 
   /** The full rows, including domains and resolution state, for the admin panel. */
-  app.get("/api/admin/billers/brands", isAuthenticated, isAdminMiddleware, async (_req: any, res) => {
+  app.get("/api/admin/billers/brands", isAdminMiddleware, async (_req: any, res) => {
     try {
       const rows = await db
         .select()
@@ -17869,7 +17642,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
    * a real purchase, so a cosmetic rename here would be a silent vending failure
    * discovered after a customer has typed an amount.
    */
-  app.patch("/api/admin/billers/brands/:billerId", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+  app.patch("/api/admin/billers/brands/:billerId", isAdminMiddleware, async (req: any, res) => {
     try {
       const billerId = String(req.params.billerId ?? "").trim();
       if (!billerId) { res.status(400).json({ message: "Unknown biller." }); return; }
@@ -17890,7 +17663,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
   });
 
   /** Re-resolve logos now, ignoring the freshness windows. */
-  app.post("/api/admin/billers/brands/refresh", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+  app.post("/api/admin/billers/brands/refresh", isAdminMiddleware, async (req: any, res) => {
     try {
       const outcome = await billerBrandService.refreshBrandLogos({ force: true });
       await auditLog(req, "BILLER_BRAND_REFRESH", "biller_brand", "all", outcome);
@@ -17916,7 +17689,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
    * `reviewNeeded` — all the fields the customer projection deliberately withholds.
    * They are exactly what an operator needs to answer "why is this logo wrong?".
    */
-  app.get("/api/admin/cards/merchants", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+  app.get("/api/admin/cards/merchants", isAdminMiddleware, async (req: any, res) => {
     try {
       const limit = Number(req.query.limit ?? 50);
       const rows = await cardMerchantService.listMerchantsForReview(Number.isFinite(limit) ? limit : 50);
@@ -17940,7 +17713,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
    * transactions join on, so editing it would orphan every row that referenced it
    * and silently strand the history behind a name nobody sees.
    */
-  app.patch("/api/admin/cards/merchants/:merchantKey", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+  app.patch("/api/admin/cards/merchants/:merchantKey", isAdminMiddleware, async (req: any, res) => {
     try {
       const merchantKey = String(req.params.merchantKey ?? "").trim();
       if (!merchantKey) { res.status(400).json({ message: "Unknown merchant." }); return; }
@@ -17967,7 +17740,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
   });
 
   /** Run resolution now rather than waiting for the scheduled pass. */
-  app.post("/api/admin/cards/merchants/resolve", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+  app.post("/api/admin/cards/merchants/resolve", isAdminMiddleware, async (req: any, res) => {
     try {
       const limit = Number(req.body?.limit ?? 50);
       const outcome = await cardMerchantService.resolveOutstandingMerchants({
@@ -17981,7 +17754,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
     }
   });
 
-  app.patch("/api/admin/banners/:id", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+  app.patch("/api/admin/banners/:id", isAdminMiddleware, async (req: any, res) => {
     try {
       const id = Number(req.params.id);
       const { title, message, bgColor, textColor, imageUrl, ctaText, ctaUrl, isActive, placement, ctaType, ctaDestination } = req.body;
@@ -18024,7 +17797,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
     }
   });
 
-  app.delete("/api/admin/banners/:id", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+  app.delete("/api/admin/banners/:id", isAdminMiddleware, async (req: any, res) => {
     try {
       const id = Number(req.params.id);
       await storage.deleteBanner(id);
@@ -18035,7 +17808,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
     }
   });
 
-  app.patch("/api/admin/banners/:id/activate", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+  app.patch("/api/admin/banners/:id/activate", isAdminMiddleware, async (req: any, res) => {
     try {
       const id = Number(req.params.id);
       await storage.setActiveBanner(id);
@@ -18046,7 +17819,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
     }
   });
 
-  app.patch("/api/admin/banners/deactivate/all", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+  app.patch("/api/admin/banners/deactivate/all", isAdminMiddleware, async (req: any, res) => {
     try {
       await storage.setActiveBanner(0);
       await auditLog(req, "BANNER_DEACTIVATE_ALL", "banner");
@@ -18060,7 +17833,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
   // GET /api/admin/integrations/status
   // Live health snapshot of every third-party integration.
   // Useful during sandbox testing to confirm each provider is wired up correctly.
-  app.get("/api/admin/integrations/status", isAuthenticated, isAdminMiddleware, async (_req, res) => {
+  app.get("/api/admin/integrations/status", isAdminMiddleware, async (_req, res) => {
     const ipWhitelistEnabled = process.env.WEBHOOK_IP_ALLOWLIST_ENABLED === "true";
 
     /*
@@ -18133,7 +17906,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
 
   // ── Admin Audit Trails ───────────────────────────────────────────────────────
 
-  app.get("/api/admin/audit-trails", isAuthenticated, isAdminMiddleware, async (req, res) => {
+  app.get("/api/admin/audit-trails", isAdminMiddleware, async (req, res) => {
     try {
       const limit = Math.min(Number(req.query.limit) || 200, 500);
       // JOIN with users to resolve actor name + email for display
@@ -19583,7 +19356,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
    * is why admin_webauthn_required defaults to off and is switched on only once everyone
    * holds one.
    */
-  app.post("/api/admin/webauthn/register/options", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+  app.post("/api/admin/webauthn/register/options", isAdminMiddleware, async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const [me] = await db.select({ email: users.email }).from(users).where(eq(users.id, userId));
@@ -19592,7 +19365,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
     } catch (e: any) { internalError(res, e); }
   });
 
-  app.post("/api/admin/webauthn/register/verify", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+  app.post("/api/admin/webauthn/register/verify", isAdminMiddleware, async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const result = await adminWebauthn.completeRegistration(userId, req.body?.response, req.body?.deviceLabel);
@@ -19611,7 +19384,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
     } catch (e: any) { internalError(res, e); }
   });
 
-  app.get("/api/admin/webauthn/credentials", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+  app.get("/api/admin/webauthn/credentials", isAdminMiddleware, async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const [credentials, factor] = await Promise.all([
@@ -19624,7 +19397,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
     } catch (e: any) { internalError(res, e); }
   });
 
-  app.delete("/api/admin/webauthn/credentials/:id", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+  app.delete("/api/admin/webauthn/credentials/:id", isAdminMiddleware, async (req: any, res) => {
     try {
       const userId = getUserId(req);
       const id = Number(req.params.id);
@@ -19770,87 +19543,28 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
    * The cross-origin case is already solved properly by the HMAC bearer token
    * (admin-token.ts), which is why the query parameter had no job left to do.
    */
-  app.get("/api/admin/session", resolveAdminCrossOriginAuth, async (req: any, res) => {
+  app.get("/api/admin/session", adminAuthLimiter, async (req: any, res) => {
+    /*
+     * Console session status, sourced from the STAFF session (cookie or X-Staff-Token) — no customer
+     * session and no `users` lookup. Superseded by /api/staff/auth/session; kept so any existing
+     * poller gets a truthful answer, and re-pointed so it cannot report a customer as an admin.
+     */
     try {
-      const userId = getUserId(req);
-      if (!userId) { res.status(401).json({ ok: false, reason: "not_logged_in" }); return; }
-      const [user] = await db.select({ isAdmin: users.isAdmin, isSuperAdmin: users.isSuperAdmin }).from(users).where(eq(users.id, userId));
-      if (!user?.isAdmin && !user?.isSuperAdmin) { res.status(403).json({ ok: false, reason: "not_admin" }); return; }
-      // Fetch full user record first, then derive isSuperAdmin from DB
-      const [fullUser] = await db.select().from(users).where(eq(users.id, userId));
-      // Use DB field — most reliable (not env var comparison)
-      const isSuperAdmin = !!(fullUser as any)?.isSuperAdmin;
-      // THREE-LAYER OTP check (most reliable first):
-      // 1. DB: adminOtpVerifiedAt within last 8 hours (survives restarts)
-      // 2. In-memory map (fast, same process)
-      // 3. Session flag (backward compat)
-      /*
-       * One source of truth: the admin session cookie.
-       *
-       * This read four — the DB column, an in-memory map, a session flag, and
-       * `isSuperAdmin` on its own — and OR'd them together, so a super-admin was
-       * reported as two-factor-verified having never completed it, and the console
-       * therefore rendered for them straight off a customer login.
-       */
-      const adminSession = readAdminSessionForRequest(req);
-      const adminClaim = adminSession.claim;
-      const otpVerified = !!adminClaim && adminClaim.userId === userId;
-      /*
-       * The reason travels with the answer.
-       *
-       * Without it the console can only say "sign in again", which is what it said —
-       * repeatedly, to an administrator whose address had rotated — with no way for anyone
-       * to tell an expired session from a terminated binding from a cookie the browser
-       * never stored. This endpoint already refuses to answer anybody who has not proven
-       * they hold an admin account, so naming the reason discloses nothing further.
-       */
-      const reason = otpVerified
-        ? undefined
-        : adminSession.ok && adminClaim
-          ? "wrong_user"
-          : adminSession.ok
-            ? "absent"
-            : adminSession.reason;
-
-      /*
-       * Report the session state. Do not renew it.
-       *
-       * This used to set `adminLastActivity = Date.now()` and re-arm the in-memory
-       * eight-hour OTP entry on every call. The admin console polls this endpoint
-       * to decide whether to show the console — so the 30-minute inactivity
-       * timeout enforced in isAdminMiddleware could never fire. An admin console
-       * left open on an unattended machine stayed authorised indefinitely, and the
-       * timeout appeared to work in code review while being unreachable in practice.
-       *
-       * Activity is now recorded only by isAdminMiddleware, i.e. only when an
-       * admin actually does something. A status poll is not activity.
-       */
-      /*
-       * The staff ID travels with the session state.
-       *
-       * This is the one call the console already makes on mount to decide whether to render, so it is
-       * where the identity badge in the top bar gets its value from — no second request, and no way
-       * for the console to show a stale id after a re-login as somebody else.
-       *
-       * `.catch(() => null)` because a missing staffing record must not stop an admin signing in. The
-       * badge then shows nothing, which is a visible gap somebody can act on, rather than a locked
-       * console.
-       */
-      const sessionProfile = await profileForUser(userId).catch(() => null);
-      {
-        res.json({
-          ok: otpVerified,
-          isSuperAdmin,
-          userId,
-          reason,
-          ipDrift: adminSession.ipDrift === true,
-          staffId: sessionProfile?.staffId ?? null,
-          fullName: sessionProfile?.fullName ?? null,
-          department: sessionProfile?.department ?? null,
-          adminStatus: sessionProfile?.status ?? null,
-        });
-        return;
-      }
+      const session = resolveStaffSession(req);
+      if (!session) { res.status(401).json({ ok: false, reason: "not_logged_in" }); return; }
+      const account = await getStaffAccountById(session.staffAccountId);
+      const access = staffConsoleAccess(account);
+      if (!access.ok) { res.status(403).json({ ok: false, reason: access.code }); return; }
+      const roles = normaliseStaffRoles(account!.roles);
+      res.json({
+        ok: true,
+        isSuperAdmin: roles.includes("super_admin"),
+        userId: account!.id,
+        staffId: account!.staffId,
+        fullName: account!.fullName,
+        department: account!.department,
+        adminStatus: account!.status,
+      });
     } catch (e: any) {
       res.status(500).json({ ok: false, reason: e.message });
     }
@@ -19911,7 +19625,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
    * Diagnosing *why* (expired key, exhausted quota, revoked model access)
    * otherwise requires server logs, which the operator may not have to hand.
    */
-  app.get("/api/admin/diag/ai-health", isAuthenticated, isAdminMiddleware, async (_req, res) => {
+  app.get("/api/admin/diag/ai-health", isAdminMiddleware, async (_req, res) => {
     res.json({
       ...(await AIService.health()),
       config: AIService.configSummary(),
@@ -19938,7 +19652,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
    *
    * Admin-only because it names the bucket. Presence booleans, never a value.
    */
-  app.get("/api/admin/diag/storage", isAuthenticated, isAdminMiddleware, (_req, res) => {
+  app.get("/api/admin/diag/storage", isAdminMiddleware, (_req, res) => {
     res.json({
       provider: StorageService.providerName,
       durable: StorageService.isDurable,
@@ -19965,7 +19679,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
    *
    * POST because it writes. Super-admin because it is an outbound side effect.
    */
-  app.post("/api/admin/diag/storage/self-test", isAuthenticated, isSuperAdminMiddleware, async (_req, res) => {
+  app.post("/api/admin/diag/storage/self-test", isSuperAdminMiddleware, async (_req, res) => {
     try {
       const result = await StorageService.selfTest();
       res.status(result.ok ? 200 : 503).json(result);
@@ -19988,7 +19702,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
    *     a count lower than the number of requests sent;
    *   • an unstable client key — a new key per request, each with one hit.
    */
-  app.get("/api/admin/diag/rate-limits", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+  app.get("/api/admin/diag/rate-limits", isAdminMiddleware, async (req: any, res) => {
     const snapshot = await rateLimitCounterSnapshot();
     res.json({
       ...snapshot,
@@ -20024,7 +19738,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
    * Body: `{ "to": "you@example.com" }`, defaulting to the transactional Reply-To.
    * POST because it has an outbound side effect. Super-admin for the same reason.
    */
-  app.post("/api/admin/diag/email/self-test", isAuthenticated, isSuperAdminMiddleware, async (req: any, res) => {
+  app.post("/api/admin/diag/email/self-test", isSuperAdminMiddleware, async (req: any, res) => {
     const { emailConfig } = await import("../email/config.js");
     const { sendEmail, activeEmailProviderName } = await import("../email/send.js");
 
@@ -20083,7 +19797,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
    * queued but not draining (the worker or the provider), or things are being
    * abandoned (the provider is refusing them, and `lastError` says why).
    */
-  app.get("/api/admin/diag/email/outbox", isAuthenticated, isAdminMiddleware, async (_req: any, res) => {
+  app.get("/api/admin/diag/email/outbox", isAdminMiddleware, async (_req: any, res) => {
     const { emailOutboxHealth } = await import("../email/worker.js");
     const { emailConfig } = await import("../email/config.js");
     const { emailOutbox } = await import("@workspace/db");
@@ -20128,7 +19842,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
    * and because the messages describe events that may now be days old. Reviewing
    * `recentFailures` first is the point of the GET above.
    */
-  app.post("/api/admin/diag/email/outbox/retry", isAuthenticated, isSuperAdminMiddleware, async (req: any, res) => {
+  app.post("/api/admin/diag/email/outbox/retry", isSuperAdminMiddleware, async (req: any, res) => {
     const { retryAbandonedEmails } = await import("../email/worker.js");
     const requested = Number(req.body?.limit);
     const limit = Number.isFinite(requested) ? Math.min(Math.max(1, requested), 2000) : 500;
@@ -20154,7 +19868,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
    * Defaults to a DRY RUN. `?apply=true` performs it. Super-admin only: it reads
    * every KYC document and writes to object storage.
    */
-  app.post("/api/admin/kyc/docs/backfill", isAuthenticated, isSuperAdminMiddleware, async (req: any, res) => {
+  app.post("/api/admin/kyc/docs/backfill", isSuperAdminMiddleware, async (req: any, res) => {
     const apply = req.query.apply === "true" || req.body?.apply === true;
     try {
       const { migrateKycDocsToS3 } = await import("../migrate_kyc_docs_to_s3.js");
@@ -20194,7 +19908,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
    * advised retrying. In-memory and bounded; messages are scrubbed of digit
    * runs and credentials before they are stored.
    */
-  app.get("/api/admin/diag/provider-errors", isAuthenticated, isAdminMiddleware, (_req, res) => {
+  app.get("/api/admin/diag/provider-errors", isAdminMiddleware, (_req, res) => {
     const failures = recentProviderFailures();
     res.json({ count: failures.length, failures });
   });
@@ -20231,7 +19945,6 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
    */
   app.get(
     "/api/admin/diag/bill-reconciliation",
-    isAuthenticated,
     isAdminMiddleware,
     isSuperAdminMiddleware,
     async (req: any, res) => {
@@ -20329,7 +20042,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
    * Also reports indeterminate outbound payments, so the one screen covers both
    * directions of unreconciled money.
    */
-  app.get("/api/admin/diag/webhook-failures", isAuthenticated, isAdminMiddleware, async (_req, res) => {
+  app.get("/api/admin/diag/webhook-failures", isAdminMiddleware, async (_req, res) => {
     try {
       const released = await db
         .select({
@@ -20475,7 +20188,6 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
 
   app.post(
     "/api/admin/diag/psb/identity-initiate",
-    isAuthenticated,
     isSuperAdminMiddleware,
     psbIdentityDiagGuard,
     async (req: any, res) => {
@@ -20507,7 +20219,6 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
 
   app.post(
     "/api/admin/diag/psb/identity-verify-otp",
-    isAuthenticated,
     isSuperAdminMiddleware,
     psbIdentityDiagGuard,
     async (req: any, res) => {
@@ -20574,7 +20285,6 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
    */
   app.post(
     "/api/admin/diag/psb/open-wallet-gender-probe",
-    isAuthenticated,
     isSuperAdminMiddleware,
     psbIdentityDiagGuard,
     async (req: any, res) => {
@@ -20733,7 +20443,6 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
    */
   app.get(
     "/api/admin/diag/performance",
-    isAuthenticated,
     isAdminMiddleware,
     (_req, res) => {
       const totals = timingTotals();
@@ -20791,7 +20500,6 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
    */
   app.get(
     "/api/admin/diag/psb/open-wallet-payload/:userId",
-    isAuthenticated,
     isSuperAdminMiddleware,
     async (req: any, res) => {
       try {
@@ -20946,7 +20654,6 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
    */
   app.post(
     "/api/admin/diag/psb/webhook-credential",
-    isAuthenticated,
     isSuperAdminMiddleware,
     async (req: any, res) => {
       try {
@@ -21051,7 +20758,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
    * is also genuinely useful in production support, where "is this meter number
    * real" is asked constantly.
    */
-  app.get("/api/admin/diag/psb/vas/categories", isAuthenticated, isAdminMiddleware, async (_req, res) => {
+  app.get("/api/admin/diag/psb/vas/categories", isAdminMiddleware, async (_req, res) => {
     try {
       res.json({ categories: await psbVas.getCategories() });
     } catch (e: any) {
@@ -21059,7 +20766,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
     }
   });
 
-  app.get("/api/admin/diag/psb/vas/billers/:categoryId", isAuthenticated, isAdminMiddleware, async (req, res) => {
+  app.get("/api/admin/diag/psb/vas/billers/:categoryId", isAdminMiddleware, async (req, res) => {
     try {
       res.json({ billers: await psbVas.getCategoryBillers(String(req.params.categoryId)) });
     } catch (e: any) {
@@ -21067,7 +20774,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
     }
   });
 
-  app.get("/api/admin/diag/psb/vas/fields/:billerId", isAuthenticated, isAdminMiddleware, async (req, res) => {
+  app.get("/api/admin/diag/psb/vas/fields/:billerId", isAdminMiddleware, async (req, res) => {
     try {
       res.json({ fields: await psbVas.getBillerFields(String(req.params.billerId)) });
     } catch (e: any) {
@@ -21075,7 +20782,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
     }
   });
 
-  app.post("/api/admin/diag/psb/vas/validate", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+  app.post("/api/admin/diag/psb/vas/validate", isAdminMiddleware, async (req: any, res) => {
     const { billerId, customerId, itemId, amount } = req.body ?? {};
     if (!billerId || !customerId) {
       res.status(400).json({ message: "billerId and customerId are required" });
@@ -21095,7 +20802,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
   });
 
   /** Which 9PSB identity configuration is live, without exposing any secret. */
-  app.get("/api/admin/diag/psb/config", isAuthenticated, isSuperAdminMiddleware, (_req, res) => {
+  app.get("/api/admin/diag/psb/config", isSuperAdminMiddleware, (_req, res) => {
     const fingerprint = (v: string | undefined) =>
       v ? { set: true, length: v.length, last4: v.slice(-4) } : { set: false };
     res.json({
@@ -21141,7 +20848,6 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
    */
   app.post(
     "/api/admin/diag/psb/simulate-upgrade-webhook",
-    isAuthenticated,
     isSuperAdminMiddleware,
     async (req: any, res) => {
       try {
@@ -21229,7 +20935,6 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
    */
   app.get(
     "/api/admin/diag/psb/upgrade-status/:userId",
-    isAuthenticated,
     isSuperAdminMiddleware,
     async (req: any, res) => {
       try {
@@ -23070,7 +22775,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
   });
 
   // ── Admin: Force PIN reset (clear PIN, require user to set a new one) ───
-  app.post("/api/admin/users/:userId/trigger-pin-reset", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+  app.post("/api/admin/users/:userId/trigger-pin-reset", isAdminMiddleware, async (req: any, res) => {
     try {
       const { userId } = req.params;
       const adminId = getUserId(req);
@@ -23091,7 +22796,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
   });
 
   // ── Admin: Unblock account (PIN lockout) ────────────────────────────────
-  app.post("/api/admin/users/:userId/unblock", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+  app.post("/api/admin/users/:userId/unblock", isAdminMiddleware, async (req: any, res) => {
     try {
       const { userId } = req.params;
       const adminId = getUserId(req);
@@ -23118,7 +22823,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
   });
 
   // Admin: Unlock login (brute-force login block)
-  app.post("/api/admin/users/:userId/unlock-login", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+  app.post("/api/admin/users/:userId/unlock-login", isAdminMiddleware, async (req: any, res) => {
     try {
       const { userId } = req.params;
       const adminId = getUserId(req);
@@ -23298,7 +23003,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
   // ── RBAC Admin Role Management ────────────────────────────────────────────────
 
   // PATCH /api/admin/users/:userId/rbac — set isFinanceAdmin / isComplianceAdmin / isSupportAdmin / isCardAdmin flags
-  app.patch("/api/admin/users/:userId/rbac", isAuthenticated, isSuperAdminMiddleware, async (req: any, res) => {
+  app.patch("/api/admin/users/:userId/rbac", isSuperAdminMiddleware, async (req: any, res) => {
     try {
       const { userId } = req.params;
       const { isFinanceAdmin, isSupportAdmin, isCardAdmin, isComplianceAdmin } = req.body;
@@ -23322,7 +23027,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
   });
 
   // GET /api/admin/users/:userId/cards — list user's virtual cards (card admin access)
-  app.get("/api/admin/users/:userId/cards", isAuthenticated, isAdminMiddleware, isCardAdminMiddleware, async (req: any, res) => {
+  app.get("/api/admin/users/:userId/cards", isAdminMiddleware, isCardAdminMiddleware, async (req: any, res) => {
     try {
       const { userId } = req.params;
       const cards = await db.select().from(virtualCards).where(eq(virtualCards.userId, userId)).orderBy(desc(virtualCards.createdAt));
@@ -23331,7 +23036,7 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
   });
 
   // GET /api/admin/users/:userId/card-transactions — list user's card txs (card admin access)
-  app.get("/api/admin/users/:userId/card-transactions", isAuthenticated, isAdminMiddleware, isCardAdminMiddleware, async (req: any, res) => {
+  app.get("/api/admin/users/:userId/card-transactions", isAdminMiddleware, isCardAdminMiddleware, async (req: any, res) => {
     try {
       const { userId } = req.params;
       const txs = await db.select().from(cardTransactions).where(eq(cardTransactions.userId, userId)).orderBy(desc(cardTransactions.createdAt)).limit(100);
@@ -23367,7 +23072,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
    *
    * Filters: `severity`, `type`, `state` (`open` | `acknowledged` | `all`), `since` (ISO).
    */
-  app.get("/api/admin/security-events", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+  app.get("/api/admin/security-events", isAdminMiddleware, async (req: any, res) => {
     try {
       const limit = Math.min(Math.max(parseInt(String(req.query.limit ?? "100")) || 100, 1), 500);
       const offset = Math.max(parseInt(String(req.query.offset ?? "0")) || 0, 0);
@@ -23459,7 +23164,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
    * Separate from the list so the tab badge can poll something cheap while a different tab
    * is open, and so it stays correct regardless of which filters the list is showing.
    */
-  app.get("/api/admin/security-events/summary", isAuthenticated, isAdminMiddleware, async (_req: any, res) => {
+  app.get("/api/admin/security-events/summary", isAdminMiddleware, async (_req: any, res) => {
     try {
       const rows = await db
         .select({ severity: securityEvents.severity, n: sql<number>`count(*)::int` })
@@ -23499,7 +23204,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
    * whoever first dealt with it and when. Re-acknowledging is therefore harmless, which
    * matters because the obvious client behaviour is "acknowledge everything on screen".
    */
-  app.post("/api/admin/security-events/acknowledge", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+  app.post("/api/admin/security-events/acknowledge", isAdminMiddleware, async (req: any, res) => {
     try {
       const adminId = getUserId(req);
       const raw = Array.isArray(req.body?.ids) ? req.body.ids : [];
@@ -23538,7 +23243,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
 
   // ── Security Verification Suite (Super-Admin) ─────────────────────────────────
 
-  app.get("/api/admin/security/verify", isAuthenticated, isSuperAdminMiddleware, async (_req, res) => {
+  app.get("/api/admin/security/verify", isSuperAdminMiddleware, async (_req, res) => {
     try {
       const report = await runVerificationSuite();
       res.json(report);
@@ -23572,7 +23277,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
    * un-joinable to the account that acted, and for a row written before staff IDs existed it is the
    * only attribution there is.
    */
-  app.get("/api/admin/audit-log", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+  app.get("/api/admin/audit-log", isAdminMiddleware, async (req: any, res) => {
     try {
       const limit = Math.min(Math.max(Number(req.query.limit) || 100, 1), 500);
       const offset = Math.max(Number(req.query.offset) || 0, 0);
@@ -23754,7 +23459,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
     } catch (e: any) { return internalError(res, e); }
   });
 
-  app.get("/api/admin/guest-support", isAuthenticated, isAdminMiddleware, async (_req: any, res) => {
+  app.get("/api/admin/guest-support", isAdminMiddleware, async (_req: any, res) => {
     try {
       const rows = await db.select().from(guestSupportMessages)
         .orderBy(guestSupportMessages.createdAt);
@@ -23778,7 +23483,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
 
   // NOTE: Landing-page emails are answered from the support@ inbox, not in-app.
   // The admin panel only marks a notice as read once viewed.
-  app.patch("/api/admin/guest-support/:sessionId/read", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+  app.patch("/api/admin/guest-support/:sessionId/read", isAdminMiddleware, async (req: any, res) => {
     try {
       await db.update(guestSupportMessages).set({ isRead: true })
         .where(eq(guestSupportMessages.sessionId, req.params.sessionId));
@@ -23790,7 +23495,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
   // Generic replacement for the old Monnify-specific toggle. Only meaningful for
   // providers that publish fixed egress IPs — Flutterwave does not, so its
   // webhooks are authenticated by `verif-hash` instead (see security.ts).
-  app.post("/api/admin/webhooks/enable-ip-allowlist", isAuthenticated, isAdminMiddleware, isSuperAdminMiddleware, async (req: any, res) => {
+  app.post("/api/admin/webhooks/enable-ip-allowlist", isAdminMiddleware, isSuperAdminMiddleware, async (req: any, res) => {
     try {
       const ips = (process.env.WEBHOOK_ALLOWED_IPS ?? "").split(",").map((i) => i.trim()).filter(Boolean);
       if (ips.length === 0) {
@@ -23812,7 +23517,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
 
 
   // Client-side audit log (frontend calls this for UI actions)
-  app.post("/api/admin/audit-log/client", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+  app.post("/api/admin/audit-log/client", isAdminMiddleware, async (req: any, res) => {
     try {
       const { action, category, targetId, details } = req.body;
       if (!action || !category) return res.status(400).json({ message: "action and category required" });
@@ -23822,7 +23527,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
   });
 
   // 22-point security audit suite (super-admin only)
-  app.get("/api/admin/security/audit", isAuthenticated, isSuperAdminMiddleware, async (_req, res) => {
+  app.get("/api/admin/security/audit", isSuperAdminMiddleware, async (_req, res) => {
     try {
       const report = await runAuditSuite();
       res.json(report);
@@ -23862,7 +23567,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
   });
 
   /** GET /api/admin/pricing-tiers — admin: all tiers including inactive */
-  app.get("/api/admin/pricing-tiers", isAuthenticated, isAdminMiddleware, async (_req, res) => {
+  app.get("/api/admin/pricing-tiers", isAdminMiddleware, async (_req, res) => {
     try {
       const tiers = await db.select().from(adminPricingTiers).orderBy(adminPricingTiers.sortOrder, adminPricingTiers.minAmount);
       res.json(tiers);
@@ -23874,7 +23579,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
    * fee set below the 9PSB cost at the top of its band. Read-only; surfaces
    * misconfigurations that would otherwise only show up as unexplained losses.
    */
-  app.get("/api/admin/pricing-tiers/audit", isAuthenticated, isAdminMiddleware, async (_req, res) => {
+  app.get("/api/admin/pricing-tiers/audit", isAdminMiddleware, async (_req, res) => {
     try {
       const issues = auditPricingTiers(await getPricingTiers());
       res.json({
@@ -23888,7 +23593,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
   });
 
   /** POST /api/admin/pricing-tiers — super-admin only: create a new tier */
-  app.post("/api/admin/pricing-tiers", isAuthenticated, isSuperAdminMiddleware, async (req: any, res) => {
+  app.post("/api/admin/pricing-tiers", isSuperAdminMiddleware, async (req: any, res) => {
     try {
       const adminId = getUserId(req);
       const { label, minAmount, maxAmount, standardFee, sortOrder, isActive } = req.body;
@@ -23939,7 +23644,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
   });
 
   /** PATCH /api/admin/pricing-tiers/:id — super-admin only: update a tier */
-  app.patch("/api/admin/pricing-tiers/:id", isAuthenticated, isSuperAdminMiddleware, async (req: any, res) => {
+  app.patch("/api/admin/pricing-tiers/:id", isSuperAdminMiddleware, async (req: any, res) => {
     try {
       const adminId = getUserId(req);
       const tierId = parseInt(req.params.id, 10);
@@ -23990,7 +23695,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
   });
 
   /** DELETE /api/admin/pricing-tiers/:id — super-admin only: remove a tier */
-  app.delete("/api/admin/pricing-tiers/:id", isAuthenticated, isSuperAdminMiddleware, async (req: any, res) => {
+  app.delete("/api/admin/pricing-tiers/:id", isSuperAdminMiddleware, async (req: any, res) => {
     try {
       const tierId = parseInt(req.params.id, 10);
       await db.delete(adminPricingTiers).where(eq(adminPricingTiers.id, tierId));
@@ -24114,7 +23819,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
    */
 
   /** GET /api/admin/referrals/summary — totals earned, paid, outstanding, remaining budget */
-  app.get("/api/admin/referrals/summary", isAuthenticated, isAdminMiddleware, async (_req, res) => {
+  app.get("/api/admin/referrals/summary", isAdminMiddleware, async (_req, res) => {
     try {
       res.json(await getReferralSummary());
     } catch (e: any) { internalError(res, e); }
@@ -24125,7 +23830,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
    * Resolve a referral code to the OWNER's name/email plus everyone who signed up
    * with it, each with their milestone and payout status.
    */
-  app.get("/api/admin/referrals/search", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+  app.get("/api/admin/referrals/search", isAdminMiddleware, async (req: any, res) => {
     try {
       const code = String(req.query.code ?? "").trim();
       if (!code) { res.status(400).json({ message: "A referral code is required" }); return; }
@@ -24159,7 +23864,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
   });
 
   /** GET /api/admin/referrals?status=earned&limit=200 — list/filter all referrals */
-  app.get("/api/admin/referrals", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+  app.get("/api/admin/referrals", isAdminMiddleware, async (req: any, res) => {
     try {
       const rawStatus = String(req.query.status ?? "").trim();
       if (rawStatus && rawStatus !== "all" && !isReferralStatus(rawStatus)) {
@@ -24182,7 +23887,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
    * `earned`, so a double-clicked button returns 409 ALREADY_PAID having moved
    * nothing. The amount is read from the referral row, never from this request.
    */
-  app.post("/api/admin/referrals/:id/approve", isAuthenticated, isAdminMiddleware, isFinanceAdminMiddleware, async (req: any, res) => {
+  app.post("/api/admin/referrals/:id/approve", isAdminMiddleware, isFinanceAdminMiddleware, async (req: any, res) => {
     try {
       const referralId = parseInt(req.params.id, 10);
       if (!Number.isFinite(referralId)) { res.status(400).json({ message: "Invalid referral id" }); return; }
@@ -24209,7 +23914,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
   });
 
   /** POST /api/admin/referrals/:id/reject — record a reason, pay nothing */
-  app.post("/api/admin/referrals/:id/reject", isAuthenticated, isAdminMiddleware, isFinanceAdminMiddleware, async (req: any, res) => {
+  app.post("/api/admin/referrals/:id/reject", isAdminMiddleware, isFinanceAdminMiddleware, async (req: any, res) => {
     try {
       const referralId = parseInt(req.params.id, 10);
       if (!Number.isFinite(referralId)) { res.status(400).json({ message: "Invalid referral id" }); return; }
@@ -24234,7 +23939,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
    * referrals that were paid successfully, and every outcome is reported back and
    * audit-logged individually.
    */
-  app.post("/api/admin/referrals/approve-batch", isAuthenticated, isAdminMiddleware, isFinanceAdminMiddleware, async (req: any, res) => {
+  app.post("/api/admin/referrals/approve-batch", isAdminMiddleware, isFinanceAdminMiddleware, async (req: any, res) => {
     try {
       const rawIds = Array.isArray(req.body?.ids) ? req.body.ids : null;
       if (!rawIds || rawIds.length === 0) { res.status(400).json({ message: "ids (array of referral ids) is required" }); return; }
@@ -24269,7 +23974,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
   });
 
   /** PATCH /api/admin/users/:id/adjust-tokens — super-admin only: manually add/remove tokens */
-  app.patch("/api/admin/users/:id/adjust-tokens", isAuthenticated, isSuperAdminMiddleware, async (req: any, res) => {
+  app.patch("/api/admin/users/:id/adjust-tokens", isSuperAdminMiddleware, async (req: any, res) => {
     try {
       const adminId = getUserId(req);
       const { id: targetUserId } = req.params;
@@ -24381,7 +24086,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
    * POST rather than GET because the filter is a nested object; it reads nothing and writes
    * nothing.
    */
-  app.post("/api/admin/notifications/audience", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+  app.post("/api/admin/notifications/audience", isAdminMiddleware, async (req: any, res) => {
     try {
       const { resolveAudience, validateAudience } = await import("../notifications/audience.js");
       const filter = {
@@ -24413,7 +24118,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
     }
   });
 
-  app.post("/api/admin/notifications/send", isAuthenticated, isAdminMiddleware, async (req, res) => {
+  app.post("/api/admin/notifications/send", isAdminMiddleware, async (req, res) => {
     try {
       const schema = z.object({
         target: z.enum(["all", "user"]),
@@ -24606,7 +24311,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
 
   // ── Web Push ────────────────────────────────────────────────────────────────
   // Admin: list all sent notifications (distinct by title+body, latest first)
-  app.get("/api/admin/notifications/list", isAuthenticated, isAdminMiddleware, async (_req, res) => {
+  app.get("/api/admin/notifications/list", isAdminMiddleware, async (_req, res) => {
     try {
       const rows = await db.select({
         id: notifications.id,
@@ -24640,7 +24345,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
   });
 
   // Admin: delete a notification broadcast — removes from ALL user inboxes
-  app.delete("/api/admin/notifications/:id", isAuthenticated, isAdminMiddleware, async (req, res) => {
+  app.delete("/api/admin/notifications/:id", isAdminMiddleware, async (req, res) => {
     try {
       const id = parseInt(req.params.id);
       if (isNaN(id)) { res.status(400).json({ message: "Invalid id" }); return; }
@@ -24657,7 +24362,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
   });
 
   // Admin: delete a notification for a specific user only
-  app.delete("/api/admin/notifications/:id/user/:userId", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+  app.delete("/api/admin/notifications/:id/user/:userId", isAdminMiddleware, async (req: any, res) => {
     try {
       const id = parseInt(req.params.id);
       const targetUserId = req.params.userId;
@@ -24720,7 +24425,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
    * Reads nothing sensitive and writes nothing. POST rather than GET because the filter is a
    * nested object, matching `/api/admin/notifications/audience`.
    */
-  app.post("/api/admin/email-broadcasts/preview", isAuthenticated, isAdminMiddleware, isSuperAdminMiddleware, async (req: any, res) => {
+  app.post("/api/admin/email-broadcasts/preview", isAdminMiddleware, isSuperAdminMiddleware, async (req: any, res) => {
     try {
       const { previewBroadcast, validateBroadcast } = await import("../email/broadcast.js");
       const draft = {
@@ -24749,7 +24454,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
    * Sent directly rather than queued: the operator is waiting, and the HTTP response asserting
    * "sent" has to be true — which `outbox.ts` names as the exact case that stays synchronous.
    */
-  app.post("/api/admin/email-broadcasts/test", isAuthenticated, isAdminMiddleware, isSuperAdminMiddleware, async (req: any, res) => {
+  app.post("/api/admin/email-broadcasts/test", isAdminMiddleware, isSuperAdminMiddleware, async (req: any, res) => {
     try {
       const { renderBroadcast, validateBroadcast } = await import("../email/broadcast.js");
       const { sendEmail } = await import("../email/send.js");
@@ -24803,7 +24508,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
    * because the pressure it creates is to remove the gate rather than to staff it. Worth revisiting
    * when a second super admin exists.
    */
-  app.post("/api/admin/email-broadcasts", isAuthenticated, isAdminMiddleware, isSuperAdminMiddleware, async (req: any, res) => {
+  app.post("/api/admin/email-broadcasts", isAdminMiddleware, isSuperAdminMiddleware, async (req: any, res) => {
     try {
       const { sendBroadcast, validateBroadcast } = await import("../email/broadcast.js");
 
@@ -24852,7 +24557,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
   });
 
   /** GET /api/admin/email-broadcasts — the archive, newest first. */
-  app.get("/api/admin/email-broadcasts", isAuthenticated, isAdminMiddleware, isSuperAdminMiddleware, async (_req, res) => {
+  app.get("/api/admin/email-broadcasts", isAdminMiddleware, isSuperAdminMiddleware, async (_req, res) => {
     try {
       const { listBroadcasts } = await import("../email/broadcast.js");
       res.json(await listBroadcasts());
@@ -25280,7 +24985,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
   });
 
   // Admin: List ALL disputes
-  app.get("/api/admin/disputes", isAuthenticated, isAdminMiddleware, async (_req, res) => {
+  app.get("/api/admin/disputes", isAdminMiddleware, async (_req, res) => {
     try {
       const allDisputes = await db
         .select({
@@ -25310,7 +25015,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
   });
 
   // Admin: Update dispute status + notes
-  app.patch("/api/admin/disputes/:id", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+  app.patch("/api/admin/disputes/:id", isAdminMiddleware, async (req: any, res) => {
     try {
       const { id } = req.params;
       const { status, adminNotes } = req.body;
@@ -25552,7 +25257,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
   });
 
   // ── Admin: Gateway Inflow Tracking ────────────────────────────────────────────
-  app.get("/api/admin/gateway/inflows", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+  app.get("/api/admin/gateway/inflows", isAdminMiddleware, async (req: any, res) => {
     try {
       const days = parseInt(String(req.query.days ?? "30"));
       const since = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
@@ -25586,7 +25291,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
   // Piggybacks on the bank_controls table — keys: max_daily_transfer_ngn, max_single_transfer_ngn
   // ── Bills Payment (VAS) admin config ──────────────────────────────────────
   // Discover the provider's biller/product codes, then map them to our networks/discos/packages.
-  app.get("/api/admin/bills/catalog", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+  app.get("/api/admin/bills/catalog", isAdminMiddleware, async (req: any, res) => {
     try {
       const { categoryCode, billerCode } = req.query;
       if (billerCode) { res.json(await bills.getBillerProducts(String(billerCode))); return; }
@@ -25620,7 +25325,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
     return BILL_MAP_PROVIDERS[name as keyof typeof BILL_MAP_PROVIDERS] ?? null;
   };
 
-  app.get("/api/admin/bills/mapping", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+  app.get("/api/admin/bills/mapping", isAdminMiddleware, async (req: any, res) => {
     try {
       const target = billMapFor(req.query?.provider);
       if (!target) { res.status(400).json({ message: `Unknown bill provider. Expected one of: ${Object.keys(BILL_MAP_PROVIDERS).join(", ")}.` }); return; }
@@ -25628,7 +25333,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
     } catch (err: any) { internalError(res, err, "Failed to load bills mapping"); }
   });
 
-  app.put("/api/admin/bills/mapping", isAuthenticated, isSuperAdminMiddleware, async (req: any, res) => {
+  app.put("/api/admin/bills/mapping", isSuperAdminMiddleware, async (req: any, res) => {
     try {
       const target = billMapFor(req.query?.provider);
       if (!target) { res.status(400).json({ message: `Unknown bill provider. Expected one of: ${Object.keys(BILL_MAP_PROVIDERS).join(", ")}.` }); return; }
@@ -25649,7 +25354,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
    * offline the moment the float runs out, and without this the first sign would be a customer's
    * failed top-up.
    */
-  app.get(["/api/diag/vtpass", "/api/admin/diag/vtpass"], isAuthenticated, isAdminMiddleware, async (_req, res) => {
+  app.get(["/api/diag/vtpass", "/api/admin/diag/vtpass"], isAdminMiddleware, async (_req, res) => {
     const cfg = paymentConfig.vtpass;
     const out: Record<string, unknown> = {
       configured: cfg.enabled,
@@ -25690,7 +25395,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
     res.json(out);
   });
 
-  app.get("/api/admin/velocity", isAuthenticated, isAdminMiddleware, async (_req, res) => {
+  app.get("/api/admin/velocity", isAdminMiddleware, async (_req, res) => {
     try {
       const velKeys = ["max_daily_transfer_ngn", "max_single_transfer_ngn", "min_transfer_ngn", "max_add_funds_daily_ngn"];
       const rows = await db.select().from(bankControls).where(inArray(bankControls.key, velKeys));
@@ -25698,7 +25403,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
     } catch (e: any) { internalError(res, e); }
   });
 
-  app.patch("/api/admin/velocity", isAuthenticated, isSuperAdminMiddleware, dualControl(DUAL_CONTROL_ACTIONS.VELOCITY_LIMITS_UPDATE), async (req: any, res) => {
+  app.patch("/api/admin/velocity", isSuperAdminMiddleware, dualControl(DUAL_CONTROL_ACTIONS.VELOCITY_LIMITS_UPDATE), async (req: any, res) => {
     try {
       const { key, value } = z.object({ key: z.string(), value: z.string() }).parse(req.body);
       const velKeys = ["max_daily_transfer_ngn", "max_single_transfer_ngn", "min_transfer_ngn", "max_add_funds_daily_ngn"];
@@ -25722,7 +25427,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
    * is how a control gets bypassed by a phone call. Approving is where the role check
    * lives.
    */
-  app.get("/api/admin/pending-actions", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+  app.get("/api/admin/pending-actions", isAdminMiddleware, async (req: any, res) => {
     try {
       const state = typeof req.query.state === "string" ? req.query.state.toUpperCase() : "OPEN";
       const rows = await db.select().from(adminPendingActions)
@@ -25745,7 +25450,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
     } catch (e: any) { internalError(res, e); }
   });
 
-  app.post("/api/admin/pending-actions/:id/approve", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+  app.post("/api/admin/pending-actions/:id/approve", isAdminMiddleware, async (req: any, res) => {
     try {
       const id = Number(req.params.id);
       if (!Number.isInteger(id) || id <= 0) { res.status(400).json({ message: "Invalid approval id" }); return; }
@@ -25808,7 +25513,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
     } catch (e: any) { internalError(res, e); }
   });
 
-  app.post("/api/admin/pending-actions/:id/reject", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+  app.post("/api/admin/pending-actions/:id/reject", isAdminMiddleware, async (req: any, res) => {
     try {
       const id = Number(req.params.id);
       if (!Number.isInteger(id) || id <= 0) { res.status(400).json({ message: "Invalid approval id" }); return; }
@@ -25843,11 +25548,11 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
    * isFinanceAdminMiddleware checks a role flag and nothing else — the admin OTP
    * freshness window and the 30-minute inactivity timeout both live in
    * isAdminMiddleware. Every sibling reads
-   * `isAuthenticated, isAdminMiddleware, isFinanceAdminMiddleware`; this one
+   * `isAdminMiddleware, isFinanceAdminMiddleware`; this one
    * reached the platform's total customer liability, 30-day inflow/outflow and
    * float position on a role flag alone, with no second factor and no idle expiry.
    */
-  app.get("/api/admin/provider-float", isAuthenticated, isAdminMiddleware, isFinanceAdminMiddleware, async (_req, res) => {
+  app.get("/api/admin/provider-float", isAdminMiddleware, isFinanceAdminMiddleware, async (_req, res) => {
     try {
       // Total funds users hold across all wallets
       const walletRows = await db.select({ balance: wallets.balance }).from(wallets);
@@ -26583,7 +26288,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
   })();
 
   // ── GET /api/admin/reconciliation — List reconciliation reports ──────────────
-  app.get("/api/admin/reconciliation", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+  app.get("/api/admin/reconciliation", isAdminMiddleware, async (req: any, res) => {
     try {
       const limit = Math.min(parseInt(req.query.limit as string) || 30, 90);
       const reports = await db.select().from(reconciliationReports).orderBy(desc(reconciliationReports.runDate)).limit(limit);
@@ -26592,7 +26297,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
   });
 
   // ── PATCH /api/admin/float-threshold — Update float alert threshold ─────────
-  app.patch("/api/admin/float-threshold", isAuthenticated, isSuperAdminMiddleware, async (req: any, res) => {
+  app.patch("/api/admin/float-threshold", isSuperAdminMiddleware, async (req: any, res) => {
     try {
       const { threshold } = req.body;
       const val = parseFloat(threshold);
@@ -26605,7 +26310,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
   });
 
   // ── GET /api/admin/export — CSV export for Users, Transactions, Revenue ──────
-  app.get("/api/admin/export", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+  app.get("/api/admin/export", isAdminMiddleware, async (req: any, res) => {
     try {
       const { type = "transactions", days = "30" } = req.query as Record<string, string>;
       const since = new Date(Date.now() - parseInt(days) * 24 * 60 * 60 * 1000);
@@ -26647,7 +26352,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
   // adminInvites routes defined earlier in this file. Express matches the first
   // registration, so the temporary-invite list/revoke handlers were unreachable
   // and the admin UI was silently operating on the wrong table.
-  app.post("/api/admin/temporary-invites", isAuthenticated, isSuperAdminMiddleware, async (req: any, res) => {
+  app.post("/api/admin/temporary-invites", isSuperAdminMiddleware, async (req: any, res) => {
     try {
       const { recipientName, hours = 4 } = req.body;
       if (!recipientName?.trim()) { res.status(400).json({ message: "recipientName is required" }); return; }
@@ -26663,7 +26368,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
   });
 
   // ── GET /api/admin/temporary-invites — list all temporary invites ─────────
-  app.get("/api/admin/temporary-invites", isAuthenticated, isSuperAdminMiddleware, async (_req, res) => {
+  app.get("/api/admin/temporary-invites", isSuperAdminMiddleware, async (_req, res) => {
     try {
       const rows = await db.select().from(temporaryInvites).orderBy(desc(temporaryInvites.createdAt)).limit(100);
       res.json(rows);
@@ -26671,7 +26376,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
   });
 
   // ── DELETE /api/admin/temporary-invites/:id — revoke a temporary invite ──
-  app.delete("/api/admin/temporary-invites/:id", isAuthenticated, isSuperAdminMiddleware, async (req: any, res) => {
+  app.delete("/api/admin/temporary-invites/:id", isSuperAdminMiddleware, async (req: any, res) => {
     try {
       await db.delete(temporaryInvites).where(eq(temporaryInvites.id, parseInt(req.params.id)));
       res.json({ success: true });
@@ -27569,7 +27274,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
    * read from the running system. An unconfigured category reports as indefinite,
    * which is the honest description of what the code will then do.
    */
-  app.get("/api/admin/retention-policy", isAuthenticated, isAdminMiddleware, (_req, res) => {
+  app.get("/api/admin/retention-policy", isAdminMiddleware, (_req, res) => {
     const policy = retentionPolicy();
     const unconfigured = policy.filter((c) => !c.erasedAtRestriction && c.months === null);
     res.json({
@@ -27595,7 +27300,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
   });
 
   /** Accounts in the closure lifecycle — the Deleted/Retention area. */
-  app.get("/api/admin/accounts/lifecycle", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+  app.get("/api/admin/accounts/lifecycle", isAdminMiddleware, async (req: any, res) => {
     try {
       const state = typeof req.query.state === "string" ? req.query.state : undefined;
       const accounts = await listLifecycleAccounts(state as any);
@@ -27607,7 +27312,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
 
   // ── Support Ticket — Transfer to Another Admin ────────────────────────────
   // Get all admins for transfer dropdown
-  app.get("/api/admin/members", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+  app.get("/api/admin/members", isAdminMiddleware, async (req: any, res) => {
     try {
       const admins = await db.select({
         id: users.id, email: users.email,
@@ -27710,7 +27415,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
   // ── Compliance Admin Routes (super-admin only) ──────────────────────────────
 
   // GET /api/admin/compliance/users — paginated user compliance list
-  app.get("/api/admin/compliance/users", isAuthenticated, isAdminMiddleware, isComplianceAdminMiddleware, async (req: any, res) => {
+  app.get("/api/admin/compliance/users", isAdminMiddleware, isComplianceAdminMiddleware, async (req: any, res) => {
     try {
       const page = Math.max(1, parseInt(req.query.page as string) || 1);
       const limit = Math.min(50, parseInt(req.query.limit as string) || 20);
@@ -27838,7 +27543,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
   });
 
   // PATCH /api/admin/compliance/users/:id/override — manual risk rating override
-  app.patch("/api/admin/compliance/users/:id/override", isAuthenticated, isAdminMiddleware, isComplianceAdminMiddleware, async (req: any, res) => {
+  app.patch("/api/admin/compliance/users/:id/override", isAdminMiddleware, isComplianceAdminMiddleware, async (req: any, res) => {
     try {
       const { id } = req.params;
       const { riskRating, reason } = req.body;
@@ -27900,7 +27605,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
     return reason;
   }
 
-  app.post("/api/admin/cards/:cardId/freeze", isAuthenticated, isAdminMiddleware, isCardAdminMiddleware, async (req: any, res) => {
+  app.post("/api/admin/cards/:cardId/freeze", isAdminMiddleware, isCardAdminMiddleware, async (req: any, res) => {
     try {
       const reason = requireReason(req, res);
       if (!reason) return;
@@ -27933,7 +27638,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
     }
   });
 
-  app.post("/api/admin/cards/:cardId/unfreeze", isAuthenticated, isAdminMiddleware, isCardAdminMiddleware, async (req: any, res) => {
+  app.post("/api/admin/cards/:cardId/unfreeze", isAdminMiddleware, isCardAdminMiddleware, async (req: any, res) => {
     try {
       const reason = requireReason(req, res);
       if (!reason) return;
@@ -27973,7 +27678,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
    * DELETE /cards/{id}, with no reactivate — so this requires super-admin on top
    * of the card-admin role, and an explicit acknowledgement.
    */
-  app.post("/api/admin/cards/:cardId/terminate", isAuthenticated, isAdminMiddleware, isSuperAdminMiddleware, async (req: any, res) => {
+  app.post("/api/admin/cards/:cardId/terminate", isAdminMiddleware, isSuperAdminMiddleware, async (req: any, res) => {
     try {
       const reason = requireReason(req, res);
       if (!reason) return;
@@ -28017,7 +27722,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
    * sync health, the freeze provenance, the full lifecycle trail, recent card
    * transactions, and the customer's fraud alerts.
    */
-  app.get("/api/admin/cards/:cardId/risk", isAuthenticated, isAdminMiddleware, isCardAdminMiddleware, async (req: any, res) => {
+  app.get("/api/admin/cards/:cardId/risk", isAdminMiddleware, isCardAdminMiddleware, async (req: any, res) => {
     try {
       const { cardId } = req.params;
       const [card] = await db.select().from(virtualCards).where(eq(virtualCards.cardId, cardId));
@@ -28075,7 +27780,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
   });
 
   /** Cards whose PulsePay state is not confirmed against the issuer. */
-  app.get("/api/admin/cards/sync-health", isAuthenticated, isAdminMiddleware, isCardAdminMiddleware, async (_req, res) => {
+  app.get("/api/admin/cards/sync-health", isAdminMiddleware, isCardAdminMiddleware, async (_req, res) => {
     try {
       const [counts] = await executeRows(sql`
         SELECT
@@ -28120,7 +27825,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
   });
 
   /** Force an immediate reconciliation of one card against the issuer. */
-  app.post("/api/admin/cards/:cardId/reconcile", isAuthenticated, isAdminMiddleware, isCardAdminMiddleware, async (req: any, res) => {
+  app.post("/api/admin/cards/:cardId/reconcile", isAdminMiddleware, isCardAdminMiddleware, async (req: any, res) => {
     try {
       const outcome = await cardLifecycle.retryPendingCard(req.params.cardId);
       await auditLog(req, "ADMIN_CARD_RECONCILE", "card", req.params.cardId, outcome);
@@ -28167,7 +27872,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
    * Read-only and counts-first, in the shape of `sync-health` above: the number is the alarm, the
    * rows are the work.
    */
-  app.get("/api/admin/card-withdrawals/needs-review", isAuthenticated, isAdminMiddleware, isCardAdminMiddleware, async (_req, res) => {
+  app.get("/api/admin/card-withdrawals/needs-review", isAdminMiddleware, isCardAdminMiddleware, async (_req, res) => {
     try {
       const rows = await cardWithdrawal.withdrawalsNeedingReview(200);
       res.json({
@@ -28198,7 +27903,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
    * Audited like every other admin action that can move money. It does not decide anything itself;
    * it asks the issuer and applies the answer through the same `confirmWithdrawal` the webhook uses.
    */
-  app.post("/api/admin/card-withdrawals/reconcile", isAuthenticated, isAdminMiddleware, isCardAdminMiddleware, async (req: any, res) => {
+  app.post("/api/admin/card-withdrawals/reconcile", isAdminMiddleware, isCardAdminMiddleware, async (req: any, res) => {
     try {
       const outcome = await cardWithdrawalReconciler.reconcileUnsettledWithdrawals({
         olderThanMinutes: 0,
@@ -28242,7 +27947,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
    * latter collides with `POST /api/admin/cards/:cardId/reconcile`. The two-segment suffix here also
    * keeps it clear of the sibling `needs-review` and `reconcile` paths, which are one segment.
    */
-  app.get("/api/admin/card-withdrawals/:withdrawalId/issuer-view", isAuthenticated, isAdminMiddleware, isCardAdminMiddleware, async (req, res) => {
+  app.get("/api/admin/card-withdrawals/:withdrawalId/issuer-view", isAdminMiddleware, isCardAdminMiddleware, async (req, res) => {
     try {
       const withdrawalId = Number(req.params.withdrawalId);
       if (!Number.isInteger(withdrawalId) || withdrawalId <= 0) {
@@ -28352,7 +28057,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
    * POST because it can settle. Kept behind the card-admin scope for now, since the same operators
    * handle stuck money.
    */
-  app.get("/api/admin/inbound-funding/reconcile", isAuthenticated, isAdminMiddleware, isCardAdminMiddleware, async (req: any, res) => {
+  app.get("/api/admin/inbound-funding/reconcile", isAdminMiddleware, isCardAdminMiddleware, async (req: any, res) => {
     try {
       const lookbackDays = Math.min(Math.max(Number(req.query?.days ?? 2) || 2, 1), 30);
       const outcome = await inboundFundingReconciler.reconcileInboundFunding({ lookbackDays });
@@ -28376,7 +28081,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
    * does all of it in one action — freeze every live card at the issuer, revoke every
    * session, and force re-authentication.
    */
-  app.post("/api/admin/users/:userId/device-compromise", isAuthenticated, isAdminMiddleware, isCardAdminMiddleware, async (req: any, res) => {
+  app.post("/api/admin/users/:userId/device-compromise", isAdminMiddleware, isCardAdminMiddleware, async (req: any, res) => {
     try {
       const reason = requireReason(req, res);
       if (!reason) return;
@@ -28459,7 +28164,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
   // dangerous thing to add.
 
   /** Portfolio-level vault position. */
-  app.get("/api/admin/vault/summary", isAuthenticated, isAdminMiddleware, isFinanceAdminMiddleware, async (_req, res) => {
+  app.get("/api/admin/vault/summary", isAdminMiddleware, isFinanceAdminMiddleware, async (_req, res) => {
     try {
       const [totals] = await executeRows(sql`
         SELECT
@@ -28510,7 +28215,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
   });
 
   /** Individual vaults, filterable, with the owner attached. */
-  app.get("/api/admin/vault/list", isAuthenticated, isAdminMiddleware, isFinanceAdminMiddleware, async (req: any, res) => {
+  app.get("/api/admin/vault/list", isAdminMiddleware, isFinanceAdminMiddleware, async (req: any, res) => {
     try {
       const limit = Math.min(200, parseInt(req.query.limit as string) || 50);
       const page = Math.max(1, parseInt(req.query.page as string) || 1);
@@ -29427,7 +29132,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
   );
 
   /** Pending KYB queue. */
-  app.get("/api/admin/business/verifications", isAuthenticated, isAdminMiddleware, isComplianceAdminMiddleware, async (req: any, res) => {
+  app.get("/api/admin/business/verifications", isAdminMiddleware, isComplianceAdminMiddleware, async (req: any, res) => {
     try {
       const status = (req.query.status as string) || "PENDING";
       const rows = await db
@@ -29476,7 +29181,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
    * controls remain in force — because "unlimited" is the word most likely to be
    * misread as "unchecked".
    */
-  app.post("/api/admin/business/verifications/:id/decide", isAuthenticated, isAdminMiddleware, isComplianceAdminMiddleware, async (req: any, res) => {
+  app.post("/api/admin/business/verifications/:id/decide", isAdminMiddleware, isComplianceAdminMiddleware, async (req: any, res) => {
     try {
       const id = parseInt(req.params.id, 10);
       if (!Number.isFinite(id)) { res.status(400).json({ message: "Invalid application id" }); return; }
@@ -29590,7 +29295,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
    * Uses 9PSB's documented operations only: POST /api/v1/corporates/submit and
    * GET /api/v1/corporates/status?tin=. Nothing invented.
    */
-  app.post("/api/admin/business/verifications/:id/submit-to-provider", isAuthenticated, isAdminMiddleware, isComplianceAdminMiddleware, async (req: any, res) => {
+  app.post("/api/admin/business/verifications/:id/submit-to-provider", isAdminMiddleware, isComplianceAdminMiddleware, async (req: any, res) => {
     try {
       const id = parseInt(req.params.id, 10);
       const [application] = await db.select().from(businessVerifications).where(eq(businessVerifications.id, id));
@@ -29721,7 +29426,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
   });
 
   /** Ask 9PSB what happened to a corporate submission. */
-  app.get("/api/admin/business/verifications/:id/provider-status", isAuthenticated, isAdminMiddleware, isComplianceAdminMiddleware, async (req: any, res) => {
+  app.get("/api/admin/business/verifications/:id/provider-status", isAdminMiddleware, isComplianceAdminMiddleware, async (req: any, res) => {
     try {
       const id = parseInt(req.params.id, 10);
       const [application] = await db.select().from(businessVerifications).where(eq(businessVerifications.id, id));
@@ -29757,7 +29462,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
    * tier limits immediately — `assertSpendWithinLimits` re-reads account_type
    * inside the debit transaction, so this takes effect on the very next payment.
    */
-  app.post("/api/admin/business/:userId/revoke", isAuthenticated, isAdminMiddleware, isComplianceAdminMiddleware, async (req: any, res) => {
+  app.post("/api/admin/business/:userId/revoke", isAdminMiddleware, isComplianceAdminMiddleware, async (req: any, res) => {
     try {
       const { userId } = req.params;
       const { note } = req.body ?? {};
@@ -29804,7 +29509,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
    * Defaults to alerts with no review yet, because an alert nobody has looked at
    * is the only kind that is actually outstanding. `status=all` shows history.
    */
-  app.get("/api/admin/fraud/alerts", isAuthenticated, isAdminMiddleware, isComplianceAdminMiddleware, async (req: any, res) => {
+  app.get("/api/admin/fraud/alerts", isAdminMiddleware, isComplianceAdminMiddleware, async (req: any, res) => {
     try {
       const limit = Math.min(200, parseInt(req.query.limit as string) || 50);
       const page = Math.max(1, parseInt(req.query.page as string) || 1);
@@ -29892,7 +29597,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
   });
 
   /** Queue counters plus the rules that are firing most, for tuning. */
-  app.get("/api/admin/fraud/summary", isAuthenticated, isAdminMiddleware, isComplianceAdminMiddleware, async (_req: any, res) => {
+  app.get("/api/admin/fraud/summary", isAdminMiddleware, isComplianceAdminMiddleware, async (_req: any, res) => {
     try {
       const [counts] = await executeRows(sql`
         SELECT
@@ -29960,7 +29665,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
    * did Y" are one auditable step rather than two things an admin might do
    * inconsistently.
    */
-  app.post("/api/admin/fraud/alerts/:id/review", isAuthenticated, isAdminMiddleware, isComplianceAdminMiddleware, async (req: any, res) => {
+  app.post("/api/admin/fraud/alerts/:id/review", isAdminMiddleware, isComplianceAdminMiddleware, async (req: any, res) => {
     try {
       const alertId = parseInt(req.params.id, 10);
       if (!Number.isFinite(alertId)) { res.status(400).json({ message: "Invalid alert id" }); return; }
@@ -30019,7 +29724,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
   });
 
   /** Every alert raised against one customer, newest first. */
-  app.get("/api/admin/fraud/users/:userId/alerts", isAuthenticated, isAdminMiddleware, isComplianceAdminMiddleware, async (req: any, res) => {
+  app.get("/api/admin/fraud/users/:userId/alerts", isAdminMiddleware, isComplianceAdminMiddleware, async (req: any, res) => {
     try {
       const rows = await db
         .select()
@@ -30040,7 +29745,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
     }
   });
 
-  app.get("/api/admin/compliance/audit-logs", isAuthenticated, isAdminMiddleware, isComplianceAdminMiddleware, async (req: any, res) => {
+  app.get("/api/admin/compliance/audit-logs", isAdminMiddleware, isComplianceAdminMiddleware, async (req: any, res) => {
     try {
       const limit = Math.min(200, parseInt(req.query.limit as string) || 100);
       const page = Math.max(1, parseInt(req.query.page as string) || 1);
@@ -30084,7 +29789,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
   });
 
   // GET /api/admin/compliance/transactions — risk-flagged transaction ledger
-  app.get("/api/admin/compliance/transactions", isAuthenticated, isAdminMiddleware, isComplianceAdminMiddleware, async (req: any, res) => {
+  app.get("/api/admin/compliance/transactions", isAdminMiddleware, isComplianceAdminMiddleware, async (req: any, res) => {
     try {
       const limit = Math.min(200, parseInt(req.query.limit as string) || 100);
 
@@ -30147,7 +29852,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
   });
 
   // GET /api/admin/compliance/str-export — Suspicious Transaction Reports (NFIU format)
-  app.get("/api/admin/compliance/str-export", isAuthenticated, isAdminMiddleware, isComplianceAdminMiddleware, async (req: any, res) => {
+  app.get("/api/admin/compliance/str-export", isAdminMiddleware, isComplianceAdminMiddleware, async (req: any, res) => {
     try {
       const format = (req.query.format as string) || "json";
       const preview = req.query.preview === "1";
@@ -30243,7 +29948,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
   });
 
   // GET /api/admin/compliance/documents — document vault list (super-admin only for consistency)
-  app.get("/api/admin/compliance/documents", isAuthenticated, isAdminMiddleware, isComplianceAdminMiddleware, async (_req, res) => {
+  app.get("/api/admin/compliance/documents", isAdminMiddleware, isComplianceAdminMiddleware, async (_req, res) => {
     try {
       const docs = await db
         .select()
@@ -30256,7 +29961,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
   });
 
   // POST /api/admin/compliance/documents — add a compliance document record
-  app.post("/api/admin/compliance/documents", isAuthenticated, isAdminMiddleware, isComplianceAdminMiddleware, async (req: any, res) => {
+  app.post("/api/admin/compliance/documents", isAdminMiddleware, isComplianceAdminMiddleware, async (req: any, res) => {
     try {
       const { title, category, version, fileUrl, notes } = req.body;
       if (!title?.trim()) { res.status(400).json({ message: "title required" }); return; }

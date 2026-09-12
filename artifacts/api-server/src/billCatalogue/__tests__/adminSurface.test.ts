@@ -75,7 +75,7 @@ describe("every admin route is gated", () => {
     const at = routes.indexOf("registerBillCatalogueAdminRoutes(app, {");
     expect(at).toBeGreaterThan(-1);
     const call = routes.slice(at, routes.indexOf("});", at));
-    expect(call).toContain("isAdmin: [isAuthenticated, isAdminMiddleware]");
+    expect(call).toContain("isAdmin: [isAdminMiddleware]");
     expect(call).toContain("requirePermission");
     expect(call).toContain("auditLog");
     expect(call).toContain("actor");

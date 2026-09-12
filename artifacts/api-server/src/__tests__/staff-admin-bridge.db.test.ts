@@ -104,6 +104,24 @@ describe("authenticateStaffAdmin", () => {
     expect(res.body.code).toBe("ADMIN_2FA_REQUIRED");
   });
 
+  it("refuses a fully-authenticated CUSTOMER (session + bearer) with no staff session", async () => {
+    // Property 2, end to end: a customer who is signed in as a customer — cookie, session userId,
+    // req.user and a customer bearer — carries nothing the console gate reads. Only a staff session
+    // (staff cookie or X-Staff-Token) is accepted, and this request has none.
+    const { req, res } = fakeReqRes({
+      "x-user-id": "cust-123",
+      authorization: "Bearer customer-access-token",
+    });
+    req.session = { userId: "cust-123" };
+    req.user = { claims: { sub: "cust-123" } };
+    req.localUser = { id: "cust-123" };
+    req.cookies = { pulse_user_session: "a-valid-customer-session", connect_sid: "s:abc" };
+    const identity = await authenticateStaffAdmin(req, res);
+    expect(identity).toBeNull();
+    expect(res.statusCode).toBe(401);
+    expect(res.body.code).toBe("ADMIN_2FA_REQUIRED");
+  });
+
   it("refuses a suspended account", async () => {
     const acct = await staffAccounts.createStaffAccount({
       email: "susp@pulsepay.com.ng",

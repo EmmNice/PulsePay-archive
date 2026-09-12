@@ -8,11 +8,9 @@ type Stage = "loading" | "form" | "success" | "error";
 export default function AcceptAdminInvite() {
   const [, navigate] = useLocation();
   const [stage, setStage] = useState<Stage>("loading");
-  const [inviteInfo, setInviteInfo] = useState<{ email: string; role: string } | null>(null);
+  const [inviteInfo, setInviteInfo] = useState<{ email: string; roles: string[]; fullName: string } | null>(null);
   const [verifyError, setVerifyError] = useState("");
 
-  const [firstName, setFirstName] = useState("");
-  const [lastName, setLastName] = useState("");
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
   const [showPw, setShowPw] = useState(false);
@@ -23,10 +21,10 @@ export default function AcceptAdminInvite() {
 
   useEffect(() => {
     if (!token) { setVerifyError("No invitation token found in this link."); setStage("error"); return; }
-    apiRequest("GET", `/api/admin/invites/verify/${token}`)
-      .then(r => r.json())
-      .then(data => {
-        if (data.valid) { setInviteInfo({ email: data.email, role: data.role }); setStage("form"); }
+    apiRequest("GET", `/api/staff/invites/verify/${token}`)
+      .then(async r => {
+        const data = await r.json();
+        if (r.ok) { setInviteInfo({ email: data.email, roles: data.roles ?? [], fullName: data.fullName }); setStage("form"); }
         else { setVerifyError(data.message || "Invalid or expired invitation link."); setStage("error"); }
       })
       .catch(() => { setVerifyError("Failed to verify the invitation link. Please try again."); setStage("error"); });
@@ -39,7 +37,9 @@ export default function AcceptAdminInvite() {
     if (password !== confirm) { setFormError("Passwords do not match."); return; }
     setLoading(true);
     try {
-      const res = await apiRequest("POST", "/api/admin/invites/accept", { token, firstName, lastName, password });
+      // The staffing name is set by the inviting super administrator, not typed here — so acceptance
+      // only proves control of the mailbox and sets a password.
+      const res = await apiRequest("POST", "/api/staff/invites/accept", { token, password });
       const data = await res.json();
       if (!res.ok) throw new Error(data.message || "Failed to set up account");
       setStage("success");
@@ -89,39 +89,12 @@ export default function AcceptAdminInvite() {
           <div className="space-y-5">
             <div className="px-4 py-3.5 rounded-xl bg-primary/30 border border-primary/40">
               <p className="text-primary-foreground text-sm font-semibold mb-0.5">
-                Invited as {inviteInfo.role === "super_admin" ? "Super Admin" : "Admin"}
+                {inviteInfo.fullName} · {inviteInfo.roles.map(r => r.replace(/_/g, " ")).join(", ") || "Staff"}
               </p>
               <p className="text-white/40 text-xs">{inviteInfo.email}</p>
             </div>
 
             <form onSubmit={handleSubmit} className="space-y-4">
-              <div className="grid grid-cols-2 gap-3">
-                <div className="space-y-1.5">
-                  <label className="text-white/60 text-xs font-medium uppercase tracking-wider">First Name</label>
-                  <input
-                    type="text"
-                    required
-                    value={firstName}
-                    onChange={e => setFirstName(e.target.value)}
-                    placeholder="John"
-                    className="w-full bg-white/5 border border-white/10 rounded-xl px-3 py-3 text-white placeholder:text-white/20 focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary transition-all text-sm"
-                    data-testid="input-invite-firstname"
-                  />
-                </div>
-                <div className="space-y-1.5">
-                  <label className="text-white/60 text-xs font-medium uppercase tracking-wider">Last Name</label>
-                  <input
-                    type="text"
-                    required
-                    value={lastName}
-                    onChange={e => setLastName(e.target.value)}
-                    placeholder="Doe"
-                    className="w-full bg-white/5 border border-white/10 rounded-xl px-3 py-3 text-white placeholder:text-white/20 focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary transition-all text-sm"
-                    data-testid="input-invite-lastname"
-                  />
-                </div>
-              </div>
-
               <div className="space-y-1.5">
                 <label className="text-white/60 text-xs font-medium uppercase tracking-wider">Set Password</label>
                 <div className="relative">
@@ -165,7 +138,7 @@ export default function AcceptAdminInvite() {
 
               <button
                 type="submit"
-                disabled={loading || !firstName.trim() || !lastName.trim() || !password || !confirm}
+                disabled={loading || !password || !confirm}
                 className="w-full py-3 rounded-xl bg-primary-fill hover:bg-primary/90 disabled:opacity-40 disabled:cursor-not-allowed text-primary-foreground font-semibold text-sm flex items-center justify-center gap-2 transition-colors mt-2"
                 data-testid="button-accept-invite"
               >

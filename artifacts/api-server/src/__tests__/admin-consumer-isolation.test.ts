@@ -66,6 +66,9 @@ const read = (rel: string) => strip(fs.readFileSync(path.join(SRC, rel), "utf8")
 const readWeb = (rel: string) => strip(fs.readFileSync(path.join(WEB, rel), "utf8"));
 
 const routes = read("routes/routes.ts");
+// After the staff cutover the admin gate delegates to the staff bridge; the behavioural checks
+// that used to read the gate body now read the bridge, where the logic actually lives.
+const bridge = read("staff/staffAdminBridge.ts");
 
 // ─────────────────────────────────────────────────────────────────────────────
 // 1. Session and cookie scope separation
@@ -259,60 +262,39 @@ describe("the admin session cookie", () => {
 // 3. A customer cannot reach, or be told about, the admin surface
 // ─────────────────────────────────────────────────────────────────────────────
 
-describe("the admin gate", () => {
+describe("the admin gate authenticates the standalone staff identity", () => {
   const gate = (() => {
     const at = routes.indexOf("const isAdminMiddleware");
     return routes.slice(at, routes.indexOf("\n  };", at));
   })();
 
-  it("requires the admin cookie, and that it names the session's own user", () => {
-    expect(gate).toContain("readAdminSessionForRequest(req)");
-    expect(gate).toContain("claim.userId !== userId");
+  it("delegates to the staff bridge and never reads a customer session", () => {
+    // The gate authenticates a STAFF session (cookie or X-Staff-Token), not req.session.userId.
+    expect(gate).toContain("authenticateStaffAdmin(req, res)");
+    expect(gate).not.toContain("getUserId(req)");
+    expect(gate).not.toContain("db.select().from(users)");
   });
 
-  it("no longer exempts super-admins from the second factor", () => {
-    /*
-     * The bypass was:
-     *
-     *     if (adminUser.isSuperAdmin) {
-     *       (req.session as any).adminLastActivity = Date.now();
-     *       return next();
-     *     }
-     *
-     * sitting ABOVE the OTP check, so the most privileged accounts on the platform
-     * were the only ones that skipped its second factor.
-     *
-     * `isSuperAdmin` still appears in the gate — it is part of "does this account
-     * hold admin rights at all" — so the assertion targets the bypass shape, not the
-     * word.
-     */
-    expect(gate).not.toMatch(/if \(adminUser\.isSuperAdmin\)/);
-    expect(gate).not.toMatch(/isSuperAdmin\)\s*\{[\s\S]{0,120}?return next\(\)/);
-    // The only permitted use: requiring one of the two admin flags to be present.
-    expect(gate).toContain("!adminUser.isAdmin && !adminUser.isSuperAdmin");
-    // And the sole `next()` in the gate is after the cookie check.
-    const cookieAt = gate.indexOf("readAdminSessionForRequest(req)");
-    const nextAt = gate.lastIndexOf("next();");
-    expect(cookieAt).toBeGreaterThan(-1);
-    expect(nextAt).toBeGreaterThan(cookieAt);
+  it("requires a staff session — a customer cannot reach the console", () => {
+    // No staff session ⇒ refused. resolveStaffSession reads only the staff cookie/bearer.
+    expect(bridge).toContain("resolveStaffSession(req)");
+    expect(bridge).toContain('code: "ADMIN_2FA_REQUIRED"');
   });
 
-  it("no longer accepts any of the three parallel OTP records", () => {
-    expect(gate).not.toContain("adminVerifiedMap");
-    expect(gate).not.toContain("adminOtpVerifiedAt");
-    expect(gate).not.toContain("sessionVerified");
+  it("has no super-admin second-factor bypass and no parallel OTP records", () => {
+    // There is simply no path to next() without a valid staff session in the bridge.
+    expect(bridge).not.toContain("adminVerifiedMap");
+    expect(bridge).not.toMatch(/isSuperAdmin\)\s*\{[\s\S]{0,120}?return\b/);
   });
 
-  it("answers a non-admin with the same 404 an unknown path returns", () => {
-    // 403 "Admin access required." confirmed both that the route exists and what it
-    // is for, to anybody with an account.
-    expect(gate).not.toContain("Admin access required.");
-    expect(gate).toContain('res.status(404).json({ message: "Not found" })');
+  it("re-reads the staff account every request, so suspension is immediate", () => {
+    expect(bridge).toContain("getStaffAccountById(session.staffAccountId)");
+    expect(bridge).toContain("staffConsoleAccess(account)");
   });
 
-  it("records the attempt even though it discloses nothing to the caller", () => {
-    expect(gate).toContain('logSecurityEvent("admin_forbidden"');
-    expect(gate).toContain('logSecurityEvent("admin_suspicious"');
+  it("records refused attempts via the audited security log, not just the console", () => {
+    expect(bridge).toContain('logSecurityEvent("admin_forbidden"');
+    expect(bridge).toContain('logSecurityEvent("admin_suspicious"');
   });
 });
 
@@ -335,39 +317,33 @@ describe("the role middlewares", () => {
     return routes.slice(at, routes.indexOf("const isCardAdminMiddleware") + 400);
   })();
 
-  it("checks the admin session before it considers the bootstrap identity", () => {
-    const cookieAt = factory.indexOf("readAdminSessionForRequest(req)");
-    const bypassAt = factory.indexOf("isBootstrapSuperAdmin(userId)");
-    expect(cookieAt, "the role gate does not check the admin session").toBeGreaterThan(-1);
-    // 24 routes use a role middleware WITHOUT isAdminMiddleware in front, and
-    // ADMIN_USER_ID short-circuited before any second factor.
-    expect(cookieAt, "the role gate checks the bypass first").toBeLessThan(bypassAt);
+  it("authenticates the staff session and authorises from staff roles", () => {
+    // Every role gate authenticates the staff identity (idempotent if isAdminMiddleware ran) and
+    // checks the predicate against req.staffFlags — the staff-role projection, not a users row.
+    expect(factory).toContain("authenticateStaffAdmin(req, res)");
+    expect(factory).toContain("hasRole(req.staffFlags)");
   });
 
-  it("only consults the bootstrap identity when a gate opts in", () => {
-    // `if (isBootstrapSuperAdmin(userId)) return next();` in all four bodies meant the
-    // env var satisfied finance, support and card too.
-    expect(factory).toContain("options.allowBootstrap && isBootstrapSuperAdmin(userId)");
+  it("has no ADMIN_USER_ID customer bootstrap bypass", () => {
+    // The break-glass env identity is gone; a staff super-admin is the recovery path, so no gate
+    // can be satisfied by an environment variable that outranks the database.
+    expect(factory).not.toContain("isBootstrapSuperAdmin");
+    expect(factory).not.toContain('logSecurityEvent("admin_bootstrap_role_use"');
   });
 
-  it("records every use of the bootstrap identity", () => {
-    expect(factory).toContain('logSecurityEvent("admin_bootstrap_role_use"');
-  });
-
-  for (const [name, expected] of [
-    ["isSuperAdminMiddleware", "{ allowBootstrap: true }"],
-    ["isFinanceAdminMiddleware", null],
-    ["isComplianceAdminMiddleware", null],
-    ["isSupportAdminMiddleware", null],
-    ["isCardAdminMiddleware", null],
+  for (const name of [
+    "isSuperAdminMiddleware",
+    "isFinanceAdminMiddleware",
+    "isComplianceAdminMiddleware",
+    "isSupportAdminMiddleware",
+    "isCardAdminMiddleware",
   ] as const) {
-    it(`${name} is built from the shared gate${expected ? " and opts into the bootstrap identity" : " without a bootstrap bypass"}`, () => {
+    it(`${name} is built from the shared gate without a bootstrap bypass`, () => {
       const at = rolesSrc.indexOf(`const ${name} = `);
       expect(at, `${name} is not defined via requireAdminRole`).toBeGreaterThan(-1);
       const line = rolesSrc.slice(at, rolesSrc.indexOf("\n", at));
       expect(line, name).toContain("requireAdminRole(");
-      if (expected) expect(line, name).toContain(expected);
-      else expect(line, `${name} must not accept the ADMIN_USER_ID bypass`).not.toContain("allowBootstrap");
+      expect(line, `${name} must not accept the ADMIN_USER_ID bypass`).not.toContain("allowBootstrap");
     });
   }
 
@@ -394,22 +370,19 @@ describe("GET /api/admin/session tells the truth without renewing anything", () 
     return routes.slice(at, routes.indexOf("\n  });", at));
   })();
 
-  it("derives its answer from the admin cookie alone", () => {
-    expect(body).toContain("readAdminSessionForRequest(req)");
+  it("derives its answer from the staff session alone", () => {
+    // No customer session, no users lookup — the status comes from the staff session.
+    expect(body).toContain("resolveStaffSession(req)");
+    expect(body).not.toContain("db.select().from(users)");
   });
 
-  it("names the reason it is refusing, so the console can stop saying 'sign in again'", () => {
-    // An administrator being bounced repeatedly could not tell an expired session from a
-    // terminated binding from a cookie the browser never stored. Nor could I.
-    expect(body).toContain("reason");
-    expect(body).toContain("adminSession.reason");
-    expect(body).toContain("ipDrift");
+  it("reports super-admin from the staff roles, not a customer flag", () => {
+    expect(body).toContain('roles.includes("super_admin")');
   });
 
-  it("no longer reports a super-admin as verified without a second factor", () => {
-    // `const otpVerified = isSuperAdmin || dbVerified || mapVerified || sessionVerified;`
-    expect(body).not.toContain("isSuperAdmin || dbVerified");
-    expect(body).not.toContain("mapVerified");
+  it("refuses a request with no staff session or a suspended account", () => {
+    expect(body).toContain('reason: "not_logged_in"');
+    expect(body).toContain("staffConsoleAccess(account)");
   });
 });
 
@@ -684,10 +657,10 @@ describe("the web client", () => {
     expect(customerApp).not.toContain("pages/Admin");
   });
 
-  it("asks its own API base whether the visitor is an admin", () => {
-    // It was hardcoded to https://pulsepay.com.ng, so a preview deployment answered
-    // its own admin guard from production's session.
-    expect(adminApp).toContain("`${API_BASE}/api/admin/session`");
+  it("asks its own API base whether the visitor is a signed-in staff member", () => {
+    // It was hardcoded to https://pulsepay.com.ng, so a preview deployment answered its own guard
+    // from production's session. It now probes the staff session on the configured API base.
+    expect(adminApp).toContain("`${API_BASE}/api/staff/auth/session`");
     expect(adminApp).not.toContain('fetch("https://pulsepay.com.ng/api/admin/session"');
   });
 });
@@ -881,89 +854,55 @@ describe("the admin session is bound to one client", () => {
 
   it("is enforced at the gate and at every role middleware, not just declared", () => {
     /*
-     * Six places read this cookie. Enforcing the binding inside the shared reader is what
-     * makes it impossible to add a seventh that forgets — so what is pinned here is that
-     * none of them call the unbound reader any more.
+     * After the cutover the gate and the role factory both delegate to the staff bridge, which reads
+     * the bound staff session. What is pinned: both go through authenticateStaffAdmin, all five role
+     * middlewares are built from the shared factory, and the bridge uses the BOUND reader
+     * (readStaffSessionForRequest via resolveStaffSession), never an unbound one.
      */
-    expect(routes).not.toMatch(/readAdminSession\(adminSessionCookieValue\(req\)\)/);
-    // Nothing in the route table may call the unbound reader. `readAdminSessionForRequest`
-    // does not match this pattern; a bare `readAdminSession(` would.
-    expect(routes).not.toMatch(/[^A-Za-z]readAdminSession\(/);
     const gate = routes.slice(
       routes.indexOf("const isAdminMiddleware"),
       routes.indexOf("const requireAdminRole"),
     );
-    expect(gate).toContain("readAdminSessionForRequest(req)");
-    /*
-     * The five role middlewares share one body now, so the binding is read once on
-     * their behalf. What has to hold is that all five are built from that body — the
-     * role describe block below pins each one — and that the shared body reads the
-     * bound cookie.
-     */
+    expect(gate).toContain("authenticateStaffAdmin(req, res)");
     const factory = routes.slice(
       routes.indexOf("const requireAdminRole"),
       routes.indexOf("const isSuperAdminMiddleware"),
     );
-    expect(factory).toContain("readAdminSessionForRequest(req).claim");
+    expect(factory).toContain("authenticateStaffAdmin(req, res)");
     expect(routes.match(/= requireAdminRole\(/g) ?? []).toHaveLength(5);
+    // The bridge reads the client-bound staff session, not an unbound cookie read.
+    expect(bridge).toContain("resolveStaffSession(req)");
+    expect(bridge).toContain("readStaffSessionForRequest(req)");
   });
 
   it("clears the cookie when the binding changed, so the console stops retrying it", () => {
-    const gate = routes.slice(
-      routes.indexOf("const isAdminMiddleware"),
-      routes.indexOf("const isSuperAdminMiddleware"),
-    );
-    expect(gate).toContain("clearAdminSessionCookie(res)");
-    expect(gate).toContain("ip_changed");
+    expect(bridge).toContain("clearStaffSessionCookie(res)");
+    expect(bridge).toContain("ip_changed");
   });
 
   it("logs a binding failure as high severity, because it is not an ordinary timeout", () => {
-    const gate = routes.slice(
-      routes.indexOf("const isAdminMiddleware"),
-      routes.indexOf("const isSuperAdminMiddleware"),
-    );
-    expect(gate).toContain("the client address changed mid-session");
-    expect(gate).toContain('severity: rejection === "ip_changed"');
+    expect(bridge).toContain("changed mid-session");
+    expect(bridge).toContain('severity: bindingChanged ? "high"');
   });
 
   it("records an allowed address change instead of letting it pass unremarked", () => {
-    // Under the default mode nothing is refused, so this event is the only trace. Without
-    // it, relaxing the binding would have removed the control AND its evidence.
-    const gate = routes.slice(
-      routes.indexOf("const isAdminMiddleware"),
-      routes.indexOf("const requireAdminRole"),
-    );
-    expect(gate).toContain("if (sessionResult.ipDrift)");
-    expect(gate).toContain('logSecurityEvent("admin_session_ip_drift"');
+    // Under the default mode nothing is refused, so this event is the only trace.
+    expect(bridge).toContain("ipDrift");
+    expect(bridge).toContain('logSecurityEvent("admin_session_ip_drift"');
   });
 
   it("does not clear the cookie for a drift, only for a real termination", () => {
     /*
-     * Clearing it was half of why this was a lockout loop rather than a hiccup: the
-     * console lost the credential on the first rotated address and could do nothing but
-     * send the administrator back to sign in.
+     * The drift branch records and honours; it must not clear the cookie, or a rotated mobile
+     * address becomes a lockout loop again. Scoped to the drift branch by matching its braces.
      */
-    const gate = routes.slice(
-      routes.indexOf("const isAdminMiddleware"),
-      routes.indexOf("const requireAdminRole"),
-    );
-
-    /*
-     * Scoped to the drift branch by matching its braces, not by slicing to the end of the gate.
-     *
-     * The old version took everything from `if (sessionResult.ipDrift)` onwards, which worked only
-     * because that branch happened to be the last thing in the middleware. It stopped working when a
-     * suspension check was added after it — and that check DOES clear the cookie, correctly: a
-     * suspended admin's console credential should not survive the request that discovers it. The
-     * property being asserted was always about the drift branch alone, so it now says so.
-     */
-    const start = gate.indexOf("if (sessionResult.ipDrift)");
+    const start = bridge.indexOf("session.cookieClaim.ipDrift");
     expect(start, "drift branch not found").toBeGreaterThan(-1);
     let depth = 0;
     let end = start;
-    for (let i = gate.indexOf("{", start); i < gate.length; i += 1) {
-      if (gate[i] === "{") depth += 1;
-      else if (gate[i] === "}") {
+    for (let i = bridge.indexOf("{", start); i < bridge.length; i += 1) {
+      if (bridge[i] === "{") depth += 1;
+      else if (bridge[i] === "}") {
         depth -= 1;
         if (depth === 0) {
           end = i + 1;
@@ -971,25 +910,20 @@ describe("the admin session is bound to one client", () => {
         }
       }
     }
-    const driftBlock = gate.slice(start, end);
+    const driftBlock = bridge.slice(start, end);
     expect(driftBlock).toContain('logSecurityEvent("admin_session_ip_drift"');
-    expect(driftBlock).not.toContain("clearAdminSessionCookie");
+    expect(driftBlock).not.toContain("clearStaffSessionCookie");
   });
 
-  it("DOES clear the cookie for a suspended admin, which is a real termination", () => {
+  it("DOES clear the cookie for a suspended staff account, which is a real termination", () => {
     /*
-     * The other half of the same rule, so the exemption above cannot be read as "clearing the cookie
-     * is never right". A suspended staff record means console access has been revoked; leaving the
-     * credential in the browser would let the console keep retrying with something that can no longer
-     * work, and re-authenticating is exactly what should be required if the suspension is lifted.
+     * The other half of the same rule. A suspended staff account means console access is revoked;
+     * leaving the credential in the browser would let the console retry with something that can no
+     * longer work, and re-authenticating is exactly what should be required if suspension is lifted.
      */
-    const gate = routes.slice(
-      routes.indexOf("const isAdminMiddleware"),
-      routes.indexOf("const requireAdminRole"),
-    );
-    const suspension = gate.slice(gate.indexOf('profile?.status === "SUSPENDED"'));
-    expect(suspension.slice(0, 800)).toContain("clearAdminSessionCookie");
-    expect(suspension.slice(0, 800)).toContain("ADMIN_SUSPENDED");
+    const suspension = bridge.slice(bridge.indexOf("staffConsoleAccess(account)"));
+    expect(suspension.slice(0, 800)).toContain("clearStaffSessionCookie");
+    expect(suspension.slice(0, 800)).toContain('logSecurityEvent("admin_forbidden"');
   });
 
   it("binds at the moment two-factor completes", () => {

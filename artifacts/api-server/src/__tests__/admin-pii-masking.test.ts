@@ -186,7 +186,6 @@ describe("revealing a full value is deliberate, checked and recorded", () => {
   });
 
   it("sits behind the full admin gate", () => {
-    expect(handler).toContain("isAuthenticated");
     expect(handler).toContain("isAdminMiddleware");
   });
 

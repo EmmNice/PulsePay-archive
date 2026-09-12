@@ -115,7 +115,6 @@ describe("the refund routes are idempotent at the edge", () => {
      */
     for (const route of ["approve-refund", "reject-refund"]) {
       const line = registrationOf("post", `/api/admin/transfers/:id/${route}`);
-      expect(line).toContain("isAuthenticated");
       expect(line).toContain("isAdminMiddleware");
       expect(line).toContain("isFinanceAdminMiddleware");
       expect(line).toContain('requirePermission("refunds.approve")');

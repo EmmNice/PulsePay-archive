@@ -360,7 +360,7 @@ describe("the admin queue can replace the inbox", () => {
     });
 
     it("is admin-gated like every other route in this group", () => {
-      expect(ack).toContain("isAuthenticated, isAdminMiddleware");
+      expect(ack).toContain("isAdminMiddleware");
     });
   });
 });

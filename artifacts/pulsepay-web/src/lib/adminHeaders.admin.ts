@@ -38,16 +38,24 @@ function adminBearerHeaders(): Record<string, string> {
   if (typeof window === "undefined") return {};
 
   const headers: Record<string, string> = {};
-  const token = sessionStorage.getItem("adminToken") || "";
-  if (token) headers["X-Admin-Token"] = token;
+  // The staff bearer, minted by the staff auth API on sign-in. The admin console now authenticates
+  // as a STAFF identity, so both the console data routes and the staff routes accept it as the
+  // X-Staff-Token header. There is no customer/admin token any more.
+  const token = sessionStorage.getItem("staffToken") || "";
+  if (token) headers["X-Staff-Token"] = token;
   return headers;
 }
 
-/** Whether this URL is an admin API path, and so may carry the bearer token. */
+/** Whether this URL is a console API path, and so may carry the staff bearer token. */
 function isAdminApiUrl(url: string): boolean {
   // Accept a relative path or an absolute URL against the configured API base.
   const path = url.startsWith("http") ? url.replace(/^https?:\/\/[^/]+/, "") : url;
-  return path.startsWith("/api/admin/") || path === "/api/admin";
+  return (
+    path.startsWith("/api/admin/") ||
+    path === "/api/admin" ||
+    path.startsWith("/api/staff/") ||
+    path === "/api/staff"
+  );
 }
 
 /** Headers for `url`: the admin bearer for admin paths, nothing otherwise. */

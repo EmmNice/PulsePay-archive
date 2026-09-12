@@ -266,6 +266,22 @@ const OPS_ONLY: Record<string, string> = {
   "/api/admin/support/sla": "support metrics screen not built yet",
   "/api/admin/fraud/users/:userId/alerts": "per-customer fraud history belongs on the controls desk, not built yet",
 
+  // ── Superseded by the standalone staff identity cutover. These are the OLD customer-based admin
+  //    auth/2FA endpoints; the console now signs in through /api/staff/auth/* and enrols passkeys
+  //    through /api/staff/webauthn/*. They are intercepted with 410 Gone in routes.ts and retained
+  //    only so an old link fails loudly rather than 404-ing; no console screen calls them.
+  "/api/admin/otp/send": "superseded by /api/staff/auth/otp/send (staff cutover); 410 stub",
+  "/api/admin/otp/verify": "superseded by /api/staff/auth/otp/verify (staff cutover); 410 stub",
+  "/api/admin/second-factor": "superseded by /api/staff/auth/second-factor (staff cutover); 410 stub",
+  "/api/admin/webauthn/login/options": "superseded by /api/staff/auth/webauthn/login/options; 410 stub",
+  "/api/admin/webauthn/login/verify": "superseded by /api/staff/auth/webauthn/login/verify; 410 stub",
+  "/api/admin/webauthn/register/options": "superseded by /api/staff/webauthn/register/options; 410 stub",
+  "/api/admin/webauthn/register/verify": "superseded by /api/staff/webauthn/register/verify; 410 stub",
+  "/api/admin/webauthn/credentials": "superseded by /api/staff/webauthn/credentials; 410 stub",
+  "/api/admin/webauthn/credentials/:id": "superseded by /api/staff/webauthn/credentials/:id; 410 stub",
+  "/api/admin/invites/verify/:token": "superseded by /api/staff/invites/verify/:token; 410 stub",
+  "/api/admin/invites/accept": "superseded by /api/staff/invites/accept; 410 stub",
+
   // ── Superseded. The console reaches the same data by a better route.
   "/api/admin/members": "superseded — the admin members tab filters /api/admin/users",
   /*

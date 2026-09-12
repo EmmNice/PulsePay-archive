@@ -33,8 +33,17 @@ import { isProduction } from "../env";
 
 export const STAFF_SESSION_COOKIE = "pulse_staff_session";
 
-/** Every staff API route lives under `/api/staff`, so this is exactly the set that needs it. */
-export const STAFF_SESSION_PATH = "/api/staff";
+/**
+ * The cookie is scoped to `/api`, which is exactly the console's API surface: the staff auth and
+ * management routes (`/api/staff/*`) AND the admin console data routes (`/api/admin/*`), which now
+ * authenticate as this same staff identity via the bridge. It is deliberately NOT the whole site —
+ * static assets and any non-`/api` path never receive it — and the customer API routes that also
+ * live under `/api` do not read it (they authenticate via `pulse_user_session` / their own bearer),
+ * so its presence on those requests grants nothing. This mirrors the old admin cookie, which used a
+ * `/api/admin`-scoped, `SameSite=none` cookie for the same cross-origin console. The `X-Staff-Token`
+ * bearer remains the primary credential where third-party cookies are blocked (Safari/iOS).
+ */
+export const STAFF_SESSION_PATH = "/api";
 
 /** Hard life of a staff second factor, regardless of activity. Matches the admin console's 8h. */
 export const STAFF_SESSION_TTL_MS = 8 * 60 * 60 * 1000;

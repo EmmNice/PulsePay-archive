@@ -25,7 +25,9 @@
  */
 import type { Request, Response } from "express";
 
-import { getClientIp } from "../securityTelemetry";
+import { getClientIp, logSecurityEvent } from "../securityTelemetry";
+import { sameAdminNetwork } from "../admin-session";
+import { shouldRecordAdminIpDrift } from "../admin-session-drift";
 import {
   getStaffAccountById,
   staffConsoleAccess,
@@ -83,10 +85,23 @@ export async function authenticateStaffAdmin(req: Request, res: Response): Promi
 
   const session = resolveStaffSession(req);
   if (!session) {
+    /*
+     * No usable staff session. A binding change (address or browser) is reported at high severity
+     * because it is not an ordinary timeout, and the cookie is cleared so the console stops
+     * retrying a credential that can never work again. Everything else is a routine "not signed
+     * in". Both are audited via logSecurityEvent, preserving the telemetry the old gate produced.
+     */
     const cookie = readStaffSessionForRequest(req);
-    if (!cookie.ok && (cookie.reason === "ip_changed" || cookie.reason === "user_agent_changed")) {
-      clearStaffSessionCookie(res);
-    }
+    const bindingChanged = !cookie.ok && (cookie.reason === "ip_changed" || cookie.reason === "user_agent_changed");
+    if (bindingChanged) clearStaffSessionCookie(res);
+    logSecurityEvent("admin_suspicious", {
+      ipAddress: getClientIp(req),
+      endpoint: req.path,
+      severity: bindingChanged ? "high" : "medium",
+      details: bindingChanged
+        ? `Staff console session terminated: the client ${cookie.reason === "ip_changed" ? "address" : "browser"} changed mid-session`
+        : "Staff console route reached without a valid staff session — not signed in, expired, or idle",
+    }).catch(() => {});
     res.status(401).json({
       code: "ADMIN_2FA_REQUIRED",
       message: "Sign in to the staff console to continue.",
@@ -105,8 +120,16 @@ export async function authenticateStaffAdmin(req: Request, res: Response): Promi
 
   const access = staffConsoleAccess(account);
   if (!access.ok) {
+    // A suspended or removed account presenting a still-valid cookie. Revoke it and audit — this is
+    // a real termination, not a drift.
     clearStaffSessionCookie(res);
-    console.warn(`[StaffAdminBridge] refused ${session.staffAccountId} at ${req.path}: ${access.code}`);
+    logSecurityEvent("admin_forbidden", {
+      userId: session.staffAccountId,
+      ipAddress: getClientIp(req),
+      endpoint: req.path,
+      severity: "high",
+      details: `Staff account ${account?.staffId ?? session.staffAccountId} refused at the console: ${access.code}`,
+    }).catch(() => {});
     res.status(403).json({ code: access.code, message: access.message });
     return null;
   }
@@ -117,6 +140,33 @@ export async function authenticateStaffAdmin(req: Request, res: Response): Promi
   req.staffFlags = flagsFromStaffRoles(identity.id, roles);
   // So getUserId(req) returns the acting staff account id for audit attribution downstream.
   (req as any).localUser = { id: identity.id, staffId: identity.staffId, email: identity.email };
+
+  /*
+   * The address changed and the session was honoured anyway (observe mode). Recorded, not refused —
+   * carrier NAT reassigns a mobile operator's address constantly. Severity is low for a rotation
+   * within the same network and high for a move to a different one, matching the old gate.
+   */
+  if (session.fromCookie && session.cookieClaim?.ok && session.cookieClaim.ipDrift && session.cookieClaim.claim) {
+    const observedIp = req.ip ?? "unknown";
+    const issuedIp = session.cookieClaim.claim.ip;
+    /*
+     * Record at most one row per (session, address). A mobile operator clicking through the console
+     * makes dozens of calls from the same rotated address; without this each one wrote an identical
+     * row and flooded the alert channel — the exact regression admin-alert-noise guards against.
+     */
+    if (shouldRecordAdminIpDrift(identity.id, session.cookieClaim.claim.verifiedAt, observedIp)) {
+      const routine = sameAdminNetwork(issuedIp, observedIp);
+      logSecurityEvent("admin_session_ip_drift", {
+        userId: identity.id,
+        severity: routine ? "low" : "high",
+        ipAddress: observedIp,
+        endpoint: req.path,
+        details: routine
+          ? `Staff session presented from ${observedIp}, a different address on the same network as ${issuedIp} — consistent with carrier reassignment. Honoured because binding is not strict.`
+          : `Staff session presented from ${observedIp}, on a DIFFERENT network from ${issuedIp}. Not carrier reassignment. Honoured because binding is not strict — set STAFF_SESSION_IP_BINDING=strict to terminate instead.`,
+      }).catch(() => {});
+    }
+  }
 
   // Real activity advances the idle window (cookie sessions only; a status poll must not).
   if (session.fromCookie && session.cookieClaim?.ok && session.cookieClaim.claim) {

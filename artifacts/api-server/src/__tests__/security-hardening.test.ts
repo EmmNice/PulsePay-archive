@@ -346,9 +346,9 @@ describe("admin endpoints are authenticated", () => {
     // anonymous caller to keep an administrator's OTP window open.
     const line = routes.split("\n").find((l) => l.includes('app.get("/api/admin/session"'));
     expect(line).toBeTruthy();
-    // Identity now comes from the session or the signed X-Admin-Token, never a
-    // query parameter, and the route is no longer middleware-free.
-    expect(line).toContain("resolveAdminCrossOriginAuth");
+    // Identity now comes from the staff session (cookie or X-Staff-Token), never a query
+    // parameter, and the route is rate-limited rather than middleware-free.
+    expect(line).toContain("adminAuthLimiter");
     expect(routes).not.toContain("req.query?.userId as string | undefined");
   });
 });

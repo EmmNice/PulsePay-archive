@@ -36,7 +36,6 @@ describe("open_wallet gender probe", () => {
      * gate would leave this callable on production, and the test-mode gate without
      * super-admin would let any admin call a provider endpoint with a BVN.
      */
-    expect(body).toContain("isAuthenticated");
     expect(body).toContain("isSuperAdminMiddleware");
     expect(body).toContain("psbIdentityDiagGuard");
   });
@@ -226,7 +225,6 @@ describe("webhook credential generator", () => {
   const body = route("/api/admin/diag/psb/webhook-credential");
 
   it("is super-admin only", () => {
-    expect(body).toContain("isAuthenticated");
     expect(body).toContain("isSuperAdminMiddleware");
   });
 

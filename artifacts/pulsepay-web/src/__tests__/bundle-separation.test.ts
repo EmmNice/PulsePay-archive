@@ -88,10 +88,9 @@ const ADMIN_ONLY_MARKERS = [
   "Admin Command Center",
   "Restricted access",
   "PulsePay Admin Portal",
-  "X-Admin-Token",
-  "/api/admin/session",
-  "/api/admin/otp/verify",
-  "adminChallenge",
+  "X-Staff-Token",
+  "/api/staff/auth/login",
+  "staffChallenge",
 ];
 
 /**
@@ -144,7 +143,7 @@ describe("the admin bundle contains no customer application code", () => {
 
 describe("each bundle contains the application it is supposed to be", () => {
   it("the admin bundle has the admin console", () => {
-    for (const marker of ["Admin Command Center", "X-Admin-Token", "/api/admin/session"]) {
+    for (const marker of ["Admin Command Center", "X-Staff-Token", "/api/staff/auth/login"]) {
       expect(built.admin!.js, marker).toContain(marker);
     }
   });

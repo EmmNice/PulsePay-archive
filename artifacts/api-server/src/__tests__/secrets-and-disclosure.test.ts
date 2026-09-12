@@ -306,7 +306,6 @@ describe("provider diagnostics are admin-only", () => {
         .split("\n")
         .find((l) => l.includes("app.get(") && l.includes(`"/api/diag/${route}"`));
       expect(decl, `/api/diag/${route} not registered`).toBeTruthy();
-      expect(decl).toContain("isAuthenticated");
       expect(decl).toContain("isAdminMiddleware");
     });
 
@@ -320,7 +319,6 @@ describe("provider diagnostics are admin-only", () => {
         .split("\n")
         .find((l) => l.includes("app.get(") && l.includes(`"/api/admin/diag/${route}"`));
       expect(decl, `/api/admin/diag/${route} alias missing`).toBeTruthy();
-      expect(decl).toContain("isAuthenticated");
       expect(decl).toContain("isAdminMiddleware");
     });
   }
