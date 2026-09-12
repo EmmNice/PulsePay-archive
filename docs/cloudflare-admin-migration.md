@@ -1,6 +1,6 @@
 # Migrating the admin console from Vercel to Cloudflare Pages
 
-**Short answer: yes, and it is low-risk.** The admin console (`admin.pulsepay.com.ng`)
+**Short answer: yes, and it is low-risk.** The admin console (`staff.pulsepay.com.ng`)
 is a pure static single-page app — no SSR, no serverless/edge functions, no `api/`
 directory, no Vercel runtime features. It is a Vite build that talks to the Railway API
 cross-origin with a bearer token, and that call is origin-independent. Everything Vercel
@@ -107,10 +107,10 @@ the dashboard variable, the same reasoning `vercel.json` and `railway.toml` use.
 
 1. **Deploy to Pages and test on the `*.pages.dev` URL first**, before touching DNS. Log in,
    complete the second factor, and confirm the console reaches the API (`/api/admin/...`).
-   The API's CORS and cookie config already allow `admin.pulsepay.com.ng`; a `*.pages.dev`
+   The API's CORS and cookie config already allow `staff.pulsepay.com.ng`; a `*.pages.dev`
    origin will be blocked by CORS, so for the pre-DNS test either add the Pages URL to the
    API's allowed origins temporarily or add the custom domain in Pages first (below).
-2. **Add the custom domain** `admin.pulsepay.com.ng` in the Pages project. Cloudflare issues
+2. **Add the custom domain** `staff.pulsepay.com.ng` in the Pages project. Cloudflare issues
    the certificate.
 3. **Point DNS.** If DNS is already on Cloudflare, the custom-domain step wires it
    automatically. If not, add the `CNAME` Cloudflare shows for the Pages project.
@@ -118,11 +118,11 @@ the dashboard variable, the same reasoning `vercel.json` and `railway.toml` use.
    ```bash
    APP_TARGET=admin pnpm --filter @workspace/pulsepay-web run build
    # note artifacts/pulsepay-web/dist/public/assets/index-*.js
-   curl -s https://admin.pulsepay.com.ng/ | grep -oE 'index-[A-Za-z0-9_-]+\.js'
+   curl -s https://staff.pulsepay.com.ng/ | grep -oE 'index-[A-Za-z0-9_-]+\.js'
    ```
    The hashes must match. Then confirm the headers arrived:
    ```bash
-   curl -sI https://admin.pulsepay.com.ng/ | grep -i 'content-security-policy\|x-frame-options\|strict-transport'
+   curl -sI https://staff.pulsepay.com.ng/ | grep -i 'content-security-policy\|x-frame-options\|strict-transport'
    ```
 5. **Confirm the second factor and admin cookies still work** end to end. The admin session
    uses `pulse_admin_session` (scoped to `Path=/api/admin`) plus a signed `X-Admin-Token`

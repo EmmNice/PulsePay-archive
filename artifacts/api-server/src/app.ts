@@ -124,6 +124,13 @@ app.disable("x-powered-by");
 const _hardcodedOrigins = new Set([
   "https://pulsepay.com.ng",
   "https://www.pulsepay.com.ng",
+  // The admin console. `staff.` is the current home (Cloudflare Pages); `admin.` is
+  // kept alongside it so a cutover from the old Vercel host does not break mid-flight,
+  // and so either name works. These are the credentialed cross-origin callers of the
+  // API, so they are pinned in code rather than left to a dashboard variable — the same
+  // reason the customer origins are here. Extra deployment/preview URLs still go in
+  // CORS_ORIGINS.
+  "https://staff.pulsepay.com.ng",
   "https://admin.pulsepay.com.ng",
 ]);
 
