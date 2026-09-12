@@ -2124,6 +2124,16 @@ export const idempotencyKeys = pgTable("idempotency_keys", {
    * This column is that signal, made durable rather than kept in memory, so a hard crash
    * leaves the same evidence a socket close does.
    *
+   * ## Who reads it
+   *
+   * `reconcileBoundIdempotencyKeys`. It promotes a stale bound `in_progress` row to
+   * `indeterminate` (a crashed handler, otherwise neither aged out nor counted anywhere),
+   * and releases a parked key once the transaction named here reaches a terminal state — at
+   * which point the ambiguity the key was protecting no longer exists.
+   *
+   * That consumer is what makes the block temporary. Written without it, this column was
+   * write-only and the block was permanent.
+   *
    * Format is `<kind>:<id>` plus any provider reference, e.g.
    * `bill.airtime:tx=8123 ref=9PA000000000008123`. Free text on purpose: it is read by a
    * person reconciling an `indeterminate` key against the provider, not parsed.

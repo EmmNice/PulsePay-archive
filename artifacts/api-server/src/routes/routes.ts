@@ -313,6 +313,11 @@ import {
   statementVerifyLimiter,
 } from "../security";
 import {
+  reconcileBoundIdempotencyKeys,
+  describeParkedIdempotencyKeys,
+  releaseParkedIdempotencyKey,
+} from "../idempotencyReconciler";
+import {
   withIdempotency,
   idempotent,
   bindMoneyInFlight,
@@ -5903,6 +5908,58 @@ export async function registerRoutes(
       internalError(res, e, "Failed to requery transfer");
     }
   });
+
+  /*
+   * Admin: release ONE parked idempotency key.
+   *
+   * The escape hatch for what `reconcileBoundIdempotencyKeys` reports and cannot action —
+   * a binding that does not parse, or one naming a transaction that no longer exists. Those
+   * rows block a customer indefinitely and the sweep will never clear them, so without this
+   * the only remedy was hand-written SQL against a money table.
+   *
+   * Finance authority and audited, because releasing a key permits a retry of a payment
+   * whose outcome we could not establish: the person doing it is accepting the risk of a
+   * second debit, and that decision needs a name against it. `releaseParkedIdempotencyKey`
+   * refuses anything not actually parked, so this cannot clear a key protecting a live
+   * request.
+   */
+  app.post(
+    "/api/admin/diag/idempotency-keys/:id/release",
+    isAuthenticated,
+    isAdminMiddleware,
+    isFinanceAdminMiddleware,
+    requirePermission("refunds.approve"),
+    async (req: any, res) => {
+      try {
+        const id = Number(req.params.id);
+        if (!Number.isSafeInteger(id) || id <= 0) {
+          res.status(400).json({ message: "A numeric key id is required" });
+          return;
+        }
+        const released = await releaseParkedIdempotencyKey(id);
+        if (!released) {
+          res.status(409).json({
+            message:
+              "That key is not parked. Only a key in the indeterminate state can be released — " +
+              "a live or already-settled key must be left alone.",
+          });
+          return;
+        }
+        await logSecurityEvent("admin_idempotency_key_released", {
+          severity: "high",
+          userId: getUserId(req),
+          endpoint: "/api/admin/diag/idempotency-keys/:id/release",
+          details:
+            `Parked idempotency key #${id} was released by an administrator. The customer can now ` +
+            "retry a payment whose provider outcome was never established, so a second debit is " +
+            "possible — reconcile the original against the provider before assuming it failed.",
+        }).catch(() => {});
+        res.json({ released: true, id });
+      } catch (e: any) {
+        internalError(res, e, "Failed to release the idempotency key");
+      }
+    },
+  );
 
   // Admin: list transfers awaiting a refund decision.
   app.get("/api/admin/refunds/pending", isAuthenticated, isAdminMiddleware, requirePermission("refunds.read"), async (_req: any, res) => {
@@ -20361,6 +20418,13 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         indeterminatePayments: {
           count: indeterminatePayments,
           note: "Outbound payments with an unconfirmed provider outcome, blocked from retry until reconciled.",
+          /*
+           * Split, because the two need different responses. `awaitingOutcome` clears itself
+           * once the bill or transfer reconciler settles the bound transaction;
+           * `needsAHuman` will sit there indefinitely, blocking a customer, until somebody
+           * acts. One combined number is how the second hides inside the first.
+           */
+          ...(await describeParkedIdempotencyKeys()),
         },
       });
     } catch (e: any) {
@@ -26093,6 +26157,45 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
     processQueue().catch(() => {});
     setInterval(processQueue, 5 * 60 * 1000); // every 5 minutes
     console.log("[WebhookQueue] Background replayer started (5-min interval, boot run done).");
+  })();
+
+  /*
+   * Release idempotency keys whose bound money now has a known outcome.
+   *
+   * `bindMoneyInFlight` parks a key when a connection drops after the debit, which is the
+   * right trade — a blocked retry beats a double charge. This is what makes the block
+   * TEMPORARY. Without it the park was permanent: the derived-key age-out only covers
+   * `completed` rows and nothing else touched the table, so one dropped connection blocked
+   * that exact purchase for ever, even after the customer had been refunded.
+   *
+   * Runs on the same cadence as the bill reconciler because that is what settles the
+   * transactions this reads — there is no point checking more often than the outcomes change.
+   */
+  (function startIdempotencyReconciliation() {
+    async function pass() {
+      try {
+        const r = await reconcileBoundIdempotencyKeys();
+        if (r.promoted || r.released || r.unresolvable) {
+          console.log(
+            `[IdempotencyRecon] promoted=${r.promoted} released=${r.released} ` +
+            `awaiting=${r.stillInFlight} unresolvable=${r.unresolvable}`,
+          );
+        }
+        const parked = await describeParkedIdempotencyKeys();
+        if (parked.needsAHuman > 0) {
+          console.warn(
+            `[IdempotencyRecon] ${parked.needsAHuman} parked payment(s) cannot be released ` +
+            `automatically — their binding does not resolve to a transaction. A customer is ` +
+            `blocked until somebody looks. See /api/admin/diag/webhook-failures.`,
+          );
+        }
+      } catch (e: any) {
+        console.error("[IdempotencyRecon] pass failed:", e?.message);
+      }
+    }
+    pass().catch(() => {});
+    setInterval(pass, 1000 * 60 * 10);
+    console.log("[IdempotencyRecon] Bound-key reconciliation started (10-min interval).");
   })();
 
   // Bills reconciliation — finalize `processing` bill transactions (delivered → complete,

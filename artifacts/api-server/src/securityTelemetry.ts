@@ -302,6 +302,18 @@ export type SecurityEventType =
    */
   | "inbound_fee_unrecorded"
   /**
+   * An administrator released a parked idempotency key by hand.
+   *
+   * Parked means "money moved and we never established the outcome", so releasing it permits
+   * a retry that could debit the customer a second time. The automatic reconciler releases a
+   * key only once the bound transaction is terminal; this event is for the cases it cannot
+   * resolve, where a person accepts that risk instead.
+   *
+   * High rather than critical: it is a legitimate, necessary action, and the value is in the
+   * record of who took it against which payment.
+   */
+  | "admin_idempotency_key_released"
+  /**
    * Automatic replay of a stored inbound webhook has given up.
    *
    * Raised exactly once per row, after ten attempts — matching 9PSB's own retry budget
@@ -881,6 +893,7 @@ export const SEVERITY_MAP: Record<SecurityEventType, Severity> = {
   transfer_reversal_unconfirmed: "critical",
   transfer_reversal_unmatched: "critical",
   inbound_fee_unrecorded: "critical",
+  admin_idempotency_key_released: "high",
   admin_virtual_account_repair: "medium",
   /*
    * Medium. On an installation that runs on ADMIN_USER_ID day to day this fires on

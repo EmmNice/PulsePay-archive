@@ -65,10 +65,11 @@ export async function runIdempotencyMigration(): Promise<{ created: boolean; ind
      * already there, in which case CREATE TABLE IF NOT EXISTS is a no-op and would
      * never add it.
      *
-     * `idempotent()`'s socket-close fallback reads this to decide whether to release the
-     * key or park it. Without the column the read returns undefined, which is the safe
-     * direction (release, the old behaviour) rather than an error — but the protection
-     * would silently not exist, so it is ensured here rather than assumed.
+     * `idempotent()`'s socket-close fallback decides from the in-memory claim; this column is
+     * what lets `reconcileBoundIdempotencyKeys` do the same job after a process death, and
+     * then release the key once the bound transaction settles. Without it a crashed handler
+     * leaves a row that is neither aged out nor counted, and the customer stays blocked with
+     * nothing anywhere saying why.
      */
     await client.query(`
       ALTER TABLE idempotency_keys ADD COLUMN IF NOT EXISTS money_ref text

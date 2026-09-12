@@ -577,15 +577,25 @@ export function idempotent(
      * has started moving. `bindMoneyInFlight` is how it says so, and a bound key is
      * PARKED as `indeterminate` instead of released:
      *
-     *   • `indeterminate` is never swept (see purgeExpiredIdempotencyKeys) because each
-     *     row is an unreconciled payment.
      *   • A retry is answered 409 IDEMPOTENCY_INDETERMINATE rather than charging again.
-     *   • `countIndeterminateKeys` already surfaces the backlog for reconciliation.
+     *   • `reconcileBoundIdempotencyKeys` RELEASES the key once the bound transaction
+     *     reaches a terminal state, so the block lasts as long as the outcome is genuinely
+     *     unknown and not one second longer.
+     *   • `describeParkedIdempotencyKeys` separates "waiting on an outcome" from "needs a
+     *     human", because only the second one will sit there indefinitely.
      *
-     * So the customer is blocked from retrying — deliberately. Being told "we are
-     * checking on this payment" is recoverable; being charged twice is not. And the bill
-     * reconciler owns the outcome of the vend itself either way, so the money is not
-     * stranded: it either completes or is refunded exactly once by the existing path.
+     * That release path is load-bearing and was missing when this was first written. Without
+     * it the block was PERMANENT: the derived-key age-out only applies to `completed` rows,
+     * `purgeExpiredIdempotencyKeys` had no caller, and nothing else touched this table — so
+     * one dropped connection blocked that exact (scope, recipient, amount) purchase for ever,
+     * even after the customer had been refunded. The comment claiming "we are checking on
+     * this payment" described an intent the code did not implement.
+     *
+     * So the customer is blocked from retrying — deliberately, and temporarily. Being told
+     * "we are checking on this payment" is recoverable; being charged twice is not. The bill
+     * reconciler owns the outcome of the vend either way, so the money is not stranded: it
+     * completes or is refunded exactly once by the existing path, and that same settlement is
+     * what frees the key.
      *
      * An unbound key keeps the original behaviour exactly, which is what makes this safe
      * to add to every route that already uses this middleware: nothing changes until a
@@ -637,6 +647,12 @@ const IDEMPOTENCY_CLAIM = Symbol.for("pulsepay.idempotencyClaim");
  * only thing that outlives the process, and "the container was replaced mid-vend" is the
  * same hazard as "the phone lost signal mid-vend" — see the webhook replayer for the
  * inbound version of exactly this reasoning.
+ *
+ * The reader is `reconcileBoundIdempotencyKeys`, which promotes a stale bound `in_progress`
+ * row to `indeterminate` so it is counted, and then releases it once the bound transaction
+ * settles. An earlier version of this docblock claimed the crash protection without that
+ * consumer existing — the column was written and never read, which is the same "write-only
+ * table" defect this codebase already called out about `webhook_queue`.
  *
  * ## Why it never throws
  *
