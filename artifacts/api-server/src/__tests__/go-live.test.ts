@@ -78,6 +78,15 @@ describe("the readiness report exposes go-live blockers", () => {
      * the example. So an IP literal, a plaintext URL, or a "sandbox"-looking
      * hostname is shouted about, not refused. Refusing on a guess is worse than the
      * misconfiguration it prevents.
+     *
+     * ── STILL TRUE, BUT ONLY WHILE `live` IS NOT DECLARED ──────────────────────
+     *
+     * This remains the behaviour on `isProduction` ALONE, and that is what this test
+     * pins. It is no longer the whole story: an explicit `PROVIDER_ENV=live` turns
+     * both cases into a hard refusal, because a declaration is a stated position
+     * rather than a guess — see `psbFailClosedOnDeclaredLive` for that half.
+     *
+     * Note this test does not set PROVIDER_ENV, which is exactly why it still passes.
      */
     const { resolveProviderBaseUrl } = await import("../env");
     // Does not throw, and returns the value unchanged.

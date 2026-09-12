@@ -231,6 +231,21 @@ export function resolveProviderBaseUrl(
   const value = (configured ?? "").trim();
 
   /*
+   * Read BEFORE the empty-value branch below, and that ordering is the fix for a real hole.
+   *
+   * `declaredLive` used to be computed further down, after `if (!value) … return devDefault`.
+   * So with `PROVIDER_ENV=live` and `PSB_BASE_URL` UNSET, this function returned the
+   * hardcoded 9PSB sandbox IP over plaintext HTTP with no throw and no warning — and
+   * "forget one variable" is the exact failure the whole guard was written for. The module's
+   * own docblock says so: "it needed no misconfiguration beyond forgetting one variable".
+   *
+   * `isProduction` infers from hosted-platform markers, so a Railway deploy was likely
+   * covered in practice; a deployment with NODE_ENV=development and PROVIDER_ENV=live was
+   * not. A declaration is a stated position and must be honoured wherever it is made.
+   */
+  const declaredLive = (process.env.PROVIDER_ENV ?? "").trim().toLowerCase() === "live";
+
+  /*
    * NOTE ON WHEN THIS THROWS
    *
    * Callers must invoke this LAZILY — inside the request path, not at module load.
@@ -245,11 +260,12 @@ export function resolveProviderBaseUrl(
    */
 
   if (!value) {
-    if (isProduction) {
+    if (isProduction || declaredLive) {
       throw new Error(
-        `${name} is not set. Refusing to start: the development fallback for this variable is a ` +
-        `sandbox host (${devDefault}), and using it in production would send real customer money ` +
-        `and identity data to a test system that answers exactly like the live one. Set ${name}.`,
+        `${name} is not set. Refusing the call: the development fallback for this variable is a ` +
+        `sandbox host (${devDefault}), and using it ${declaredLive ? 'with PROVIDER_ENV="live"' : "in production"} ` +
+        `would send real customer money and identity data to a test system that answers exactly ` +
+        `like the live one. Set ${name}${declaredLive ? ", or set PROVIDER_ENV=sandbox if this deployment is still being validated" : ""}.`,
       );
     }
     return devDefault;
@@ -265,16 +281,15 @@ export function resolveProviderBaseUrl(
    * REFUSED: only values that can never be a real provider in production —
    * localhost and 127.0.0.1. There is no reading of those that is correct.
    *
-   * NOT refused: an IP literal, a plaintext http:// URL, or a hostname containing
-   * "sandbox"/"staging"/"uat". Each is very probably wrong, but I cannot verify
-   * from here which host a given provider serves production from — 9PSB's WaaS is
-   * reachable on a bare IP and their own documentation uses one as the example. A
-   * refusal based on a guess would stop every customer transacting, which is a
-   * worse outcome than the misconfiguration it was trying to prevent.
+   * NOT refused ON `isProduction` ALONE: an IP literal, a plaintext http:// URL, or a
+   * hostname containing "sandbox"/"staging"/"uat". Each is very probably wrong, but the
+   * code cannot verify which host a given provider serves production from — 9PSB's WaaS
+   * is reachable on a bare IP and their own documentation uses one as the example. A
+   * refusal based on a guess would stop every customer transacting, which is a worse
+   * outcome than the misconfiguration it was trying to prevent.
    *
-   * Those cases raise a CRITICAL warning at boot and in /api/diag/readiness
-   * instead, so the operator is told loudly and can confirm the host with the
-   * provider. Refusing to guess is the point.
+   * That reasoning is intact and is why the `isProduction`-only path below still warns
+   * rather than refuses.
    */
   const unusable = ["localhost", "127.0.0.1"];
   if (isProduction && unusable.some((h) => value.toLowerCase().includes(h))) {
@@ -284,21 +299,62 @@ export function resolveProviderBaseUrl(
     );
   }
 
-  if (isProduction && looksLikeSandboxUrl(value)) {
+  /*
+   * ── AN EXPLICIT `live` DECLARATION IS NOT A GUESS ────────────────────────────
+   *
+   * The paragraph above is right that the code cannot infer which host is production.
+   * But it does not have to infer anything once the operator has SAID so.
+   *
+   * `PROVIDER_ENV=live` is a stated position — see payment/config/providerEnvironment.ts,
+   * whose entire design goal is "going live is a key swap, and nothing else", and which
+   * already refuses sandbox hosts for swerv and vtpass on exactly this basis via
+   * `assertProviderUsable`. 9PSB was simply absent from that machinery, so `PROVIDER_ENV`
+   * governed every provider except the one moving the most money.
+   *
+   * Under a declared `live`, a sandbox-marked or plaintext host is no longer ambiguous —
+   * it CONTRADICTS the declaration. Refusing is then the safe direction and costs nothing
+   * a warning would not also cost, because a deployment in that state is either pointing
+   * real customer money at a test system or has mis-declared itself. Both need a human.
+   *
+   * Sandbox deployments are completely unaffected: `PROVIDER_ENV` unset or `sandbox`
+   * keeps the previous warn-only behaviour, which is what makes this safe to land while
+   * PulsePay is still validating against 9PSB's sandbox.
+   */
+  if (declaredLive && looksLikeSandboxUrl(value)) {
+    throw new Error(
+      `PROVIDER_ENV is "live" but ${name} is "${value}", which carries a sandbox/test marker. ` +
+      `Refusing the call rather than sending real customer money and identity data to a test ` +
+      `system that answers exactly like the live one. Either set ${name} to the production host ` +
+      `the provider gave you, or set PROVIDER_ENV=sandbox if this deployment is still being ` +
+      `validated.`,
+    );
+  }
+
+  if (declaredLive && value.startsWith("http://")) {
+    throw new Error(
+      `PROVIDER_ENV is "live" but ${name} is a plaintext http:// URL ("${value}"). Provider ` +
+      `credentials and customer identity data would travel unencrypted. Refusing the call. Ask ` +
+      `the provider for an https endpoint, or set PROVIDER_ENV=sandbox while validating.`,
+    );
+  }
+
+  if (isProduction && !declaredLive && looksLikeSandboxUrl(value)) {
     console.error(
       `[env] CRITICAL: ${name} is "${value}", which looks like a sandbox or test host, and this ` +
       `is a PRODUCTION deployment. If that is 9PSB's sandbox then real customer money and ` +
       `identity data are going to a test system that answers exactly like the live one. ` +
-      `Confirm the production host with the provider. Not refused automatically because a wrong ` +
-      `refusal would stop every customer transacting.`,
+      `Confirm the production host with the provider, then set PROVIDER_ENV=live — which makes ` +
+      `this a hard refusal instead of this warning. Not refused automatically here because a ` +
+      `wrong refusal would stop every customer transacting.`,
     );
   }
 
-  if (isProduction && value.startsWith("http://")) {
+  if (isProduction && !declaredLive && value.startsWith("http://")) {
     console.error(
       `[env] CRITICAL: ${name} is a plaintext http:// URL ("${value}") on a production deployment. ` +
       `Provider credentials and customer identity data travel over this connection unencrypted. ` +
-      `Ask the provider for an https endpoint.`,
+      `Ask the provider for an https endpoint. Setting PROVIDER_ENV=live makes this a hard ` +
+      `refusal instead of this warning.`,
     );
   }
 
@@ -382,8 +438,22 @@ export function providerUrlWarnings(env: NodeJS.ProcessEnv = process.env): strin
       return;
     }
 
-    if (looksLikeSandboxUrl(v)) warnings.push(`${name} points at what looks like a sandbox or local host`);
-    else if (v.startsWith("http://")) warnings.push(`${name} uses plaintext http://`);
+    /*
+     * Under a declared `live`, these are no longer warnings about something that MIGHT be
+     * wrong — `resolveProviderBaseUrl` refuses the call outright. Readiness has to say so,
+     * because the difference between "we are shouting about this" and "no customer can
+     * transact through this provider" is the difference between a note and an outage, and
+     * an operator reading the readiness report is entitled to know which one they have
+     * BEFORE they flip the declaration.
+     */
+    const declaredLive = (env.PROVIDER_ENV ?? "").trim().toLowerCase() === "live";
+    const willRefuse = declaredLive ? " — PROVIDER_ENV=live, so calls are REFUSED" : "";
+
+    if (looksLikeSandboxUrl(v)) {
+      warnings.push(`${name} points at what looks like a sandbox or local host${willRefuse}`);
+    } else if (v.startsWith("http://")) {
+      warnings.push(`${name} uses plaintext http://${willRefuse}`);
+    }
   };
   for (const name of Object.keys(PROVIDER_URL_FALLBACKS)) {
     check(name);
