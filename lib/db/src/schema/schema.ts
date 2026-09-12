@@ -2105,6 +2105,30 @@ export const idempotencyKeys = pgTable("idempotency_keys", {
   state: text("state").notNull().default("in_progress"),
   responseStatus: integer("response_status"),
   responseBody: text("response_body"),
+  /**
+   * What money this key is bound to, once money has actually started moving.
+   *
+   * Null until a handler declares it. Set by `bindMoneyInFlight` at the moment the
+   * customer has been debited or a provider request has been accepted — i.e. the moment
+   * after which re-running the handler would charge them twice.
+   *
+   * ## What it is for
+   *
+   * The `idempotent()` middleware settles from `res.json`, and its `res.on("close")`
+   * fallback used to DELETE the key so a customer was not permanently blocked from
+   * retrying "a payment that never happened". That reasoning is right for a request that
+   * died before doing anything and wrong for one that died after debiting: deleting the
+   * key there is what lets a retry debit and vend a second time.
+   *
+   * The middleware cannot tell those two cases apart on its own — only the handler knows.
+   * This column is that signal, made durable rather than kept in memory, so a hard crash
+   * leaves the same evidence a socket close does.
+   *
+   * Format is `<kind>:<id>` plus any provider reference, e.g.
+   * `bill.airtime:tx=8123 ref=9PA000000000008123`. Free text on purpose: it is read by a
+   * person reconciling an `indeterminate` key against the provider, not parsed.
+   */
+  moneyRef: text("money_ref"),
   createdAt: timestamp("created_at").defaultNow().notNull(),
   settledAt: timestamp("settled_at"),
 }, (t) => ({

@@ -315,6 +315,7 @@ import {
 import {
   withIdempotency,
   idempotent,
+  bindMoneyInFlight,
   readIdempotencyKey,
   fingerprintOf,
   creditNoteTag,
@@ -1937,6 +1938,13 @@ export async function registerRoutes(
         "airtime",
         { enforceLimitsForUserId: userId },
       );
+      /*
+       * The customer is now debited, so from here a retry would charge them twice. Bind
+       * the idempotency key to this transaction: if the connection drops before we answer,
+       * the key is parked for reconciliation instead of released for a retry. See
+       * bindMoneyInFlight.
+       */
+      await bindMoneyInFlight(req, `bill.airtime:tx=${transaction.id}`);
       // ── Deliver via provider (9PSB VAS → Flutterwave fallback) with auto-refund ──
       const [u] = await db.select({ email: users.email, firstName: users.firstName }).from(users).where(eq(users.id, userId));
       const delivery = await bills.deliverBill({
@@ -2282,6 +2290,8 @@ export async function registerRoutes(
         "data",
         { enforceLimitsForUserId: userId },
       );
+      // Debited — a retry past this point would charge twice. See bindMoneyInFlight.
+      await bindMoneyInFlight(req, `bill.data:tx=${transaction.id}`);
       const [u] = await db.select({ email: users.email, firstName: users.firstName, phone: users.phone }).from(users).where(eq(users.id, userId));
       const delivery = await bills.deliverBill({
         kind: "data",
@@ -2375,6 +2385,13 @@ export async function registerRoutes(
       // record separately on the revenue row and the refund amount.
       const elecTotal = koboToNumber(addKobo(toKobo(amount), toKobo(elecConvFee)));
       const { transaction, wallet: updatedWallet } = await storage.debitWallet(wallet.id, elecTotal, desc, "electricity", { enforceLimitsForUserId: userId });
+      /*
+       * Debited — a retry past this point would charge twice. Electricity is the case that
+       * matters most here: 9PSB's own vend settles asynchronously and the prepaid token
+       * arrives by webhook, so a dropped connection mid-vend is entirely ordinary rather
+       * than exceptional. See bindMoneyInFlight.
+       */
+      await bindMoneyInFlight(req, `bill.electricity:tx=${transaction.id}`);
       const [u] = await db.select({ email: users.email, firstName: users.firstName }).from(users).where(eq(users.id, userId));
       const delivery = await bills.deliverBill({
         kind: "electricity",
@@ -4661,6 +4678,8 @@ export async function registerRoutes(
       // record separately on the revenue row and the refund amount.
       const cableTotal = koboToNumber(addKobo(toKobo(amount), toKobo(cableConvFee)));
       const { transaction, wallet: updatedWallet } = await storage.debitWallet(wallet.id, cableTotal, desc, "cable", { enforceLimitsForUserId: userId });
+      // Debited — a retry past this point would charge twice. See bindMoneyInFlight.
+      await bindMoneyInFlight(req, `bill.cable:tx=${transaction.id}`);
       const [u] = await db.select({ email: users.email, firstName: users.firstName }).from(users).where(eq(users.id, userId));
       const delivery = await bills.deliverBill({
         kind: "cable",
