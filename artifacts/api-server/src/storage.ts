@@ -63,6 +63,7 @@ import {
 } from "@workspace/db";
 import { eq, ne, desc, sql, or, and, lt, lte, gte, exists, inArray } from "drizzle-orm";
 import { users, VIRTUAL_ACCOUNT_PROVIDER_PSB, QUARANTINE_STATUS_OPEN } from "@workspace/db";
+import type { QuarantineReason } from "@workspace/db";
 import { isCustomerFundingType, recoverOutstandingCardFees } from "./cards/feeRecovery";
 import { assertNotUnderRecoveryRestriction, recoverObligations } from "./cards/obligations";
 import {
@@ -166,7 +167,7 @@ export interface IStorage {
     eventKind?: string;
     amount: number;
     accountNumber?: string | null;
-    reason: "no_active_account" | "ambiguous_account" | "no_beneficiary" | "pnd_restricted";
+    reason: QuarantineReason;
     senderName?: string | null;
     senderAccountNumber?: string | null;
     senderBank?: string | null;
@@ -1204,7 +1205,7 @@ export class DatabaseStorage implements IStorage {
     /** The PROVIDER-CONFIRMED amount. Never the webhook-stated one. */
     amount: number;
     accountNumber?: string | null;
-    reason: "no_active_account" | "ambiguous_account" | "no_beneficiary" | "pnd_restricted";
+    reason: QuarantineReason;
     senderName?: string | null;
     senderAccountNumber?: string | null;
     senderBank?: string | null;

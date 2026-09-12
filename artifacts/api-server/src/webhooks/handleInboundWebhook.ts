@@ -852,7 +852,29 @@ export async function processInboundEvent(opts: {
 
     const wallet = await storage.getWallet(userId);
     if (!wallet) {
-      console.warn(`${tag} No wallet for user ${userId}`);
+      /*
+       * A known customer with no wallet row, holding provider-confirmed money.
+       *
+       * This used to be a `console.warn` and a release. The release is right — the ref
+       * must be freed so a retry can settle it once the wallet exists — but on its own it
+       * meant a confirmed deposit for an identified customer left no record anywhere. The
+       * only trace was one warning line and a `released:<ts>:<ref>` row whose whole
+       * purpose is to be ignored, so "where is my deposit?" had no answer.
+       *
+       * Held in the same suspense register as every other confirmed-but-unbankable
+       * credit. Releasing it afterwards is a one-line admin action that already exists,
+       * because `resolveQuarantinedCredit` already carries `creditedUserId`.
+       */
+      await holdConfirmedMoney({
+        providerName: provider.name,
+        evt,
+        amount,
+        reason: "wallet_not_found",
+        tag,
+        operatorAction:
+          `Customer ${userId} is identified but has no wallet row, so there is nowhere to ` +
+          "credit this. Provision their wallet, then release this hold to them.",
+      });
       await markLog("failed", "wallet_not_found");
       await markQueue("failed", "wallet not found");
       return;
@@ -980,8 +1002,32 @@ export async function processInboundEvent(opts: {
       if (err?.message === "CAP_EXCEEDED") {
         console.error(
           `${tag} ⛔ CAP BREACH ref=${evt.providerRef} user=${userId} ` +
-            `tierCap=₦${capLimit} netCredit=₦${netCredit} — NOT credited, manual reconciliation required.`,
+            `tierCap=₦${capLimit} netCredit=₦${netCredit} — NOT credited, held for reconciliation.`,
         );
+        /*
+         * Real money, a known owner, and a cap that says it cannot go into their balance.
+         *
+         * Previously released with nothing recorded. The customer's own bank has debited
+         * the sender, 9PSB confirmed the settlement, and from the platform's point of view
+         * the money then ceased to exist — while the customer sees no credit and no
+         * explanation. Both legitimate resolutions (upgrade their tier, or return it to
+         * the sender) require somebody to know the money is sitting there.
+         *
+         * Held on the GROSS confirmed amount rather than `netCredit`: no inbound fee is
+         * taken on money we are not banking, and charging one would have to be reversed
+         * on release.
+         */
+        await holdConfirmedMoney({
+          providerName: provider.name,
+          evt,
+          amount,
+          reason: "cap_exceeded",
+          tag,
+          operatorAction:
+            `Crediting ₦${netCredit} would breach customer ${userId}'s KYC balance cap of ` +
+            `₦${capLimit}. Either upgrade their tier and release this hold, or return the ` +
+            "money to the sender. Do not part-credit it.",
+        });
         await markLog("failed", "cap_exceeded");
         await markQueue("failed", "CAP_EXCEEDED");
         return;
@@ -1014,13 +1060,54 @@ export async function processInboundEvent(opts: {
       throw err;
     }
 
+    /*
+     * ── 8. The fee row, which must not be able to unwind the credit ─────────────
+     *
+     * The wallet is already credited and committed at this point, so this is the one step
+     * in the pipeline whose failure must NOT be treated as a failure of the delivery.
+     *
+     * It used to be unguarded. A throw here — a dropped connection, a constraint — fell to
+     * the outer catch, which records `markLog("failed", "exception")`, and `markLog` on
+     * failure RELEASES the idempotency ref. The provider then retried, the retry found the
+     * credit marker already present, and marked the event `processed`. Net effect: the
+     * customer was correctly credited the NET amount, the platform never recorded the fee
+     * it had already deducted, and nothing anywhere said so. A silent revenue leak that
+     * grows with volume and is invisible in every report.
+     *
+     * So the failure is caught, the delivery still settles as `processed` (which is the
+     * truth — the money landed correctly), and the missing row becomes a critical alert
+     * carrying the exact figures needed to post it by hand.
+     *
+     * Deliberately NOT quarantined: `inbound_credit_quarantine` holds money that has not
+     * reached a customer, and this money has. Putting it there would invite an operator to
+     * credit an already-credited deposit.
+     */
     if (inboundFee > 0) {
-      await storage.recordRevenue(
-        "inbound_fee",
-        inboundFee,
-        evt.providerRef,
-        `Inbound funding fee on ₦${amount} (net credited ₦${netCredit})`,
-      );
+      try {
+        await storage.recordRevenue(
+          "inbound_fee",
+          inboundFee,
+          evt.providerRef,
+          `Inbound funding fee on ₦${amount} (net credited ₦${netCredit})`,
+        );
+      } catch (feeErr: any) {
+        console.error(
+          `${tag} ⛔ Wallet credited but the inbound fee row FAILED for ref=${evt.providerRef}: ` +
+            `${feeErr?.message ?? feeErr}. gross=₦${amount} fee=₦${inboundFee} net=₦${netCredit}. ` +
+            "The customer is correct; platform revenue is understated until this is posted.",
+        );
+        await logSecurityEvent("inbound_fee_unrecorded", {
+          severity: "critical",
+          userId,
+          endpoint: `/api/webhooks/${provider.name}`,
+          details:
+            `Inbound credit ref ${evt.providerRef} was credited correctly to customer ${userId} ` +
+            `(gross ₦${amount}, fee ₦${inboundFee}, net ₦${netCredit}) but the platform_revenue ` +
+            `row could not be written: ${feeErr?.message ?? feeErr}. The customer is NOT affected ` +
+            "and must not be re-credited. Post the missing inbound_fee revenue row of " +
+            `₦${inboundFee} against reference ${evt.providerRef} to bring revenue back in line.`,
+        }).catch(() => {});
+      }
     }
 
     // Payment-source telemetry for reconciliation (Module 4 §4).
@@ -1230,6 +1317,84 @@ async function resolveBeneficiary(
  * refuses a second credit and the whole transaction rolls back. A retry is a no-op, not a second
  * payment.
  */
+/**
+ * Put provider-confirmed money into the suspense register, and say so once.
+ * ─────────────────────────────────────────────────────────────────────────────
+ * The two callers — a known customer with no wallet row, and a credit that would breach
+ * their KYC balance cap — used to be a `console.warn`/`console.error` followed by
+ * releasing the mutex. Releasing is correct: the ref must be free so a retry can settle
+ * it once the wallet exists or the tier is raised. But on its own it meant a confirmed
+ * deposit for an IDENTIFIED customer left no durable record, so the money existed at
+ * 9PSB, existed at the sender's bank, and existed nowhere here.
+ *
+ * ## Why not one helper for all four hold sites
+ *
+ * The unattributable and PND paths keep their own bespoke code. They are genuinely
+ * different: the unattributable one alerts on `held.firstTime` (because the released ref
+ * means the same credit is redelivered repeatedly, and paging on every copy buries the
+ * first), and the PND one raises `pnd_enforced` with its own regulatory wording. Folding
+ * four behaviours into one function with three flags would make the money paths harder to
+ * read, not easier — and these are the paths that most need to be readable.
+ *
+ * ## Alerting
+ *
+ * Gated on `firstTime` for the same reason as the unattributable path. `attempts` comes
+ * off the quarantine row itself, not from memory, so it survives a restart.
+ */
+async function holdConfirmedMoney(opts: {
+  providerName: string;
+  evt: NormalizedInboundEvent;
+  /** The PROVIDER-CONFIRMED gross amount. Never the webhook's figure, never the net. */
+  amount: number;
+  reason: "wallet_not_found" | "cap_exceeded";
+  tag: string;
+  /** What the person reading the alert should actually do about it. */
+  operatorAction: string;
+}): Promise<void> {
+  const { providerName, evt, amount, reason, tag, operatorAction } = opts;
+
+  const held = await storage
+    .quarantineInboundCredit({
+      provider: providerName,
+      providerRef: evt.providerRef,
+      eventKind: evt.kind,
+      amount,
+      accountNumber: evt.accountNumber ?? null,
+      reason,
+      senderName: evt.senderName ?? null,
+      senderAccountNumber: evt.senderAccountNumber ?? null,
+      senderBank: evt.senderBank ?? null,
+    })
+    .catch((qErr: any) => {
+      /*
+       * The hold itself did not persist. Loudest available log and no credit: the ref is
+       * released by the caller either way, so the provider's retry gets another chance to
+       * record it.
+       */
+      console.error(
+        `${tag} ⛔⛔ Could not hold confirmed credit ref=${evt.providerRef} amount=₦${amount} ` +
+          `(${reason}): ${qErr?.message ?? qErr}. THIS MONEY IS UNRECORDED.`,
+      );
+      return null;
+    });
+
+  console.error(
+    `${tag} ⛔ ₦${amount} confirmed for ${evt.accountNumber ?? "unknown account"} (${reason}) — ` +
+      `HELD${held ? ` as quarantine #${held.id}` : " (NOT RECORDED)"}. Nothing was credited.`,
+  );
+
+  if (held?.firstTime) {
+    await logSecurityEvent("inbound_credit_quarantined", {
+      severity: "critical",
+      endpoint: `/api/webhooks/${providerName}`,
+      details:
+        `₦${amount} arrived for account ${evt.accountNumber ?? "unknown"} (ref ${evt.providerRef}, ` +
+        `${reason}) and could not be banked. Held as quarantine #${held.id}. Nothing was ` +
+        `credited. ${operatorAction} Resolve it at GET /api/admin/credit-quarantine.`,
+    }).catch(() => {});
+  }
+}
+
 /**
  * ## Why this reports its outcome now
  *

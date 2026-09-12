@@ -287,6 +287,21 @@ export type SecurityEventType =
    */
   | "transfer_reversal_unmatched"
   /**
+   * A wallet was credited correctly but the inbound fee's `platform_revenue` row was not
+   * written.
+   *
+   * The customer is unaffected and must NOT be re-credited — that is the first thing the
+   * alert says, because the instinct on seeing a money-related critical is to re-run
+   * something. The gap is entirely on the revenue side: the fee was deducted from the
+   * gross before crediting, so the platform has the money and no row saying why.
+   *
+   * Critical despite harming nobody, because it is silent and cumulative. Before this
+   * event existed the failure released the idempotency ref, the provider's retry found the
+   * credit already present and marked the event processed, and the missing revenue was
+   * invisible in every report. Volume turns that into a material understatement.
+   */
+  | "inbound_fee_unrecorded"
+  /**
    * Automatic replay of a stored inbound webhook has given up.
    *
    * Raised exactly once per row, after ten attempts — matching 9PSB's own retry budget
@@ -865,6 +880,7 @@ export const SEVERITY_MAP: Record<SecurityEventType, Severity> = {
   webhook_replay_exhausted: "critical",
   transfer_reversal_unconfirmed: "critical",
   transfer_reversal_unmatched: "critical",
+  inbound_fee_unrecorded: "critical",
   admin_virtual_account_repair: "medium",
   /*
    * Medium. On an installation that runs on ADMIN_USER_ID day to day this fires on

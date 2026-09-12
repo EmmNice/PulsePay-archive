@@ -1965,10 +1965,21 @@ export const inboundCreditQuarantine = pgTable("inbound_credit_quarantine", {
   /** The destination NUBAN the sender paid into — the thing that could not be resolved. */
   accountNumber: text("account_number"),
   /**
-   * Why it could not be attributed. Drives the operator's next step:
+   * Why it could not be banked. Drives the operator's next step:
    *   "no_active_account"  — the NUBAN matches no active current-provider row
    *   "ambiguous_account"  — more than one active row holds it; a human must decide
    *   "no_beneficiary"     — a card credit with no provider-verified beneficiary
+   *   "pnd_restricted"     — the owner is known but under Post No Debit, so it is held
+   *                          rather than commingled with spendable balance
+   *   "wallet_not_found"   — the owner is known and has no wallet row. Provision one,
+   *                          then release this to them.
+   *   "cap_exceeded"       — crediting would breach the owner's KYC balance cap. Either
+   *                          upgrade their tier or return the money to the sender.
+   *
+   * The last three name a KNOWN customer, so they are not strictly "unattributable" —
+   * but they are the same problem operationally (confirmed money that must not enter a
+   * balance yet) and the same register is the right place for them. Splitting them into
+   * a second table would mean two lists to reconcile and one of them getting forgotten.
    */
   reason: text("reason").notNull(),
   /**
@@ -2036,6 +2047,25 @@ export type InboundCreditQuarantine = typeof inboundCreditQuarantine.$inferSelec
 
 /** An unattributable credit still waiting on a human. */
 export const QUARANTINE_STATUS_OPEN = "open" as const;
+
+/**
+ * Every reason confirmed money may be held instead of banked.
+ *
+ * Declared here rather than inline in the storage layer because it is the vocabulary an
+ * operator reads and acts on, and it was previously restated in two separate places in
+ * `storage.ts` — which is how "wallet_not_found" gets added to one signature and not the
+ * other, and the compiler stops helping.
+ *
+ * `reason` is a plain `text` column with no CHECK constraint, so this union is the ONLY
+ * thing keeping the values consistent. Widen it here, never at a call site.
+ */
+export type QuarantineReason =
+  | "no_active_account"
+  | "ambiguous_account"
+  | "no_beneficiary"
+  | "pnd_restricted"
+  | "wallet_not_found"
+  | "cap_exceeded";
 
 // ── Outbound Request Idempotency ──────────────────────────────────────────────
 //
