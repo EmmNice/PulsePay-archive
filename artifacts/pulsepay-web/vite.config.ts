@@ -99,6 +99,95 @@ function shellPlugin(target: AppTarget): Plugin {
   };
 }
 
+/**
+ * Emit Cloudflare Pages deploy config (`_headers`, `_redirects`) into the build output,
+ * for the ADMIN target only.
+ * ─────────────────────────────────────────────────────────────────────────────
+ * ## Why a plugin, and why admin-only
+ *
+ * The admin console is a pure static SPA (no server, no SSR, no functions), so moving it
+ * from Vercel to Cloudflare Pages is entirely a matter of two things Cloudflare reads from
+ * the output directory: an SPA fallback and response headers. Emitting them here — rather
+ * than committing files under `public/` — keeps them out of the CUSTOMER artifact, which
+ * is served by the Express app on Railway and would otherwise carry two inert Cloudflare
+ * files at `/_headers` and `/_redirects`. This is the same pattern `shellPlugin` already
+ * uses for `theme-init.js`: emit the target-specific file, ship only the correct one.
+ *
+ * ## Why the headers are defined here at all
+ *
+ * The customer origin's security headers are set at runtime by `securityHeaders()` in the
+ * API server. The admin origin has no server, so on Vercel its headers came from the
+ * hosting DASHBOARD — invisible to this repository, exactly the kind of unreviewable,
+ * load-bearing config `docs/deployments.md` was written to warn about. Putting them in the
+ * build output makes the admin origin's security posture a reviewed artifact instead of a
+ * dashboard setting nobody can see, and it mirrors the customer app's production CSP so the
+ * two do not drift.
+ *
+ * `vercel.json` is UNAFFECTED and stays in place: these files coexist so a cutover can be
+ * rolled back. Vercel does not read `_headers`/`_redirects`, and they are not emitted into
+ * the customer build, so nothing else changes until DNS is pointed at Cloudflare.
+ */
+function cloudflarePagesPlugin(target: AppTarget): Plugin {
+  // The customer production Content-Security-Policy, verbatim from the API server's
+  // buildCsp(), so the admin origin is no weaker than the customer origin. connect-src
+  // includes https: which permits the cross-origin call to the Railway API — the admin
+  // app is cross-origin to the API by design (see docs/deployments.md).
+  const csp = [
+    `default-src 'self'`,
+    `script-src 'self'`,
+    `style-src 'self' 'unsafe-inline' https://fonts.googleapis.com`,
+    `font-src 'self' https://fonts.gstatic.com`,
+    `img-src 'self' data: https:`,
+    `connect-src 'self' https:`,
+    `frame-ancestors 'none'`,
+    `object-src 'none'`,
+    `base-uri 'self'`,
+    `form-action 'self'`,
+    `upgrade-insecure-requests`,
+  ].join("; ");
+
+  const headers = [
+    // Content-hashed assets never change under one URL, so cache them for a year.
+    "/assets/*",
+    "  Cache-Control: public, max-age=31536000, immutable",
+    "",
+    // index.html and theme-init.js keep STABLE urls whose content changes every deploy, so
+    // they must never be cached — a stale index.html points at chunk hashes that no longer
+    // exist. theme-init.js is emitted with a fixed name (not content-hashed) for exactly the
+    // reason shellPlugin documents, so it belongs here and NOT with the immutable assets.
+    "/index.html",
+    "  Cache-Control: no-cache, no-store, must-revalidate",
+    "",
+    "/theme-init.js",
+    "  Cache-Control: no-cache, no-store, must-revalidate",
+    "",
+    // The security headers the customer origin sets at runtime, applied here to every
+    // response so the admin origin does not depend on a hosting dashboard for them.
+    "/*",
+    `  Content-Security-Policy: ${csp}`,
+    "  X-Content-Type-Options: nosniff",
+    "  X-Frame-Options: DENY",
+    "  Referrer-Policy: strict-origin-when-cross-origin",
+    "  Permissions-Policy: geolocation=(), microphone=(), camera=(), payment=()",
+    "  Strict-Transport-Security: max-age=63072000; includeSubDomains; preload",
+    "",
+  ].join("\n");
+
+  // SPA fallback. Cloudflare Pages serves a real static file when one exists and only
+  // falls through to this for unmatched paths, so it cannot shadow /assets/* or
+  // /theme-init.js — no negative lookahead is needed, unlike the Vercel rewrite.
+  const redirects = "/*    /index.html    200\n";
+
+  return {
+    name: "pulsepay-cloudflare-pages",
+    generateBundle() {
+      if (target !== "admin") return;
+      this.emitFile({ type: "asset", fileName: "_headers", source: headers });
+      this.emitFile({ type: "asset", fileName: "_redirects", source: redirects });
+    },
+  };
+}
+
 /*
  * The two aliases that make the separation an property of the artifact rather than
  * of control flow.
@@ -141,7 +230,7 @@ export default defineConfig({
     // substitution, so an unquoted value would be spliced in as an identifier.
     __PULSEPAY_BUILD__: JSON.stringify(buildId),
   },
-  plugins: [react(), shellPlugin(appTarget)],
+  plugins: [react(), shellPlugin(appTarget), cloudflarePagesPlugin(appTarget)],
   css: {
     postcss: {
       plugins: [tailwindcss, autoprefixer],

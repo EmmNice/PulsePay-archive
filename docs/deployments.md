@@ -10,6 +10,12 @@ dashboard.
 | `pulsepay.com.ng` | Railway | Customer app **and** the API | `customer` | `railway.toml` |
 | `admin.pulsepay.com.ng` | Vercel | Admin console (static) | `admin` | `vercel.json` |
 
+> A migration of the admin console to **Cloudflare Pages** is prepared and documented in
+> `docs/cloudflare-admin-migration.md`. The build now emits `_headers` and `_redirects` for
+> the admin target so Cloudflare has everything it needs; `vercel.json` is deliberately kept
+> so both platforms work during cutover. This table stays "Vercel" until DNS is actually
+> switched, and must be updated in the same commit that removes `vercel.json`.
+
 ## Two applications, two bundles
 
 `APP_TARGET` selects an **entry point**, not a runtime branch:
