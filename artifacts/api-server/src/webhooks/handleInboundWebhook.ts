@@ -36,6 +36,7 @@ import { logSecurityEvent, getClientIp } from "../securityTelemetry";
 import { balanceCapForWallet } from "../limits";
 import { parsePsbUpgradedTier } from "../psb-format";
 import { billKindFromReference, transactionIdFromBillReference } from "../psb-bills";
+import { encodeQueuePayload, meterTokenFingerprint } from "./webhookQueuePayload";
 // Statically imported, unlike email/sms below: `notifyUser` pulls in only the two Drizzle tables it
 // writes, so there is no heavy transport client to defer, and it is on the hot path of every credit.
 import { notifyUser } from "../notifications/notifyUser";
@@ -293,31 +294,76 @@ export async function handleInboundWebhook(
       webhookLogId = reclaimed;
     }
 
-    // Durable payload queue for replay if inline processing dies.
+    /*
+     * ── THE REPLAY RECORD, AND WHY ITS FAILURE IS FATAL ────────────────────
+     *
+     * Written BEFORE the ack, and a failure to write it now refuses the delivery
+     * instead of continuing.
+     *
+     * This used to be wrapped in a bare catch marked "non-fatal". It was not
+     * non-fatal. The row is the only artifact that survives the process dying between
+     * the ack below and the end of `processInboundEvent`, and in that window the
+     * provider has already been told "delivered and understood" — so 9PSB will not
+     * redeliver, and `reclaimAbandonedMutex` never sees the second attempt it needs in
+     * order to recover. With the insert silently skipped, a settlement could leave the
+     * sender's account and leave no trace on our side at all.
+     *
+     * Answering 500 here is the safe direction: nothing has been credited, the mutex
+     * ref is released, and 9PSB retries (10 attempts, WaaS v3.1 §9). A delivery
+     * refused while our database is unwell costs us a retry. A delivery accepted
+     * without a durable record can cost a customer their deposit.
+     *
+     * `encodeQueuePayload` can also throw by design — it encrypts the sensitive
+     * section and `KYC_ENCRYPTION_KEY` is mandatory in production. That lands here
+     * too, which is correct: a meter token we cannot encrypt must not be stored, and
+     * must not be dropped either. The provider keeps it alive in their retry queue.
+     */
     let queueItemId: number | null = null;
     try {
       const [q] = await db
         .insert(webhookQueue)
         .values({
           provider: provider.name,
-          // Only the fields reconciliation actually needs. This stored the entire
-          // raw provider body, which for a bank credit is the sender's full name,
-          // account number and bank — third-party PII, retained indefinitely, for
-          // a row nothing reads. The provider reference is enough to re-query the
-          // provider for anything else.
-          payload: JSON.stringify({
-            ref: evt.providerRef,
-            kind: evt.kind,
-            amount: evt.amount ?? null,
-            accountNumber: evt.accountNumber ?? null,
-          }),
+          // Replay-sufficient, with the sensitive fields encrypted at rest. See
+          // webhookQueuePayload.ts for exactly what is and is not kept in the clear.
+          payload: encodeQueuePayload(evt),
           headers: JSON.stringify({ auth: "[redacted]" }),
           status: "processing",
         })
         .returning({ id: webhookQueue.id });
       queueItemId = q?.id ?? null;
-    } catch {
-      /* non-fatal */
+      if (!queueItemId) throw new Error("webhook_queue insert returned no id");
+    } catch (queueErr: any) {
+      console.error(
+        `${tag} ⛔ Could not write the durable replay record for ref=${evt.providerRef}: ` +
+          `${queueErr?.message ?? queueErr}. Refusing to ack — nothing was credited and the ` +
+          "provider will retry.",
+      );
+      await markReceipt("queue_unavailable");
+      // Release the mutex so the provider's retry is not answered "duplicate, success".
+      if (webhookLogId) {
+        await db
+          .update(webhookLogs)
+          .set({
+            status: "failed",
+            eventRef: `released:${Date.now()}:${evt.providerRef}`,
+            eventType: `${evt.kind}:queue_unavailable`.slice(0, 120),
+          })
+          .where(eq(webhookLogs.id, webhookLogId))
+          .catch(() => {});
+      }
+      await logSecurityEvent("webhook_queue_unavailable", {
+        severity: "critical",
+        endpoint: `/api/webhooks/${provider.name}`,
+        details:
+          `${provider.name} delivered ${evt.kind} ref=${evt.providerRef} but the durable replay ` +
+          `record could not be written (${queueErr?.message ?? queueErr}). The delivery was ` +
+          "REFUSED with 500 so the provider retries. Nothing was credited.",
+      }).catch(() => {});
+      if (!res.headersSent) {
+        res.status(500).json({ success: false, message: "Temporarily unable to process" });
+      }
+      return;
     }
 
     /**
@@ -376,481 +422,535 @@ export async function handleInboundWebhook(
     };
 
     // ── 4. Ack immediately, in the provider's required shape ────────────────
+    //
+    // Everything durable has already happened by this point: the receipt row, the
+    // idempotency mutex, and the replay record. That ordering is the whole safety
+    // property — see the queue insert above. Acking here is now a statement we can
+    // stand behind ("we have this, and we can finish it without you") rather than a
+    // promise made before anything was written down.
     res.status(200).json(provider.ack(evt));
 
-    // ── 5+ Async: confirm, then credit ─────────────────────────────────────
-    setImmediate(async () => {
-      try {
-        /*
-         * ── VAS METER TOKEN — NO MONEY MOVES HERE ────────────────────────────
-         *
-         * FIRST in this block, and it returns, so a token notification can never reach `confirm()` or
-         * any credit path below. That ordering is the safety property: this is a notification about a
-         * vend WE initiated and have ALREADY debited, not an inbound payment, and the crediting
-         * pipeline below exists to turn provider notifications into money.
-         *
-         * It also does not touch `status`. The reconciler owns whether that vend succeeded, and it
-         * decides on an authenticated server-to-server requery — not on an inbound callback. A token
-         * arriving is strong evidence the vend landed, but "strong evidence" is precisely what this
-         * codebase has learned not to settle money on: 9PSB's callbacks carry no signature, only a
-         * shared Basic Auth credential, so a leaked credential must not be able to mark vends complete.
-         *
-         * What it does is the one thing only it can do: record the token. `billspayment/status` returns
-         * no token at all, so for an electricity vend that did not answer synchronously this webhook is
-         * the ONLY route by which the customer's token can reach us.
-         */
-        if (evt.kind === "meter_token") {
-          await applyMeterToken(evt, tag, markLog, markQueue);
-          return;
-        }
-
-        // Account-upgrade notifications move no money.
-        if (evt.kind === "account_upgrade") {
-          const confirmation = await provider.confirm(evt).catch(() => null);
-          if (!confirmation?.confirmed) {
-            console.warn(`${tag} Upgrade not confirmed for ${evt.accountNumber} — ignoring`);
-            await markLog("skipped");
-            await markQueue("done");
-            return;
-          }
-          /*
-           * The webhook body announced a final outcome, but 9PSB's own status API
-           * still reports the review as open.
-           *
-           * The status API stays authoritative — a signature proves the caller, not
-           * the content, and trusting the body here would undo the control that
-           * stopped Tier 2 being granted on an unreviewed upgrade. But taking the
-           * conservative value and marking the delivery "processed" would strand the
-           * customer: 9PSB send one notification per outcome, nothing polls
-           * `upgrade_status` on a schedule, and the customer's own screen reads
-           * "still reviewing" — so an approval lost to a read-after-write lag would
-           * never be noticed by anyone.
-           *
-           * So no tier is granted, and the disagreement is made loud instead: an
-           * alerting security event, and a FAILED queue row so it lands in the admin
-           * dead-letter view rather than looking successfully handled.
-           *
-           * Marking the log FAILED also releases the idempotency key — `markLog`
-           * suffixes `event_ref` with `released:<ts>:` precisely so a retry is not
-           * deduped against a delivery that did not complete. 9PSB retry aggressively,
-           * so if this really was a lag, their next attempt finds the status API caught
-           * up and promotes the customer on its own. That is the recovery path, and it
-           * only exists because this is recorded as failed rather than processed.
-           */
-          const bodyStatus = evt.upgradeStatus;
-          const apiStatus = confirmation.upgradeStatus ?? bodyStatus;
-          if (isTerminalUpgradeOutcome(bodyStatus) && !isTerminalUpgradeOutcome(apiStatus)) {
-            console.error(
-              `${tag} Upgrade disagreement for ${evt.accountNumber}: webhook said ` +
-                `"${bodyStatus}" but upgrade_status said "${apiStatus}". No tier granted.`,
-            );
-            await logSecurityEvent("kyc_upgrade_status_disagreement", {
-              userId: evt.accountNumber ? await userIdForAccount(evt.accountNumber) : null,
-              endpoint: "webhook:9psb:account-upgrade",
-              details:
-                `9PSB's §9b webhook reported "${bodyStatus}" for account ${evt.accountNumber}, ` +
-                `but their upgrade_status API reported "${apiStatus}". The status API is treated ` +
-                `as authoritative, so NO tier was granted. If the webhook was right, this ` +
-                `customer is approved at 9PSB and still on their old tier — re-check ` +
-                `upgrade_status for this account and apply the outcome manually. Likely a ` +
-                `read-after-write lag between their notification and their status API.`,
-            });
-            await markLog("failed", "upgrade status disagreement");
-            await markQueue("failed", "upgrade status disagreement");
-            return;
-          }
-
-          // Prefer the status the provider's status API reported over the
-          // unverified webhook body.
-          await applyAccountUpgrade({ ...evt, upgradeStatus: apiStatus }, tag);
-          await markLog("processed");
-          await markQueue("done");
-          return;
-        }
-
-        // Reversal of an outbound payout — never credits a wallet here.
-        if (evt.kind === "reversal") {
-          await applyPayoutReversal(evt, tag);
-          await markLog("processed");
-          await markQueue("done");
-          return;
-        }
-
-        // ── 5. Mandatory server-to-server confirmation ──────────────────────
-        let confirmation;
-        try {
-          confirmation = await provider.confirm(evt);
-        } catch (err: any) {
-          // INDETERMINATE — never credit on an unconfirmed event.
-          console.error(
-            `${tag} Confirmation FAILED for ${evt.providerRef} — wallet NOT credited. ` +
-              `Manual reconciliation required.\n${err?.stack ?? err?.message}`,
-          );
-          await markLog("failed", "confirm_failed");
-          await markQueue("failed", err?.message);
-          return;
-        }
-
-        if (!confirmation.confirmed) {
-          console.warn(
-            `${tag} Provider did not confirm ${evt.providerRef} (${confirmation.message ?? "no reason"}) — NOT credited.`,
-          );
-          await markLog("skipped");
-          await markQueue("done");
-          return;
-        }
-
-        /*
-         * ── 6. Zero-trust amount: only the PROVIDER's number may be credited ──
-         *
-         * This was `confirmation.amount ?? evt.amount`, and the `??` was the whole
-         * problem. The file header promises "the provider-stated amount wins over
-         * the webhook-stated amount", but the fallback meant the webhook's amount
-         * won whenever the provider's confirmation did not carry one — which is
-         * precisely the case where we know least.
-         *
-         * That mattered because 9PSB's `confirm()` derived `confirmed` from the
-         * response ENVELOPE alone and pulled the amount out of three optional keys.
-         * A success envelope with an empty `data`, or with the amount under a key
-         * we do not read, produced `confirmed: true` and `amount: undefined` — and
-         * then this line credited a number that came from the request body. 9PSB's
-         * webhook auth is Basic Auth with a credential we choose, so anyone holding
-         * it could have named the amount.
-         *
-         * `amountsDiffer` also hid it: it returned false when either side was
-         * missing, so no mismatch warning fired on exactly this path.
-         *
-         * There is no fallback now. An inflow we cannot independently price is
-         * recorded as failed and left for reconciliation, which is recoverable.
-         * Crediting an attacker-chosen amount is not.
-         */
-        const authoritativeAmount = confirmation.amount;
-        if (!authoritativeAmount) {
-          console.error(
-            `${tag} Provider confirmed ${evt.providerRef} but returned no amount — NOT credited. ` +
-              `The webhook said ₦${evt.amount ?? "nothing"}; that is not authority to credit. ` +
-              `Manual reconciliation required.`,
-          );
-          await markLog("failed", "no_confirmed_amount");
-          await markQueue("failed", "provider confirmed without an amount");
-          return;
-        }
-        if (amountsDiffer(confirmation.amount, evt.amount)) {
-          console.warn(
-            `${tag} ⚠ AMOUNT MISMATCH ref=${evt.providerRef} ` +
-              `webhook=₦${evt.amount ?? "none"} confirmed=₦${confirmation.amount} — crediting CONFIRMED amount.`,
-          );
-        }
-
-        let amount: number;
-        try {
-          amount = toKobo(authoritativeAmount) / 100;
-        } catch {
-          console.error(`${tag} Unparseable amount "${authoritativeAmount}" — NOT credited.`);
-          await markLog("failed", "unparseable_amount");
-          await markQueue("failed", "unparseable amount");
-          return;
-        }
-        if (!(amount > 0)) {
-          await markLog("skipped");
-          await markQueue("done");
-          return;
-        }
-
-        // ── Resolve the owning user ────────────────────────────────────────
-        const attribution = await resolveBeneficiary(evt, tag, confirmation);
-        if (attribution.reason) {
-          /*
-           * Real money that belongs to somebody, and we cannot say who.
-           *
-           * This used to end here: mark the log `failed` with the reason
-           * "unattributable", mark the queue failed, return. The amount was confirmed by
-           * the provider, so it had genuinely left the sender's account — and from the
-           * platform's point of view it then ceased to exist. Nothing listed it, nobody
-           * was told, and the only trace was a log line plus a `released:<ts>:<ref>` row
-           * whose purpose is to be ignored. A customer asking "where is my deposit?"
-           * could not be answered.
-           *
-           * It now goes to the suspense account: a queryable row with the confirmed
-           * amount, the destination number, the sender's details and the specific reason
-           * it could not be attributed. Still not credited — that decision stays with a
-           * human — but no longer lost.
-           */
-          const held = await storage
-            .quarantineInboundCredit({
-              provider: provider.name,
-              providerRef: evt.providerRef,
-              eventKind: evt.kind,
-              // The provider-confirmed figure, which is the only one with authority.
-              amount,
-              accountNumber: evt.accountNumber ?? null,
-              reason: attribution.reason,
-              senderName: evt.senderName ?? null,
-              senderAccountNumber: evt.senderAccountNumber ?? null,
-              senderBank: evt.senderBank ?? null,
-            })
-            .catch((qErr: any) => {
-              /*
-               * Quarantining failed. Do NOT let that be silent and do NOT credit
-               * anything: log at the highest volume available and still release the ref
-               * so the provider's retry gets another chance to record it.
-               */
-              console.error(
-                `${tag} ⛔⛔ Could not quarantine unattributable credit ref=${evt.providerRef} ` +
-                  `amount=₦${amount}: ${qErr?.message ?? qErr}. THIS MONEY IS UNRECORDED.`,
-              );
-              return null;
-            });
-
-          console.error(
-            `${tag} ⛔ Could not attribute ${evt.providerRef} (₦${amount}) to a user ` +
-              `(${attribution.reason}) — HELD in quarantine${held ? ` #${held.id}` : ""} for manual ` +
-              "reconciliation. Nothing was credited.",
-          );
-
-          /*
-           * Alert on the first quarantine only.
-           *
-           * `markLog("failed")` releases the mutex ref on purpose, so the provider keeps
-           * retrying and this same credit arrives repeatedly for as long as it stays
-           * stuck. Paging on every redelivery would bury the alert that matters under
-           * copies of itself, so `firstTime` — which comes from the quarantine row's own
-           * attempt counter, not from anything in memory — gates it.
-           */
-          if (held?.firstTime) {
-            await logSecurityEvent("inbound_credit_quarantined", {
-              severity: "critical",
-              endpoint: `/api/webhooks/${provider.name}`,
-              details:
-                `₦${amount} arrived for account ${evt.accountNumber ?? "unknown"} ` +
-                `(ref ${evt.providerRef}, ${attribution.reason}) and could not be attributed to ` +
-                `exactly one customer. Held as quarantine #${held.id}. Nothing was credited — ` +
-                "resolve it at GET /api/admin/credit-quarantine.",
-            }).catch(() => {});
-          }
-
-          await markLog("failed", attribution.reason);
-          await markQueue("failed", `quarantined: ${attribution.reason}`);
-          return;
-        }
-        const userId = attribution.userId;
-
-        // Second idempotency layer, genuinely shared with the card
-        // redirect-callback path now that both derive the marker from
-        // creditNoteTag(). This previously built the tag inline as
-        // `<provider>_ref:<ref>` while the redirect path wrote `card_ref:<ref>`,
-        // so the two never matched and a card funding confirmed by the browser
-        // was credited a second time when the webhook arrived.
-        const noteTag = creditNoteTag({
-          kind: evt.kind,
-          provider: provider.name,
-          reference: evt.providerRef,
-        });
-        const already = await db
-          .select({ id: transactions.id })
-          .from(transactions)
-          .where(eq(transactions.note, noteTag))
-          .limit(1);
-        if (already.length) {
-          console.log(`${tag} Already credited via another path — ref ${evt.providerRef}`);
-          await markLog("processed");
-          await markQueue("done");
-          return;
-        }
-
-        const wallet = await storage.getWallet(userId);
-        if (!wallet) {
-          console.warn(`${tag} No wallet for user ${userId}`);
-          await markLog("failed", "wallet_not_found");
-          await markQueue("failed", "wallet not found");
-          return;
-        }
-
-        // Module 1: inbound funding fee (0 unless an admin enables it).
-        const inboundFee = await computeInboundFee(amount);
-        // Integer kobo. `(amount - fee).toFixed(2)` in floats can land a kobo away
-        // from the figure the fee was recorded as, so the credit and the revenue row
-        // would not reconcile against the gross.
-        const netCredit = koboToNumber(subKobo(toKobo(amount), toKobo(inboundFee)));
-
-        /*
-         * ── 6b. Post No Debit: hold the credit instead of banking it ────────
-         *
-         * PND means "may receive but may not pay out", so crediting a restricted wallet
-         * would be defensible — the money would simply be frozen there by the outbound
-         * block. The brief asks for it to be held instead, and that is the right call for
-         * a reason worth writing down: once money is in the spendable balance it is
-         * commingled. A subsequent lawful payout, a card auto-debit, or a maintenance fee
-         * would draw against funds that may have to be returned to the sender, and
-         * unpicking which naira belonged to whom after the fact is exactly the problem
-         * an escrow register exists to prevent.
-         *
-         * Reuses `inbound_credit_quarantine`, the existing suspense register, rather than
-         * inventing a second one. Its UNIQUE (provider, provider_ref) already makes a
-         * redelivery idempotent, and its resolve path already carries `creditedUserId` —
-         * so releasing held money to the customer once PND is lifted is an action that
-         * already exists rather than one this change has to invent.
-         *
-         * Placed AFTER attribution and the duplicate-credit check, so a held row always
-         * names a known customer, and BEFORE the fee and the cap — neither of which should
-         * be assessed against money we are not banking.
-         */
-        const [pndUser] = await db
-          .select({ pndRestrictedAt: users.pndRestrictedAt })
-          .from(users)
-          .where(eq(users.id, userId));
-
-        if (pndUser?.pndRestrictedAt) {
-          const held = await storage
-            .quarantineInboundCredit({
-              provider: provider.name,
-              providerRef: evt.providerRef,
-              eventKind: evt.kind,
-              // The provider-confirmed GROSS amount. No inbound fee is taken on money we
-              // are not crediting — charging a fee to hold someone's own funds would be
-              // indefensible, and it would also have to be reversed on release.
-              amount,
-              accountNumber: evt.accountNumber ?? null,
-              reason: "pnd_restricted",
-              senderName: evt.senderName ?? null,
-              senderAccountNumber: evt.senderAccountNumber ?? null,
-              senderBank: evt.senderBank ?? null,
-            })
-            .catch((err: any) => {
-              console.error(
-                `${tag} ⛔ PND hold could NOT be recorded for ref=${evt.providerRef} user=${userId}: ` +
-                  `${err?.message ?? err}`,
-              );
-              return null;
-            });
-
-          if (!held) {
-            /*
-             * The escrow row did not persist, so there is no durable record of this money.
-             *
-             * Released rather than marked skipped, deliberately. `markLog("skipped")` keeps
-             * the ref locked and a provider redelivery is then answered "duplicate,
-             * success" — which is only safe when we HAVE recorded the money somewhere.
-             * With no quarantine row that would drop a real deposit silently, so the ref
-             * is freed and the provider's retry gets another chance to record it.
-             */
-            await markLog("failed", "pnd_hold_unrecorded");
-            await markQueue("failed", "PND hold could not be recorded");
-            return;
-          }
-
-          await logSecurityEvent("pnd_enforced", {
-            userId,
-            details:
-              `Inbound ${evt.kind} of ₦${amount} held in escrow (quarantine #${held.id}) — ` +
-              `account is under Post No Debit`,
-          }).catch(() => {});
-
-          /*
-           * Terminal: `skipped`, not `failed`.
-           *
-           * The money is durably recorded in the escrow register, so there is nothing to
-           * retry and the ref stays locked — a redelivery is correctly answered as a
-           * duplicate. This is the opposite choice from the unattributable-credit branch
-           * above, which releases the ref precisely because it wants the provider to try
-           * again.
-           */
-          console.warn(
-            `${tag} ⏸ PND HOLD ref=${evt.providerRef} user=${userId} amount=₦${amount} ` +
-              `→ escrow #${held.id}, NOT credited.`,
-          );
-          await markLog("skipped", "pnd_held");
-          await markQueue("done", `held in escrow #${held.id} — account under PND`);
-          return;
-        }
-
-        // ── 7. Credit once, under lock, with the balance cap enforced ──────
-        /*
-         * Grant-aware, via the shared helper. This is the main inbound-transfer credit path, and it
-         * used `balanceCapFor(kycTier)` — the tier cap alone, which ignores an approved Ultimate
-         * customer's `premium_vip_balance_uncapped`. So a customer told (in the app and by email)
-         * that they have no maximum balance would still have an inbound credit rejected at
-         * `TIER_LIMITS[3].balanceCap`. `balanceCapForWallet` selects the grant columns itself, so
-         * this now resolves the same cap the debit path and the internal-transfer recipient leg do.
-         */
-        const capLimit = await balanceCapForWallet(db, wallet.id);
-
-        let updated;
-        try {
-          updated = await storage.creditWallet(
-            wallet.id,
-            netCredit,
-            noteTag,
-            evt.kind === "card_credit" ? "card_funding" : "funding",
-            { gatewayReference: evt.providerRef, capLimit },
-          );
-        } catch (err: any) {
-          if (err?.message === "CAP_EXCEEDED") {
-            console.error(
-              `${tag} ⛔ CAP BREACH ref=${evt.providerRef} user=${userId} ` +
-                `tierCap=₦${capLimit} netCredit=₦${netCredit} — NOT credited, manual reconciliation required.`,
-            );
-            await markLog("failed", "cap_exceeded");
-            await markQueue("failed", "CAP_EXCEEDED");
-            return;
-          }
-          /*
-           * The credit-marker unique index refused the insert, which means this deposit
-           * was ALREADY credited — by the card redirect-callback path, or by a
-           * concurrent delivery of this same event that got there first.
-           *
-           * That is success, and treating it as one is not a nicety. The `already` SELECT
-           * above is a read, so it cannot exclude a concurrent writer; the index is what
-           * actually decides. Before this branch, losing that race threw, fell to the
-           * outer handler, and was recorded as `markLog("failed", "exception")` — which
-           * RELEASES the mutex ref. The provider then retried, raced again, failed again,
-           * and released again: an unbounded retry loop against a deposit that had been
-           * correctly credited all along, with each pass writing a fresh alarming log
-           * line about money that was never at risk.
-           *
-           * Marked `processed` so the ref stays locked and the loop ends.
-           */
-          if (isDuplicateCreditMarker(err)) {
-            console.log(
-              `${tag} Credit marker already present for ref=${evt.providerRef} — another path ` +
-                "credited it first. Treating as processed; no second credit.",
-            );
-            await markLog("processed");
-            await markQueue("done");
-            return;
-          }
-          throw err;
-        }
-
-        if (inboundFee > 0) {
-          await storage.recordRevenue(
-            "inbound_fee",
-            inboundFee,
-            evt.providerRef,
-            `Inbound funding fee on ₦${amount} (net credited ₦${netCredit})`,
-          );
-        }
-
-        // Payment-source telemetry for reconciliation (Module 4 §4).
-        console.log(
-          `${tag} 💰 ref=${evt.providerRef} user=${userId} sender="${evt.senderName ?? "?"}" ` +
-            `senderAcct=${evt.senderAccountNumber ?? "?"} senderBank=${evt.senderBank ?? "?"} ` +
-            `credited=₦${netCredit}`,
-        );
-        await markLog("processed");
-        await markQueue("done");
-
-        await notifyCredit(userId, netCredit, evt, updated).catch(() => {});
-      } catch (err: any) {
-        console.error(`${tag} Async processing error:`, err?.stack ?? err?.message);
-        await markLog("failed", "exception");
-        await markQueue("failed", err?.message);
-      }
+    // ── 5+ Async: confirm, then credit ──────────────────────────────
+    //
+    // Still fire-and-forget, because the provider must not wait on a wallet lock. The
+    // difference is that dying in here is now recoverable: the queue row stays
+    // `processing`, `replayInboundWebhookQueue` finds it once it is older than the
+    // orphan window, and re-drives this same function against a fresh provider
+    // confirmation.
+    setImmediate(() => {
+      void processInboundEvent({ provider, evt, tag, markLog, markQueue });
     });
   } catch (err: any) {
     console.error(`${tag} Sync error:`, err?.stack ?? err?.message);
     // Ack anyway so the provider does not retry-storm a bug on our side.
     if (!res.headersSent) res.status(200).json(provider.ack());
+  }
+}
+
+/**
+ * The post-ack money pipeline, as a function both the live delivery and the
+ * replayer call.
+ * ───────────────────────────────────────────────────────────────────────────────
+ * WHY THIS IS NOT INLINE ANY MORE
+ *
+ * This was the body of a `setImmediate` closure inside `handleInboundWebhook`, which
+ * meant it could only ever run for a request that was in flight. A crash between the
+ * 200 ack and the end of this work therefore had no second attempt: the provider had
+ * been told "understood" and would not redeliver, and there was no other caller that
+ * could pick the event up.
+ *
+ * Lifting it out changes nothing about the order of operations — confirm, then price
+ * from the PROVIDER'S figure, then attribute, then credit once under the wallet lock
+ * — and adds one caller: `replayInboundWebhookQueue`.
+ *
+ * ── THE INVARIANT THAT MAKES REPLAY SAFE ─────────────────────────────
+ *
+ * Replay is safe ONLY because this function re-establishes every financial fact from
+ * the provider on every single run. `provider.confirm(evt)` is called here, not by
+ * the caller, so there is no code path — live or replayed — that can credit from a
+ * stored amount. A replayed event whose confirmation now fails is not credited,
+ * exactly as a live one would not be.
+ *
+ * The second guard is idempotency, which was already here and is unchanged: the
+ * `creditNoteTag` lookup, the unique credit marker that `isDuplicateCreditMarker`
+ * catches, and `creditWallet`'s own conditional update. Those are what make running
+ * this twice for one reference a no-op rather than a double credit, and they are the
+ * reason a replayer can be pointed at a row without knowing whether the original
+ * attempt got as far as the credit.
+ */
+export async function processInboundEvent(opts: {
+  provider: InboundWebhookProvider;
+  evt: NormalizedInboundEvent;
+  tag: string;
+  markLog: (status: "processed" | "failed" | "skipped", reason?: string) => Promise<void>;
+  markQueue: (status: "done" | "failed", error?: string) => Promise<void>;
+}): Promise<void> {
+  const { provider, evt, tag, markLog, markQueue } = opts;
+  try {
+    /*
+     * ── VAS METER TOKEN — NO MONEY MOVES HERE ────────────────────────────
+     *
+     * FIRST in this block, and it returns, so a token notification can never reach `confirm()` or
+     * any credit path below. That ordering is the safety property: this is a notification about a
+     * vend WE initiated and have ALREADY debited, not an inbound payment, and the crediting
+     * pipeline below exists to turn provider notifications into money.
+     *
+     * It also does not touch `status`. The reconciler owns whether that vend succeeded, and it
+     * decides on an authenticated server-to-server requery — not on an inbound callback. A token
+     * arriving is strong evidence the vend landed, but "strong evidence" is precisely what this
+     * codebase has learned not to settle money on: 9PSB's callbacks carry no signature, only a
+     * shared Basic Auth credential, so a leaked credential must not be able to mark vends complete.
+     *
+     * What it does is the one thing only it can do: record the token. `billspayment/status` returns
+     * no token at all, so for an electricity vend that did not answer synchronously this webhook is
+     * the ONLY route by which the customer's token can reach us.
+     */
+    if (evt.kind === "meter_token") {
+      await applyMeterToken(evt, tag, markLog, markQueue);
+      return;
+    }
+
+    // Account-upgrade notifications move no money.
+    if (evt.kind === "account_upgrade") {
+      const confirmation = await provider.confirm(evt).catch(() => null);
+      if (!confirmation?.confirmed) {
+        console.warn(`${tag} Upgrade not confirmed for ${evt.accountNumber} — ignoring`);
+        await markLog("skipped");
+        await markQueue("done");
+        return;
+      }
+      /*
+       * The webhook body announced a final outcome, but 9PSB's own status API
+       * still reports the review as open.
+       *
+       * The status API stays authoritative — a signature proves the caller, not
+       * the content, and trusting the body here would undo the control that
+       * stopped Tier 2 being granted on an unreviewed upgrade. But taking the
+       * conservative value and marking the delivery "processed" would strand the
+       * customer: 9PSB send one notification per outcome, nothing polls
+       * `upgrade_status` on a schedule, and the customer's own screen reads
+       * "still reviewing" — so an approval lost to a read-after-write lag would
+       * never be noticed by anyone.
+       *
+       * So no tier is granted, and the disagreement is made loud instead: an
+       * alerting security event, and a FAILED queue row so it lands in the admin
+       * dead-letter view rather than looking successfully handled.
+       *
+       * Marking the log FAILED also releases the idempotency key — `markLog`
+       * suffixes `event_ref` with `released:<ts>:` precisely so a retry is not
+       * deduped against a delivery that did not complete. 9PSB retry aggressively,
+       * so if this really was a lag, their next attempt finds the status API caught
+       * up and promotes the customer on its own. That is the recovery path, and it
+       * only exists because this is recorded as failed rather than processed.
+       */
+      const bodyStatus = evt.upgradeStatus;
+      const apiStatus = confirmation.upgradeStatus ?? bodyStatus;
+      if (isTerminalUpgradeOutcome(bodyStatus) && !isTerminalUpgradeOutcome(apiStatus)) {
+        console.error(
+          `${tag} Upgrade disagreement for ${evt.accountNumber}: webhook said ` +
+            `"${bodyStatus}" but upgrade_status said "${apiStatus}". No tier granted.`,
+        );
+        await logSecurityEvent("kyc_upgrade_status_disagreement", {
+          userId: evt.accountNumber ? await userIdForAccount(evt.accountNumber) : null,
+          endpoint: "webhook:9psb:account-upgrade",
+          details:
+            `9PSB's §9b webhook reported "${bodyStatus}" for account ${evt.accountNumber}, ` +
+            `but their upgrade_status API reported "${apiStatus}". The status API is treated ` +
+            `as authoritative, so NO tier was granted. If the webhook was right, this ` +
+            `customer is approved at 9PSB and still on their old tier — re-check ` +
+            `upgrade_status for this account and apply the outcome manually. Likely a ` +
+            `read-after-write lag between their notification and their status API.`,
+        });
+        await markLog("failed", "upgrade status disagreement");
+        await markQueue("failed", "upgrade status disagreement");
+        return;
+      }
+
+      // Prefer the status the provider's status API reported over the
+      // unverified webhook body.
+      await applyAccountUpgrade({ ...evt, upgradeStatus: apiStatus }, tag);
+      await markLog("processed");
+      await markQueue("done");
+      return;
+    }
+
+    // Reversal of an outbound payout — never credits a wallet here.
+    if (evt.kind === "reversal") {
+      await applyPayoutReversal(evt, tag);
+      await markLog("processed");
+      await markQueue("done");
+      return;
+    }
+
+    // ── 5. Mandatory server-to-server confirmation ──────────────────────
+    let confirmation;
+    try {
+      confirmation = await provider.confirm(evt);
+    } catch (err: any) {
+      // INDETERMINATE — never credit on an unconfirmed event.
+      console.error(
+        `${tag} Confirmation FAILED for ${evt.providerRef} — wallet NOT credited. ` +
+          `Manual reconciliation required.\n${err?.stack ?? err?.message}`,
+      );
+      await markLog("failed", "confirm_failed");
+      await markQueue("failed", err?.message);
+      return;
+    }
+
+    if (!confirmation.confirmed) {
+      console.warn(
+        `${tag} Provider did not confirm ${evt.providerRef} (${confirmation.message ?? "no reason"}) — NOT credited.`,
+      );
+      await markLog("skipped");
+      await markQueue("done");
+      return;
+    }
+
+    /*
+     * ── 6. Zero-trust amount: only the PROVIDER's number may be credited ──
+     *
+     * This was `confirmation.amount ?? evt.amount`, and the `??` was the whole
+     * problem. The file header promises "the provider-stated amount wins over
+     * the webhook-stated amount", but the fallback meant the webhook's amount
+     * won whenever the provider's confirmation did not carry one — which is
+     * precisely the case where we know least.
+     *
+     * That mattered because 9PSB's `confirm()` derived `confirmed` from the
+     * response ENVELOPE alone and pulled the amount out of three optional keys.
+     * A success envelope with an empty `data`, or with the amount under a key
+     * we do not read, produced `confirmed: true` and `amount: undefined` — and
+     * then this line credited a number that came from the request body. 9PSB's
+     * webhook auth is Basic Auth with a credential we choose, so anyone holding
+     * it could have named the amount.
+     *
+     * `amountsDiffer` also hid it: it returned false when either side was
+     * missing, so no mismatch warning fired on exactly this path.
+     *
+     * There is no fallback now. An inflow we cannot independently price is
+     * recorded as failed and left for reconciliation, which is recoverable.
+     * Crediting an attacker-chosen amount is not.
+     */
+    const authoritativeAmount = confirmation.amount;
+    if (!authoritativeAmount) {
+      console.error(
+        `${tag} Provider confirmed ${evt.providerRef} but returned no amount — NOT credited. ` +
+          `The webhook said ₦${evt.amount ?? "nothing"}; that is not authority to credit. ` +
+          `Manual reconciliation required.`,
+      );
+      await markLog("failed", "no_confirmed_amount");
+      await markQueue("failed", "provider confirmed without an amount");
+      return;
+    }
+    if (amountsDiffer(confirmation.amount, evt.amount)) {
+      console.warn(
+        `${tag} ⚠ AMOUNT MISMATCH ref=${evt.providerRef} ` +
+          `webhook=₦${evt.amount ?? "none"} confirmed=₦${confirmation.amount} — crediting CONFIRMED amount.`,
+      );
+    }
+
+    let amount: number;
+    try {
+      amount = toKobo(authoritativeAmount) / 100;
+    } catch {
+      console.error(`${tag} Unparseable amount "${authoritativeAmount}" — NOT credited.`);
+      await markLog("failed", "unparseable_amount");
+      await markQueue("failed", "unparseable amount");
+      return;
+    }
+    if (!(amount > 0)) {
+      await markLog("skipped");
+      await markQueue("done");
+      return;
+    }
+
+    // ── Resolve the owning user ────────────────────────────────────────
+    const attribution = await resolveBeneficiary(evt, tag, confirmation);
+    if (attribution.reason) {
+      /*
+       * Real money that belongs to somebody, and we cannot say who.
+       *
+       * This used to end here: mark the log `failed` with the reason
+       * "unattributable", mark the queue failed, return. The amount was confirmed by
+       * the provider, so it had genuinely left the sender's account — and from the
+       * platform's point of view it then ceased to exist. Nothing listed it, nobody
+       * was told, and the only trace was a log line plus a `released:<ts>:<ref>` row
+       * whose purpose is to be ignored. A customer asking "where is my deposit?"
+       * could not be answered.
+       *
+       * It now goes to the suspense account: a queryable row with the confirmed
+       * amount, the destination number, the sender's details and the specific reason
+       * it could not be attributed. Still not credited — that decision stays with a
+       * human — but no longer lost.
+       */
+      const held = await storage
+        .quarantineInboundCredit({
+          provider: provider.name,
+          providerRef: evt.providerRef,
+          eventKind: evt.kind,
+          // The provider-confirmed figure, which is the only one with authority.
+          amount,
+          accountNumber: evt.accountNumber ?? null,
+          reason: attribution.reason,
+          senderName: evt.senderName ?? null,
+          senderAccountNumber: evt.senderAccountNumber ?? null,
+          senderBank: evt.senderBank ?? null,
+        })
+        .catch((qErr: any) => {
+          /*
+           * Quarantining failed. Do NOT let that be silent and do NOT credit
+           * anything: log at the highest volume available and still release the ref
+           * so the provider's retry gets another chance to record it.
+           */
+          console.error(
+            `${tag} ⛔⛔ Could not quarantine unattributable credit ref=${evt.providerRef} ` +
+              `amount=₦${amount}: ${qErr?.message ?? qErr}. THIS MONEY IS UNRECORDED.`,
+          );
+          return null;
+        });
+
+      console.error(
+        `${tag} ⛔ Could not attribute ${evt.providerRef} (₦${amount}) to a user ` +
+          `(${attribution.reason}) — HELD in quarantine${held ? ` #${held.id}` : ""} for manual ` +
+          "reconciliation. Nothing was credited.",
+      );
+
+      /*
+       * Alert on the first quarantine only.
+       *
+       * `markLog("failed")` releases the mutex ref on purpose, so the provider keeps
+       * retrying and this same credit arrives repeatedly for as long as it stays
+       * stuck. Paging on every redelivery would bury the alert that matters under
+       * copies of itself, so `firstTime` — which comes from the quarantine row's own
+       * attempt counter, not from anything in memory — gates it.
+       */
+      if (held?.firstTime) {
+        await logSecurityEvent("inbound_credit_quarantined", {
+          severity: "critical",
+          endpoint: `/api/webhooks/${provider.name}`,
+          details:
+            `₦${amount} arrived for account ${evt.accountNumber ?? "unknown"} ` +
+            `(ref ${evt.providerRef}, ${attribution.reason}) and could not be attributed to ` +
+            `exactly one customer. Held as quarantine #${held.id}. Nothing was credited — ` +
+            "resolve it at GET /api/admin/credit-quarantine.",
+        }).catch(() => {});
+      }
+
+      await markLog("failed", attribution.reason);
+      await markQueue("failed", `quarantined: ${attribution.reason}`);
+      return;
+    }
+    const userId = attribution.userId;
+
+    // Second idempotency layer, genuinely shared with the card
+    // redirect-callback path now that both derive the marker from
+    // creditNoteTag(). This previously built the tag inline as
+    // `<provider>_ref:<ref>` while the redirect path wrote `card_ref:<ref>`,
+    // so the two never matched and a card funding confirmed by the browser
+    // was credited a second time when the webhook arrived.
+    const noteTag = creditNoteTag({
+      kind: evt.kind,
+      provider: provider.name,
+      reference: evt.providerRef,
+    });
+    const already = await db
+      .select({ id: transactions.id })
+      .from(transactions)
+      .where(eq(transactions.note, noteTag))
+      .limit(1);
+    if (already.length) {
+      console.log(`${tag} Already credited via another path — ref ${evt.providerRef}`);
+      await markLog("processed");
+      await markQueue("done");
+      return;
+    }
+
+    const wallet = await storage.getWallet(userId);
+    if (!wallet) {
+      console.warn(`${tag} No wallet for user ${userId}`);
+      await markLog("failed", "wallet_not_found");
+      await markQueue("failed", "wallet not found");
+      return;
+    }
+
+    // Module 1: inbound funding fee (0 unless an admin enables it).
+    const inboundFee = await computeInboundFee(amount);
+    // Integer kobo. `(amount - fee).toFixed(2)` in floats can land a kobo away
+    // from the figure the fee was recorded as, so the credit and the revenue row
+    // would not reconcile against the gross.
+    const netCredit = koboToNumber(subKobo(toKobo(amount), toKobo(inboundFee)));
+
+    /*
+     * ── 6b. Post No Debit: hold the credit instead of banking it ────────
+     *
+     * PND means "may receive but may not pay out", so crediting a restricted wallet
+     * would be defensible — the money would simply be frozen there by the outbound
+     * block. The brief asks for it to be held instead, and that is the right call for
+     * a reason worth writing down: once money is in the spendable balance it is
+     * commingled. A subsequent lawful payout, a card auto-debit, or a maintenance fee
+     * would draw against funds that may have to be returned to the sender, and
+     * unpicking which naira belonged to whom after the fact is exactly the problem
+     * an escrow register exists to prevent.
+     *
+     * Reuses `inbound_credit_quarantine`, the existing suspense register, rather than
+     * inventing a second one. Its UNIQUE (provider, provider_ref) already makes a
+     * redelivery idempotent, and its resolve path already carries `creditedUserId` —
+     * so releasing held money to the customer once PND is lifted is an action that
+     * already exists rather than one this change has to invent.
+     *
+     * Placed AFTER attribution and the duplicate-credit check, so a held row always
+     * names a known customer, and BEFORE the fee and the cap — neither of which should
+     * be assessed against money we are not banking.
+     */
+    const [pndUser] = await db
+      .select({ pndRestrictedAt: users.pndRestrictedAt })
+      .from(users)
+      .where(eq(users.id, userId));
+
+    if (pndUser?.pndRestrictedAt) {
+      const held = await storage
+        .quarantineInboundCredit({
+          provider: provider.name,
+          providerRef: evt.providerRef,
+          eventKind: evt.kind,
+          // The provider-confirmed GROSS amount. No inbound fee is taken on money we
+          // are not crediting — charging a fee to hold someone's own funds would be
+          // indefensible, and it would also have to be reversed on release.
+          amount,
+          accountNumber: evt.accountNumber ?? null,
+          reason: "pnd_restricted",
+          senderName: evt.senderName ?? null,
+          senderAccountNumber: evt.senderAccountNumber ?? null,
+          senderBank: evt.senderBank ?? null,
+        })
+        .catch((err: any) => {
+          console.error(
+            `${tag} ⛔ PND hold could NOT be recorded for ref=${evt.providerRef} user=${userId}: ` +
+              `${err?.message ?? err}`,
+          );
+          return null;
+        });
+
+      if (!held) {
+        /*
+         * The escrow row did not persist, so there is no durable record of this money.
+         *
+         * Released rather than marked skipped, deliberately. `markLog("skipped")` keeps
+         * the ref locked and a provider redelivery is then answered "duplicate,
+         * success" — which is only safe when we HAVE recorded the money somewhere.
+         * With no quarantine row that would drop a real deposit silently, so the ref
+         * is freed and the provider's retry gets another chance to record it.
+         */
+        await markLog("failed", "pnd_hold_unrecorded");
+        await markQueue("failed", "PND hold could not be recorded");
+        return;
+      }
+
+      await logSecurityEvent("pnd_enforced", {
+        userId,
+        details:
+          `Inbound ${evt.kind} of ₦${amount} held in escrow (quarantine #${held.id}) — ` +
+          `account is under Post No Debit`,
+      }).catch(() => {});
+
+      /*
+       * Terminal: `skipped`, not `failed`.
+       *
+       * The money is durably recorded in the escrow register, so there is nothing to
+       * retry and the ref stays locked — a redelivery is correctly answered as a
+       * duplicate. This is the opposite choice from the unattributable-credit branch
+       * above, which releases the ref precisely because it wants the provider to try
+       * again.
+       */
+      console.warn(
+        `${tag} ⏸ PND HOLD ref=${evt.providerRef} user=${userId} amount=₦${amount} ` +
+          `→ escrow #${held.id}, NOT credited.`,
+      );
+      await markLog("skipped", "pnd_held");
+      await markQueue("done", `held in escrow #${held.id} — account under PND`);
+      return;
+    }
+
+    // ── 7. Credit once, under lock, with the balance cap enforced ──────
+    /*
+     * Grant-aware, via the shared helper. This is the main inbound-transfer credit path, and it
+     * used `balanceCapFor(kycTier)` — the tier cap alone, which ignores an approved Ultimate
+     * customer's `premium_vip_balance_uncapped`. So a customer told (in the app and by email)
+     * that they have no maximum balance would still have an inbound credit rejected at
+     * `TIER_LIMITS[3].balanceCap`. `balanceCapForWallet` selects the grant columns itself, so
+     * this now resolves the same cap the debit path and the internal-transfer recipient leg do.
+     */
+    const capLimit = await balanceCapForWallet(db, wallet.id);
+
+    let updated;
+    try {
+      updated = await storage.creditWallet(
+        wallet.id,
+        netCredit,
+        noteTag,
+        evt.kind === "card_credit" ? "card_funding" : "funding",
+        { gatewayReference: evt.providerRef, capLimit },
+      );
+    } catch (err: any) {
+      if (err?.message === "CAP_EXCEEDED") {
+        console.error(
+          `${tag} ⛔ CAP BREACH ref=${evt.providerRef} user=${userId} ` +
+            `tierCap=₦${capLimit} netCredit=₦${netCredit} — NOT credited, manual reconciliation required.`,
+        );
+        await markLog("failed", "cap_exceeded");
+        await markQueue("failed", "CAP_EXCEEDED");
+        return;
+      }
+      /*
+       * The credit-marker unique index refused the insert, which means this deposit
+       * was ALREADY credited — by the card redirect-callback path, or by a
+       * concurrent delivery of this same event that got there first.
+       *
+       * That is success, and treating it as one is not a nicety. The `already` SELECT
+       * above is a read, so it cannot exclude a concurrent writer; the index is what
+       * actually decides. Before this branch, losing that race threw, fell to the
+       * outer handler, and was recorded as `markLog("failed", "exception")` — which
+       * RELEASES the mutex ref. The provider then retried, raced again, failed again,
+       * and released again: an unbounded retry loop against a deposit that had been
+       * correctly credited all along, with each pass writing a fresh alarming log
+       * line about money that was never at risk.
+       *
+       * Marked `processed` so the ref stays locked and the loop ends.
+       */
+      if (isDuplicateCreditMarker(err)) {
+        console.log(
+          `${tag} Credit marker already present for ref=${evt.providerRef} — another path ` +
+            "credited it first. Treating as processed; no second credit.",
+        );
+        await markLog("processed");
+        await markQueue("done");
+        return;
+      }
+      throw err;
+    }
+
+    if (inboundFee > 0) {
+      await storage.recordRevenue(
+        "inbound_fee",
+        inboundFee,
+        evt.providerRef,
+        `Inbound funding fee on ₦${amount} (net credited ₦${netCredit})`,
+      );
+    }
+
+    // Payment-source telemetry for reconciliation (Module 4 §4).
+    console.log(
+      `${tag} 💰 ref=${evt.providerRef} user=${userId} sender="${evt.senderName ?? "?"}" ` +
+        `senderAcct=${evt.senderAccountNumber ?? "?"} senderBank=${evt.senderBank ?? "?"} ` +
+        `credited=₦${netCredit}`,
+    );
+    await markLog("processed");
+    await markQueue("done");
+
+    await notifyCredit(userId, netCredit, evt, updated).catch(() => {});
+  } catch (err: any) {
+    console.error(`${tag} Async processing error:`, err?.stack ?? err?.message);
+    await markLog("failed", "exception");
+    await markQueue("failed", err?.message);
   }
 }
 
@@ -1557,6 +1657,23 @@ async function applyMeterToken(
    * money to whoever reads it, and application logs are the least access-controlled place we have.
    */
   const shape = token ? `${token.length} chars` : "empty";
+  /*
+   * A non-reversible digest, for the log lines below that need to be able to say
+   * "this is the same token as the one in that other line" without carrying it.
+   *
+   * The error paths further down used to print `token=${token}` in full, and that was
+   * a deliberate, well-argued exception: with no durable copy anywhere, the log line
+   * was the token's only home, so redacting it would have destroyed the one artifact
+   * an operator could work from.
+   *
+   * That trade-off no longer exists. `encodeQueuePayload` now persists the token
+   * AES-256-GCM encrypted in `webhook_queue` before the ack, so every one of these
+   * cases has a recoverable copy behind an audited path. The log therefore only has
+   * to point at it, and a prepaid token — a bearer instrument anyone who reads it can
+   * spend — has no business sitting in application logs, which are the least
+   * access-controlled surface we have.
+   */
+  const fingerprint = meterTokenFingerprint(token);
 
   if (!token) {
     console.error(
@@ -1572,15 +1689,15 @@ async function applyMeterToken(
   const txId = transactionIdFromBillReference(reference);
   if (txId === null) {
     /*
-     * Loud, and it keeps the token in the log — the only exception to the rule above, and a deliberate
-     * one. If we cannot identify the transaction, this line is the sole surviving copy of something a
-     * customer has paid for, and an operator can still match it by meter number and time. Losing it to
-     * a redaction rule would be the more expensive kind of tidiness.
+     * Loud, and it names the encrypted copy instead of printing the token. If we cannot identify the
+     * transaction, the `webhook_queue` row for this provider reference holds the only copy of
+     * something a customer has paid for, and an operator can still match it by meter number and time.
      */
     console.error(
       `${tag} CRITICAL: meterToken notification could not be correlated. reference=` +
         `${reference ?? "none"} did not decode to a transaction id. Meter=${evt.meterCustomerId ?? "?"} ` +
-        `biller=${evt.meterBillerId ?? "?"} token=${token}. Match this to a transaction by hand.`,
+        `biller=${evt.meterBillerId ?? "?"} token=${fingerprint} (encrypted copy held in ` +
+        `webhook_queue under ref ${evt.providerRef}). Match this to a transaction by hand.`,
     );
     await markLog("failed", "unparseable_reference");
     await markQueue("failed", `meterToken reference could not be decoded: ${reference ?? "none"}`);
@@ -1591,7 +1708,8 @@ async function applyMeterToken(
   if (kind !== "electricity") {
     console.error(
       `${tag} CRITICAL: meterToken notification decoded to a ${kind ?? "unknown"} transaction ` +
-        `(${reference}, tx ${txId}), not electricity. Refusing to write a token onto it. token=${token}`,
+        `(${reference}, tx ${txId}), not electricity. Refusing to write a token onto it. ` +
+        `token=${fingerprint} (encrypted copy held in webhook_queue under ref ${evt.providerRef})`,
     );
     await markLog("failed", "wrong_product");
     await markQueue("failed", `meterToken reference ${reference} is not an electricity vend`);
@@ -1643,7 +1761,8 @@ async function applyMeterToken(
   if (!row) {
     console.error(
       `${tag} CRITICAL: meterToken names transaction ${txId} (${reference}) which does not exist. ` +
-        `token=${token}. Match this by hand.`,
+        `token=${fingerprint} (encrypted copy held in webhook_queue under ref ${evt.providerRef}). ` +
+        "Match this by hand.",
     );
     await markLog("failed", "no_such_transaction");
     await markQueue("failed", `meterToken names a transaction that does not exist: ${txId}`);
@@ -1661,8 +1780,9 @@ async function applyMeterToken(
        */
       console.error(
         `${tag} CONFLICT: electricity tx ${txId} already holds a different token. Keeping the first ` +
-          `(${row.existing.length} chars) and NOT overwriting it with the new one (${shape}). ` +
-          `Confirm with 9PSB which token the meter accepts. new=${token}`,
+          `(${meterTokenFingerprint(row.existing)}) and NOT overwriting it with the new one ` +
+          `(${fingerprint}, ${shape}). Confirm with 9PSB which token the meter accepts; the new ` +
+          `value is held encrypted in webhook_queue under ref ${evt.providerRef}.`,
       );
     } else {
       console.log(`${tag} meterToken for tx ${txId} already recorded — duplicate notification, no change.`);
@@ -1674,7 +1794,8 @@ async function applyMeterToken(
 
   console.error(
     `${tag} CRITICAL: meterToken decoded to tx ${txId} but its type is "${row.type}", not electricity. ` +
-      `token=${token}. Match this by hand.`,
+      `token=${fingerprint} (encrypted copy held in webhook_queue under ref ${evt.providerRef}). ` +
+      "Match this by hand.",
   );
   await markLog("failed", "wrong_product");
   await markQueue("failed", `meterToken tx ${txId} is type ${row.type}`);

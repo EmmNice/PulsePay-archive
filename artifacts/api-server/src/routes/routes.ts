@@ -200,6 +200,11 @@ import { timingReport, timingTotals } from "../requestTiming";
 const PROCESS_STARTED_AT = new Date().toISOString();
 import * as flutterwave from "../flutterwave";
 import { handleInboundWebhook } from "../webhooks/handleInboundWebhook";
+import {
+  replayInboundWebhookQueue,
+  countUnrecoveredWebhooks,
+  REPLAY_ATTEMPT_BUDGET,
+} from "../webhooks/webhookQueueReplayer";
 import { handleSwervWebhook } from "../webhooks/swervWebhook";
 import {
   getInboundWebhookProvider,
@@ -25759,50 +25764,58 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
     scheduleAt2359();
   })();
 
-  // ── Item 13: Webhook Queue Background Processor (retry stale items) ──────────
+  // ── Item 13: Webhook Queue Background Processor (replay + report) ────────────
   (function startWebhookQueueProcessor() {
-    async function processFailedQueueItems() {
+    async function processQueue() {
       try {
-        // Retry items that failed but haven't exceeded 5 attempts
-        // NOTE ON RECOVERY, 2026-08-12.
+        // NOTE ON RECOVERY, superseding the 2026-08-12 note.
         //
-        // This loop used to flip failed rows back to "pending" and log
-        // "Retrying N failed webhook(s)", with a comment saying the item was "now
-        // available for the next check cycle". No such cycle exists: nothing in
-        // this codebase consumes webhook_queue. The table is write-only, so the
-        // log line asserted a recovery that never ran, and a dropped inbound
-        // credit looked handled.
+        // The previous version of this loop was correct about its own limits and
+        // said so: "nothing in this codebase consumes webhook_queue. The table is
+        // write-only". It therefore flipped orphaned rows to "failed", counted
+        // them, and relied entirely on the provider redelivering.
         //
-        // Recovery is now the provider's own retry, which works because
-        // handleInboundWebhook releases the (provider, event_ref) mutex on
-        // failure instead of holding it — see markLog() there. Rather than
-        // rebuild a queue consumer that duplicates the provider's retry
-        // semantics, this reports what is genuinely unrecovered so it can be
-        // reconciled. Surfaced by GET /api/admin/diag/webhook-failures.
-        const unrecovered = await db.select({ id: webhookQueue.id })
-          .from(webhookQueue)
-          // 10, matching 9PSB's documented retry budget (WaaS v3.1 §9). At 5 we
-          // reported events as unrecoverable while the provider was still retrying.
-          .where(and(eq(webhookQueue.status, "failed"), sql`${webhookQueue.attempts} >= 10`))
-          .limit(50);
-        if (unrecovered.length > 0) {
-          console.warn(
-            `[WebhookQueue] ${unrecovered.length} inbound event(s) exhausted provider ` +
-            `retries (10 per WaaS v3.1 §9) and were never credited — manual reconciliation required. ` +
-            `See /api/admin/diag/webhook-failures.`,
+        // That covers every failure handleInboundWebhook can SEE, because
+        // markLog("failed") releases the (provider, event_ref) mutex and the
+        // provider's retry is then let through by reclaimAbandonedMutex. It does
+        // NOT cover the process dying between the 200 ack and the end of
+        // processInboundEvent: the provider is holding a 200, so there is no
+        // retry to rely on, and a real settlement could be lost with nothing but
+        // a row on an admin page to show for it.
+        //
+        // replayInboundWebhookQueue closes that window by re-driving the same
+        // pipeline the live delivery uses — re-confirming with the provider on
+        // every attempt, never crediting from stored data — with a 10-attempt
+        // budget matching 9PSB's own (WaaS v3.1 §9) and a critical alert on
+        // exhaustion. The provider's retry remains the first line of recovery;
+        // this is the second, for the case where the provider does not know
+        // anything went wrong.
+        const swept = await replayInboundWebhookQueue();
+        if (swept.replayed > 0 || swept.exhausted > 0) {
+          console.log(
+            `[WebhookQueue] replay sweep — examined=${swept.examined} recovered=${swept.replayed} ` +
+            `exhausted=${swept.exhausted} deferred=${swept.skipped}`,
           );
         }
-        // Mark items stuck in "processing" for > 10 minutes as failed
-        const stuckCutoff = new Date(Date.now() - 10 * 60 * 1000);
-        await db.update(webhookQueue).set({ status: "failed", lastError: "Processing timeout — stuck > 10 min" })
-          .where(and(eq(webhookQueue.status, "processing"), sql`${webhookQueue.createdAt} < ${stuckCutoff.toISOString()}`))
-          .catch(() => {});
+
+        const unrecovered = await countUnrecoveredWebhooks();
+        if (unrecovered > 0) {
+          console.warn(
+            `[WebhookQueue] ${unrecovered} inbound event(s) exhausted BOTH provider retries and ` +
+            `automatic replay (${REPLAY_ATTEMPT_BUDGET} attempts each) and were never credited — ` +
+            `manual reconciliation required. See /api/admin/diag/webhook-failures.`,
+          );
+        }
       } catch (err: any) {
         console.error("[WebhookQueue] Processor error:", err.message);
       }
     }
-    setInterval(processFailedQueueItems, 5 * 60 * 1000); // every 5 minutes
-    console.log("[WebhookQueue] Background queue processor started (5-min interval).");
+    // Boot run, so a crash-orphaned row from the deploy that just ended is picked
+    // up now rather than in five minutes' time. This is the exact scenario the
+    // replayer exists for: a redeploy is the most likely cause of an orphan.
+    processQueue().catch(() => {});
+    setInterval(processQueue, 5 * 60 * 1000); // every 5 minutes
+    console.log("[WebhookQueue] Background replayer started (5-min interval, boot run done).");
   })();
 
   // Bills reconciliation — finalize `processing` bill transactions (delivered → complete,

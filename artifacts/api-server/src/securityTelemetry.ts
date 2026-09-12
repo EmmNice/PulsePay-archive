@@ -256,6 +256,29 @@ export type SecurityEventType =
    */
   | "webhook_unrecognised_money"
   /**
+   * The durable replay record for an inbound webhook could not be written, so the
+   * delivery was REFUSED with a 500 instead of acked.
+   *
+   * Critical because it is the one condition under which we deliberately hand a
+   * settlement back to the provider. Nothing is credited and the mutex is released, so
+   * 9PSB's retry (10 attempts, WaaS v3.1 §9) is the recovery path — but if this fires
+   * repeatedly the database is unwell and that budget is being spent down.
+   */
+  | "webhook_queue_unavailable"
+  /**
+   * Automatic replay of a stored inbound webhook has given up.
+   *
+   * Raised exactly once per row, after ten attempts — matching 9PSB's own retry budget
+   * — or immediately when the row can never be replayed (undecodable payload, unknown
+   * provider, or a pre-encryption meter_token row whose token was never persisted).
+   *
+   * Critical because by this point BOTH recovery routes are spent: the provider is
+   * holding a 200 and will not redeliver, and we can no longer settle it ourselves. The
+   * money is real and the next step is a person. The alert deliberately carries the
+   * reference and kind but never the payload's sensitive section.
+   */
+  | "webhook_replay_exhausted"
+  /**
    * An admin provisioned a virtual account for a verified customer who had none.
    *
    * Recorded because it is an admin acting on a customer's financial identity. It is
@@ -817,6 +840,8 @@ export const SEVERITY_MAP: Record<SecurityEventType, Severity> = {
    */
   qr_merchant_registered: "low",
   webhook_unrecognised_money: "critical",
+  webhook_queue_unavailable: "critical",
+  webhook_replay_exhausted: "critical",
   admin_virtual_account_repair: "medium",
   /*
    * Medium. On an installation that runs on ADMIN_USER_ID day to day this fires on
