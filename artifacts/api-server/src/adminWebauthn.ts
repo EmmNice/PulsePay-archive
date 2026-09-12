@@ -55,12 +55,21 @@ import { isProduction } from "./env.js";
  * hosts and sharing one value would mean whichever app was configured last worked and
  * the other failed verification with no useful error.
  */
+/*
+ * The admin console's production home is `staff.pulsepay.com.ng` (Cloudflare Pages).
+ * WebAuthn binds a credential to an exact RP ID + origin, so these must name the host the
+ * console is actually served from — a mismatch makes the second factor fail with an opaque
+ * browser error, not a useful one. Still env-overridable: set ADMIN_WEBAUTHN_RP_ID /
+ * ADMIN_WEBAUTHN_ORIGIN if the console moves again (e.g. back to `admin.`), and note that a
+ * passkey enrolled under one RP ID does NOT verify under another — moving hosts means
+ * re-enrolling.
+ */
 export const ADMIN_RP_ID =
-  process.env.ADMIN_WEBAUTHN_RP_ID || (isProduction ? "admin.pulsepay.com.ng" : "localhost");
+  process.env.ADMIN_WEBAUTHN_RP_ID || (isProduction ? "staff.pulsepay.com.ng" : "localhost");
 export const ADMIN_RP_NAME = "PulsePay Admin";
 export const ADMIN_ORIGIN =
   process.env.ADMIN_WEBAUTHN_ORIGIN ||
-  (isProduction ? "https://admin.pulsepay.com.ng" : "http://localhost:5173");
+  (isProduction ? "https://staff.pulsepay.com.ng" : "http://localhost:5173");
 
 /**
  * Five minutes. Long enough to find a security key in a drawer, short enough that a

@@ -8,13 +8,17 @@ dashboard.
 | Domain | Host | Product | `APP_TARGET` | Config |
 |---|---|---|---|---|
 | `pulsepay.com.ng` | Railway | Customer app **and** the API | `customer` | `railway.toml` |
-| `admin.pulsepay.com.ng` | Vercel | Admin console (static) | `admin` | `vercel.json` |
+| `staff.pulsepay.com.ng` | Cloudflare Pages | Admin console (static) | `admin` | `wrangler.jsonc` / Pages settings |
 
-> A migration of the admin console to **Cloudflare Pages** is prepared and documented in
-> `docs/cloudflare-admin-migration.md`. The build now emits `_headers` and `_redirects` for
-> the admin target so Cloudflare has everything it needs; `vercel.json` is deliberately kept
-> so both platforms work during cutover. This table stays "Vercel" until DNS is actually
-> switched, and must be updated in the same commit that removes `vercel.json`.
+> The admin console is moving to **`staff.pulsepay.com.ng` on Cloudflare Pages**
+> (`docs/cloudflare-admin-migration.md`). The build emits `_headers`/`_redirects` for the
+> admin target, and the API trusts **both** `staff.` and `admin.` origins during the
+> transition (`_hardcodedOrigins` in `app.ts`; WebAuthn defaults in `adminWebauthn.ts` now
+> point at `staff.`). `vercel.json` is kept until `staff.` is confirmed live, then it and the
+> old `admin.pulsepay.com.ng` Vercel project can be retired.
+>
+> The `APP_TARGET` value is still `admin` — that selects which *app* to build (the admin
+> console), and is unrelated to the `staff.` hostname.
 
 ## Two applications, two bundles
 
@@ -83,12 +87,12 @@ APP_TARGET=customer BASE_PATH=/ pnpm --filter @workspace/pulsepay-web run build
 # note artifacts/pulsepay-web/dist/public/assets/index-*.js
 
 curl -s https://pulsepay.com.ng/ | grep -oE 'index-[A-Za-z0-9_-]+\.js'
-curl -s https://admin.pulsepay.com.ng/ | grep -oE 'index-[A-Za-z0-9_-]+\.js'
+curl -s https://staff.pulsepay.com.ng/ | grep -oE 'index-[A-Za-z0-9_-]+\.js'
 ```
 
 The customer domain must serve the hash produced with `APP_TARGET=customer`, and the
-admin domain the hash from `APP_TARGET=admin`. This is how the original swap was proven
-rather than guessed.
+admin domain (`staff.pulsepay.com.ng`) the hash from `APP_TARGET=admin`. This is how the
+original portal swap was proven rather than guessed.
 
 A stronger check, which does not need production at all: confirm each artifact contains
 only its own application.
