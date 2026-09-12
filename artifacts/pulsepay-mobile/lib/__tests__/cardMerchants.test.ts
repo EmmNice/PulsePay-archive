@@ -248,3 +248,77 @@ describe('merchantLocation', () => {
     expect(merchantLocation(tx({ merchantCity: '   ', merchantCountry: null }))).toBeNull();
   });
 });
+
+
+describe('the fields the receipt view reads', () => {
+  /*
+   * Added when the transaction rows became tappable. The endpoint has always returned these — it
+   * spreads the whole `card_transactions` row and withholds only `merchantMid` — so this widened
+   * what the app ADMITS to reading rather than adding a dependency on the server.
+   *
+   * All optional and all nullable on purpose: the provider-identity columns were added by a later
+   * migration, so a genuinely historical row has none of them and a receipt must still render.
+   */
+  it('accepts a fully-populated modern row', () => {
+    const row = tx({
+      providerReference: 'SWV-REF-4242',
+      providerTransactionId: 'SWV-TXN-99',
+      providerRef: 'legacy-4242',
+      providerName: 'swerv',
+      merchantMcc: '5815',
+      isRecurring: true,
+      merchantName: 'NETFLIX.COM',
+      merchantCity: 'Los Gatos',
+      merchantCountry: 'US',
+    });
+    expect(row.providerReference).toBe('SWV-REF-4242');
+    expect(merchantLocation(row)).toBe('Los Gatos, US');
+    // The title is still resolved by the same helper the list row uses, unchanged.
+    expect(transactionTitle(row)).toBe('NETFLIX.COM (subscription)');
+  });
+
+  it('accepts a historical row with none of them, without inventing values', () => {
+    const row = tx();
+    expect(row.providerReference).toBeUndefined();
+    expect(row.providerTransactionId).toBeUndefined();
+    expect(row.providerRef).toBeUndefined();
+    expect(row.merchantMcc).toBeUndefined();
+    expect(row.isRecurring).toBeUndefined();
+    /*
+     * The fallback chain the receipt uses. Every candidate absent must produce '' — an empty
+     * reference row is hidden, whereas "undefined" would be rendered as though it were the value.
+     */
+    const reference =
+      row.providerReference?.trim() ||
+      row.providerTransactionId?.trim() ||
+      row.providerRef?.trim() ||
+      '';
+    expect(reference).toBe('');
+  });
+
+  it('falls back through the reference namespaces in order', () => {
+    // The three columns are deliberately never conflated — see the card_transactions schema note.
+    const pick = (row: CardTransaction) =>
+      row.providerReference?.trim() ||
+      row.providerTransactionId?.trim() ||
+      row.providerRef?.trim() ||
+      '';
+    expect(pick(tx({ providerReference: 'A', providerTransactionId: 'B', providerRef: 'C' }))).toBe('A');
+    expect(pick(tx({ providerTransactionId: 'B', providerRef: 'C' }))).toBe('B');
+    expect(pick(tx({ providerRef: 'C' }))).toBe('C');
+    // Whitespace-only is not a reference.
+    expect(pick(tx({ providerReference: '   ', providerRef: 'C' }))).toBe('C');
+  });
+
+  it('still labels PulsePay-owned movements the same way on a receipt as in the list', () => {
+    /*
+     * The receipt calls `transactionTitle` / `ownOperationLabel`, so these cannot diverge. Refund
+     * ordering is load-bearing: a refund arrives on the same FUNDING channel as a top-up, so a
+     * later Card Top-Up pattern would otherwise claim it.
+     */
+    expect(ownOperationLabel(tx({ displayLabel: 'Refund of tx #12 to card' }))?.title).toBe(
+      'Refund to card',
+    );
+    expect(ownOperationLabel(tx({ displayLabel: '(FUNDING)' }))?.title).toBe('Card Top-Up');
+  });
+});

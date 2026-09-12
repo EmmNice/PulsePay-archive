@@ -822,7 +822,20 @@ async function apiRequest<T>(
 }
 
 export const api = {
-  get: <T>(path: string) => apiRequest<T>(path),
+  /**
+   * `timeoutMs` is accepted here for the same reason it is on `post` below: `apiRequest` has
+   * always supported it and this wrapper simply did not pass it through.
+   *
+   * The caller that needs it is the COLD-START session check. `GET /api/auth/me` on the default
+   * 45s budget could outlive the launch reveal's 4s hand-off ceiling by ~41s, and what showed
+   * through in between was a blank canvas. See `LAUNCH_SESSION_CHECK_TIMEOUT_MS` in apiTimeouts.ts.
+   *
+   * Optional, so every existing `api.get(path)` call site is unchanged and keeps the default.
+   */
+  get: <T>(path: string, opts?: { timeoutMs?: number }) =>
+    apiRequest<T>(path, {
+      ...(opts?.timeoutMs !== undefined ? { timeoutMs: opts.timeoutMs } : {}),
+    }),
   /**
    * `timeoutMs` is accepted here as well as `idempotencyKey`.
    *

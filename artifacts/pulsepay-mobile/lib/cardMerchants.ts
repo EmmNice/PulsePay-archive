@@ -59,6 +59,37 @@ export interface CardTransaction {
   merchantCountry?: string | null;
   merchant?: CardTransactionMerchant | null;
   createdAt: string | null;
+
+  /*
+   * ── FIELDS THE RECEIPT VIEW READS ───────────────────────────────────────────
+   *
+   * Added when the transaction rows on `card-detail.tsx` became tappable. The endpoint has always
+   * returned these — it spreads the whole `card_transactions` row and withholds only
+   * `merchantMid` — so this is a widening of what the app ADMITS to reading, not a new dependency
+   * on the server.
+   *
+   * All optional and all nullable, for the reason given for `displayLabel` above and one more: the
+   * provider-identity columns were added by a later migration, so genuinely historical rows have
+   * none of them. A receipt must render for a 2024 row as well as a 2026 one.
+   */
+
+  /**
+   * The reference the customer can quote to support, in the provider's own namespace.
+   *
+   * Three columns rather than one, deliberately never conflated — see the schema note on
+   * `card_transactions`. `providerReference` is the one to show; `providerTransactionId` and the
+   * legacy untyped `providerRef` are the fallbacks for rows that predate it.
+   */
+  providerReference?: string | null;
+  providerTransactionId?: string | null;
+  /** Legacy untyped provider identifier, retained for audit/history compatibility. */
+  providerRef?: string | null;
+  /** Issuer namespace for exact transaction identity, e.g. "swerv". */
+  providerName?: string | null;
+  /** Merchant Category Code, e.g. "5815". Shown only when the provider sent one. */
+  merchantMcc?: string | null;
+  /** Whether PulsePay judged this charge part of a subscription. */
+  isRecurring?: boolean | null;
 }
 
 /**

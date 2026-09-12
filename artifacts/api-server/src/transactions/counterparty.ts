@@ -55,6 +55,7 @@ import { and, eq, inArray } from "drizzle-orm";
 import { db } from "../db.js";
 import { bankTransfers, users, wallets } from "@workspace/db";
 import { isInternalReference, sanitizeCustomerNote } from "./customerFacing.js";
+import { sanitizeProductTitle } from "../bills/productTitle.js";
 
 /** The ledger fields this module reads. Deliberately structural, so tests need no table. */
 export interface CounterpartySource {
@@ -290,6 +291,7 @@ export async function withCounterparties<T extends CounterpartySource>(
   counterpartyName?: string | null;
   counterpartyBank?: string | null;
   counterpartyAccountNumber?: string | null;
+  displayTitle?: string;
 })[]> {
   const enriched = await resolveCounterpartiesAndReferences(rows, myWalletId).catch((err: any) => {
     console.warn(`[Counterparty] enrichment failed, serving raw rows: ${err?.message}`);
@@ -338,14 +340,42 @@ export async function withCounterparties<T extends CounterpartySource>(
     const noteOverride =
       row.note && cleanNote !== row.note ? { note: cleanNote } : {};
 
-    // Nothing to change: no counterparty, no reference substitution, no note edit.
-    if (!c && !hasReferenceOverride && !("note" in noteOverride)) {
+    /*
+     * ── A TITLE A HUMAN WANTS TO READ ─────────────────────────────────────────
+     *
+     * Cable and electricity rows were noted with machine text: `DStv DStv Padi`, or
+     * `DSTV (dstv-padi-n4-400) for IUC: 2488624255` — the brand twice, the provider's own slug,
+     * and a bare fourteen-digit run. See bills/productTitle.ts.
+     *
+     * Added as a NEW field rather than overwriting `note`, for two reasons. `note` is the audit
+     * text — the thing that says what was actually recorded against the money — and a support
+     * agent reading this same row through a different surface needs it intact. And the cleaner is
+     * lossy by design (it deletes the identifier clause), so writing it over `note` would destroy
+     * information the reference/identifier fields do not carry.
+     *
+     * Emitted only when it DIFFERS from the cleaned note, so the payload does not grow by a
+     * duplicate string on the overwhelming majority of rows (transfers, which have nothing to
+     * clean). A client reads `displayTitle ?? note`; both old and new clients behave correctly.
+     *
+     * Read-time, so every row already in the ledger is fixed without a migration.
+     */
+    const displayTitle = sanitizeProductTitle(cleanNote);
+    const titleOverride = displayTitle && displayTitle !== cleanNote ? { displayTitle } : {};
+
+    // Nothing to change: no counterparty, no reference substitution, no note edit, no retitle.
+    if (
+      !c &&
+      !hasReferenceOverride &&
+      !("note" in noteOverride) &&
+      !("displayTitle" in titleOverride)
+    ) {
       return row;
     }
     return {
       ...row,
       ...referenceOverride,
       ...noteOverride,
+      ...titleOverride,
       ...(c
         ? {
             counterpartyName: c.name,

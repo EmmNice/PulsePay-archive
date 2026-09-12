@@ -267,6 +267,17 @@ export interface RawTransaction {
   counterpartyName?: string | null;
   counterpartyBank?: string | null;
   counterpartyAccountNumber?: string | null;
+  /**
+   * `note`, cleaned for a human by the server on READ.
+   *
+   * Cable and electricity rows were noted with machine text — "DStv DStv Padi", or
+   * "DSTV (dstv-padi-n4-400) for IUC: 2488624255". `withCounterparties` now attaches a cleaned
+   * title alongside the raw note (which stays, because it is the audit text).
+   *
+   * Present only when it DIFFERS from the note, and optional besides: an app build outlives a
+   * server rollback, so every read of this must fall back to `note` rather than render "undefined".
+   */
+  displayTitle?: string | null;
 }
 
 /**
@@ -493,9 +504,18 @@ export function groupByDay<T extends RawTransaction>(txs: T[]): { key: string; r
  *
  * Extracted so the two callers cannot drift: this is what belongs in the DETAIL view and nowhere
  * else. It used to be the list row's title, which is the bug the functions below exist to fix.
+ *
+ * ## Why `displayTitle` sits between the two
+ *
+ * `transferNote` is what the CUSTOMER typed and outranks everything — nothing may rewrite a
+ * customer's own words. `note` on a bill row is not the customer's words, it is what a write path
+ * recorded, and for cable and electricity that was machine text ("DSTV (dstv-padi-n4-400) for IUC:
+ * 2488624255"). The server now sends a cleaned `displayTitle` for exactly those rows, so it is
+ * preferred over the raw note and ignored entirely when absent — which is what keeps an older
+ * server, or an older cached response, rendering correctly.
  */
 export function txNarration(tx: RawTransaction): string | null {
-  const note = (tx.transferNote || tx.note || '').trim();
+  const note = (tx.transferNote || tx.displayTitle || tx.note || '').trim();
   return note || null;
 }
 

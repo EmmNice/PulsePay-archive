@@ -25,10 +25,11 @@ import {
   canCancel,
   canPause,
   canResume,
-  describeSubscriptionBiller,
   frequencyLabel,
   subscriptionBrandMark,
   subscriptionStatusPresentation,
+  subscriptionTargetLine,
+  subscriptionTitle,
   type BillingAttempt,
   type Subscription,
   type SubscriptionTone,
@@ -142,7 +143,16 @@ function SubscriptionDetailScreen() {
   const attempts = attemptsQ.data ?? [];
 
   const brandMark = subscriptionBrandMark((sub as any).billerKind, (sub as any).billerParams);
-  const billerSummary = describeSubscriptionBiller((sub as any).billerKind, (sub as any).billerParams);
+  /*
+   * Prefer the server's cleaned fields, fall back to the local derivation.
+   *
+   * `GET /api/subscriptions` now sends `displayTitle` and `displayTarget` cleaned on read, which is
+   * what fixes historical rows without a migration. The local fallback stays so a rolled-back
+   * server — or a response still sitting in the query cache from an older build — renders a correct
+   * line rather than nothing.
+   */
+  const displayName = subscriptionTitle(sub);
+  const billerSummary = subscriptionTargetLine(sub as any);
   /*
    * Auto-debit is on when the subscription is still being billed.
    *
@@ -175,7 +185,7 @@ function SubscriptionDetailScreen() {
               <ProviderMark id={brandMark.id} kind={brandMark.kind} size={44} />
             )}
             <View style={{ flex: 1, minWidth: 0 }}>
-              <Text style={[styles.name, { color: colors.foreground }]} numberOfLines={2}>{sub.name}</Text>
+              <Text style={[styles.name, { color: colors.foreground }]} numberOfLines={2}>{displayName}</Text>
               <Text style={[styles.freq, { color: colors.mutedForeground }]}>
                 {frequencyLabel(sub.frequency)}
               </Text>

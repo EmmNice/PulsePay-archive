@@ -33,13 +33,23 @@ import {
  * gives up early this is what shows through. A flat canvas in the launch colour is the
  * right thing to reveal — it is indistinguishable from the reveal's own background, so
  * a slow network degrades to stillness rather than to a spinner.
+ *
+ * ## What that flat canvas was NOT allowed to be: silent for forty seconds
+ *
+ * Stillness is right for a moment. It is not right for the whole of a hung request: the
+ * reveal handed off at its 4s ceiling while `/api/auth/me` still had up to 45s to run,
+ * so a customer on bad signal spent ~41s looking at nothing, with no way to tell a slow
+ * launch from a broken app. Two of the three fixes are elsewhere — the request is now
+ * bounded (`LAUNCH_SESSION_CHECK_TIMEOUT_MS`) and the retry no longer re-enters this
+ * branch — and the third is `LaunchWait` below: the same flat canvas, which after a
+ * grace period says in words that it is still connecting. Still no spinner.
  */
 export default function Index() {
   const { user, isLoading, sessionCheckFailed, retrySessionCheck } = useAuth();
   const colors = useColors();
 
   if (isLoading) {
-    return <View style={{ flex: 1, backgroundColor: colors.background }} />;
+    return <LaunchWait />;
   }
 
   /*
@@ -79,6 +89,74 @@ export default function Index() {
    * prompt as every other lock. So there is one lock screen now, not two.
    */
   return <Redirect href="/(tabs)" />;
+}
+
+/**
+ * How long the canvas stays completely flat before it says anything.
+ *
+ * Sized so a NORMAL launch never reaches it. The reveal only hands off at
+ * `LAUNCH_AUTH_WAIT_CEILING_MS` (4s) if auth has NOT resolved, so anything visible here is already
+ * a launch that has gone wrong — but the hand-off is a dissolve, and text appearing underneath it
+ * mid-fade would read as a glitch rather than as information. A second and a half is past the
+ * dissolve and far short of the point where a customer starts to wonder.
+ */
+const LAUNCH_WAIT_DISCLOSE_MS = 1500;
+
+/**
+ * The `isLoading` canvas: flat, then quietly honest.
+ *
+ * ## Why a component with a timer rather than text rendered outright
+ *
+ * The fast path must render EXACTLY what it renders today — a bare background-coloured `View`,
+ * indistinguishable from the reveal's own background — because the reveal is normally still on top
+ * of this and still dissolving. Text present from the first frame would flash under the fade on
+ * every single launch, which is a regression for everybody in order to help the few on bad signal.
+ *
+ * So the disclosure is on a timer, local to this component. It mounts, it renders nothing but the
+ * canvas, and only if it is STILL MOUNTED `LAUNCH_WAIT_DISCLOSE_MS` later does it say anything. A
+ * launch that resolves normally unmounts long before the timer fires and the customer sees the
+ * flat canvas and nothing else, exactly as before.
+ *
+ * ## Why there is no spinner, and never may be
+ *
+ * `launchWiring.test.ts` forbids `ActivityIndicator` in this file. That rule is not arbitrary: the
+ * whole point of the brand reveal was to remove the spinner-on-empty-canvas that made the app feel
+ * slow, and reintroducing one here at the exact moment the reveal gives up would restore the defect
+ * it was built to fix. Words are also simply better — a spinner says "something is happening",
+ * which the customer can already see is not true; a sentence says WHAT is happening and that
+ * nothing is broken.
+ */
+function LaunchWait() {
+  const colors = useColors();
+  const [disclose, setDisclose] = useState(false);
+
+  useEffect(() => {
+    const timer = setTimeout(() => setDisclose(true), LAUNCH_WAIT_DISCLOSE_MS);
+    return () => clearTimeout(timer);
+  }, []);
+
+  /*
+   * The normal path: the flat canvas, byte for byte what this branch used to return. Kept as a
+   * separate early return rather than a conditional child so the fast path constructs nothing
+   * extra at all.
+   */
+  if (!disclose) {
+    return <View style={{ flex: 1, backgroundColor: colors.background }} />;
+  }
+
+  return (
+    <View style={[styles.wrap, { backgroundColor: colors.background }]}>
+      {/*
+        Present tense and no blame. At this point we do not yet know whether the fault is the
+        signal or ours — `ConnectionRetry`, which follows if the check actually fails, runs the
+        probes and says which. Until then the only honest claim is that it is still going.
+      */}
+      <Text style={[styles.waitTitle, { color: colors.foreground }]}>Still connecting…</Text>
+      <Text style={[styles.body, { color: colors.mutedForeground }]}>
+        This is taking longer than usual. Hang on a moment — you are still signed in.
+      </Text>
+    </View>
+  );
 }
 
 /**
@@ -249,6 +327,11 @@ const styles = StyleSheet.create({
   wrap: { flex: 1, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 32, gap: 14 },
   iconWrap: { width: 64, height: 64, borderRadius: 18, alignItems: 'center', justifyContent: 'center' },
   title: { fontFamily: 'Outfit_700Bold', fontSize: 22, letterSpacing: -0.4, textAlign: 'center' },
+  /*
+   * Smaller and lighter than `title`. This is a "please wait", not a failure — it should read as
+   * quiet reassurance underneath a dissolving brand mark, not as an error heading.
+   */
+  waitTitle: { fontFamily: 'Outfit_700Bold', fontSize: 18, letterSpacing: -0.3, textAlign: 'center' },
   body: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 14, lineHeight: 21, textAlign: 'center' },
   button: {
     marginTop: 10,

@@ -17,6 +17,12 @@ import {
   enrolBearerTokens,
   getOrCreateDeviceId,
 } from '@/lib/api';
+/*
+ * Imported from `apiTimeouts` rather than `lib/api`'s re-export so the ordering against
+ * `LAUNCH_AUTH_WAIT_CEILING_MS` can be asserted in a test — `lib/api.ts` pulls in `react-native`,
+ * which this project's Vitest setup cannot parse. That is the whole reason apiTimeouts.ts exists.
+ */
+import { LAUNCH_SESSION_CHECK_TIMEOUT_MS } from '@/lib/apiTimeouts';
 import {
   attemptBiometricUnlock,
   checkBiometricAvailability,
@@ -417,7 +423,21 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setBiometricEnabled(bioPref === 'true');
 
     try {
-      const me = await api.get<User>('/api/auth/me');
+      /*
+       * ── BOUNDED, so `isLoading` cannot outlive the launch reveal by forty seconds ──
+       *
+       * `LaunchReveal` gives up waiting for this check at `LAUNCH_AUTH_WAIT_CEILING_MS` (4s) and
+       * dissolves regardless. `isLoading` only clears in the `finally` below, so on the ordinary
+       * 45s request budget the two were ~41s apart — and what a customer looked at for those 41s
+       * was `app/index.tsx`'s flat, wordless canvas.
+       *
+       * A timeout here is a transport failure, NOT a 401: `shouldClearStoredSession` is false for
+       * it, so the branch below KEEPS the session and the customer lands on the retry screen still
+       * signed in. See LAUNCH_SESSION_CHECK_TIMEOUT_MS for the full trade-off.
+       */
+      const me = await api.get<User>('/api/auth/me', {
+        timeoutMs: LAUNCH_SESSION_CHECK_TIMEOUT_MS,
+      });
       setUser(me);
       setSessionCheckFailed(false);
 
@@ -522,12 +542,28 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   /**
    * Try the session check again, for the retry affordance on the launch screen.
    *
-   * Returns to the loading state first so the caller does not have to model a third
-   * "retrying" state of its own.
+   * ## Why it no longer touches either flag
+   *
+   * It used to do `setIsLoading(true); setSessionCheckFailed(false)` first, on the reasoning that
+   * "the caller does not have to model a third retrying state of its own". But `ConnectionRetry`
+   * ALREADY models one — it has its own `retrying` state and its own `'Trying…'` label — and
+   * flipping `isLoading` back to true sent `app/index.tsx` straight back into its `isLoading`
+   * branch, which UNMOUNTED `ConnectionRetry` and put the blank canvas back.
+   *
+   * So the customer never saw `'Trying…'`, and every retry was another wordless wait of up to the
+   * whole request budget. The one control on the screen appeared to do nothing.
+   *
+   * Clearing `sessionCheckFailed` early is worse still: with the flag false and `user` still null,
+   * `index.tsx` falls through to `<Redirect href="/(auth)/login" />` — a password form, which is
+   * precisely the outcome this whole flag exists to prevent, and it would fire mid-retry.
+   *
+   * Neither flag is needed here. `initAuth` sets both correctly on every outcome: `setUser(me)` +
+   * `setSessionCheckFailed(false)` on success, `setSessionCheckFailed(true)` on a transport
+   * failure or 5xx, and `setIsLoading(false)` in its `finally`. `isLoading` is already false by
+   * the time this screen is mounted at all, so leaving it alone keeps `ConnectionRetry` mounted
+   * for the whole attempt — which is the only way its own label can ever be read.
    */
   const retrySessionCheck = useCallback(async () => {
-    setIsLoading(true);
-    setSessionCheckFailed(false);
     await initAuth();
   }, []);
 

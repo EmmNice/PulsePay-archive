@@ -31,6 +31,7 @@
  * function that can be exhaustively tested is the only way to know that a target which
  * validated at creation still validates at billing time.
  */
+import { productLine } from "../bills/productTitle.js";
 
 /** The bill kinds a subscription can deliver. Mirrors `bills.BillKind`. */
 /**
@@ -253,6 +254,19 @@ export function resolveBillerTarget(
  *
  * Uses the target rather than the subscription's free-text name, because the name is
  * whatever the customer typed and the note has to say what actually happened to their money.
+ *
+ * ## Why cable and electricity now go through the display helper
+ *
+ * `productKey` is a LOOKUP KEY, not prose. For cable it is `provider:planName`, and `planName` is
+ * the provider's slug — so `productKey.replace(":", " ")` put `dstv dstv-padi-n4-400` verbatim into
+ * a refund note the customer reads, and the electricity branch put a bare ten-digit meter number
+ * next to the word "meter". Both were reported.
+ *
+ * Only the note TEXT changes here. `productKey`, `customerId` and `itemId` are untouched, and
+ * nothing in this function feeds `resolveBillerId`/`resolveBillsItemId` or the VTpass
+ * `serviceID:variation_code` map — `resolveBillerTarget` above is what those read, and it is not
+ * modified. Airtime and data keep their existing wording: neither carries a slug, and their
+ * customer id is a phone number that already reads correctly.
  */
 export function describeTarget(target: ResolvedBillerTarget): string {
   switch (target.kind) {
@@ -261,8 +275,14 @@ export function describeTarget(target: ResolvedBillerTarget): string {
     case "data":
       return `${target.productKey.split(":")[0]} data for ${target.customerId}`;
     case "cable":
-      return `${target.productKey.replace(":", " ")} on ${target.customerId}`;
+      // `dstv dstv-padi-n4-400 on 2488624255` → `DStv Padi · Smartcard 2488 6242 55`.
+      return productLine(target.kind, target.productKey.split(":").join(" "), target.customerId);
     case "electricity":
-      return `${target.productKey.split(":")[0]} electricity for meter ${target.customerId}`;
+      // `eko electricity for meter 0412345` → `eko electricity · Meter 0412 345`.
+      return productLine(
+        target.kind,
+        `${target.productKey.split(":")[0]} electricity`,
+        target.customerId,
+      );
   }
 }

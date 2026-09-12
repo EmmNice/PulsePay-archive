@@ -149,7 +149,15 @@ function TransactionDetailScreen() {
    * it is internal this is null, so the wallet reference below claims the "Reference" label instead.
    * See `lib/customerFacing.ts`.
    */
-  const displayNote = sanitizeCustomerNote(tx.note);
+  /*
+   * `displayTitle` first, when the server sent one.
+   *
+   * It is the server's read-time cleaning of a cable/electricity note that was machine text
+   * ("DSTV (dstv-padi-n4-400) for IUC: 2488624255"). Sent only when it differs from the note, so
+   * the `??` fallback is the normal path for every other row — and it is also what keeps this
+   * screen correct against a rolled-back server.
+   */
+  const displayNote = sanitizeCustomerNote(tx.displayTitle ?? tx.note);
   const publicGatewayRef = customerGatewayReference(tx.gatewayTransactionReference);
 
   const failed = status.tone === 'destructive';

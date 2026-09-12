@@ -331,7 +331,9 @@ export default function Transactions() {
               const incoming = isIncoming(t);
               const amt = parseFloat(t.amount || "0");
               const date = t.createdAt ? new Date(t.createdAt) : null;
-              const recipient = t.recipientName || t.note || typeLabel(t.type);
+              // `displayTitle` before `note`: the server cleans cable/electricity machine text on
+              // read and only sends it when it differs, so the existing chain is the normal path.
+              const recipient = t.recipientName || t.displayTitle || t.note || typeLabel(t.type);
               const bank = t.recipientBank || "";
               return (
                 <div key={t.id || idx}

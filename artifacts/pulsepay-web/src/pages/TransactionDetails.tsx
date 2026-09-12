@@ -170,7 +170,16 @@ export default function TransactionDetails() {
               </div>
               <div>
                 <p className="text-sm font-semibold text-foreground">{typeLabel(tx.type)}</p>
-                <p className="text-xs text-muted-foreground">{tx.note || tx.transferNote || "No description"}</p>
+                {/*
+                  `displayTitle` is the server's read-time cleaning of `note` for cable and
+                  electricity rows, which arrived here as machine text ("DSTV (dstv-padi-n4-400)
+                  for IUC: 2488624255"). Sent only when it differs from the note, so the fallback
+                  chain is the normal path. The raw note is still shown in full in its own detail
+                  row below — this is the summary line, not the audit record.
+                */}
+                <p className="text-xs text-muted-foreground">
+                  {tx.displayTitle || tx.note || tx.transferNote || "No description"}
+                </p>
               </div>
             </div>
             <div className={cn("flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium", status.bg, status.color)}>
