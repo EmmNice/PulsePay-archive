@@ -159,6 +159,19 @@ export interface Transaction {
   /** "PulsePay" for an internal transfer, the recipient's bank for an external one. */
   counterpartyBank?: string | null;
   counterpartyAccountNumber?: string | null;
+  /**
+   * `note`, cleaned for a human by the server on READ.
+   *
+   * Not a stored column either. Cable and electricity rows were noted with machine text — the
+   * brand doubled ("DStv DStv Padi"), or the provider's slug and a bare fourteen-digit IUC spliced
+   * into prose ("DSTV (dstv-padi-n4-400) for IUC: 2488624255"). `withCounterparties` attaches this
+   * alongside the raw `note`, which stays because it is the audit text.
+   *
+   * Sent only when it DIFFERS from the note, and optional besides — an app build outlives a server
+   * rollback, so every read of this must fall back to `note`. See bills/productTitle.ts on the
+   * server.
+   */
+  displayTitle?: string | null;
 }
 
 export interface Card {

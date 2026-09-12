@@ -119,6 +119,29 @@ type Mode =
   | 'merchants'
   /** What this card was spent on, by merchant. */
   | 'transactions'
+  /**
+   * One card transaction, in full. Reached by tapping a row in `'transactions'`.
+   *
+   * ## Why a MODE and not a route
+   *
+   * Two hazards rule out pushing a screen, and both are specific to this file.
+   *
+   * `/transaction-detail` resolves its id against the WALLET `transactions` table.
+   * `card_transactions.id` is an independent sequence, so a card transaction #146 and a wallet
+   * transaction #146 both exist and pushing the card id would render somebody's unrelated
+   * transfer as though it were this card charge. That is a correctness hazard, not a cosmetic
+   * one.
+   *
+   * And ANY new route would sit outside `CARD_SECTION_PREFIXES` (`context/CardSessionContext`),
+   * so navigating to it would count as leaving the card section: the PIN session re-locks and
+   * `useScreenInstance` remounts these screens, losing `mode` and the reveal state. The customer
+   * would come back from a receipt to a re-locked card.
+   *
+   * A mode has neither problem, needs no new endpoint (the row is already in `txQ.data`), and is
+   * the idiom `'merchants'` and `'transactions'` already established here. `HEADER_TITLES` is a
+   * `Record<Mode, string>`, so the compiler refuses a mode with no title.
+   */
+  | 'transaction-detail'
   /** The transaction PIN that authorises irreversible termination. */
   | 'terminate-pin';
 
@@ -145,6 +168,17 @@ function CardDetailScreen() {
   const { cardId, intent } = useLocalSearchParams<{ cardId: string; intent?: string }>();
 
   const [mode, setMode] = useState<Mode>('detail');
+  /**
+   * Which card transaction the `'transaction-detail'` mode is showing.
+   *
+   * The ID, not the row. The row is looked up from `txQ.data` on every render, so if the list
+   * refetches while a receipt is open the receipt shows the FRESH values — a PENDING charge that
+   * settles updates in place instead of the customer reading a stale snapshot of their own money.
+   *
+   * Discarded on leaving the card section along with everything else, by the `useScreenInstance`
+   * remount at the bottom of this file.
+   */
+  const [selectedTxId, setSelectedTxId] = useState<number | null>(null);
   const [fundAmount, setFundAmount] = useState('');
   const [withdrawAmount, setWithdrawAmount] = useState('');
   const [pinError, setPinError] = useState('');
@@ -977,7 +1011,13 @@ function CardDetailScreen() {
   const txQ = useQuery({
     queryKey: ['card-transactions', cardId],
     queryFn: () => api.get<CardTransaction[]>(`/api/cards/${cardId}/transactions`),
-    enabled: mode === 'transactions' && !!cardId,
+    /*
+     * Scoped to both modes that read it. `'transaction-detail'` builds its receipt from the row
+     * already in `data` — no new endpoint — so if this were left at `mode === 'transactions'` the
+     * query would be disabled the instant a receipt opened and the row could be evicted out from
+     * under it.
+     */
+    enabled: (mode === 'transactions' || mode === 'transaction-detail') && !!cardId,
     staleTime: 30_000,
     retry: false,
   });
@@ -1126,6 +1166,7 @@ function CardDetailScreen() {
     transactions: card
       ? `PulsePay ${card.currency.trim().toUpperCase()} •••• ${last4} Transactions`
       : 'Transactions',
+    'transaction-detail': 'Transaction',
     'terminate-pin': 'Terminate Card',
   };
   const headerTitle = HEADER_TITLES[mode];
@@ -1209,6 +1250,14 @@ function CardDetailScreen() {
       discardCardPin();
       return;
     }
+    /*
+     * A receipt returns to the list it was opened from, not to the card.
+     *
+     * Explicit rather than left to the fall-through below, which lands on `'detail'` — that would
+     * throw away the customer's scroll position in a hundred-row list every time they looked at
+     * one charge.
+     */
+    if (mode === 'transaction-detail') { setSelectedTxId(null); setMode('transactions'); return; }
     // The rest are reached from Card Settings, so that is where back goes.
     if (mode === 'card-controls' || mode === 'merchants' || mode === 'terminate-pin') {
       setMode('settings');
@@ -2523,8 +2572,51 @@ function CardDetailScreen() {
                        */
                       const settled = tx.status === 'SUCCESS';
                       return (
-                        <View
+                        /*
+                          ── TAPPABLE ────────────────────────────────────────────────────
+                          These rows were inert `View`s. A statement line a customer cannot open is
+                          a dead end: the reference they need to quote to support, the merchant's
+                          city, and the exact time were all on the row the server had already sent
+                          and none of it was reachable.
+
+                          Opens the `'transaction-detail'` MODE — never a route. See the note on
+                          that mode for why: `/transaction-detail` resolves ids against the WALLET
+                          ledger, and any new route leaves `CARD_SECTION_PREFIXES` and re-locks the
+                          card session.
+
+                          `activeOpacity` matches the other tappable rows in this file.
+                        */
+                        <TouchableOpacity
                           key={tx.id}
+                          activeOpacity={0.7}
+                          onPress={() => {
+                            setSelectedTxId(tx.id);
+                            setMode('transaction-detail');
+                          }}
+                          accessibilityRole="button"
+                          /*
+                            Spoken as one sentence, in the order a statement is read: what, which
+                            way, how much, when — then the status, but only when it is not settled,
+                            because "successful" on every one of a hundred rows is noise. The
+                            direction is worded rather than left to the +/− glyph and the colour,
+                            neither of which a screen reader conveys.
+                          */
+                          accessibilityLabel={[
+                            title,
+                            incoming ? 'received' : 'paid',
+                            formatCardAmount(Math.abs(amount), tx.currency),
+                            tx.createdAt
+                              ? new Date(tx.createdAt).toLocaleDateString('en-NG', {
+                                  day: 'numeric',
+                                  month: 'long',
+                                  year: 'numeric',
+                                })
+                              : null,
+                            settled ? null : tx.status,
+                          ]
+                            .filter(Boolean)
+                            .join(', ')}
+                          accessibilityHint="Opens the full transaction details"
                           style={[
                             styles.row,
                             styles.transactionRow,
@@ -2609,12 +2701,20 @@ function CardDetailScreen() {
                             {incoming ? '+' : '−'}
                             {formatCardAmount(Math.abs(amount), tx.currency)}
                           </Text>
-                        </View>
+                        </TouchableOpacity>
                       );
                     })}
                   </View>
                 )}
               </>
+            )}
+
+            {/* ── ONE TRANSACTION, IN FULL ── */}
+            {mode === 'transaction-detail' && (
+              <CardTransactionDetail
+                tx={(txQ.data ?? []).find((t) => t.id === selectedTxId) ?? null}
+                onBack={goBack}
+              />
             )}
 
             {/* ── TERMINATE ── */}
@@ -2809,6 +2909,198 @@ function SettingsRow({
 }
 
 /**
+ * One card transaction, in full — the receipt behind a statement row.
+ *
+ * ## Where the data comes from
+ *
+ * The row itself, passed down from `txQ.data`. No new endpoint and no second fetch:
+ * `GET /api/cards/:cardId/transactions` already spreads the whole `card_transactions` row and
+ * withholds only `merchantMid`, so everything shown here was already in the payload the list
+ * rendered. A fetch-by-id would also have needed a route keyed on `card_transactions.id`, which is
+ * the identity collision the mode note above exists to avoid.
+ *
+ * `tx` is nullable and handled, rather than asserted. The list can refetch while this is open, and
+ * a row can vanish from it — `collapseExactFundingDuplicates` runs server-side, so a duplicate
+ * proven after the fact is collapsed away. A missing row says so and offers the way back; it does
+ * not crash the card screen.
+ *
+ * ## Presentation rules inherited from the list, deliberately
+ *
+ * The direction, the colour and the label all come from the same three helpers the row uses —
+ * `ownOperationLabel` / `transactionTitle` / `merchantLocation` — so a charge cannot be titled
+ * "Refund to card" in the list and something else here. `incoming` is derived from type and status
+ * rather than the sign of `amount`, which the ledger stores unsigned.
+ */
+function CardTransactionDetail({
+  tx,
+  onBack,
+}: {
+  tx: CardTransaction | null;
+  onBack: () => void;
+}) {
+  const colors = useColors();
+
+  if (!tx) {
+    return (
+      <View style={{ paddingVertical: 28, alignItems: 'center', gap: 10 }}>
+        <Feather name="search" size={26} color={colors.mutedForeground} />
+        <Text style={[styles.rowLabel, { color: colors.foreground }]}>
+          This transaction is no longer listed
+        </Text>
+        <Text style={[styles.rowHint, { color: colors.mutedForeground, textAlign: 'center' }]}>
+          It may have been merged with another entry. Go back to see the current list.
+        </Text>
+        <TouchableOpacity onPress={onBack} accessibilityRole="button" hitSlop={8}>
+          <Text style={[styles.rowHint, { color: colors.primary }]}>Back to transactions</Text>
+        </TouchableOpacity>
+      </View>
+    );
+  }
+
+  const title = transactionTitle(tx);
+  const ownOp = ownOperationLabel(tx);
+  const location = merchantLocation(tx);
+  const amount = Number(tx.amount);
+  const incoming = tx.type === 'CREDIT' || tx.status === 'REVERSED';
+  const settled = tx.status === 'SUCCESS';
+
+  /*
+   * The reference, in the provider's own namespace and never conflated.
+   *
+   * `providerReference` first because it is the value the issuer expects quoted back;
+   * `providerTransactionId` and the legacy untyped `providerRef` are fallbacks for rows written
+   * before those columns were split. Null on genuinely old rows, which is why the whole block is
+   * conditional rather than rendering "—" and implying the reference is missing rather than
+   * never recorded.
+   */
+  const reference =
+    tx.providerReference?.trim() ||
+    tx.providerTransactionId?.trim() ||
+    tx.providerRef?.trim() ||
+    '';
+
+  const when = tx.createdAt ? new Date(tx.createdAt) : null;
+  const merchantName = tx.merchant?.label?.trim() || tx.merchantName?.trim() || '';
+
+  return (
+    <>
+      {/*
+        The amount leads, because it is the one thing a customer opened this to check. Same colour
+        rule as the list row: unsettled money is muted, incoming is the brand colour, outgoing is
+        plain — and the sign is a glyph so the direction survives a screenshot and a colour-blind
+        reader.
+      */}
+      <View style={{ alignItems: 'center', gap: 6, paddingVertical: 18 }}>
+        {ownOp ? (
+          <View
+            style={{
+              width: 52,
+              height: 52,
+              borderRadius: 16,
+              alignItems: 'center',
+              justifyContent: 'center',
+              backgroundColor: `${
+                ownOp.icon === 'arrow-down-left'
+                  ? colors.credit
+                  : ownOp.icon === 'arrow-up-right'
+                    ? colors.destructive
+                    : colors.mutedForeground
+              }1A`,
+            }}
+          >
+            <Feather
+              name={ownOp.icon}
+              size={22}
+              color={
+                ownOp.icon === 'arrow-down-left'
+                  ? colors.credit
+                  : ownOp.icon === 'arrow-up-right'
+                    ? colors.destructive
+                    : colors.mutedForeground
+              }
+            />
+          </View>
+        ) : (
+          <MerchantMark merchant={tx.merchant} title={title} size={52} />
+        )}
+        <Text
+          style={[
+            styles.transactionDetailAmount,
+            {
+              color: !settled
+                ? colors.mutedForeground
+                : incoming
+                  ? colors.primary
+                  : colors.foreground,
+            },
+          ]}
+        >
+          {incoming ? '+' : '−'}
+          {formatCardAmount(Math.abs(amount), tx.currency)}
+        </Text>
+        <Text style={[styles.rowLabel, { color: colors.foreground, textAlign: 'center' }]}>
+          {title}
+        </Text>
+      </View>
+
+      <View
+        style={[
+          styles.rows,
+          { backgroundColor: colors.card, borderColor: colors.border, borderRadius: 16 },
+        ]}
+      >
+        {/*
+          Status is spelled out rather than colour-coded alone — colour is not available to every
+          customer and is lost in a screenshot, which is the form these get sent to support in.
+        */}
+        <RevealRow label="Status" value={settled ? 'Successful' : tx.status} />
+        <RevealRow
+          label="Date"
+          value={
+            when
+              ? when.toLocaleDateString('en-NG', {
+                  day: 'numeric',
+                  month: 'long',
+                  year: 'numeric',
+                })
+              : null
+          }
+        />
+        {/* Separate from the date: a disputed charge is usually identified by its TIME. */}
+        <RevealRow
+          label="Time"
+          value={
+            when
+              ? when.toLocaleTimeString('en-NG', { hour: '2-digit', minute: '2-digit' })
+              : null
+          }
+        />
+        {merchantName ? <RevealRow label="Merchant" value={merchantName} /> : null}
+        {location ? <RevealRow label="Location" value={location} /> : null}
+        <RevealRow label="Type" value={tx.type} />
+        {/*
+          Only when the provider actually said so. A missing MCC and an MCC of 0000 are different
+          facts, and inventing a row for the first would obscure that.
+        */}
+        {tx.merchantMcc?.trim() ? (
+          <RevealRow label="Category code" value={tx.merchantMcc.trim()} />
+        ) : null}
+        {tx.isRecurring ? <RevealRow label="Recurring" value="Part of a subscription" /> : null}
+        {/*
+          The reference, copyable — this is the whole reason a row needed to be openable. Reading a
+          provider reference off a screen and retyping it into a support chat is where a dispute
+          goes wrong, exactly as with the PAN above. Same `RevealRow` copy affordance.
+        */}
+        {reference ? <RevealRow label="Reference" value={reference} copyable /> : null}
+        {tx.providerName?.trim() ? (
+          <RevealRow label="Processed by" value={tx.providerName.trim()} />
+        ) : null}
+      </View>
+    </>
+  );
+}
+
+/**
  * One revealed field, with a copy button where the value is worth copying.
  *
  * These three values exist to be typed into somebody else's checkout form, and a
@@ -2950,6 +3242,21 @@ const styles = StyleSheet.create({
   transactionRow: { alignItems: 'flex-start' },
   transactionTitle: { lineHeight: 20 },
   transactionAmount: { flexShrink: 0, marginTop: 1, textAlign: 'right' },
+  /**
+   * The hero amount on a single transaction's receipt.
+   *
+   * `PlusJakartaSans_700Bold`, matching `balanceValue` above and NOT the display face used for
+   * headings. Outfit has no naira glyph, so Android substitutes it and draws a bar through the
+   * amount — which is what "the amount looks crossed out" was. A card can be NGN
+   * (`card_transactions.currency` is USD | NGN), so this style really can print a ₦.
+   * `transferRailAndGlyphs.test.ts` sweeps every money style for exactly this.
+   */
+  transactionDetailAmount: {
+    fontFamily: 'PlusJakartaSans_700Bold',
+    fontSize: 30,
+    letterSpacing: -0.6,
+    marginTop: 4,
+  },
   rowIcon: { width: 36, height: 36, borderRadius: 11, alignItems: 'center', justifyContent: 'center' },
   rowLabelLine: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   rowLabel: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 14.5 },

@@ -481,6 +481,7 @@ import {
 import { FUNDING_CARD_REVOKED } from "@workspace/db";
 import { listRecurringMerchants } from "../cards/recurringMerchants";
 import { isCreatableSubscriptionKind, resolveBillerTarget } from "../subscriptions/billerTarget";
+import { withSubscriptionDisplay } from "../subscriptions/displaySerialiser";
 import { requireFundingAccount } from "../requireFundingAccount";
 import {
   applyTransferHold,
@@ -2459,7 +2460,22 @@ export async function registerRoutes(
       const userId = getUserId(req);
       const wallet = await getOrCreateWallet(userId);
       const subs = await storage.getSubscriptions(wallet.id);
-      res.json(subs);
+      /*
+       * ── TITLES A HUMAN WANTS TO READ ──────────────────────────────────────────
+       *
+       * This returned the storage rows verbatim, so `name` reached both clients exactly as a
+       * write path left it — "DStv DStv Padi" — and each client derived the biller line itself
+       * from the raw `planName` slug and a bare smartcard number.
+       *
+       * Resolved on READ rather than at write time, and as ADDED keys rather than in place: the
+       * complaint is about the rows that already exist, `name` is what the customer typed and
+       * what the edit form round-trips, and `billerParams.planName` is the lookup key
+       * `billerTarget.ts` rebuilds `productKey` from on every renewal. Nothing stored changes.
+       *
+       * Additive — same array of the same objects with up to two extra keys, so a client that
+       * ignores them behaves exactly as before. See subscriptions/displaySerialiser.ts.
+       */
+      res.json(withSubscriptionDisplay(subs));
     } catch (err: any) {
       console.error("[GET /api/subscriptions] Error:", err.message);
       res.status(500).json({ message: "Failed to load subscriptions. Please try again." });

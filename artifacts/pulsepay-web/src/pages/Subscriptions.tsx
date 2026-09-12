@@ -84,7 +84,18 @@ export default function Subscriptions() {
                 <CardHeader className="pb-2">
                   <div className="flex justify-between items-start">
                     <div>
-                      <CardTitle className="text-xl font-display">{sub.name}</CardTitle>
+                      {/*
+                        `displayTitle` is the server's read-time cleaning of `name` — a cable row
+                        reached here as "DStv DStv Padi". Sent only when it differs from `name`, so
+                        the fallback is the normal path and a rolled-back server still renders.
+                        See subscriptions/displaySerialiser.ts.
+                      */}
+                      <CardTitle className="text-xl font-display">
+                        {sub.displayTitle || sub.name}
+                      </CardTitle>
+                      {sub.displayTarget && (
+                        <CardDescription className="mt-1">{sub.displayTarget}</CardDescription>
+                      )}
                       <CardDescription className="capitalize mt-1">
                         {sub.frequency} • {sub.isActive ? (
                           <span className="text-success font-medium">Active</span>

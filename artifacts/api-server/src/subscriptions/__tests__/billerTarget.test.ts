@@ -225,6 +225,17 @@ describe("describeTarget", () => {
         ok(resolveBillerTarget("data", { network: "GLO", phoneNumber: "08051234567", planId: "p1" })),
       ),
     ).toBe("GLO data for 08051234567");
+    /*
+     * ── CHANGED, deliberately: was "eko electricity for meter 0412345" ──────────────
+     *
+     * The meter number was rendered as one bare digit run, which is the form a customer cannot
+     * check against the number printed on their meter. It is now grouped in fours and labelled.
+     * Every digit is still present — grouped, not masked and not truncated.
+     *
+     * The brand is NOT re-cased: `eko` is text the provider record supplied, and the display
+     * helper only re-cases a token it recovered from a slug, where the original casing had
+     * already been thrown away by slugification.
+     */
     expect(
       describeTarget(
         ok(resolveBillerTarget("electricity", {
@@ -233,6 +244,45 @@ describe("describeTarget", () => {
           meterType: "prepaid",
         })),
       ),
-    ).toBe("eko electricity for meter 0412345");
+    ).toBe("eko electricity · Meter 0412 345");
+  });
+
+  it("does not put the provider's raw slug in front of a customer", () => {
+    /*
+     * ── The reported cable defect ───────────────────────────────────────────────────
+     *
+     * `productKey` is `provider:planName` and `planName` is the provider's slug, so this note
+     * used to read `dstv dstv-padi-n4-400 on 2488624255` — the brand twice, a machine slug, and
+     * a fourteen-digit run. It lands in the refund note (`engine.ts`: "Refund: … auto-renew (…)
+     * failed"), which is a sentence a customer reads when their money comes back.
+     */
+    const note = describeTarget(
+      ok(resolveBillerTarget("cable", {
+        provider: "dstv",
+        planName: "dstv-padi-n4-400",
+        smartcardNumber: "2488624255",
+      })),
+    );
+    expect(note).toBe("DStv Padi · Smartcard 2488 6242 55");
+    expect(note).not.toContain("dstv-padi-n4-400");
+  });
+
+  it("leaves the stored lookup keys completely untouched", () => {
+    /*
+     * The whole safety argument for the change above. `productKey`, `customerId` and `itemId` are
+     * rebuilt from `billerParams` on EVERY renewal and drive 9PSB's resolveBillerId /
+     * resolveBillsItemId and the VTpass serviceID:variation_code map. Cleaning is display-only:
+     * if this assertion ever fails, renewals and vends are broken, not merely ugly.
+     */
+    const target = ok(resolveBillerTarget("cable", {
+      provider: "dstv",
+      planName: "dstv-padi-n4-400",
+      smartcardNumber: "2488624255",
+      itemId: "dstv-padi-n4-400",
+    }));
+    describeTarget(target);
+    expect(target.productKey).toBe("dstv:dstv-padi-n4-400");
+    expect(target.customerId).toBe("2488624255");
+    expect(target.itemId).toBe("dstv-padi-n4-400");
   });
 });

@@ -23,6 +23,7 @@ import { useScreenInstance } from '@/hooks/useScreenInstance';
 import {
   frequencyLabel,
   subscriptionStatusPresentation,
+  subscriptionTitle,
   SUBSCRIPTION_SETUP_ROUTES,
   type Subscription,
   type SubscriptionTone,
@@ -138,8 +139,12 @@ function SubscriptionsScreen() {
               <View style={styles.cardBody}>
                 <View style={styles.cardTop}>
                   <View style={{ flex: 1 }}>
+                    {/*
+                      The server's cleaned title when it sent one, else `name` cleaned locally.
+                      "DStv DStv Padi" was reaching this row verbatim.
+                    */}
                     <Text style={[styles.name, { color: colors.foreground }]} numberOfLines={1}>
-                      {item.name}
+                      {subscriptionTitle(item)}
                     </Text>
                     <Text style={[styles.freq, { color: colors.mutedForeground }]}>
                       {frequencyLabel(item.frequency)}

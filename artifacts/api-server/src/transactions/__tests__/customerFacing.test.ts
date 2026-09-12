@@ -96,3 +96,73 @@ describe("withCounterparties cleans a reversal row for the customer", () => {
     expect(row.gatewayTransactionReference).toBeNull();
   });
 });
+
+
+describe("withCounterparties adds a readable title for bill rows", () => {
+  /*
+   * ── Why a NEW field and not an overwrite ────────────────────────────────────────
+   *
+   * `note` is the audit text. The cleaner is lossy by design — it deletes the identifier clause —
+   * so writing it over `note` would destroy what the row actually recorded. `displayTitle` is
+   * additive, so an existing client that has never heard of it renders exactly what it does today
+   * and a new client reads `displayTitle ?? note`.
+   *
+   * Read-time, so every cable and electricity row already in the ledger is fixed with no
+   * migration and nothing stored is rewritten.
+   */
+  const bill = (note: string, id = 300) => ({
+    id,
+    type: "bill",
+    fromWalletId: 1,
+    toWalletId: null,
+    gatewayTransactionReference: "9PD000000000004242",
+    note,
+  });
+
+  it("cleans the reported cable note without touching the note itself", async () => {
+    const [row] = await withCounterparties(
+      [bill("DSTV (dstv-padi-n4-400) for IUC: 2488624255")],
+      1,
+    );
+    expect(row.displayTitle).toBe("DStv Padi");
+    // The raw audit text survives, in full.
+    expect(row.note).toBe("DSTV (dstv-padi-n4-400) for IUC: 2488624255");
+    // And the provider reference is not disturbed.
+    expect(row.gatewayTransactionReference).toBe("9PD000000000004242");
+  });
+
+  it("collapses a doubled brand prefix", async () => {
+    const [row] = await withCounterparties([bill("DStv DStv Padi")], 1);
+    expect(row.displayTitle).toBe("DStv Padi");
+  });
+
+  it("omits displayTitle when the note is already fit to read", async () => {
+    /*
+     * Omitted rather than duplicated, so the overwhelming majority of rows — transfers, which have
+     * nothing to clean — do not carry the same string twice.
+     */
+    const [row] = await withCounterparties([bill("Transfer to Ada Obi")], 1);
+    expect("displayTitle" in row).toBe(false);
+    expect(row.note).toBe("Transfer to Ada Obi");
+  });
+
+  it("returns the identical row object when there is nothing at all to change", async () => {
+    const row = {
+      id: 400,
+      type: "transfer",
+      fromWalletId: 1,
+      toWalletId: null,
+      gatewayTransactionReference: null,
+      note: "Lunch money",
+    };
+    const [out] = await withCounterparties([row], 1);
+    expect(out).toBe(row);
+  });
+
+  it("never emits an undefined-ish title for a row with no note", async () => {
+    for (const note of [null, "", "   "] as any[]) {
+      const [row] = await withCounterparties([bill(note)], 1);
+      expect("displayTitle" in row).toBe(false);
+    }
+  });
+});
