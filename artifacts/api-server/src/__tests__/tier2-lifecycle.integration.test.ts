@@ -73,6 +73,8 @@ let eq: any;
 let inArray: any;
 let handleInboundWebhook: any;
 let PsbInboundWebhook: any;
+let storage: any;
+let VIRTUAL_ACCOUNT_PROVIDER_PSB: string;
 
 /** Captured verbatim from the 9PSB sandbox — see the docblocks in PsbInboundWebhook. */
 const STATUS_PENDING = {
@@ -94,7 +96,9 @@ const STATUS_DECLINED = {
 describe.skipIf(!ENABLED)("Tier 2 upgrade lifecycle (real database)", () => {
   beforeAll(async () => {
     ({ db } = await import("../db.js"));
-    ({ users, virtualAccounts, webhookLogs, securityEvents } = await import("@workspace/db"));
+    ({ users, virtualAccounts, webhookLogs, securityEvents, VIRTUAL_ACCOUNT_PROVIDER_PSB } =
+      await import("@workspace/db"));
+    ({ storage } = await import("../storage.js"));
     ({ eq, inArray, sql } = await import("drizzle-orm"));
     ({ handleInboundWebhook } = await import("../webhooks/handleInboundWebhook.js"));
     ({ PsbInboundWebhook } = await import("../webhooks/PsbInboundWebhook.js"));
@@ -124,7 +128,46 @@ describe.skipIf(!ENABLED)("Tier 2 upgrade lifecycle (real database)", () => {
       accountName: "PULSEPAY/ADA OBI",
       bankName: "9PSB",
       bankCode: "120001",
+      /*
+       * ── THE FIELD WHOSE ABSENCE BROKE NINE OF THESE TWELVE TESTS ──────────────
+       *
+       * `virtual_accounts.provider` is `NOT NULL DEFAULT 'legacy'`, and every attribution
+       * in the webhook pipeline resolves through `storage.describeAccountOwner`, which
+       * scopes its lookup to `provider = 'psb'`. That scoping is CORRECT and must not be
+       * relaxed to make a test pass: a legacy Monnify collection account was shared
+       * across customers by design, so such a number can never identify one person, and
+       * money arriving against it has to go to manual reconciliation rather than to
+       * whichever customer still carries the row.
+       *
+       * Omitting the field here therefore seeded a `legacy` account, `userIdForAccount`
+       * correctly refused to resolve it, and every upgrade logged
+       * "Upgrade for unknown account 1100090121" and changed no KYC state. Nine tests
+       * failed with `expected 1 to be 2` — nine different symptoms of one stale fixture.
+       *
+       * The constant is used rather than the literal "psb" so the fixture cannot drift
+       * from the value production compares against.
+       */
+      provider: VIRTUAL_ACCOUNT_PROVIDER_PSB,
     });
+
+    /*
+     * Prove the fixture is actually usable by the code under test, before any test runs.
+     *
+     * This is the guard that was missing. The suite is gated behind TIER2_LIFECYCLE_DB
+     * and is not in CI, so the fixture rotted silently and the failure surfaced only as
+     * nine unrelated-looking tier assertions. Asserting the seed here means a future
+     * drift fails once, immediately, and says exactly what is wrong — rather than
+     * scattering `expected 1 to be 2` across the file.
+     */
+    const resolved = await storage.resolveAccountOwner(ACCOUNT);
+    if (resolved !== USER_ID) {
+      throw new Error(
+        `Fixture is unusable: account ${ACCOUNT} resolves to ${resolved ?? "nobody"}, not ` +
+          `${USER_ID}. The webhook pipeline attributes through storage.describeAccountOwner, ` +
+          "which requires an ACTIVE virtual_accounts row with provider='psb'. Fix the seed — " +
+          "do NOT widen the production lookup.",
+      );
+    }
   }
 
   async function row(): Promise<any> {
@@ -440,6 +483,79 @@ describe.skipIf(!ENABLED)("Tier 2 upgrade lifecycle (real database)", () => {
     await deliverUpgradeWebhook(STATUS_COMPLETED, "Completed");
     await deliverUpgradeWebhook(STATUS_COMPLETED, "Completed");
     expect((await row()).kycTier).toBe(2);
+  });
+
+  /**
+   * The other half of the fixture fix, and the more important half.
+   *
+   * Nine tests in this file failed because the seed omitted `provider`, so the row
+   * defaulted to `legacy` and `storage.describeAccountOwner` — correctly — refused to
+   * attribute it. The tempting "fix" is to widen that lookup, and it would be a serious
+   * regression: a legacy Monnify collection account was shared across customers by
+   * design, so such a number identifies nobody, and an upgrade or a credit arriving
+   * against one must go to manual reconciliation rather than to whichever customer still
+   * carries the row.
+   *
+   * So this asserts the refusal still happens. It is what stops a future run of the same
+   * confusion from being resolved the wrong way: if somebody relaxes the provider scope
+   * to make a fixture pass, this test fails and says why.
+   */
+  it("still refuses to attribute a LEGACY account — the production scope is intact", async () => {
+    await reset();
+
+    /*
+     * A SECOND customer holds the legacy row, because `virtual_accounts_active_user_idx`
+     * is a unique index on `user_id` over active rows — one active virtual account per
+     * customer, enforced by the database. Attaching both to USER_ID fails with a
+     * duplicate-key violation, which is the schema being right rather than an obstacle:
+     * a customer with two active accounts would make "which number is theirs" ambiguous
+     * in exactly the way this file is about.
+     */
+    const LEGACY_USER = "tier2-user-0000-0000-0000-00000002";
+    const LEGACY_ACCOUNT = "9098115792";
+    await db.insert(users).values({
+      id: LEGACY_USER,
+      email: "legacy@example.com",
+      firstName: "Musa",
+      lastName: "Bello",
+      kycTier: 1,
+      bvnVerified: true,
+    });
+    await db.insert(virtualAccounts).values({
+      userId: LEGACY_USER,
+      accountReference: `ref-legacy-${LEGACY_USER}`,
+      accountNumber: LEGACY_ACCOUNT,
+      accountName: "PULSEPAY/MUSA BELLO",
+      bankName: "Wema",
+      // The column default, stated explicitly because it is the point of the test.
+      provider: "legacy",
+    });
+
+    // Active, unambiguous, and owned — refused purely because of the provider scope.
+    expect(await storage.resolveAccountOwner(LEGACY_ACCOUNT)).toBeNull();
+    // The psb row alongside it still resolves, so this is scoping and not breakage.
+    expect(await storage.resolveAccountOwner(ACCOUNT)).toBe(USER_ID);
+  });
+
+  /**
+   * An upgrade webhook naming a legacy account must change no KYC state.
+   *
+   * The unattributable path is what the refusal above feeds into, and this is the
+   * consequence that matters: no tier is granted to a customer we cannot identify from
+   * the number, even when a row happens to point at one.
+   */
+  it("grants no tier for an upgrade against an unattributable account", async () => {
+    await reset();
+    await db
+      .update(virtualAccounts)
+      .set({ provider: "legacy" })
+      .where(eq(virtualAccounts.accountNumber, ACCOUNT));
+
+    await deliverUpgradeWebhook(STATUS_COMPLETED, "Completed");
+
+    const after = await row();
+    expect(after.kycTier).toBe(1);
+    expect(after.ninVerified).toBe(false);
   });
 
   /**
