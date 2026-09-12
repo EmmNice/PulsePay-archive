@@ -156,14 +156,99 @@ export function headlineFor(verdict: Verdict): string {
  */
 export function sessionRecoveryHeadlineFor(verdict: Verdict): string {
   /*
-   * Names what actually failed — loading the account — and leaves the cause to the line below,
-   * which already says the connection is fine. Deliberately not "Something went wrong": the
-   * probes DID find something out, and discarding it would waste the only evidence this screen
-   * has. Deliberately not blaming the network either, because the network is the one thing the
-   * probes just cleared.
+   * ── ONE TITLE, FOR EVERY VERDICT ──────────────────────────────────────────
+   *
+   * This used to return `headlineFor(verdict)` for four of the five verdicts and its own string for
+   * `healthy`, so the title changed depending on what the probes found: "You're offline", "We can't
+   * connect right now", "PulsePay is having trouble", "Something is not quite right".
+   *
+   * All five are accurate and all five answer the wrong question. On this screen the customer asked
+   * to be let into their account; the title's job is to say what did not happen, and that is the
+   * same fact whichever way the probes came out. Varying it also meant the first words of the app
+   * changed under the customer as the probes landed — "Reconnecting…" for a beat, then a diagnosis.
+   *
+   * So the title is fixed and the BODY is what carries the verdict — see `sessionRecoveryBodyFor`.
+   * `verdict` is still taken, and deliberately: the answer being the same for all five is a copy
+   * decision about this screen, not a claim that the verdict is irrelevant to it, and the parameter
+   * is what keeps the two functions symmetrical at the call site.
+   *
+   * `headlineFor` is untouched and still serves /diagnostics, where the customer DID ask about the
+   * connection and a per-verdict headline is the right answer.
    */
-  if (verdict === 'healthy') return "We couldn't load your account";
-  return headlineFor(verdict);
+  void verdict;
+  return SESSION_RECOVERY_TITLE;
+}
+
+/** The one title the session-recovery screen shows, whatever the probes found. */
+export const SESSION_RECOVERY_TITLE = 'Unable to load account';
+
+/**
+ * The default body: what the screen says unless the probes have proven it false.
+ *
+ * Exported so the test can assert that the verdict-specific bodies are genuinely different strings
+ * rather than near-copies of this one.
+ */
+export const SESSION_RECOVERY_BODY =
+  "We couldn't refresh your account data. Please check your connection and try again.";
+
+/**
+ * The paragraph under the title on the session-recovery screen.
+ * ─────────────────────────────────────────────────────────────────────────────
+ *
+ * ## The default, and why it is not used unconditionally
+ *
+ * `SESSION_RECOVERY_BODY` is the requested wording and is what most customers who reach this screen
+ * need: they are on bad signal and checking the connection is exactly the right next step. So it is
+ * the default.
+ *
+ * It is NOT used for the verdicts that have proven it false. This screen runs real network probes on
+ * mount, against our own API and against a neutral third-party endpoint, and for three of the five
+ * outcomes the probes have already established that the customer's connection is working:
+ *
+ *   `ours_blocked`   a neutral endpoint answered and ours did not. The internet works; something
+ *                    between this app and our host does not.
+ *   `ours_erroring`  our host answered, with an error. The fault is demonstrably ours.
+ *   `healthy`        everything answered. The transport is not the problem at all.
+ *
+ * Telling any of those three customers to check their connection is precisely the defect the probes
+ * were added to eliminate. It is not hypothetical: three release builds were spent chasing a
+ * certificate-pinning failure that looked exactly like lost signal — the phone had working internet
+ * and this app alone could not reach its own API, which is `ours_blocked`. "Check your connection"
+ * sent everybody, customers and engineers alike, to look at the one thing that was fine.
+ *
+ * `offline` and `unknown` get the default verbatim. For `offline` it is simply true. For `unknown`
+ * the probes did not finish, so nothing has been established and the most likely cause is still the
+ * connection — the default is the honest guess, and it does not contradict any evidence.
+ *
+ * ## What this is NOT allowed to become
+ *
+ * The engineer-facing diagnosis. `explanationFor` names certificate pinning, DNS and the API host
+ * and ends "Send this screen to support" — that belongs in /diagnostics, where somebody went looking
+ * for a cause. These are one plain sentence each, in the same register as the default.
+ *
+ * Two phrases are also deliberately gone from all five. "You are still signed in." was appended to
+ * every one of them and is reassurance about a fear the title no longer creates. "Your connection is
+ * fine" was the `healthy` body and reads as a shrug — it told the customer what was NOT wrong.
+ */
+export function sessionRecoveryBodyFor(verdict: Verdict): string {
+  switch (verdict) {
+    case 'offline':
+    case 'unknown':
+      return SESSION_RECOVERY_BODY;
+    case 'ours_blocked':
+      /*
+       * The pinning case, and the reason the whole exception exists. Says what is true — the
+       * internet works and PulsePay is what cannot be reached — and offers the one thing that
+       * sometimes clears it. Deliberately does not speculate about pinning, DNS or a blocking
+       * network: none of the three is the customer's to fix.
+       */
+      return 'Your internet is working, but it cannot reach PulsePay from this network — try again, or switch between Wi-Fi and mobile data.';
+    case 'ours_erroring':
+      return "This one is on us rather than your connection, and we're on it — please try again in a moment.";
+    case 'healthy':
+      // The probes cleared the transport, so the fault is above it. Ours to fix, and said so.
+      return 'This is on our side, not your connection — please try again in a moment.';
+  }
 }
 
 /**
@@ -206,41 +291,24 @@ export function explanationFor(verdict: Verdict, pinningEnabled: boolean): strin
   }
 }
 
-/**
- * What a CUSTOMER reads under the headline, as opposed to what an engineer reads.
+/*
+ * ── `customerExplanationFor` WAS HERE. IT IS NOW `sessionRecoveryBodyFor`. ─────
  *
- * ## Why this is separate from `explanationFor`
+ * It existed for the reason that function's docblock now records at length: `explanationFor` above
+ * is a diagnosis — certificate pinning, DNS, the API host, "Send this screen to support" — and the
+ * front door was rendering it verbatim, so a customer on a weak signal met the output of a network
+ * tool on the first screen of a bank. That split was right and stays.
  *
- * `explanationFor` is a diagnosis, and a good one: it names certificate pinning, DNS for the
- * domain, the API host, and it ends "Send this screen to support." That belongs on
- * /diagnostics — a screen somebody opens when they want a cause.
+ * What changed is the wording itself. Its `healthy` sentence was "Your connection is fine. Try
+ * again, and if this keeps happening let us know." — reported as a shrug, because it says what is
+ * NOT wrong and leaves the customer with nothing — and the screen appended "You are still signed
+ * in." to all five, which is reassurance about a fear the title no longer creates.
  *
- * It was also being shown on the front door. A customer who opened their wallet on a weak signal
- * was met with "Another site responded but PulsePay did not, and certificate pinning is ENABLED in
- * this build" — the output of a network tool, on the first screen of a bank. The headline had
- * already been made human; the paragraph under it had not, which is what was still being reported
- * as "not standard".
- *
- * So the customer gets one short sentence about what to do, the full diagnosis stays one tap away
- * behind "Why can't it connect?", and nothing is lost — the technical text is not softened, it is
- * moved to where it is useful.
+ * Rewriting those in place would have left two customer-body helpers side by side with one caller
+ * between them, which is precisely how the pair of headline functions above came to disagree. So
+ * this is one function, `sessionRecoveryBodyFor`, and it is the only body the front door has.
+ * `explanationFor` is untouched and still serves /diagnostics.
  */
-export function customerExplanationFor(verdict: Verdict): string {
-  switch (verdict) {
-    case 'offline':
-      return 'Your phone has no internet connection at the moment. Turn mobile data or Wi-Fi on and try again.';
-    case 'ours_blocked':
-      // Deliberately does not speculate. From the customer's side "your network cannot reach us"
-      // covers pinning, DNS and a blocking network alike, and none of the three is theirs to fix.
-      return 'Your internet is working, but it cannot reach PulsePay from this network. Trying again usually clears it, or switch between Wi-Fi and mobile data.';
-    case 'ours_erroring':
-      return "This one is on us, not your connection. We're on it — please try again in a moment.";
-    case 'healthy':
-      return 'Your connection is fine. Try again, and if this keeps happening let us know.';
-    case 'unknown':
-      return 'We could not finish checking. Please try again.';
-  }
-}
 
 /** One line per probe, for display and for pasting into a report. */
 export function describeProbe(r: ProbeResult): string {

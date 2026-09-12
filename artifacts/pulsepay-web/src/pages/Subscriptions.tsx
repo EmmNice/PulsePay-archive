@@ -7,6 +7,8 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { formatDate } from "@/lib/formatDate";
+import { formatNaira } from "@/lib/format";
+import { subscriptionChargeDisplay } from "@/lib/subscriptionCharge";
 import { Trash2, Zap, AlertCircle } from "lucide-react";
 import { ConfirmDialog } from "@/components/ds/ConfirmDialog";
 
@@ -78,7 +80,9 @@ export default function Subscriptions() {
               <p>No active subscriptions</p>
             </div>
           ) : (
-            subscriptions?.map((sub) => (
+            subscriptions?.map((sub) => {
+              const charge = subscriptionChargeDisplay(sub, formatNaira);
+              return (
               <Card key={sub.id} className="group hover:shadow-lg transition-all border-border/50 relative overflow-hidden">
                 <div className="absolute top-0 left-0 w-1 h-full bg-primary" />
                 <CardHeader className="pb-2">
@@ -112,7 +116,24 @@ export default function Subscriptions() {
                 <CardContent>
                   <div className="mt-4 flex items-end justify-between">
                     <div>
-                      <p className="text-3xl font-bold tracking-tight">₦{Number(sub.amount).toLocaleString()}</p>
+                      {/*
+                        ── THE CHARGE, NOT THE STORED PACKAGE PRICE ──────────────────
+                        This rendered `sub.amount` — ₦4,400.00 — while the billing history for the
+                        same subscription read ₦4,600.00. Both were real: the stored amount is the
+                        PACKAGE price and the charge adds the convenience fee.
+
+                        The two are deliberately not reconciled into one figure — that would either
+                        hide a fee the customer paid or misstate what the package costs. Each is
+                        named instead: the total leads and the caption states the breakdown.
+
+                        Falls back to exactly the previous rendering when the server sends no fee
+                        fields (an older server, or no fee), with no caption rather than an empty
+                        one. See `lib/subscriptionCharge.ts`.
+                      */}
+                      <p className="text-3xl font-bold tracking-tight">{charge.headline}</p>
+                      {charge.caption && (
+                        <p className="text-xs text-muted-foreground mt-1">{charge.caption}</p>
+                      )}
                       <p className="text-xs text-muted-foreground mt-2 flex items-center gap-1">
                         <AlertCircle className="w-3 h-3" />
                         Next: {formatDate(sub.nextPaymentDate, "MMM d, yyyy")}
@@ -129,7 +150,8 @@ export default function Subscriptions() {
                   </div>
                 </CardContent>
               </Card>
-            ))
+              );
+            })
           )}
         </div>
       </div>

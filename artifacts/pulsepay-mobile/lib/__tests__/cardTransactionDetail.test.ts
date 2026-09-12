@@ -185,13 +185,26 @@ describe('what the receipt shows', () => {
     expect(detail).not.toBe('');
   });
 
+  /*
+   * `Type` used to be in this list and has been deliberately removed from the ticket.
+   *
+   * It rendered `tx.type` verbatim, so a card top-up receipt read `Type: CREDIT` — a raw database
+   * enum, on a customer's screen, reported from a real device. The title above it already says what
+   * the transaction was ("Card Top-Up", from `transactionTitle`) and the signed amount with its
+   * direction icon already says which way the money went, so the row was a third statement of one
+   * fact in machine vocabulary.
+   *
+   * The assertion is not merely deleted — it is inverted in `cardTicketPresentation.test.ts`, which
+   * requires the row to be ABSENT and requires `tx.type` to still be what direction is derived
+   * from. Deleting a row from a list like this one is otherwise indistinguishable from forgetting
+   * it.
+   */
   it.each([
     ['Status', /label="Status"/],
     ['Date', /label="Date"/],
     ['Time', /label="Time"/],
     ['Merchant', /label="Merchant"/],
     ['Location', /label="Location"/],
-    ['Type', /label="Type"/],
     ['Reference', /label="Reference"/],
   ])('shows %s', (_name, pattern) => {
     expect(detail).toMatch(pattern);

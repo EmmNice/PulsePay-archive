@@ -28,6 +28,7 @@ import {
   LAUNCH_SESSION_CHECK_TIMEOUT_MS,
 } from '../apiTimeouts';
 import { LAUNCH_AUTH_WAIT_CEILING_MS, launchDurationMs } from '../launchSequence';
+import { retryButtonLabel } from '../retryBackoff';
 
 function read(rel: string): string {
   return fs.readFileSync(path.join(__dirname, '..', '..', rel), 'utf8').replace(/\r\n/g, '\n');
@@ -198,10 +199,23 @@ describe('(c) the retry no longer re-enters the blank branch', () => {
     /*
      * The reason (c) is safe: the third state the old comment worried about already exists, one
      * level down, and it can only be seen if the component stays mounted.
+     *
+     * ── The label moved, and this assertion moved with it ─────────────────────
+     *
+     * The literal `'Trying…'` used to be in this file. It now lives in `retryButtonLabel`
+     * (lib/retryBackoff.ts) along with the backoff countdown label, because the button acquired a
+     * third state — disabled with a countdown — after a failed retry, and a schedule written inline
+     * in a React Native screen cannot be tested at all in this suite.
+     *
+     * The PROPERTY is unchanged and is what is asserted: the component still tracks `retrying`
+     * itself, and the label it renders still says so in words. Checked by calling the helper rather
+     * than by matching a string in the screen, which is strictly stronger — a screen that imported
+     * the helper and then ignored `retrying` would have passed the old assertion.
      */
     const index = codeOnly(read('app/index.tsx'));
     const component = index.slice(index.indexOf('function ConnectionRetry'));
     expect(component).toContain('setRetrying(true)');
-    expect(component).toContain("'Trying…'");
+    expect(component).toContain('retryButtonLabel({ retrying, waitSeconds })');
+    expect(retryButtonLabel({ retrying: true, waitSeconds: 0 })).toBe('Trying…');
   });
 });

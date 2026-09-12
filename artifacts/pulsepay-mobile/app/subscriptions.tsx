@@ -22,6 +22,7 @@ import { useManualRefresh } from '@/lib/useManualRefresh';
 import { useScreenInstance } from '@/hooks/useScreenInstance';
 import {
   frequencyLabel,
+  subscriptionChargeDisplay,
   subscriptionStatusPresentation,
   subscriptionTitle,
   SUBSCRIPTION_SETUP_ROUTES,
@@ -127,6 +128,7 @@ function SubscriptionsScreen() {
         renderItem={({ item }) => {
           const status = subscriptionStatusPresentation(item);
           const tone = toneColor(status.tone, colors);
+          const charge = subscriptionChargeDisplay(item, formatNaira);
           return (
             <TouchableOpacity
               style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}
@@ -155,13 +157,33 @@ function SubscriptionsScreen() {
                   </View>
                 </View>
                 <View style={styles.cardBottom}>
-                  <Text style={[styles.amount, { color: colors.foreground }]}>
-                    {formatNaira(Number(item.amount))}
-                  </Text>
+                  {/*
+                    The total the wallet will actually be debited, not the stored package price.
+
+                    This showed `item.amount` — ₦4,400.00 — while the billing history on the detail
+                    screen showed ₦4,600.00 for the same subscription. Both figures were real: the
+                    stored amount is the PACKAGE price and the charge adds the convenience fee. The
+                    two are not reconciled into one number (that would either hide a fee the
+                    customer paid or misstate the package price); each is named instead, and the
+                    caption below carries the breakdown.
+
+                    Falls back to exactly this row's previous behaviour when the server sends no fee
+                    fields — an older server, or a fee of zero — with no caption at all rather than
+                    an empty line. See `subscriptionChargeDisplay`.
+                  */}
+                  <Text style={[styles.amount, { color: colors.foreground }]}>{charge.headline}</Text>
                   <Text style={[styles.next, { color: colors.mutedForeground }]}>
                     Next: {formatDate(item.nextPaymentDate)}
                   </Text>
                 </View>
+                {charge.caption && (
+                  <Text
+                    style={[styles.chargeBreakdown, { color: colors.mutedForeground }]}
+                    numberOfLines={1}
+                  >
+                    {charge.caption}
+                  </Text>
+                )}
               </View>
               <Feather name="chevron-right" size={18} color={colors.mutedForeground} />
             </TouchableOpacity>
@@ -477,6 +499,13 @@ const styles = StyleSheet.create({
   cardBottom: { flexDirection: 'row', alignItems: 'flex-end', justifyContent: 'space-between' },
   amount:{ fontFamily: 'PlusJakartaSans_700Bold', fontSize: 20, letterSpacing: -0.3 },
   next: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 12 },
+  /*
+   * The breakdown under the amount — "Expected: ₦4,400.00 package + ₦200.00 fee".
+   *
+   * Smaller and lighter than `next` on purpose: it annotates the figure above it rather than
+   * competing with it, and it is only rendered when there is genuinely a fee to declare.
+   */
+  chargeBreakdown: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 11.5, marginTop: 4 },
   loader: { marginTop: 60 },
   empty: { alignItems: 'center', gap: 10, paddingTop: 70, paddingHorizontal: 40 },
   emptyTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 17 },

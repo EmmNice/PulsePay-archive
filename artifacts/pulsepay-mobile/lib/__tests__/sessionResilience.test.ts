@@ -174,15 +174,31 @@ describe('a failed session check is not a sign-out either', () => {
     expect(index).toContain("if (!user) return <Redirect href=\"/(auth)/login\" />");
   });
 
-  it('does not make signing in again the primary action', () => {
+  it('does not offer signing in again at all', () => {
     /*
-     * Signing in is destructive here: bindDeviceAndKillOtherSessions evicts the customer's
-     * other device on every login. So the retry is the prominent control and "sign in
-     * instead" is the quiet secondary one.
+     * ── This used to assert the link was merely SECONDARY. It is now gone. ─────
+     *
+     * The old assertion required `router.replace('/(auth)/login')` to appear AFTER the retry button,
+     * on the argument that signing in is destructive here — `bindDeviceAndKillOtherSessions` evicts
+     * the customer's other device on every login — so it should be the quiet control rather than the
+     * loud one.
+     *
+     * Correct about the destructiveness and too generous about the remedy. Demoting a destructive
+     * action still leaves it on screen, and this screen is shown to somebody whose signal dipped: the
+     * quiet option was "throw away a working session and sign your other device out".
+     *
+     * Removing it is safe by construction, and that is the load-bearing part. `initAuth` diverts a
+     * genuine 401 to `/(auth)/login` BEFORE it sets `sessionCheckFailed` — asserted in this same
+     * file, above — so no failure that reaches `ConnectionRetry` needs re-authentication. Every one
+     * of them has an intact credential that could not be verified.
+     *
+     * The ordinary signed-out redirect is unaffected and is asserted separately, immediately above.
      */
-    const retryAt = index.indexOf("testID=\"button-retry-session\"");
-    const signInAt = index.indexOf("router.replace('/(auth)/login')");
-    expect(retryAt).toBeGreaterThan(-1);
-    expect(signInAt).toBeGreaterThan(retryAt);
+    const retry = index.slice(index.indexOf('function ConnectionRetry'));
+    expect(retry).not.toBe('');
+    expect(retry).not.toContain("router.replace('/(auth)/login')");
+    expect(retry).not.toContain('Sign in instead');
+    // ...and the retry, which is the only primary action left, is still there.
+    expect(retry).toContain('testID="button-retry-session"');
   });
 });

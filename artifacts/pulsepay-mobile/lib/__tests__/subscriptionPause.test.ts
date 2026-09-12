@@ -127,8 +127,20 @@ describe('the screen wires the toggle to PAUSE, not to cancel', () => {
     /*
      * Pause replacing cancel must not remove the ability to end a subscription for good — it is
      * the only action that withdraws the mandate.
+     *
+     * ── The label changed, and this assertion changed with it ──────────────────
+     *
+     * It pinned "End subscription", which is what the button said while the confirm dialogue it
+     * opens says "Cancel subscription" — two names for one action, the second appearing only after
+     * the customer had already decided to press it. The button is now "Cancel Subscription".
+     *
+     * Asserted as the pair rather than as one string, because that is the actual property: the
+     * control and the dialogue it opens have to agree. Pinning either one alone is how they came to
+     * disagree in the first place.
      */
-    expect(screen).toMatch(/End subscription/);
+    expect(screen).toMatch(/title="Cancel Subscription"/);
+    expect(screen).toMatch(/title="Cancel subscription"/);
+    expect(screen, 'the old label must not come back').not.toMatch(/End subscription/);
     expect(screen).toMatch(/setShowCancel\(true\)/);
     expect(screen).toMatch(/api\.delete\(`\/api\/subscriptions\/\$\{subId\}`\)/);
   });

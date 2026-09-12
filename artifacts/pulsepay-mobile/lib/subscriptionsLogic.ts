@@ -55,6 +55,85 @@ export interface Subscription {
   displayTitle?: string | null;
   /** What the renewal buys — "DStv Padi · Smartcard 2488 6242 55". Absent when there is no biller. */
   displayTarget?: string | null;
+  /*
+   * ── The charge breakdown, also DISPLAY-only ───────────────────────────────────
+   *
+   * `amount` above is the stored PACKAGE price. It is not what a cable or electricity cycle
+   * actually costs: the engine adds the `vas_convenience_fees` convenience fee on top of it, which
+   * is why the card read ₦4,400.00 while the billing history under it read ₦4,600.00 — two real
+   * figures, one above the other, neither labelled.
+   *
+   * Both of these are absent unless there IS a fee, so the fallback (render `amount` alone, as
+   * before) is the normal path. See the api-server's `subscriptions/displaySerialiser.ts`.
+   */
+  /** The convenience fee included in `displayExpectedTotal`, as a 2dp string. */
+  displayConvenienceFee?: string | null;
+  /** Package price + convenience fee — the charge to expect for the next cycle. */
+  displayExpectedTotal?: string | null;
+}
+
+/** A subscription's price as a customer should read it: one figure, optionally explained. */
+export interface SubscriptionChargeDisplay {
+  /** The figure to show large. The expected total when there is a fee, else the stored amount. */
+  headline: string;
+  /** What the headline is made of. Null when there is nothing to explain. */
+  caption: string | null;
+}
+
+/**
+ * What to print where the subscription price goes.
+ * ─────────────────────────────────────────────────────────────────────────────
+ *
+ * ## The reported defect
+ *
+ * The subscription card showed ₦4,400.00; the billing history directly below it showed ₦4,600.00.
+ * Both were correct. ₦4,400 is `subscriptions.amount`, the stored package price. ₦4,600 is what was
+ * debited — that package plus a ₦200 convenience fee. The card stated the smaller number, with no
+ * qualifier, immediately above fee-inclusive rows.
+ *
+ * ## Why the two numbers are not made equal
+ *
+ * There is no honest way to do it. Showing ₦4,400 as the charge hides a fee the customer really
+ * paid; showing ₦4,600 as the package price misstates what the package costs. So each figure is
+ * labelled instead: the total leads, because that is the money leaving the wallet, and the caption
+ * names the two parts it is made of.
+ *
+ * ## Why the wording is "Expected" and not a promise
+ *
+ * `subscriptions.amount` can drift from the live package price. For cable and data the engine
+ * re-prices the package from the provider's catalogue on every cycle and **never writes the new base
+ * back to the row** — deliberately, see the api-server's `subscriptions/pricing.ts` — so the stored
+ * amount is last cycle's base, not necessarily next cycle's. The convenience fee is read live from
+ * `bank_controls` too and an operator can change it. The figure is therefore the charge to expect,
+ * described as such, rather than a quote.
+ *
+ * ## The fallbacks
+ *
+ * An older server sends neither field, and a fee of zero means the server omits both. Both cases
+ * produce today's behaviour exactly: the stored amount, alone, with no caption — never an empty
+ * caption line and never a duplicated figure. Anything unparseable falls back the same way, because
+ * the stored amount is a real number the customer can act on and a broken total is not.
+ */
+export function subscriptionChargeDisplay(
+  sub: Pick<Subscription, 'amount' | 'displayConvenienceFee' | 'displayExpectedTotal'>,
+  formatMoney: (amount: number) => string,
+): SubscriptionChargeDisplay {
+  const base = Number(sub.amount);
+  const plain = { headline: formatMoney(base), caption: null };
+
+  const fee = Number(sub.displayConvenienceFee);
+  const total = Number(sub.displayExpectedTotal);
+
+  // Every one of these has to hold, or the breakdown would explain the headline wrongly.
+  if (sub.displayConvenienceFee == null || sub.displayExpectedTotal == null) return plain;
+  if (!Number.isFinite(base) || base <= 0) return plain;
+  if (!Number.isFinite(fee) || fee <= 0) return plain;
+  if (!Number.isFinite(total) || total <= 0) return plain;
+
+  return {
+    headline: formatMoney(total),
+    caption: `Expected: ${formatMoney(base)} package + ${formatMoney(fee)} fee`,
+  };
 }
 
 /**
@@ -303,6 +382,75 @@ export function attemptOutcomeLabel(outcome: string): string {
 /** Whether a billing attempt succeeded (drives its colour). */
 export function attemptSucceeded(outcome: string): boolean {
   return String(outcome).toUpperCase() === 'CHARGED';
+}
+
+/**
+ * The second line of a billing-history row: what happened, and when.
+ * ─────────────────────────────────────────────────────────────────────────────
+ *
+ * ## What it used to say
+ *
+ * `attempt {a.attempt} · {formatDate(a.at)}` — so a customer read **"attempt 1 · 9 Sept 2026"** on
+ * their own billing history. `attempt` is the engine's retry counter: it exists so the dunning
+ * ladder knows how many times it has tried, and it is meaningless to the person reading it. "attempt
+ * 1" also reads faintly like something went wrong, on the row for a payment that succeeded first
+ * time.
+ *
+ * ## What replaces it, and why not just "Successful"
+ *
+ * The outcome plus the date. The outcome is the fact the row is reporting, and it must be the REAL
+ * one: a failed or pending attempt worded as successful would tell a customer their bill was paid
+ * when it was not, which is a far worse defect than the counter ever was. So this reads the same
+ * `outcome` the icon and the colour are already derived from, and every non-charged outcome gets
+ * honest wording of its own.
+ *
+ * The retry number is not lost, merely not put in front of the customer: the detail screen already
+ * shows a "Retries" row for a subscription that has any, which is the same information in a form
+ * somebody can act on.
+ *
+ * Takes the date formatter as an argument so this stays pure and testable. Callers pass
+ * `formatReadableDate`, which gives "9 Sep 2026" — the same shape as every other date in the app.
+ */
+export function attemptRowMeta(
+  attempt: Pick<BillingAttempt, 'outcome' | 'at'>,
+  formatWhen: (at: string) => string,
+): string {
+  const when = formatWhen(attempt.at);
+  const outcome = attemptRowOutcome(attempt.outcome);
+  return when ? `${outcome} · ${when}` : outcome;
+}
+
+/**
+ * How one outcome reads on a customer's billing history.
+ *
+ * Every branch is a plain statement of what happened to the money, and none of them may be read as
+ * "paid" unless it was. `attemptOutcomeLabel` above is the SHORT form used as the row's title;
+ * these are the sentences-in-miniature used on the line underneath, where "Charged" alone would be
+ * ambiguous about whether the charge landed.
+ *
+ * An unrecognised outcome falls back to the shared label rather than to a guess. A new engine
+ * outcome must not silently render as a success — and `attemptOutcomeLabel` humanises the enum, so
+ * the floor is readable rather than raw.
+ */
+function attemptRowOutcome(outcome: string): string {
+  switch (String(outcome).toUpperCase()) {
+    case 'CHARGED':
+      return 'Successful';
+    case 'INSUFFICIENT_FUNDS':
+      // Names the cause, because it is the one the customer can do something about.
+      return 'Not paid — not enough funds';
+    case 'RETRY_SCHEDULED':
+      return "Didn't go through — we'll try again";
+    case 'FAILED':
+      return "Didn't go through";
+    case 'SUSPENDED':
+      return 'Billing stopped after repeated failures';
+    case 'SKIPPED':
+      // Not a failure, and must not read as one: nothing was attempted and nothing was owed.
+      return 'Skipped — nothing was charged';
+    default:
+      return attemptOutcomeLabel(outcome);
+  }
 }
 
 

@@ -32,6 +32,7 @@ import {
 } from '@/lib/cardFx';
 import { toUserMessage } from '@/lib/errors';
 import { describeControlChange } from '@/lib/cardControlsSummary';
+import { formatReadableDate, formatReadableTime } from '@/lib/displayFormatters';
 import { PinPad } from '@/components/PinPad';
 import { MerchantMark } from '@/components/MerchantMark';
 import {
@@ -2690,10 +2691,23 @@ function CardDetailScreen() {
                               styles.rowLabel,
                               styles.transactionAmount,
                               {
+                                /*
+                                 * `credit`, not `primary`. Money arriving is the one green in the
+                                 * product (constants/colors.ts); `primary` is coral, which is the
+                                 * colour of every button on the screen — so an inflow amount read
+                                 * as tappable and lost the green-in / neutral-out distinction that
+                                 * is read before any word is. The row's own direction icon is
+                                 * already green, so the amount beside it was coral next to green.
+                                 *
+                                 * `card-detail.tsx` is allowlisted for `colors.credit` in
+                                 * `lib/__tests__/successIsBrandCoral.test.ts` for exactly this —
+                                 * "incoming vs outgoing card activity amounts". Outgoing stays
+                                 * `foreground` and unsettled stays muted.
+                                 */
                                 color: !settled
                                   ? colors.mutedForeground
                                   : incoming
-                                    ? colors.primary
+                                    ? colors.credit
                                     : colors.foreground,
                               },
                             ]}
@@ -2986,9 +3000,13 @@ function CardTransactionDetail({
     <>
       {/*
         The amount leads, because it is the one thing a customer opened this to check. Same colour
-        rule as the list row: unsettled money is muted, incoming is the brand colour, outgoing is
-        plain — and the sign is a glyph so the direction survives a screenshot and a colour-blind
-        reader.
+        rule as the list row: unsettled money is muted, incoming is `credit` — the money-in green —
+        and outgoing is plain, with the sign as a glyph so the direction survives a screenshot and a
+        colour-blind reader.
+
+        It used to be `colors.primary` here and on the row, which is coral. The disc directly above
+        this figure is already green for an inflow, so the ticket showed a green icon over a coral
+        amount for the same fact.
       */}
       <View style={{ alignItems: 'center', gap: 6, paddingVertical: 18 }}>
         {ownOp ? (
@@ -3030,7 +3048,7 @@ function CardTransactionDetail({
               color: !settled
                 ? colors.mutedForeground
                 : incoming
-                  ? colors.primary
+                  ? colors.credit
                   : colors.foreground,
             },
           ]}
@@ -3054,30 +3072,40 @@ function CardTransactionDetail({
           customer and is lost in a screenshot, which is the form these get sent to support in.
         */}
         <RevealRow label="Status" value={settled ? 'Successful' : tx.status} />
-        <RevealRow
-          label="Date"
-          value={
-            when
-              ? when.toLocaleDateString('en-NG', {
-                  day: 'numeric',
-                  month: 'long',
-                  year: 'numeric',
-                })
-              : null
-          }
-        />
-        {/* Separate from the date: a disputed charge is usually identified by its TIME. */}
-        <RevealRow
-          label="Time"
-          value={
-            when
-              ? when.toLocaleTimeString('en-NG', { hour: '2-digit', minute: '2-digit' })
-              : null
-          }
-        />
+        {/*
+          `formatReadableDate`, not a local `toLocaleDateString`.
+
+          This read "11 September 2026" — a full month name, in a product where every other
+          customer-facing date is "11 Sep 2026" (the Vault screens, `formatDate` in lib/api.ts).
+          The shared formatter also resolves the instant in Africa/Lagos, which the Time row below
+          now does too: rendering the two rows in different zones could put a charge made near
+          midnight on one day and one clock reading that disagrees with it.
+        */}
+        <RevealRow label="Date" value={formatReadableDate(when)} />
+        {/*
+          Separate from the date: a disputed charge is usually identified by its TIME.
+
+          Rendered on a 12-hour clock with a meridiem. It used to be `17:28`, and nothing else a
+          customer reads here uses a 24-hour clock — the Vault schedule copy says "1:00 PM". This is
+          also the field most likely to be read aloud to support, which is the register it should be
+          written in.
+        */}
+        <RevealRow label="Time" value={formatReadableTime(when)} />
         {merchantName ? <RevealRow label="Merchant" value={merchantName} /> : null}
         {location ? <RevealRow label="Location" value={location} /> : null}
-        <RevealRow label="Type" value={tx.type} />
+        {/*
+          ── NO `Type` ROW ──────────────────────────────────────────────────────
+          It rendered `tx.type` — a raw database enum, so a card top-up ticket said `Type: CREDIT`.
+
+          Deleted rather than humanised. The title above already says what this was ("Card Top-Up",
+          from `transactionTitle`), and the signed amount with its direction icon already says which
+          way the money went. A humanised row would be a third statement of the same fact, and a row
+          that adds nothing still costs a customer a line to read on a ticket they opened to check
+          one number.
+
+          `tx.type` is untouched and still load-bearing everywhere else in this file: `incoming` is
+          derived from it, which is what colours the amount and picks the sign.
+        */}
         {/*
           Only when the provider actually said so. A missing MCC and an MCC of 0000 are different
           facts, and inventing a row for the first would obscure that.
@@ -3092,9 +3120,20 @@ function CardTransactionDetail({
           goes wrong, exactly as with the PAN above. Same `RevealRow` copy affordance.
         */}
         {reference ? <RevealRow label="Reference" value={reference} copyable /> : null}
-        {tx.providerName?.trim() ? (
-          <RevealRow label="Processed by" value={tx.providerName.trim()} />
-        ) : null}
+        {/*
+          ── NO `Processed by` ROW, AND NOTHING LIKE IT ─────────────────────────
+          This rendered `tx.providerName`, so a customer's own card ticket read "Processed by:
+          swerv". Reported by the customer, and rightly: they bank with PulsePay, and who PulsePay
+          banks with is not their business. It also hands them somebody else to blame and somebody
+          else to chase, for a name nobody at PulsePay support would expect them to know.
+
+          The FIELD stays on `CardTransaction` (lib/cardMerchants.ts) — it is the issuer namespace
+          that makes a transaction identity exact, and dedupe reads it. It simply must never be
+          rendered. `lib/__tests__/cardTicketPresentation.test.ts` is what keeps it that way.
+
+          Admin surfaces may still show it; staff correspond with the issuer directly and a ticket
+          that hid which rail served a charge would make an operator unable to act.
+        */}
       </View>
     </>
   );
@@ -3137,11 +3176,30 @@ function RevealRow({
     <View style={[styles.revealRow, { borderBottomColor: colors.border }]}>
       <Text style={[styles.revealLabel, { color: colors.mutedForeground }]}>{label}</Text>
       <View style={styles.revealValueWrap}>
+        {/*
+          `revealValue` carries `flexShrink: 1` and right alignment (see the styles below). Without
+          it a long value — the provider reference is the one that does this — was laid out at its
+          full intrinsic width and ran off the right edge of the card, taking the copy button with
+          it. It wraps to a second line now instead of being clipped, which is why nothing here
+          caps `numberOfLines`: a truncated reference is unusable, and it is the value most likely
+          to be quoted back to support.
+        */}
         <Text style={[styles.revealValue, { color: colors.foreground }]} selectable>
           {shown}
         </Text>
         {copyable && toCopy ? (
-          <TouchableOpacity onPress={handleCopy} hitSlop={12} accessibilityRole="button" accessibilityLabel={`Copy ${label}`}>
+          /*
+           * `flexShrink: 0`, so the button is never the thing that gives way. It was half cut off
+           * in the report — and a copy affordance that cannot be pressed is worse than none, since
+           * the customer has already been told the value is copyable.
+           */
+          <TouchableOpacity
+            onPress={handleCopy}
+            hitSlop={12}
+            accessibilityRole="button"
+            accessibilityLabel={`Copy ${label}`}
+            style={styles.revealCopy}
+          >
             <Feather name={copied ? 'check' : 'copy'} size={15} color={copied ? colors.success : colors.primary} />
           </TouchableOpacity>
         ) : null}
@@ -3191,16 +3249,58 @@ const styles = StyleSheet.create({
   revealToggle: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8 },
   revealToggleText: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 13.5 },
   revealCard: { padding: 14, borderWidth: StyleSheet.hairlineWidth },
+  /*
+   * ── VALUES USED TO RUN OFF THE RIGHT EDGE OF THE CARD ────────────────────────
+   *
+   * Reported from a screenshot: "Successful", the date and the reference all ran to the card edge
+   * and the reference's copy icon was half cut off.
+   *
+   * The cause was here rather than in the component. `revealRow` is `space-between`, which
+   * distributes FREE space — and with neither child carrying a flex constraint, each was laid out
+   * at its full intrinsic width. Once the two together exceeded the row there was no free space to
+   * distribute and nothing to say which child should give way, so the value block simply overflowed
+   * past the card's padding.
+   *
+   * The three rules that fix it, and why each is needed:
+   *
+   *   `revealLabel`      `flexShrink: 0` — the label is two or three words and identifies the row.
+   *                      A shrinking label is how "Reference" becomes "Refere…".
+   *   `revealValueWrap`  `flex: 1` + `minWidth: 0` — takes exactly the width the label leaves, and
+   *                      `minWidth: 0` is what actually permits it to be narrower than its content
+   *                      (without it a flex child refuses to go below its intrinsic size).
+   *                      `justifyContent: 'flex-end'` keeps a short value hard right, which is what
+   *                      `space-between` was achieving before.
+   *   `revealValue`      `flexShrink: 1` + `textAlign: 'right'` — the text is the only thing that
+   *                      gives way, and it wraps inside the card rather than being clipped.
+   *
+   * Deliberately NOT a smaller font size. Shrinking the type would hide the symptom by making the
+   * reference harder to read, on the row whose whole purpose is being read and quoted accurately.
+   */
   revealRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
+    // Keeps the label and a wrapped value from touching once the value takes the remaining width.
+    gap: 12,
     paddingVertical: 12,
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
-  revealLabel: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13 },
-  revealValueWrap: { flexDirection: 'row', alignItems: 'center', gap: 10 },
-  revealValue: { fontFamily: 'Outfit_600SemiBold', fontSize: 15 },
+  revealLabel: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13, flexShrink: 0 },
+  revealValueWrap: {
+    flex: 1,
+    minWidth: 0,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'flex-end',
+    gap: 10,
+  },
+  revealValue: {
+    fontFamily: 'Outfit_600SemiBold',
+    fontSize: 15,
+    flexShrink: 1,
+    textAlign: 'right',
+  },
+  revealCopy: { flexShrink: 0 },
   revealNote: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 11.5, lineHeight: 17, marginTop: 10 },
 
   balanceCard: {
