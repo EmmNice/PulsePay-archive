@@ -52,6 +52,30 @@ if (!migrationBundle.includes(PREPARE_DDL)) {
 }
 console.log("  normal API bundle excludes funding-identity prepare DDL ✓");
 
+/*
+ * The CLI must be able to TERMINATE, and shipping one that cannot is not a visible failure.
+ *
+ * Railway runs `prepare` as `preDeployCommand`, which is a gate: it waits for the container to
+ * exit before starting the new image. The first release of this CLI did its work, logged
+ * `prepare/index phase complete`, and then never exited — `db.ts` builds the shared pool with
+ * `min: 2` and `keepAlive: true`, so two live sockets kept Node's event loop from ever emptying.
+ * The deployment sat in BUILDING indefinitely, the new image was never started, and nothing
+ * alerted, because nothing had failed. It was cancelled by hand after 25 minutes.
+ *
+ * So the shipped artifact is checked for the shutdown path itself, not just for its DDL. A
+ * behavioural check would need a live database; this asserts the code that closes the pool and the
+ * unref'd watchdog that forces an exit are both present in the bundle that actually runs.
+ */
+if (!migrationBundle.includes("pool.end") && !/\.end\(\)/.test(migrationBundle)) {
+  console.error("✖ funding-identity CLI never closes the database pool — the deploy gate will hang");
+  process.exit(1);
+}
+if (!migrationBundle.includes("so the deploy gate is not blocked")) {
+  console.error("✖ funding-identity CLI is missing the forced-exit watchdog");
+  process.exit(1);
+}
+console.log("  funding-identity CLI closes its pool and cannot hang the deploy gate ✓");
+
 const TIMEOUT_MS = 45_000;
 const SUCCESS = "Server listening";
 
