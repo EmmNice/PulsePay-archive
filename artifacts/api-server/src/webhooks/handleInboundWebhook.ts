@@ -25,7 +25,7 @@ import type { Request, Response } from "express";
 import { and, eq, isNull, lt, or, sql } from "drizzle-orm";
 import { db } from "../db";
 import { creditNoteTag, isDuplicateCreditMarker, isUniqueViolation } from "../idempotency";
-import { users, wallets, transactions, virtualAccounts, webhookLogs, webhookQueue, bankTransfers } from "@workspace/db";
+import { users, wallets, transactions, virtualAccounts, webhookLogs, webhookQueue, bankTransfers, securityEvents } from "@workspace/db";
 import { storage } from "../storage";
 // `flutterwave.toKobo` is a thin wrapper over `money.toKobo` that rethrows as a
 // FlutterwaveError, so mixing them is safe — same conversion, same rounding.
@@ -621,7 +621,7 @@ export async function processInboundEvent(opts: {
         console.error(
           `${tag} ⛔ REVERSAL REFUSED for ${evt.providerRef}: ${reversalConfirmation.message ?? "unconfirmed"}`,
         );
-        await logSecurityEvent("transfer_reversal_unconfirmed", {
+        await alertOncePerReference("transfer_reversal_unconfirmed", evt.reversalOriginalRef ?? evt.providerRef, {
           severity: "critical",
           endpoint: `/api/webhooks/${provider.name}`,
           details:
@@ -631,7 +631,7 @@ export async function processInboundEvent(opts: {
             "payout, resolve it through the admin refund queue after re-checking TSQ. If they did " +
             "not, treat this as an attempt to withdraw money using the webhook credential and " +
             "rotate PSB_WEBHOOK_PASSWORD.",
-        }).catch(() => {});
+        });
         await markLog("failed", "reversal_refused");
         await markQueue("failed", reversalConfirmation.message ?? "reversal not confirmed by provider");
         return;
@@ -649,7 +649,7 @@ export async function processInboundEvent(opts: {
          * which is the same class of problem as an unattributable inflow and deserves the
          * same treatment: a durable, queryable exception rather than a log line.
          */
-        await logSecurityEvent("transfer_reversal_unmatched", {
+        await alertOncePerReference("transfer_reversal_unmatched", applied.ref ?? evt.providerRef, {
           severity: "critical",
           endpoint: `/api/webhooks/${provider.name}`,
           details:
@@ -658,7 +658,7 @@ export async function processInboundEvent(opts: {
             "platform. The funds are returning to PulsePay and no customer has been credited. " +
             "Reconcile against 9PSB's statement before crediting anyone — do NOT credit on the " +
             "strength of this notification alone.",
-        }).catch(() => {});
+        });
         await markLog("failed", "reversal_unmatched");
         await markQueue("failed", `reversal matched no transfer: ${applied.ref ?? "no ref"}`);
         return;
@@ -1243,6 +1243,53 @@ async function resolveBeneficiary(
  * reported rather than logged, and the unmatched case becomes a durable critical
  * exception instead of a line in stdout.
  */
+/**
+ * Raise a security event at most once per provider reference, inside a window.
+ * ─────────────────────────────────────────────────────────────────────────────
+ * The reversal refusal paths release the idempotency ref by design, so 9PSB redeliver the
+ * same notification up to ten times (WaaS v3.1 §9) and the queue row is independently
+ * replayable up to ten more. Each pass previously raised a fresh CRITICAL event, which the
+ * severity map routes to an administrator email.
+ *
+ * Twenty copies is precisely the failure the quarantine path already avoids by gating on
+ * `held.firstTime`, and the reasoning applies here with MORE force, not less: this is the
+ * alert that may mean somebody is using our webhook credential to pull money out. Burying
+ * it under copies of itself is how it ends up in a filtered folder.
+ *
+ * The dedupe is a database lookup rather than anything in memory, because the condition
+ * being deduplicated outlives the process — that is exactly why the event repeats. A window
+ * rather than "ever", so a genuinely new occurrence weeks later still pages.
+ *
+ * A failed check is deliberately treated as "not yet alerted". A missed alert on this path
+ * is worse than a duplicate one.
+ */
+const ALERT_DEDUPE_WINDOW_MS = 24 * 60 * 60 * 1000;
+
+async function alertOncePerReference(
+  type: "transfer_reversal_unconfirmed" | "transfer_reversal_unmatched",
+  reference: string,
+  event: { severity: "critical"; endpoint: string; details: string },
+): Promise<void> {
+  try {
+    const since = new Date(Date.now() - ALERT_DEDUPE_WINDOW_MS);
+    const [existing] = await db
+      .select({ id: securityEvents.id })
+      .from(securityEvents)
+      .where(
+        and(
+          eq(securityEvents.type, type),
+          sql`${securityEvents.details} LIKE ${`%${reference}%`}`,
+          sql`${securityEvents.createdAt} > ${since.toISOString()}`,
+        ),
+      )
+      .limit(1);
+    if (existing) return;
+  } catch {
+    /* Could not check — fall through and alert. A duplicate beats a silence here. */
+  }
+  await logSecurityEvent(type, event).catch(() => {});
+}
+
 async function applyPayoutReversal(
   evt: NormalizedInboundEvent,
   tag: string,

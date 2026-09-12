@@ -491,10 +491,23 @@ export class PsbInboundWebhook implements InboundWebhookProvider {
       const tsq = await transfers.getDisbursementStatus(originalRef);
 
       if (tsq.status === "FAILED") {
+        /*
+         * Worded carefully, because `mapDisbursementStatus` returns FAILED for every code
+         * that is not 00 / 09 / 96–99 / 68 — including 43 "transaction not found", and any
+         * code 9PSB add later. So this is "did not confirm success and did not say pending",
+         * not "9PSB's records state the payout failed", which is what an earlier draft of
+         * this message claimed.
+         *
+         * Returning the money on that basis is still right, and it is the same judgement
+         * the admin refund flow already makes on "provider had no record of the payout" —
+         * and it cannot double-spend, because `flagTransferForRefund` requires a still-
+         * pending transfer, so a delivered payout can never be reversed here. But an
+         * operator reading this line deserves to know which of the two it actually was.
+         */
         return {
           confirmed: true,
           message:
-            `TSQ confirms payout ${originalRef} FAILED ` +
+            `TSQ did not confirm success for payout ${originalRef} — treating as reversible ` +
             `(responseCode ${tsq.providerResponseCode || "none"}: ${tsq.providerMessage ?? "no message"})`,
           raw: tsq,
         };

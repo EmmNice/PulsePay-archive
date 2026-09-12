@@ -39,7 +39,7 @@ import { PGlite } from "@electric-sql/pglite";
 import { drizzle } from "drizzle-orm/pglite";
 
 process.env.DATABASE_URL ??= "postgres://unused:unused@127.0.0.1:5432/unused";
-process.env.KYC_ENCRYPTION_KEY = "c".repeat(64);
+process.env.KYC_ENCRYPTION_KEY ??= "c".repeat(64);
 process.env.PSB_WEBHOOK_USERNAME = "hook-user";
 process.env.PSB_WEBHOOK_PASSWORD = "hook-pass";
 
@@ -312,6 +312,32 @@ describe("a reversal the provider contradicts is REFUSED", () => {
     // No money moved, and the transfer was not walked backwards.
     expect(await balanceOf(USER)).toBe("1000.00");
     expect((await transferRow(1)).status).toBe("pending");
+  });
+
+  it("pages ONCE across the provider's ten retries, not ten times", async () => {
+    /*
+     * The refusal path releases the idempotency ref by design, so 9PSB redeliver the same
+     * notification and the queue row is independently replayable — previously raising a
+     * fresh CRITICAL email each pass. This is the alert that may mean somebody is using our
+     * webhook credential to pull money out; twenty copies is how it gets filtered away.
+     */
+    await seedPendingPayout();
+    getDisbursementStatus.mockResolvedValue({
+      status: "SUCCESS",
+      transactionReference: PAYOUT_REF,
+      providerResponseCode: "00",
+      providerMessage: "Approved or completed successfully",
+    });
+
+    for (let i = 0; i < 5; i += 1) {
+      const { req, res } = reqRes(reversalPayload());
+      await handleInboundWebhook(provider, req, res);
+      await settle();
+    }
+
+    expect(await events("transfer_reversal_unconfirmed")).toHaveLength(1);
+    // And still no money moved, on any of the five.
+    expect(await balanceOf(USER)).toBe("1000.00");
   });
 
   it("raises a critical alert naming the credential-rotation possibility", async () => {
