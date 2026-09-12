@@ -25,7 +25,7 @@ import type { Request, Response } from "express";
 import { and, eq, isNull, lt, or, sql } from "drizzle-orm";
 import { db } from "../db";
 import { creditNoteTag, isDuplicateCreditMarker, isUniqueViolation } from "../idempotency";
-import { users, wallets, transactions, virtualAccounts, webhookLogs, webhookQueue, bankTransfers } from "@workspace/db";
+import { users, wallets, transactions, virtualAccounts, webhookLogs, webhookQueue, bankTransfers, securityEvents } from "@workspace/db";
 import { storage } from "../storage";
 // `flutterwave.toKobo` is a thin wrapper over `money.toKobo` that rethrows as a
 // FlutterwaveError, so mixing them is safe — same conversion, same rounding.
@@ -574,9 +574,95 @@ export async function processInboundEvent(opts: {
       return;
     }
 
-    // Reversal of an outbound payout — never credits a wallet here.
+    /*
+     * ── Reversal of an outbound payout — PROVIDER-CONFIRMED, then applied ────────
+     *
+     * The confirmation is new and it is the point of this branch. Previously this called
+     * `applyPayoutReversal` directly and never invoked `provider.confirm()` at all — the
+     * provider's own reversal branch was unreachable dead code. So the only thing between
+     * an inbound HTTP request and a customer being credited was the shared Basic Auth
+     * credential, on a callback carrying no signature, no timestamp and no nonce.
+     *
+     * `confirm()` now runs a §8 TSQ and reports `confirmed` only when 9PSB's own records
+     * say the payout FAILED. The three outcomes are handled distinctly because collapsing
+     * them loses money in one direction or the other:
+     *
+     *   throws        → indeterminate. Released and left replayable.
+     *   not confirmed → contradicted or unverifiable. Refused LOUDLY, never applied.
+     *   confirmed     → apply the reversal.
+     */
     if (evt.kind === "reversal") {
-      await applyPayoutReversal(evt, tag);
+      let reversalConfirmation;
+      try {
+        reversalConfirmation = await provider.confirm(evt);
+      } catch (err: any) {
+        console.error(
+          `${tag} Reversal for ${evt.providerRef} could NOT be verified with the provider ` +
+            `(${err?.message ?? err}) — nothing returned. Released for retry.`,
+        );
+        await markLog("failed", "reversal_confirm_failed");
+        await markQueue("failed", err?.message ?? "reversal TSQ indeterminate");
+        return;
+      }
+
+      if (!reversalConfirmation.confirmed) {
+        /*
+         * The provider does not support this reversal. Either their TSQ says the payout
+         * SUCCEEDED — which makes this notification a contradiction, and possibly a
+         * replayed or forged one — or the payload named no reference we could verify
+         * against.
+         *
+         * Critical, because the benign readings (9PSB inconsistency, a misrouted test
+         * callback) and the malignant one (somebody holding the Basic Auth credential
+         * trying to pull money out) are indistinguishable from here, and only the second
+         * is urgent. Recorded FAILED so it lands in the dead-letter view rather than
+         * looking handled.
+         */
+        console.error(
+          `${tag} ⛔ REVERSAL REFUSED for ${evt.providerRef}: ${reversalConfirmation.message ?? "unconfirmed"}`,
+        );
+        await alertOncePerReference("transfer_reversal_unconfirmed", evt.reversalOriginalRef ?? evt.providerRef, {
+          severity: "critical",
+          endpoint: `/api/webhooks/${provider.name}`,
+          details:
+            `A reversal notification for payout ref ${evt.reversalOriginalRef ?? evt.providerRef} ` +
+            `was REFUSED and no money was returned. ${reversalConfirmation.message ?? "Unconfirmed."} ` +
+            `The claimed amount was ₦${evt.amount ?? "unknown"}. If 9PSB genuinely reversed this ` +
+            "payout, resolve it through the admin refund queue after re-checking TSQ. If they did " +
+            "not, treat this as an attempt to withdraw money using the webhook credential and " +
+            "rotate PSB_WEBHOOK_PASSWORD.",
+        });
+        await markLog("failed", "reversal_refused");
+        await markQueue("failed", reversalConfirmation.message ?? "reversal not confirmed by provider");
+        return;
+      }
+
+      console.log(
+        `${tag} Reversal for ${evt.providerRef} verified with the provider: ` +
+          `${reversalConfirmation.message ?? "confirmed"}`,
+      );
+      const applied = await applyPayoutReversal(evt, tag);
+      if (!applied.matched) {
+        /*
+         * Provider-confirmed that a payout failed, and we cannot say which of ours it was.
+         * Money is genuinely coming back and nothing on this platform accounts for it,
+         * which is the same class of problem as an unattributable inflow and deserves the
+         * same treatment: a durable, queryable exception rather than a log line.
+         */
+        await alertOncePerReference("transfer_reversal_unmatched", applied.ref ?? evt.providerRef, {
+          severity: "critical",
+          endpoint: `/api/webhooks/${provider.name}`,
+          details:
+            `9PSB confirmed a reversal of payout ref ${applied.ref ?? evt.providerRef} ` +
+            `(claimed ₦${evt.amount ?? "unknown"}) but it matches no bank_transfer on this ` +
+            "platform. The funds are returning to PulsePay and no customer has been credited. " +
+            "Reconcile against 9PSB's statement before crediting anyone — do NOT credit on the " +
+            "strength of this notification alone.",
+        });
+        await markLog("failed", "reversal_unmatched");
+        await markQueue("failed", `reversal matched no transfer: ${applied.ref ?? "no ref"}`);
+        return;
+      }
       await markLog("processed");
       await markQueue("done");
       return;
@@ -1144,11 +1230,74 @@ async function resolveBeneficiary(
  * refuses a second credit and the whole transaction rolls back. A retry is a no-op, not a second
  * payment.
  */
-async function applyPayoutReversal(evt: NormalizedInboundEvent, tag: string): Promise<void> {
+/**
+ * ## Why this reports its outcome now
+ *
+ * It used to return `void`, and both of its failure exits — no usable reference, and a
+ * reference matching no `bank_transfer` — were a `console.error` followed by a bare
+ * `return`. The caller then unconditionally marked the delivery `processed`, so a
+ * provider-confirmed reversal that this platform could not account for was recorded as
+ * successfully handled. The money was genuinely coming back and nothing listed it.
+ *
+ * The caller needs to distinguish "returned" from "could not find it", so the outcome is
+ * reported rather than logged, and the unmatched case becomes a durable critical
+ * exception instead of a line in stdout.
+ */
+/**
+ * Raise a security event at most once per provider reference, inside a window.
+ * ─────────────────────────────────────────────────────────────────────────────
+ * The reversal refusal paths release the idempotency ref by design, so 9PSB redeliver the
+ * same notification up to ten times (WaaS v3.1 §9) and the queue row is independently
+ * replayable up to ten more. Each pass previously raised a fresh CRITICAL event, which the
+ * severity map routes to an administrator email.
+ *
+ * Twenty copies is precisely the failure the quarantine path already avoids by gating on
+ * `held.firstTime`, and the reasoning applies here with MORE force, not less: this is the
+ * alert that may mean somebody is using our webhook credential to pull money out. Burying
+ * it under copies of itself is how it ends up in a filtered folder.
+ *
+ * The dedupe is a database lookup rather than anything in memory, because the condition
+ * being deduplicated outlives the process — that is exactly why the event repeats. A window
+ * rather than "ever", so a genuinely new occurrence weeks later still pages.
+ *
+ * A failed check is deliberately treated as "not yet alerted". A missed alert on this path
+ * is worse than a duplicate one.
+ */
+const ALERT_DEDUPE_WINDOW_MS = 24 * 60 * 60 * 1000;
+
+async function alertOncePerReference(
+  type: "transfer_reversal_unconfirmed" | "transfer_reversal_unmatched",
+  reference: string,
+  event: { severity: "critical"; endpoint: string; details: string },
+): Promise<void> {
+  try {
+    const since = new Date(Date.now() - ALERT_DEDUPE_WINDOW_MS);
+    const [existing] = await db
+      .select({ id: securityEvents.id })
+      .from(securityEvents)
+      .where(
+        and(
+          eq(securityEvents.type, type),
+          sql`${securityEvents.details} LIKE ${`%${reference}%`}`,
+          sql`${securityEvents.createdAt} > ${since.toISOString()}`,
+        ),
+      )
+      .limit(1);
+    if (existing) return;
+  } catch {
+    /* Could not check — fall through and alert. A duplicate beats a silence here. */
+  }
+  await logSecurityEvent(type, event).catch(() => {});
+}
+
+async function applyPayoutReversal(
+  evt: NormalizedInboundEvent,
+  tag: string,
+): Promise<{ matched: boolean; ref: string | null }> {
   const ref = evt.reversalOriginalRef ?? evt.merchantRef ?? evt.providerRef;
   if (!ref) {
     console.error(`${tag} Reversal with no usable reference — manual reconciliation required.`);
-    return;
+    return { matched: false, ref: null };
   }
 
   const legacyMatch = /^PP-XFER-(\d+)$/.exec(ref);
@@ -1176,7 +1325,7 @@ async function applyPayoutReversal(evt: NormalizedInboundEvent, tag: string): Pr
       `${tag} REVERSAL for reference ${ref} matches no bank_transfer. ` +
         `Amount ${evt.amount ?? "?"}. MANUAL RECONCILIATION REQUIRED.`,
     );
-    return;
+    return { matched: false, ref };
   }
 
   const outcome = await storage.autoReverseFailedTransfer(
@@ -1208,6 +1357,13 @@ async function applyPayoutReversal(evt: NormalizedInboundEvent, tag: string): Pr
         `not pending (already handled or duplicate delivery).`,
     );
   }
+
+  /*
+   * Matched, whichever of the three branches ran. All three are legitimately "handled":
+   * returned, flagged into the admin queue with a reason, or already terminal. Only a
+   * transfer we could not identify at all is an exception, and that returned above.
+   */
+  return { matched: true, ref };
 }
 
 /**

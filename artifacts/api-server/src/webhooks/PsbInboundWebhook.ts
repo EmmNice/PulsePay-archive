@@ -46,6 +46,51 @@ function str(v: unknown): string | undefined {
   return s === "" ? undefined : s;
 }
 
+/**
+ * The idempotency key for a reversal that names no reference we recognise.
+ *
+ * ── WHY THE OLD ONE WAS DANGEROUS ────────────────────────────────────────────
+ *
+ * This was `rvsl:${Date.now()}`. A timestamp is unique per DELIVERY, not per EVENT,
+ * which inverts the entire purpose of the field: `providerRef` is the value the
+ * `UNIQUE (provider, event_ref)` mutex dedupes on, so a clock reading guarantees that
+ * every retry of one reversal is treated as a brand-new reversal. 9PSB retry up to ten
+ * times (WaaS v3.1 §9), so one unreferenced reversal could open ten mutex rows, ten
+ * queue rows, and — before the confirmation gate added alongside this — ten
+ * independent attempts to return money.
+ *
+ * ── WHAT REPLACES IT ─────────────────────────────────────────────────────────
+ *
+ * A digest of the fields that identify the reversal itself. The same payload delivered
+ * twice now produces the same key, which is what makes the mutex work.
+ *
+ * ── THE TRADE-OFF, STATED PLAINLY ────────────────────────────────────────────
+ *
+ * Two genuinely distinct reversals with identical account, amount, narration and
+ * sender would collide, and the second would be deduped away as a duplicate. That is a
+ * real cost, and it is the better side of the trade for two reasons:
+ *
+ *   1. Money safety no longer rests on this key. `confirm()` now requires a TSQ that
+ *      says the original payout FAILED before anything is returned, and
+ *      `autoReverseFailedTransfer` only acts on a still-pending transfer. A dropped
+ *      duplicate cannot cause a double refund; an undeduped replay could.
+ *
+ *   2. A reversal with no reference cannot be matched to a transfer anyway — it lands
+ *      in the unmatched-reversal exception path for a human. Ten copies of that
+ *      exception is worse than one, not better.
+ */
+function reversalFallbackRef(b: Record<string, any>): string {
+  const identity = [
+    str(b.accountnumber) ?? str(b.customer?.account?.number) ?? "",
+    str(b.order?.amountpaid) ?? str(b.order?.amount) ?? str(b.amount) ?? "",
+    str(b.narration) ?? "",
+    str(b.customer?.account?.sendername) ?? "",
+    str(b.sourcebank) ?? "",
+    str(b.nipsessionid) ?? "",
+  ].join("|");
+  return `rvsl:${createHash("sha256").update(identity, "utf8").digest("hex").slice(0, 32)}`;
+}
+
 export class PsbInboundWebhook implements InboundWebhookProvider {
   readonly name = "psb";
 
@@ -207,7 +252,8 @@ export class PsbInboundWebhook implements InboundWebhookProvider {
       return {
         kind: "reversal",
         // Idempotency key: the reversal is identified by the original payout ref.
-        providerRef: externalRef ?? refFromNarration ?? str(b.orderref) ?? `rvsl:${Date.now()}`,
+        providerRef:
+          externalRef ?? refFromNarration ?? str(b.orderref) ?? reversalFallbackRef(b),
         reversalOriginalRef: externalRef ?? refFromNarration ?? str(b.orderref),
         merchantRef: externalRef,
         accountNumber: str(b.accountnumber) ?? str(b.customer?.account?.number),
@@ -377,11 +423,112 @@ export class PsbInboundWebhook implements InboundWebhookProvider {
       };
     }
 
-    // A reversal is an outbound-payout event, not an inflow: there is no inflow
-    // to requery. It is recorded and routed into the existing refund-approval
-    // workflow, which is the only path allowed to return a transfer's money.
+    /*
+     * ── A REVERSAL IS PROVEN BY TSQ, NOT BY THE CALLBACK ─────────────────────
+     *
+     * This used to `return { confirmed: true }` unconditionally, on the reasoning that
+     * a reversal is an outbound-payout event and "there is no inflow to requery". The
+     * first half is true; the conclusion was not. There is no INFLOW to requery, but
+     * there is very much a TRANSFER to requery — §8 `wallet_requery` (TSQ) is the
+     * authority this codebase already treats as final for every other outbound
+     * question, and `DisbursementResult` states the rule outright: "Only FAILED
+     * authorises a reversal; only SUCCESS authorises completion."
+     *
+     * Without it, the only thing standing between an inbound HTTP request and a
+     * customer being credited was Basic Auth — a single static shared credential, with
+     * no signature, no timestamp and no nonce. Anyone holding it could name a payout
+     * reference and have its value returned to the sender's wallet, including for a
+     * payout that had already been delivered to the beneficiary. That is a double
+     * spend: the money left to the beneficiary AND came back to the customer.
+     *
+     * Three outcomes, and the difference between them matters more than the happy path:
+     *
+     *   FAILED   → confirmed. The payout genuinely did not land, so returning the
+     *              money is correct.
+     *   SUCCESS  → NOT confirmed. 9PSB's own records say this payout succeeded, so a
+     *              reversal claim contradicts them. Refusing is the whole point.
+     *   PENDING/ → THROWN. Indeterminate is not "no". A thrown confirmation is recorded
+     *   PROCESSING  as failed, which releases the idempotency ref and leaves the queue
+     *              row replayable, so a genuine reversal whose TSQ has not caught up is
+     *              retried rather than discarded. Returning `confirmed: false` here
+     *              would settle it as `skipped` — terminal — and strand real money.
+     */
     if (evt.kind === "reversal") {
-      return { confirmed: true, message: "reversal recorded for refund approval" };
+      const originalRef = evt.reversalOriginalRef ?? evt.merchantRef;
+      if (!originalRef) {
+        /*
+         * Nothing to requery against. Not thrown: no amount of retrying will make an
+         * unreferenced payload referenceable, so this settles as unconfirmed and the
+         * handler routes it to the unmatched-reversal exception for a human.
+         */
+        return {
+          confirmed: false,
+          message:
+            "reversal names no original payout reference, so it cannot be verified by TSQ",
+        };
+      }
+
+      /*
+       * Deferred import, deliberately, and not a style preference.
+       *
+       * `psb-transfers` evaluates `waas.psbWaasEnabled` at module scope. Importing it at
+       * the top of this file therefore runs that read whenever ANY test imports this
+       * provider, and every existing suite that partially mocks `psb-waas` — the amount-trust,
+       * unrecognised-money and meter-token suites among them — fails to load with
+       * `No "psbWaasEnabled" export is defined on the mock`. Three passing suites broke on
+       * the first attempt at exactly this.
+       *
+       * The alternative was to re-derive the TSQ verdict here from `mapDisbursementStatus`,
+       * and that is the thing not to do: `getDisbursementStatus` carries the guard that an
+       * ABSENT response code resolves to PENDING rather than FAILED, and FAILED is the only
+       * status that authorises returning money. A local copy of that ladder is how an empty
+       * envelope quietly becomes an authorised reversal.
+       *
+       * So the single source of truth is kept and the cost is paid where it belongs: inside
+       * the one branch that needs it.
+       */
+      const transfers = await import("../psb-transfers");
+      const tsq = await transfers.getDisbursementStatus(originalRef);
+
+      if (tsq.status === "FAILED") {
+        /*
+         * Worded carefully, because `mapDisbursementStatus` returns FAILED for every code
+         * that is not 00 / 09 / 96–99 / 68 — including 43 "transaction not found", and any
+         * code 9PSB add later. So this is "did not confirm success and did not say pending",
+         * not "9PSB's records state the payout failed", which is what an earlier draft of
+         * this message claimed.
+         *
+         * Returning the money on that basis is still right, and it is the same judgement
+         * the admin refund flow already makes on "provider had no record of the payout" —
+         * and it cannot double-spend, because `flagTransferForRefund` requires a still-
+         * pending transfer, so a delivered payout can never be reversed here. But an
+         * operator reading this line deserves to know which of the two it actually was.
+         */
+        return {
+          confirmed: true,
+          message:
+            `TSQ did not confirm success for payout ${originalRef} — treating as reversible ` +
+            `(responseCode ${tsq.providerResponseCode || "none"}: ${tsq.providerMessage ?? "no message"})`,
+          raw: tsq,
+        };
+      }
+
+      if (tsq.status === "SUCCESS") {
+        return {
+          confirmed: false,
+          message:
+            `REFUSED: 9PSB's own TSQ reports payout ${originalRef} SUCCEEDED, so this reversal ` +
+            `notification contradicts them. Nothing returned.`,
+          raw: tsq,
+        };
+      }
+
+      // PENDING / PROCESSING — ask again later rather than deciding now.
+      throw new Error(
+        `TSQ for payout ${originalRef} is not terminal (${tsq.status}, responseCode ` +
+          `${tsq.providerResponseCode || "none"}) — a reversal cannot be actioned on an ` +
+          "indeterminate status.",
+      );
     }
 
     if (!evt.accountNumber || !evt.providerRef) {

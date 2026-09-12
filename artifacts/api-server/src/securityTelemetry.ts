@@ -266,6 +266,27 @@ export type SecurityEventType =
    */
   | "webhook_queue_unavailable"
   /**
+   * A reversal notification was REFUSED because the provider would not confirm it.
+   *
+   * Either their own TSQ reports the payout SUCCEEDED — so the notification contradicts
+   * them — or the payload named no reference that could be verified at all.
+   *
+   * Critical, and the reason is the ambiguity rather than the frequency. 9PSB's reversal
+   * callback carries no signature, no timestamp and no nonce: only a shared Basic Auth
+   * credential. So "their records disagree with their own callback" and "somebody holding
+   * our webhook password is trying to pull money out" look identical from inside the
+   * handler, and exactly one of them is an emergency. Nothing is returned either way.
+   */
+  | "transfer_reversal_unconfirmed"
+  /**
+   * The provider CONFIRMED a payout failed, and the reversal matches no `bank_transfer`.
+   *
+   * Money is genuinely coming back to PulsePay and nothing on this platform accounts for
+   * it — the outbound equivalent of an unattributable inflow. No customer is credited,
+   * because guessing which transfer this was would refund the wrong person.
+   */
+  | "transfer_reversal_unmatched"
+  /**
    * Automatic replay of a stored inbound webhook has given up.
    *
    * Raised exactly once per row, after ten attempts — matching 9PSB's own retry budget
@@ -842,6 +863,8 @@ export const SEVERITY_MAP: Record<SecurityEventType, Severity> = {
   webhook_unrecognised_money: "critical",
   webhook_queue_unavailable: "critical",
   webhook_replay_exhausted: "critical",
+  transfer_reversal_unconfirmed: "critical",
+  transfer_reversal_unmatched: "critical",
   admin_virtual_account_repair: "medium",
   /*
    * Medium. On an installation that runs on ADMIN_USER_ID day to day this fires on
