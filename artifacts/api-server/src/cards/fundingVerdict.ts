@@ -35,6 +35,8 @@
  * again, and escalated to a human when they outlive the SLA.
  */
 
+import { mapSwervFundingStatus } from "../payment/adapters/swerv/status.js";
+
 /**
  * What the provider said when asked about a specific funding.
  *
@@ -217,12 +219,16 @@ export function classifyProviderFundingRecord(
   record: { status?: string | null; category?: string | null } | null,
 ): ProviderFundingVerdict {
   if (!record) return "NOT_FOUND";
-  const status = String(record.status ?? "").trim().toUpperCase();
-  if (!status) return "UNKNOWN";
-  if (status === "COMPLETED" || status === "SUCCESS" || status === "APPROVED") return "SUCCESS";
-  if (status === "FAILED" || status === "DECLINED" || status === "REVERSED" || status === "CANCELLED") {
-    return "FAILED";
+  switch (mapSwervFundingStatus(record.status)) {
+    case "SUCCESS":
+      return "SUCCESS";
+    case "DECLINED":
+    case "FAILED":
+    case "REVERSED":
+      return "FAILED";
+    case "PENDING":
+      return "PROCESSING";
+    default:
+      return "UNKNOWN";
   }
-  if (status === "PROCESSING" || status === "PENDING") return "PROCESSING";
-  return "UNKNOWN";
 }

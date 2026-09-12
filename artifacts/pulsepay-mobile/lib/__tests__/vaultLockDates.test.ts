@@ -232,9 +232,7 @@ describe('what the customer is shown', () => {
      * ambiguous at the far end of a 365-day window.
      */
     const shown = formatLockDate(new Date(2026, 11, 4));
-    expect(shown).toMatch(/4/);
-    expect(shown).toMatch(/December/i);
-    expect(shown).toMatch(/2026/);
+    expect(shown).toBe('4 Dec 2026');
 
     const heading = monthTitle(2026, 11);
     expect(heading).toMatch(/December/i);

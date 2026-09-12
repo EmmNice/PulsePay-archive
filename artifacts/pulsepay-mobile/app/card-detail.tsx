@@ -356,15 +356,26 @@ function CardDetailScreen() {
            * PulsePay banks with is not their business. The status is stated, and it is PulsePay's
            * status to state.
            *
-           * The notification promise stays — and is now actually kept. It was a promise nothing
-           * in the server delivered: the reconciler settled these rows silently and the
-           * settlement webhook only announces DEBITs. `fundingReconciler` now notifies on the
-           * SETTLE_SUCCESS transition, so this sentence is true for the first time.
+           * NO DURATION, AND NO PROMISE THAT IT FINISHES ON ITS OWN — and still in that voice, so
+           * the status is stated without naming who PulsePay banks with.
+           *
+           * It said the balance "will update shortly" and "you will receive a notification once
+           * it completes". Both were unconditional, and neither holds for the whole of this
+           * branch. The reconciler does notify when it can SETTLE a funding — but it can only
+           * settle one the issuer identified. When the issuer confirms a credit and returns no
+           * transaction id, there is nothing to verify against (a reference can belong to several
+           * events, and matching on amount and time is how the wrong funding gets settled), so
+           * the row is closed by a person against issuer evidence. Promising a notification for
+           * that case tells the customer to wait for something that may never arrive.
+           *
+           * What is kept is what is true and what they must act on: we are confirming it, the
+           * balance has not changed yet, do not repeat the funding, and support can tell them
+           * where it stands.
            */
           message:
-            `Your ${formatCardAmount(fundNgn, 'NGN')} funding is being processed. Your card ` +
-            'balance will update shortly — please do not repeat this funding. You will receive ' +
-            'a notification once it completes.',
+            `Your ${formatCardAmount(fundNgn, 'NGN')} funding is being confirmed. Your card ` +
+            'balance is unchanged for now — please do not repeat this funding. Contact support ' +
+            'for an update.',
           actions: [{ label: 'Done' }],
         });
         return;
@@ -1112,7 +1123,9 @@ function CardDetailScreen() {
     'card-pin': 'Card PIN',
     'card-controls': 'Card Controls',
     merchants: 'Connected Subscriptions',
-    transactions: 'Transactions',
+    transactions: card
+      ? `PulsePay ${card.currency.trim().toUpperCase()} •••• ${last4} Transactions`
+      : 'Transactions',
     'terminate-pin': 'Terminate Card',
   };
   const headerTitle = HEADER_TITLES[mode];
@@ -1234,7 +1247,15 @@ function CardDetailScreen() {
         <TouchableOpacity onPress={goBack} style={styles.back} hitSlop={10}>
           <Feather name={mode === 'detail' ? 'x' : 'arrow-left'} size={22} color={colors.foreground} />
         </TouchableOpacity>
-        <Text style={[styles.headerTitle, { color: colors.foreground }]}>{headerTitle}</Text>
+        <Text
+          style={[
+            styles.headerTitle,
+            { color: colors.foreground },
+            mode === 'transactions' && styles.transactionHeaderTitle,
+          ]}
+        >
+          {headerTitle}
+        </Text>
         <View style={{ width: 32 }} />
       </View>
 
@@ -2443,9 +2464,6 @@ function CardDetailScreen() {
             {/* ── TRANSACTIONS ── */}
             {mode === 'transactions' && (
               <>
-                <Text style={[styles.h2, { color: colors.foreground }]}>Transactions</Text>
-                <Text style={[styles.subtle, { color: colors.mutedForeground }]}>•••• {last4}</Text>
-
                 {txQ.isLoading ? (
                   <View style={{ paddingVertical: 28, alignItems: 'center' }}>
                     <ActivityIndicator color={colors.primary} />
@@ -2480,6 +2498,12 @@ function CardDetailScreen() {
                       const title = transactionTitle(tx);
                       // Non-null when this is PulsePay's own operation rather than a purchase.
                       const ownOp = ownOperationLabel(tx);
+                      const ownOperationColor =
+                        ownOp?.icon === 'arrow-down-left'
+                          ? colors.credit
+                          : ownOp?.icon === 'arrow-up-right'
+                            ? colors.destructive
+                            : colors.mutedForeground;
                       const location = merchantLocation(tx);
                       const amount = Number(tx.amount);
                       /*
@@ -2503,6 +2527,7 @@ function CardDetailScreen() {
                           key={tx.id}
                           style={[
                             styles.row,
+                            styles.transactionRow,
                             i < arr.length - 1 && {
                               borderBottomColor: colors.border,
                               borderBottomWidth: StyleSheet.hairlineWidth,
@@ -2527,25 +2552,26 @@ function CardDetailScreen() {
                                 borderRadius: 12,
                                 alignItems: 'center',
                                 justifyContent: 'center',
-                                backgroundColor: `${colors.mutedForeground}1A`,
+                                backgroundColor: `${ownOperationColor}1A`,
                               }}
                             >
-                              <Feather name={ownOp.icon} size={17} color={colors.mutedForeground} />
+                              <Feather name={ownOp.icon} size={17} color={ownOperationColor} />
                             </View>
                           ) : (
                             <MerchantMark merchant={tx.merchant} title={title} size={40} />
                           )}
                           {/*
-                            `minWidth: 0` is what lets the label truncate instead of shoving the amount
-                            off the screen. Without it a long description keeps its intrinsic width, the
-                            row overflows, and the figure is the thing that gets clipped — which is the
-                            `+₦1.00` and `-₦2,500.00` cut off mid-number in the report. On a statement the
-                            amount is the one element that must never be the casualty.
+                            `minWidth: 0` lets long titles wrap inside the space left by the
+                            non-shrinking amount. No line cap is used: a statement title must end in
+                            its actual words, never an ellipsis, while the amount remains fully visible.
                           */}
                           <View style={{ flex: 1, minWidth: 0, marginLeft: 12, marginRight: 8 }}>
                             <Text
-                              numberOfLines={1}
-                              style={[styles.rowLabel, { color: colors.foreground }]}
+                              style={[
+                                styles.rowLabel,
+                                styles.transactionTitle,
+                                { color: colors.foreground },
+                              ]}
                             >
                               {title}
                             </Text>
@@ -2570,6 +2596,7 @@ function CardDetailScreen() {
                           <Text
                             style={[
                               styles.rowLabel,
+                              styles.transactionAmount,
                               {
                                 color: !settled
                                   ? colors.mutedForeground
@@ -2843,6 +2870,13 @@ const styles = StyleSheet.create({
   },
   back: { padding: 4 },
   headerTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 17 },
+  transactionHeaderTitle: {
+    flex: 1,
+    paddingHorizontal: 8,
+    textAlign: 'center',
+    fontSize: 15.5,
+    lineHeight: 20,
+  },
   content: { padding: 20, gap: 14 },
   /*
    * Applied on top of `content` for the PIN steps only. `flexGrow` is what lets the sheet anchor
@@ -2913,6 +2947,9 @@ const styles = StyleSheet.create({
 
   rows: { borderWidth: StyleSheet.hairlineWidth, overflow: 'hidden' },
   row: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 14 },
+  transactionRow: { alignItems: 'flex-start' },
+  transactionTitle: { lineHeight: 20 },
+  transactionAmount: { flexShrink: 0, marginTop: 1, textAlign: 'right' },
   rowIcon: { width: 36, height: 36, borderRadius: 11, alignItems: 'center', justifyContent: 'center' },
   rowLabelLine: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   rowLabel: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 14.5 },

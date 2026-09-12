@@ -36,10 +36,11 @@
  * for `card.transaction` and `card.charges`; the remaining event types still have no
  * provider identifier, so they keep a synthesised key:
  *
- *   - `card.transaction` / `card.charges` use Swerv's prescribed identity and NOTHING
- *     more. Adding fields would make the key more unique, which under-deduplicates: a
- *     redelivery carrying a refreshed `updated_at` would derive a new key and be
- *     processed a second time.
+ *   - identified `card.transaction` and `card.charges` events use Swerv's prescribed
+ *     transaction identity and NOTHING more. Adding fields would make the key more unique,
+ *     which under-deduplicates a redelivery carrying refreshed metadata.
+ *   - a funding `card.transaction` without `transaction_id` must not promote `reference` into
+ *     identity. It uses a true provider event id when available, otherwise a canonical body digest.
  *   - the card state events include `status` and `updated_at`, so a genuine
  *     freeze → unfreeze → freeze sequence produces three distinct keys while a
  *     replay of any one of them produces a collision.
@@ -56,6 +57,7 @@
  */
 
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
+import { isFundingCategory } from "./status.js";
 import type { SwervWebhookEnvelope } from "./types.js";
 
 /** How much clock skew to tolerate on a signed delivery, in seconds. */
@@ -252,6 +254,34 @@ function str(v: unknown): string {
   return String(v);
 }
 
+function canonicalJson(value: unknown): string {
+  if (value === undefined) return "null";
+  if (value === null || typeof value !== "object") return JSON.stringify(value) ?? "null";
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
+
+  const object = value as Record<string, unknown>;
+  const fields = Object.keys(object)
+    .filter((key) => object[key] !== undefined)
+    .sort()
+    .map((key) => `${JSON.stringify(key)}:${canonicalJson(object[key])}`);
+  return `{${fields.join(",")}}`;
+}
+
+function canonicalWebhookBody(
+  rawBody: Buffer | string | undefined,
+  envelope: SwervWebhookEnvelope,
+): string {
+  if (rawBody !== undefined) {
+    const text = Buffer.isBuffer(rawBody) ? rawBody.toString("utf8") : rawBody;
+    try {
+      return canonicalJson(JSON.parse(text));
+    } catch {
+      return text;
+    }
+  }
+  return canonicalJson(envelope);
+}
+
 /**
  * Derive a deduplication key for a Swerv webhook delivery.
  *
@@ -302,13 +332,51 @@ export function deriveSwervEventKey(args: {
    * nothing there credits a customer.
    */
   const MONEY_EVENTS = new Set(["card.transaction", "card.charges"]);
-  if (MONEY_EVENTS.has(event)) {
+
+  if (event === "card.transaction") {
+    const transactionId = str(data.transaction_id);
+    if (transactionId) {
+      return {
+        eventKey: compose(event, ["txn", transactionId, str(data.status)].join("|")),
+        cardId,
+        source: "payload_fields",
+      };
+    }
+
+    if (isFundingCategory(data.category)) {
+      /*
+       * A funding reconciliation reference is not a transaction or event identity. If Swerv
+       * supplies a true delivery/event id, use it; otherwise hash a canonical form of the complete
+       * body so two no-ID observations sharing a reference can coexist while an equivalent
+       * redelivery still collides. Non-funding correlation keeps its established rules below.
+       */
+      const providerEventId = header(headers, "x-swerv-event-id");
+      if (providerEventId) {
+        return {
+          eventKey: compose(event, providerEventId),
+          cardId,
+          source: "provider_event_id",
+        };
+      }
+      return {
+        eventKey: compose(event, `body:${canonicalWebhookBody(rawBody, envelope)}`),
+        cardId,
+        source: "body_hash",
+      };
+    }
+
     const specified = identifyingFields(event, data);
     if (specified) {
       return { eventKey: compose(event, specified), cardId, source: "payload_fields" };
     }
-    // No usable identifier: fall through to the body hash rather than to an id whose
-    // stability across status transitions is unknown.
+  }
+
+  if (event === "card.charges") {
+    const specified = identifyingFields(event, data);
+    if (specified) {
+      return { eventKey: compose(event, specified), cardId, source: "payload_fields" };
+    }
+    // Keep charge correlation rules unchanged: no undocumented id fallback for money movement.
   }
 
   const providerEventId = MONEY_EVENTS.has(event) ? "" : header(headers, "x-swerv-event-id");

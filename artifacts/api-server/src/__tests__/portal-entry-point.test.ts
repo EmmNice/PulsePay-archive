@@ -103,8 +103,16 @@ describe("deployment identity is committed, not configured by hand", () => {
     expect(config.buildCommand).toContain("APP_TARGET=admin");
   });
 
-  it("the Railway build targets the customer app", () => {
-    expect(stripComments(railwayToml)).toContain("APP_TARGET=customer");
+  it("the Railway build targets the customer app and prepares funding identity before startup", () => {
+    const config = stripComments(railwayToml);
+    expect(config).toContain("APP_TARGET=customer");
+    expect(config).toContain(
+      'preDeployCommand = "node --enable-source-maps artifacts/api-server/dist/migrate_card_transaction_identity.mjs prepare"',
+    );
+    expect(config).toContain(
+      'startCommand = "node --enable-source-maps artifacts/api-server/dist/index.mjs"',
+    );
+    expect(config).not.toMatch(/preDeployCommand\s*=.*finalize/);
   });
 
   /*

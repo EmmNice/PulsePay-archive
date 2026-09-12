@@ -26,11 +26,31 @@
  */
 
 import { spawn } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const entry = path.join(here, "dist", "index.mjs");
+const fundingIdentityCli = path.join(here, "dist", "migrate_card_transaction_identity.mjs");
+const PREPARE_DDL = "ALTER TABLE card_transactions ADD COLUMN IF NOT EXISTS provider_name text";
+
+if (!existsSync(fundingIdentityCli)) {
+  console.error("✖ funding-identity prepare CLI is missing from the production build");
+  process.exit(1);
+}
+
+const serverBundle = readFileSync(entry, "utf8");
+const migrationBundle = readFileSync(fundingIdentityCli, "utf8");
+if (serverBundle.includes(PREPARE_DDL)) {
+  console.error("✖ normal API bundle contains funding-identity prepare DDL");
+  process.exit(1);
+}
+if (!migrationBundle.includes(PREPARE_DDL)) {
+  console.error("✖ standalone funding-identity CLI does not contain the prepare phase");
+  process.exit(1);
+}
+console.log("  normal API bundle excludes funding-identity prepare DDL ✓");
 
 const TIMEOUT_MS = 45_000;
 const SUCCESS = "Server listening";
@@ -44,6 +64,8 @@ const FATAL_PATTERNS = [
   /is not a function/,
   /SyntaxError/,
   /ReferenceError/,
+  /migrate_card_transaction_identity:prepare/,
+  /prepare\/index phase complete/,
 ];
 
 const PORT = 20000 + (process.pid % 20000);

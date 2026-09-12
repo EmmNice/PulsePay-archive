@@ -177,21 +177,36 @@ export interface OwnOperation {
  * obvious when one is missing.
  */
 const OWN_OPERATIONS: ReadonlyArray<{ match: RegExp; title: string; icon: OwnOperation['icon'] }> = [
-  // Money onto the card. `(FUNDING)` is the bare enum; `Fund NGN card …` is the descriptive form.
-  { match: /^\(?\s*funding\s*\)?$/i, title: 'Card funded', icon: 'arrow-down-left' },
-  { match: /^fund(ing)?\b.*card/i, title: 'Card funded', icon: 'arrow-down-left' },
-  { match: /^card\s+fund(ing|ed)/i, title: 'Card funded', icon: 'arrow-down-left' },
+  /*
+   * REFUNDS COME FIRST, and the order is load-bearing.
+   *
+   * A refund back onto the card is funding-shaped: the server records it on the same `FUNDING`
+   * channel a top-up arrives on, and its label used to be resolved from that channel — so
+   * `Card Top-Up` reached this list, matched the top-up entry below, and a refund of a charge was
+   * printed to the customer as money they had paid in. The server now sends `Refund to card`, and
+   * this ordering is what stops it being mapped back: a refund recognised on EITHER the label or
+   * the raw `Refund of tx #… to card: …` description wins before any top-up pattern is tried, so a
+   * statement stays correct even against a server that has been rolled back to the old label.
+   */
+  { match: /^refund\b/i, title: 'Refund to card', icon: 'rotate-ccw' },
+  { match: /^refund\s+of\s+tx\s+#\d+\s+to\s+card\b/i, title: 'Refund to card', icon: 'rotate-ccw' },
+  { match: /^reversal\b/i, title: 'Reversal', icon: 'rotate-ccw' },
+  // Money onto the card. Raw ledger variants all become one customer-facing label.
+  { match: /^\(?\s*funding\s*\)?$/i, title: 'Card Top-Up', icon: 'arrow-down-left' },
+  { match: /^fund(ing)?\b.*card/i, title: 'Card Top-Up', icon: 'arrow-down-left' },
+  { match: /^fund\s+from\b/i, title: 'Card Top-Up', icon: 'arrow-down-left' },
+  { match: /^card\s+fund(ing|ed)/i, title: 'Card Top-Up', icon: 'arrow-down-left' },
+  { match: /^card\s+top[ -]?up$/i, title: 'Card Top-Up', icon: 'arrow-down-left' },
   // Money off the card, back to the wallet it came from.
-  { match: /^withdraw(al)?\b.*wallet/i, title: 'Withdrawal to wallet', icon: 'arrow-up-right' },
-  { match: /^card\s+withdraw(al)?/i, title: 'Withdrawal to wallet', icon: 'arrow-up-right' },
+  { match: /^withdraw(al)?\b.*wallet/i, title: 'Wallet Withdrawal', icon: 'arrow-up-right' },
+  { match: /^wallet\s+withdrawal$/i, title: 'Wallet Withdrawal', icon: 'arrow-up-right' },
+  { match: /^\(?\s*withdraw\s*\)?$/i, title: 'Wallet Withdrawal', icon: 'arrow-up-right' },
+  { match: /^card\s+withdraw(al)?/i, title: 'Wallet Withdrawal', icon: 'arrow-up-right' },
   // Fees. Named in full — a truncated "Card issuance f…" is the shape that prompted this.
   { match: /issuance\s+fee/i, title: 'Card issuance fee', icon: 'credit-card' },
   { match: /maintenance\s+fee/i, title: 'Card maintenance fee', icon: 'percent' },
   { match: /(failed|declined)\s+.*fee/i, title: 'Declined transaction fee', icon: 'percent' },
   { match: /fx|exchange\s+rate|spread/i, title: 'Currency conversion', icon: 'percent' },
-  // A refund back onto the card.
-  { match: /^refund\b/i, title: 'Refund to card', icon: 'rotate-ccw' },
-  { match: /^reversal\b/i, title: 'Reversal', icon: 'rotate-ccw' },
 ];
 
 export function ownOperationLabel(tx: CardTransaction): OwnOperation | null {
@@ -201,11 +216,18 @@ export function ownOperationLabel(tx: CardTransaction): OwnOperation | null {
    */
   if (tx.merchant?.label?.trim()) return null;
 
-  const haystack = `${tx.displayLabel ?? ''} ${tx.description ?? ''}`.trim();
-  if (!haystack) return null;
+  const candidates = [tx.displayLabel, tx.description]
+    .map((value) => value?.trim())
+    .filter((value): value is string => Boolean(value));
+  if (candidates.length === 0) return null;
 
+  /*
+   * Test each representation independently. Concatenating displayLabel and description made
+   * `(FUNDING)` become `(FUNDING) (FUNDING)`, defeating the anchored recogniser and leaking an
+   * FF/FU merchant-style fallback for an operation that has no merchant.
+   */
   for (const candidate of OWN_OPERATIONS) {
-    if (candidate.match.test(haystack.trim())) {
+    if (candidates.some((value) => candidate.match.test(value))) {
       return { title: candidate.title, icon: candidate.icon };
     }
   }

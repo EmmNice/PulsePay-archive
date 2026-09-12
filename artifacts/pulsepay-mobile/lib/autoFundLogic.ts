@@ -220,12 +220,13 @@ export function stoppedCadenceSentence(
   stopped: StoppedAutoFund,
   formatMoney: (n: number) => string,
 ): string {
-  return `Was moving ${formatMoney(stopped.amount)} ${cadenceSentence(
+  const cadence = cadenceSentence(
     stopped.frequency,
     stopped.executionDay,
     stopped.executionHour,
     stopped.executionMinute,
-  ).toLowerCase()}`;
+  );
+  return `Was moving ${formatMoney(stopped.amount)} ${cadence.charAt(0).toLowerCase()}${cadence.slice(1)}`;
 }
 
 export function toAutoFundOccurrences(raw: unknown): AutoFundOccurrence[] {
@@ -268,14 +269,12 @@ export function ordinal(n: number): string {
   }
 }
 
-/** 24h to a 12h clock label. The customer's own time — the server stores Africa/Lagos. */
+/** 24h to a 12h clock label, in the Lagos time stored by the server. */
 export function timeLabel(hour: number, minute = 0): string {
   const h = ((hour % 24) + 24) % 24;
-  const suffix = h < 12 ? 'am' : 'pm';
+  const suffix = h < 12 ? 'AM' : 'PM';
   const twelve = h % 12 === 0 ? 12 : h % 12;
-  return minute === 0
-    ? `${twelve}${suffix}`
-    : `${twelve}:${String(minute).padStart(2, '0')}${suffix}`;
+  return `${twelve}:${String(minute).padStart(2, '0')} ${suffix}`;
 }
 
 /**
@@ -307,7 +306,7 @@ export function scheduleSentence(schedule: AutoFundSchedule, formatMoney: (n: nu
     schedule.executionDay,
     schedule.executionHour,
     schedule.executionMinute,
-  ).toLowerCase()}`;
+  )}`;
 }
 
 /**
@@ -457,7 +456,7 @@ export function draftFromSchedule(schedule: AutoFundSchedule): AutoFundDraft {
   };
 }
 
-/** A sensible starting point for a new schedule: monthly on the 1st, 9am. */
+/** A sensible starting point for a new schedule: monthly on the 1st, 9:00 AM. */
 export function emptyDraft(): AutoFundDraft {
   return { amount: '', frequency: 'monthly', executionDay: 1, executionHour: 9, endDate: null };
 }

@@ -108,6 +108,51 @@ export const CARD_RECONCILIATION_DDL: readonly string[] = [
      WHERE provider_transaction_id IS NOT NULL`,
 
   /*
+   * ── The queue learns to hold TWO kinds of unresolved issuer credit ──────────
+   *
+   * A customer funding and an administrator's refund of a card charge both end in the same
+   * place: the issuer said it settled, and there is no transaction id to prove which movement
+   * that was. The evidence is worth keeping for both. The VERDICTS are not interchangeable —
+   * the sweep's customer-funding outcomes notify a customer and can raise a naira refund
+   * decision, neither of which is true of a refund nobody paid naira for. `operation_kind`
+   * defaults to CUSTOMER_FUNDING so every row that already exists keeps its current meaning,
+   * and the sweep filters on it (see cards/fundingReconciler.ts).
+   *
+   * No DDL is needed for the second guard, and it is worth saying so here rather than leaving its
+   * absence to be read as an omission: a CARD_REFUND row is also WRITTEN in status MANUAL_REVIEW,
+   * which no sweep's `status IN ('PENDING','NEEDS_REVIEW')` list selects — including the previous
+   * release's, which is still serving during a rolling deploy and has no operation_kind filter.
+   * `status` is free text with a default, so the new value needs no migration; the due index stays
+   * partial on the sweepable statuses, which correctly leaves these rows out of it.
+   */
+  `ALTER TABLE card_funding_reconciliation
+     ADD COLUMN IF NOT EXISTS operation_kind text NOT NULL DEFAULT 'CUSTOMER_FUNDING'`,
+  /*
+   * The ledger observation and, for a refund, the original charge being held. Recorded so a
+   * human closing the row reads the links rather than re-matching by amount and time — the
+   * matching this codebase refuses to do anywhere money is decided.
+   */
+  `ALTER TABLE card_funding_reconciliation
+     ADD COLUMN IF NOT EXISTS observation_card_transaction_id integer`,
+  `ALTER TABLE card_funding_reconciliation
+     ADD COLUMN IF NOT EXISTS source_card_transaction_id integer`,
+  /* Who asked for it, so an operator-initiated row is never read as a customer's own funding. */
+  `ALTER TABLE card_funding_reconciliation
+     ADD COLUMN IF NOT EXISTS requested_by varchar`,
+  /*
+   * FX spread earned on a funding whose identity is unproven, and therefore deliberately not yet
+   * booked to platform_revenue. Parked here so resolution can book it instead of losing it.
+   */
+  `ALTER TABLE card_funding_reconciliation
+     ADD COLUMN IF NOT EXISTS pending_fx_spread_ngn numeric(14,2)`,
+  /*
+   * A card refund crosses no currency, so it has no naira leg. NOT NULL here would force a naira
+   * figure to be invented for those rows, and an invented amount on a reconciliation queue is the
+   * number somebody would later refund.
+   */
+  `ALTER TABLE card_funding_reconciliation ALTER COLUMN amount_ngn DROP NOT NULL`,
+
+  /*
    * The EVENT time of the balance we last stored — not the time we received it.
    *
    * `status_synced_at` cannot do this job: both webhook handlers set it to `new Date()`, so it

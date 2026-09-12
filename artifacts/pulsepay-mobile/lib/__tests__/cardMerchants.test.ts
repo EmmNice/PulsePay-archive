@@ -5,6 +5,7 @@ import {
   merchantLocation,
   merchantLogoUrl,
   merchantTile,
+  ownOperationLabel,
   transactionTitle,
   type CardTransaction,
   type CardTransactionMerchant,
@@ -118,13 +119,63 @@ describe('transactionTitle', () => {
      * descriptions — the words the code writes for its own bookkeeping — and a statement is the most
      * formal thing a bank shows a customer. No tier-one statement prints a parenthesised enum.
      */
-    expect(transactionTitle(tx({ description: 'Fund NGN card from wallet' }))).toBe('Card funded');
-    expect(transactionTitle(tx({ description: '(FUNDING)' }))).toBe('Card funded');
-    expect(transactionTitle(tx({ description: 'Withdraw to wallet' }))).toBe('Withdrawal to wallet');
+    expect(transactionTitle(tx({ description: 'Fund NGN card from wallet' }))).toBe('Card Top-Up');
+    expect(transactionTitle(tx({ description: '(FUNDING)' }))).toBe('Card Top-Up');
+    expect(transactionTitle(tx({ description: 'Withdraw to wallet' }))).toBe('Wallet Withdrawal');
     expect(transactionTitle(tx({ description: 'Card issuance fee' }))).toBe('Card issuance fee');
     expect(transactionTitle(tx({ description: 'Card maintenance fee — September' }))).toBe(
       'Card maintenance fee',
     );
+  });
+
+  it('calls a refund a refund — never a top-up, from either the label or the description', () => {
+    /*
+     * ## The defect
+     *
+     * A refund back onto the card is funding-shaped. The server records it on the same `FUNDING`
+     * channel a top-up arrives on, and its label was being derived from that channel — so
+     * `displayLabel` arrived as `Card Top-Up`, this list's top-up pattern was tried before its refund
+     * pattern, and an administrator giving a duplicate charge back appeared on the customer's
+     * statement as money the customer had paid IN. Two layers each mapped a refund to a top-up.
+     *
+     * The server now sends `Refund to card`. These assertions cover both halves of keeping it: the
+     * corrected label must not be mapped back, and a raw refund DESCRIPTION must win over a top-up
+     * label — which is what keeps the statement right against a server that has been rolled back.
+     */
+    expect(transactionTitle(tx({ displayLabel: 'Refund to card' }))).toBe('Refund to card');
+    expect(
+      transactionTitle(tx({ description: 'Refund of tx #41 to card: duplicate charge' })),
+    ).toBe('Refund to card');
+    expect(
+      transactionTitle(
+        tx({ displayLabel: 'Card Top-Up', description: 'Refund of tx #41 to card: duplicate charge' }),
+      ),
+    ).toBe('Refund to card');
+
+    for (const row of [
+      tx({ displayLabel: 'Refund to card' }),
+      tx({ description: 'Refund of tx #41 to card: duplicate charge' }),
+      tx({ displayLabel: 'Card Top-Up', description: 'Refund of tx #7 to card: merchant reversal' }),
+    ]) {
+      expect(transactionTitle(row)).not.toBe('Card Top-Up');
+      // A refund is money coming back, so it draws the reversal glyph rather than an inflow arrow.
+      expect(ownOperationLabel(row)?.icon).toBe('rotate-ccw');
+    }
+  });
+
+  it('still calls a real top-up a top-up', () => {
+    // The reordering must not have cost the funding recognisers anything.
+    for (const description of [
+      '(FUNDING)',
+      'Fund NGN card from wallet',
+      'Fund from wallet ₦2,000',
+      'Card funded',
+      'Card Top-Up',
+    ]) {
+      expect(transactionTitle(tx({ description })), description).toBe('Card Top-Up');
+      expect(ownOperationLabel(tx({ description }))?.icon).toBe('arrow-down-left');
+    }
+    expect(transactionTitle(tx({ displayLabel: 'Card Top-Up' }))).toBe('Card Top-Up');
   });
 
   it('still falls back to the raw description for anything it does not recognise', () => {

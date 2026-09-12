@@ -81,9 +81,75 @@ describe("mobile tells the customer a funding is still being confirmed", () => {
     expect(branch.slice(0, 900)).toMatch(/do not repeat this/i);
   });
 
-  it("promises no duration, matching the withdrawal dialog", () => {
+  /*
+   * No duration, AND no promise that it finishes by itself.
+   *
+   * The old copy said the balance "will update shortly" and "you will receive a notification once
+   * it completes". Both were unconditional. The reconciler does notify on a settlement it can
+   * reach — but it can only reach a funding the issuer IDENTIFIED. When the issuer confirms a
+   * credit and returns no transaction id there is nothing to verify against, so the row is closed
+   * by a person; a promised notification for that case is a promise the platform cannot keep.
+   *
+   * The assertion was widened from "no duration" to "no duration and no automatic-completion
+   * promise" because the copy legitimately changed: `shortly` was removed and so was the
+   * notification sentence.
+   */
+  it("promises no duration and no automatic completion", () => {
     const branch = code.slice(code.indexOf("FUNDING_CONFIRMING"), code.indexOf("FUNDING_CONFIRMING") + 900);
     expect(branch).not.toMatch(/within a few (minutes|hours)|shortly, usually/i);
+    expect(branch).not.toMatch(/shortly/i);
+    expect(branch).not.toMatch(/notification once it completes/i);
+  });
+
+  it("says the balance has not changed yet, and points at support", () => {
+    /*
+     * What replaces the promise. The customer's naira has left and the card has not moved, so the
+     * two facts they need are that the balance is unchanged for now and that somebody can tell
+     * them where it stands.
+     */
+    const branch = code.slice(code.indexOf("FUNDING_CONFIRMING"), code.indexOf("FUNDING_CONFIRMING") + 900);
+    expect(branch).toMatch(/balance is unchanged for now/i);
+    expect(branch).toMatch(/contact support/i);
+  });
+});
+
+/*
+ * The server's own two 202 messages, which are what the customer reads when a client shows the
+ * response verbatim. Both promised something the platform cannot deliver on this path — one named
+ * a deadline ("shortly", "within a few hours"), the other promised the balance "will update when
+ * confirmation completes". A funding the issuer never identified has nothing to confirm against,
+ * so it is closed by a person; neither promise can be kept, and a broken promise about a debited
+ * wallet is worse than an honest unknown.
+ */
+describe("the server's 202 copy promises nothing it cannot keep", () => {
+  const ROUTES = path.resolve(__dirname, "../routes/routes.ts");
+  const code = codeOnly(read(ROUTES));
+  const messages = [...code.matchAll(/code: "FUNDING_CONFIRMING",\s*message:\s*((?:\s*"[^"]*"\s*\+?)+)/g)]
+    .map((m) => m[1]!.replace(/"\s*\+\s*"/g, "").replace(/"/g, "").trim());
+
+  it("finds both of them, so a rename cannot make this vacuous", () => {
+    expect(messages).toHaveLength(2);
+  });
+
+  it("names no duration", () => {
+    for (const message of messages) {
+      expect(message, message).not.toMatch(/shortly|within a few|minutes|hours/i);
+    }
+  });
+
+  it("promises no automatic completion or notification", () => {
+    for (const message of messages) {
+      expect(message, message).not.toMatch(/will be updated|will update|notif/i);
+    }
+  });
+
+  it("keeps the substance: confirming, unchanged, do not retry, contact support", () => {
+    for (const message of messages) {
+      expect(message, message).toMatch(/confirming this funding with the card issuer/i);
+      expect(message, message).toMatch(/balance is unchanged for now/i);
+      expect(message, message).toMatch(/do not try again/i);
+      expect(message, message).toMatch(/contact support/i);
+    }
   });
 });
 

@@ -338,54 +338,53 @@ describe("the identifiers on a NON-settled outcome", () => {
  * assumption about the first.
  */
 describe("confirming a funding against the issuer's card ledger", () => {
-  const IDS = ["txn_abc", "ref_abc"];
+  const PROVIDER_TRANSACTION_ID = "txn_abc";
 
   it("confirms when a record matching the transaction id reports COMPLETED", () => {
     const outcome = confirmFundingInLedger(
       [{ id: "txn_other", status: "COMPLETED" }, { id: "txn_abc", status: "COMPLETED" }],
-      IDS,
+      PROVIDER_TRANSACTION_ID,
     );
     expect(outcome.kind).toBe("confirmed");
     if (outcome.kind !== "confirmed") return;
     expect(outcome.providerStatus).toBe("COMPLETED");
   });
 
-  it("matches on the REFERENCE too, not just the id", () => {
-    /*
-     * The fund response mints two keys — a `txn_…` and a `ref_…` — and the ledger may key the
-     * same movement by either. `swervWebhook`'s dedupe compared only one of the pair and
-     * silently matched nothing for months; this is the same trap, so both are checked.
-     */
-    const outcome = confirmFundingInLedger([{ reference: "ref_abc", status: "SUCCESS" }], IDS);
-    expect(outcome.kind).toBe("confirmed");
+  it("never confirms by provider reference, even when it is the only matching value", () => {
+    const outcome = confirmFundingInLedger(
+      [{ id: "txn_different", reference: "ref_abc", status: "SUCCESS" }],
+      PROVIDER_TRANSACTION_ID,
+    );
+    expect(outcome.kind).toBe("not-confirmed");
   });
 
-  it("reports the LEDGER's status, not the PROCESSING we started from", () => {
-    /*
-     * This value is written to `card_transactions` and the audit trail. Recording `PROCESSING`
-     * beside a credited balance would misdescribe the evidence the credit rests on.
-     */
-    const outcome = confirmFundingInLedger([{ id: "txn_abc", status: "approved" }], IDS);
-    if (outcome.kind !== "confirmed") throw new Error("expected confirmed");
-    expect(outcome.providerStatus).toBe("APPROVED");
+  it("keeps APPROVED pending even on an exact transaction-id match", () => {
+    const outcome = confirmFundingInLedger(
+      [{ id: "txn_abc", status: "approved" }],
+      PROVIDER_TRANSACTION_ID,
+    );
+    expect(outcome.kind).toBe("not-confirmed");
+    if (outcome.kind !== "not-confirmed") return;
+    expect(outcome.reason).toContain("APPROVED");
   });
 
-  it("accepts exactly COMPLETED, SUCCESS and APPROVED — the reconciler's set, not a wider one", () => {
-    /*
-     * Deliberately identical to `classifyProviderFundingRecord` in `cards/fundingVerdict.ts`,
-     * which reads this same ledger two minutes later. If the in-request confirmation and the
-     * sweep could disagree about what one record means, a funding could settle one way now and
-     * the other way later.
-     */
+  it("accepts only definitive completed/success/settled ledger statuses", () => {
     expect([...SWERV_FUND_LEDGER_CONFIRMED_STATUSES].sort()).toEqual([
-      "APPROVED",
       "COMPLETED",
+      "SETTLED",
       "SUCCESS",
+      "SUCCESSFUL",
     ]);
+    for (const status of ["APPROVED", "AUTHORIZED", "PENDING", "PROCESSING"]) {
+      expect(
+        confirmFundingInLedger([{ id: "txn_abc", status }], PROVIDER_TRANSACTION_ID).kind,
+        status,
+      ).toBe("not-confirmed");
+    }
   });
 
   it("does NOT confirm a funding that is still processing", () => {
-    const outcome = confirmFundingInLedger([{ id: "txn_abc", status: "PROCESSING" }], IDS);
+    const outcome = confirmFundingInLedger([{ id: "txn_abc", status: "PROCESSING" }], PROVIDER_TRANSACTION_ID);
     expect(outcome.kind).toBe("not-confirmed");
     if (outcome.kind !== "not-confirmed") return;
     expect(outcome.reason).toMatch(/PROCESSING/);
@@ -402,7 +401,7 @@ describe("confirming a funding against the issuer's card ledger", () => {
      * one direction it can move money in: the one where the issuer has already been paid.
      */
     for (const status of ["DECLINED", "FAILED", "REVERSED", "CANCELLED", "EXPIRED"]) {
-      const outcome = confirmFundingInLedger([{ id: "txn_abc", status }], IDS);
+      const outcome = confirmFundingInLedger([{ id: "txn_abc", status }], PROVIDER_TRANSACTION_ID);
       expect(outcome.kind, `${status} must not confirm`).toBe("not-confirmed");
       if (outcome.kind !== "not-confirmed") continue;
       expect(outcome.reason, `${status} must be named in the reason`).toContain(status);
@@ -420,11 +419,11 @@ describe("confirming a funding against the issuer's card ledger", () => {
       { id: "txn_1", status: "COMPLETED" },
       { id: "txn_2", status: "COMPLETED" },
     ];
-    for (const identifiers of [[], [null], [undefined], [""], ["   "]]) {
-      const outcome = confirmFundingInLedger(ledgerFullOfSuccesses, identifiers);
+    for (const providerTransactionId of [null, undefined, "", "   "]) {
+      const outcome = confirmFundingInLedger(ledgerFullOfSuccesses, providerTransactionId);
       expect(outcome.kind).toBe("not-confirmed");
       if (outcome.kind !== "not-confirmed") continue;
-      expect(outcome.reason).toMatch(/no identifier/i);
+      expect(outcome.reason).toMatch(/no provider transaction id/i);
     }
   });
 
@@ -434,13 +433,13 @@ describe("confirming a funding against the issuer's card ledger", () => {
      * to `null` for this reason; this is the same guard one layer down, because a match here
      * credits money.
      */
-    expect(confirmFundingInLedger([{ id: "", reference: "  ", status: "COMPLETED" }], IDS).kind).toBe(
+    expect(confirmFundingInLedger([{ id: "", reference: "  ", status: "COMPLETED" }], PROVIDER_TRANSACTION_ID).kind).toBe(
       "not-confirmed",
     );
   });
 
   it("does not confirm when the funding is simply not in the ledger yet", () => {
-    const outcome = confirmFundingInLedger([{ id: "txn_someone_else", status: "COMPLETED" }], IDS);
+    const outcome = confirmFundingInLedger([{ id: "txn_someone_else", status: "COMPLETED" }], PROVIDER_TRANSACTION_ID);
     expect(outcome.kind).toBe("not-confirmed");
     if (outcome.kind !== "not-confirmed") return;
     expect(outcome.reason).toMatch(/no ledger record matches/i);
@@ -448,13 +447,13 @@ describe("confirming a funding against the issuer's card ledger", () => {
 
   it("treats a matching record with no status as unproven", () => {
     for (const status of [undefined, null, "", "   "]) {
-      const outcome = confirmFundingInLedger([{ id: "txn_abc", status }], IDS);
+      const outcome = confirmFundingInLedger([{ id: "txn_abc", status }], PROVIDER_TRANSACTION_ID);
       expect(outcome.kind).toBe("not-confirmed");
     }
   });
 
   it("handles an empty ledger without throwing", () => {
     // This runs immediately after a wallet debit. Throwing here would be the worst moment.
-    expect(confirmFundingInLedger([], IDS).kind).toBe("not-confirmed");
+    expect(confirmFundingInLedger([], PROVIDER_TRANSACTION_ID).kind).toBe("not-confirmed");
   });
 });

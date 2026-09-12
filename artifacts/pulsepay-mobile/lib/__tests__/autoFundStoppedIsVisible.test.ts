@@ -173,7 +173,7 @@ describe('stoppedCadenceSentence', () => {
     expect(sentence).toMatch(/^Was moving/);
     expect(sentence).toContain(money(5000));
     // The cadence itself, so the customer can recognise the schedule they lost.
-    expect(sentence).toContain('every thursday at 9am');
+    expect(sentence).toContain('every Thursday at 9:00 AM');
   });
 });
 
@@ -185,6 +185,11 @@ describe('the vault screen renders the stopped state', () => {
      * of it.
      */
     expect(SCREEN_CODE).toContain(') : stoppedSchedule ? (');
+    // Live controls reflow instead of clipping when the viewport or accessibility text is large.
+    expect(SCREEN_CODE).toContain('useWindowDimensions');
+    expect(SCREEN_CODE).toContain('fontScale >= 1.2');
+    expect(SCREEN_CODE).toContain('styles.autoFundActionsStacked');
+    expect(SCREEN_CODE).toContain('adaptiveHeight');
   });
 
   it('reads `stoppedSchedule` off the response and converts it', () => {

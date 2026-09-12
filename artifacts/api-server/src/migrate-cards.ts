@@ -12,6 +12,13 @@ async function migrate() {
     status TEXT NOT NULL DEFAULT 'SUCCESS',
     description TEXT,
     provider_ref TEXT,
+    provider_name TEXT,
+    provider_transaction_id TEXT,
+    provider_reference TEXT,
+    provider_event_type TEXT,
+    funding_settled_at TIMESTAMP,
+    funding_balance_applied_at TIMESTAMP,
+    funding_balance_reversed_at TIMESTAMP,
     created_at TIMESTAMP DEFAULT NOW()
   )`);
 

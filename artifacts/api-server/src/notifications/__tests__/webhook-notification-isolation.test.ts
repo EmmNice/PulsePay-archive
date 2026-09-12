@@ -119,12 +119,28 @@ describe("the card-spend notification is isolated from the money path", () => {
 
   it("is not inside a database transaction", () => {
     /*
-     * A notification enqueue inside the money transaction would make a push failure
-     * able to roll back a debit.
+     * Funding now intentionally applies its balance and exactly-once claim in one transaction.
+     * Locate that callback's explicit end rather than rejecting every transaction mentioned
+     * between the relative-balance helper and the later card-spend notification.
      */
-    const balance = indexOfLine(LINES, (l) => l.includes("balance: sql`GREATEST(0,"));
-    const between = LINES.slice(balance, CARD_SPEND_NOTIFY).join("\n");
-    expect(between).not.toMatch(/db\.transaction\(/);
+    const fundingTransaction = indexOfLine(LINES, (l) =>
+      l.includes("const fundingLog = await db.transaction("),
+    );
+    const fundingTransactionEnd = indexOfLine(
+      LINES,
+      (l) => l.trim() === "});",
+      fundingTransaction + 1,
+    );
+    expect(fundingTransaction).toBeGreaterThan(-1);
+    expect(fundingTransactionEnd).toBeGreaterThan(fundingTransaction);
+    expect(fundingTransactionEnd).toBeLessThan(CARD_SPEND_NOTIFY);
+
+    // No later transaction may be opened around the notification call itself.
+    const afterFundingTransaction = LINES.slice(
+      fundingTransactionEnd + 1,
+      CARD_SPEND_NOTIFY,
+    ).join("\n");
+    expect(afterFundingTransaction).not.toMatch(/db\.transaction\(/);
   });
 });
 

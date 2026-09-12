@@ -27,6 +27,10 @@ cp -r artifacts/pulsepay-web/dist/public artifacts/api-server/dist/public
 """
 
 [deploy]
+# Prepare runs against the live database before Railway starts the new image. Existing instances
+# continue serving while the concurrent index is built. Do NOT put finalize here: the legacy
+# webhook gate must remain until Railway has drained every old instance (see docs/releasing.md).
+preDeployCommand = "node --enable-source-maps artifacts/api-server/dist/migrate_card_transaction_identity.mjs prepare"
 startCommand = "node --enable-source-maps artifacts/api-server/dist/index.mjs"
 healthcheckPath = "/api/health"
 

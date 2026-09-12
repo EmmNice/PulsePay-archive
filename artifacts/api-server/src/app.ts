@@ -82,6 +82,7 @@ import { runBillerBrandMigration } from "./migrate_biller_brands";
 import { runBillCatalogueMigration } from "./migrate_bill_catalogue";
 import { runAdminProfileMigration } from "./migrate_admin_profiles";
 import { runCardMerchantMigration } from "./migrate_card_merchants";
+import { verifyCardTransactionIdentityMigration } from "./cardTransactionIdentityMigration";
 import { runFundingCardsMigration } from "./migrate_funding_cards";
 import { runRecurringChargesMigration } from "./migrate_recurring_charges";
 import { runSubscriptionDeliveryMigration } from "./migrate_subscription_delivery";
@@ -1389,6 +1390,23 @@ app.use("/api/", generalApiLimiter);
       "Bill catalogue migration failed — the admin catalogue will be unavailable and the storefront " +
         "will fall back to the raw provider catalogue for every biller",
     );
+  }
+
+  try {
+    /*
+     * Exact, funding-only provider transaction identity on card_transactions.
+     *
+     * Startup is intentionally read-only: deployment adds the columns and builds the unique index
+     * CONCURRENTLY outside a transaction. Serving money writers without the valid/ready database
+     * mutex would be unsafe, so verification failure still fails boot.
+     */
+    await verifyCardTransactionIdentityMigration();
+  } catch (e) {
+    logger.error(
+      { err: e },
+      "Card transaction identity verification FAILED — run the deployment migration before serving card funding",
+    );
+    throw e;
   }
 
   try {

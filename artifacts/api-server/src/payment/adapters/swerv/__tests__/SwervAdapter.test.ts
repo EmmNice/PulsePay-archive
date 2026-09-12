@@ -761,7 +761,55 @@ describe("getCardTransactions", () => {
        * so this assertion also pins the value the reconciler must REFUSE to settle a withdrawal from.
        */
       category: "Transaction",
+      /*
+       * ── THE TRANSACTION ID, ALONE ─────────────────────────────────────────────
+       *
+       * Added to this exhaustive shape because a new identity field must be impossible to add
+       * without this assertion being read.
+       *
+       * `id` above keeps its long-standing `t.id ?? t.reference ?? ""` behaviour, and that fallback is
+       * exactly why this field had to exist. `cards/fundingReconciler.ts` states that "a reference,
+       * providerRef, amount, or time window never enters this decision" — but it compared against
+       * `id`, so on a row with no transaction id it was comparing against a REFERENCE and could not
+       * tell. This field is filled from the provider's transaction id and from nothing else, so that
+       * claim is now true.
+       */
+      providerTransactionId: "txn_1",
     });
+  });
+
+  it("gives the transaction id ALONE, never falling back to the reference", async () => {
+    /*
+     * The reference-only ledger row. `id` still carries the reference, for display and for callers
+     * that predate the dedicated field — but the field a money decision reads says null, which means
+     * "this row can prove no identity". A reference is not unique to one issuer event, so a funding
+     * settled against one would be settled against possibly the wrong movement.
+     */
+    request.mockResolvedValueOnce([
+      { reference: "ref_only", amount: 100, currency: "USD", status: "APPROVED" },
+    ]);
+
+    const [txn] = await adapter.getCardTransactions("card_1");
+
+    expect(txn.id).toBe("ref_only");
+    expect(txn.reference).toBe("ref_only");
+    expect(txn.providerTransactionId).toBeNull();
+  });
+
+  it("keeps a NUMERIC transaction id as its digits rather than dropping it", async () => {
+    /*
+     * Swerv's id is documented as a string, but JSON says whatever the issuer sends. A numeric id used
+     * to be neither equal nor different in the reconciler's comparison — the entry became invisible,
+     * the funding read as absent from issuer history, and past the grace window absence becomes
+     * FLAG_FOR_REFUND. A funding that settled, queued for a naira refund, because of a wire type.
+     */
+    request.mockResolvedValueOnce([
+      { id: 918273, amount: 100, currency: "USD", status: "APPROVED" } as any,
+    ]);
+
+    const [txn] = await adapter.getCardTransactions("card_1");
+
+    expect(txn.providerTransactionId).toBe("918273");
   });
 
   it("carries a WITHDRAW category through, which is what lets a lost settlement be recovered", async () => {

@@ -1632,7 +1632,16 @@ export const cardTransactions = pgTable("card_transactions", {
   type: text("type").notNull(), // DEBIT | CREDIT | FEE | REVERSAL
   status: text("status").default("SUCCESS").notNull(), // SUCCESS | FAILED | PENDING
   description: text("description"),
+  /** Legacy untyped provider identifier. Retained for audit/history compatibility. */
   providerRef: text("provider_ref"),
+  /** Issuer namespace for exact transaction identity, e.g. "swerv". */
+  providerName: text("provider_name"),
+  /** Provider transaction-id namespace; never conflated with providerReference. */
+  providerTransactionId: text("provider_transaction_id"),
+  /** Provider reference namespace; never conflated with providerTransactionId. */
+  providerReference: text("provider_reference"),
+  /** Scoped event kind used by the partial funding-only identity constraints. */
+  providerEventType: text("provider_event_type"),
 
   /*
    * ── THE MERCHANT, AS THE PROVIDER STATED IT ─────────────────────────────────
@@ -1684,6 +1693,13 @@ export const cardTransactions = pgTable("card_transactions", {
    * re-derived because a boolean on its own is unauditable: when a customer disputes a
    * charge being listed as a subscription, support needs to know why, and re-running
    * today's rules over a historic row answers a different question.
+   *
+   * One PulsePay-originated value also lives here: `CARD_REFUND`, written by
+   * `cards/cardRefund.ts` for a credit it put back onto the card. That credit reaches the issuer
+   * through the funding channel, so `providerEventType` is `'FUNDING'` — which the partial identity
+   * index and the funding webhook's dedupe are both keyed by, and which therefore must not be
+   * narrowed. This column carries WHAT THE OPERATION WAS, and `cards/transactionActivity.ts` reads
+   * it so a refund is never shown to the customer as a top-up they funded.
    */
   providerCategory: text("provider_category"),
   isRecurring: boolean("is_recurring").default(false).notNull(),
@@ -1715,6 +1731,18 @@ export const cardTransactions = pgTable("card_transactions", {
   fxMarkupRate: numeric("fx_markup_rate", { precision: 10, scale: 6 }),
   /** Our margin on this conversion, in naira. */
   fxSpreadNgn: numeric("fx_spread_ngn", { precision: 14, scale: 2 }),
+  /** When the issuer first reported this funding as successfully settled. */
+  fundingSettledAt: timestamp("funding_settled_at"),
+  /**
+   * Exactly-once claim for the successful card-balance mutation. It is set in the same database
+   * transaction as the balance update; observing PENDING/UNKNOWN never consumes this claim.
+   */
+  fundingBalanceAppliedAt: timestamp("funding_balance_applied_at"),
+  /**
+   * Exactly-once claim for removing a previously applied funding after an issuer reversal.
+   * Set in the same transaction as either the authoritative snapshot or relative subtraction.
+   */
+  fundingBalanceReversedAt: timestamp("funding_balance_reversed_at"),
   createdAt: timestamp("created_at").defaultNow(),
   /**
    * The atomic claim for the admin reversal route.
@@ -1727,7 +1755,33 @@ export const cardTransactions = pgTable("card_transactions", {
   reversedAt: timestamp("reversed_at"),
   /** Admin user id who performed the reversal, for the audit trail. */
   reversedBy: text("reversed_by"),
-});
+}, (table) => [
+  /*
+   * Provider transaction id is the sole issuer-confirmed funding identity. The expression's
+   * provider_ref arm is narrowly limited to old synchronous-route rows: those rows predate the
+   * typed columns but prove that provider_ref is transaction.id by carrying route-owned source/FX
+   * evidence. Untyped webhook references and typed providerReference values never participate.
+   *
+   * Deployment builds this index CONCURRENTLY; application startup only verifies that the exact
+   * valid/ready unique index is present.
+   */
+  uniqueIndex("card_transactions_funding_provider_txn_idx")
+    .on(table.cardId, sql`COALESCE(${table.providerTransactionId}, ${table.providerRef})`)
+    .where(sql`
+      (${table.providerEventType} = 'FUNDING' AND ${table.providerTransactionId} IS NOT NULL)
+      OR (
+        ${table.providerEventType} IS NULL
+        AND ${table.providerName} IS NULL
+        AND ${table.providerTransactionId} IS NULL
+        AND ${table.providerRef} IS NOT NULL
+        AND (
+          ${table.sourceAmountNgn} IS NOT NULL
+          OR ${table.description} LIKE 'Refund of tx #% to card:%'
+        )
+        AND ${table.type} = 'CREDIT'
+      )
+    `),
+]);
 
 // ── Card Chargeback Disputes ──────────────────────────────────────────────────
 // PCI DSS: disputes are looked up by txId / userId / RRN — never by raw card number
@@ -5268,13 +5322,57 @@ export const cardFundingReconciliation = pgTable("card_funding_reconciliation", 
   cardId: text("card_id").notNull(),
   userId: varchar("user_id").notNull(),
   provider: text("provider"),
+  /**
+   * WHICH KIND of unresolved issuer credit this row describes.
+   *
+   * CUSTOMER_FUNDING — a customer paid naira for it, and every verdict the sweep can reach is
+   * about that money: tell the customer, or return their naira.
+   * CARD_REFUND — an administrator gave a card charge back onto the card. Nobody paid naira for
+   * it, nobody is waiting on a notification, and the money that would be "returned" was never
+   * taken. Applying a customer-funding verdict to one of these would notify a customer about a
+   * top-up they never made and could refund a wallet that was never debited, so the kind is
+   * recorded on the row rather than inferred from which columns happen to be null.
+   */
+  operationKind: text("operation_kind").default("CUSTOMER_FUNDING").notNull(),
   /** Amount in the CARD's currency, as instructed to the issuer. */
   amount: numeric("amount", { precision: 14, scale: 4 }).notNull(),
   currency: text("currency").notNull(),
-  /** Naira actually debited from the wallet — what a refund would return. */
-  amountNgn: numeric("amount_ngn", { precision: 14, scale: 2 }).notNull(),
+  /**
+   * Naira actually debited from the wallet — what a refund would return.
+   *
+   * NULLABLE, because a card refund crosses no currency and has no naira leg at all. Requiring a
+   * figure here would force one to be invented for those rows, and an invented naira amount on a
+   * reconciliation queue is the number somebody would later refund.
+   */
+  amountNgn: numeric("amount_ngn", { precision: 14, scale: 2 }),
   /** The wallet debit this funding paid for, so a refund is linked, not inferred. */
   walletTransactionId: integer("wallet_transaction_id"),
+  /**
+   * The `card_transactions` observation this row was written alongside.
+   *
+   * Without it, closing a row by hand means finding the ledger line by amount and time, which is
+   * exactly the matching this whole path refuses to do with money. The link is recorded when the
+   * evidence is written, so resolution reads it instead of guessing.
+   */
+  observationCardTransactionId: integer("observation_card_transaction_id"),
+  /**
+   * For a CARD_REFUND, the original charge that was claimed and must stay claimed.
+   *
+   * The claim on that charge is the only thing preventing a second refund of the same money, so
+   * whoever resolves this row has to be able to see which charge is being held — and must never
+   * release it because the issuer said the credit settled.
+   */
+  sourceCardTransactionId: integer("source_card_transaction_id"),
+  /** The administrator who asked for it, so an operator-initiated row is not read as a customer's. */
+  requestedBy: varchar("requested_by"),
+  /**
+   * FX spread that was earned but deliberately NOT yet booked to `platform_revenue`.
+   *
+   * The no-identity funding branch returns before the revenue write, because booking revenue on a
+   * credit whose identity is unproven would report income for money that may not have moved. The
+   * figure is parked here so it is recoverable at resolution rather than silently lost.
+   */
+  pendingFxSpreadNgn: numeric("pending_fx_spread_ngn", { precision: 14, scale: 2 }),
   /**
    * The issuer's identifiers, when it sent them. These are what make verification
    * deterministic rather than a match on amount and time — see `fundSettlement.ts`.
@@ -5285,11 +5383,31 @@ export const cardFundingReconciliation = pgTable("card_funding_reconciliation", 
   providerStatusAtCall: text("provider_status_at_call"),
   reasonAtCall: text("reason_at_call"),
   /**
-   * PENDING — awaiting verification.
+   * PENDING — awaiting verification. SWEEPABLE.
+   * NEEDS_REVIEW — outlived its SLA with no verdict. A human decides, and the sweep keeps asking.
+   *   SWEEPABLE.
    * SETTLED_SUCCESS — the issuer confirmed it applied.
    * REFUND_REQUIRED — provably did not happen; awaiting an approved refund.
-   * NEEDS_REVIEW — outlived its SLA with no verdict. A human decides.
+   * MANUAL_REVIEW — never sweepable, by any release. A human resolves it against issuer evidence.
    * RESOLVED — closed by a human.
+   *
+   * ## MANUAL_REVIEW, and why the status carries the guarantee rather than the sweep
+   *
+   * Every `operation_kind = 'CARD_REFUND'` row is BORN in `MANUAL_REVIEW`. The sweep in
+   * `cards/fundingReconciler.ts` also filters on `operation_kind`, but that predicate is only true
+   * of code that is deployed: during a rolling deploy the previous release's sweep is still running,
+   * and it selected `status IN ('PENDING','NEEDS_REVIEW')` with no kind filter at all. A refund row
+   * becomes due sixty seconds after it is written, well inside the drain window, so an old instance
+   * could have reached a customer-funding verdict on it — notifying a customer that a card they
+   * never topped up had been funded, or setting REFUND_REQUIRED against naira nobody debited.
+   *
+   * A status outside every sweep's `IN (...)` list cannot be claimed by any version of the sweep, so
+   * the guarantee is structural rather than a matter of deploy timing. It is deliberately NOT
+   * `NEEDS_REVIEW`: that one IS selected, and means "this has an SLA and outlived it".
+   *
+   * These rows are still returned to administrators — the reconciliation read applies no status
+   * filter and sorts MANUAL_REVIEW with the other rows that need attention. See docs/releasing.md
+   * §4a for how one is closed.
    */
   status: text("status").default("PENDING").notNull(),
   /** The last verdict the provider gave. See `ProviderFundingVerdict`. */

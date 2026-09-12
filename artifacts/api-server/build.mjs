@@ -25,6 +25,12 @@ async function buildAll() {
        */
       path.resolve(artifactDir, "src/migrate_kyc_docs_to_s3.ts"),
       /*
+       * The funding-identity rollout is a deployment CLI, never an application import. Railway
+       * runs its prepare phase before starting a new server, and operators invoke finalize only
+       * after every old instance has drained.
+       */
+      path.resolve(artifactDir, "src/migrate_card_transaction_identity.ts"),
+      /*
        * The statement PDF renderer, bundled as its own entry so it can be run in a
        * worker thread. `renderStatementPdf` is synchronous and blocks the event loop for
        * up to 2.4 seconds at the 2,000-row cap (measured), during which this process

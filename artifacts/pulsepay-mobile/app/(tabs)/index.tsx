@@ -388,48 +388,21 @@ function HomeScreen() {
         <DashboardSkeleton showBanner={reserveBanner} />
       ) : (
         <>
-          <BalanceCard
-            balance={balance}
-            accountNumber={account.accountNumber}
-            bankName={account.bankName}
-            nextAction={account.nextAction}
-            onResolveAccount={() => resolveAccount.mutate()}
-            resolvingAccount={resolveAccount.isPending}
-            onRetryBalance={() => void walletQ.refetch()}
-            lastUpdatedLabel={describeCacheAge(hydratedCacheAgeMs)}
-          />
+          <View style={styles.primarySections}>
+            <BalanceCard
+              balance={balance}
+              accountNumber={account.accountNumber}
+              bankName={account.bankName}
+              nextAction={account.nextAction}
+              onResolveAccount={() => resolveAccount.mutate()}
+              resolvingAccount={resolveAccount.isPending}
+              onRetryBalance={() => void walletQ.refetch()}
+              lastUpdatedLabel={describeCacheAge(hydratedCacheAgeMs)}
+            />
 
-          {/*
-            Admin-posted promo banners.
-            
-            `PromoBanner` renders nothing when there is no campaign, which is correct — but it
-            also rendered nothing WHILE LOADING and then injected 150px into a laid-out screen.
-            That was the single worst layout shift on this dashboard: the balance card settled,
-            then everything below it jumped down a banner's height.
-            
-            It now reserves its own slot while it does not yet know, and collapses to zero only
-            once it knows there is nothing to show. See components/PromoBanner.tsx.
-          */}
-          <PromoBanner />
-
-          {/*
-            "Update ready — Restart", when a newer bundle is downloaded and waiting.
-
-            Renders nothing at all in the ordinary case, so it costs no layout. It exists because a
-            published update is applied only at the next COLD start — backgrounding and resuming is
-            not one — and nothing told the customer that. A change that had shipped, been published
-            and was sitting downloaded on the phone was reported as not having happened, which from
-            the outside is indistinguishable from the fix not working.
-
-            Below the balance rather than above it: this is a nicety, and the balance is why anybody
-            opens the app. On Home rather than in the root layout because an overlay at the root
-            would sit over every screen including a PIN keypad, and that keypad's last row has
-            already been covered twice by other means. See components/UpdateReadyNotice.tsx.
-          */}
-          <UpdateReadyNotice />
-
-      {/* Quick actions — one row of four, expanding to all eight on request. */}
-      <View style={styles.actions}>
+            {/* Quick actions — one row of four, expanding to all eight on request. */}
+            <View>
+              <View style={styles.actions}>
         {visibleQuickActions(actionsExpanded).map((a) => (
           <TouchableOpacity
             key={a.label}
@@ -527,6 +500,20 @@ function HomeScreen() {
           />
         </TouchableOpacity>
       )}
+            </View>
+
+            {/*
+              Admin-posted promo banners. `PromoBanner` reserves its 150px slot while loading
+              and collapses only once it knows there is no campaign.
+            */}
+            <PromoBanner />
+          </View>
+
+          {/*
+            Keep the optional update notice outside the balance → services → banner sequence so
+            it cannot split the primary dashboard sections when an update is ready.
+          */}
+          <UpdateReadyNotice />
 
       {/*
         No referral card here.
@@ -612,6 +599,7 @@ function getGreeting() {
 const styles = StyleSheet.create({
   flex: { flex: 1 },
   content: { paddingHorizontal: 20, gap: 20 },
+  primarySections: { gap: 16 },
   header: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   avatarFallback: { width: 40, height: 40, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
   avatarInitials: { fontFamily: 'Outfit_700Bold', fontSize: 14 },

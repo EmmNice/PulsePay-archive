@@ -1,3 +1,4 @@
+import { formatReadableDate, formatVaultDisplayName } from './displayFormatters';
 import type { Vault } from './types';
 
 /**
@@ -86,7 +87,7 @@ export function vaultStatus(raw: Pick<RawVault, 'isBroken' | 'isCompleted' | 'is
 export function toVault(raw: RawVault): Vault {
   return {
     id: raw.id,
-    name: raw.name,
+    name: formatVaultDisplayName(raw.name),
     // `balance`/`target` first so a future server-side rename is a no-op here.
     balance: num(raw.balance, raw.savedAmount),
     target: num(raw.target, raw.targetAmount),
@@ -263,7 +264,7 @@ export function toVaultPayout(raw: RawVaultPayout): VaultPayout {
   return {
     id: raw.id,
     vaultId: raw.vaultId,
-    vaultName: raw.vaultName ?? 'your vault',
+    vaultName: formatVaultDisplayName(raw.vaultName ?? '') || 'your vault',
     gross: num(raw.gross),
     penalty: num(raw.penalty),
     net: num(raw.net),
@@ -411,9 +412,15 @@ export function monthTitle(year: number, month: number): string {
   });
 }
 
-/** "4 December 2026", for stating the unlock date back to the customer. */
+/** "18 Sep 2026", for stating the unlock date back to the customer. */
 export function formatLockDate(date: Date): string {
-  return date.toLocaleDateString('en-NG', { day: 'numeric', month: 'long', year: 'numeric' });
+  if (Number.isNaN(date.getTime())) return '';
+  const calendarDate = [
+    date.getFullYear(),
+    String(date.getMonth() + 1).padStart(2, '0'),
+    String(date.getDate()).padStart(2, '0'),
+  ].join('-');
+  return formatReadableDate(calendarDate);
 }
 
 /**

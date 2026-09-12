@@ -49,7 +49,7 @@
  */
 
 import type { Request, Response } from "express";
-import { and, eq, inArray, isNull, lte, or, sql } from "drizzle-orm";
+import { and, eq, isNull, lte, or, sql } from "drizzle-orm";
 import { db } from "../db.js";
 import { virtualCards, cardTransactions } from "@workspace/db";
 import { paymentConfig } from "../payment/config/PaymentConfig.js";
@@ -62,6 +62,7 @@ import {
 import {
   isFundingCategory,
   isSwervWithdrawalCategory,
+  mapSwervFundingStatus,
   mapSwervTransactionStatus,
   mapSwervTransactionType,
 } from "../payment/adapters/swerv/status.js";
@@ -81,6 +82,11 @@ import { notifyUser } from "../notifications/notifyUser.js";
 import { parseMerchantDescriptor } from "../cards/merchantDescriptor.js";
 import { recordMerchantSighting } from "../cards/merchantService.js";
 import { classifyRecurring } from "../cards/recurringCharge.js";
+import {
+  observeFundingTransaction,
+  fundingProviderIdentity,
+  isTerminalFundingStatus,
+} from "../cards/fundingTransactionIdentity.js";
 import * as cardWithdrawal from "../cards/withdrawal.js";
 import * as cardAdapter from "../card_provider_adapter.js";
 import { encryptPii } from "../kyc.js";
@@ -796,7 +802,10 @@ async function handleCardTransaction(envelope: SwervWebhookEnvelope): Promise<Pr
   const currency = (data.currency ?? card.currency ?? "USD").toUpperCase();
   const amount = fromWireAmount(data.amount, currency);
   const type = mapSwervTransactionType(data.type, data.category);
-  const status = mapSwervTransactionStatus(data.status);
+  const fundingEvent = isFundingCategory(data.category);
+  const status = fundingEvent
+    ? mapSwervFundingStatus(data.status)
+    : mapSwervTransactionStatus(data.status);
 
   /*
    * `transaction_id` is the transaction's unique identifier; `reference` is retained
@@ -852,70 +861,19 @@ async function handleCardTransaction(envelope: SwervWebhookEnvelope): Promise<Pr
   }
 
   /*
-   * ── A funding this server already recorded synchronously ────────────────────────
+   * ── A provider funding observation ─────────────────────────────────────────
    *
-   * Swerv confirmed on 2026-09-01 that `POST /cards/{id}/fund` settles in its own response, so
-   * `POST /api/cards/:cardId/fund` credits `virtual_cards.balance` and writes the card-ledger row
-   * before this webhook ever arrives. The `card.transaction` event for the same funding then
-   * follows, and the balance adjustment below is a RELATIVE delta — so without this guard the
-   * same dollars are added twice and the customer ends up with double the balance PulsePay
-   * bought at the issuer.
-   *
-   * The route stores the issuer's `transaction.id` in `providerRef` on the row it writes, which
-   * is what makes the two the same event rather than two events. Same reasoning as the
-   * withdrawal branch above, and handled in the same place — before the insert and before the
-   * balance adjustment, because both would double-count.
-   *
-   * Scoped to FUNDING deliberately. A purchase or a refund arriving twice is a different problem
-   * with a different answer (`card_webhook_events` already dedupes redeliveries of the same
-   * event), and widening this would silently drop a legitimate second transaction that happened
-   * to reuse an id.
-   *
-   * `providerTxnId` is used rather than `data.transaction_id` alone because this is a dedupe key,
-   * not a correlation key — any stable value the row also carries is a true match. A funding with
-   * NO id (an issuer that returns no envelope) cannot be matched and falls through to
-   * the old behaviour, which is what happened before this existed.
+   * Only transaction_id is issuer-confirmed correlation identity. reference remains evidence for
+   * reconciliation and is never queried or constrained. Without transaction_id the observation is
+   * preserved as its own row; no amount/time/reference guess is used to suppress another event.
    */
-  /*
-   * ── MATCHED ON EITHER IDENTIFIER, BECAUSE THE TWO ARE NOT THE SAME FIELD ───
-   *
-   * This compared `provider_ref` against `providerTxnId` alone, and `providerTxnId` prefers
-   * `data.transaction_id` while the INSERT below writes `providerRef`, which prefers
-   * `data.reference`. For any payload carrying both — which is every real funding — the dedupe
-   * looked for `txn_…` in a column that had just been written `ref_…`, so it never matched.
-   *
-   * PROVEN 2026-09-10: replaying the USD card's creation funding twice produced TWO $1.00 CREDIT
-   * rows, both carrying `ref_gSw6EwyGpCxcBJY3T1vh` (rows 34 and 35), taking the card's derived
-   * figure to $3.34 against a stored $2.34.
-   *
-   * It never bit in normal operation for two reasons, both accidental: `card_webhook_events`
-   * dedupes provider REDELIVERIES on `event_key`, and the funding route stores the issuer's
-   * `transaction.id` in `provider_ref`, which is the one value this comparison did match. The
-   * hole only became reachable when a replay path was added — and a dedupe that depends on no
-   * caller ever replaying is not a dedupe.
-   *
-   * Both identifiers are now checked, so a row written by the route (transaction id) and a row
-   * written by an earlier delivery (reference) are each recognised.
-   */
-  const dedupeKeys = [providerTxnId, providerRef].filter((v): v is string => Boolean(v));
-  if (isFundingCategory(data.category) && dedupeKeys.length > 0) {
-    const [alreadyRecorded] = await db
-      .select({ id: cardTransactions.id })
-      .from(cardTransactions)
-      .where(
-        and(
-          eq(cardTransactions.cardId, providerCardId),
-          inArray(cardTransactions.providerRef, dedupeKeys),
-        ),
-      )
-      .limit(1);
-    if (alreadyRecorded) {
-      return {
-        status: "processed",
-        note: `funding ${providerTxnId} was already recorded synchronously — not double-counted`,
-      };
-    }
-  }
+  const fundingIdentity = fundingEvent
+    ? fundingProviderIdentity({
+        providerName: PROVIDER,
+        providerTransactionId: data.transaction_id ?? null,
+        providerReference: data.reference ?? null,
+      })
+    : null;
 
   /*
    * ── THE MERCHANT ────────────────────────────────────────────────────────────
@@ -970,7 +928,7 @@ async function handleCardTransaction(envelope: SwervWebhookEnvelope): Promise<Pr
     merchantKey: parsedMerchant.key,
   });
 
-  await db.insert(cardTransactions).values({
+  const transactionValues = {
     cardId: providerCardId,
     userId: card.userId,
     amount: amount.toFixed(4),
@@ -988,7 +946,12 @@ async function handleCardTransaction(envelope: SwervWebhookEnvelope): Promise<Pr
     providerCategory,
     isRecurring: recurring.isRecurring,
     recurringReason: recurring.reason,
-  });
+  };
+
+  /* Funding is inserted together with its balance application below. */
+  if (!fundingIdentity) {
+    await db.insert(cardTransactions).values(transactionValues);
+  }
 
   /*
    * Register the merchant so its logo can be resolved later.
@@ -1120,45 +1083,128 @@ async function handleCardTransaction(envelope: SwervWebhookEnvelope): Promise<Pr
       ? fromWireAmount(data.card_balance, currency)
       : null;
 
-  if (issuerBalance !== null) {
-    /*
-     * Same ordering guard as `card.updated` — see the note there. This is the other half of the
-     * pair Swerv send for one movement, so it is the other half that has to refuse a stale write.
-     */
-    const eventAt = providerEventTime(data.updated_at ?? data.created_at);
-    const [applied] = await db
-      .update(virtualCards)
-      .set({
-        balance: issuerBalance.toFixed(2),
-        statusSyncedAt: new Date(),
-        balanceSyncedAt: eventAt,
-        updatedAt: new Date(),
-      })
-      .where(
-        and(
-          eq(virtualCards.cardId, providerCardId),
-          or(isNull(virtualCards.balanceSyncedAt), lte(virtualCards.balanceSyncedAt, eventAt)),
-        ),
-      )
-      .returning({ id: virtualCards.id });
-    if (!applied) {
-      console.warn(
-        `[Swerv Webhook] card.transaction balance for ${providerCardId} describes ` +
-          `${eventAt.toISOString()}, older than the balance already stored — balance not changed`,
-      );
+  const applyCardBalance = async (dtx: any): Promise<boolean> => {
+    if (issuerBalance !== null) {
+      /*
+       * Same ordering guard as `card.updated` — see the note there. This is the other half of the
+       * pair Swerv send for one movement, so it is the other half that has to refuse a stale write.
+       */
+      const eventAt = providerEventTime(data.updated_at ?? data.created_at);
+      const [applied] = await dtx
+        .update(virtualCards)
+        .set({
+          balance: issuerBalance.toFixed(2),
+          statusSyncedAt: new Date(),
+          balanceSyncedAt: eventAt,
+          updatedAt: new Date(),
+        })
+        .where(
+          and(
+            eq(virtualCards.cardId, providerCardId),
+            or(isNull(virtualCards.balanceSyncedAt), lte(virtualCards.balanceSyncedAt, eventAt)),
+          ),
+        )
+        .returning({ id: virtualCards.id });
+      if (!applied) {
+        console.warn(
+          `[Swerv Webhook] card.transaction balance for ${providerCardId} describes ` +
+            `${eventAt.toISOString()}, older than the balance already stored — balance not changed`,
+        );
+      }
+      return Boolean(applied);
+    } else if (settles && amount > 0) {
+      // A reversal of a debit returns money to the card; a plain credit adds to it.
+      const direction = type === "CREDIT" || status === "REVERSED" ? 1 : -1;
+      const delta = (direction * amount).toFixed(2);
+      const [applied] = await dtx
+        .update(virtualCards)
+        .set({
+          balance: sql`GREATEST(0, ${virtualCards.balance} + ${delta}::numeric)`,
+          statusSyncedAt: new Date(),
+          updatedAt: new Date(),
+        })
+        .where(eq(virtualCards.cardId, providerCardId))
+        .returning({ id: virtualCards.id });
+      return Boolean(applied);
     }
-  } else if (settles && amount > 0) {
-    // A reversal of a debit returns money to the card; a plain credit adds to it.
-    const direction = type === "CREDIT" || status === "REVERSED" ? 1 : -1;
-    const delta = (direction * amount).toFixed(2);
-    await db
+    return false;
+  };
+
+  const applyFundingReversalBalance = async (
+    dtx: any,
+    persistedFundingAmount: string | null,
+  ): Promise<boolean> => {
+    if (issuerBalance !== null) return applyCardBalance(dtx);
+
+    const fundingAmount = Number(persistedFundingAmount);
+    if (!Number.isFinite(fundingAmount) || fundingAmount <= 0) {
+      throw new Error("Claimed funding reversal has no valid persisted funding amount");
+    }
+    const [applied] = await dtx
       .update(virtualCards)
       .set({
-        balance: sql`GREATEST(0, ${virtualCards.balance} + ${delta}::numeric)`,
+        balance: sql`GREATEST(0, ${virtualCards.balance} - ${fundingAmount.toFixed(2)}::numeric)`,
         statusSyncedAt: new Date(),
         updatedAt: new Date(),
       })
-      .where(eq(virtualCards.cardId, providerCardId));
+      .where(eq(virtualCards.cardId, providerCardId))
+      .returning({ id: virtualCards.id });
+    if (!applied) throw new Error("Claimed funding reversal could not update its card balance");
+    return true;
+  };
+
+  if (fundingIdentity) {
+    const fundingLog = await db.transaction(async (tx) => {
+      const observed = await observeFundingTransaction(tx, fundingIdentity, transactionValues);
+      let balanceSynchronized = false;
+      if (observed.reversalApplicationClaimed) {
+        /* The reversal claim and this inverse/snapshot commit or roll back together. */
+        balanceSynchronized = await applyFundingReversalBalance(tx, observed.reversalAmount);
+      } else if (observed.balanceApplicationClaimed) {
+        balanceSynchronized = await applyCardBalance(tx);
+      } else if (
+        status !== "REVERSED" &&
+        fundingIdentity.providerTransactionId &&
+        issuerBalance !== null &&
+        isTerminalFundingStatus(status)
+      ) {
+        /*
+         * Identified terminal failures may still synchronize an issuer snapshot. REVERSED is
+         * excluded: it may change balance only after claiming reversal of a prior application.
+         */
+        balanceSynchronized = await applyCardBalance(tx);
+      }
+      return { ...observed, balanceSynchronized };
+    });
+
+    if (status !== "SUCCESS") {
+      const reversalNote = fundingLog.reversalApplicationClaimed
+        ? issuerBalance !== null
+          ? "issuer balance snapshot applied under the exactly-once reversal claim"
+          : "prior funding credit removed under the exactly-once reversal claim"
+        : null;
+      return {
+        status: "processed",
+        note: reversalNote
+          ? `funding ${providerTxnId ?? "without transaction id"} observed as ${status}; ${reversalNote}`
+          : fundingLog.balanceSynchronized
+            ? `funding ${providerTxnId ?? "without transaction id"} observed as ${status}; ` +
+              "issuer balance snapshot synchronized without claiming a successful top-up"
+            : `funding ${providerTxnId ?? "without transaction id"} observed as ${status}; ` +
+              "successful top-up not applied",
+      };
+    }
+    if (!fundingLog.balanceApplicationClaimed) {
+      return {
+        status: "processed",
+        note:
+          !fundingIdentity.providerTransactionId
+            ? "unidentified funding success recorded as pending for reconciliation; balance application withheld"
+            : `funding ${providerTxnId} balance was already applied — not double-counted`,
+      };
+    }
+  } else {
+    await applyCardBalance(db);
   }
 
   /*

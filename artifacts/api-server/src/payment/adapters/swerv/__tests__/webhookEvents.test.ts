@@ -297,12 +297,21 @@ describe("event key derivation", () => {
     expect(identity.source).toBe("envelope_id");
   });
 
-  it("derives from payload fields when there is no id at all", () => {
-    const identity = derive({
+  it("uses body or provider-delivery identity when funding has no transaction id", () => {
+    const envelope: SwervWebhookEnvelope = {
       event: "card.transaction",
-      data: { card_id: "card_1", reference: "ref_1", status: "APPROVED", amount: 1000 },
-    });
-    expect(identity.source).toBe("payload_fields");
+      data: {
+        card_id: "card_1",
+        reference: "ref_1",
+        status: "APPROVED",
+        amount: 1000,
+        category: "FUNDING",
+      },
+    };
+    expect(derive(envelope).source).toBe("body_hash");
+    expect(derive(envelope, { "x-swerv-event-id": "evt_funding_1" }).source).toBe(
+      "provider_event_id",
+    );
   });
 
   it("falls back to a body hash when the payload carries no identity", () => {
@@ -331,12 +340,16 @@ describe("event key derivation", () => {
 });
 
 describe("what must and must not collide", () => {
-  it("gives an identical redelivery the same key, so a replay is caught", () => {
-    const envelope: SwervWebhookEnvelope = {
+  it("gives a semantically identical redelivery the same key, so a replay is caught", () => {
+    const first: SwervWebhookEnvelope = {
       event: "card.transaction",
       data: { card_id: "card_1", reference: "ref_1", status: "APPROVED", amount: 1000 },
     };
-    expect(derive(envelope).eventKey).toBe(derive(envelope).eventKey);
+    const reordered: SwervWebhookEnvelope = {
+      data: { amount: 1000, status: "APPROVED", reference: "ref_1", card_id: "card_1" },
+      event: "card.transaction",
+    };
+    expect(derive(first).eventKey).toBe(derive(reordered).eventKey);
   });
 
   it("gives APPROVED and REVERSE for one reference DIFFERENT keys", () => {

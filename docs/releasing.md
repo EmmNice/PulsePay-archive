@@ -86,7 +86,108 @@ for CI logs.
 
 ---
 
-## 4. Confirming the server actually rolled
+## 4. Rolling out card-funding identity safely
+
+This migration has two deliberately separate phases. Railway runs **prepare** from the built,
+standalone CLI as `preDeployCommand`, before the new server starts and while the currently deployed
+instances are still available:
+
+```bash
+node --enable-source-maps artifacts/api-server/dist/migrate_card_transaction_identity.mjs prepare
+```
+
+Prepare adds the typed funding columns, builds the compatibility unique index concurrently, and
+installs the legacy webhook gate. New API startup performs **read-only verification only**; it never
+runs prepare or repairs this schema.
+
+After the new deployment is healthy, verify `/api/health` reports the new commit and confirm Railway
+has drained **every** old instance. Only then run the explicit post-drain phase:
+
+```bash
+node --enable-source-maps artifacts/api-server/dist/migrate_card_transaction_identity.mjs finalize
+```
+
+Do **not** add finalize to `railway.toml`, chain it after prepare, or run it merely because the new
+healthcheck passed. An old instance may still be serving during a rolling deployment. The legacy
+webhook gate must remain until those old writers are gone; finalize only removes that temporary gate.
+If drain status is uncertain, leave the gate installed and finalize later.
+
+---
+
+## 4a. Closing a `card_funding_reconciliation` row that has no provider transaction id
+
+A row in `MANUAL_REVIEW`, `NEEDS_REVIEW` or `PENDING` with `provider_transaction_id IS NULL` will
+never be resolved by the sweep. `verifyWithIssuer` returns `UNKNOWN` for it deliberately: without
+the issuer's own transaction id there is nothing to match on, and matching on amount, time or
+`provider_reference` is how the wrong movement gets settled. A person closes it.
+
+**The statuses, and which of them a sweep can claim.** `PENDING` and `NEEDS_REVIEW` are the
+sweepable pair — the reconciler selects `status IN ('PENDING','NEEDS_REVIEW')`. `MANUAL_REVIEW` is
+outside that list on purpose and is the status **every `operation_kind = 'CARD_REFUND'` row is
+written in**. The kind filter alone would not be enough during a rolling deploy: the previous
+release's sweep is still serving, it has no `operation_kind` predicate, it still accepts a
+`provider_reference` match, and a row becomes due sixty seconds after it is created — so an old
+instance could have pushed "your card has been funded" for a refund the customer never asked for, or
+set `REFUND_REQUIRED` for naira nobody debited. A status no sweep selects removes that possibility
+from every release at once, rather than relying on the drain finishing first. These rows are still
+returned by `GET /api/admin/cards/reconciliation` (no status filter) and sort with the rows needing
+attention, so they are reviewed on the reconciliation screen like any other.
+
+**How to resolve one.** Get the issuer's statement for `card_id` around `created_at` and decide
+from the issuer's record alone whether a credit of `amount` `currency` exists on that card.
+
+- It exists → set `status = 'RESOLVED'`, `resolved_by`, `resolved_at` and a `resolution_note`
+  naming the issuer record you matched. If the credit's real transaction id is now known, record
+  it, and let the balance arrive from the issuer's own `card.updated` / `card.transaction`
+  webhook — never write `virtual_cards.balance` by hand.
+- It does not exist, and `operation_kind = 'CUSTOMER_FUNDING'` → the customer's naira is owed
+  back. Move it through the normal approved-refund path, not with an ad-hoc credit;
+  `wallet_transaction_id` names the debit to return.
+
+**FX revenue is booked at resolution, not before.** A `CUSTOMER_FUNDING` row carries
+`pending_fx_spread_ngn`: the naira spread the conversion earned that was deliberately *not*
+written to `platform_revenue`, because the funding route returns before that write when the
+issuer supplies no transaction id. Revenue is only recognised once the movement is confirmed, so
+book that figure as an `fx_spread` row when — and only when — you resolve the row as settled. It
+is null for an NGN card, which crosses no currency.
+
+**Never retry an `operation_kind = 'CARD_REFUND'` row.** It records an administrator's refund of a
+card charge that the issuer reported as settled without naming it. The original charge in
+`card_transactions` (`source_card_transaction_id`) is still claimed — `reversed_at` /
+`reversed_by` are set — and that claim is the only thing preventing the same money being refunded
+twice. Do not clear it because the issuer says the credit settled: that is exactly the case the
+claim exists for. These rows are excluded from the sweep for the same reason — by `operation_kind`
+and by being born in `MANUAL_REVIEW` — and they have no naira leg, so `amount_ngn` is null and there
+is no wallet refund to consider.
+
+**A `CARD_REFUND` row and its ledger observation are written separately, and either can be missing.**
+The observation in `card_transactions` (`observation_card_transaction_id`, PENDING, no transaction id,
+no balance applied) is committed FIRST, in its own transaction, then the queue row. They are
+deliberately not atomic: the queue row needs columns from a migration that `app.ts` catches and boots
+past, and sharing one transaction meant a missing column discarded the observation too. So if you are
+holding a `card_funding_indeterminate` alert from `cards/cardRefund` and cannot find the queue row,
+the alert itself carries the whole receipt — that is by design, and the observation may still exist.
+The outcome is the same either way: no balance was applied and the source charge is still claimed.
+
+**`provider_reference` is evidence, never a conclusion.** It is kept so a human can find the
+movement in the issuer's records. It is not unique to one issuer event, is never used as an
+idempotency key, and must never be treated as proof that a funding settled.
+
+**Known follow-ups, deliberately not built yet.** Each is a real gap and none is a blocker for the
+above:
+
+- the admin reconciliation panel shows no columns for `observation_card_transaction_id`,
+  `source_card_transaction_id`, `requested_by` or `pending_fx_spread_ngn` — the values are in the
+  payload and read from SQL for now;
+- `pending_fx_spread_ngn` has no reader and no booking flow; the figure is parked and booked by hand
+  as described above;
+- an unidentified funding webhook still withholds its `card_balance` snapshot, unchanged;
+- a no-ID observation is not auto-linked to a later webhook that carries the real transaction id; a
+  person makes that link when closing the row.
+
+---
+
+## 5. Confirming the server actually rolled
 
 `/api/health` reports the commit it is running, which is the only trustworthy signal:
 
@@ -111,10 +212,10 @@ entry bundle — grep the chunk (`VirtualCards-*.js`, `KYC-*.js`) if you are che
 
 ---
 
-## 5. Publishing the mobile OTA
+## 6. Publishing the mobile OTA
 
 ```bash
-export EXPO_TOKEN=<token>          # see §7
+export EXPO_TOKEN=<token>          # see §8
 cd artifacts/pulsepay-mobile
 EAS_NO_VCS=1 npx --yes eas-cli@latest update \
   --branch preview --platform android \
@@ -146,7 +247,7 @@ which is the fastest way to confirm what a specific handset is actually running.
 
 ---
 
-## 6. Ordering hazards that have caused real bugs
+## 7. Ordering hazards that have caused real bugs
 
 **Never write a file in the same batch as a command that reads it.** Independent operations can
 be issued in parallel and complete in any order. Writing `commit-msg.txt` alongside `git commit`
@@ -163,7 +264,7 @@ reverted changes. Use the editing tools.
 
 ---
 
-## 7. Credentials and environment
+## 8. Credentials and environment
 
 Secrets are not recorded here. The names to look for:
 
