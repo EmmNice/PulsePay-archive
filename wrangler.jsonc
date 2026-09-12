@@ -1,0 +1,40 @@
+{
+  // ─────────────────────────────────────────────────────────────────────────
+  // Cloudflare Workers Static Assets config for the ADMIN console.
+  //
+  // The admin app is a pure static Vite SPA, so this deploys it as an assets-only
+  // Worker (no `main` script — Cloudflare serves the built files directly). It is
+  // the Workers equivalent of the Cloudflare Pages setup described in
+  // docs/cloudflare-admin-migration.md; the "Import a repository" flow in the
+  // Cloudflare dashboard uses Workers + `wrangler deploy`, which is why this file
+  // exists rather than a Pages project.
+  //
+  // This file is INERT for the other deployments: Railway (customer app + API) and
+  // Vercel do not read it, so it changes nothing until a Cloudflare deploy runs.
+  // ─────────────────────────────────────────────────────────────────────────
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "pulsepay",
+  "compatibility_date": "2025-09-01",
+
+  "assets": {
+    // Produced by the build command:
+    //   APP_TARGET=admin pnpm --filter @workspace/pulsepay-web run build
+    // Path is relative to this config file (the repo root), matching
+    // vercel.json's outputDirectory so the two hosts serve the same artifact.
+    "directory": "./artifacts/pulsepay-web/dist/public",
+
+    // The SPA fallback. Cloudflare serves a real static file when one exists and
+    // only uses index.html for unmatched routes, so this cannot shadow /assets/*
+    // or /theme-init.js. It is the Workers-native equivalent of the
+    // `/*  /index.html  200` line in the emitted _redirects file — both are kept:
+    // this one is authoritative on Workers, _redirects also works and documents
+    // intent (and keeps a future move to Pages a no-op).
+    "not_found_handling": "single-page-application"
+
+    // Caching and the security headers (CSP, HSTS, X-Frame-Options, …) come from
+    // the `_headers` file the admin build emits into the assets directory. Workers
+    // Static Assets honours `_headers` and `_redirects`, so the admin origin gets
+    // the same header set the customer origin applies at runtime — see the
+    // cloudflarePagesPlugin in artifacts/pulsepay-web/vite.config.ts.
+  }
+}

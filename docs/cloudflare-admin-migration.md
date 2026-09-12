@@ -41,7 +41,45 @@ confirm the `_headers` file matches or supersedes them.** If Vercel was applying
 `_headers` file does not, the console could break on Cloudflare in a way that never appeared
 on Vercel; if Vercel was applying nothing, the console is now *better* protected.
 
-## Cloudflare Pages project settings
+## Which Cloudflare product
+
+Cloudflare's dashboard "Import a repository" flow now creates a **Worker** (it shows a
+*Deploy command: `npx wrangler deploy`*), not a classic Pages project. Both serve a static
+SPA. This repo is set up for the **Workers** path, because that is what the import flow uses:
+
+- `wrangler.jsonc` at the repo root deploys the admin build as an **assets-only Worker**
+  (no `main` script — Cloudflare serves the files directly), with SPA fallback.
+- The emitted `_headers` and `_redirects` are honoured by Workers Static Assets, so the
+  cache rules and security headers described below apply on Workers exactly as on Pages.
+
+Validated locally with `wrangler deploy --dry-run`: wrangler reads `wrangler.jsonc` and all
+built files from `artifacts/pulsepay-web/dist/public`.
+
+### The dashboard fields (the "Import a repository" screen)
+
+| Field | Value |
+|---|---|
+| Project name | `pulsepay` (must match `name` in `wrangler.jsonc`) |
+| Build command | `pnpm install --frozen-lockfile && APP_TARGET=admin pnpm --filter @workspace/pulsepay-web run build` |
+| Deploy command | `npx wrangler deploy` *(leave as-is — now backed by `wrangler.jsonc`)* |
+| Builds for non-production branches | fine to leave on (preview builds) |
+| Protect with Cloudflare Access | optional; the admin app already enforces session + 2FA |
+
+Environment variables (Production **and** Preview):
+
+| Variable | Value | Why |
+|---|---|---|
+| `APP_TARGET` | `admin` | **Mandatory.** Building the wrong target here is the documented portal-swap incident. It is also set inline in the build command as belt-and-braces — keep both. |
+| `NODE_VERSION` | `22.23.2` | Match `.node-version`. |
+
+> **Do not use `pnpm run build`** (the default the screen may prefill). At the repo root that
+> runs `pnpm -r run build` across every package with no `APP_TARGET`, and the web build throws
+> without it — the deploy fails. The command above builds only the admin target.
+
+Everything below describes the equivalent **Cloudflare Pages** settings, if you ever create a
+Pages project instead of a Worker. The `_headers`/`_redirects`/`APP_TARGET` reasoning is identical.
+
+## Cloudflare Pages project settings (alternative to Workers)
 
 Create a Pages project connected to the `EmmNice/PulsePay` repository (or use direct upload
 / Wrangler). The build runs at the **repository root** — this is a pnpm monorepo.
