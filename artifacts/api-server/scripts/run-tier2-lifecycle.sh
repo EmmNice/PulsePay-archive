@@ -28,6 +28,39 @@ set -euo pipefail
 PORT="${PGPORT:-55433}"
 DBNAME="pulsepay_tier2_test"
 
+# ── Using a server somebody else provisioned ──────────────────────────────────
+#
+# CI has a `postgres:16` service container, so provisioning a second server inside the
+# runner would be waste and would depend on the runner image shipping initdb.
+#
+# The opt-in is deliberately an EXPLICIT flag rather than "DATABASE_URL is set". A
+# developer very often has DATABASE_URL exported for their own environment, and this
+# script runs `drizzle-kit push --force` — inferring consent from an ambient variable is
+# how a test suite drops and recreates somebody's development schema, or worse. The flag
+# has to be typed.
+#
+# Everything after this block is shared, so CI and a laptop run the same env vars, the
+# same schema push and the same vitest invocation. That matters: this fixture rotted
+# silently for months precisely because nothing but a human ever ran it.
+USE_EXISTING="${TIER2_LIFECYCLE_USE_EXISTING_DB:-0}"
+
+if [ "$USE_EXISTING" = "1" ]; then
+  if [ -z "${DATABASE_URL:-}" ]; then
+    echo "TIER2_LIFECYCLE_USE_EXISTING_DB=1 but DATABASE_URL is not set." >&2
+    exit 1
+  fi
+  case "$DATABASE_URL" in
+    *localhost*|*127.0.0.1*) : ;;
+    *)
+      # A throwaway server is local by definition. Refusing anything else is the last
+      # line of defence against pointing a schema push at a real database.
+      echo "Refusing to run against a non-local DATABASE_URL host. This pushes schema." >&2
+      exit 1
+      ;;
+  esac
+  echo "── using the existing database at ${DATABASE_URL%%\?*}"
+fi
+
 # Postgres refuses to run as root. When we are root, run the server as an
 # unprivileged account and keep PGDATA in its home — not under /tmp, which some
 # sandboxes wipe between commands.
@@ -43,28 +76,31 @@ PGDATA="$BASE/pgdata"
 
 run() { if [ -n "$RUNAS" ]; then su "$RUNAS" -c "$1"; else bash -c "$1"; fi }
 
-cleanup() {
-  run "pg_ctl -D '$PGDATA' -m immediate stop" >/dev/null 2>&1 || true
-  rm -rf "$BASE" 2>/dev/null || true
-}
-trap cleanup EXIT
+if [ "$USE_EXISTING" != "1" ]; then
+  cleanup() {
+    run "pg_ctl -D '$PGDATA' -m immediate stop" >/dev/null 2>&1 || true
+    rm -rf "$BASE" 2>/dev/null || true
+  }
+  trap cleanup EXIT
 
-rm -rf "$BASE"
-mkdir -p "$PGDATA"
-[ -n "$RUNAS" ] && chown -R "$RUNAS":"$RUNAS" "$BASE"
+  rm -rf "$BASE"
+  mkdir -p "$PGDATA"
+  [ -n "$RUNAS" ] && chown -R "$RUNAS":"$RUNAS" "$BASE"
 
-echo "── $(postgres --version)"
-run "initdb -D '$PGDATA' -A trust -U postgres" >/dev/null
+  echo "── $(postgres --version)"
+  run "initdb -D '$PGDATA' -A trust -U postgres" >/dev/null
 
-echo "── starting on 127.0.0.1:$PORT"
-run "pg_ctl -D '$PGDATA' -l '$PGDATA/server.log' -o '-p $PORT -c listen_addresses=127.0.0.1 -c unix_socket_directories=$PGDATA' -w start" >/dev/null
+  echo "── starting on 127.0.0.1:$PORT"
+  run "pg_ctl -D '$PGDATA' -l '$PGDATA/server.log' -o '-p $PORT -c listen_addresses=127.0.0.1 -c unix_socket_directories=$PGDATA' -w start" >/dev/null
 
-run "psql -h 127.0.0.1 -p $PORT -U postgres -c 'CREATE DATABASE $DBNAME'" >/dev/null
-echo "── database $DBNAME ready"
+  run "psql -h 127.0.0.1 -p $PORT -U postgres -c 'CREATE DATABASE $DBNAME'" >/dev/null
+  echo "── database $DBNAME ready"
 
-# sslmode=disable: a local throwaway server has no certificate, and dbConfig would
-# otherwise try to verify one.
-export DATABASE_URL="postgresql://postgres@127.0.0.1:$PORT/$DBNAME?sslmode=disable"
+  # sslmode=disable: a local throwaway server has no certificate, and dbConfig would
+  # otherwise try to verify one.
+  export DATABASE_URL="postgresql://postgres@127.0.0.1:$PORT/$DBNAME?sslmode=disable"
+fi
+
 export TIER2_LIFECYCLE_DB=1
 
 # The webhook is authenticated with Basic Auth (9PSB §9: "username and password",

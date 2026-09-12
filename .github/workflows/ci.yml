@@ -172,3 +172,69 @@ jobs:
       - name: Design-system lint (advisory)
         continue-on-error: true
         run: pnpm --filter @workspace/pulsepay-web run design-lint
+
+  # ── Gate 4: the KYC upgrade lifecycle, against a real PostgreSQL ─────────────
+  #
+  # ## Why this is its own job, and why it is now in CI at all
+  #
+  # `tier2-lifecycle.integration.test.ts` is gated behind TIER2_LIFECYCLE_DB, so
+  # `pnpm -r run test` skips it. Nothing automated ever ran it, and it rotted: the
+  # fixture inserted a virtual account without `provider`, the column defaults to
+  # 'legacy', and attribution is correctly scoped to 'psb' — so every upgrade logged
+  # "Upgrade for unknown account" and changed no KYC state. NINE of its twelve tests
+  # were failing, and the green pipeline said nothing, because the suite that would
+  # have caught it was the suite nobody ran.
+  #
+  # The properties it proves cannot be shown any other way — they are GREATEST()
+  # semantics and conditional UPDATEs against real PostgreSQL, not logic PGlite or a
+  # mock can stand in for. A tier granted on an unreviewed upgrade, or a Tier 3
+  # customer demoted by a late Tier 2 approval, are both regulatory problems.
+  #
+  # A `services:` container rather than provisioning a server in the runner: it is a
+  # documented GitHub feature, it does not depend on the runner image shipping initdb,
+  # and it keeps the job to one step.
+  tier2-lifecycle:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: pulsepay_tier2_test
+        ports:
+          - 5432:5432
+        # Without this the job races the container and the schema push hits a
+        # connection refused that reads like a broken test.
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.34.5
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install
+        run: pnpm install --frozen-lockfile
+
+      # TIER2_LIFECYCLE_USE_EXISTING_DB is an explicit opt-in, deliberately not
+      # inferred from DATABASE_URL being set: this script runs `drizzle-kit push
+      # --force`, and inferring consent from an ambient variable is how a test suite
+      # recreates somebody's development schema. The script additionally refuses any
+      # non-local host. Both paths — self-provisioning and this one — run the same env
+      # vars, the same schema push and the same vitest invocation.
+      - name: KYC Tier 2 upgrade lifecycle (real PostgreSQL)
+        working-directory: artifacts/api-server
+        env:
+          TIER2_LIFECYCLE_USE_EXISTING_DB: '1'
+          DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/pulsepay_tier2_test?sslmode=disable
+        run: ./scripts/run-tier2-lifecycle.sh
