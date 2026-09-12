@@ -49,12 +49,30 @@ if [ "$USE_EXISTING" = "1" ]; then
     echo "TIER2_LIFECYCLE_USE_EXISTING_DB=1 but DATABASE_URL is not set." >&2
     exit 1
   fi
-  case "$DATABASE_URL" in
-    *localhost*|*127.0.0.1*) : ;;
+  # A throwaway server is local by definition. Refusing anything else is the last line of
+  # defence against pointing a `drizzle-kit push --force` at a real database.
+  #
+  # Matched against the HOST COMPONENT, not the whole string. A substring test over the
+  # whole URL passes for
+  #
+  #     postgresql://user:pass@prod.example.com/localhost
+  #
+  # because the database name contains "localhost" — so the guard would have waved through
+  # a force-push to production. Credentials can also contain anything, including the word
+  # localhost, and are attacker-or-typo controlled in a way the host is not.
+  #
+  # Strip scheme, then userinfo (everything through the last "@"), then the path and any
+  # port, and require an exact match.
+  db_hostport="${DATABASE_URL#*://}"   # drop scheme
+  db_hostport="${db_hostport##*@}"     # drop userinfo, greedily (passwords may contain @)
+  db_hostport="${db_hostport%%/*}"     # drop /database and anything after
+  db_hostport="${db_hostport%%\?*}"    # drop ?query if there is no path
+  db_host="${db_hostport%%:*}"         # drop :port
+  case "$db_host" in
+    localhost|127.0.0.1|::1|"") : ;;
     *)
-      # A throwaway server is local by definition. Refusing anything else is the last
-      # line of defence against pointing a schema push at a real database.
-      echo "Refusing to run against a non-local DATABASE_URL host. This pushes schema." >&2
+      echo "Refusing to run against DATABASE_URL host '$db_host' — this pushes schema." >&2
+      echo "Only localhost, 127.0.0.1 or ::1 are accepted." >&2
       exit 1
       ;;
   esac
@@ -75,6 +93,27 @@ fi
 PGDATA="$BASE/pgdata"
 
 run() { if [ -n "$RUNAS" ]; then su "$RUNAS" -c "$1"; else bash -c "$1"; fi }
+
+if [ "$USE_EXISTING" != "1" ]; then
+  # Preflight, so a missing toolchain reads as a missing toolchain.
+  #
+  # Without this the first failure is `postgres: command not found` buried under a bare
+  # "── " from the version echo, followed by `initdb: command not found` — because a
+  # command substitution that fails inside `echo` does not trip `set -e`. That looks like
+  # a broken test rather than an unmet prerequisite, which is the wrong place to send
+  # somebody. Checked as a group so all four are reported at once.
+  missing=""
+  for bin in postgres initdb pg_ctl psql; do
+    command -v "$bin" >/dev/null 2>&1 || missing="$missing $bin"
+  done
+  if [ -n "$missing" ]; then
+    echo "Missing PostgreSQL binaries:$missing" >&2
+    echo "Install them, e.g. on Amazon Linux: dnf install -y postgresql16-server postgresql16" >&2
+    echo "Or point this at a server somebody else provisioned:" >&2
+    echo "  TIER2_LIFECYCLE_USE_EXISTING_DB=1 DATABASE_URL=postgresql://…@127.0.0.1:5432/db $0" >&2
+    exit 1
+  fi
+fi
 
 if [ "$USE_EXISTING" != "1" ]; then
   cleanup() {
