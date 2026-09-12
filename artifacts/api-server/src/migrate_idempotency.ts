@@ -57,6 +57,24 @@ export async function runIdempotencyMigration(): Promise<{ created: boolean; ind
         ON idempotency_keys (state, created_at)
     `);
 
+    /*
+     * What money the key is bound to, once money has started moving.
+     *
+     * Added separately from the CREATE TABLE above so an already-migrated database gets
+     * the column too — this file runs on every boot and most boots find the table
+     * already there, in which case CREATE TABLE IF NOT EXISTS is a no-op and would
+     * never add it.
+     *
+     * `idempotent()`'s socket-close fallback decides from the in-memory claim; this column is
+     * what lets `reconcileBoundIdempotencyKeys` do the same job after a process death, and
+     * then release the key once the bound transaction settles. Without it a crashed handler
+     * leaves a row that is neither aged out nor counted, and the customer stays blocked with
+     * nothing anywhere saying why.
+     */
+    await client.query(`
+      ALTER TABLE idempotency_keys ADD COLUMN IF NOT EXISTS money_ref text
+    `);
+
     // Verify rather than trust: a missing unique index degrades idempotency to
     // nothing, silently, and only under concurrency — the exact conditions least
     // likely to be reproduced before it costs someone a double debit.

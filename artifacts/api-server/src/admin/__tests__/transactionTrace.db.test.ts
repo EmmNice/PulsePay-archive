@@ -163,6 +163,9 @@ beforeAll(async () => {
       state text,
       response_status integer,
       response_body text,
+      -- Mirrors the model: drizzle SELECTs every declared column, so a column present in
+      -- the schema and absent here fails reads as well as writes.
+      money_ref text,
       created_at timestamp DEFAULT now(),
       settled_at timestamp
     );

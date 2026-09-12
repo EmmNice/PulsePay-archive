@@ -547,6 +547,10 @@ export function idempotent(
     }
 
     const rowId = claim.rowId;
+    // Published on the request so the handler can bind this key to the money it is
+    // about to move. See bindMoneyInFlight.
+    req[IDEMPOTENCY_CLAIM] = { rowId, scope, moneyRef: null as string | null };
+
     const originalJson = res.json.bind(res);
     let settled = false;
     res.json = (body: unknown) => {
@@ -556,17 +560,129 @@ export function idempotent(
       }
       return originalJson(body);
     };
-    // A handler that throws before responding, or a socket that closes, would
-    // otherwise leave the key claimed forever and permanently block the customer
-    // from retrying a payment that never happened.
+    /*
+     * ── THE SOCKET CLOSED BEFORE THE HANDLER ANSWERED ────────────────────────
+     *
+     * This used to DELETE the key unconditionally, reasoning that the alternative was
+     * "leave the key claimed forever and permanently block the customer from retrying a
+     * payment that never happened".
+     *
+     * That is correct for a request that died before doing anything, and it is exactly
+     * wrong for one that died after debiting the customer or after 9PSB accepted a vend.
+     * A mobile client on a poor connection hanging up mid-request is not unusual, and
+     * deleting the key there means the retry claims a fresh one, debits again, and vends
+     * again. Two debits, possibly two vends, one intended purchase.
+     *
+     * The middleware cannot tell the two apart — only the handler knows whether money
+     * has started moving. `bindMoneyInFlight` is how it says so, and a bound key is
+     * PARKED as `indeterminate` instead of released:
+     *
+     *   • A retry is answered 409 IDEMPOTENCY_INDETERMINATE rather than charging again.
+     *   • `reconcileBoundIdempotencyKeys` RELEASES the key once the bound transaction
+     *     reaches a terminal state, so the block lasts as long as the outcome is genuinely
+     *     unknown and not one second longer.
+     *   • `describeParkedIdempotencyKeys` separates "waiting on an outcome" from "needs a
+     *     human", because only the second one will sit there indefinitely.
+     *
+     * That release path is load-bearing and was missing when this was first written. Without
+     * it the block was PERMANENT: the derived-key age-out only applies to `completed` rows,
+     * `purgeExpiredIdempotencyKeys` had no caller, and nothing else touched this table — so
+     * one dropped connection blocked that exact (scope, recipient, amount) purchase for ever,
+     * even after the customer had been refunded. The comment claiming "we are checking on
+     * this payment" described an intent the code did not implement.
+     *
+     * So the customer is blocked from retrying — deliberately, and temporarily. Being told
+     * "we are checking on this payment" is recoverable; being charged twice is not. The bill
+     * reconciler owns the outcome of the vend either way, so the money is not stranded: it
+     * completes or is refunded exactly once by the existing path, and that same settlement is
+     * what frees the key.
+     *
+     * An unbound key keeps the original behaviour exactly, which is what makes this safe
+     * to add to every route that already uses this middleware: nothing changes until a
+     * handler opts in.
+     */
     res.on("close", () => {
-      if (!settled) {
-        settled = true;
+      if (settled) return;
+      settled = true;
+      const claimState = req[IDEMPOTENCY_CLAIM] as { moneyRef: string | null } | undefined;
+      const moneyRef = claimState?.moneyRef ?? null;
+      if (!moneyRef) {
         void db.delete(idempotencyKeys).where(eq(idempotencyKeys.id, rowId)).catch(() => {});
+        return;
       }
+      console.error(
+        `[Idempotency] ⛔ ${scope}: the connection closed after money was already in ` +
+          `flight (${moneyRef}). The key is PARKED as indeterminate, not released — a ` +
+          "retry would debit twice. Reconcile this against the provider.",
+      );
+      void db
+        .update(idempotencyKeys)
+        .set({ state: "indeterminate", settledAt: new Date() })
+        .where(eq(idempotencyKeys.id, rowId))
+        .catch(() => {});
     });
     next();
   };
+}
+
+/**
+ * Symbol key for the claim the `idempotent()` middleware published on the request.
+ *
+ * A symbol rather than a string property so it cannot collide with anything Express, a
+ * body parser or another middleware puts on `req`, and cannot be set from a request body.
+ */
+const IDEMPOTENCY_CLAIM = Symbol.for("pulsepay.idempotencyClaim");
+
+/**
+ * Bind the in-flight idempotency key to money that is now moving.
+ *
+ * Call this at the exact point after which re-running the handler would charge the
+ * customer twice — after the wallet debit, before the provider dispatch. From then on a
+ * socket close or a crash parks the key for reconciliation instead of releasing it for a
+ * retry that would double-charge.
+ *
+ * ## Why it writes to the database immediately
+ *
+ * An in-memory flag would cover a socket close and not a process death. The row is the
+ * only thing that outlives the process, and "the container was replaced mid-vend" is the
+ * same hazard as "the phone lost signal mid-vend" — see the webhook replayer for the
+ * inbound version of exactly this reasoning.
+ *
+ * The reader is `reconcileBoundIdempotencyKeys`, which promotes a stale bound `in_progress`
+ * row to `indeterminate` so it is counted, and then releases it once the bound transaction
+ * settles. An earlier version of this docblock claimed the crash protection without that
+ * consumer existing — the column was written and never read, which is the same "write-only
+ * table" defect this codebase already called out about `webhook_queue`.
+ *
+ * ## Why it never throws
+ *
+ * Its failure must not abort a payment that is already underway. A failed write means the
+ * socket-close path falls back to the previous behaviour (release the key), which is the
+ * pre-existing risk rather than a new one — so it is logged loudly and swallowed. Throwing
+ * here would turn a bookkeeping problem into a debited customer with no vend.
+ *
+ * Safe to call when no `idempotent()` middleware is active: it becomes a no-op, so a
+ * handler reachable from both a route and a scheduler does not need to branch.
+ */
+export async function bindMoneyInFlight(req: any, moneyRef: string): Promise<void> {
+  const claim = req?.[IDEMPOTENCY_CLAIM] as
+    | { rowId: number; scope: string; moneyRef: string | null }
+    | undefined;
+  if (!claim) return;
+
+  claim.moneyRef = moneyRef;
+  try {
+    await db
+      .update(idempotencyKeys)
+      .set({ moneyRef })
+      .where(eq(idempotencyKeys.id, claim.rowId));
+  } catch (err: any) {
+    console.error(
+      `[Idempotency] could not record the money binding for ${claim.scope} ` +
+        `(${moneyRef}): ${err?.message ?? err}. The in-memory flag still protects a ` +
+        "socket close in this process, but a crash would release the key.",
+    );
+  }
 }
 
 /** Operational visibility: unreconciled ambiguous payments need a human. */
