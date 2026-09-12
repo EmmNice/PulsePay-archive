@@ -104,6 +104,44 @@ describe("a declared live environment refuses a sandbox 9PSB host", () => {
   });
 });
 
+describe("an UNSET variable is covered too — the case the guard was written for", () => {
+  /*
+   * The hole the review found. `declaredLive` used to be computed AFTER the empty-value
+   * branch, so `PROVIDER_ENV=live` with PSB_BASE_URL unset returned the hardcoded sandbox IP
+   * over plaintext with no throw and no warning — and "forget one variable" is precisely the
+   * failure this whole guard exists to prevent.
+   */
+  it("refuses when the variable is unset under a declared live", async () => {
+    process.env.PROVIDER_ENV = "live";
+    const { resolveProviderBaseUrl } = await import("../env");
+    expect(() => resolveProviderBaseUrl("PSB_BASE_URL", undefined, SANDBOX_IP)).toThrow(
+      /PSB_BASE_URL is not set/,
+    );
+  });
+
+  it("refuses an empty-string value the same way", async () => {
+    process.env.PROVIDER_ENV = "live";
+    const { resolveProviderBaseUrl } = await import("../env");
+    expect(() => resolveProviderBaseUrl("PSB_BASE_URL", "   ", SANDBOX_IP)).toThrow(
+      /PSB_BASE_URL is not set/,
+    );
+  });
+
+  it("names the declaration as the reason, so the message fits the situation", async () => {
+    process.env.PROVIDER_ENV = "live";
+    const { resolveProviderBaseUrl } = await import("../env");
+    expect(() => resolveProviderBaseUrl("PSB_VAS_BASE_URL", undefined, SANDBOX_IP)).toThrow(
+      /PROVIDER_ENV="live"/,
+    );
+  });
+
+  it("still returns the dev default when live is NOT declared", async () => {
+    // Unchanged for every sandbox deployment, which is what makes this safe to land now.
+    const { resolveProviderBaseUrl } = await import("../env");
+    expect(resolveProviderBaseUrl("PSB_BASE_URL", undefined, SANDBOX_IP)).toBe(SANDBOX_IP);
+  });
+});
+
 describe("nothing changes until live is declared", () => {
   it("passes the sandbox IP through when PROVIDER_ENV is unset", async () => {
     // The behaviour PulsePay depends on TODAY, mid-validation against 9PSB's sandbox.

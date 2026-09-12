@@ -231,6 +231,21 @@ export function resolveProviderBaseUrl(
   const value = (configured ?? "").trim();
 
   /*
+   * Read BEFORE the empty-value branch below, and that ordering is the fix for a real hole.
+   *
+   * `declaredLive` used to be computed further down, after `if (!value) … return devDefault`.
+   * So with `PROVIDER_ENV=live` and `PSB_BASE_URL` UNSET, this function returned the
+   * hardcoded 9PSB sandbox IP over plaintext HTTP with no throw and no warning — and
+   * "forget one variable" is the exact failure the whole guard was written for. The module's
+   * own docblock says so: "it needed no misconfiguration beyond forgetting one variable".
+   *
+   * `isProduction` infers from hosted-platform markers, so a Railway deploy was likely
+   * covered in practice; a deployment with NODE_ENV=development and PROVIDER_ENV=live was
+   * not. A declaration is a stated position and must be honoured wherever it is made.
+   */
+  const declaredLive = (process.env.PROVIDER_ENV ?? "").trim().toLowerCase() === "live";
+
+  /*
    * NOTE ON WHEN THIS THROWS
    *
    * Callers must invoke this LAZILY — inside the request path, not at module load.
@@ -245,11 +260,12 @@ export function resolveProviderBaseUrl(
    */
 
   if (!value) {
-    if (isProduction) {
+    if (isProduction || declaredLive) {
       throw new Error(
-        `${name} is not set. Refusing to start: the development fallback for this variable is a ` +
-        `sandbox host (${devDefault}), and using it in production would send real customer money ` +
-        `and identity data to a test system that answers exactly like the live one. Set ${name}.`,
+        `${name} is not set. Refusing the call: the development fallback for this variable is a ` +
+        `sandbox host (${devDefault}), and using it ${declaredLive ? 'with PROVIDER_ENV="live"' : "in production"} ` +
+        `would send real customer money and identity data to a test system that answers exactly ` +
+        `like the live one. Set ${name}${declaredLive ? ", or set PROVIDER_ENV=sandbox if this deployment is still being validated" : ""}.`,
       );
     }
     return devDefault;
@@ -304,8 +320,6 @@ export function resolveProviderBaseUrl(
    * keeps the previous warn-only behaviour, which is what makes this safe to land while
    * PulsePay is still validating against 9PSB's sandbox.
    */
-  const declaredLive = (process.env.PROVIDER_ENV ?? "").trim().toLowerCase() === "live";
-
   if (declaredLive && looksLikeSandboxUrl(value)) {
     throw new Error(
       `PROVIDER_ENV is "live" but ${name} is "${value}", which carries a sandbox/test marker. ` +
