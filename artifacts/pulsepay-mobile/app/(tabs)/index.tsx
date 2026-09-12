@@ -400,8 +400,56 @@ function HomeScreen() {
               lastUpdatedLabel={describeCacheAge(hydratedCacheAgeMs)}
             />
 
-            {/* Quick actions — one row of four, expanding to all eight on request. */}
+            {/*
+              Quick services — one row of four, expanding to all eight on request.
+
+              ── The expander moved INTO the heading ────────────────────────────────
+              It used to sit under the grid as a centred coral "View more (4)" with a chevron.
+              Reported as not making sense there, and it does not: a centred link in the middle of
+              the page belongs to nothing. It reads as a page-level action rather than as this
+              section's, and it landed directly above the promo banner, so the two competed for the
+              same glance at the same width.
+
+              Every other list on this screen puts its "show me the rest" affordance in its heading,
+              and the customer has already learnt that pattern one section down — "Recent activity"
+              with "See all" on the right. So this section is given the same header, and reuses the
+              same `sectionHeader`/`sectionTitle`/`seeAll` styles rather than a second set that
+              could drift from them.
+
+              It still EXPANDS IN PLACE rather than navigating, which is the one way it differs from
+              the activity header. There is no "all services" screen for it to open: the hidden four
+              are shortcuts to destinations that each already have their own door — the Send Money
+              button on the card above, the Cards tab, and Subscriptions and Pulse Vault as rows in
+              Services — so a screen listing them would be a worse copy of this grid. Nothing here
+              is a customer's only route to anything.
+
+              The count left the label with the chevron, because "See all" beside a visible row of
+              four already implies more. It is kept in the accessibility label, where the number is
+              genuinely useful and costs no space.
+            */}
             <View>
+              {hasHiddenQuickActions() && (
+                <View style={styles.sectionHeader}>
+                  <Text style={[styles.sectionTitle, { color: colors.foreground }]}>
+                    Quick services
+                  </Text>
+                  <TouchableOpacity
+                    onPress={() => setActionsExpanded((v) => !v)}
+                    activeOpacity={0.7}
+                    accessibilityRole="button"
+                    accessibilityState={{ expanded: actionsExpanded }}
+                    accessibilityLabel={
+                      actionsExpanded
+                        ? 'Show fewer services'
+                        : `Show all services, ${hiddenQuickActionCount()} more`
+                    }
+                  >
+                    <Text style={[styles.seeAll, { color: colors.primary }]}>
+                      {actionsExpanded ? 'Show less' : 'See all'}
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+              )}
               <View style={styles.actions}>
         {visibleQuickActions(actionsExpanded).map((a) => (
           <TouchableOpacity
@@ -471,35 +519,6 @@ function HomeScreen() {
         ))}
       </View>
 
-      {/*
-        View more / View less.
-        
-        A full-width row under the grid rather than a ninth tile in it: a tile that is not
-        an action, sitting in a grid of actions, is read as one — and it would have taken
-        the slot of something a customer was looking for.
-
-        The count is in the label because "View more" alone does not say whether it is
-        worth the tap.
-      */}
-      {hasHiddenQuickActions() && (
-        <TouchableOpacity
-          style={styles.actionsToggle}
-          onPress={() => setActionsExpanded((v) => !v)}
-          activeOpacity={0.7}
-          accessibilityRole="button"
-          accessibilityState={{ expanded: actionsExpanded }}
-          accessibilityLabel={actionsExpanded ? 'Show fewer quick actions' : 'Show all quick actions'}
-        >
-          <Text style={[styles.actionsToggleText, { color: colors.primary }]}>
-            {actionsExpanded ? 'View less' : `View more (${hiddenQuickActionCount()})`}
-          </Text>
-          <Feather
-            name={actionsExpanded ? 'chevron-up' : 'chevron-down'}
-            size={16}
-            color={colors.primary}
-          />
-        </TouchableOpacity>
-      )}
             </View>
 
             {/*
@@ -638,18 +657,6 @@ const styles = StyleSheet.create({
   badgeText: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 9, color: '#fff' },
   balanceSkeleton: { height: 160 },
   actions: { flexDirection: 'row', flexWrap: 'wrap', rowGap: 16 },
-  actionsToggle: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 4,
-    paddingVertical: 10,
-    marginTop: 4,
-  },
-  actionsToggleText: {
-    fontSize: 13,
-    fontFamily: 'PlusJakartaSans_600SemiBold',
-  },
   /*
    * No horizontal padding, which buys 4px of label width per tile.
    *
