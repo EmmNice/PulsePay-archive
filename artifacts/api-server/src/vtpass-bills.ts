@@ -127,6 +127,9 @@ export interface DeliverBillOpts {
   refundNote: string;
   needsValidation: boolean;
   itemId?: string;
+  /** Expected provider cost. See the canonical copy in psb-bills.ts. VTpass reports its own cost in
+   *  the vend reply, so this is only a fallback for the reconciler path. */
+  providerCost?: number;
   emailAddress?: string;
   phoneNumber?: string;
   /** Who is paying. Kept identical to the canonical copy in psb-bills.ts, which documents it. */

@@ -114,6 +114,16 @@ const PRODUCTS_SQL = [
   )
   `,
   `COMMENT ON COLUMN bill_catalogue_products.public_id IS 'WIRE-CRITICAL. The planName slug in historic ledger rows and on the purchase request. Rename display_name instead.'`,
+  /*
+   * PulsePay's own retail price. Added after the table shipped, so ALTER rather than a column in the
+   * CREATE above — the CREATE is IF NOT EXISTS and would be skipped on every existing deployment.
+   *
+   * Nullable on purpose, and null is NOT "use the provider's price": it means the product has not
+   * been priced and cannot be sold. Backfilling it from a provider catalogue here would be exactly
+   * the accidental provider-derived pricing this column exists to end.
+   */
+  `ALTER TABLE bill_catalogue_products ADD COLUMN IF NOT EXISTS retail_amount numeric(12,2)`,
+  `COMMENT ON COLUMN bill_catalogue_products.retail_amount IS 'PulsePay retail price in naira - the customer-facing source of truth, independent of any provider price. NULL means NOT PURCHASABLE, never fall back to a provider price.'`,
   `CREATE UNIQUE INDEX IF NOT EXISTS bill_catalogue_products_public_id_idx ON bill_catalogue_products (biller_id, public_id) WHERE archived_at IS NULL`,
   `CREATE INDEX IF NOT EXISTS bill_catalogue_products_storefront_idx ON bill_catalogue_products (biller_id, is_active, sort_order)`,
   `CREATE INDEX IF NOT EXISTS bill_catalogue_products_featured_idx ON bill_catalogue_products (is_featured) WHERE is_featured = true`,

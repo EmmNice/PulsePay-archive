@@ -5157,6 +5157,26 @@ export const billCatalogueProducts = pgTable("bill_catalogue_products", {
   publicId: varchar("public_id", { length: 120 }).notNull(),
   displayName: text("display_name").notNull(),
   description: text("description"),
+  /**
+   * PulsePay's own RETAIL price for this package, in naira. The customer-facing source of truth.
+   *
+   * ## Why PulsePay authors this and the provider does not
+   *
+   * The customer is charged THIS figure regardless of which provider fulfils the vend. A provider's
+   * price is PulsePay's COST, and the two are not required to agree — measured 2026-09-07, 9PSB
+   * prices DStv Compact at ₦19,000 and VTpass at ₦7,900 for the same bouquet. Deriving the customer
+   * price from whichever provider happened to answer made the amount charged depend on availability,
+   * and made a fallback look like a price change.
+   *
+   * ## Null means NOT PURCHASABLE, never "use the provider's price"
+   *
+   * A null here is not a gap to be filled from a provider catalogue. It means an operator has not
+   * priced the product yet, and the storefront refuses to sell it (`RETAIL_PRICE_UNSET`). That is
+   * deliberate and was chosen over the convenient alternative: a product that silently goes live at
+   * a provider-derived price is how a bouquet gets sold at somebody else's margin without anybody
+   * deciding to.
+   */
+  retailAmount: numeric("retail_amount", { precision: 12, scale: 2 }),
   sortOrder: integer("sort_order").default(0).notNull(),
   isActive: boolean("is_active").default(true).notNull(),
   isFeatured: boolean("is_featured").default(false).notNull(),

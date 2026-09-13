@@ -66,6 +66,18 @@ import {
  */
 export const PRICE_DRIFT_TOLERANCE_NGN = 1;
 
+/**
+ * PulsePay's retail price for a product, or null when it has not been priced.
+ *
+ * `numeric` columns come back as strings, and a malformed or non-positive value is treated as UNSET
+ * rather than coerced: `Number("")` is 0, and a product silently priced at ₦0 would be given away.
+ */
+function retailPriceOf(product: { retailAmount: string | null }): number | null {
+  if (product.retailAmount === null) return null;
+  const n = Number.parseFloat(String(product.retailAmount));
+  return Number.isFinite(n) && n > 0 ? n : null;
+}
+
 function refuse(reason: Parameters<typeof messageFor>[0], currentAmount?: number): VendResolution {
   return { ok: false, reason, message: messageFor(reason), ...(currentAmount !== undefined ? { currentAmount } : {}) };
 }
@@ -234,39 +246,68 @@ function managedProduct(
   priceKnown: boolean,
 ): StorefrontProduct {
   const pkg = providerPackageFor(providerBiller, product.publicId);
+  const retail = retailPriceOf(product);
 
   /*
-   * Three distinct outcomes, and conflating any two of them misleads somebody:
+   * Four distinct outcomes, and conflating any two of them misleads somebody:
    *
+   *   • no retail price            → RETAIL_PRICE_UNSET. OURS is missing. Only an operator can fix
+   *                                 it, and it is checked FIRST because it does not depend on a
+   *                                 provider being reachable — an unpriced product is unsellable
+   *                                 whether or not their catalogue answers.
    *   • no provider catalogue      → PRICE_UNAVAILABLE. Ours exists, theirs is down. Try later.
    *   • catalogue but no package   → PRODUCT_WITHDRAWN. They have stopped selling it. An operator
    *                                 needs to know; "try later" would be a lie.
-   *   • package found              → purchasable at their figure.
+   *   • priced and present         → purchasable, at OUR price.
    */
-  const reason = !priceKnown ? "PRICE_UNAVAILABLE" : pkg ? null : "PRODUCT_WITHDRAWN";
+  const reason = retail === null
+    ? "RETAIL_PRICE_UNSET"
+    : !priceKnown
+      ? "PRICE_UNAVAILABLE"
+      : pkg
+        ? null
+        : "PRODUCT_WITHDRAWN";
 
   return {
     publicId: product.publicId,
     displayName: product.displayName,
     description: product.description,
     isFeatured: product.isFeatured,
-    amount: pkg?.amount ?? null,
+    /*
+     * OUR price, never the provider's. Quoting `pkg.amount` here is what made the customer's price
+     * depend on which provider happened to be primary.
+     *
+     * Null unless it is actually buyable: `amount` is typed `number` on both clients and drives the
+     * purchase request, so a figure attached to something that cannot be sold is an invitation to
+     * try. The reason field carries the explanation instead.
+     */
+    amount: reason === null ? retail : null,
     purchasable: reason === null,
     unavailableReason: reason,
     managed: true,
   };
 }
 
-function passThroughProduct(priceKnown: boolean) {
+/**
+ * A package the provider sells that PulsePay has not adopted.
+ *
+ * Still LISTED — an operator needs to see what exists in order to adopt and price it, and hiding it
+ * would make the admin screen's "configured: false" the only way to discover a new bouquet.
+ *
+ * But NOT PURCHASABLE, because PulsePay has no price for it. This is the rule that stops a product
+ * going live at a provider-derived price: the provider publishing a bouquet is not a decision to
+ * sell it, and adopting it with a retail price is.
+ */
+function passThroughProduct(_priceKnown: boolean) {
   return (pkg: CatalogueBiller["packages"][number]): StorefrontProduct => ({
     publicId: pkg.planName,
     /* The provider's own price-stripped label, matching what the clients already render. */
     displayName: pkg.displayName?.trim() || pkg.label?.trim() || pkg.planName,
     description: null,
     isFeatured: false,
-    amount: pkg.amount,
-    purchasable: priceKnown,
-    unavailableReason: priceKnown ? null : "PRICE_UNAVAILABLE",
+    amount: null,
+    purchasable: false,
+    unavailableReason: "RETAIL_PRICE_UNSET",
     managed: false,
   });
 }
@@ -342,6 +383,13 @@ export async function resolveVend(input: {
         providerBillerId: legacy.providerBillerId,
         providerProductCode: null,
         amount: input.quotedAmount ?? 0,
+        /*
+         * Electricity has no package and therefore no catalogue cost: the customer names the amount
+         * and the provider charges us that same face value (plus whatever commission they settle
+         * separately). Null rather than a guess — a fabricated cost would corrupt the margin figures
+         * this field exists to make honest.
+         */
+        providerCost: null,
         providerLabel: null,
         managed: false,
       };
@@ -352,6 +400,8 @@ export async function resolveVend(input: {
       providerBillerId: mapping.providerBillerId,
       providerProductCode: null,
       amount: input.quotedAmount ?? 0,
+      // See above: a customer-entered amount has no catalogue cost to compare against.
+      providerCost: null,
       providerLabel: null,
       managed: true,
     };
@@ -370,6 +420,26 @@ export async function resolveVend(input: {
    */
   if (product && !product.isActive) return refuse("PRODUCT_DISABLED");
 
+  /*
+   * ── PULSEPAY'S PRICE, OR NO SALE ──────────────────────────────────────────
+   *
+   * Checked before the provider is consulted, because it does not depend on them. An unadopted
+   * pass-through product (`product === null`) has no PulsePay price at all, and an adopted one may
+   * not have been priced yet — both are unsellable, and neither may borrow a provider's figure.
+   *
+   * This is the requirement "no product goes live with an accidental provider-derived customer
+   * price", expressed as the only place a cable debit can be priced.
+   */
+  const retail = product ? retailPriceOf(product) : null;
+  if (retail === null) {
+    console.warn(
+      `[BillCatalogue] ${input.kind}/${biller.publicId}/${input.productPublicId} has no PulsePay ` +
+        `retail price${product ? "" : " and is not adopted"} — refusing to sell it. Set a retail ` +
+        `price in the bill catalogue; the provider's price is a COST and is never charged.`,
+    );
+    return refuse("RETAIL_PRICE_UNSET");
+  }
+
   const providerCatalogue = await getBillerCatalogue(input.kind).catch(() => null);
   if (!providerCatalogue) return refuse("PRICE_UNAVAILABLE");
 
@@ -378,15 +448,20 @@ export async function resolveVend(input: {
   if (!pkg) return refuse("PRODUCT_WITHDRAWN");
 
   /*
-   * The price gate. `pkg.amount` is the provider's live figure and the only one that may be charged.
+   * The drift gate, now against OUR price rather than the provider's.
+   *
+   * The question it answers is "did the customer confirm the figure we are about to charge" — and
+   * the figure we charge is the catalogue's. Comparing against `pkg.amount` made a provider's price
+   * change look like ours, so a customer could be sent back to re-confirm a number that had not
+   * moved, while a real change to our own price went through unchallenged.
    */
   if (
     typeof input.quotedAmount === "number" &&
     Number.isFinite(input.quotedAmount) &&
     input.quotedAmount > 0 &&
-    Math.abs(input.quotedAmount - pkg.amount) > PRICE_DRIFT_TOLERANCE_NGN
+    Math.abs(input.quotedAmount - retail) > PRICE_DRIFT_TOLERANCE_NGN
   ) {
-    return refuse("PRICE_CHANGED", pkg.amount);
+    return refuse("PRICE_CHANGED", retail);
   }
 
   const mapping = product ? await pickMapping({ billerId: biller.id, productId: product.id }) : null;
@@ -403,7 +478,9 @@ export async function resolveVend(input: {
        * one-row fix rather than a deploy.
        */
       providerProductCode: mapping.providerProductCode ?? pkg.itemId ?? null,
-      amount: pkg.amount,
+      // OUR price is charged; THEIR price is the cost we book against it.
+      amount: retail,
+      providerCost: pkg.amount,
       providerLabel: pkg.label ?? null,
       managed: true,
     };
@@ -432,7 +509,8 @@ export async function resolveVend(input: {
      * trust would bypass those guards on the strength of a catalogue we did not curate.
      */
     providerProductCode: legacy?.providerProductCode ?? null,
-    amount: pkg.amount,
+    amount: retail,
+    providerCost: pkg.amount,
     providerLabel: pkg.label ?? null,
     managed: false,
   };

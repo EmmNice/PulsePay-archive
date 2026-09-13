@@ -49,7 +49,16 @@ export type BillVendRefusal =
   /** The provider no longer publishes this package at all. */
   | "PRODUCT_WITHDRAWN"
   /** The live price is not the price the customer was shown. */
-  | "PRICE_CHANGED";
+  | "PRICE_CHANGED"
+  /**
+   * PulsePay has not set a retail price for this product, so it cannot be sold.
+   *
+   * Deliberately NOT collapsed into `PRICE_UNAVAILABLE`. That one means "the provider is down, try
+   * again shortly" — a transient fault nobody needs to act on. This one means "an operator has not
+   * priced this yet", which is permanent until somebody does something, and the somebody is us. A
+   * support agent who cannot tell them apart will tell a customer to try again for ever.
+   */
+  | "RETAIL_PRICE_UNSET";
 
 /** A package as the storefront presents it. `amount` is always the provider's live figure. */
 export interface StorefrontProduct {
@@ -60,7 +69,11 @@ export interface StorefrontProduct {
   description: string | null;
   isFeatured: boolean;
   /**
-   * The provider's live price in naira, or null when it could not be read.
+   * What the customer pays, in naira, or null when it cannot be sold.
+   *
+   * For a MANAGED product this is PulsePay's own retail price and nothing else — never a provider's
+   * figure. For an unmanaged pass-through product there is no PulsePay price to quote, so it is
+   * null and the product is not purchasable.
    *
    * Null is a first-class answer and must be rendered as "we cannot quote this right now", never
    * as 0 and never omitted — the existing `/api/bills/utility-fee` route already refuses to answer
@@ -121,8 +134,22 @@ export interface VendPlan {
   providerBillerId: string | null;
   /** The provider's vend code for this package — 9PSB's `itemId`, VTpass's `variation_code`. */
   providerProductCode: string | null;
-  /** The provider's live price, in naira. This is what may be debited — never a stored figure. */
+  /**
+   * What the CUSTOMER is charged, in naira: PulsePay's retail price.
+   *
+   * Independent of which provider serves the vend. For electricity, where the customer names the
+   * amount, this is that amount.
+   */
   amount: number;
+  /**
+   * What the vend is expected to COST PulsePay at this provider, in naira, when known.
+   *
+   * The provider's own catalogue figure. Recorded against the transaction so margin
+   * (`amount - providerCost`) is visible per vend, and used to refuse a vend that would cost more
+   * than was collected. Null when the provider does not publish a price for the product — which is
+   * why it is not the basis of any customer-facing number.
+   */
+  providerCost: number | null;
   /** The label the provider publishes, for the receipt and the ledger note. */
   providerLabel: string | null;
   /** True when this came from a PulsePay mapping; false when it fell back to legacy resolution. */
@@ -158,4 +185,6 @@ export const VEND_REFUSAL_MESSAGE: Record<BillVendRefusal, string> = {
   PRODUCT_WITHDRAWN: "That package is no longer offered. Nothing has been charged.",
   PRICE_CHANGED:
     "The price of that package has changed. Please review the new amount and confirm again — nothing has been charged.",
+  /* Says nothing about pricing internals, and does not invite a pointless retry. */
+  RETAIL_PRICE_UNSET: "That package is not on sale at the moment. Nothing has been charged.",
 };

@@ -4480,22 +4480,24 @@ export async function registerRoutes(
         customerId: input.smartcardNumber,
         amount,
         /*
-         * ── THE MAPPED VEND CODE, WHEN WE HAVE ONE ─────────────────────────────
+         * ── THE MAPPED VEND CODE: WHICH PACKAGE, DECIDED BY US ─────────────────
          *
-         * `resolveBillsItemId` in psb-bills.ts opens with "An explicit itemId from the caller always
-         * wins", and this is the caller finally having one to give. Without it, both providers select
-         * the bouquet by MATCHING THE DEBITED AMOUNT against their own catalogue — which is why a
-         * cable purchase failed outright whenever the two catalogues disagreed about a bouquet
-         * (bills.ts records ₦19,000 against ₦7,900 for DStv Compact).
+         * The customer is charged PulsePay's retail price, which bears no relation to either
+         * provider's price — so the amount debited can no longer identify a bouquet, and neither
+         * provider may infer one from it. This code is now the ONLY thing that says which package to
+         * vend, at 9PSB and at VTpass alike.
          *
-         * Safe to bypass that price-match only because `resolveVend` has already read the live price
-         * and refused on any real disagreement. The guard has not been removed, it has moved
-         * earlier, where it can refuse before the wallet is touched instead of after.
-         *
-         * `undefined` when nothing is mapped, which leaves the providers' own resolution exactly as
-         * it was — the pass-through default this whole layer is built around.
+         * `undefined` when nothing is mapped. For cable that is not a fallback to price-matching, it
+         * is a refusal: an unmapped cable product has no retail price either, so `resolveVend` has
+         * already declined before the wallet was touched.
          */
         itemId: vend.providerProductCode ?? undefined,
+        /*
+         * What we expect this to COST at the provider, so the vend can be booked against the retail
+         * price we collected. 9PSB does not report its own price in the vend reply — this is the only
+         * place that figure is available, which is why it travels with the request.
+         */
+        providerCost: vend.providerCost ?? undefined,
         walletId: wallet.id,
         refundAmount: cableTotal,
         refundNote: `Refund: ${input.provider} for IUC ${input.smartcardNumber} failed`,

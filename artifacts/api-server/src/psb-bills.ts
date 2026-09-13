@@ -23,6 +23,7 @@ import { bankControls, transactions } from "@workspace/db";
 import { eq, and, inArray, isNull, lt, or, sql } from "drizzle-orm";
 import { storage } from "./storage";
 import { isDuplicateRefund } from "./refundGuard";
+import { recordProviderCost } from "./billProviderCost.js";
 import { isVtpassTaggedPlanId } from "./billers/vtpassPlanTag.js";
 import { RECONCILIATION_REQUIRED } from "./migrate_reconciliation.js";
 import { describeBackoff, isRequeryDue } from "./bills/requeryBackoff.js";
@@ -591,6 +592,14 @@ export interface DeliverBillOpts {
   refundNote: string;
   needsValidation: boolean; // true for electricity/cable, false for airtime/data
   itemId?: string;          // electricity/cable: itemId from GET BILLER INPUT FIELDS, when isSelectData=Y
+  /**
+   * What this vend is expected to COST at this provider, in naira, when the caller knows.
+   *
+   * 9PSB's VAS replies carry no price of their own, so without this a 9PSB vend's margin could not be
+   * computed at all — and it is the primary provider, so that was most of the volume invisible. The
+   * caller reads it from the provider catalogue at pricing time and passes it here.
+   */
+  providerCost?: number;
   emailAddress?: string;
   phoneNumber?: string;
   /**
@@ -660,6 +669,43 @@ export async function deliverBill(opts: DeliverBillOpts): Promise<DeliverBillRes
     return { status: "refunded", message };
   };
 
+  /**
+   * Book what this vend cost us against what the customer paid.
+   *
+   * 9PSB is the PRIMARY provider and reported nothing, so until now the majority of bill volume had
+   * no cost figure at all and margin was unknowable — the one number that says whether a product is
+   * worth selling. Its VAS replies still carry no price, so the cost comes from the catalogue figure
+   * the caller priced against (`opts.providerCost`).
+   *
+   * Silent when the caller did not supply one: a fabricated cost is worse than a missing one, because
+   * a missing row is visibly missing whereas a wrong one reads as fact. `commission: 0` for the same
+   * reason — 9PSB does not tell us, and guessing would flatter the margin.
+   *
+   * `customerPaid` is `refundAmount` (retail + any convenience fee), matching the VTpass caller so the
+   * two providers' rows are comparable. The fee is also booked separately as `vas_convenience_fee`,
+   * which the existing docblock in billProviderCost.ts already notes.
+   */
+  const captureCost = async (): Promise<void> => {
+    const cost = opts.providerCost;
+    if (typeof cost !== "number" || !Number.isFinite(cost) || cost <= 0) return;
+    await recordProviderCost({
+      provider: "psb",
+      kind: opts.kind,
+      transactionId: opts.transactionId,
+      faceValue: opts.amount,
+      commission: 0,
+      totalCharged: cost,
+      customerPaid: opts.refundAmount,
+    });
+  };
+
+  /** Settle the row as delivered and record the cost, so no success path can forget one. */
+  const markDelivered = async (token?: string): Promise<DeliverBillResult> => {
+    await markTx(opts.transactionId, "completed", reference);
+    await captureCost();
+    return { status: "delivered", providerRef: reference, ...(token ? { token } : {}) };
+  };
+
   // ── Airtime / Data → TOPUP endpoints ────────────────────────────────────
   if (opts.kind === "airtime" || opts.kind === "data") {
     /*
@@ -725,8 +771,7 @@ export async function deliverBill(opts: DeliverBillOpts): Promise<DeliverBillRes
       }
       const status = normalizeStatus(vr.status);
       if (status === "SUCCESS") {
-        await markTx(opts.transactionId, "completed", reference);
-        return { status: "delivered", providerRef: reference };
+        return markDelivered();
       }
       if (status === "FAILED") {
         return doRefund(
@@ -737,8 +782,7 @@ export async function deliverBill(opts: DeliverBillOpts): Promise<DeliverBillRes
 
       const poll = await pollTopupStatus(reference);
       if (poll.verdict === "SUCCESS") {
-        await markTx(opts.transactionId, "completed", reference);
-        return { status: "delivered", providerRef: reference };
+        return markDelivered();
       }
       if (poll.verdict === "FAILED") {
         return doRefund(
@@ -820,8 +864,7 @@ export async function deliverBill(opts: DeliverBillOpts): Promise<DeliverBillRes
       const silent = isVasTimeout(err);
       const poll = await pollTopupStatus(reference, 2, 1500);
       if (poll.verdict === "SUCCESS") {
-        await markTx(opts.transactionId, "completed", reference);
-        return { status: "delivered", providerRef: reference };
+        return markDelivered();
       }
       if (poll.verdict === "FAILED") {
         return doRefund(
@@ -943,8 +986,7 @@ export async function deliverBill(opts: DeliverBillOpts): Promise<DeliverBillRes
 
     const status = normalizeStatus(vr.status);
     if (status === "SUCCESS") {
-      await markTx(opts.transactionId, "completed", reference);
-      return { status: "delivered", providerRef: reference, token: vr.token };
+      return markDelivered(vr.token);
     }
     if (status === "FAILED") {
       return doRefund(
@@ -955,8 +997,7 @@ export async function deliverBill(opts: DeliverBillOpts): Promise<DeliverBillRes
 
     const poll = await pollBillsStatus(reference);
     if (poll.verdict === "SUCCESS") {
-      await markTx(opts.transactionId, "completed", reference);
-      return { status: "delivered", providerRef: reference };
+      return markDelivered();
     }
     if (poll.verdict === "FAILED") {
       return doRefund(
@@ -1014,8 +1055,7 @@ export async function deliverBill(opts: DeliverBillOpts): Promise<DeliverBillRes
     const silent = isVasTimeout(err);
     const poll = await pollBillsStatus(reference, 2, 1500);
     if (poll.verdict === "SUCCESS") {
-      await markTx(opts.transactionId, "completed", reference);
-      return { status: "delivered", providerRef: reference };
+      return markDelivered();
     }
     if (poll.verdict === "FAILED") {
       return doRefund(

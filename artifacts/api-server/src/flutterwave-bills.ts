@@ -180,6 +180,8 @@ export interface DeliverBillOpts {
   refundNote: string;
   needsValidation: boolean;
   itemId?: string;
+  /** Expected provider cost. See the canonical copy in psb-bills.ts. */
+  providerCost?: number;
   emailAddress?: string;
   phoneNumber?: string;
   /** Who is paying. Kept identical to the canonical copy in psb-bills.ts, which documents it. */
