@@ -1906,6 +1906,79 @@ export class DatabaseStorage implements IStorage {
     });
   }
 
+  /**
+   * ── RECORD-ONLY reconciliation of a stuck 'pending' transfer ────────────────────────────
+   *
+   * For the one case the pending-transfer review queue cannot otherwise clear: a transfer that
+   * genuinely FAILED and whose customer was ALREADY made whole by another route — a manual wallet
+   * adjustment, an out-of-band credit — so no system refund ever touched this row and it is
+   * stranded on `status = 'pending'` forever. The queue's membership is `status = 'pending'` and
+   * nothing else, so such a row lingers with no automatic way out.
+   *
+   * This is a BOOKKEEPING correction, NOT a refund. It sets `status = 'failed'`,
+   * `refundStatus = 'REFUNDED'`, and settles the original debit's statement line — and it
+   * deliberately does NONE of the following: credit the wallet, insert a transaction, move the
+   * ledger, or call a provider. `refundTransactionId` is left NULL on purpose, which is precisely
+   * what distinguishes this from `approveTransferRefund` (the only path that credits, and which
+   * always links a credit row). So there is no second-credit surface here at all: the function
+   * contains no wallet write.
+   *
+   * Guarded to `status = 'pending'` under `FOR UPDATE`. A transfer that is already completed,
+   * failed, refunded, or awaiting a refund decision is REFUSED — this can neither overwrite a
+   * resolved record nor be used to retroactively "tidy away" a transfer that is genuinely still
+   * in flight (those must go through requery / the refund flow). Idempotent: a second call sees a
+   * non-pending row and is refused, so a double-submit changes nothing.
+   */
+  async resolveTransferAsRefundedElsewhere(
+    transferId: number,
+    adminId: string,
+    reason: string,
+  ): Promise<
+    | { resolved: true; previousStatus: string; userId: string }
+    | { resolved: false; currentStatus: string }
+    | null
+  > {
+    return await db.transaction(async (tx) => {
+      await tx.execute(sql`SELECT id FROM bank_transfers WHERE id = ${transferId} FOR UPDATE`);
+      const [transfer] = await tx.select().from(bankTransfers).where(eq(bankTransfers.id, transferId));
+      if (!transfer) return null;
+      // Only a stuck pending row can be reconciled this way. Anything else is refused rather
+      // than overwritten, so a resolved or in-flight transfer cannot be silently rewritten.
+      if (transfer.status !== "pending") {
+        return { resolved: false, currentStatus: transfer.status };
+      }
+      const now = new Date();
+      await tx
+        .update(bankTransfers)
+        .set({
+          status: "failed",
+          refundStatus: "REFUNDED",
+          // Prefixed so the trail is unambiguous: NO PulsePay credit was issued by this action.
+          refundReason: `Reconciled — already refunded elsewhere (record only, no wallet credit). ${reason}`,
+          refundRequestedBy: adminId,
+          refundRequestedAt: now,
+          refundActionedBy: adminId,
+          refundActionedAt: now,
+          // refundTransactionId is deliberately left NULL — there is no credit to link, and its
+          // absence is the marker that this was a manual reconciliation, not a system refund.
+        })
+        .where(eq(bankTransfers.id, transferId));
+      // Settle the original debit's statement line, exactly as the flag path does — the transfer
+      // failed, so a lingering 'pending' debit line is simply the wrong claim. Not a money movement.
+      await tx
+        .update(transactions)
+        .set({ status: "failed" })
+        .where(
+          and(
+            eq(transactions.gatewayTransactionReference, transferLedgerReference(transferId)),
+            eq(transactions.type, "bank_transfer"),
+            eq(transactions.status, "pending"),
+          ),
+        );
+      return { resolved: true, previousStatus: "pending", userId: transfer.userId };
+    });
+  }
+
   // Transfers awaiting an admin refund decision.
   async getPendingRefunds(): Promise<BankTransfer[]> {
     return await db

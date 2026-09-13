@@ -6003,6 +6003,94 @@ export async function registerRoutes(
     }
   });
 
+  /*
+   * ── Record-only reconciliation: "failed, already refunded elsewhere" ─────────
+   *
+   * The escape hatch for a stuck pending transfer the requery cannot resolve (9PSB keeps
+   * answering PENDING, or the money was returned to the customer out of band — a manual balance
+   * adjustment, a separate credit — which never touched this `bank_transfers` row). The review
+   * queue keys purely on `status = 'pending'`, so such a row would otherwise linger forever.
+   *
+   * This moves NO money. It records that the transfer failed and the customer was already made
+   * whole, so the row leaves the queue with an honest terminal state. Because it never credits,
+   * there is no double-refund surface — see `resolveTransferAsRefundedElsewhere`, which contains
+   * no wallet write and refuses anything that is not still `pending`.
+   *
+   * Finance authority + `refunds.approve`, because deciding a customer was already refunded is a
+   * refund-adjacent judgement and needs a name against it. A server-enforced acknowledgement is
+   * required on top of the reason, and the action is written to the security queue at `high`, so
+   * it can never be a silent way to make an unresolved transfer disappear.
+   */
+  app.post(
+    "/api/admin/transfers/:id/resolve-refunded-elsewhere",
+    isAdminMiddleware,
+    isFinanceAdminMiddleware,
+    requirePermission("refunds.approve"),
+    idempotent("refund.resolve-external", fingerprintOf({ params: ["id"] })),
+    async (req: any, res) => {
+      try {
+        const reason = requireReason(req, res);
+        if (!reason) return;
+        // A server-enforced confirmation, not just a UI checkbox: the operator is asserting BOTH
+        // that the transfer failed AND that the customer has already been made whole.
+        if (req.body?.acknowledgeAlreadyRefunded !== true) {
+          res.status(400).json({
+            code: "ACKNOWLEDGEMENT_REQUIRED",
+            message:
+              "Confirm the transfer FAILED and the customer was ALREADY refunded by another route. " +
+              "Send acknowledgeAlreadyRefunded: true. This records a reconciliation only and moves no money.",
+          });
+          return;
+        }
+        const id = Number(req.params.id);
+        const adminId = getUserId(req);
+        const r = await storage.resolveTransferAsRefundedElsewhere(id, adminId, reason);
+        if (r === null) { res.status(404).json({ message: "Transfer not found." }); return; }
+        if (!r.resolved) {
+          res.status(409).json({
+            code: "NOT_PENDING",
+            message:
+              `This transfer is '${r.currentStatus}', not a stuck pending transfer. Only a pending ` +
+              `transfer can be reconciled this way — anything else goes through the normal refund flow.`,
+          });
+          return;
+        }
+        logSecurityEvent("transfer_resolved_externally", {
+          userId: r.userId,
+          endpoint: "/api/admin/transfers/:id/resolve-refunded-elsewhere",
+          severity: "high",
+          details: `Admin ${adminId} marked transfer ${id} failed/refunded-elsewhere (record only, no money moved). Previous status: ${r.previousStatus}. Reason: ${reason}`,
+        });
+        await logComplianceAudit({
+          actorId: adminId,
+          actionType: "MANUAL_OVERRIDE",
+          provider: "SYSTEM",
+          payload: {
+            action: "TRANSFER_RESOLVED_REFUNDED_ELSEWHERE",
+            transferId: id,
+            subjectUserId: r.userId,
+            previousStatus: r.previousStatus,
+            newStatus: "failed",
+            newRefundStatus: "REFUNDED",
+            moneyMoved: false,
+            reason,
+          },
+          severity: "WARNING",
+        });
+        await auditLog(req, "TRANSFER_RESOLVED_REFUNDED_ELSEWHERE", "transfer", String(id), {
+          previousStatus: r.previousStatus,
+          newStatus: "failed",
+          refundStatus: "REFUNDED",
+          moneyMoved: false,
+          reason,
+        });
+        res.json({ success: true, moneyMoved: false, message: "Transfer marked failed and refunded elsewhere. No money was moved." });
+      } catch (e: any) {
+        internalError(res, e, "Failed to resolve transfer");
+      }
+    },
+  );
+
   // --- Profile Update Route ---
   // All users: can always update phone.
   // Name/email: only allowed if admin has granted allowNameEdit=true (one-time unlock).
