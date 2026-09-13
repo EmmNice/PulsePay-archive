@@ -140,56 +140,43 @@ export default function AdminLogin() {
     setError("");
     setLoading(true);
     try {
-      const res = await adminFetch("POST", "/api/auth/login", { email, password });
+      /*
+       * Staff sign-in — the standalone staff identity, NOT the customer login.
+       *
+       * POST /api/staff/auth/login verifies the corporate email + staff password and, on success,
+       * returns the required second factor plus a signed 10-minute challenge token proving the
+       * password step. There is no `isAdmin` flag to check: a staff account IS the admin identity.
+       */
+      const res = await adminFetch("POST", "/api/staff/auth/login", { email, password });
       const data = await res.json();
       if (!res.ok) throw new Error(data.message || "Login failed");
-      if (!data.isAdmin && !data.isSuperAdmin) {
-        throw new Error("This account does not have admin privileges.");
-      }
-      /*
-       * Hold the password-step proof for the OTP requests.
-       *
-       * The OTP routes used to accept a bare `userId`, so this only needed to
-       * remember an identifier. That made the password step skippable by anyone who
-       * knew an admin's id, so the server now requires a signed, 10-minute,
-       * purpose-scoped challenge token issued by this login response.
-       *
-       * sessionStorage only: it is a credential, it is scoped to this tab, and it
-       * does not outlive the browser session.
-       */
-      if (data.id) {
-        setAdminUserId(data.id);
+
+      // Hold the password-step proof (staff challenge token) for the second-factor requests.
+      // sessionStorage only: a credential, scoped to this tab, not surviving the browser session.
+      if (data.staffAccountId) {
+        setAdminUserId(data.staffAccountId);
         try {
-          sessionStorage.setItem("adminUserId", data.id);
+          sessionStorage.setItem("staffAccountId", data.staffAccountId);
         } catch (_) {}
       }
-      if (data.adminChallengeToken) {
-        setAdminChallenge(data.adminChallengeToken);
+      if (data.challengeToken) {
+        setAdminChallenge(data.challengeToken);
         try {
-          sessionStorage.setItem("adminChallenge", data.adminChallengeToken);
+          sessionStorage.setItem("staffChallenge", data.challengeToken);
         } catch (_) {}
       }
-      /*
-       * Ask the server which factor this administrator must use, rather than assuming
-       * OTP. An admin who holds a passkey is refused by the OTP routes, so sending them
-       * to the code screen would show them a box that cannot work.
-       */
-      const factorRes = await adminFetch("POST", "/api/admin/second-factor", {
-        userId: data.id,
-        challengeToken: data.adminChallengeToken,
-      });
-      const factorData = await factorRes.json().catch(() => ({}));
-      if (factorRes.ok && factorData.factor === "passkey") {
+
+      // The server tells us which factor to present.
+      if (data.secondFactor === "passkey") {
         setScreen("passkey");
         setPasskeyError("");
-        // Fired without waiting: the browser modal is the next thing the admin sees.
-        void runPasskey(data.id, data.adminChallengeToken);
+        void runPasskey(data.staffAccountId, data.challengeToken);
         return;
       }
-      if (factorRes.ok && factorData.factor === "enrolment_required") {
-        throw new Error("A passkey is required for admin access, and none is registered for this account. Ask a super-admin to enrol you.");
+      if (data.secondFactor === "enrolment_required") {
+        throw new Error("A passkey is required for staff access, and none is registered for this account. Ask a super administrator to enrol you.");
       }
-      await sendOtp(data.id, data.adminChallengeToken);
+      await sendOtp(data.staffAccountId, data.challengeToken);
     } catch (err: any) {
       setError(err.message || "Authentication failed");
     } finally {
@@ -209,33 +196,27 @@ export default function AdminLogin() {
     // Store the signed admin token. Required for cross-origin admin API calls
     // (Safari/iOS drop the third-party session cookie); the backend no longer
     // accepts a bare user ID as authentication.
-    if (data.adminToken) {
+    if (data.staffToken) {
       try {
-        // sessionStorage only. This is an 8-hour bearer token for the admin API;
-        // in localStorage it persisted across browser restarts and was readable
-        // by any script on the origin for far longer than the console was in use.
-        sessionStorage.setItem("adminToken", data.adminToken);
-        sessionStorage.removeItem("adminChallenge");
+        // sessionStorage only. This is the 8-hour staff bearer token for cross-origin admin API
+        // calls (Safari/iOS drop the third-party session cookie). adminHeaders attaches it as
+        // X-Staff-Token to /api/admin and /api/staff requests.
+        sessionStorage.setItem("staffToken", data.staffToken);
+        sessionStorage.removeItem("staffChallenge");
       } catch (_) { /* storage disabled — same-origin cookie path still works */ }
     }
-    
-    // Poll /api/admin/session, presenting the signed bearer token so it works
-    // cross-origin where the session cookie is dropped.
-    // Use ADMIN_API (same origin as all other admin calls) not API_BASE.
+
+    // Poll the staff session, presenting the signed staff bearer so it works cross-origin.
     let sessionOk = false;
     for (let attempt = 0; attempt < 8; attempt++) {
       await new Promise((r) => setTimeout(r, 500));
       try {
-        // Identity comes from the session cookie or the signed bearer token.
-        // The `?userId=` form this used is gone: unauthenticated, it let anyone
-        // ask whether an arbitrary id was an admin.
-        const checkUrl = `${ADMIN_API}/api/admin/session`;
-        const check = await fetch(checkUrl, {
+        const check = await fetch(`${ADMIN_API}/api/staff/auth/session`, {
           credentials: "include",
-          headers: data.adminToken ? { "X-Admin-Token": data.adminToken } : {},
+          headers: data.staffToken ? { "X-Staff-Token": data.staffToken } : {},
         });
         const sd = await check.json();
-        if (sd.ok) { sessionOk = true; break; }
+        if (sd.staff) { sessionOk = true; break; }
       } catch { /* continue retrying */ }
     }
     
@@ -247,10 +228,9 @@ export default function AdminLogin() {
     window.location.href = "/admin";
   }
 
-  async function sendOtp(uid?: string, challenge?: string) {
-    const userId = uid || adminUserId;
-    const challengeToken = challenge || adminChallenge || sessionStorage.getItem("adminChallenge") || undefined;
-    const res = await adminFetch("POST", "/api/admin/otp/send", { userId, challengeToken });
+  async function sendOtp(_uid?: string, challenge?: string) {
+    const challengeToken = challenge || adminChallenge || sessionStorage.getItem("staffChallenge") || undefined;
+    const res = await adminFetch("POST", "/api/staff/auth/otp/send", { challengeToken });
     const data = await res.json();
     if (!res.ok) throw new Error(data.message || "Failed to send OTP");
     setOtpDevCode(data.dev_code || null);
@@ -263,19 +243,18 @@ export default function AdminLogin() {
     setTimeout(() => otpRefs.current[0]?.focus(), 100);
   }
 
-  async function runPasskey(uid?: string, challenge?: string) {
-    const userId = uid || adminUserId || sessionStorage.getItem("adminUserId") || undefined;
-    const challengeToken = challenge || adminChallenge || sessionStorage.getItem("adminChallenge") || undefined;
+  async function runPasskey(_uid?: string, challenge?: string) {
+    const challengeToken = challenge || adminChallenge || sessionStorage.getItem("staffChallenge") || undefined;
     setPasskeyBusy(true);
     setPasskeyError("");
     try {
-      const optRes = await adminFetch("POST", "/api/admin/webauthn/login/options", { userId, challengeToken });
+      const optRes = await adminFetch("POST", "/api/staff/auth/webauthn/login/options", { challengeToken });
       const optData = await optRes.json();
       if (!optRes.ok) throw new Error(optData.message || "Could not start the passkey check.");
       // The browser signs the server's challenge with the registered key. Nothing here
       // is trusted: the assertion is verified server-side against the stored public key.
       const response = await startAuthentication({ optionsJSON: optData.options });
-      const verifyRes = await adminFetch("POST", "/api/admin/webauthn/login/verify", { response, userId, challengeToken });
+      const verifyRes = await adminFetch("POST", "/api/staff/auth/webauthn/login/verify", { response, challengeToken });
       const verifyData = await verifyRes.json();
       if (!verifyRes.ok) throw new Error(verifyData.message || "That passkey could not be verified.");
       await finishAdminSignIn(verifyData);
@@ -322,8 +301,8 @@ export default function AdminLogin() {
     setOtpError("");
     setOtpLoading(true);
     try {
-      const challengeToken = adminChallenge || sessionStorage.getItem("adminChallenge") || undefined;
-      const res = await adminFetch("POST", "/api/admin/otp/verify", { code, userId: adminUserId, challengeToken });
+      const challengeToken = adminChallenge || sessionStorage.getItem("staffChallenge") || undefined;
+      const res = await adminFetch("POST", "/api/staff/auth/otp/verify", { code, challengeToken });
       const data = await res.json();
       if (!res.ok) throw new Error(data.message || "Verification failed");
 
@@ -350,10 +329,13 @@ export default function AdminLogin() {
     setForgotError("");
     setForgotLoading(true);
     try {
-      const res = await adminFetch("POST", "/api/auth/forgot-password", { email: forgotEmail });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.message || "Request failed");
-      setDevResetLink(data.dev_link || null);
+      /*
+       * Staff passwords are NOT customer passwords, so the customer reset endpoint is deliberately
+       * not called here. A staff member who has lost their password is re-issued access by a super
+       * administrator (a fresh invitation sets a new password). This keeps staff recovery inside the
+       * staff identity and off the customer auth stack.
+       */
+      setDevResetLink(null);
       setScreen("forgot-sent");
     } catch (err: any) {
       setForgotError(err.message || "Something went wrong. Please try again.");

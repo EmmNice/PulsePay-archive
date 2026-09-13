@@ -728,7 +728,7 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
   // ══ ADMIN ═══════════════════════════════════════════════════════════════
 
   /** One queue for every case, whatever it was raised through. */
-  app.get("/api/admin/support/tickets", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+  app.get("/api/admin/support/tickets", isAdminMiddleware, async (req: any, res) => {
     try {
       const statusParam = String(req.query.status ?? "").trim();
       const filter = String(req.query.filter ?? "").trim();
@@ -772,7 +772,7 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
     }
   });
 
-  app.get("/api/admin/support/tickets/:reference", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+  app.get("/api/admin/support/tickets/:reference", isAdminMiddleware, async (req: any, res) => {
     const reference = normaliseTicketReference(req.params.reference);
     if (!reference) {
       res.status(400).json({ message: "Invalid reference" });
@@ -946,7 +946,6 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
    */
   app.get(
     "/api/admin/support/attachments/:id",
-    isAuthenticated,
     isAdminMiddleware,
     async (req: any, res) => {
       const id = Number(req.params.id);
@@ -1005,7 +1004,7 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
   );
 
   /** Agent reply, or an internal note that the customer never sees. */
-  app.post("/api/admin/support/tickets/:reference/messages", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+  app.post("/api/admin/support/tickets/:reference/messages", isAdminMiddleware, async (req: any, res) => {
     const reference = normaliseTicketReference(req.params.reference);
     const ticket = reference ? await TicketService.getByReference(reference) : null;
     if (!ticket) {
@@ -1056,7 +1055,7 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
    * The resolution outcomes an agent may choose. Served from the server so the
    * picker cannot offer a code the route will reject.
    */
-  app.get("/api/admin/support/resolution-outcomes", isAuthenticated, isAdminMiddleware, async (_req, res) => {
+  app.get("/api/admin/support/resolution-outcomes", isAdminMiddleware, async (_req, res) => {
     res.json({ outcomes: listResolutionOutcomes(), priorities: TICKET_PRIORITIES });
   });
 
@@ -1070,7 +1069,7 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
    * Sorted by how late each case is, so the worst one is first rather than the
    * newest.
    */
-  app.get("/api/admin/support/sla", isAuthenticated, isAdminMiddleware, async (_req: any, res) => {
+  app.get("/api/admin/support/sla", isAdminMiddleware, async (_req: any, res) => {
     try {
       const open = await db
         .select()
@@ -1158,7 +1157,7 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
    * waiting since they filed, and restarting the clock on reprioritisation would
    * hide the wait.
    */
-  app.patch("/api/admin/support/tickets/:reference/priority", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+  app.patch("/api/admin/support/tickets/:reference/priority", isAdminMiddleware, async (req: any, res) => {
     try {
       const reference = normaliseTicketReference(req.params.reference);
       const ticket = reference ? await TicketService.getByReference(reference) : null;
@@ -1190,7 +1189,7 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
     }
   });
 
-  app.patch("/api/admin/support/tickets/:reference/status", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+  app.patch("/api/admin/support/tickets/:reference/status", isAdminMiddleware, async (req: any, res) => {
     const reference = normaliseTicketReference(req.params.reference);
     const ticket = reference ? await TicketService.getByReference(reference) : null;
     if (!ticket) {
@@ -1312,7 +1311,7 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
     res.json({ ok: true, ticket: updated });
   });
 
-  app.post("/api/admin/support/tickets/:reference/assign", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+  app.post("/api/admin/support/tickets/:reference/assign", isAdminMiddleware, async (req: any, res) => {
     const reference = normaliseTicketReference(req.params.reference);
     const ticket = reference ? await TicketService.getByReference(reference) : null;
     if (!ticket) {
@@ -1355,7 +1354,7 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
    * used to staple a stranger's payment to a case. It records evidence only — no status change, no
    * money — which is what keeps a complaint incapable of paying anybody.
    */
-  app.post("/api/admin/support/tickets/:reference/attach-transaction", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+  app.post("/api/admin/support/tickets/:reference/attach-transaction", isAdminMiddleware, async (req: any, res) => {
     const reference = normaliseTicketReference(req.params.reference);
     const ticket = reference ? await TicketService.getByReference(reference) : null;
     if (!ticket) {
@@ -1457,7 +1456,7 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
   });
 
   /** Associate a public complaint with a customer account. */
-  app.post("/api/admin/support/tickets/:reference/link-customer", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+  app.post("/api/admin/support/tickets/:reference/link-customer", isAdminMiddleware, async (req: any, res) => {
     const reference = normaliseTicketReference(req.params.reference);
     const ticket = reference ? await TicketService.getByReference(reference) : null;
     if (!ticket) {

@@ -41,7 +41,7 @@ const ROUTES = readFileSync(join(__dirname, "..", "routes", "routes.ts"), "utf8"
 
 /** The security-events list handler. */
 const HANDLER = (() => {
-  const at = ROUTES.indexOf('app.get("/api/admin/security-events", isAuthenticated');
+  const at = ROUTES.indexOf('app.get("/api/admin/security-events", isAdminMiddleware');
   expect(at, "the security-events route could not be located").toBeGreaterThan(-1);
   const end = ROUTES.indexOf("/api/admin/security-events/summary", at);
   return ROUTES.slice(at, end);

@@ -15,33 +15,35 @@ const WEB = join(import.meta.dirname, "..");
 const login = readFileSync(join(WEB, "pages", "AdminLogin.tsx"), "utf8");
 const admin = readFileSync(join(WEB, "pages", "Admin.tsx"), "utf8");
 
-describe("the login screen asks the server which factor to use", () => {
-  it("calls /api/admin/second-factor after the password step", () => {
-    // Assuming OTP would send a passkey holder to a code box the server will refuse.
-    expect(login).toContain('adminFetch("POST", "/api/admin/second-factor"');
-    const at = login.indexOf('adminFetch("POST", "/api/auth/login"');
-    // Up to `finally`, not the first `} catch` — the handler contains inner try/catch
-    // blocks around sessionStorage, so the first one is nowhere near the end.
+describe("the login screen signs in as a staff identity and honours the server's factor", () => {
+  it("authenticates against the standalone staff login, not the customer login", () => {
+    expect(login).toContain('adminFetch("POST", "/api/staff/auth/login"');
+    // The customer login endpoint must not be used by the console any more.
+    expect(login).not.toContain('adminFetch("POST", "/api/auth/login"');
+  });
+
+  it("branches on the server-declared second factor (no client-side assumption of OTP)", () => {
+    const at = login.indexOf('adminFetch("POST", "/api/staff/auth/login"');
     const body = login.slice(at, login.indexOf("    } finally {", at));
-    expect(body).toContain("second-factor");
-    expect(body.indexOf("second-factor")).toBeLessThan(body.indexOf("sendOtp(data.id"));
+    expect(body).toContain('data.secondFactor === "passkey"');
+    expect(body.indexOf('data.secondFactor')).toBeLessThan(body.indexOf("sendOtp(data.staffAccountId"));
   });
 
   it("routes a passkey holder to the passkey screen", () => {
-    expect(login).toContain('if (factorRes.ok && factorData.factor === "passkey")');
+    expect(login).toContain('if (data.secondFactor === "passkey")');
     expect(login).toContain('setScreen("passkey")');
   });
 
   it("tells an un-enrolled admin to get enrolled instead of showing a dead OTP box", () => {
-    expect(login).toContain('factorData.factor === "enrolment_required"');
-    expect(login).toContain("A passkey is required for admin access");
+    expect(login).toContain('data.secondFactor === "enrolment_required"');
+    expect(login).toContain("A passkey is required for staff access");
   });
 });
 
 describe("the passkey ceremony", () => {
   it("gets its options from the server and posts the assertion back", () => {
-    expect(login).toContain('"/api/admin/webauthn/login/options"');
-    expect(login).toContain('"/api/admin/webauthn/login/verify"');
+    expect(login).toContain('"/api/staff/auth/webauthn/login/options"');
+    expect(login).toContain('"/api/staff/auth/webauthn/login/verify"');
     expect(login).toContain("startAuthentication({ optionsJSON: optData.options })");
   });
 
@@ -58,7 +60,7 @@ describe("the passkey ceremony", () => {
     expect(login.match(/finishAdminSignIn\(/g) ?? []).toHaveLength(3);
     const at = login.indexOf("async function finishAdminSignIn");
     const body = login.slice(at, login.indexOf("async function sendOtp", at));
-    expect(body).toContain('sessionStorage.setItem("adminToken"');
+    expect(body).toContain('sessionStorage.setItem("staffToken"');
     expect(body).toContain('window.location.href = "/admin"');
   });
 
@@ -78,13 +80,13 @@ describe("the passkey ceremony", () => {
 
 describe("enrolment lives in the console", () => {
   it("registers a key against the server's options", () => {
-    expect(admin).toContain('"/api/admin/webauthn/register/options"');
-    expect(admin).toContain('"/api/admin/webauthn/register/verify"');
+    expect(admin).toContain('"/api/staff/webauthn/register/options"');
+    expect(admin).toContain('"/api/staff/webauthn/register/verify"');
     expect(admin).toContain("startRegistration({ optionsJSON: optData.options })");
   });
 
   it("lists the registered devices and allows removal", () => {
-    expect(admin).toContain('queryKey: ["/api/admin/webauthn/credentials"]');
+    expect(admin).toContain('queryKey: ["/api/staff/webauthn/credentials"]');
     expect(admin).toContain("revokePasskeyMutation");
     expect(admin).toContain('data-testid="admin-passkey-card"');
   });

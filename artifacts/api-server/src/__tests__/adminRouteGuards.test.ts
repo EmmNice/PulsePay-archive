@@ -127,17 +127,21 @@ describe("every admin route is guarded, individually", () => {
     ).toEqual([]);
   });
 
-  it("also requires authentication, not admin-ness alone", () => {
+  it("carries NO customer isAuthenticated gate — the console authenticates as staff", () => {
     /*
-     * `isAdminMiddleware` reads `req.session.userId`, so without `isAuthenticated` in front of it
-     * an anonymous request has no session to read and the behaviour depends on the guard failing
-     * closed. Requiring both makes it explicit rather than incidental.
+     * The cutover to the standalone staff identity removed the customer `isAuthenticated` gate from
+     * every admin route: `isAdminMiddleware` now authenticates a STAFF session (via the bridge), and
+     * a staff-only account has no customer `req.session.userId` at all. Leaving `isAuthenticated` in
+     * front would REJECT staff before the staff gate ran. So the invariant flipped: an admin route
+     * carrying the customer gate is now the bug.
      */
-    const unauthenticated = REGISTRATIONS.filter(
-      (r) => !PRE_AUTH_ADMIN_ROUTES.has(r.path) && !r.middleware.includes("isAuthenticated"),
-    ).map((r) => r.path);
-    expect(unauthenticated, `admin routes missing isAuthenticated:\n  ${unauthenticated.join("\n  ")}`)
-      .toEqual([]);
+    const stillCustomerAuthed = REGISTRATIONS.filter((r) => r.middleware.includes("isAuthenticated")).map(
+      (r) => r.path,
+    );
+    expect(
+      stillCustomerAuthed,
+      `these admin routes still mount the customer isAuthenticated gate, which blocks staff:\n  ${stillCustomerAuthed.join("\n  ")}`,
+    ).toEqual([]);
   });
 
   it("every pre-auth admin endpoint is rate-limited or IP-checked instead", () => {

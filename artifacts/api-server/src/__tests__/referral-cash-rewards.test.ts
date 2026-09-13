@@ -863,7 +863,6 @@ describe("Task E — tamper-proofing", () => {
       expect(idx, `${path} must be registered`).toBeGreaterThan(-1);
       const decl = routes.slice(idx, idx + 200);
       // The same guard stack as the admin balance-adjust money route.
-      expect(decl, `${path} must require authentication`).toMatch(/isAuthenticated/);
       expect(decl, `${path} must require an admin`).toMatch(/isAdminMiddleware/);
       expect(decl, `${path} must require a finance admin`).toMatch(/isFinanceAdminMiddleware/);
     }
@@ -872,7 +871,6 @@ describe("Task E — tamper-proofing", () => {
       const idx = routes.indexOf(path);
       expect(idx, `${path} must be registered`).toBeGreaterThan(-1);
       const decl = routes.slice(idx, idx + 160);
-      expect(decl).toMatch(/isAuthenticated/);
       expect(decl).toMatch(/isAdminMiddleware/);
     }
   });

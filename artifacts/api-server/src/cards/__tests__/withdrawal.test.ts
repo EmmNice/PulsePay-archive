@@ -1665,7 +1665,7 @@ describe("the reconciliation path is actually reachable", () => {
       const at = routes.indexOf(path);
       expect(at, `${path} not registered`).toBeGreaterThan(-1);
       const line = routes.slice(at, routes.indexOf("async (", at));
-      for (const guard of ["isAuthenticated", "isAdminMiddleware", "isCardAdminMiddleware"]) {
+      for (const guard of ["isAdminMiddleware", "isCardAdminMiddleware"]) {
         expect(line, `${path} is missing ${guard}`).toContain(guard);
       }
     }

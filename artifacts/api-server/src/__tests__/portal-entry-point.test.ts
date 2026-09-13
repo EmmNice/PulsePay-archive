@@ -217,7 +217,7 @@ describe("the two applications are selected by import, not by branching", () => 
   it("keeps the admin session probe on the configured API base", () => {
     // Hardcoding it meant a preview deployment asked PRODUCTION whether the visitor
     // was an admin, and answered its own guard from another environment's session.
-    expect(adminApp).toContain("`${API_BASE}/api/admin/session`");
+    expect(adminApp).toContain("`${API_BASE}/api/staff/auth/session`");
     expect(adminApp).not.toContain('"https://pulsepay.com.ng/api/admin/session"');
   });
 

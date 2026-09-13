@@ -179,14 +179,15 @@ describe("the admin bearer token is not left lying around in the browser", () =>
      * storage read out of the customer artifact entirely rather than merely out of its
      * execution path.
      */
+    // The console now carries the STAFF bearer (X-Staff-Token), stored in sessionStorage only.
     const headers = webRead("lib/adminHeaders.admin.ts");
-    expect(headers).not.toContain('localStorage.getItem("adminToken")');
-    expect(headers).toContain('sessionStorage.getItem("adminToken")');
+    expect(headers).not.toContain('localStorage.getItem("staffToken")');
+    expect(headers).toContain('sessionStorage.getItem("staffToken")');
 
-    // And the customer stand-in must not read any token at all.
+    // And the customer stand-in must not read any staff token at all.
     const stub = webRead("lib/adminHeaders.customer.ts");
-    expect(stub).not.toContain("adminToken");
-    expect(stub).not.toContain("X-Admin-Token");
+    expect(stub).not.toContain("staffToken");
+    expect(stub).not.toContain("X-Staff-Token");
   });
 
   it("stops sending X-User-ID, which the backend does not accept as identity", () => {

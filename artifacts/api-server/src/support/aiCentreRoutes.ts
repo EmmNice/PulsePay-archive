@@ -266,7 +266,6 @@ export function registerSupportAiRoutes(app: Express, deps: Deps): void {
 
   app.get(
     "/api/admin/support/handoffs",
-    isAuthenticated,
     isAdminMiddleware,
     async (req: any, res) => {
       try {
@@ -303,7 +302,6 @@ export function registerSupportAiRoutes(app: Express, deps: Deps): void {
    */
   app.post(
     "/api/admin/support/handoffs/:reference/claim",
-    isAuthenticated,
     isAdminMiddleware,
     async (req: any, res) => {
       try {
@@ -332,7 +330,6 @@ export function registerSupportAiRoutes(app: Express, deps: Deps): void {
 
   app.post(
     "/api/admin/support/handoffs/:reference/resolve",
-    isAuthenticated,
     isAdminMiddleware,
     async (req: any, res) => {
       try {
@@ -375,7 +372,6 @@ export function registerSupportAiRoutes(app: Express, deps: Deps): void {
    */
   app.get(
     "/api/admin/support/lookup",
-    isAuthenticated,
     isAdminMiddleware,
     async (req: any, res) => {
       try {
@@ -437,7 +433,7 @@ export function registerSupportAiRoutes(app: Express, deps: Deps): void {
   // Admin: training the assistant
   // ══════════════════════════════════════════════════════════════════════════
 
-  app.get("/api/admin/support/kb", isAuthenticated, isAdminMiddleware, async (_req: any, res) => {
+  app.get("/api/admin/support/kb", isAdminMiddleware, async (_req: any, res) => {
     try {
       const { rows } = await pool.query(
         `SELECT * FROM support_kb_entries ORDER BY is_active DESC, priority DESC, id ASC LIMIT 500`,
@@ -449,7 +445,7 @@ export function registerSupportAiRoutes(app: Express, deps: Deps): void {
     }
   });
 
-  app.post("/api/admin/support/kb", isAuthenticated, isAdminMiddleware, async (req: any, res) => {
+  app.post("/api/admin/support/kb", isAdminMiddleware, async (req: any, res) => {
     try {
       const question = cap(req.body?.question, 500);
       const answer = cap(req.body?.answer, 4000);
@@ -492,7 +488,6 @@ export function registerSupportAiRoutes(app: Express, deps: Deps): void {
 
   app.patch(
     "/api/admin/support/kb/:id",
-    isAuthenticated,
     isAdminMiddleware,
     async (req: any, res) => {
       try {
@@ -546,7 +541,6 @@ export function registerSupportAiRoutes(app: Express, deps: Deps): void {
    */
   app.delete(
     "/api/admin/support/kb/:id",
-    isAuthenticated,
     isAdminMiddleware,
     async (req: any, res) => {
       try {
@@ -579,7 +573,6 @@ export function registerSupportAiRoutes(app: Express, deps: Deps): void {
    */
   app.post(
     "/api/admin/support/kb/preview",
-    isAuthenticated,
     isAdminMiddleware,
     async (req: any, res) => {
       try {

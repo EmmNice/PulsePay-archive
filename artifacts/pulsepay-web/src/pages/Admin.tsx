@@ -3000,9 +3000,9 @@ export default function Admin() {
    * once every administrator holds one.
    */
   const { data: passkeyData, refetch: refetchPasskeys } = useQuery<{ credentials: any[]; secondFactor: string; enforcementOn: boolean }>({
-    queryKey: ["/api/admin/webauthn/credentials"],
+    queryKey: ["/api/staff/webauthn/credentials"],
     queryFn: async () => {
-      const res = await fetch(`${API_BASE}/api/admin/webauthn/credentials`, { credentials: "include" });
+      const res = await fetch(`${API_BASE}/api/staff/webauthn/credentials`, { credentials: "include" });
       if (!res.ok) throw new Error("Failed to load passkeys");
       return res.json();
     },
@@ -3014,11 +3014,11 @@ export default function Admin() {
   const enrolPasskey = async () => {
     setPasskeyBusy(true);
     try {
-      const optRes = await apiRequest("POST", "/api/admin/webauthn/register/options", {});
+      const optRes = await apiRequest("POST", "/api/staff/webauthn/register/options", {});
       const optData = await optRes.json();
       if (!optRes.ok) throw new Error(optData.message || "Could not start enrolment.");
       const response = await startRegistration({ optionsJSON: optData.options });
-      const verifyRes = await apiRequest("POST", "/api/admin/webauthn/register/verify", {
+      const verifyRes = await apiRequest("POST", "/api/staff/webauthn/register/verify", {
         response,
         deviceLabel: passkeyLabel || undefined,
       });
@@ -3043,7 +3043,7 @@ export default function Admin() {
 
   const revokePasskeyMutation = useMutation({
     mutationFn: async (id: number) => {
-      const res = await apiRequest("DELETE", `/api/admin/webauthn/credentials/${id}`);
+      const res = await apiRequest("DELETE", `/api/staff/webauthn/credentials/${id}`);
       if (!res.ok) { const e = await res.json().catch(() => ({})); throw new Error(e.message || "Failed"); }
       return res.json();
     },

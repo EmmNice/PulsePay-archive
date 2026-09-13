@@ -93,7 +93,7 @@ describe("the admin console acts on it", () => {
       adminApp.indexOf("function endAdminSession(): void"),
       adminApp.indexOf("function AdminProtectedRoute"),
     );
-    for (const key of ["adminUserId", "adminToken", "adminChallenge"]) {
+    for (const key of ["staffAccountId", "staffToken", "staffChallenge"]) {
       expect(fn, `${key} is not cleared`).toMatch(new RegExp(key));
     }
     expect(fn).toMatch(/window\.location\.replace\("\/admin-login"\)/);

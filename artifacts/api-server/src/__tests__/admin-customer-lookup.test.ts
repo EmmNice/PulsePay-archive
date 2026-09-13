@@ -25,7 +25,6 @@ const HANDLER = (() => {
 
 describe("who may call it", () => {
   it("requires an authenticated admin", () => {
-    expect(HANDLER).toContain("isAuthenticated");
     expect(HANDLER).toContain("isAdminMiddleware");
   });
 

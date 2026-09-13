@@ -128,10 +128,13 @@ function AdminRouteFallback() {
  */
 function endAdminSession(): void {
   try {
+    sessionStorage.removeItem("staffAccountId");
+    sessionStorage.removeItem("staffToken");
+    sessionStorage.removeItem("staffChallenge");
+    // Pre-cutover copies, for anyone upgrading from an older build.
     sessionStorage.removeItem("adminUserId");
     sessionStorage.removeItem("adminToken");
     sessionStorage.removeItem("adminChallenge");
-    // Pre-hardening copies, for anyone upgrading from an older build.
     localStorage.removeItem("adminUserId");
     localStorage.removeItem("adminToken");
   } catch {
@@ -152,14 +155,14 @@ function AdminProtectedRoute({ component: Component }: { component: React.Compon
      * The bearer token is sent because the console is cross-origin to the API, where
      * Safari blocks the third-party cookie. It is an HMAC the server signed.
      */
-    const adminToken = sessionStorage.getItem("adminToken") || "";
-    fetch(`${API_BASE}/api/admin/session`, {
+    const staffToken = sessionStorage.getItem("staffToken") || "";
+    fetch(`${API_BASE}/api/staff/auth/session`, {
       credentials: "include",
-      headers: adminToken ? { "X-Admin-Token": adminToken } : {},
+      headers: staffToken ? { "X-Staff-Token": staffToken } : {},
     })
       .then((r) => r.json())
       .then((data) => {
-        if (!cancelled) setAdminState(data.ok ? "ok" : "denied");
+        if (!cancelled) setAdminState(data.staff ? "ok" : "denied");
       })
       .catch(() => {
         if (!cancelled) setAdminState("denied");

@@ -94,8 +94,8 @@ describe("staff session cookie", () => {
     if (!res.ok) expect(res.reason).toBe("user_agent_changed");
   });
 
-  it("is scoped to the staff API path only", () => {
-    expect(STAFF_SESSION_PATH).toBe("/api/staff");
+  it("is scoped to the API surface (covers /api/staff and the /api/admin console), not the whole site", () => {
+    expect(STAFF_SESSION_PATH).toBe("/api");
   });
 });
 

@@ -103,15 +103,18 @@ describe("the admin idle timeout is reachable", () => {
 
   it("keeps no admin activity on the customer session at all", () => {
     /*
-     * `adminLastActivity` and `adminOtpVerified` were fields on the SAME session as
-     * the customer's, which is why admin capability travelled with every consumer
-     * request. Both are gone. The idle stamp now lives inside the signed
-     * pulse_admin_session cookie — scoped to Path=/api/admin, so a consumer route
-     * never receives it, and signed, so the client cannot extend it.
+     * `adminLastActivity` and `adminOtpVerified` were fields on the SAME session as the customer's,
+     * which is why admin capability travelled with every consumer request. Both are gone.
+     *
+     * After the staff cutover the admin gate no longer touches any customer session at all: it
+     * delegates to `authenticateStaffAdmin`, whose idle stamp lives inside the signed
+     * pulse_staff_session cookie (advanced via touchStaffSessionCookie in staffAdminBridge.ts),
+     * scoped to /api and signed so the client cannot extend it.
      */
     expect(routes).not.toContain("adminLastActivity = Date.now()");
     expect(routes).not.toContain("adminOtpVerified = true");
-    expect(routes).toContain("touchAdminSessionCookie(res, claim)");
+    // The base admin gate authenticates the staff identity rather than a customer session.
+    expect(routes).toContain("authenticateStaffAdmin(req, res)");
   });
 });
 
