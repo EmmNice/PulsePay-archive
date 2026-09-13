@@ -2410,7 +2410,9 @@ export async function registerRoutes(
        * than exceptional. See bindMoneyInFlight.
        */
       await bindMoneyInFlight(req, `bill.electricity:tx=${transaction.id}`);
-      const [u] = await db.select({ email: users.email, firstName: users.firstName }).from(users).where(eq(users.id, userId));
+      /* `phone` for the same reason as cable: 9PSB requires a valid NGN number and the meter id is
+         not one. See the note on the cable route. */
+      const [u] = await db.select({ email: users.email, firstName: users.firstName, phone: users.phone }).from(users).where(eq(users.id, userId));
       const delivery = await bills.deliverBill({
         kind: "electricity",
         transactionId: transaction.id,
@@ -2422,6 +2424,7 @@ export async function registerRoutes(
         refundNote: `Refund: electricity (${input.disco}) for meter ${input.meterNumber} failed`,
         needsValidation: true,
         emailAddress: u?.email || undefined,
+        phoneNumber: u?.phone || undefined,
         userId,
       });
       if (delivery.status === "refunded") {
@@ -4472,7 +4475,12 @@ export async function registerRoutes(
       const { transaction, wallet: updatedWallet } = await storage.debitWallet(wallet.id, cableTotal, desc, "cable", { enforceLimitsForUserId: userId });
       // Debited — a retry past this point would charge twice. See bindMoneyInFlight.
       await bindMoneyInFlight(req, `bill.cable:tx=${transaction.id}`);
-      const [u] = await db.select({ email: users.email, firstName: users.firstName }).from(users).where(eq(users.id, userId));
+      /*
+       * `phone` is selected because 9PSB's bills payment REQUIRES a valid Nigerian number and this
+       * route never sent one. `psb-bills` fell back to the smartcard id, which 9PSB rejected with
+       * `400 — phone number must be valid NGN phone number`, refunding every cable purchase.
+       */
+      const [u] = await db.select({ email: users.email, firstName: users.firstName, phone: users.phone }).from(users).where(eq(users.id, userId));
       const delivery = await bills.deliverBill({
         kind: "cable",
         transactionId: transaction.id,
@@ -4508,6 +4516,7 @@ export async function registerRoutes(
         refundNote: `Refund: ${input.provider} for IUC ${input.smartcardNumber} failed`,
         needsValidation: true,
         emailAddress: u?.email || undefined,
+        phoneNumber: u?.phone || undefined,
         userId,
       });
       if (delivery.status === "refunded") {
