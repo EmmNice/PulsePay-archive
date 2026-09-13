@@ -1,1 +1,0 @@
-- [PulsePay migration notes](pulsepay-migration.md) — key decisions from porting the app into pnpm workspace structure
