@@ -49,6 +49,7 @@ import { getBillerCatalogue, slugifyPlanName } from "../billerCatalogue.js";
  * actually publishes rather than against the primary's idea of it. Read-only here.
  */
 import { getVtpassVariations, serviceIdFor } from "../billers/vtpassCatalogue.js";
+import { declaredProviderEnvironment } from "../payment/config/providerEnvironment.js";
 import { legacyMappingSummary } from "./legacyBridge.js";
 import { resolveStorefront } from "./resolve.js";
 import * as repo from "./repository.js";
@@ -518,6 +519,17 @@ export function registerBillCatalogueAdminRoutes(app: Express, gates: BillCatalo
         })),
         /** Null when the provider could not be reached — distinct from "it offers nothing". */
         providerAvailable: providerCatalogue !== null,
+        /*
+         * WHICH environment these provider prices came from.
+         *
+         * Every figure on this screen is read live from a provider at request time, and on a sandbox
+         * the figures can be years out of date — VTpass's sandbox prices DStv Compact at ₦7,900, a
+         * price DStv last charged some time ago. An operator setting a customer price against those
+         * numbers needs to know they are not today's, and the screen cannot tell them if the server
+         * does not say. Reported rather than inferred from a hostname, so it matches what the
+         * provider chain actually does.
+         */
+        providerEnvironment: declaredProviderEnvironment(),
       });
     } catch (err) {
       internalError(res, err);

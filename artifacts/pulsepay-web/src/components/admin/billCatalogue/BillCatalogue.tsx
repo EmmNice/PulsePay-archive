@@ -141,7 +141,19 @@ interface ProviderPackage {
 const naira = (n: number | null) =>
   n === null ? "—" : `₦${n.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
-/** The retail price as a number, or null when unpriced. The column is `numeric`, so it arrives a string. */
+/**
+ * What to call each provider on screen.
+ *
+ * `psb` is the internal key; nobody outside the codebase calls them that. Naming them properly is
+ * the difference between a row an operator can read and one they have to decode.
+ */
+const PROVIDER_NAMES: Record<string, string> = {
+  psb: "9PSB",
+  vtpass: "VTpass",
+  flutterwave: "Flutterwave",
+};
+
+/** The price as a number, or null when unpriced. The column is `numeric`, so it arrives a string. */
 const retailOf = (p: ProductRow): number | null => {
   if (p.retailAmount === null) return null;
   const n = Number.parseFloat(p.retailAmount);
@@ -309,8 +321,8 @@ export function BillCatalogue() {
         <div>
           <h2 className="text-lg font-semibold text-admin-content-foreground">Bill catalogue</h2>
           <p className="text-xs text-admin-muted-foreground">
-            What customers see, and what they pay. The retail price is PulsePay's; the cost shown
-            beside it is the provider's. A package with no retail price is not on sale.
+            What customers see, and what they pay. You set the price; each provider's own price is
+            shown beside it so you can see what you keep. No price means not on sale.
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -730,11 +742,11 @@ function RetailPriceEditor({
   if (!open) {
     return (
       <button
-        className="mt-1 text-[11px] font-medium text-primary underline"
+        className="text-[11px] font-medium text-primary underline"
         onClick={() => { setValue(current === null ? "" : String(current)); setOpen(true); }}
         data-testid={`set-retail-${publicId}`}
       >
-        {current === null ? "Set retail price" : "Change retail price"}
+        {current === null ? "Set price" : "Change"}
       </button>
     );
   }
@@ -749,8 +761,8 @@ function RetailPriceEditor({
         inputMode="decimal"
         value={value}
         onChange={(e) => setValue(e.target.value.replace(/[^\d.]/g, ""))}
-        placeholder="Retail price in naira"
-        className="w-40 rounded-md border border-border bg-background px-2 py-1 text-xs"
+        placeholder="What the customer pays, in naira"
+        className="w-52 rounded-md border border-border bg-background px-2 py-1 text-xs"
         data-testid={`retail-input-${publicId}`}
       />
       <button
@@ -762,7 +774,7 @@ function RetailPriceEditor({
           onSave(
             productId,
             { retailAmount: next },
-            next === null ? "Retail price cleared — the package is no longer on sale." : "Retail price updated.",
+            next === null ? "Price removed — this package is no longer on sale." : "Price saved.",
           );
           setOpen(false);
         }}
@@ -794,7 +806,7 @@ function ProductPanel({
   mapping,
 }: {
   biller: BillerRow;
-  query: { isPending: boolean; error: unknown; refetch: () => unknown; data?: { providerPackages: ProviderPackage[]; providerAvailable: boolean } };
+  query: { isPending: boolean; error: unknown; refetch: () => unknown; data?: { providerPackages: ProviderPackage[]; providerAvailable: boolean; providerEnvironment?: "sandbox" | "live" } };
   products: ProductRow[];
   billerMappings: MappingRow[];
   onMove: (index: number, delta: number) => void;
@@ -811,15 +823,30 @@ function ProductPanel({
   const [provider, setProvider] = useState("psb");
   const providerPackages = query.data?.providerPackages ?? [];
   const providerAvailable = query.data?.providerAvailable ?? false;
+  const providerEnvironment = query.data?.providerEnvironment ?? null;
 
   return (
     <div>
       <h3 className="text-sm font-semibold text-admin-content-foreground">{biller.displayName} packages</h3>
       <p className="mb-3 text-xs text-admin-muted-foreground">
         {products.length === 0
-          ? "Nothing configured yet. A provider's package is not on sale until you adopt it here and give it a retail price."
-          : "Only these are offered. The RETAIL price is PulsePay's and is what the customer pays; the cost is the provider's. A package with no retail price is not on sale."}
+          ? "Nothing here yet. Add a package below, give it a price, and link it to 9PSB and VTpass — then customers can buy it."
+          : "These are the packages you sell. You set what the customer pays; each provider's own price is shown beneath it. A package with no price is not on sale."}
       </p>
+
+      {/*
+        WHERE these provider prices came from.
+        Sandbox catalogues can be years stale — VTpass's sandbox still prices DStv Compact at ₦7,900 —
+        so an operator setting a customer price against them has to know the figures are not today's.
+        Saying nothing is how a sandbox number becomes a live price.
+      */}
+      {providerEnvironment === "sandbox" && (
+        <p className="mb-3 rounded-lg border border-amber-500/40 bg-amber-500/5 p-2 text-xs text-admin-content-foreground">
+          <strong>These are SANDBOX prices.</strong> Each provider's price below is read from their
+          test system right now, and test prices are often out of date. Treat them as a shape to
+          check, not as what the package really costs today.
+        </p>
+      )}
 
       {!providerAvailable && (
         <p className="mb-3 rounded-lg border border-amber-500/40 bg-amber-500/5 p-2 text-xs text-admin-content-foreground">
@@ -852,87 +879,100 @@ function ProductPanel({
                         {p.withdrawn && <span className="ml-1 text-destructive">· withdrawn by the provider</span>}
                       </p>
                       {/*
-                        Retail, cost and margin together. Three separate facts that were previously
-                        one ambiguous "price": what the CUSTOMER pays (ours), what the vend COSTS us
-                        (theirs), and the difference. Shown on one line so a mispriced product is
-                        obvious rather than something an operator has to work out.
+                        ── ONE PRICE BLOCK, IN PLAIN WORDS ────────────────────
+                        This was three competing vocabularies — "retail", "cost", "margin" — plus a
+                        separate provider-identity panel underneath, and it read as jargon. Reported
+                        as "it really looks confusing".
+                        Now: what the CUSTOMER pays, then one line per provider saying what THEY
+                        charge us and what is left over. Same facts, named the way somebody pricing a
+                        product would say them out loud.
                       */}
-                      <p className="mt-1 text-[11px]">
-                        <span className="text-admin-muted-foreground">Retail </span>
-                        <span className={retailOf(p) === null ? "font-semibold text-destructive" : "font-semibold text-admin-content-foreground"}>
-                          {retailOf(p) === null ? "not set" : naira(retailOf(p))}
-                        </span>
-                        <span className="text-admin-muted-foreground"> · cost {naira(p.providerAmount)}</span>
-                        {p.margin !== null && (
-                          <span className={p.margin < 0 ? "text-destructive" : "text-emerald-600"}>
-                            {" "}· margin {naira(p.margin)}
+                      <div className="mt-2 space-y-1">
+                        <div className="flex items-center gap-2">
+                          <span className="text-[11px] text-admin-muted-foreground">Customer pays</span>
+                          <span className={retailOf(p) === null ? "text-sm font-semibold text-destructive" : "text-sm font-semibold text-admin-content-foreground"}>
+                            {retailOf(p) === null ? "no price yet" : naira(retailOf(p))}
                           </span>
+                          <RetailPriceEditor
+                            productId={p.id}
+                            current={retailOf(p)}
+                            publicId={p.publicId}
+                            onSave={onPatch}
+                          />
+                        </div>
+
+                        {!p.purchasable && (
+                          <p className="text-[11px] font-medium text-destructive" data-testid={`product-unpriced-${p.publicId}`}>
+                            Not on sale. Give it a price and customers can buy it.
+                          </p>
                         )}
-                      </p>
-                      {!p.purchasable && (
-                        <p className="mt-1 text-[11px] font-medium text-destructive" data-testid={`product-unpriced-${p.publicId}`}>
-                          Not on sale — set a retail price to make it purchasable.
-                        </p>
-                      )}
-                      {p.margin !== null && p.margin < 0 && (
-                        <p className="mt-1 text-[11px] font-medium text-destructive">
-                          Retail is below this provider's cost. A fallback will refuse to vend it.
-                        </p>
-                      )}
-                      <RetailPriceEditor
-                        productId={p.id}
-                        current={retailOf(p)}
-                        publicId={p.publicId}
-                        onSave={onPatch}
-                      />
+
+                        {/*
+                          Every mapped provider, with ITS price. The question "how do I see 9PSB's
+                          price and VTpass's price" had no answer before: the row showed only the
+                          primary's figure, and the other lived in a separate panel below.
+                        */}
+                        {p.providerIdentities.length > 0 ? (
+                          <ul className="space-y-0.5" data-testid={`provider-prices-${p.publicId}`}>
+                            {p.providerIdentities.map((id) => {
+                              const keep = retailOf(p) !== null && id.providerCost !== null
+                                ? retailOf(p)! - id.providerCost
+                                : null;
+                              return (
+                                <li key={`${id.provider}-${id.providerProductCode}`} className="text-[11px]">
+                                  <span className="font-semibold uppercase text-admin-content-foreground">
+                                    {PROVIDER_NAMES[id.provider] ?? id.provider}
+                                  </span>
+                                  {!id.found ? (
+                                    <span className="ml-1 font-medium text-destructive">
+                                      does not sell this code — it cannot vend or be priced
+                                    </span>
+                                  ) : (
+                                    <>
+                                      <span className="text-admin-muted-foreground"> charges us </span>
+                                      <span className="text-admin-content-foreground">{naira(id.providerCost)}</span>
+                                      {keep !== null && (
+                                        <span className={keep < 0 ? "font-medium text-destructive" : "text-emerald-600"}>
+                                          {keep < 0
+                                            ? `  ·  ₦${Math.abs(keep).toLocaleString("en-NG", { minimumFractionDigits: 2 })} LOSS — it will refuse to sell`
+                                            : `  ·  you keep ${naira(keep)}`}
+                                        </span>
+                                      )}
+                                      <span className="ml-1 font-mono text-admin-muted-foreground">{id.providerProductCode}</span>
+                                      {id.providerName && (
+                                        <span className="text-admin-muted-foreground"> · “{id.providerName}”</span>
+                                      )}
+                                    </>
+                                  )}
+                                </li>
+                              );
+                            })}
+                          </ul>
+                        ) : (
+                          <p className="text-[11px] font-medium text-amber-500">
+                            No provider linked yet — nobody can fulfil this. Link it below.
+                          </p>
+                        )}
+
+                        {/* Both providers are needed: one to sell it, one to cover the first. */}
+                        {p.providerIdentities.length > 0 && !p.mappedProviders.includes("vtpass") && (
+                          <p className="text-[11px] text-amber-500">
+                            No VTpass backup — if 9PSB cannot sell it, the purchase fails.
+                          </p>
+                        )}
+                        {p.providerIdentities.length > 0 && !p.mappedProviders.includes("psb") && (
+                          <p className="text-[11px] text-amber-500">
+                            No 9PSB link — your main provider cannot sell this.
+                          </p>
+                        )}
+                      </div>
 
                       {/*
-                        ── VERIFY THE MAPPING BY HAND ──────────────────────────
-                        Each provider's own label, code and cost for what we have mapped. Two
-                        similarly named packages are never assumed identical — this is the evidence
-                        an operator checks before trusting a mapping, and the only cross-provider
-                        check available now that the retail price is independent of both.
+                        The separate "verify each provider" panel that used to sit here is gone: its
+                        contents — each provider's own name, code and price — are now part of the one
+                        price block above, where an operator is already looking. Two panels saying
+                        overlapping things about the same product is what made this screen confusing.
                       */}
-                      {p.providerIdentities.length > 0 && (
-                        <div className="mt-2 rounded-lg border border-border/60 bg-muted/30 p-2" data-testid={`identities-${p.publicId}`}>
-                          <p className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-admin-muted-foreground">
-                            Verify each provider sells the same package
-                          </p>
-                          <ul className="space-y-1">
-                            {p.providerIdentities.map((id) => (
-                              <li key={`${id.provider}-${id.providerProductCode}`} className="text-[11px]">
-                                <span className="font-semibold uppercase text-admin-content-foreground">{id.provider}</span>
-                                <span className="text-admin-muted-foreground"> · </span>
-                                <span className="font-mono">{id.providerProductCode ?? "no code"}</span>
-                                {id.found ? (
-                                  <>
-                                    <span className="text-admin-muted-foreground"> · </span>
-                                    <span className="text-admin-content-foreground">{id.providerName ?? "unnamed"}</span>
-                                    <span className="text-admin-muted-foreground"> · costs {naira(id.providerCost)}</span>
-                                    {retailOf(p) !== null && id.providerCost !== null && id.providerCost > retailOf(p)! && (
-                                      <span className="ml-1 font-medium text-destructive">above retail — will not vend</span>
-                                    )}
-                                  </>
-                                ) : (
-                                  <span className="ml-1 font-medium text-destructive">
-                                    not in this provider's catalogue — cannot be vended or costed
-                                  </span>
-                                )}
-                              </li>
-                            ))}
-                          </ul>
-                          {!p.mappedProviders.includes("vtpass") && (
-                            <p className="mt-1 text-[11px] text-amber-500">
-                              No VTpass mapping — this package cannot fall back if 9PSB refuses it.
-                            </p>
-                          )}
-                          {!p.mappedProviders.includes("psb") && (
-                            <p className="mt-1 text-[11px] text-amber-500">
-                              No 9PSB mapping — the primary provider cannot vend this package.
-                            </p>
-                          )}
-                        </div>
-                      )}
                       {active.length === 0 ? (
                         <p className="mt-1 text-[11px] text-amber-500">No provider mapping</p>
                       ) : (
