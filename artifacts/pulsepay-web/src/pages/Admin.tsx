@@ -3043,6 +3043,8 @@ export default function Admin() {
       }
   >(null);
   const askConfirm = (cfg: NonNullable<typeof deskConfirm>) => setDeskConfirm(cfg);
+  // Audit reason for the account-level card freeze/unfreeze control (min 5 chars, server-enforced).
+  const [cardFreezeReason, setCardFreezeReason] = useState("");
   const [restrictionReason, setRestrictionReason] = useState("");
   const [showEditProfile, setShowEditProfile] = useState(false);
   const [editFirstName, setEditFirstName] = useState("");
@@ -3065,6 +3067,24 @@ export default function Admin() {
     queryFn: async () => {
       const r = await fetch(`${API_BASE}/api/admin/users/${selectedUserId}/details`, { credentials: "include" });
       if (!r.ok) throw new Error(`Failed to load user details (${r.status})`);
+      return r.json();
+    },
+    enabled: !!selectedUserId,
+  });
+
+  /*
+   * The customer's virtual cards, for the Card Access control on the Security tab.
+   *
+   * Cards are NOT part of the /details payload (they are card-admin scoped and fetched
+   * separately), so this is its own query. It gives the desk the current freeze state —
+   * how many cards exist, how many are frozen, and how many were frozen by an admin — so
+   * the operator can see what a freeze/unfreeze will actually touch before acting.
+   */
+  const { data: userCards, refetch: refetchUserCards } = useQuery<any[]>({
+    queryKey: ["/api/admin/users", selectedUserId, "cards"],
+    queryFn: async () => {
+      const r = await fetch(`${API_BASE}/api/admin/users/${selectedUserId}/cards`, { credentials: "include" });
+      if (!r.ok) throw new Error(`Failed to load cards (${r.status})`);
       return r.json();
     },
     enabled: !!selectedUserId,
@@ -3380,6 +3400,43 @@ export default function Admin() {
       toast({ title: "Device binding cleared", description: "User will complete enhanced verification on next login." });
     },
     onError: (e: any) => toast({ title: "Error", description: e.message || "Failed to clear device binding.", variant: "destructive" }),
+  });
+
+  const freezeCardsMutation = useMutation({
+    mutationFn: async ({ userId, reason }: { userId: string; reason: string }) => {
+      const res = await apiRequest("POST", `/api/admin/users/${userId}/freeze-cards`, { reason });
+      return res.json();
+    },
+    onSuccess: (body: any) => {
+      refetchUserDetail();
+      refetchUserCards();
+      queryClient.invalidateQueries({ queryKey: ["/api/admin/users"] });
+      setCardFreezeReason("");
+      const awaiting = body?.cardsAwaitingIssuerConfirmation ?? 0;
+      toast({
+        title: "Cards frozen",
+        description: `${body?.cardsFrozen ?? 0} card(s) frozen at the issuer${awaiting ? `, ${awaiting} awaiting issuer confirmation (auto-retry scheduled)` : ""}.`,
+      });
+    },
+    onError: (e: any) => toast({ title: "Error", description: e.message || "Failed to freeze cards.", variant: "destructive" }),
+  });
+
+  const unfreezeCardsMutation = useMutation({
+    mutationFn: async ({ userId, reason }: { userId: string; reason: string }) => {
+      const res = await apiRequest("POST", `/api/admin/users/${userId}/unfreeze-cards`, { reason });
+      return res.json();
+    },
+    onSuccess: (body: any) => {
+      refetchUserDetail();
+      refetchUserCards();
+      queryClient.invalidateQueries({ queryKey: ["/api/admin/users"] });
+      setCardFreezeReason("");
+      toast({
+        title: "Cards unfrozen",
+        description: `${body?.cardsUnfrozen ?? 0} admin-frozen card(s) unfrozen. Any fraud, PND or device hold was left in place.`,
+      });
+    },
+    onError: (e: any) => toast({ title: "Error", description: e.message || "Failed to unfreeze cards.", variant: "destructive" }),
   });
 
   const kycOverrideMutation = useMutation({
@@ -4460,6 +4517,74 @@ export default function Admin() {
                                 <Smartphone className="w-3.5 h-3.5 mr-1" />
                                 {clearDeviceMutation.isPending ? "Clearing..." : "Clear Device Binding"}
                               </Button>
+                            </div>
+                          )}
+
+                          {/* Card Access — freeze/unfreeze all of the customer's cards via the
+                              enforced issuer-confirmed lifecycle, not a decorative flag. */}
+                          {custTab === "security" && userDetail.user?.id !== SUPER_ADMIN_ID && (
+                            <div className="border-t border-border/50 pt-4 space-y-2">
+                              <p className="text-xs font-bold text-muted-foreground uppercase tracking-wide">Card Access</p>
+                              {(() => {
+                                const cards = userCards ?? [];
+                                const total = cards.length;
+                                const frozen = cards.filter((c: any) => c.status === "frozen").length;
+                                const adminFrozen = cards.filter((c: any) => c.status === "frozen" && c.freezeReason === "ADMIN_RISK").length;
+                                const freezable = cards.filter((c: any) => c.status === "active" || c.status === "unfreeze_pending").length;
+                                if (total === 0) {
+                                  return <p className="text-xs text-muted-foreground">This customer has no cards.</p>;
+                                }
+                                return (
+                                  <>
+                                    <p className="text-xs text-muted-foreground">
+                                      {total} card{total === 1 ? "" : "s"} · {freezable} active · {frozen} frozen{adminFrozen ? ` (${adminFrozen} by an admin)` : ""}.
+                                    </p>
+                                    <p className="text-[11px] text-muted-foreground leading-relaxed">
+                                      Freezing blocks every active card at the issuer. Unfreeze lifts <strong className="text-foreground">only</strong> cards an admin froze — a fraud, PND or device hold stays in place.
+                                    </p>
+                                    <Input
+                                      placeholder="Audit reason (required, min 5 chars)..."
+                                      value={cardFreezeReason}
+                                      onChange={(e) => setCardFreezeReason(e.target.value)}
+                                      className="text-sm"
+                                      data-testid="admin-card-freeze-reason"
+                                    />
+                                    <div className="flex gap-2">
+                                      <Button
+                                        variant="destructive"
+                                        size="sm"
+                                        className="flex-1"
+                                        disabled={cardFreezeReason.trim().length < 5 || freezable === 0 || freezeCardsMutation.isPending}
+                                        onClick={() => askConfirm({
+                                          title: "Freeze all cards?",
+                                          description: "Every active card this customer holds will be blocked at the issuer immediately. Incoming deposits are unaffected.",
+                                          confirmLabel: "Freeze cards",
+                                          tone: "destructive",
+                                          run: () => freezeCardsMutation.mutate({ userId: userDetail.user.id, reason: cardFreezeReason }),
+                                        })}
+                                        data-testid="admin-freeze-cards-btn"
+                                      >
+                                        <Lock className="w-3.5 h-3.5 mr-1" /> {freezeCardsMutation.isPending ? "Freezing..." : "Freeze cards"}
+                                      </Button>
+                                      <Button
+                                        variant="outline"
+                                        size="sm"
+                                        className="flex-1"
+                                        disabled={cardFreezeReason.trim().length < 5 || adminFrozen === 0 || unfreezeCardsMutation.isPending}
+                                        onClick={() => askConfirm({
+                                          title: "Unfreeze admin-frozen cards?",
+                                          description: "Lifts only the cards an admin froze. Cards frozen for fraud, PND, device compromise or by the customer will stay frozen.",
+                                          confirmLabel: "Unfreeze cards",
+                                          run: () => unfreezeCardsMutation.mutate({ userId: userDetail.user.id, reason: cardFreezeReason }),
+                                        })}
+                                        data-testid="admin-unfreeze-cards-btn"
+                                      >
+                                        <Undo2 className="w-3.5 h-3.5 mr-1" /> {unfreezeCardsMutation.isPending ? "Unfreezing..." : "Unfreeze"}
+                                      </Button>
+                                    </div>
+                                  </>
+                                );
+                              })()}
                             </div>
                           )}
 
