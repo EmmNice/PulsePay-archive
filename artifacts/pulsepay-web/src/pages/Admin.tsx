@@ -3022,6 +3022,27 @@ export default function Admin() {
    * Customer 360 render the same record read-only and never see these tabs.
    */
   const [custTab, setCustTab] = useState<"profile-kyc" | "financial" | "security" | "features">("profile-kyc");
+  /*
+   * A single confirm gate for the control desk's direct actions.
+   *
+   * Every button here changes a real customer's account — grant name edit, override a KYC
+   * tier, force a PIN reset, clear a device binding, re-enable services. They used to fire
+   * on the first click, so a mis-tap on the wrong customer's record took effect with nothing
+   * to catch it. Rather than a bespoke dialog per button, one gate holds the action to run
+   * and the warning to show; `askConfirm` opens it and `ConfirmDialog` renders it. Cancel is
+   * the default-focused, safe path.
+   */
+  const [deskConfirm, setDeskConfirm] = useState<
+    | null
+    | {
+        title: string;
+        description: ReactNode;
+        confirmLabel?: string;
+        tone?: "default" | "destructive";
+        run: () => void;
+      }
+  >(null);
+  const askConfirm = (cfg: NonNullable<typeof deskConfirm>) => setDeskConfirm(cfg);
   const [restrictionReason, setRestrictionReason] = useState("");
   const [showEditProfile, setShowEditProfile] = useState(false);
   const [editFirstName, setEditFirstName] = useState("");
@@ -3954,6 +3975,69 @@ export default function Admin() {
                           )}
                         </div>
 
+                        {/*
+                          Reveal masked contact details — mounted here, beside its trigger, so it
+                          works from every place this record renders (Users, Customer 360 and the
+                          Account Controls desk). It previously lived only in the Users tab body, so
+                          the button did nothing on the other two screens.
+
+                          A step-up, not a mere confirmation: the phone and account number are masked
+                          by the SERVER on every admin read, and this asks for the administrator's own
+                          password because the session is the thing most likely to be lying.
+                        */}
+                        <AlertDialog open={showRevealDialog} onOpenChange={(open) => { if (!open) { setShowRevealDialog(false); setRevealPassword(""); } }}>
+                          <AlertDialogContent>
+                            <AlertDialogHeader>
+                              <AlertDialogTitle>Reveal full contact details?</AlertDialogTitle>
+                              <AlertDialogDescription>
+                                This customer's phone number and account number are masked by default.
+                                Revealing them is recorded against your admin account, with the time and
+                                your IP address. Enter your own password to continue.
+                              </AlertDialogDescription>
+                            </AlertDialogHeader>
+                            <div className="space-y-3">
+                              <Input
+                                type="password"
+                                autoComplete="current-password"
+                                placeholder="Your admin password"
+                                value={revealPassword}
+                                onChange={(e) => setRevealPassword(e.target.value)}
+                                data-testid="input-reveal-password"
+                              />
+                              <Input
+                                placeholder="Reason (optional, e.g. case #1234)"
+                                value={revealReason}
+                                onChange={(e) => setRevealReason(e.target.value)}
+                                data-testid="input-reveal-reason"
+                              />
+                            </div>
+                            <div className="flex gap-3 justify-end">
+                              <AlertDialogCancel asChild>
+                                <Button variant="outline" size="sm">Cancel</Button>
+                              </AlertDialogCancel>
+                              <Button
+                                size="sm"
+                                disabled={!revealPassword || revealContactMutation.isPending}
+                                onClick={() => revealContactMutation.mutate()}
+                                data-testid="button-confirm-reveal"
+                              >
+                                {revealContactMutation.isPending ? "Checking…" : "Reveal"}
+                              </Button>
+                            </div>
+                          </AlertDialogContent>
+                        </AlertDialog>
+
+                        {/* The shared confirm gate for this desk's direct actions. */}
+                        <ConfirmDialog
+                          open={deskConfirm !== null}
+                          onOpenChange={(open) => { if (!open) setDeskConfirm(null); }}
+                          title={deskConfirm?.title ?? ""}
+                          description={deskConfirm?.description ?? ""}
+                          confirmLabel={deskConfirm?.confirmLabel ?? "Confirm"}
+                          tone={deskConfirm?.tone ?? "default"}
+                          onConfirm={() => { deskConfirm?.run(); setDeskConfirm(null); }}
+                        />
+
                         {/* Control-desk tab bar — one class of action per surface. */}
                         {withControls && (
                           <div className="border-t border-border/50 pt-3">
@@ -4007,7 +4091,13 @@ export default function Admin() {
                                     size="sm"
                                     variant="outline"
                                     className="w-full border-red-200 text-red-600 hover:bg-red-50 dark:border-red-800 dark:text-red-400 dark:hover:bg-red-950/30"
-                                    onClick={() => unlockNameEditMutation.mutate({ userId: userDetail.user.id, allow: false })}
+                                    onClick={() => askConfirm({
+                                      title: "Revoke name-edit permission?",
+                                      description: "The customer will no longer be able to change their own name until you grant it again.",
+                                      confirmLabel: "Revoke",
+                                      tone: "destructive",
+                                      run: () => unlockNameEditMutation.mutate({ userId: userDetail.user.id, allow: false }),
+                                    })}
                                     disabled={unlockNameEditMutation.isPending}
                                     data-testid="admin-revoke-name-edit"
                                   >
@@ -4019,7 +4109,12 @@ export default function Admin() {
                                   size="sm"
                                   variant="outline"
                                   className="w-full border-primary/30 text-primary hover:bg-primary/5"
-                                  onClick={() => unlockNameEditMutation.mutate({ userId: userDetail.user.id, allow: true })}
+                                  onClick={() => askConfirm({
+                                    title: "Allow name edit?",
+                                    description: "The customer will be able to change their name once. The permission auto-revokes after they save.",
+                                    confirmLabel: "Allow",
+                                    run: () => unlockNameEditMutation.mutate({ userId: userDetail.user.id, allow: true }),
+                                  })}
                                   disabled={unlockNameEditMutation.isPending}
                                   data-testid="admin-unlock-name-edit"
                                 >
@@ -4158,7 +4253,12 @@ export default function Admin() {
                                   <Button variant="destructive" size="sm" className="w-full" onClick={handleSuspendClick} disabled={suspendReason.trim().length < 8 || suspendMutation.isPending} data-testid="admin-suspend-btn"><Ban className="w-3.5 h-3.5 mr-1" /> {suspendMutation.isPending ? "Suspending..." : "Suspend"}</Button>
                                 </div>
                               ) : (
-                                <Button size="sm" className="w-full" onClick={() => suspendMutation.mutate({ userId: userDetail.user.id, suspend: false })} disabled={suspendMutation.isPending} data-testid="admin-unsuspend-btn"><Undo2 className="w-3.5 h-3.5 mr-1" /> {suspendMutation.isPending ? "Reinstating..." : "Reinstate"}</Button>
+                                <Button size="sm" className="w-full" onClick={() => askConfirm({
+                                  title: "Reinstate this account?",
+                                  description: "The customer will be able to sign in and transact again.",
+                                  confirmLabel: "Reinstate",
+                                  run: () => suspendMutation.mutate({ userId: userDetail.user.id, suspend: false }),
+                                })} disabled={suspendMutation.isPending} data-testid="admin-unsuspend-btn"><Undo2 className="w-3.5 h-3.5 mr-1" /> {suspendMutation.isPending ? "Reinstating..." : "Reinstate"}</Button>
                               )}
 
                               {/*
@@ -4185,7 +4285,18 @@ export default function Admin() {
                                       variant="destructive"
                                       size="sm"
                                       className="w-full"
-                                      onClick={() => pndMutation.mutate({ userId: userDetail.user.id, restricted: true, reason: pndReason })}
+                                      onClick={() => askConfirm({
+                                        title: "Apply Post No Debit?",
+                                        description: (
+                                          <>
+                                            This blocks every outgoing payment and freezes the customer's cards immediately. Deposits still arrive but are held in escrow.
+                                            <span className="mt-2 block rounded bg-muted/60 p-2 text-xs"><strong>Reason:</strong> {pndReason}</span>
+                                          </>
+                                        ),
+                                        confirmLabel: "Apply PND",
+                                        tone: "destructive",
+                                        run: () => pndMutation.mutate({ userId: userDetail.user.id, restricted: true, reason: pndReason }),
+                                      })}
                                       disabled={pndReason.trim().length < 8 || pndMutation.isPending}
                                       data-testid="admin-pnd-apply-btn"
                                     >
@@ -4212,7 +4323,17 @@ export default function Admin() {
                                     <Button
                                       size="sm"
                                       className="w-full"
-                                      onClick={() => pndMutation.mutate({ userId: userDetail.user.id, restricted: false, reason: pndReason })}
+                                      onClick={() => askConfirm({
+                                        title: "Lift Post No Debit?",
+                                        description: (
+                                          <>
+                                            Outgoing payments and cards will be restored for this customer. This requires approval from a second compliance admin.
+                                            <span className="mt-2 block rounded bg-muted/60 p-2 text-xs"><strong>Reason:</strong> {pndReason}</span>
+                                          </>
+                                        ),
+                                        confirmLabel: "Lift PND",
+                                        run: () => pndMutation.mutate({ userId: userDetail.user.id, restricted: false, reason: pndReason }),
+                                      })}
                                       disabled={pndReason.trim().length < 8 || pndMutation.isPending}
                                       data-testid="admin-pnd-lift-btn"
                                     >
@@ -4265,7 +4386,13 @@ export default function Admin() {
                               ) : (
                                 <p className="text-xs text-amber-600 dark:text-amber-400">⚠ User has no Transfer PIN set.</p>
                               )}
-                              <Button size="sm" variant="outline" className="w-full border-blue-300 text-blue-700 hover:bg-blue-50 dark:text-blue-400 dark:border-blue-700 dark:hover:bg-blue-950/30" onClick={() => triggerPinResetMutation.mutate({ userId: userDetail.user.id })} disabled={triggerPinResetMutation.isPending} data-testid="admin-trigger-pin-reset-btn">
+                              <Button size="sm" variant="outline" className="w-full border-blue-300 text-blue-700 hover:bg-blue-50 dark:text-blue-400 dark:border-blue-700 dark:hover:bg-blue-950/30" onClick={() => askConfirm({
+                                title: "Reset transaction PIN?",
+                                description: "The customer's current transfer PIN is cleared and they must set a new one before their next transaction.",
+                                confirmLabel: "Reset PIN",
+                                tone: "destructive",
+                                run: () => triggerPinResetMutation.mutate({ userId: userDetail.user.id }),
+                              })} disabled={triggerPinResetMutation.isPending} data-testid="admin-trigger-pin-reset-btn">
                                 <KeyRound className="w-3.5 h-3.5 mr-1" /> {triggerPinResetMutation.isPending ? "Resetting..." : "Reset Transaction PIN"}
                               </Button>
                             </div>
@@ -4276,12 +4403,22 @@ export default function Admin() {
                             <div className="border-t border-border/50 pt-4 space-y-2">
                               <p className="text-xs font-bold text-muted-foreground uppercase tracking-wide">Security Locks</p>
                               {(userDetail.user?.isManuallyLocked || (userDetail.user?.accountLockedUntil && new Date(userDetail.user.accountLockedUntil) > new Date())) && (
-                                <Button size="sm" variant="outline" className="w-full border-orange-300 text-orange-700 hover:bg-orange-50 dark:text-orange-400 dark:border-orange-700 dark:hover:bg-orange-950/30" onClick={() => unblockMutation.mutate({ userId: userDetail.user.id })} disabled={unblockMutation.isPending} data-testid="admin-unblock-btn">
+                                <Button size="sm" variant="outline" className="w-full border-orange-300 text-orange-700 hover:bg-orange-50 dark:text-orange-400 dark:border-orange-700 dark:hover:bg-orange-950/30" onClick={() => askConfirm({
+                                  title: "Unlock account (PIN)?",
+                                  description: "Clears the PIN lockout so the customer can attempt their transaction PIN again.",
+                                  confirmLabel: "Unlock",
+                                  run: () => unblockMutation.mutate({ userId: userDetail.user.id }),
+                                })} disabled={unblockMutation.isPending} data-testid="admin-unblock-btn">
                                   <ShieldCheck className="w-3.5 h-3.5 mr-1" /> {unblockMutation.isPending ? "Unlocking..." : "Unlock Account (PIN)"}
                                 </Button>
                               )}
                               {userDetail.user?.isLoginBlocked && (
-                                <Button size="sm" variant="outline" className="w-full border-orange-300 text-orange-700 hover:bg-orange-50 dark:text-orange-400 dark:border-orange-700 dark:hover:bg-orange-950/30" onClick={() => unlockLoginMutation.mutate({ userId: userDetail.user.id })} disabled={unlockLoginMutation.isPending} data-testid="admin-unlock-login-btn">
+                                <Button size="sm" variant="outline" className="w-full border-orange-300 text-orange-700 hover:bg-orange-50 dark:text-orange-400 dark:border-orange-700 dark:hover:bg-orange-950/30" onClick={() => askConfirm({
+                                  title: "Unlock login?",
+                                  description: "Clears the login block so the customer can sign in again.",
+                                  confirmLabel: "Unlock",
+                                  run: () => unlockLoginMutation.mutate({ userId: userDetail.user.id }),
+                                })} disabled={unlockLoginMutation.isPending} data-testid="admin-unlock-login-btn">
                                   <RotateCcw className="w-3.5 h-3.5 mr-1" /> {unlockLoginMutation.isPending ? "Unlocking..." : "Unlock Login"}
                                 </Button>
                               )}
@@ -4310,7 +4447,13 @@ export default function Admin() {
                                 size="sm"
                                 variant="outline"
                                 className="w-full border-amber-300 text-amber-700 hover:bg-amber-50 dark:text-amber-400 dark:border-amber-700 dark:hover:bg-amber-950/30"
-                                onClick={() => clearDeviceMutation.mutate({ userId: userDetail.user.id })}
+                                onClick={() => askConfirm({
+                                  title: "Clear device binding?",
+                                  description: "The customer will be able to bind a new device on next login and will complete enhanced MFA. A ₦20,000/day limit applies for 24 hours after re-binding (CBN).",
+                                  confirmLabel: "Clear binding",
+                                  tone: "destructive",
+                                  run: () => clearDeviceMutation.mutate({ userId: userDetail.user.id }),
+                                })}
                                 disabled={clearDeviceMutation.isPending}
                                 data-testid="admin-clear-device-btn"
                               >
@@ -4328,7 +4471,16 @@ export default function Admin() {
                               {([0, 1, 2, 3] as const).map((tier) => (
                                 <button
                                   key={tier}
-                                  onClick={() => kycOverrideMutation.mutate({ userId: userDetail.user.id, tier })}
+                                  onClick={() => {
+                                    if ((userDetail.user?.kycTier ?? 0) === tier) return;
+                                    askConfirm({
+                                      title: `Override KYC to Tier ${tier}?`,
+                                      description: "This overrides the customer's verified KYC tier and changes their transaction and balance limits immediately. Use only with documented justification.",
+                                      confirmLabel: `Set Tier ${tier}`,
+                                      tone: "destructive",
+                                      run: () => kycOverrideMutation.mutate({ userId: userDetail.user.id, tier }),
+                                    });
+                                  }}
                                   disabled={kycOverrideMutation.isPending}
                                   className={`flex-1 py-1.5 rounded-lg text-xs font-bold transition-colors ${(userDetail.user?.kycTier ?? 0) === tier ? "bg-primary-fill text-primary-foreground" : "bg-muted hover:bg-muted/80 text-foreground"}`}
                                   data-testid={`admin-kyc-tier-${tier}`}
@@ -4358,7 +4510,13 @@ export default function Admin() {
                                       <p className="text-micro text-muted-foreground">{desc}</p>
                                     </div>
                                     <button
-                                      onClick={() => rbacMutation.mutate({ userId: userDetail.user.id, updates: { [key]: !userDetail.user[key] } })}
+                                      onClick={() => askConfirm({
+                                        title: userDetail.user[key] ? `Remove ${label}?` : `Grant ${label}?`,
+                                        description: `${desc}. This changes what this admin can do across the console.`,
+                                        confirmLabel: userDetail.user[key] ? "Remove role" : "Grant role",
+                                        tone: userDetail.user[key] ? "destructive" : "default",
+                                        run: () => rbacMutation.mutate({ userId: userDetail.user.id, updates: { [key]: !userDetail.user[key] } }),
+                                      })}
                                       disabled={rbacMutation.isPending}
                                       className="shrink-0"
                                       data-testid={`rbac-toggle-${key}`}
@@ -4404,7 +4562,12 @@ export default function Admin() {
                                 </label>
                               </div>
                               <Input placeholder="Restriction reason..." value={restrictionReason} onChange={(e) => setRestrictionReason(e.target.value)} className="text-sm mt-3" data-testid="admin-restriction-reason" />
-                              <Button size="sm" className="w-full mt-2" onClick={() => permissionsMutation.mutate({ ...permissions, restrictionReason })} disabled={permissionsMutation.isPending} data-testid="admin-permissions-save">
+                              <Button size="sm" className="w-full mt-2" onClick={() => askConfirm({
+                                title: "Save access permissions?",
+                                description: "This updates which services the customer can use, effective immediately. Any box left unticked is disabled for them.",
+                                confirmLabel: "Save permissions",
+                                run: () => permissionsMutation.mutate({ ...permissions, restrictionReason }),
+                              })} disabled={permissionsMutation.isPending} data-testid="admin-permissions-save">
                                 {permissionsMutation.isPending ? "Saving..." : "Save Permissions"}
                               </Button>
                             </div>
@@ -4912,57 +5075,9 @@ export default function Admin() {
             </div>
 
             {/*
-              Reveal masked contact details.
-
-              A step-up, not a confirmation: the customer's phone and account number are
-              masked by the SERVER on every admin read, and this asks for the
-              administrator's own password because the session is the thing most likely to
-              be lying — an unlocked laptop or a stolen cookie both present a perfectly
-              valid one.
+              The reveal step-up dialog is mounted inside `renderCustomerDetail`, beside its
+              trigger, so it works from every screen that shows the record — not only here.
             */}
-            <AlertDialog open={showRevealDialog} onOpenChange={(open) => { if (!open) { setShowRevealDialog(false); setRevealPassword(""); } }}>
-              <AlertDialogContent>
-                <AlertDialogHeader>
-                  <AlertDialogTitle>Reveal full contact details?</AlertDialogTitle>
-                  <AlertDialogDescription>
-                    This customer's phone number and account number are masked by default.
-                    Revealing them is recorded against your admin account, with the time and
-                    your IP address. Enter your own password to continue.
-                  </AlertDialogDescription>
-                </AlertDialogHeader>
-                <div className="space-y-3">
-                  <Input
-                    type="password"
-                    autoComplete="current-password"
-                    placeholder="Your admin password"
-                    value={revealPassword}
-                    onChange={(e) => setRevealPassword(e.target.value)}
-                    data-testid="input-reveal-password"
-                  />
-                  {/* Optional, and stored on the event — a stated reason is what makes the
-                      trail reviewable rather than just countable. */}
-                  <Input
-                    placeholder="Reason (optional, e.g. case #1234)"
-                    value={revealReason}
-                    onChange={(e) => setRevealReason(e.target.value)}
-                    data-testid="input-reveal-reason"
-                  />
-                </div>
-                <div className="flex gap-3 justify-end">
-                  <AlertDialogCancel asChild>
-                    <Button variant="outline" size="sm">Cancel</Button>
-                  </AlertDialogCancel>
-                  <Button
-                    size="sm"
-                    disabled={!revealPassword || revealContactMutation.isPending}
-                    onClick={() => revealContactMutation.mutate()}
-                    data-testid="button-confirm-reveal"
-                  >
-                    {revealContactMutation.isPending ? "Checking…" : "Reveal"}
-                  </Button>
-                </div>
-              </AlertDialogContent>
-            </AlertDialog>
 
             {selectedUserId ? (
               <div className="space-y-4">
