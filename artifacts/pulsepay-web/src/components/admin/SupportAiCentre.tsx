@@ -511,6 +511,33 @@ function KbTraining() {
       toast({ title: "Could not deactivate", description: e?.message, variant: "destructive" }),
   });
 
+  /**
+   * Put a deactivated answer back into service.
+   *
+   * The panel could take an answer out of service but had no way to put it back: the deactivate
+   * control was the only status control, and the edit form does not carry `is_active`. So an answer
+   * withdrawn to be reviewed could only be restored by someone calling the API by hand, which makes
+   * "review it before customers see it" a workflow nobody can actually complete in the panel.
+   *
+   * It reuses the existing PATCH, which already accepts `isActive` — no new endpoint, and the same
+   * `updated_by` provenance as every other edit.
+   */
+  const reactivate = useMutation({
+    mutationFn: async (id: number) => {
+      const res = await apiRequest("PATCH", `/api/admin/support/kb/${id}`, { isActive: true });
+      return await res.json();
+    },
+    onSuccess: () => {
+      toast({
+        title: "Published",
+        description: "The assistant uses this from the next question onward.",
+      });
+      refresh();
+    },
+    onError: (e: any) =>
+      toast({ title: "Could not publish", description: e?.message, variant: "destructive" }),
+  });
+
   const entries = data?.entries ?? [];
 
   return (
@@ -671,14 +698,25 @@ function KbTraining() {
                   >
                     Edit
                   </Button>
-                  {e.is_active && (
+                  {e.is_active ? (
                     <Button
                       size="sm"
                       variant="ghost"
                       onClick={() => deactivate.mutate(e.id)}
                       data-testid={`btn-kb-deactivate-${e.id}`}
+                      title="Take this answer out of service"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
+                    </Button>
+                  ) : (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => reactivate.mutate(e.id)}
+                      data-testid={`btn-kb-publish-${e.id}`}
+                      title="Put this answer back into service"
+                    >
+                      Publish
                     </Button>
                   )}
                 </div>
