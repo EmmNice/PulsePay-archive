@@ -77,6 +77,7 @@ import {
   type VtpassReply,
 } from "./vtpass.js";
 import {
+  coversCost,
   priceMatches,
   resolveVtpassPackage,
   serviceIdFor,
@@ -508,26 +509,78 @@ async function resolveProductForKind(
   }
 
   // ── Cable ────────────────────────────────────────────────────────────────
-  const mappedValue = map.cable?.[opts.productKey] ?? map.cable?.[opts.productKey.toLowerCase()];
+  /*
+   * ── IDENTITY FIRST, PRICE SECOND ──────────────────────────────────────────
+   *
+   * `opts.itemId` is the provider product code the bill catalogue resolved for THIS provider
+   * (`bill_catalogue_provider_mappings.provider_product_code`). It was already being passed in by
+   * the cable route and 9PSB already honours it — this module declared it and never read it, so a
+   * curated mapping reached 9PSB and was silently ignored here. That is why cable could only ever
+   * be matched by price on the fallback.
+   *
+   * Accepted either fully qualified as `serviceID:variation_code`, or as a bare `variation_code`
+   * which is qualified with the service id derived from our own product key.
+   */
+  const legacyMapped = map.cable?.[opts.productKey] ?? map.cable?.[opts.productKey.toLowerCase()];
+  const curatedCode = (() => {
+    const raw = (opts.itemId ?? "").trim();
+    if (!raw) return legacyMapped;
+    if (raw.includes(":")) return raw;
+    const svc = serviceIdFor("cable", opts.productKey);
+    return svc ? `${svc}:${raw}` : legacyMapped;
+  })();
+
   const pkg = await resolveVtpassPackage({
     kind: "cable",
     productKey: opts.productKey,
     amount: opts.amount,
-    mappedValue,
+    mappedValue: curatedCode,
   });
   if (!pkg) return null;
 
-  if (!priceMatches(opts.amount, pkg.amount)) {
+  if (curatedCode) {
     /*
-     * Loud, and refused. This is the cross-provider price drift the guard exists for, and it is
-     * worth an error rather than a warning: it means the two catalogues disagree about a live
-     * product, which somebody needs to reconcile.
+     * A curated product: WHICH bouquet is already decided, so the remaining question is whether we
+     * collected enough to pay for it. See `coversCost` for why this replaces an equality check here
+     * and only here.
+     */
+    if (!coversCost(opts.amount, pkg.amount)) {
+      console.error(
+        `[VtpassBills] BELOW COST for ${opts.productKey} (tx ${opts.transactionId}): customer was ` +
+          `debited ₦${opts.amount} but VTpass charges ₦${pkg.amount} for "${pkg.name}" ` +
+          `(${pkg.variationCode}). Refusing — vending would cost PulsePay more than it collected. ` +
+          `Reconcile the catalogue prices or map this product to a package we can cover.`,
+      );
+      return null;
+    }
+    /*
+     * Covered, so the vend proceeds — but a large gap is still worth surfacing. It is not a loss
+     * (we are up on the trade), it means the CUSTOMER was charged from the primary provider's
+     * dearer catalogue, which is a refund-liability and pricing question for whoever owns the
+     * catalogue. `recordProviderCost` books the exact margin; this makes it visible in the log at
+     * the moment it happens.
+     */
+    if (opts.amount - pkg.amount > vtpassPriceToleranceNgn()) {
+      console.warn(
+        `[VtpassBills] PRICE GAP for ${opts.productKey} (tx ${opts.transactionId}): collected ` +
+          `₦${opts.amount}, VTpass cost ₦${pkg.amount} — vending the mapped bouquet ` +
+          `"${pkg.name}". Margin ₦${(opts.amount - pkg.amount).toFixed(2)} is recorded against ` +
+          `this transaction. The customer paid the primary provider's price for this package.`,
+      );
+    }
+  } else if (!priceMatches(opts.amount, pkg.amount)) {
+    /*
+     * No curated mapping, so PRICE is what identifies the bouquet — a package costing a different
+     * amount is presumed to be a different package, and buying it would give the customer
+     * something they did not choose. Loud, because it also means the two catalogues disagree about
+     * a live product, which somebody needs to reconcile.
      */
     console.error(
       `[VtpassBills] PRICE MISMATCH for ${opts.productKey} (tx ${opts.transactionId}): customer was ` +
         `debited ₦${opts.amount} but VTpass prices "${pkg.name}" (${pkg.variationCode}) at ` +
         `₦${pkg.amount} (tolerance ₦${vtpassPriceToleranceNgn()}). Refusing to vend a package the ` +
-        `customer did not pay for — leaving it to the next provider.`,
+        `customer did not pay for — map this product to pin the bouquet by code instead. ` +
+        `Leaving it to the next provider.`,
     );
     return null;
   }

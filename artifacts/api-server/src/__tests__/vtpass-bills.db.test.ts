@@ -739,6 +739,123 @@ describe("cable, and the cross-provider price guard", () => {
   });
 });
 
+/**
+ * Once an operator has said WHICH bouquet a product is, the two catalogues disagreeing about its
+ * price must not block the sale — but it must never cost PulsePay more than it collected.
+ * ─────────────────────────────────────────────────────────────────────────────
+ * The measured case: 9PSB prices DStv Compact at ₦19,000 and VTpass at ₦7,900. The customer is
+ * debited from the primary provider's catalogue BEFORE the chain picks anyone, so every fallback
+ * arrived at VTpass with ₦19,000 against a ₦7,900 package and was refused for "price mismatch" —
+ * which is why cable could not be bought through the fallback at all.
+ *
+ * With identity settled by the mapping, the question that actually protects the float is whether
+ * what we collected covers what we are about to spend. These pin both directions of that.
+ */
+describe("a curated cable mapping is vended on margin, not on price equality", () => {
+  const dstvVariations = {
+    response_description: "000",
+    content: {
+      ServiceName: "DSTV Subscription",
+      serviceID: "dstv",
+      variations: [
+        { variation_code: "dstv79", name: "DStv Compact N7900", variation_amount: "7900.00", fixedPrice: "Yes" },
+        { variation_code: "dstv7", name: "DStv Compact Plus N12,400", variation_amount: "12400.00", fixedPrice: "Yes" },
+      ],
+    },
+  };
+
+  beforeEach(() => {
+    variationsQueue = [{ body: dstvVariations }];
+  });
+
+  it("VENDS the mapped bouquet when we collected MORE than VTpass charges", async () => {
+    /*
+     * The exact reported case. ₦19,000 collected (9PSB's price), ₦7,900 at VTpass, mapped by code.
+     * The customer gets the Compact bouquet they chose and PulsePay is up on the trade — refusing
+     * this was losing the sale for no protective benefit.
+     */
+    const { walletId, txId } = await seedDebited({ amount: "19000.00", type: "cable" });
+    payQueue = [{ body: delivered({ amount: "7900", commission: 118.5, total_amount: 7781.5 }) }];
+
+    const r = await vtpassBills.deliverBill(
+      opts({
+        kind: "cable" as any,
+        transactionId: txId,
+        walletId,
+        productKey: "dstv:compact",
+        customerId: "1212121212",
+        amount: 19000,
+        refundAmount: 19000,
+        // What the bill catalogue resolved for this provider. 9PSB already honours this; VTpass
+        // declared the field and ignored it, which is what this fixes.
+        itemId: "dstv79",
+      }),
+    );
+
+    expect(r.status).toBe("delivered");
+    expect(payCalls[0]).toMatchObject({
+      serviceID: "dstv",
+      variation_code: "dstv79",
+      subscription_type: "change",
+    });
+  });
+
+  it("REFUSES when the mapped bouquet costs MORE than we collected", async () => {
+    /*
+     * THE money guard, and the direction that would actually lose. Collected ₦7,900, the mapped
+     * bouquet costs ₦12,400 — vending drains our VTpass float by ₦4,500 on every purchase. Refused,
+     * and nothing is sent.
+     */
+    const { walletId, txId } = await seedDebited({ amount: "7900.00", type: "cable" });
+
+    const r = await vtpassBills.deliverBill(
+      opts({
+        kind: "cable" as any,
+        transactionId: txId,
+        walletId,
+        productKey: "dstv:compact",
+        customerId: "1212121212",
+        amount: 7900,
+        refundAmount: 7900,
+        itemId: "dstv7", // ₦12,400
+      }),
+    );
+
+    expect(r.status).toBe("unconfigured");
+    expect(payCalls, "nothing may be vended below cost").toHaveLength(0);
+    expect((await rowOf(txId)).bill_provider).toBeNull();
+  });
+
+  it("accepts a fully qualified serviceID:variation_code too", async () => {
+    const { walletId, txId } = await seedDebited({ amount: "19000.00", type: "cable" });
+    payQueue = [{ body: delivered() }];
+    await vtpassBills.deliverBill(
+      opts({
+        kind: "cable" as any, transactionId: txId, walletId, productKey: "dstv:compact",
+        customerId: "1212121212", amount: 19000, refundAmount: 19000, itemId: "dstv:dstv79",
+      }),
+    );
+    expect(payCalls[0]).toMatchObject({ serviceID: "dstv", variation_code: "dstv79" });
+  });
+
+  it("still refuses an UNMAPPED product whose price matches nothing", async () => {
+    /*
+     * The old rule is intact where it is still the only thing identifying the bouquet. Without a
+     * mapping, a package costing a different amount is presumed to be a DIFFERENT package, and
+     * buying it would hand the customer something they did not choose.
+     */
+    const { walletId, txId } = await seedDebited({ amount: "19000.00", type: "cable" });
+    const r = await vtpassBills.deliverBill(
+      opts({
+        kind: "cable" as any, transactionId: txId, walletId, productKey: "dstv:compact",
+        customerId: "1212121212", amount: 19000, refundAmount: 19000,
+      }),
+    );
+    expect(r.status).toBe("unconfigured");
+    expect(payCalls).toHaveLength(0);
+  });
+});
+
 describe("broadband rides on the data kind, not a new one", () => {
   it("serves Smile through the data path", async () => {
     /*
