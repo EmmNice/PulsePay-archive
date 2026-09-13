@@ -15,8 +15,8 @@ import { describe, expect, it } from 'vitest';
 import { receiptFieldsFromNote } from '../receiptFields';
 
 /** Convenience: fields as a plain object, for readable assertions. */
-const fields = (note: string | null | undefined) =>
-  Object.fromEntries(receiptFieldsFromNote(note).map((r) => [r.label, r.value]));
+const fields = (note: string | null | undefined, opts?: { meterToken?: string | null }) =>
+  Object.fromEntries(receiptFieldsFromNote(note, opts).map((r) => [r.label, r.value]));
 
 describe('airtime', () => {
   it('breaks out the network and the number', () => {
@@ -86,6 +86,73 @@ describe('electricity and cable', () => {
     });
   });
 
+  /*
+   * ── Reported from a real receipt ──────────────────────────────────────────
+   *
+   * The customer's electricity receipt showed:
+   *
+   *     Meter number    1111111111111. Token: 26362054405982757802
+   *
+   * one row, two numbers, and nothing to say where the meter stopped and the token started. The
+   * cause was on the server (the token was appended to the note) and it is fixed there, but every
+   * row already in the ledger has that shape, so the parser has to split it.
+   */
+  it('does not print the token inside the meter number', () => {
+    expect(
+      fields('Electricity Bill (IKEJA) for Meter: 1111111111111. Token: 26362054405982757802'),
+    ).toEqual({
+      Provider: 'IKEJA',
+      'Meter number': '1111111111111',
+      Token: '26362054405982757802',
+    });
+  });
+
+  it('prefers the token column over the one welded into the note', () => {
+    // Both present: the column is the structured value and wins. The note's copy is a fallback only.
+    expect(
+      fields('Electricity Bill (IKEJA) for Meter: 1111111111111. Token: 111', {
+        meterToken: '26362054405982757802',
+      }).Token,
+    ).toBe('26362054405982757802');
+  });
+
+  it('shows the token from the column when the note has none', () => {
+    // The shape every new purchase writes: a clean note, and the token in its own column.
+    expect(
+      fields('Electricity Bill (IKEJA) for Meter: 1111111111111', {
+        meterToken: '26362054405982757802',
+      }),
+    ).toEqual({
+      Provider: 'IKEJA',
+      'Meter number': '1111111111111',
+      Token: '26362054405982757802',
+    });
+  });
+
+  it('omits the token row when there is no token', () => {
+    // A pending vend has no token yet, and a receipt must not print an empty labelled row.
+    expect(fields('Electricity Bill (IKEJA) for Meter: 1111111111111')).toEqual({
+      Provider: 'IKEJA',
+      'Meter number': '1111111111111',
+    });
+  });
+
+  /*
+   * Also reported from a real receipt: the Package row read `dstv-padi-n4-400`, which is the
+   * provider's catalogue slug, not a bouquet name.
+   */
+  it('humanises a package slug instead of printing it raw', () => {
+    expect(fields('DSTV (dstv-padi-n4-400) for IUC: 2222222222')).toEqual({
+      Provider: 'DSTV',
+      Package: 'DStv Padi',
+      'Smartcard number': '2222222222',
+    });
+  });
+
+  it('leaves a package that is already a name alone', () => {
+    expect(fields('DSTV (Compact Plus) for IUC: 2222222222').Package).toBe('Compact Plus');
+  });
+
   it('does not let the cable pattern swallow other notes', () => {
     /*
      * Cable's provider is the first word with no leading label, so its pattern is anchored on
@@ -153,9 +220,16 @@ describe('the receipt builder uses it', () => {
      * "(admin-approved)" never reaches a customer's receipt — see `lib/customerFacing.ts`. The
      * parser still receives the note; it just receives the customer-facing version of it.
      */
-    expect(src).toMatch(/receiptFieldsFromNote\(sanitizeCustomerNote\(tx\.note\)\)/);
+    expect(src).toMatch(/receiptFieldsFromNote\(sanitizeCustomerNote\(tx\.note\)/);
     // And the old buried single row is gone.
     expect(src).not.toMatch(/label: 'Note', value: tx\.note/);
+    /*
+     * The token column is passed alongside the note. Asserted because the fallback path — recovering
+     * the token from inside the note — only exists for rows written before that column was
+     * populated, and a caller that stopped passing it would silently start relying on the fallback
+     * for every new purchase.
+     */
+    expect(src).toMatch(/meterToken: tx\.meterToken/);
   });
 
   it('and no screen composes receipt rows of its own any more', () => {

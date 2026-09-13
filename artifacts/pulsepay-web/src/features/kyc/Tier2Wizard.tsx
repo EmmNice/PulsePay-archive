@@ -30,6 +30,8 @@ import {
   nextStep,
   previousStep,
   requiresExpiry,
+  requiresSeparateNin,
+  ninForUpgrade,
   stepNumber,
   totalImageBytes,
   validateTier2Step,
@@ -142,6 +144,12 @@ export function Tier2Wizard({
       const res = await apiRequest("POST", "/api/kyc/nin", {
         idType: draft.idType,
         idNumber: draft.idNumber.trim(),
+        /*
+         * Always sent. 9PSB refuse the upgrade with `96 nin is required` when it is absent, whatever
+         * `idType` says, so this is not conditional on the document being a NIN. `ninForUpgrade`
+         * resolves it from `idNumber` for a type-1 submission and from the separate field otherwise.
+         */
+        nin: ninForUpgrade(draft),
         ...(requiresExpiry(draft.idType) && draft.idExpiryDate
           ? { idExpiryDate: draft.idExpiryDate.trim() }
           : {}),
@@ -303,6 +311,32 @@ export function Tier2Wizard({
               data-testid="input-id-number"
             />
           </Field>
+
+          {/*
+            The NIN, asked for whenever the document is NOT a NIN.
+
+            9PSB require it on every Tier 2 upgrade regardless of which document is uploaded —
+            measured, `96 nin is required` — so a customer who picked a driver's licence, voter's card
+            or passport was previously rejected by the provider after completing the whole wizard.
+            Asked here, on the screen where they chose the document, rather than discovered later.
+          */}
+          {requiresSeparateNin(draft.idType) && (
+            <Field label="Your NIN" error={err("nin")}>
+              <Input
+                className="h-11"
+                placeholder="11 digits"
+                inputMode="numeric"
+                maxLength={11}
+                value={draft.nin}
+                onChange={(e) => set("nin", e.target.value.replace(/\D/g, "").slice(0, 11))}
+                data-testid="input-nin"
+              />
+              <p className="mt-1.5 text-xs text-muted-foreground">
+                Required for Tier 2 whichever document you upload. You are uploading a{" "}
+                {selectedType?.label ?? "document"}, and we need your NIN as well.
+              </p>
+            </Field>
+          )}
 
           <Field label="Issue date" error={err("idIssueDate")}>
             <DateInput

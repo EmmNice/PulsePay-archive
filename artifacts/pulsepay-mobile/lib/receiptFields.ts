@@ -6,6 +6,13 @@
  */
 import { brandFor } from './providerBrands';
 import type { ReceiptRow } from './receipt';
+/*
+ * The same cleaner the server applies to a title, mirrored in `subscriptionsLogic` (a self-contained
+ * pure module, so this import pulls in no I/O and cannot cycle back to here). Used because the cable
+ * note carries the provider's own slug — `DSTV (dstv-padi-n4-400) for IUC: 2222222222` — and the
+ * receipt was printing `dstv-padi-n4-400` verbatim in its Package row.
+ */
+import { sanitizeProductTitle } from './subscriptionsLogic';
 
 /**
  * ─────────────────────────────────────────────────────────────────────────────
@@ -55,7 +62,19 @@ const FOR_TAIL = /\bfor\s+(.+?)\s*$/i;
 
 const AIRTIME = /^airtime\s+top-?up\s*\(([^)]+)\)/i;
 const DATA = /^data\s+bundle\s*\(\s*([^)]*)\)/i;
-const ELECTRICITY = /^electricity\s+bill\s*\(([^)]+)\)\s*for\s+meter:\s*(.+?)\s*$/i;
+/**
+ * `Electricity Bill (IKEDC) for Meter: 04123456789`, and the older shape that has a token welded
+ * onto the end of it: `... for Meter: 1111111111111. Token: 26362054405982757802`.
+ *
+ * The meter group used to be `(.+?)\s*$`, which swallowed everything to the end of the string — so
+ * a receipt printed the meter number and the token as ONE value in the Meter number row, with no
+ * indication of where the meter stopped. The token is now captured separately and given its own row.
+ *
+ * The server no longer writes that shape (the token has its own column), but every row already in
+ * the ledger has it, and a receipt for a purchase made last month has to keep working.
+ */
+const ELECTRICITY =
+  /^electricity\s+bill\s*\(([^)]+)\)\s*for\s+meter:\s*([\w-]+)\s*\.?\s*(?:token:\s*([\w-]+)\s*)?$/i;
 const CABLE = /^(.{2,24}?)\s*\(([^)]*)\)\s*for\s+IUC:\s*(.+?)\s*$/i;
 
 /**
@@ -64,9 +83,21 @@ const CABLE = /^(.{2,24}?)\s*\(([^)]*)\)\s*for\s+IUC:\s*(.+?)\s*$/i;
  * Returns an empty array when there is nothing to say, so the caller can spread it without
  * having to check. Never returns a row with an empty value.
  */
-export function receiptFieldsFromNote(note: string | null | undefined): ReceiptRow[] {
+export function receiptFieldsFromNote(
+  note: string | null | undefined,
+  /**
+   * Structured values the ledger row carries in their own columns, preferred over anything recovered
+   * from the note. `meterToken` is populated on new electricity purchases; older rows have it only
+   * inside the note, which is why the parser still reads it from there as a fallback.
+   */
+  opts?: { meterToken?: string | null },
+): ReceiptRow[] {
   const text = String(note ?? '').trim();
-  if (!text) return [];
+  const columnToken = String(opts?.meterToken ?? '').trim();
+  if (!text) {
+    // A token with no note is still worth a row: it is the one value the customer needs.
+    return columnToken ? [{ label: 'Token', value: columnToken }] : [];
+  }
 
   const rows: ReceiptRow[] = [];
   const push = (label: string, value: string | undefined | null) => {
@@ -109,6 +140,8 @@ export function receiptFieldsFromNote(note: string | null | undefined): ReceiptR
   if (power) {
     push('Provider', power[1]);
     push('Meter number', power[2]);
+    // The column wins; the note is the fallback for rows written before the column was populated.
+    push('Token', columnToken || power[3]);
     return rows;
   }
 
@@ -121,7 +154,13 @@ export function receiptFieldsFromNote(note: string | null | undefined): ReceiptR
   const cable = text.match(CABLE);
   if (cable) {
     push('Provider', cable[1]);
-    push('Package', cable[2]);
+    /*
+     * The package, humanised. The note carries the provider's catalogue slug, so this row read
+     * `dstv-padi-n4-400` on a real customer receipt. `sanitizeProductTitle` turns that into
+     * `DStv Padi`, and returns anything it cannot clean unchanged, so a bouquet named in plain words
+     * already is unaffected.
+     */
+    push('Package', sanitizeProductTitle(cable[2]) || cable[2]);
     push('Smartcard number', cable[3]);
     return rows;
   }

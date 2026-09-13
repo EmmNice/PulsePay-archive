@@ -202,6 +202,14 @@ export const kycApi = {
   tier2: (body: {
     idType: string;
     idNumber: string;
+    /**
+     * The customer's NIN, required by 9PSB on every Tier 2 upgrade whichever document is uploaded.
+     *
+     * Not optional in practice, and not the same field as `idNumber`: `idType`/`idNumber` describe
+     * the document photographed, and 9PSB refuse the upgrade with `96 nin is required` when this is
+     * absent. It equals `idNumber` for a NIN submission and is a separately typed value otherwise.
+     */
+    nin?: string;
     idExpiryDate?: string;
     phone?: string;
     /**

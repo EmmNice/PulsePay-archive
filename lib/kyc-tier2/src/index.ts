@@ -104,6 +104,26 @@ export interface Tier2Draft {
   // ── identity ──────────────────────────────────────────────────────────────
   idType: string;
   idNumber: string;
+  /**
+   * The customer's NIN, required by 9PSB on EVERY Tier 2 upgrade whichever document is
+   * photographed.
+   *
+   * ## Why this is separate from `idNumber`
+   *
+   * `idType` + `idNumber` describe the document being uploaded. The NIN is a different thing, and
+   * 9PSB want both. Measured against their sandbox on 2026-09-13:
+   *
+   *     idType 2 (Driver's Licence), nin ""   -> FAILED responseCode 96 "nin is required"
+   *     idType 2 (Driver's Licence), nin set  -> SUCCESS "Wallet Upgrade request Submitted!"
+   *
+   * Before this field existed, choosing a driver's licence, voter's card or passport produced a
+   * provider rejection every time, because the client sent no NIN and the server sent `nin: ""`. The
+   * picker was offering three options that could not work.
+   *
+   * When `idType` is '1' this stays empty and the NIN is read from `idNumber` — asking for the same
+   * eleven digits twice on one screen would be its own defect. `ninForUpgrade` resolves which.
+   */
+  nin: string;
   idIssueDate: string;
   idExpiryDate: string;
   // ── residence ─────────────────────────────────────────────────────────────
@@ -146,6 +166,7 @@ export function emptyTier2Draft(idType = '1'): Tier2Draft {
   return {
     idType,
     idNumber: '',
+    nin: '',
     idIssueDate: '',
     idExpiryDate: '',
     houseNumber: '',
@@ -240,6 +261,26 @@ export const PEP_OPTIONS = [
 /** Whether this ID type needs an expiry date. NIN (code 1) does not expire. */
 export function requiresExpiry(idType: string): boolean {
   return String(idType) !== '1';
+}
+
+/**
+ * True when the customer has to type their NIN as a separate field.
+ *
+ * Only for the non-NIN documents. A type-1 submission already carries the NIN as its `idNumber`, so
+ * a second field would ask for the same eleven digits twice.
+ */
+export function requiresSeparateNin(idType: string): boolean {
+  return String(idType) !== '1';
+}
+
+/**
+ * The NIN to send to the provider, whichever document was chosen.
+ *
+ * One function so the two clients and the server cannot disagree about which field holds the NIN —
+ * the exact disagreement that made three of the four ID types unusable.
+ */
+export function ninForUpgrade(draft: Pick<Tier2Draft, 'idType' | 'idNumber' | 'nin'>): string {
+  return (String(draft.idType) === '1' ? draft.idNumber : draft.nin).trim();
 }
 
 /**
@@ -476,6 +517,23 @@ export function validateTier2Step(
       errors.idNumber = 'Your NIN must be exactly 11 digits';
     } else if (draft.idType !== '1' && !/^[A-Za-z0-9][A-Za-z0-9 -]{2,19}$/.test(number)) {
       errors.idNumber = 'Enter the number exactly as printed on the document';
+    }
+
+    /*
+     * The NIN, for every document except the NIN itself.
+     *
+     * Checked on this step rather than at submission because the provider's refusal — `96 nin is
+     * required` — arrives after the customer has photographed four documents and taken a selfie.
+     * Asking for eleven digits on the screen where they chose the document costs them nothing; being
+     * rejected three screens later costs them the whole submission.
+     */
+    if (requiresSeparateNin(draft.idType)) {
+      const nin = draft.nin.trim();
+      if (!nin) {
+        errors.nin = 'Enter your NIN as well — it is required for every Tier 2 upgrade';
+      } else if (!/^\d{11}$/.test(nin)) {
+        errors.nin = 'Your NIN must be exactly 11 digits';
+      }
     }
 
     /*

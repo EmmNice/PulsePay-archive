@@ -13,6 +13,8 @@ import {
   nextStep,
   previousStep,
   requiresExpiry,
+  requiresSeparateNin,
+  ninForUpgrade,
   scaledDimensions,
   stepNumber,
   tier2MilestoneState,
@@ -275,9 +277,53 @@ describe('validateTier2Step — identity', () => {
     const e = validateTier2Step('identity', completeDraft({ idNumber: '123' }), NOW).errors;
     expect(e.idNumber).toContain('11 digits');
   });
-  it('accepts an alphanumeric non-NIN number', () => {
-    const d = completeDraft({ idType: '4', idNumber: 'A01234567', idExpiryDate: '2030-01-01' });
+  it('accepts an alphanumeric non-NIN number, with the NIN alongside it', () => {
+    const d = completeDraft({
+      idType: '4',
+      idNumber: 'A01234567',
+      idExpiryDate: '2030-01-01',
+      nin: '22112233445',
+    });
     expect(validateTier2Step('identity', d, NOW).valid).toBe(true);
+  });
+
+  /*
+   * ── The NIN is required whichever document is uploaded ────────────────────
+   *
+   * Measured against 9PSB's sandbox on 2026-09-13: a complete §6a bundle with `nin: ""` is refused
+   * `responseCode 96 "nin is required"`, and the identical request with the NIN populated is
+   * accepted. So the three non-NIN documents were unusable — the picker offered them and the
+   * provider rejected every one.
+   *
+   * Caught on the identity step rather than at submission on purpose: the provider's refusal arrives
+   * only after four document photographs and a selfie, and losing that work to a field we could have
+   * asked for on the first screen is the failure worth preventing.
+   */
+  it('requires the NIN as well when the document is not a NIN', () => {
+    for (const idType of ['2', '3', '4']) {
+      const d = completeDraft({ idType, idNumber: 'A01234567', idExpiryDate: '2030-01-01', nin: '' });
+      const { valid, errors } = validateTier2Step('identity', d, NOW);
+      expect(valid, `idType ${idType} must not pass without a NIN`).toBe(false);
+      expect(errors.nin).toBeDefined();
+    }
+  });
+
+  it('checks the length of that NIN', () => {
+    const d = completeDraft({ idType: '2', idNumber: 'FKJ12345AA12', idExpiryDate: '2030-01-01', nin: '221' });
+    expect(validateTier2Step('identity', d, NOW).errors.nin).toContain('11 digits');
+  });
+
+  it('does not ask for a separate NIN when the document IS the NIN', () => {
+    // The eleven digits are already in idNumber. Asking twice on one screen is its own defect.
+    expect(requiresSeparateNin('1')).toBe(false);
+    const d = completeDraft({ idType: '1', idNumber: '22112233445', nin: '' });
+    expect(validateTier2Step('identity', d, NOW).errors.nin).toBeUndefined();
+  });
+
+  it('resolves which field carries the NIN', () => {
+    // One resolver, so the two clients and the server cannot disagree about it.
+    expect(ninForUpgrade({ idType: '1', idNumber: '22112233445', nin: '' })).toBe('22112233445');
+    expect(ninForUpgrade({ idType: '3', idNumber: '90F5B1C2D3', nin: '22112233445' })).toBe('22112233445');
   });
   it('rejects a future issue date', () => {
     const e = validateTier2Step('identity', completeDraft({ idIssueDate: '2027-01-01' }), NOW).errors;

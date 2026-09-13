@@ -58,6 +58,13 @@ export interface ReceiptSource {
   counterpartyName?: string | null;
   counterpartyBank?: string | null;
   counterpartyAccountNumber?: string | null;
+  /**
+   * The prepaid electricity token, from its own ledger column.
+   *
+   * Preferred over anything the note carries, because the note used to have the token appended to it
+   * and the receipt consequently printed the meter number and the token as a single unbroken value.
+   */
+  meterToken?: string | null;
 }
 
 export function buildTransactionReceipt(
@@ -112,7 +119,7 @@ export function buildTransactionReceipt(
        * `Note: Data bundle (GLO 1GB · 30 days) for 08012345678` — every fact present, none of it
        * usable, and the number that was topped up the least prominent thing on the page.
        */
-      ...receiptFieldsFromNote(sanitizeCustomerNote(tx.note)),
+      ...receiptFieldsFromNote(sanitizeCustomerNote(tx.note), { meterToken: tx.meterToken }),
       ...(tx.transferNote ? [{ label: 'Transfer note', value: tx.transferNote }] : []),
       /*
        * The gateway reference, but only when it is one the customer can use. A reversal's

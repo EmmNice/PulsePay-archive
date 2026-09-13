@@ -172,6 +172,16 @@ export interface Transaction {
    * server.
    */
   displayTitle?: string | null;
+  /**
+   * The prepaid electricity token, verbatim from the provider.
+   *
+   * Its own column on the ledger row, so it is no longer read out of the middle of `note`. It used
+   * to be appended to the note as ". Token: <digits>", which put it inside the receipt's "Meter
+   * number" row with nothing to separate the two numbers. Optional because rows written before the
+   * synchronous purchase path populated the column carry it only in the note, and `receiptFields`
+   * still recovers it from there for those.
+   */
+  meterToken?: string | null;
 }
 
 export interface Card {
