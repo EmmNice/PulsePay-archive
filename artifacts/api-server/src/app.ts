@@ -81,6 +81,7 @@ import { runBusinessKybMigration } from "./migrate_business_kyb";
 import { runBillerBrandMigration } from "./migrate_biller_brands";
 import { runBillCatalogueMigration } from "./migrate_bill_catalogue";
 import { runAdminProfileMigration } from "./migrate_admin_profiles";
+import { runStaffIdentityMigration } from "./migrate_staff_identity";
 import { runCardMerchantMigration } from "./migrate_card_merchants";
 import { verifyCardTransactionIdentityMigration } from "./cardTransactionIdentityMigration";
 import { runFundingCardsMigration } from "./migrate_funding_cards";
@@ -886,6 +887,20 @@ app.use("/api/", generalApiLimiter);
     }
   } catch (e) {
     logger.error({ err: e }, "Fraud/audit migration FAILED — refusing to serve without transaction monitoring or an append-only audit trail");
+    throw e;
+  }
+  try {
+    /*
+     * The standalone staff identity: its own tables and, once, the first super-admin.
+     *
+     * Fail-closed. The staff console is the ONLY route to administer the platform, and it is
+     * reachable only by a staff account — serving with the staff tables absent would mean no
+     * administrator could sign in at all. That is not an acceptable degraded mode, so a failure
+     * here stops the boot the same way the audit-trail migration does.
+     */
+    await runStaffIdentityMigration();
+  } catch (e) {
+    logger.error({ err: e }, "Staff identity migration FAILED — refusing to serve without the staff authentication tables");
     throw e;
   }
   try {
