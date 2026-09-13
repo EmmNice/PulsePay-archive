@@ -69,7 +69,16 @@ export default function MoreScreen() {
           </Text>
           <View style={[styles.tierBadge, { backgroundColor: `${colors.primary}18` }]}>
             <Text style={[styles.tierText, { color: colors.primary }]}>
-              {TIER_DISPLAY[(user?.kycTier ?? 0) as 0 | 1 | 2 | 3]?.label ??
+              {/*
+                Prefer the server's grant-aware label. This badge showed "Premium" to a customer
+                whose Ultimate grant was already applied — the limit-upgrade screen and the account
+                screen both correctly read "Ultimate" from `effectiveLimits`, and this one alone
+                mapped `kycTier` straight to the tier table, which cannot know about a grant. Falls
+                back to the local table for an older response that predates `effectiveLimits`.
+                Matches app/account.tsx and app/profile.tsx.
+              */}
+              {user?.effectiveLimits?.label ??
+                TIER_DISPLAY[(user?.kycTier ?? 0) as 0 | 1 | 2 | 3]?.label ??
                 `Tier ${user?.kycTier ?? 0}`}
             </Text>
           </View>
