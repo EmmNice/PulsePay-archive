@@ -39,6 +39,7 @@ import {
 } from '@/lib/transactionsLogic';
 import type { Transaction, Wallet } from '@/lib/types';
 import { useScreenInstance } from '@/hooks/useScreenInstance';
+import { TRANSACTIONS_SECTION_ROUTES } from '@/lib/screenInstanceLogic';
 import { useManualRefresh } from '@/lib/useManualRefresh';
 
 const MONTHS = [
@@ -614,5 +615,11 @@ const styles = StyleSheet.create({
  * hook's docblock for why the trigger is route departure and not blur.
  */
 export default function TransactionsScreenRoute() {
-  return <TransactionsScreen key={useScreenInstance('/transactions')} />;
+  /*
+   * The SECTION, not just this route — so opening a receipt and coming back does not discard the list.
+   * It used to reset the scroll position and the month/search/category filters every time, which is
+   * punishing when you are scrolling back through months looking for one payment. See
+   * TRANSACTIONS_SECTION_ROUTES.
+   */
+  return <TransactionsScreen key={useScreenInstance(TRANSACTIONS_SECTION_ROUTES)} />;
 }

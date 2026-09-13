@@ -29,7 +29,12 @@ import { ShareReceipt } from '@/components/ShareReceipt';
 import { ViewFullReceipt } from '@/components/FullReceipt';
 import type { ReceiptData } from '@/lib/receipt';
 import { buildTransactionReceipt } from '@/lib/receiptFromTransaction';
-import { customerGatewayReference, sanitizeCustomerNote } from '@/lib/customerFacing';
+import {
+  customerGatewayReference,
+  sanitizeCustomerNote,
+  maskTail,
+  maskAccountsInTransferNote,
+} from '@/lib/customerFacing';
 import { fullName } from '@/lib/profileLogic';
 import { useAuth } from '@/context/AuthContext';
 import { useAccountNumber } from '@/hooks/useAccountNumber';
@@ -157,7 +162,16 @@ function TransactionDetailScreen() {
    * the `??` fallback is the normal path for every other row — and it is also what keeps this
    * screen correct against a rolled-back server.
    */
-  const displayNote = sanitizeCustomerNote(tx.displayTitle ?? tx.note);
+  /*
+   * A transfer note is written as `Bank transfer to NAME (1100011303) — rent`, so without this the
+   * note republished in prose the account number the row above deliberately masks. Scoped to
+   * transfers so an electricity meter or a cable smartcard — which the customer needs in full — is
+   * left alone.
+   */
+  const displayNote = maskAccountsInTransferNote(
+    sanitizeCustomerNote(tx.displayTitle ?? tx.note),
+    tx.type,
+  );
   const publicGatewayRef = customerGatewayReference(tx.gatewayTransactionReference);
 
   const failed = status.tone === 'destructive';
@@ -344,7 +358,14 @@ function TransactionDetailScreen() {
           {!!tx.counterpartyAccountNumber && (
             <DetailRow
               label="Account number"
-              value={tx.counterpartyAccountNumber}
+              /*
+                Masked to the last four digits. This screen gets screenshotted and the beneficiary's
+                name above already proves who was paid, so the whole number does not need to be on it.
+                The COPY action still yields the full number: that is a deliberate action by the
+                account holder on their own record, usually to pay the same person again, and it is
+                not the passive exposure the masking is for.
+              */
+              value={maskTail(tx.counterpartyAccountNumber) ?? tx.counterpartyAccountNumber}
               colors={colors}
               onCopy={() => copy(tx.counterpartyAccountNumber!)}
             />

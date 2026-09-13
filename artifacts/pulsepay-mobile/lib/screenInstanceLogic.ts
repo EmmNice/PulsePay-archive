@@ -20,6 +20,37 @@
  * `/cards-archive`. A substring match would make an unrelated route look like part of the section,
  * which suppresses its reset for ever — and the unrelated route would never reset either.
  */
+/**
+ * The transactions section: the list and the one screen you open FROM it.
+ *
+ * ## Why this exists
+ *
+ * Reported: "when I am scrolling through receipts and I tap a receipt to view it, after viewing, the
+ * list automatically takes me to the top — that's another stress for someone looking for a particular
+ * receipt."
+ *
+ * `/transaction-detail` is not a sub-path of `/transactions`, so the boundary rule below correctly
+ * said the customer had LEFT the transactions section when they opened a receipt — and the remount key
+ * discarded the list. Coming back rebuilt it from scratch, losing the scroll position **and** the
+ * month, search and category filters. Somebody scrolling back through months to find one payment had
+ * to start over after every receipt they checked.
+ *
+ * Opening a detail from a list is navigating DEEPER, not leaving — exactly the case the `/cards` →
+ * `/card-detail` note below describes. Listing both routes here is the same remedy.
+ *
+ * Used by the LIST only. `transaction-detail` keeps its own single-route key on purpose, so that
+ * opening receipt A, going back, and opening receipt B still mounts a fresh detail screen rather than
+ * reusing A's state. The list must survive the round trip; the detail must not.
+ */
+export const TRANSACTIONS_SECTION_ROUTES = ['/transactions', '/transaction-detail'] as const;
+
+/**
+ * The subscriptions section, for the same reason: `/subscriptions` → `/subscription-detail` is a push
+ * into the section, not a departure from it. Same asymmetry — the list uses this, the detail keeps its
+ * own key.
+ */
+export const SUBSCRIPTIONS_SECTION_ROUTES = ['/subscriptions', '/subscription-detail'] as const;
+
 export function isInsideScreen(prefixes: readonly string[], path: string): boolean {
   const clean = path.split('?')[0]!.replace(/\/+$/, '') || '/';
   return prefixes.some((prefix) => {
