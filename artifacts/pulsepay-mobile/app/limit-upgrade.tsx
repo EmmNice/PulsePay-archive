@@ -257,8 +257,10 @@ function LimitUpgradeScreen() {
         {header}
         <View style={styles.body}>
           <Notice tone="pending" title="Under review">
-            Your request is with our compliance team. We will email you as soon as it has been
-            reviewed — there is nothing further to do.
+            Your request is with our compliance team, who confirm your transaction volume before
+            granting Ultimate. This usually takes 2–3 business days, and we will email you as soon as
+            it has been reviewed — there is nothing further to do. Your current limits are unaffected
+            while you wait.
           </Notice>
           <Button title="Done" onPress={() => router.back()} />
         </View>
@@ -431,8 +433,10 @@ function LimitUpgradeScreen() {
               <Row label="Address" value={address.trim() || '—'} colors={colors} last />
             </View>
             <Text style={[styles.stepHint, { color: colors.mutedForeground }]}>
-              A member of our compliance team will review this against your account history. You
-              will be emailed either way, and your current limits are unaffected while you wait.
+              Ultimate is for customers whose volume is above the Premium (Tier 3) ₦2,000,000 daily
+              limit — typically small businesses. Our compliance team confirms your volume against
+              your account history, usually within 2–3 business days. You will be emailed either way,
+              and your current limits are unaffected while you wait.
             </Text>
           </>
         )}
