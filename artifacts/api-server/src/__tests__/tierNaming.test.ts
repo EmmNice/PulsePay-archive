@@ -99,9 +99,30 @@ describe("every client agrees with it", () => {
     for (const stale of ["BVN Verified", "Full KYC", "Unverified"]) {
       expect(profile, `Profile.tsx still says "${stale}"`).not.toContain(`label: "${stale}"`);
     }
-    expect(account).toContain("Tier 1 · Standard");
-    expect(account).toContain("Tier 2 · Premium");
-    expect(account).toContain("Tier 3 · Pro Tier");
+    /*
+     * The names no longer appear as literals in either page, and that is the improvement rather than
+     * a regression: both kept their OWN copy of the tier table, and both were wrong in the same way —
+     * a customer holding the Ultimate grant read "Tier 3 · Pro Tier" because a hardcoded table cannot
+     * know about a grant. They now delegate to `lib/accountTier.ts`, which prefers the server's own
+     * `effectiveLimits.label` (resolved by `limitsFor`, the same function that enforces the limits)
+     * and falls back to one shared table.
+     *
+     * So the invariant is unchanged — one vocabulary, agreed with the server — and this asserts it
+     * where it now lives: the pages must delegate, and the shared table must carry the names.
+     */
+    for (const [page, src] of [["Profile.tsx", profile], ["Account.tsx", account]] as const) {
+      expect(src, `${page} must delegate to the shared helper`).toContain("accountStanding");
+      expect(src, `${page} must not keep its own tier vocabulary`).not.toMatch(/label:\s*"(Standard|Premium|Pro Tier)"/);
+    }
+
+    const helper = readRepo("pulsepay-web", "src", "lib", "accountTier.ts");
+    expect(helper).toContain('1: "Standard"');
+    expect(helper).toContain('2: "Premium"');
+    expect(helper).toContain('3: "Pro Tier"');
+    // And the grant is named as an entitlement, not as a fourth tier.
+    expect(helper).toContain('ULTIMATE_LABEL = "Ultimate"');
+    // The server's label is preferred, so the badge cannot disagree with the enforced limits.
+    expect(helper).toContain("effectiveLimits");
   });
 
   it("the assistant uses them too, so Fin and the screen cannot disagree", () => {

@@ -83,6 +83,31 @@ describe("the grant only counts at Tier 3, exactly as the server applies it", ()
   });
 });
 
+describe("the server's effectiveLimits.label is the source of truth", () => {
+  /*
+   * `GET /api/auth/user` returns a label resolved by the same `limitsFor` that enforces the limits.
+   * Preferring it means the badge cannot disagree with what the customer can actually spend — and it
+   * is why this bug was web-only: mobile already read this field.
+   */
+  it("takes Ultimate from the server even if the grant columns are absent", () => {
+    const s = accountStanding({ kycTier: 3, effectiveLimits: { label: "Ultimate", perTransaction: 5e6, daily: 5e6, balanceCap: null } });
+    expect(s.isUltimate).toBe(true);
+    expect(s.label).toBe("Ultimate");
+    expect(s.badge).toBeNull();
+  });
+
+  it("uses the server's wording for ordinary tiers too", () => {
+    const s = accountStanding({ kycTier: 2, effectiveLimits: { label: "Premium", perTransaction: 2e5, daily: 2e5, balanceCap: 1e6 } });
+    expect(s.label).toBe("Premium");
+    expect(s.isUltimate).toBe(false);
+  });
+
+  it("still works from the grant columns alone when the field is missing", () => {
+    // An older cached /api/auth/user response predates effectiveLimits.
+    expect(accountStanding(granted).isUltimate).toBe(true);
+  });
+});
+
 describe("the ungranted tiers keep the names that were asked for", () => {
   it.each([
     [0, "Basic"],

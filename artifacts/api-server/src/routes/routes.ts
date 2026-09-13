@@ -4493,6 +4493,11 @@ export async function registerRoutes(
          */
         itemId: vend.providerProductCode ?? undefined,
         /*
+         * And each provider's own code, so the FALLBACK gets VTpass's variation rather than 9PSB's
+         * itemId. Without this the chain could only ever serve cable from the primary.
+         */
+        providerItemIds: vend.providerProductCodes,
+        /*
          * What we expect this to COST at the provider, so the vend can be booked against the retail
          * price we collected. 9PSB does not report its own price in the vend reply — this is the only
          * place that figure is available, which is why it travels with the request.
