@@ -250,6 +250,13 @@ export const kycApi = {
  * is allowed — the server enforces that, and duplicating the decision here would
  * create a second place for the limits to drift out of date.
  */
+/*
+ * The grant-aware label helper lives in `lib/accountStanding.ts` and is re-exported here so screens
+ * keep one import. It is a separate module because it must be unit-testable, and this file imports
+ * `@/lib/api` — an alias vitest does not resolve for modules inside `lib/`.
+ */
+export { accountStanding, ULTIMATE_LABEL, TIER_LABELS, type AccountStanding } from './accountStanding';
+
 export const TIER_DISPLAY: Record<
   KycTier,
   { label: string; perTransaction: number; daily: number; balanceCap: number }

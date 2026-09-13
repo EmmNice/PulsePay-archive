@@ -7,7 +7,7 @@ import { useScreenLayout } from '@/hooks/useScreenLayout';
 import { useAuth } from '@/context/AuthContext';
 import { Avatar } from '@/components/Avatar';
 import { initials } from '@/lib/profileLogic';
-import { TIER_DISPLAY } from '@/lib/kyc';
+import { TIER_DISPLAY, accountStanding } from '@/lib/kyc';
 import { SERVICE_ROWS } from '@/lib/homeActions';
 
 export default function MoreScreen() {
@@ -77,9 +77,7 @@ export default function MoreScreen() {
                 back to the local table for an older response that predates `effectiveLimits`.
                 Matches app/account.tsx and app/profile.tsx.
               */}
-              {user?.effectiveLimits?.label ??
-                TIER_DISPLAY[(user?.kycTier ?? 0) as 0 | 1 | 2 | 3]?.label ??
-                `Tier ${user?.kycTier ?? 0}`}
+              {accountStanding(user).label}
             </Text>
           </View>
         </View>

@@ -8,7 +8,7 @@ import { useScreenLayout } from '@/hooks/useScreenLayout';
 import { useAuth } from '@/context/AuthContext';
 import { Avatar } from '@/components/Avatar';
 import { Button } from '@/components/Button';
-import { TIER_DISPLAY } from '@/lib/kyc';
+import { TIER_DISPLAY, accountStanding } from '@/lib/kyc';
 import { fullName, initials } from '@/lib/profileLogic';
 import { useAccountNumber } from '@/hooks/useAccountNumber';
 import { useScreenInstance } from '@/hooks/useScreenInstance';
@@ -89,8 +89,11 @@ function AccountScreen() {
   const { accountNumber } = useAccountNumber();
 
   const tier = (user?.kycTier ?? 0) as 0 | 1 | 2 | 3;
-  // Grant-aware label ("Ultimate" for an approved customer), falling back to the local tier table.
-  const tierLabel = user?.effectiveLimits?.label ?? TIER_DISPLAY[tier]?.label ?? `Tier ${tier}`;
+  /*
+   * Grant-aware, and it drops the tier number for Ultimate: that standing sits on top of Tier 3, so
+   * "Tier 3 · Ultimate" would name a ceiling the customer is actually above. See accountStanding.
+   */
+  const standing = accountStanding(user);
   const name = fullName(user ?? {});
 
   return (
@@ -112,7 +115,7 @@ function AccountScreen() {
             <Text style={[styles.identityEmail, { color: colors.mutedForeground }]} numberOfLines={1}>{user?.email}</Text>
             <View style={styles.identityBottom}>
               <View style={[styles.tierChip, { backgroundColor: `${colors.primary}18` }]}>
-                <Text style={[styles.tierText, { color: colors.primary }]}>Tier {tier} · {tierLabel}</Text>
+                <Text style={[styles.tierText, { color: colors.primary }]}>{standing.headline}</Text>
               </View>
               {/* From `virtual_accounts`, not the user record — `users` has no
                   account_number column, so this was always blank. */}

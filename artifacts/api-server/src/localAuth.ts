@@ -52,6 +52,12 @@ import { logSecurityEvent, getClientIp } from "./securityTelemetry";
 import { LEGACY_SESSION_COOKIE, USER_SESSION_COOKIE } from "./integrations/auth/oidcAuth";
 import { clearAdminSessionCookie } from "./admin-session";
 import { toSafeUser } from "./safeUser";
+/*
+ * The grant-aware limits block. Imported here rather than reimplemented so the login response and
+ * `/api/auth/me` return exactly what `/api/auth/user` does — `safeUser.ts` cannot host it because
+ * that module is deliberately free of anything reaching `./db`, and `limits.ts` needs a connection.
+ */
+import { effectiveLimitsPayload } from "./limits";
 import { testModeAllowed, isProduction } from "./env";
 import {
   initiateReactivation,
@@ -1632,6 +1638,9 @@ export function registerLocalAuthRoutes(app: Express) {
 
       res.json({
         ...safeUser,
+        // The client sets its user from this response, so it needs the same grant-aware label the
+        // other two user endpoints return — otherwise the badge is wrong until the next refresh.
+        effectiveLimits: effectiveLimitsPayload(user as any),
         ...(adminChallengeToken ? { adminChallengeToken } : {}),
         // Returned exactly once, at the moment the device is bound. The client
         // stores it in the Keychain / Android Keystore and uses it to sign
@@ -3301,7 +3310,16 @@ export function registerLocalAuthRoutes(app: Express) {
       const [user] = await db.select().from(users).where(eq(users.id, req.session.userId));
       if (!user) { res.status(401).json({ message: "User not found" }); return; }
       const safeUser = toSafeUser(user as any);
-      res.json(safeUser);
+      /*
+       * `effectiveLimits` belongs on THIS endpoint too.
+       *
+       * The mobile app hydrates its `user` from here (on launch and on every refresh), not from
+       * `/api/auth/user`. Without this block `effectiveLimits` was always undefined on mobile, so
+       * every screen fell back to its hardcoded tier table and a customer holding the Ultimate grant
+       * read "Tier 3 · Premium" — while the limit-upgrade screen, which asks a different endpoint,
+       * correctly told them their account was Ultimate.
+       */
+      res.json({ ...safeUser, effectiveLimits: effectiveLimitsPayload(user as any) });
     } catch (err) {
       res.status(500).json({ message: "Internal server error" });
     }
