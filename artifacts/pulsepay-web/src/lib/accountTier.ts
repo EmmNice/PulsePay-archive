@@ -35,8 +35,8 @@
 export const TIER_LABELS: Record<number, string> = {
   0: "Basic",
   1: "Standard",
-  2: "Premium",
-  3: "Pro Tier",
+  2: "Pro",
+  3: "Premium",
 };
 
 /** What the grant is called. Deliberately not any tier's name — it is not a tier. */
@@ -64,7 +64,7 @@ export interface AccountStanding {
   label: string;
   /** "Tier 3" etc. Null for Ultimate, because the badge would then name a tier the label does not. */
   badge: string | null;
-  /** `Tier 3 · Pro Tier`, or just `Ultimate`. */
+  /** `Tier 3 · Premium`, or just `Ultimate`. */
   headline: string;
   /** What the customer can do next, or what they have already reached. */
   next: string;
@@ -115,7 +115,7 @@ export function accountStanding(user: unknown): AccountStanding {
       : tier === 1
         ? "Verify your NIN to raise your limits"
         : tier === 2
-          ? "Add your address to reach Pro Tier"
+          ? "Add your address to reach Premium"
           : /*
              * Tier 3 without the grant. NOT "maximum limits unlocked" — that was false, because
              * Ultimate raises them further, and it told the customer there was nothing left to

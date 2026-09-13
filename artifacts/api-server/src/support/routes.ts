@@ -376,12 +376,12 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
       const tierNames: Record<number, string> = {
         0: "Unverified",
         1: "Tier 1 (BVN verified)",
-        2: "Tier 2 (Full KYC)",
-        3: "Tier 3 (Premium)",
+        2: "Tier 2 — Pro (Full KYC)",
+        3: "Tier 3 — Premium",
       };
       /*
        * Grant-aware, so the assistant does not tell an approved Ultimate customer they are on the
-       * standard tier. Without this the KYC line read "Tier 3 (Premium)" for a customer with a
+       * standard tier. Without this the KYC line read "Tier 3 — Premium" for a customer with a
        * ₦5,000,000 grant, and the assistant would then "explain" the ₦2,000,000 tier limit to
        * someone who does not have it. `premiumVipGrantFrom` reads the grant off the full user row
        * this route already loaded.

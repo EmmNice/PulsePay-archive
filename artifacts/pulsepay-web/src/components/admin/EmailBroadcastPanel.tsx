@@ -96,8 +96,8 @@ const EMPTY_AUDIENCE: AudienceDraft = {
 const TIER_LABELS: Record<number, string> = {
   0: "Basic",
   1: "Standard",
-  2: "Premium",
-  3: "Pro",
+  2: "Pro",
+  3: "Premium",
 };
 
 /**

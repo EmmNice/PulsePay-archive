@@ -248,9 +248,14 @@ export const TIER_DISPLAY: Record<
 > = {
   0: { label: 'Basic', perTransaction: 3_000, daily: 3_000, balanceCap: 20_000 },
   1: { label: 'Standard', perTransaction: 50_000, daily: 50_000, balanceCap: 300_000 },
-  2: { label: 'Premium', perTransaction: 100_000, daily: 200_000, balanceCap: 500_000 },
+  2: { label: 'Pro', perTransaction: 100_000, daily: 200_000, balanceCap: 500_000 },
+  /*
+   * Tier 3 is Premium, and its daily allowance is 2,000,000 naira — the figure actually enforced.
+   * 5,000,000 is reached only through the Ultimate grant, which is reviewed per customer, so it is
+   * deliberately not in this table. Mirrors TIER_LIMITS in api-server/src/limits.ts.
+   */
   3: {
-    label: 'Pro Tier',
+    label: 'Premium',
     perTransaction: 2_000_000,
     daily: 2_000_000,
     balanceCap: 5_000_000,

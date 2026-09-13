@@ -8525,7 +8525,7 @@ export async function registerRoutes(
       const [user] = await db.select().from(users).where(eq(users.id, userId));
       if (!user) { res.status(404).json({ message: "User not found" }); return; }
       if (user.kycTier < 2) { res.status(400).json({ message: "Complete Tier 2 (NIN verification) first" }); return; }
-      if (user.kycTier >= 3) { res.status(400).json({ message: "Already at Tier 3 (Pro Tier)" }); return; }
+      if (user.kycTier >= 3) { res.status(400).json({ message: "Already at Tier 3 (Premium)" }); return; }
 
       const { address, city, state, documentType, documentUrl } = req.body;
       if (!address || !city || !state) { res.status(400).json({ message: "Address, city and state are required" }); return; }
@@ -8935,7 +8935,7 @@ export async function registerRoutes(
       const [user] = await db.select().from(users).where(eq(users.id, userId));
       if (!user) { res.status(404).json({ message: "User not found" }); return; }
       if (user.kycTier < 2) { res.status(400).json({ message: "Complete Tier 2 (NIN verification) first" }); return; }
-      if (user.kycTier >= 3) { res.status(400).json({ message: "Already at Tier 3 (Pro Tier)" }); return; }
+      if (user.kycTier >= 3) { res.status(400).json({ message: "Already at Tier 3 (Premium)" }); return; }
       if (user.kycStatus === "PENDING_REVIEW") {
         { res.status(400).json({ message: "Address document already submitted — awaiting admin review" }); return; }
       }
