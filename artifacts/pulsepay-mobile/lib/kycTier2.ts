@@ -28,6 +28,8 @@ export {
   PEP_OPTIONS,
   emptyTier2Draft,
   requiresExpiry,
+  requiresSeparateNin,
+  ninForUpgrade,
   isValidNigerianPostcode,
   base64Length,
   decodedByteLength,

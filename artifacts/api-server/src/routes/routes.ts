@@ -41,7 +41,7 @@ import { CARD_PIN_ATTEMPT_LIMIT } from "../cards/lifecycle";
 import { emailCardCreated, emailCardCreationFailed, emailCardFunded, emailCardUnfrozen } from "../cards/emails";
 import { enqueueEmail } from "../email/outbox";
 import { emailConfig } from "../email/config";
-import { validateKycId, listKycIdTypes, DEFAULT_KYC_ID_TYPE } from "../kyc-id-types";
+import { validateKycId, listKycIdTypes, DEFAULT_KYC_ID_TYPE, NIN_ALWAYS_REQUIRED_MESSAGE } from "../kyc-id-types";
 import { adminNameChangeRequests, supportTickets } from "@workspace/db";
 import { evaluateSla as evaluateSupportSla } from "../support/sla";
 import { alertSlaBreach as alertSupportSlaBreach } from "../support/notify";
@@ -2434,11 +2434,28 @@ export async function registerRoutes(
         await storage.recordRevenue("vas_convenience_fee", elecConvFee, String(transaction.id), `Electricity convenience fee (₦${elecConvFee}) included; base ₦${amount} for user ${userId}`);
       }
       const providerStatus = delivery.status === "delivered" ? "delivered" : "pending";
-      // Record the provider's real token on the ledger row once it exists.
+      /*
+       * ── THE TOKEN GETS ITS OWN COLUMN, NOT THE END OF A SENTENCE ─────────────
+       *
+       * This used to write `note = "${desc}. Token: ${delivery.token}"`, and that one line was
+       * responsible for the token appearing glued to the meter number everywhere the note is read:
+       * the email description read "for Meter: 1111111111111. Token: 26362054405982757802", and the
+       * app's receipt put the whole run into its "Meter number" row, because the parser that
+       * recovers receipt fields from the note captures to the end of the string.
+       *
+       * `meter_token` already exists for exactly this value — added with the meterToken webhook,
+       * documented as "written either from the synchronous purchase reply or from the webhook,
+       * whichever arrives first; never overwritten once set." The synchronous path simply never
+       * wrote it. So this is the column doing its job, and the note stays the clean audit sentence
+       * it was built as.
+       *
+       * `isNull` guard for the same reason the webhook has one: whichever arrives first wins, and a
+       * token already recorded is never overwritten by a second source.
+       */
       if (delivery.token) {
         await db.update(transactions)
-          .set({ note: `${desc}. Token: ${delivery.token}` })
-          .where(eq(transactions.id, transaction.id));
+          .set({ meterToken: delivery.token, meterTokenAt: new Date() })
+          .where(and(eq(transactions.id, transaction.id), isNull(transactions.meterToken)));
       }
       // Only claim success once the provider actually delivered. A pending vend is
       // still in flight and must not be emailed as "Successful".
@@ -2446,7 +2463,7 @@ export async function registerRoutes(
         sendEmail({
           to: u.email,
           subject: `Electricity Payment of ${formatAmount(amount)} Successful`,
-          html: billPaidEmailHtml({ firstName: u.firstName || "there", type: "Electricity", amount, description: delivery.token ? `${desc}. Token: ${delivery.token}` : desc, newBalance: parseFloat(updatedWallet.balance) }),
+          html: billPaidEmailHtml({ firstName: u.firstName || "there", type: "Electricity", amount, description: desc, token: delivery.token ?? null, newBalance: parseFloat(updatedWallet.balance) }),
         }).catch(() => {});
       }
       // `token` is only ever the provider's. Absent when the vend is still pending.
@@ -8641,9 +8658,36 @@ export async function registerRoutes(
       }
       const idTypeCode = String(submittedIdType ?? DEFAULT_KYC_ID_TYPE);
       const idNumber = idCheck.value!;
-      // Only a type-1 document is a NIN. 9PSB's `nin` field must be left empty for
-      // the others rather than being fed a licence or passport number.
       const isNin = idTypeCode === "1";
+
+      /*
+       * ── THE NIN IS REQUIRED WHICHEVER DOCUMENT IS PHOTOGRAPHED ───────────────
+       *
+       * This used to send `nin: isNin ? idNumber : ""`, on the documented belief that 9PSB's `nin`
+       * field is optional because their reference payload sends `""`. Measured against their sandbox
+       * on 2026-09-13, that is false and it made the other three ID types unusable:
+       *
+       *     idType 2, nin ""   → FAILED responseCode 96 "nin is required"
+       *     idType 2, nin set  → SUCCESS "Wallet Upgrade request Submitted!"
+       *
+       * So a customer who picked Driver's Licence, Voter's Card or Passport got a provider rejection
+       * every time, and the picker was offering three choices that could not work.
+       *
+       * `idType`/`idNumber` describe the document; the NIN is a separate, always-required field. For
+       * a type-1 submission the NIN *is* the id number, so nothing extra is asked. For the other
+       * three we need it explicitly, and refusing here with a clear reason is better than relaying
+       * 9PSB's `96` to a customer who has no way to interpret it.
+       */
+      const submittedNin = String(req.body?.nin ?? req.body?.documents?.nin ?? "").trim();
+      const ninForUpgrade = isNin ? idNumber : submittedNin;
+      if (!/^\d{11}$/.test(ninForUpgrade)) {
+        res.status(400).json({
+          code: "NIN_REQUIRED",
+          message: NIN_ALWAYS_REQUIRED_MESSAGE,
+          acceptedIdTypes: listKycIdTypes(),
+        });
+        return;
+      }
 
       const ninPhone = (req.body?.phone ?? (user as any).phone ?? (user as any).phoneNumber ?? "").toString().trim();
       if (!ninPhone) {
@@ -8683,7 +8727,9 @@ export async function registerRoutes(
       const upgradeResult = await PaymentService.upgradeWalletTier({
         accountNumber: upgradeVa.accountNumber,
         bvn: upgradeBvn,
-        nin: isNin ? idNumber : "",
+        // Always populated: 9PSB refuse the upgrade with `96 nin is required` otherwise, whatever
+        // idType says. See the note above.
+        nin: ninForUpgrade,
         accountName: upgradeVa.accountName ?? `${user.firstName ?? ""} ${(user as any).lastName ?? ""}`.trim(),
         phoneNumber: ninPhone,
         tier: "2",

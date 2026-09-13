@@ -22,9 +22,23 @@
  * but no NIN — could not complete Tier 2 at all, and therefore could not get a
  * virtual card, despite the provider being perfectly willing to verify them.
  *
- * 9PSB's own reference payload for `wallet_upgrade` sends `"nin": ""`, which
- * settles it: the NIN is optional and the document is described by
- * `idType` + `idNumber`.
+ * ## The NIN is NOT optional — measured 2026-09-13, correcting what this file used to say
+ *
+ * This docblock previously concluded, from 9PSB's reference payload sending `"nin": ""`, that the
+ * NIN is optional and the document is fully described by `idType` + `idNumber`. That is wrong, and
+ * it made the other three ID types unusable rather than merely undocumented.
+ *
+ * Probed against 9PSB's sandbox with a complete §6a bundle:
+ *
+ *     idType 2 (Driver's Licence), nin ""   → FAILED responseCode 96 "nin is required"
+ *     idType 2 (Driver's Licence), nin set  → SUCCESS "Wallet Upgrade request Submitted!"
+ *
+ * So `idType` + `idNumber` describe WHICH DOCUMENT WAS PHOTOGRAPHED, and the NIN is required
+ * alongside it in every case. A customer choosing a driver's licence, voter's card or passport must
+ * still supply their NIN, and a customer who has no NIN cannot complete Tier 2 at all — which the
+ * UI must say plainly rather than offering an alternative that the provider will refuse.
+ *
+ * See docs/9psb-tier2-measured-2026-09-13.md for the full trace.
  *
  * ## Deliberately permissive formats
  *
@@ -37,6 +51,17 @@
  */
 
 export type KycIdTypeCode = "1" | "2" | "3" | "4";
+
+/**
+ * Why every Tier 2 submission carries a NIN, whichever document is photographed.
+ *
+ * Exported as a string because three surfaces need to say the same thing to a customer — the API
+ * refusal, the web wizard and the mobile screen — and three hand-written versions of a provider
+ * requirement drift apart.
+ */
+export const NIN_ALWAYS_REQUIRED_MESSAGE =
+  "Your NIN is required for Tier 2, whichever ID document you upload. Enter your 11-digit NIN and, " +
+  "if you are uploading a different document, tell us which one it is as well.";
 
 export interface KycIdType {
   code: KycIdTypeCode;

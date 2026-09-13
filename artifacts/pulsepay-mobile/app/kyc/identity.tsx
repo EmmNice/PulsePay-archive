@@ -34,6 +34,8 @@ import {
   PEP_OPTIONS,
   previousStep,
   requiresExpiry,
+  requiresSeparateNin,
+  ninForUpgrade,
   stepNumber,
   TIER2_IMAGE_FIELDS,
   TIER2_IMAGE_SPEC,
@@ -194,6 +196,12 @@ export default function IdentityScreen() {
       kycApi.tier2({
         idType: draft.idType,
         idNumber: draft.idNumber.trim(),
+        /*
+         * Always sent: 9PSB refuse with `96 nin is required` when it is absent, whatever `idType`
+         * says. `ninForUpgrade` reads it from `idNumber` for a NIN submission and from the separate
+         * field for the other three documents.
+         */
+        nin: ninForUpgrade(draft),
         ...(requiresExpiry(draft.idType) && draft.idExpiryDate
           ? { idExpiryDate: draft.idExpiryDate.trim() }
           : {}),
@@ -392,6 +400,30 @@ export default function IdentityScreen() {
               maxLength={draft.idType === '1' ? 11 : 20}
               error={err('idNumber')}
             />
+            {/*
+              The NIN, asked for whenever the chosen document is NOT a NIN.
+
+              9PSB require it on every Tier 2 upgrade regardless of the document uploaded — measured,
+              `96 nin is required` — so picking a driver's licence, voter's card or passport used to
+              earn a provider rejection after the customer had photographed four documents and taken
+              a selfie. Asked on the screen where the document is chosen instead.
+            */}
+            {requiresSeparateNin(draft.idType) && (
+              <>
+                <FormInput
+                  label="Your NIN"
+                  placeholder="11 digits"
+                  value={draft.nin}
+                  onChangeText={(t) => set('nin', t.replace(/\D/g, '').slice(0, 11))}
+                  keyboardType="number-pad"
+                  maxLength={11}
+                  error={err('nin')}
+                />
+                <Text style={[styles.footnote, { color: colors.mutedForeground }]}>
+                  Your NIN is required for Tier 2 whichever document you upload.
+                </Text>
+              </>
+            )}
             {/*
               `number-pad` rather than `numbers-and-punctuation`: the separators are
               inserted for the customer, so a keyboard offering `/` and `-` only

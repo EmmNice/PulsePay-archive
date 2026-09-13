@@ -658,8 +658,20 @@ export function billPaidEmailHtml(opts: {
   amount: number;
   description: string;
   newBalance: number;
+  /**
+   * The prepaid electricity token, when the provider returned one.
+   *
+   * Its own parameter, and rendered as its own block, because it used to be concatenated onto the
+   * end of the description: "Electricity Bill (IKEJA) for Meter: 1111111111111. Token:
+   * 26362054405982757802". That is the one string on the receipt the customer has to read digit by
+   * digit and type into a meter, and it was buried at the end of a sentence, in the same weight as
+   * the prose, wrapped across lines. The meter number and the token also ran together, so it was
+   * not obvious where one ended and the other began.
+   */
+  token?: string | null;
 }): string {
   const { firstName, type, amount, description, newBalance } = opts;
+  const token = String(opts.token ?? "").trim();
   return emailWrapper(`
   <tr><td class="pp-gutter" style="padding:40px 40px 32px;">
     <p style="margin:0 0 4px;font-size:15px;color:#6b7280;">Hi ${firstName},</p>
@@ -667,7 +679,26 @@ export function billPaidEmailHtml(opts: {
           money-in/money-out polarity to signal, so this badge is PulsePay's own
           accent rather than a semantic red or green. The red/green/purple badges
           on the surrounding templates ARE semantic and are deliberately left. */
-      amountBadge("Amount Paid", formatNaira(amount), BRAND.coral)}
+      amountBadge("Amount Paid", formatNaira(amount), BRAND.coral)}${
+      /*
+       * The token, before the detail table rather than inside it.
+       *
+       * It is not a detail — it is the thing the customer opened this email to get, and the only
+       * part of it they have to transcribe by hand. Monospace so 0 and O, 1 and l are separable,
+       * and `word-break` so a twenty-digit token wraps predictably instead of overflowing a phone
+       * screen. Left exactly as the provider issued it: not grouped, not spaced, not truncated,
+       * because a meter keypad takes the digits and nothing else, and the app shows the same
+       * unbroken string.
+       */
+      token
+        ? `
+    <div style="background:#FFF7ED;border:1px solid #FED7AA;border-radius:12px;padding:16px 20px;margin:0 0 20px;">
+      <p style="margin:0 0 6px;font-size:12px;font-weight:700;letter-spacing:0.06em;text-transform:uppercase;color:#9A3412;">Your meter token</p>
+      <p style="margin:0;font-family:'SFMono-Regular',Consolas,'Liberation Mono',Menlo,monospace;font-size:20px;font-weight:700;color:${BRAND.ink};word-break:break-all;line-height:1.4;">${token}</p>
+      <p style="margin:8px 0 0;font-size:12px;color:#9A3412;">Type this into your meter to load the units.</p>
+    </div>`
+        : ""
+    }
     <table width="100%" cellpadding="0" cellspacing="0">${detailRow("Description", description)}
       ${detailRow("Date & Time", formatDate())}
       ${detailRow("Status", "Successful")}
