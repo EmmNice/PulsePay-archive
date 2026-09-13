@@ -28150,6 +28150,135 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
     }
   });
 
+  /**
+   * Freeze / unfreeze ALL of a customer's cards, from the customer control desk.
+   *
+   * The account-level counterpart to the per-card `/api/admin/cards/:cardId/{freeze,unfreeze}`
+   * routes and to PND's card handling. Card usage is deliberately NOT a boolean flag on the
+   * user: a card is only truly blocked when the issuer says so, so both actions go through
+   * the same cards/lifecycle engine — a real provider call per card, a lifecycle event, and a
+   * compliance record. Nothing here flips a status in the database alone.
+   *
+   * FREEZE uses `freezeAllCardsForUser` with reason `ADMIN_RISK`.
+   *
+   * UNFREEZE deliberately does NOT blanket-unfreeze. It lifts ONLY the cards THIS control
+   * froze (`freezeReason = 'ADMIN_RISK'`), so a hold placed by fraud, PND, a device-compromise
+   * report, or the customer themselves survives. This mirrors the PND lift, which releases only
+   * what it itself froze — a blanket unfreeze would quietly clear a fraud hold.
+   */
+  app.post("/api/admin/users/:userId/freeze-cards", isAdminMiddleware, isCardAdminMiddleware, async (req: any, res) => {
+    try {
+      const reason = requireReason(req, res);
+      if (!reason) return;
+      const { userId } = req.params;
+      const adminId = getUserId(req);
+      if (isBootstrapSuperAdmin(userId)) { res.status(403).json({ message: "This account cannot be restricted." }); return; }
+
+      const [target] = await db.select({ id: users.id }).from(users).where(eq(users.id, userId));
+      if (!target) { res.status(404).json({ message: "User not found" }); return; }
+
+      const frozen = await cardLifecycle.freezeAllCardsForUser({
+        userId,
+        actorType: "ADMIN",
+        actorId: adminId,
+        reason: "ADMIN_RISK",
+        note: reason,
+        ipAddress: getClientIp(req),
+      });
+
+      logSecurityEvent("admin_cards_frozen", {
+        userId,
+        endpoint: "/api/admin/users/:userId/freeze-cards",
+        severity: "high",
+        details: `Admin ${adminId} froze ${frozen.length} card(s). Reason: ${reason}`,
+      });
+      await logComplianceAudit({
+        actorId: adminId,
+        actionType: "MANUAL_OVERRIDE",
+        provider: "SYSTEM",
+        payload: { action: "ADMIN_FREEZE_CARDS", subjectUserId: userId, reason, cardsFrozen: frozen.map((f) => ({ status: f.status, providerConfirmed: f.ok })) },
+        severity: "CRITICAL",
+      });
+      await auditLog(req, "ADMIN_FREEZE_CARDS", "user", userId, { reason, cardsFrozen: frozen.length });
+
+      const unconfirmed = frozen.filter((f) => !f.ok).length;
+      res.json({
+        ok: true,
+        cardsFrozen: frozen.length,
+        cardsAwaitingIssuerConfirmation: unconfirmed,
+        ...(unconfirmed > 0
+          ? { warning: `${unconfirmed} card(s) are blocked in PulsePay but not yet confirmed frozen at the issuer. Automatic retry is scheduled.` }
+          : {}),
+      });
+    } catch (e: any) {
+      internalError(res, e);
+    }
+  });
+
+  app.post("/api/admin/users/:userId/unfreeze-cards", isAdminMiddleware, isCardAdminMiddleware, async (req: any, res) => {
+    try {
+      const reason = requireReason(req, res);
+      if (!reason) return;
+      const { userId } = req.params;
+      const adminId = getUserId(req);
+
+      const [target] = await db.select({ id: users.id }).from(users).where(eq(users.id, userId));
+      if (!target) { res.status(404).json({ message: "User not found" }); return; }
+
+      // Only the cards THIS control froze. A card frozen for fraud, PND, a device
+      // compromise, or by the customer must stay frozen — the lifecycle policy forbids
+      // a blanket unfreeze precisely so a fraud hold is never cleared by accident.
+      const targets = await db
+        .select({ cardId: virtualCards.cardId })
+        .from(virtualCards)
+        .where(and(eq(virtualCards.userId, userId), eq(virtualCards.status, "frozen"), eq(virtualCards.freezeReason, "ADMIN_RISK")));
+
+      let unfrozen = 0;
+      let unconfirmed = 0;
+      for (const { cardId } of targets) {
+        try {
+          const result = await cardLifecycle.transition({
+            cardId,
+            action: "UNFREEZE",
+            actorType: "ADMIN",
+            actorId: adminId,
+            note: reason,
+            overridePolicy: true,
+            ipAddress: getClientIp(req),
+          });
+          if (result.ok) unfrozen++; else unconfirmed++;
+        } catch (err) {
+          console.error(`[unfreeze-cards] card ${cardId} failed`, err);
+          unconfirmed++;
+        }
+      }
+
+      logSecurityEvent("admin_cards_unfrozen", {
+        userId,
+        endpoint: "/api/admin/users/:userId/unfreeze-cards",
+        severity: "medium",
+        details: `Admin ${adminId} unfroze ${unfrozen} admin-frozen card(s). Reason: ${reason}`,
+      });
+      await logComplianceAudit({
+        actorId: adminId,
+        actionType: "MANUAL_OVERRIDE",
+        provider: "SYSTEM",
+        payload: { action: "ADMIN_UNFREEZE_CARDS", subjectUserId: userId, reason, cardsUnfrozen: unfrozen, cardsConsidered: targets.length },
+        severity: "WARNING",
+      });
+      await auditLog(req, "ADMIN_UNFREEZE_CARDS", "user", userId, { reason, cardsUnfrozen: unfrozen });
+
+      res.json({
+        ok: true,
+        cardsUnfrozen: unfrozen,
+        cardsAwaitingIssuerConfirmation: unconfirmed,
+        note: "Only cards frozen by an admin risk hold were lifted. Cards frozen for fraud, PND, device compromise, or by the customer remain frozen.",
+      });
+    } catch (e: any) {
+      internalError(res, e);
+    }
+  });
+
   // ── Admin: Vault visibility ─────────────────────────────────────────────────
   //
   // There were previously NO /api/admin/vault* routes of any kind. Customer money

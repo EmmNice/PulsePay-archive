@@ -290,16 +290,16 @@ const OPS_ONLY: Record<string, string> = {
   // ── Superseded. The console reaches the same data by a better route.
   "/api/admin/members": "superseded — the admin members tab filters /api/admin/users",
   /*
-   * Both are superseded by `card-support/search`, which returns a customer's cards AND their card
-   * transactions together for every identifier an agent can actually search on — email, phone, card
-   * last 4, provider reference, transaction id, issuer card id, customer id. These two require the
-   * internal user id, which is the one thing a customer cannot read out, so reaching them meant
-   * looking the id up on another screen first.
+   * `card-transactions` is superseded by `card-support/search`, which returns a customer's cards AND
+   * their card transactions together for every identifier an agent can actually search on — email,
+   * phone, card last 4, provider reference, transaction id, issuer card id, customer id. It requires
+   * the internal user id, which is the one thing a customer cannot read out, so reaching it meant
+   * looking the id up on another screen first. Kept rather than deleted because it is the narrower,
+   * cheaper read.
    *
-   * They are kept rather than deleted because they are the narrower, cheaper reads and a future
-   * Customer-360 card section is the natural caller.
+   * `/users/:userId/cards` is NO LONGER here: the Account Controls desk now reads it to show a
+   * customer's card freeze state and to drive the freeze/unfreeze-all control, so it has a caller.
    */
-  "/api/admin/users/:userId/cards": "superseded — Card Support reads cards via card-support/search",
   "/api/admin/users/:userId/card-transactions": "superseded — Card Support reads transactions via card-support/search",
 
   // ── Break-glass. A button for these is a button somebody presses to see what happens.

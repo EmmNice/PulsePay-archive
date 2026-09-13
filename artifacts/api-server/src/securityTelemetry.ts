@@ -603,6 +603,11 @@ export type SecurityEventType =
   | "card_auto_frozen"
   // Lost/compromised device reported: cards frozen and sessions revoked.
   | "device_compromise_reported"
+  // An admin froze / unfroze every one of a customer's cards from the control desk.
+  // Freeze is `high` (money-out blocked on the whole account's cards); unfreeze is
+  // `medium` and only lifts admin-risk holds, never a fraud/PND/device freeze.
+  | "admin_cards_frozen"
+  | "admin_cards_unfrozen"
   // Break-glass admin password reset (see /api/admin/force-reset).
   | "admin_force_reset_used"
   | "admin_force_reset_fail"
@@ -998,6 +1003,8 @@ export const SEVERITY_MAP: Record<SecurityEventType, Severity> = {
   card_state_diverged: "high",
   card_auto_frozen: "high",
   device_compromise_reported: "critical",
+  admin_cards_frozen: "high",
+  admin_cards_unfrozen: "medium",
   // A successful break-glass reset is always critical — it must page a human.
   admin_force_reset_used: "critical",
   // A failed attempt means someone is probing the break-glass secret.
