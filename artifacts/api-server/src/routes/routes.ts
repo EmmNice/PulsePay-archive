@@ -19562,7 +19562,9 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         userId: account!.id,
         staffId: account!.staffId,
         fullName: account!.fullName,
+        email: account!.email,
         department: account!.department,
+        roles,
         adminStatus: account!.status,
       });
     } catch (e: any) {

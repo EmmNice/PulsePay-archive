@@ -285,6 +285,7 @@ const OPS_ONLY: Record<string, string> = {
   "/api/admin/invites/:id": "superseded by /api/staff/invites/:id; 410 stub",
   "/api/admin/staff/:userId": "superseded by PATCH /api/staff/accounts/:id (staff management screen); 410 stub",
   "/api/admin/staff/:userId/status": "superseded by PATCH /api/staff/accounts/:id/status; 410 stub",
+  "/api/admin/me/name-change-request": "retired with the staff cutover — the profile card is read-only and a super admin edits names on Admin Members",
 
   // ── Superseded. The console reaches the same data by a better route.
   "/api/admin/members": "superseded — the admin members tab filters /api/admin/users",
