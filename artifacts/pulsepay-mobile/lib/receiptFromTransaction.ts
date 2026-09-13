@@ -23,6 +23,27 @@
 import { customerGatewayReference, sanitizeCustomerNote } from './customerFacing';
 import { formatNaira } from './formatMoney';
 import { receiptFieldsFromNote } from './receiptFields';
+
+/**
+ * An account number with only its last four digits shown: `•••• 3210`.
+ *
+ * A receipt is made to be forwarded — that is the whole point of the share button — so a full
+ * account number on it is disclosed to whoever it reaches. On a bank transfer the beneficiary's
+ * NAME still proves who was paid, and the last four digits are enough for the customer to check the
+ * transfer went where they meant, without publishing the whole number of either party.
+ *
+ * Digits only, so a NUBAN with spaces masks the same as one without. A value with four digits or
+ * fewer is returned as-is: masking `1234` to `•••• 1234` reveals nothing and looks broken. Anything
+ * with no digits at all (a name mistakenly passed in) comes back trimmed and unchanged rather than
+ * turned into a row of dots. Customer surfaces only — admin reads the full number elsewhere.
+ */
+export function maskAccountNumber(value: string | null | undefined): string | null {
+  const raw = String(value ?? '').trim();
+  if (!raw) return null;
+  const digits = raw.replace(/\D+/g, '');
+  if (digits.length <= 4) return raw;
+  return `\u2022\u2022\u2022\u2022 ${digits.slice(-4)}`;
+}
 import {
   classifyTransaction,
   parseAmount,
@@ -96,7 +117,18 @@ export function buildTransactionReceipt(
     accountName: receiptShowsSender(tx.type, meta.direction === 'out')
       ? owner.accountName ?? null
       : null,
-    accountNumber: owner.accountNumber ?? null,
+    /*
+     * The customer's own wallet number, on a transfer only, and masked.
+     *
+     * It used to print in full on EVERY receipt — including a ₦700 electricity bill, where a
+     * customer's own NUBAN sat on a document they might forward to prove a payment. Two changes:
+     * it now follows the same rule as the sender's name (transfers, outbound — never a bill), and
+     * even there only the last four digits show. A bill receipt no longer carries an account number
+     * at all, because the payer's wallet number is not part of what a bill payment proves.
+     */
+    accountNumber: receiptShowsSender(tx.type, meta.direction === 'out')
+      ? maskAccountNumber(owner.accountNumber)
+      : null,
     /*
      * ONLY what the document's header cannot already say.
      *
@@ -111,8 +143,13 @@ export function buildTransactionReceipt(
        * a bank receipt without.
        */
       ...(tx.counterpartyBank ? [{ label: 'Destination bank', value: tx.counterpartyBank }] : []),
-      ...(tx.counterpartyAccountNumber
-        ? [{ label: 'Destination account', value: tx.counterpartyAccountNumber }]
+      /*
+       * The destination account, masked to its last four digits. The beneficiary's full number is
+       * not needed to prove who was paid — the name above does that — and a shared receipt should
+       * not publish it. The full number remains on the admin side for support and disputes.
+       */
+      ...(maskAccountNumber(tx.counterpartyAccountNumber)
+        ? [{ label: 'Destination account', value: maskAccountNumber(tx.counterpartyAccountNumber)! }]
         : []),
       /*
        * The note, broken into real fields. A data receipt used to carry one row reading
@@ -230,7 +267,9 @@ export function buildTransferReceipt(
     accountName: receiptShowsSender(payload.type ?? 'transfer', true)
       ? owner.accountName ?? null
       : null,
-    accountNumber: owner.accountNumber ?? null,
+    // Masked, like the transaction-built receipt above. This builder is transfers-only, so the
+    // number always shows (masked) rather than being conditionally dropped as it is for a bill.
+    accountNumber: maskAccountNumber(owner.accountNumber),
     rows: [
       ...(payload.destination ? [{ label: 'Destination', value: payload.destination }] : []),
       /*

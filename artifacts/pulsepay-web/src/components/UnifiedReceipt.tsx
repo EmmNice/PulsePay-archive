@@ -13,6 +13,13 @@ import {
 import { Button } from "@/components/ui/button";
 
 import { copyText } from "@/lib/clipboard";
+/*
+ * `maskAccount` shows only the last four digits ("•••• 1234"). Used for the transfer destination
+ * account on this customer-facing receipt: a receipt is made to be shared, and the beneficiary's
+ * name already proves who was paid, so the full number should not travel with a forwarded document.
+ * The admin transaction view (TransactionTrace) reads the full number and is untouched.
+ */
+import { maskAccount } from "@/lib/format";
 import { PulsePayMark } from "@/components/brand/PulsePayMark";
 import { printReceipt } from "@/features/receipts/receiptDocument";
 export interface UnifiedReceiptProps {
@@ -133,7 +140,7 @@ export function UnifiedReceipt({
     `Date:        ${formatDate(timestamp, "dd MMM yyyy, h:mm a")}`,
     `Reference:   ${reference}`,
     recipientName ? `Recipient:   ${recipientName}` : null,
-    recipientAccount ? `Account:     ${recipientAccount}` : null,
+    recipientAccount ? `Account:     ${maskAccount(recipientAccount)}` : null,
     recipientBank ? `Bank:        ${recipientBank}` : null,
     phoneNumber ? `Phone:       ${phoneNumber}` : null,
     network ? `Network:     ${network}` : null,
@@ -201,7 +208,7 @@ export function UnifiedReceipt({
         { label: "Fee", value: fee ? formatCurrency(fee) : null },
         { label: "Status", value: config.label },
         { label: "Recipient", value: recipientName },
-        { label: "Account", value: recipientAccount },
+        { label: "Account", value: recipientAccount ? maskAccount(recipientAccount) : null },
         { label: "Bank", value: recipientBank },
         { label: "Phone", value: phoneNumber },
         { label: "Network", value: network },
@@ -265,7 +272,7 @@ export function UnifiedReceipt({
 
   if (recipientName) detailRows.push({ label: "Recipient", value: recipientName });
   if (recipientBank) detailRows.push({ label: "Bank", value: recipientBank });
-  if (recipientAccount) detailRows.push({ label: "Account", value: recipientAccount });
+  if (recipientAccount) detailRows.push({ label: "Account", value: maskAccount(recipientAccount) });
   if (network) detailRows.push({ label: "Network", value: network });
   if (phoneNumber) detailRows.push({ label: "Phone Number", value: phoneNumber });
   if (dataPlan) detailRows.push({ label: "Data Plan", value: dataPlan });

@@ -52,21 +52,27 @@ describe('a receipt built from a ledger row', () => {
     expect(receipt.createdAt).toBe('2026-09-05T14:30:00.000Z');
   });
 
-  it('carries the destination account, which is what makes it a bank receipt', () => {
+  it('carries the destination bank and the destination account, masked to its last four digits', () => {
     const rows = buildTransactionReceipt(bankTransfer, owner).rows;
     expect(rows).toEqual(
       expect.arrayContaining([
         { label: 'Destination bank', value: 'OPay' },
-        { label: 'Destination account', value: '0123456789' },
+        // Masked: the beneficiary name already proves who was paid, and a shared receipt should not
+        // publish the whole account number.
+        { label: 'Destination account', value: '\u2022\u2022\u2022\u2022 6789' },
       ]),
     );
+    // The full number must not appear anywhere on the receipt — not in the structured field, and
+    // not in the raw note, which embeds it as "Bank transfer to NAME (0123456789) — rent".
+    expect(JSON.stringify(buildTransactionReceipt(bankTransfer, owner))).not.toContain('0123456789');
   });
 
-  it('states the customer as the sender', () => {
+  it('states the customer as the sender, with their own account masked', () => {
     // Not on the row — the ledger records which wallet moved, not who owns it — so it is passed in.
     const receipt = buildTransactionReceipt(bankTransfer, owner);
     expect(receipt.accountName).toBe('GODSON CHUKWUEMEKA');
-    expect(receipt.accountNumber).toBe('1100090640');
+    expect(receipt.accountNumber).toBe('\u2022\u2022\u2022\u2022 0640');
+    expect(JSON.stringify(receipt)).not.toContain('1100090640');
   });
 
   it('never carries the wallet balance, whether the row records one or not', () => {
@@ -109,6 +115,45 @@ describe('a receipt built from a ledger row', () => {
 
     expect(rows.map((r) => r.label)).not.toContain('Note');
     expect(rows.length).toBeGreaterThan(0);
+  });
+
+  /*
+   * ── Reported from a real electricity receipt ──────────────────────────────
+   *
+   * "Account 1100090640" printed on a ₦700 electricity bill — the customer's OWN wallet number, on
+   * a document they might forward as proof of payment. A bill payment does not need the payer's
+   * account number, so it carries none.
+   */
+  it('puts no account number on a bill receipt', () => {
+    const receipt = buildTransactionReceipt(
+      {
+        amount: '700',
+        status: 'completed',
+        type: 'electricity',
+        direction: 'DEBIT',
+        note: 'Electricity Bill (IKEJA) for Meter: 1111111111111',
+        meterToken: '26362054405982757802',
+        createdAt: '2026-09-13T14:03:00.000Z',
+      },
+      owner,
+    );
+    expect(receipt.accountNumber).toBeNull();
+    expect(receipt.accountName).toBeNull();
+    // And the wallet number appears nowhere on the document.
+    expect(JSON.stringify(receipt)).not.toContain('1100090640');
+    // The token still shows — the fix is about the account number, not the token.
+    expect(receipt.rows).toEqual(
+      expect.arrayContaining([{ label: 'Token', value: '26362054405982757802' }]),
+    );
+  });
+
+  it('masks the sender account on a receipt built from the transfer response too', () => {
+    const receipt = buildTransferReceipt(
+      { reference: 'PP123', type: 'Bank Transfer', amount: 5000, recipient: 'ADAEZE OKONKWO', destination: 'OPay', status: 'completed' },
+      owner,
+    );
+    expect(receipt.accountNumber).toBe('\u2022\u2022\u2022\u2022 0640');
+    expect(JSON.stringify(receipt)).not.toContain('1100090640');
   });
 
   it('shows money arriving without a minus sign', () => {

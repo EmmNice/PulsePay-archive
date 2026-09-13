@@ -51,6 +51,20 @@ import { sanitizeProductTitle } from './subscriptionsLogic';
  * than reporting something wrong.
  */
 
+/**
+ * Mask runs of 7+ digits in free text down to their last four, e.g. `(0123456789)` becomes
+ * `(•••• 6789)`.
+ *
+ * Only used on the unparsed "Details" fallback, and only for runs of seven or more digits: a
+ * Nigerian account number is ten and a phone is eleven, while a money amount carries commas or a
+ * decimal and a short id is left alone. It is deliberately conservative — the parsed branches above
+ * handle airtime, data, electricity and cable, so the main string that reaches here is a bank
+ * transfer description, which embeds the destination account in parentheses.
+ */
+function maskAccountRunsInText(text: string): string {
+  return text.replace(/\d{7,}/g, (run) => `\u2022\u2022\u2022\u2022 ${run.slice(-4)}`);
+}
+
 /** The stored network id is `9mobile`; the network is called T2. Show the brand. */
 function networkLabel(raw: string): string {
   const trimmed = raw.trim();
@@ -166,9 +180,11 @@ export function receiptFieldsFromNote(
   }
 
   /*
-   * Nothing matched. Hand the note back rather than dropping it: an unparsed note is still
-   * the only record of what this payment was for, and losing it would make the receipt worse
-   * than the one row it replaced.
+   * Nothing matched. Hand the note back rather than dropping it — an unparsed note is still the
+   * only record of what this payment was for — but with any embedded account-length number masked
+   * first. A bank-transfer description is written as `Bank transfer to NAME (0123456789) — rent`, so
+   * the raw note carries the full destination account; this receipt is made to be forwarded, and the
+   * structured "Destination account" row is already masked, so the copy in the note must be too.
    */
-  return [{ label: 'Details', value: text }];
+  return [{ label: 'Details', value: maskAccountRunsInText(text) }];
 }
