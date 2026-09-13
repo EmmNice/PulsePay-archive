@@ -732,11 +732,26 @@ export async function deliverBill(opts: DeliverBillOpts): Promise<DeliverBillRes
       return { status: "unconfigured" };
     }
 
+    /*
+     * ── THE RECIPIENT NUMBER, CANONICALISED TO 11 DIGITS ─────────────────────
+     *
+     * For airtime and data the destination IS the phone number (`opts.customerId`), and 9PSB's
+     * topup endpoints want it as an 11-digit `0XXXXXXXXXX`. The route validates only that it is at
+     * least ten characters, so a customer who typed `+2348012345678` or `8012345678` — both
+     * legitimate ways to write their own number — reached 9PSB unchanged and could be rejected
+     * (`responseCode 300`) and refunded, for a number that was never actually wrong.
+     *
+     * `normalizeNgPhone` is the same function the electricity/cable path already uses for
+     * `customerPhone`. On a value it cannot canonicalise (genuinely malformed) it returns null, and
+     * we fall back to the original string — no worse than before, since 9PSB would reject that too,
+     * and the failure is then a real one rather than a formatting artefact.
+     */
+    const recipientNumber = normalizeNgPhone(opts.customerId) ?? opts.customerId;
     try {
       let vr;
       if (opts.kind === "airtime") {
         vr = await purchaseAirtime({
-          phoneNumber: opts.customerId,
+          phoneNumber: recipientNumber,
           network: opts.productKey,
           amount: opts.amount,
           transactionReference: reference,
@@ -745,7 +760,7 @@ export async function deliverBill(opts: DeliverBillOpts): Promise<DeliverBillRes
         const [network, productId] = opts.productKey.split(":");
         if (!network || !productId) throw new Error(`9PSB data: malformed productKey "${opts.productKey}", expected "network:productId"`);
         vr = await purchaseData({
-          phoneNumber: opts.customerId,
+          phoneNumber: recipientNumber,
           network,
           productId,
           amount: opts.amount,
