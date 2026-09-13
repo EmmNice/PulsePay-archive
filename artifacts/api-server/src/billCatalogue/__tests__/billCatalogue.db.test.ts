@@ -291,13 +291,13 @@ describe("the storefront: PulsePay decides what is shown", () => {
     const biller = await dstv();
     await testDb
       .insert(billCatalogueProducts)
-      .values({ billerId: biller.id, publicId: "padi", displayName: "Padi (family)", sortOrder: 10 });
+      .values({ billerId: biller.id, publicId: "padi", displayName: "Padi (family)", sortOrder: 10, retailAmount: "30000.00" });
 
     const front = await resolveStorefront("cable");
     const dstvOut = front.billers.find((b) => b.publicId === "DSTV")!;
     expect(dstvOut.products.map((p) => p.publicId)).toEqual(["padi"]);
     expect(dstvOut.products[0]!.displayName, "our name, not the provider's").toBe("Padi (family)");
-    expect(dstvOut.products[0]!.amount, "their price, not ours").toBe(4400);
+    expect(dstvOut.products[0]!.amount, "OUR retail price. The provider prices it at 4400 and that is our COST.").toBe(30000);
   });
 
   it("hides a disabled product and a disabled biller", async () => {
@@ -338,7 +338,7 @@ describe("the storefront: PulsePay decides what is shown", () => {
     const biller = await dstv();
     await testDb
       .insert(billCatalogueProducts)
-      .values({ billerId: biller.id, publicId: "padi", displayName: "Padi" });
+      .values({ billerId: biller.id, publicId: "padi", displayName: "Padi", retailAmount: "30000.00" });
     providerCatalogue = null;
 
     const front = await resolveStorefront("cable");
@@ -358,7 +358,7 @@ describe("the storefront: PulsePay decides what is shown", () => {
     const biller = await dstv();
     await testDb
       .insert(billCatalogueProducts)
-      .values({ billerId: biller.id, publicId: "compact", displayName: "Compact" });
+      .values({ billerId: biller.id, publicId: "compact", displayName: "Compact", retailAmount: "30000.00" });
 
     const front = await resolveStorefront("cable");
     const product = front.billers.find((b) => b.publicId === "DSTV")!.products[0]!;
@@ -400,7 +400,7 @@ describe("the customer response keeps the shape both clients parse", () => {
     const biller = await dstv();
     await testDb
       .insert(billCatalogueProducts)
-      .values({ billerId: biller.id, publicId: "padi", displayName: "Padi" });
+      .values({ billerId: biller.id, publicId: "padi", displayName: "Padi", retailAmount: "30000.00" });
     providerCatalogue = null;
 
     const out = (await customerCatalogue("cable"))!;
@@ -438,22 +438,32 @@ describe("resolving a vend", () => {
   });
 
   it("refuses when the provider cannot be reached, so nothing is charged on a guess", async () => {
+    const biller = await dstv();
+    await testDb
+      .insert(billCatalogueProducts)
+      .values({ billerId: biller.id, publicId: "padi", displayName: "Padi", retailAmount: "30000.00" });
     providerCatalogue = null;
     const out = await resolveVend({ kind: "cable", billerPublicId: "DSTV", productPublicId: "padi" });
     expect(out.ok).toBe(false);
     expect((out as any).reason).toBe("PRICE_UNAVAILABLE");
   });
 
-  it("returns the PROVIDER's live price, not a stored one", async () => {
+  it("charges OUR retail price and reports THEIRS as the cost", async () => {
+    /*
+     * The inversion this model rests on. The customer pays the figure PulsePay set; the provider's
+     * figure is what the vend costs us, carried separately so margin can be booked against it. They
+     * are not required to agree, and a fallback to a cheaper provider is not a price change.
+     */
     const biller = await dstv();
     await testDb
       .insert(billCatalogueProducts)
-      .values({ billerId: biller.id, publicId: "padi", displayName: "Padi" });
+      .values({ billerId: biller.id, publicId: "padi", displayName: "Padi", retailAmount: "30000.00" });
 
     providerCatalogue = providerWith([{ planName: "padi", amount: 4900, itemId: "CB-PADI" }]);
     const out = await resolveVend({ kind: "cable", billerPublicId: "DSTV", productPublicId: "padi" });
     expect(out.ok).toBe(true);
-    expect((out as any).amount).toBe(4900);
+    expect((out as any).amount, "what the customer pays").toBe(30000);
+    expect((out as any).providerCost, "what it costs us").toBe(4900);
   });
 
   it("refuses when the live price is no longer what the customer was shown", async () => {
@@ -461,16 +471,31 @@ describe("resolving a vend", () => {
      * The behaviour change. The old route logged a mismatch and charged the catalogue price, so a
      * customer who confirmed ₦4,400 on a stale list could be debited ₦6,200 with no second prompt.
      */
+    const biller = await dstv();
+    const [product] = await testDb
+      .insert(billCatalogueProducts)
+      .values({ billerId: biller.id, publicId: "padi", displayName: "Padi", retailAmount: "4400.00" })
+      .returning();
+
     const out = await resolveVend({
       kind: "cable",
       billerPublicId: "DSTV",
       productPublicId: "padi",
       quotedAmount: 4400,
     });
-    // 4400 is the live price in this fixture, so the quote matches and the vend is allowed.
+    // 4400 is OUR retail price, so the quote matches and the vend is allowed.
     expect(out.ok).toBe(true);
 
-    providerCatalogue = providerWith([{ planName: "padi", amount: 6200 }]);
+    /*
+     * OUR price moved, which is the only kind of change the customer needs to re-confirm. A provider
+     * re-pricing its own catalogue is a change to our COST and must not send the customer back to a
+     * confirmation screen for a number that has not moved.
+     */
+    const { eq } = await import("drizzle-orm");
+    await testDb
+      .update(billCatalogueProducts)
+      .set({ retailAmount: "6200.00" })
+      .where(eq(billCatalogueProducts.id, product!.id));
     const changed = await resolveVend({
       kind: "cable",
       billerPublicId: "DSTV",
@@ -484,6 +509,10 @@ describe("resolving a vend", () => {
 
   it("tolerates a rounding-sized difference", async () => {
     // Refusing a purchase over a rounding artefact would be its own defect.
+    const biller = await dstv();
+    await testDb
+      .insert(billCatalogueProducts)
+      .values({ billerId: biller.id, publicId: "padi", displayName: "Padi", retailAmount: "4400.00" });
     const out = await resolveVend({
       kind: "cable",
       billerPublicId: "DSTV",
@@ -501,7 +530,7 @@ describe("resolving a vend", () => {
     const biller = await dstv();
     const [product] = await testDb
       .insert(billCatalogueProducts)
-      .values({ billerId: biller.id, publicId: "padi", displayName: "Padi" })
+      .values({ billerId: biller.id, publicId: "padi", displayName: "Padi", retailAmount: "30000.00" })
       .returning();
     await testDb.insert(billCatalogueProviderMappings).values([
       { provider: "psb", billerId: biller.id, providerBillerId: "CW-DSTV" },
@@ -520,7 +549,7 @@ describe("resolving a vend", () => {
     const biller = await dstv();
     await testDb
       .insert(billCatalogueProducts)
-      .values({ billerId: biller.id, publicId: "padi", displayName: "Padi" });
+      .values({ billerId: biller.id, publicId: "padi", displayName: "Padi", retailAmount: "30000.00" });
 
     const out = await resolveVend({ kind: "cable", billerPublicId: "DSTV", productPublicId: "padi" });
     expect(out.ok).toBe(true);
@@ -533,14 +562,31 @@ describe("resolving a vend", () => {
     expect((out as any).managed).toBe(false);
   });
 
-  it("prices an unconfigured product rather than refusing it", async () => {
+  it("REFUSES an unadopted product, because PulsePay has no price for it", async () => {
     /*
-     * Pass-through on the PURCHASE path too. Treating "no row for this slug" as a refusal would have
-     * broken every cable purchase on the deploy that added the table.
+     * The deliberate reversal. Pass-through used to price a purchase from the provider's catalogue,
+     * which is precisely how a package could go on sale at a provider-derived price without anybody
+     * deciding to. A provider publishing a bouquet is not a decision to sell it: adopting it and
+     * giving it a retail price is.
      */
     const out = await resolveVend({ kind: "cable", billerPublicId: "DSTV", productPublicId: "yanga" });
-    expect(out.ok).toBe(true);
-    expect((out as any).amount).toBe(6200);
+    expect(out.ok).toBe(false);
+    expect((out as any).reason).toBe("RETAIL_PRICE_UNSET");
+  });
+
+  it("REFUSES an adopted product that nobody has priced yet", async () => {
+    /*
+     * Adoption alone is not enough, and this is the safer of the two options: a product configured but
+     * unpriced is invisible to customers rather than quietly sold at the provider's figure.
+     */
+    const biller = await dstv();
+    await testDb
+      .insert(billCatalogueProducts)
+      .values({ billerId: biller.id, publicId: "padi", displayName: "Padi" });
+
+    const out = await resolveVend({ kind: "cable", billerPublicId: "DSTV", productPublicId: "padi" });
+    expect(out.ok).toBe(false);
+    expect((out as any).reason).toBe("RETAIL_PRICE_UNSET");
   });
 
   it("resolves electricity from the biller-level mapping, with no package", async () => {
@@ -567,7 +613,7 @@ describe("resolving a vend", () => {
     const biller = await dstv();
     const [product] = await testDb
       .insert(billCatalogueProducts)
-      .values({ billerId: biller.id, publicId: "padi", displayName: "Padi" })
+      .values({ billerId: biller.id, publicId: "padi", displayName: "Padi", retailAmount: "30000.00" })
       .returning();
     await testDb.insert(billCatalogueProviderMappings).values([
       { provider: "psb", productId: product!.id, providerProductCode: "PSB-1", priority: 200 },
@@ -577,6 +623,96 @@ describe("resolving a vend", () => {
     const out = await resolveVend({ kind: "cable", billerPublicId: "DSTV", productPublicId: "padi" });
     expect((out as any).provider).toBe("vtpass");
     expect((out as any).providerProductCode).toBe("VT-1");
+  });
+});
+
+/* ── PulsePay's retail price is the source of truth ─────────────────────────── */
+
+/**
+ * The customer pays OUR price, whichever provider fulfils the vend.
+ * ─────────────────────────────────────────────────────────────────────────────
+ * Deriving the customer's price from a provider's catalogue made the amount charged depend on which
+ * provider happened to answer: the two genuinely disagree (measured 2026-09-07, 9PSB prices DStv
+ * Compact at ₦19,000 and VTpass at ₦7,900), so a fallback looked like a price change and a purchase
+ * could not be reconciled against either. These pin the inversion.
+ */
+describe("the retail price is PulsePay's, and a product without one cannot be sold", () => {
+  it("charges our price even when the provider's is far lower", async () => {
+    const biller = await dstv();
+    await testDb
+      .insert(billCatalogueProducts)
+      .values({ billerId: biller.id, publicId: "compact", displayName: "Compact", retailAmount: "30000.00" });
+    providerCatalogue = providerWith([{ planName: "compact", amount: 7900, itemId: "CB-COMPACT" }]);
+
+    const out = await resolveVend({ kind: "cable", billerPublicId: "DSTV", productPublicId: "compact" });
+    expect(out.ok).toBe(true);
+    expect((out as any).amount, "ours").toBe(30000);
+    expect((out as any).providerCost, "theirs").toBe(7900);
+  });
+
+  it("charges our price even when the provider's is HIGHER, and still reports the cost", async () => {
+    /*
+     * The direction that loses money, and it must still be reported rather than hidden: retail below
+     * cost is a pricing error somebody has to see. Refusing to vend it is the provider adapters' job
+     * (they compare cost against what was collected); this layer's job is to state both figures.
+     */
+    const biller = await dstv();
+    await testDb
+      .insert(billCatalogueProducts)
+      .values({ billerId: biller.id, publicId: "compact", displayName: "Compact", retailAmount: "5000.00" });
+    providerCatalogue = providerWith([{ planName: "compact", amount: 19000, itemId: "CB-COMPACT" }]);
+
+    const out = await resolveVend({ kind: "cable", billerPublicId: "DSTV", productPublicId: "compact" });
+    expect(out.ok).toBe(true);
+    expect((out as any).amount).toBe(5000);
+    expect((out as any).providerCost).toBe(19000);
+  });
+
+  it("treats a zero or malformed retail price as UNSET rather than free", async () => {
+    /*
+     * `Number("")` is 0, and a product silently priced at ₦0 would be given away. Unset is the only
+     * safe reading of an unusable value.
+     */
+    const biller = await dstv();
+    await testDb.insert(billCatalogueProducts).values([
+      { billerId: biller.id, publicId: "padi", displayName: "Padi", retailAmount: "0.00" },
+      { billerId: biller.id, publicId: "yanga", displayName: "Yanga", retailAmount: "-5.00" },
+    ]);
+
+    for (const slug of ["padi", "yanga"]) {
+      const out = await resolveVend({ kind: "cable", billerPublicId: "DSTV", productPublicId: slug });
+      expect(out.ok, `${slug} must not be sellable`).toBe(false);
+      expect((out as any).reason).toBe("RETAIL_PRICE_UNSET");
+    }
+  });
+
+  it("shows an unpriced product in the storefront but not as purchasable", async () => {
+    /*
+     * Listed, because an operator needs to see it exists in order to price it, and a customer seeing
+     * the bouquet with no price is honest. Not purchasable, and the reason is OURS rather than a
+     * provider outage — those have different remedies and must not be collapsed.
+     */
+    const biller = await dstv();
+    await testDb
+      .insert(billCatalogueProducts)
+      .values({ billerId: biller.id, publicId: "padi", displayName: "Padi" });
+
+    const front = await resolveStorefront("cable");
+    const product = front.billers.find((b) => b.publicId === "DSTV")!.products[0]!;
+    expect(product.publicId).toBe("padi");
+    expect(product.amount, "no price is quoted for something that cannot be bought").toBeNull();
+    expect(product.purchasable).toBe(false);
+    expect(product.unavailableReason).toBe("RETAIL_PRICE_UNSET");
+  });
+
+  it("does not offer a provider's package that nobody has adopted", async () => {
+    // The pass-through default is now display-only: listing is not selling.
+    const front = await resolveStorefront("cable");
+    const dstvOut = front.billers.find((b) => b.publicId === "DSTV")!;
+    expect(dstvOut.products.length, "still visible, so it can be adopted").toBeGreaterThan(0);
+    expect(dstvOut.products.every((p) => p.purchasable === false)).toBe(true);
+    expect(dstvOut.products.every((p) => p.unavailableReason === "RETAIL_PRICE_UNSET")).toBe(true);
+    expect(dstvOut.products.every((p) => p.amount === null)).toBe(true);
   });
 });
 
@@ -597,6 +733,10 @@ describe("the existing bills_product_map_* mappings still govern what we have no
       `INSERT INTO bank_controls (key, value) VALUES ($1, $2)`,
       ["bills_product_map_vtpass", JSON.stringify({ cable: { "DSTV:padi": "dstv:dstv79" } })],
     );
+    const biller = await dstv();
+    await testDb
+      .insert(billCatalogueProducts)
+      .values({ billerId: biller.id, publicId: "padi", displayName: "Padi", retailAmount: "30000.00" });
 
     const out = await resolveVend({ kind: "cable", billerPublicId: "DSTV", productPublicId: "padi" });
     expect(out.ok).toBe(true);
@@ -618,7 +758,7 @@ describe("the existing bills_product_map_* mappings still govern what we have no
     const biller = await dstv();
     const [product] = await testDb
       .insert(billCatalogueProducts)
-      .values({ billerId: biller.id, publicId: "padi", displayName: "Padi" })
+      .values({ billerId: biller.id, publicId: "padi", displayName: "Padi", retailAmount: "30000.00" })
       .returning();
     await testDb
       .insert(billCatalogueProviderMappings)
@@ -634,6 +774,16 @@ describe("the existing bills_product_map_* mappings still govern what we have no
       "bills_product_map_vtpass",
       "{not json",
     ]);
+    /*
+     * Priced, so the only thing that could refuse this vend is the corrupt blob — which is what the
+     * test is about. Leaving it unpriced would refuse for an unrelated reason and pass for the wrong
+     * one.
+     */
+    const biller = await dstv();
+    await testDb
+      .insert(billCatalogueProducts)
+      .values({ billerId: biller.id, publicId: "padi", displayName: "Padi", retailAmount: "30000.00" });
+
     const front = await resolveStorefront("cable");
     expect(front.display).toBe("ok");
     const out = await resolveVend({ kind: "cable", billerPublicId: "DSTV", productPublicId: "padi" });

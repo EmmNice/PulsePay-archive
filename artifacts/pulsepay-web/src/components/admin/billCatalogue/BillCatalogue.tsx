@@ -3,9 +3,18 @@
  * ─────────────────────────────────────────────────────────────────────────────
  * ## What an operator is actually doing here
  *
- * Deciding what customers see. Not what things cost — the price on every row comes from the provider
- * at the moment it is read, and there is nowhere in this screen to type one. That boundary is the
- * reason the screen can be operated by someone in operations rather than someone in finance.
+ * Deciding what customers see AND what they pay. Each row carries three separate figures, and
+ * conflating them is what this screen exists to stop:
+ *
+ *   RETAIL  PulsePay's price, set here. What the customer is charged, whichever provider fulfils it.
+ *   COST    the provider's live figure, read at the moment this screen loads. Never charged.
+ *   MARGIN  the difference. Negative means every sale of that package loses money.
+ *
+ * This screen used to say prices "come from the provider and cannot be set here". That was true and
+ * it was the defect: the customer's price followed whichever provider happened to be primary, so a
+ * fallback to a cheaper provider looked like a price change, and a package could go live at somebody
+ * else's margin without anybody deciding to. A package with no retail price is NOT ON SALE — it is
+ * never quietly priced from a provider.
  *
  * ## Why the provider's packages sit beside ours
  *
@@ -86,8 +95,15 @@ interface ProductRow {
   sortOrder: number;
   isActive: boolean;
   isFeatured: boolean;
+  /** PulsePay's retail price as a numeric string, or null when unpriced. What the customer pays. */
+  retailAmount: string | null;
+  /** The provider's live figure — our COST, not the customer's price. */
   providerAmount: number | null;
   providerLabel: string | null;
+  /** retail − provider cost, when both are known. Negative means every sale loses money. */
+  margin: number | null;
+  /** False when no retail price is set, in which case the product cannot be sold. */
+  purchasable: boolean;
   withdrawn: boolean;
   mappings: MappingRow[];
 }
@@ -102,7 +118,14 @@ interface ProviderPackage {
 }
 
 const naira = (n: number | null) =>
-  n === null ? "—" : `₦${n.toLocaleString("en-NG", { maximumFractionDigits: 2 })}`;
+  n === null ? "—" : `₦${n.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+
+/** The retail price as a number, or null when unpriced. The column is `numeric`, so it arrives a string. */
+const retailOf = (p: ProductRow): number | null => {
+  if (p.retailAmount === null) return null;
+  const n = Number.parseFloat(p.retailAmount);
+  return Number.isFinite(n) && n > 0 ? n : null;
+};
 
 export function BillCatalogue() {
   const qc = useQueryClient();
@@ -265,7 +288,8 @@ export function BillCatalogue() {
         <div>
           <h2 className="text-lg font-semibold text-admin-content-foreground">Bill catalogue</h2>
           <p className="text-xs text-admin-muted-foreground">
-            What customers see. Prices come from the provider at purchase time and cannot be set here.
+            What customers see, and what they pay. The retail price is PulsePay's; the cost shown
+            beside it is the provider's. A package with no retail price is not on sale.
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -658,6 +682,81 @@ function BillerLevelMapping({
   );
 }
 
+/**
+ * Set PulsePay's own retail price for one package.
+ *
+ * The field this screen used to refuse to have. Its absence was the reason the customer's price came
+ * from whichever provider happened to be primary, and the reason a product could go live at somebody
+ * else's margin without anybody deciding to.
+ *
+ * Clearing it is deliberately possible — that is how a product is taken off sale without archiving
+ * it — and the empty state is spelled out rather than looking like a blank field nobody filled in.
+ */
+function RetailPriceEditor({
+  productId,
+  current,
+  publicId,
+  onSave,
+}: {
+  productId: number;
+  current: number | null;
+  publicId: string;
+  onSave: (id: number, patch: Record<string, unknown>, label: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [value, setValue] = useState(current === null ? "" : String(current));
+
+  if (!open) {
+    return (
+      <button
+        className="mt-1 text-[11px] font-medium text-primary underline"
+        onClick={() => { setValue(current === null ? "" : String(current)); setOpen(true); }}
+        data-testid={`set-retail-${publicId}`}
+      >
+        {current === null ? "Set retail price" : "Change retail price"}
+      </button>
+    );
+  }
+
+  const parsed = Number.parseFloat(value);
+  const valid = value.trim() === "" || (Number.isFinite(parsed) && parsed > 0);
+
+  return (
+    <div className="mt-2 flex flex-wrap items-center gap-2">
+      <input
+        type="text"
+        inputMode="decimal"
+        value={value}
+        onChange={(e) => setValue(e.target.value.replace(/[^\d.]/g, ""))}
+        placeholder="Retail price in naira"
+        className="w-40 rounded-md border border-border bg-background px-2 py-1 text-xs"
+        data-testid={`retail-input-${publicId}`}
+      />
+      <button
+        className="rounded-md bg-primary px-2 py-1 text-xs font-semibold text-primary-foreground disabled:opacity-50"
+        disabled={!valid}
+        onClick={() => {
+          // Empty clears the price, which takes the product off sale. Explicit null, not 0.
+          const next = value.trim() === "" ? null : Number(parsed.toFixed(2));
+          onSave(
+            productId,
+            { retailAmount: next },
+            next === null ? "Retail price cleared — the package is no longer on sale." : "Retail price updated.",
+          );
+          setOpen(false);
+        }}
+        data-testid={`retail-save-${publicId}`}
+      >
+        Save
+      </button>
+      <button className="text-xs text-admin-muted-foreground" onClick={() => setOpen(false)}>
+        Cancel
+      </button>
+      {!valid && <span className="text-[11px] text-destructive">Must be greater than zero.</span>}
+    </div>
+  );
+}
+
 /** Cable: the package list, the provider's list, and the mapping for each. */
 function ProductPanel({
   biller,
@@ -697,8 +796,8 @@ function ProductPanel({
       <h3 className="text-sm font-semibold text-admin-content-foreground">{biller.displayName} packages</h3>
       <p className="mb-3 text-xs text-admin-muted-foreground">
         {products.length === 0
-          ? "Nothing configured, so the provider's packages pass through unchanged. Adopt one below to take over its name and ordering."
-          : "Only these are offered. Prices are the provider's, read live."}
+          ? "Nothing configured yet. A provider's package is not on sale until you adopt it here and give it a retail price."
+          : "Only these are offered. The RETAIL price is PulsePay's and is what the customer pays; the cost is the provider's. A package with no retail price is not on sale."}
       </p>
 
       {!providerAvailable && (
@@ -728,9 +827,43 @@ function ProductPanel({
                         {p.displayName}
                       </p>
                       <p className="text-[11px] text-admin-muted-foreground">
-                        <span className="font-mono">{p.publicId}</span> · {naira(p.providerAmount)}
+                        <span className="font-mono">{p.publicId}</span>
                         {p.withdrawn && <span className="ml-1 text-destructive">· withdrawn by the provider</span>}
                       </p>
+                      {/*
+                        Retail, cost and margin together. Three separate facts that were previously
+                        one ambiguous "price": what the CUSTOMER pays (ours), what the vend COSTS us
+                        (theirs), and the difference. Shown on one line so a mispriced product is
+                        obvious rather than something an operator has to work out.
+                      */}
+                      <p className="mt-1 text-[11px]">
+                        <span className="text-admin-muted-foreground">Retail </span>
+                        <span className={retailOf(p) === null ? "font-semibold text-destructive" : "font-semibold text-admin-content-foreground"}>
+                          {retailOf(p) === null ? "not set" : naira(retailOf(p))}
+                        </span>
+                        <span className="text-admin-muted-foreground"> · cost {naira(p.providerAmount)}</span>
+                        {p.margin !== null && (
+                          <span className={p.margin < 0 ? "text-destructive" : "text-emerald-600"}>
+                            {" "}· margin {naira(p.margin)}
+                          </span>
+                        )}
+                      </p>
+                      {!p.purchasable && (
+                        <p className="mt-1 text-[11px] font-medium text-destructive" data-testid={`product-unpriced-${p.publicId}`}>
+                          Not on sale — set a retail price to make it purchasable.
+                        </p>
+                      )}
+                      {p.margin !== null && p.margin < 0 && (
+                        <p className="mt-1 text-[11px] font-medium text-destructive">
+                          Retail is below this provider's cost. A fallback will refuse to vend it.
+                        </p>
+                      )}
+                      <RetailPriceEditor
+                        productId={p.id}
+                        current={retailOf(p)}
+                        publicId={p.publicId}
+                        onSave={onPatch}
+                      />
                       {active.length === 0 ? (
                         <p className="mt-1 text-[11px] text-amber-500">No provider mapping</p>
                       ) : (

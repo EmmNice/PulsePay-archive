@@ -120,11 +120,27 @@ const billerPatch = z
   })
   .refine((v) => Object.keys(v).length > 0, { message: "No fields to update." });
 
+/**
+ * PulsePay's retail price, in naira.
+ *
+ * Stored as a fixed-2dp string because the column is `numeric` — passing a float would let a
+ * binary-fraction artefact reach a money column. `null` is explicitly permitted and means UNPRICED,
+ * which makes the product unsellable; that is the only way to un-price something once priced, so it
+ * must be expressible.
+ */
+const retailAmount = z
+  .number()
+  .positive({ message: "A retail price must be greater than zero." })
+  .max(10_000_000)
+  .nullable()
+  .transform((v) => (v === null ? null : v.toFixed(2)));
+
 const productCreate = z.object({
   billerId: z.number().int().positive(),
   publicId,
   displayName: z.string().trim().min(1).max(160),
   description: z.string().trim().max(400).nullish(),
+  retailAmount: retailAmount.optional(),
   sortOrder: z.number().int().min(0).max(100_000).optional(),
   isActive: z.boolean().optional(),
   isFeatured: z.boolean().optional(),
@@ -134,6 +150,7 @@ const productPatch = z
   .object({
     displayName: z.string().trim().min(1).max(160).optional(),
     description: z.string().trim().max(400).nullish(),
+    retailAmount: retailAmount.optional(),
     sortOrder: z.number().int().min(0).max(100_000).optional(),
     isActive: z.boolean().optional(),
     isFeatured: z.boolean().optional(),
@@ -413,11 +430,24 @@ export function registerBillCatalogueAdminRoutes(app: Express, gates: BillCatalo
         biller,
         products: products.map((p) => {
           const pkg = providerPackages.find((x) => x.planName.toLowerCase() === p.publicId.toLowerCase());
+          const retail = p.retailAmount === null ? null : Number.parseFloat(String(p.retailAmount));
+          const cost = pkg?.amount ?? null;
           return {
             ...p,
-            /* The provider's live figure, for the admin's own eyes. Never stored. */
-            providerAmount: pkg?.amount ?? null,
+            /* The provider's live figure — PulsePay's COST, for the admin's own eyes. Never stored. */
+            providerAmount: cost,
             providerLabel: pkg?.label ?? null,
+            /*
+             * Margin at the PRIMARY provider, computed for the operator rather than left as mental
+             * arithmetic beside two numbers. Negative is the case worth seeing: it means the retail
+             * price is below what this provider charges us, so every sale loses money.
+             */
+            margin: retail !== null && cost !== null ? Number((retail - cost).toFixed(2)) : null,
+            /*
+             * The whole reason a product can be listed and yet unsellable. Surfaced explicitly so
+             * the screen can say so instead of an operator wondering why nothing is selling.
+             */
+            purchasable: retail !== null,
             withdrawn: providerCatalogue !== null && !pkg,
             mappings: mappings.filter((m) => m.productId === p.id),
           };
@@ -497,6 +527,7 @@ export function registerBillCatalogueAdminRoutes(app: Express, gates: BillCatalo
           publicId: normalised,
           displayName: input.displayName,
           description: input.description ?? null,
+          retailAmount: input.retailAmount ?? null,
           sortOrder: input.sortOrder ?? 0,
           isActive: input.isActive ?? true,
           isFeatured: input.isFeatured ?? false,
