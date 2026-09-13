@@ -3,7 +3,13 @@
  * ─────────────────────────────────────────────────────────────────────────────
  * The names asked for:
  *
- *     Tier 1 — Standard      Tier 2 — Premium      Tier 3 — Pro Tier      upgrade — Ultimate
+ *     Tier 1 — Standard      Tier 2 — Pro      Tier 3 — Premium      upgrade — Ultimate
+ *
+ * "Pro" and "Premium" were swapped on 2026-09-11 at the product owner's request: Tier 2 had been
+ * "Premium" and Tier 3 "Pro Tier", which read as a DEMOTION on the way up — a customer completing
+ * NIN verification moved from Premium to Pro. The order now matches the limits: Basic → Standard →
+ * Pro → Premium → Ultimate. The swap is the reason this test reads every copy rather than trusting
+ * that a rename was applied everywhere.
  *
  * They were previously spelled three different ways depending on which screen the customer opened:
  *
@@ -32,14 +38,15 @@ import { join } from "node:path";
  * test in this suite.
  */
 process.env.DATABASE_URL ??= "postgres://unused:unused@127.0.0.1:5432/unused";
-const { TIER_LIMITS, ACCOUNT_UPGRADE_LABEL, PREMIUM_VIP_LABEL } = await import("../limits.js");
+const { TIER_LIMITS, ACCOUNT_UPGRADE_LABEL, PREMIUM_VIP_LABEL, REGULATORY_TIER_CEILINGS, validateTierLimit } =
+  await import("../limits.js");
 
 /** The agreed names. Everything below is checked against this and nothing else. */
 const TIER_NAMES: Record<number, string> = {
   0: "Basic",
   1: "Standard",
-  2: "Premium",
-  3: "Pro Tier",
+  2: "Pro",
+  3: "Premium",
 };
 
 function read(...parts: string[]): string {
@@ -88,7 +95,7 @@ describe("every client agrees with it", () => {
      * failure the server-side docblock describes, reintroduced on the screen that displays it.
      */
     const kyc = readRepo("pulsepay-mobile", "lib", "kyc.ts");
-    expect(kyc).toContain("2: { label: 'Premium', perTransaction: 100_000, daily: 200_000");
+    expect(kyc).toContain("2: { label: 'Pro', perTransaction: 100_000, daily: 200_000");
     expect(TIER_LIMITS[2].daily).toBe(200_000);
   });
 
@@ -112,13 +119,13 @@ describe("every client agrees with it", () => {
      */
     for (const [page, src] of [["Profile.tsx", profile], ["Account.tsx", account]] as const) {
       expect(src, `${page} must delegate to the shared helper`).toContain("accountStanding");
-      expect(src, `${page} must not keep its own tier vocabulary`).not.toMatch(/label:\s*"(Standard|Premium|Pro Tier)"/);
+      expect(src, `${page} must not keep its own tier vocabulary`).not.toMatch(/label:\s*"(Standard|Pro|Premium)"/);
     }
 
     const helper = readRepo("pulsepay-web", "src", "lib", "accountTier.ts");
     expect(helper).toContain('1: "Standard"');
-    expect(helper).toContain('2: "Premium"');
-    expect(helper).toContain('3: "Pro Tier"');
+    expect(helper).toContain('2: "Pro"');
+    expect(helper).toContain('3: "Premium"');
     // And the grant is named as an entitlement, not as a fourth tier.
     expect(helper).toContain('ULTIMATE_LABEL = "Ultimate"');
     // The server's label is preferred, so the badge cannot disagree with the enforced limits.
@@ -128,8 +135,8 @@ describe("every client agrees with it", () => {
   it("the assistant uses them too, so Fin and the screen cannot disagree", () => {
     const prompt = read("ai", "prompts", "general.ts");
     expect(prompt).toContain("Tier 1 — Standard");
-    expect(prompt).toContain("Tier 2 — Premium");
-    expect(prompt).toContain("Tier 3 — Pro Tier");
+    expect(prompt).toContain('"Tier 2 — Pro"');
+    expect(prompt).toContain('"Tier 3 — Premium"');
   });
 });
 
@@ -160,9 +167,31 @@ describe("no retired name survives in customer-facing copy", () => {
       "Ultimate Wallet",
       "Basic Profile",
       "Premium VIP",
+      // Retired by the Pro/Premium swap. It survived in the KYC-approval EMAIL and in two
+      // Tier 3 rejection messages after the tables had already been renamed, which is exactly
+      // the kind of leftover a table-only rename leaves behind.
+      "Pro Tier",
     ]) {
       expect(src, `still says "${retired}"`).not.toContain(retired);
     }
+  });
+
+  it("Tier 3 — Premium is enforced at ₦2,000,000 a day, not at the ₦5,000,000 ceiling", () => {
+    /*
+     * Asked for explicitly alongside the rename, and worth pinning because the two numbers sit
+     * three lines apart in `limits.ts`: ₦2,000,000 is what Tier 3 is ALLOWED, ₦5,000,000 is the most
+     * an operator may ever configure. Reading the ceiling as the default would hand every verified
+     * customer a limit that is only granted after a compliance review — the grant would stop meaning
+     * anything, and a ₦5m debit would clear on identity documents alone.
+     */
+    expect(TIER_LIMITS[3].daily).toBe(2_000_000);
+    expect(TIER_LIMITS[3].perTransaction).toBe(2_000_000);
+    expect(REGULATORY_TIER_CEILINGS[3].daily).toBe(5_000_000);
+    expect(TIER_LIMITS[3].daily).toBeLessThan(REGULATORY_TIER_CEILINGS[3].daily);
+
+    // And the ceiling stays a ceiling: nothing above it is configurable, from the console or anywhere.
+    expect(validateTierLimit(3, "daily", 5_000_001).ok).toBe(false);
+    expect(validateTierLimit(3, "daily", 5_000_000).ok).toBe(true);
   });
 
   it("does not confuse the KYC tier with the FEE tier of the same word", () => {

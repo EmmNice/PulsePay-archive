@@ -1040,11 +1040,11 @@ export function kycDocReceivedEmailHtml(firstName: string): string {
 export function kycApprovedEmailHtml(firstName: string): string {
   return emailWrapper(`
   <tr><td class="pp-gutter" style="padding:40px 40px 32px;">
-    <h1 style="margin:0 0 8px;font-size:22px;font-weight:700;color:${BRAND.ink};text-align:center;">Account Upgraded to Pro Tier (Tier 3)</h1>
-    <p style="margin:0 0 24px;font-size:15px;color:#6b7280;line-height:1.6;text-align:center;">Hi ${firstName}, your identity documents have been reviewed and approved. Your account is now a <strong>Premium Tier 3</strong> account!
+    <h1 style="margin:0 0 8px;font-size:22px;font-weight:700;color:${BRAND.ink};text-align:center;">Account Upgraded to Premium (Tier 3)</h1>
+    <p style="margin:0 0 24px;font-size:15px;color:#6b7280;line-height:1.6;text-align:center;">Hi ${firstName}, your identity documents have been reviewed and approved. Your account is now a <strong>Premium (Tier 3)</strong> account!
     </p>
     <div style="background:#ECFDF5;border:1px solid #A7F3D0;border-radius:12px;padding:20px 24px;margin-bottom:24px;">
-      <p style="margin:0 0 10px;font-size:14px;font-weight:700;color:#047857;">Pro Tier benefits:</p>
+      <p style="margin:0 0 10px;font-size:14px;font-weight:700;color:#047857;">Premium benefits:</p>
       <ul style="margin:0;padding-left:20px;font-size:14px;color:#047857;line-height:1.8;">
         <li>Daily transfer limit up to ₦2,000,000</li>
         <li>Unlimited wallet balance</li>

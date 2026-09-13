@@ -72,8 +72,14 @@ export const TIER_LIMITS: Readonly<Record<KycTier, TierLimits>> = {
    * entitled to, and told to "complete Tier 3 verification" to fix a limit that was
    * already theirs.
    */
-  2: { label: "Premium",     perTransaction: 100_000,   daily: 200_000,   balanceCap: 500_000 },
-  3: { label: "Pro Tier",    perTransaction: 2_000_000, daily: 2_000_000, balanceCap: 5_000_000 },
+  2: { label: "Pro",         perTransaction: 100_000,   daily: 200_000,   balanceCap: 500_000 },
+  /*
+   * Tier 3 is "Premium", and its daily allowance is ₦2,000,000 — NOT the ₦5,000,000 regulatory
+   * ceiling below it. The ceiling is the most an operator may configure; this is what is actually
+   * enforced. ₦5,000,000 is reached only through the Ultimate grant, which is a reviewed decision
+   * per customer rather than a tier everybody verifies into.
+   */
+  3: { label: "Premium",     perTransaction: 2_000_000, daily: 2_000_000, balanceCap: 5_000_000 },
 } as const;
 
 /**
@@ -404,9 +410,9 @@ export function applyPremiumVip(
 /**
  * What a granted account is called.
  *
- * Tier 2 is already "Premium Wallet" and Tier 3 "Ultimate Wallet", so this is deliberately
- * neither: the grant is not a tier and must not read like one in a receipt or a limit
- * error. It is an entitlement layered on top of Tier 3.
+ * Tier 2 is "Pro" and Tier 3 is "Premium", so this is deliberately neither: the grant is not a
+ * tier and must not read like one in a receipt or a limit error. It is an entitlement layered on
+ * top of Tier 3.
  */
 export const ACCOUNT_UPGRADE_LABEL = "Ultimate";
 

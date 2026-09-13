@@ -20,13 +20,17 @@ import { accountStanding, hasUltimateGrant, ULTIMATE_LABEL, TIER_LABELS } from "
 const granted = { kycTier: 3, premiumVipDailyNgn: 5_000_000, premiumVipPerTxnNgn: 2_000_000 };
 
 describe("the Ultimate grant is recognised", () => {
-  it("reports Ultimate instead of Pro Tier", () => {
+  it("reports Ultimate instead of the Tier 3 name", () => {
     const s = accountStanding(granted);
     expect(s.isUltimate).toBe(true);
     expect(s.label).toBe(ULTIMATE_LABEL);
     expect(s.headline).toBe("Ultimate");
-    // THE bug: the granted customer must never read as Pro Tier anywhere on the card.
-    expect(s.headline).not.toContain("Pro Tier");
+    /*
+     * THE bug: the granted customer must never read as the plain Tier 3 name anywhere on the card.
+     * Asserted against `TIER_LABELS[3]` rather than the literal, so a rename of that tier — it has
+     * been renamed once already, from "Pro Tier" to "Premium" — cannot quietly un-assert this.
+     */
+    expect(s.headline).not.toContain(TIER_LABELS[3]);
     expect(s.label).not.toBe(TIER_LABELS[3]);
   });
 
@@ -97,8 +101,8 @@ describe("the server's effectiveLimits.label is the source of truth", () => {
   });
 
   it("uses the server's wording for ordinary tiers too", () => {
-    const s = accountStanding({ kycTier: 2, effectiveLimits: { label: "Premium", perTransaction: 2e5, daily: 2e5, balanceCap: 1e6 } });
-    expect(s.label).toBe("Premium");
+    const s = accountStanding({ kycTier: 2, effectiveLimits: { label: "Pro", perTransaction: 2e5, daily: 2e5, balanceCap: 1e6 } });
+    expect(s.label).toBe("Pro");
     expect(s.isUltimate).toBe(false);
   });
 
@@ -112,8 +116,10 @@ describe("the ungranted tiers keep the names that were asked for", () => {
   it.each([
     [0, "Basic"],
     [1, "Standard"],
-    [2, "Premium"],
-    [3, "Pro Tier"],
+    // Swapped on 2026-09-11: Tier 2 was "Premium" and Tier 3 "Pro Tier", so verifying your NIN read
+    // as a demotion. The ladder now rises with the limits: Basic → Standard → Pro → Premium.
+    [2, "Pro"],
+    [3, "Premium"],
   ])("tier %i is %s", (tier, label) => {
     const s = accountStanding({ kycTier: tier });
     expect(s.label).toBe(label);
