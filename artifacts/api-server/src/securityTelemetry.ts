@@ -771,6 +771,15 @@ export type SecurityEventType =
   | "pnd_applied"
   | "pnd_lifted"
   /**
+   * An admin reconciled a stuck pending transfer as "failed, already refunded elsewhere".
+   *
+   * Record-only — it moves no money — but it takes a transfer off the review queue on the
+   * operator's assertion that the customer was already made whole. `high`, and always queued,
+   * because that is exactly the action that could be misused to hide a genuinely unresolved
+   * transfer, so it must never be silent: every use is reviewable here with the reason and actor.
+   */
+  | "transfer_resolved_externally"
+  /**
    * A money-out request was refused because Post No Debit is in force.
    *
    * NOT logged as `velocity_limit_enforced`, which is what it would have been under the
@@ -1072,6 +1081,7 @@ export const SEVERITY_MAP: Record<SecurityEventType, Severity> = {
   // An investigator's decision about a specific account, and the refusals that follow.
   pnd_applied: "high",
   pnd_lifted: "high",
+  transfer_resolved_externally: "high",
   pnd_enforced: "medium",
   velocity_limit_enforced: "medium",
   step_up_idle_reauth_required: "low",

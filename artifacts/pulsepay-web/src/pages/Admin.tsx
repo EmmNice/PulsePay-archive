@@ -2282,6 +2282,30 @@ export default function Admin() {
   });
 
   /*
+   * Record-only reconciliation for a stuck pending transfer whose customer was already made
+   * whole elsewhere. Moves NO money — it only marks the row failed/refunded so it leaves the
+   * review queue. Its own dialog (not the shared ConfirmDialog) because it needs a mandatory
+   * reason AND an explicit acknowledgement before it can run.
+   */
+  const [resolveTransfer, setResolveTransfer] = useState<{ id: number; name?: string; amount?: number } | null>(null);
+  const [resolveReason, setResolveReason] = useState("");
+  const [resolveAck, setResolveAck] = useState(false);
+  const resolveTransferMut = useMutation({
+    mutationFn: ({ id, reason }: { id: number; reason: string }) =>
+      apiRequest("POST", `/api/admin/transfers/${id}/resolve-refunded-elsewhere`, { reason, acknowledgeAlreadyRefunded: true }),
+    onSuccess: async (res: any) => {
+      const data = await res.json().catch(() => ({}));
+      toast({ title: "Transfer reconciled", description: data?.message || "Marked failed. No money was moved." });
+      setResolveTransfer(null);
+      setResolveReason("");
+      setResolveAck(false);
+      queryClient.invalidateQueries({ queryKey: ["/api/admin/transfers/pending"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/admin/transactions"] });
+    },
+    onError: (e: any) => toast({ title: "Could not reconcile", description: e.message, variant: "destructive" }),
+  });
+
+  /*
    * The old support queue query lived here, fetching /api/admin/support whenever
    * the Support tab opened. Nothing rendered it: the tab renders <SupportCenter />,
    * and supportMsgs only fed filteredMsgs / openCount / resolvedCount, none of
@@ -5394,10 +5418,15 @@ export default function Admin() {
                         data-testid={`btn-flag-refund-${t.id}`}>
                         Flag for refund
                       </Button>
+                      <Button size="sm" variant="ghost" className="text-xs text-muted-foreground" disabled={requeryTransferMut.isPending || resolveTransferMut.isPending}
+                        onClick={() => { setResolveReason(""); setResolveAck(false); setResolveTransfer({ id: t.id, name: t.recipientAccountName, amount: Number(t.amount) }); }}
+                        data-testid={`btn-resolve-transfer-${t.id}`}>
+                        Already refunded elsewhere
+                      </Button>
                     </div>
                   ))}
                 </div>
-                <p className="text-caption text-amber-700/80">Flagging never moves money — it only sends the transfer to “Refund approvals” below for a finance admin to approve.</p>
+                <p className="text-caption text-amber-700/80">Flagging never moves money — it only sends the transfer to “Refund approvals” below for a finance admin to approve. “Already refunded elsewhere” closes a stuck transfer without moving money, for when the customer was made whole another way.</p>
               </div>
             )}
 
@@ -8289,6 +8318,73 @@ export default function Admin() {
           </div>
         </div>
       )}
+
+      {/*
+        Record-only reconciliation for a stuck pending transfer. Its own dialog because it
+        demands more than a yes/no: a typed audit reason and an explicit acknowledgement that
+        the transfer failed AND the customer was already made whole. Both are also enforced by
+        the server. The copy states plainly that no money moves.
+      */}
+      <AlertDialog
+        open={resolveTransfer !== null}
+        onOpenChange={(o) => { if (!o) { setResolveTransfer(null); setResolveReason(""); setResolveAck(false); } }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Mark transfer failed — already refunded elsewhere</AlertDialogTitle>
+            <AlertDialogDescription>
+              This is a <strong>record-only reconciliation</strong> for a stuck pending transfer. It marks the
+              transfer <strong>failed / refunded</strong> so it leaves the review queue. It does <strong>not</strong> move
+              any money — no wallet credit, no refund, no provider call. Use it only when the transfer genuinely
+              failed and the customer has already been made whole another way.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <div className="space-y-3">
+            {resolveTransfer && (
+              <div className="rounded-lg bg-muted/50 p-3 text-sm" data-testid="resolve-transfer-summary">
+                <p className="font-semibold">{resolveTransfer.name || "Transfer"}</p>
+                {typeof resolveTransfer.amount === "number" && (
+                  <p className="text-xs text-muted-foreground">{nairaExact(resolveTransfer.amount)}</p>
+                )}
+              </div>
+            )}
+            <label className="flex items-start gap-2 text-xs">
+              <input
+                type="checkbox"
+                checked={resolveAck}
+                onChange={(e) => setResolveAck(e.target.checked)}
+                className="mt-0.5 w-4 h-4"
+                data-testid="resolve-transfer-ack"
+              />
+              <span>
+                I confirm this transfer <strong>failed</strong> and the customer has <strong>already been
+                refunded / made whole</strong> by another route. No money will be moved by this action.
+              </span>
+            </label>
+            <Input
+              placeholder="Audit reason (required, min 5 chars) — e.g. refunded via manual credit 10 Sep, ref …"
+              value={resolveReason}
+              onChange={(e) => setResolveReason(e.target.value)}
+              className="text-sm"
+              data-testid="resolve-transfer-reason"
+            />
+          </div>
+          <div className="flex gap-3 justify-end">
+            <AlertDialogCancel asChild>
+              <Button variant="outline" size="sm">Cancel</Button>
+            </AlertDialogCancel>
+            <Button
+              size="sm"
+              variant="destructive"
+              disabled={!resolveAck || resolveReason.trim().length < 5 || resolveTransferMut.isPending}
+              onClick={() => resolveTransfer && resolveTransferMut.mutate({ id: resolveTransfer.id, reason: resolveReason })}
+              data-testid="resolve-transfer-confirm"
+            >
+              {resolveTransferMut.isPending ? "Reconciling…" : "Mark failed (no money moves)"}
+            </Button>
+          </div>
+        </AlertDialogContent>
+      </AlertDialog>
 
       {/* Confirmation for consequential admin actions. Replaces the native
           window.confirm() dialogs, which could not emphasise the amount and

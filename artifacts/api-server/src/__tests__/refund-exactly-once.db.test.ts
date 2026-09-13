@@ -415,6 +415,112 @@ const transferRefundCreditsFor = async (transferId: number): Promise<number> => 
   return Number(r.rows[0]!.n);
 };
 
+/** A wallet plus a transfer still stuck on 'pending' — the stranded case the reconciliation targets. */
+async function seedPendingBankTransfer(opts: { balance: string; amount: string; fee?: string }) {
+  const w = await client.query<{ id: number }>(
+    `INSERT INTO wallets (user_id, balance) VALUES ($1, $2) RETURNING id`,
+    [USER, opts.balance],
+  );
+  const walletId = w.rows[0]!.id;
+  const t = await client.query<{ id: number }>(
+    `INSERT INTO bank_transfers
+       (user_id, wallet_id, amount, fee, recipient_account_name, recipient_account_number, status)
+     VALUES ($1, $2, $3, $4, 'ADA OKAFOR', '0123456789', 'pending')
+     RETURNING id`,
+    [USER, walletId, opts.amount, opts.fee ?? "0.00"],
+  );
+  return { walletId, transferId: t.rows[0]!.id };
+}
+
+/*
+ * ── "Already refunded elsewhere" is a RECORD-ONLY reconciliation ─────────────
+ *
+ * The requirement is that this closes a stuck pending transfer without moving any money, and
+ * that it cannot be used twice or to overwrite a transfer that is not actually stuck. These run
+ * against real Postgres (PGlite) because "no second credit" and "the balance did not move" are
+ * properties of the data, not of the source.
+ */
+describe("resolving a stuck pending transfer as 'already refunded elsewhere' moves no money", () => {
+  it("marks it failed/REFUNDED, links NO credit, and leaves the balance untouched", async () => {
+    const { walletId, transferId } = await seedPendingBankTransfer({ balance: "0.00", amount: "1000.00", fee: "50.00" });
+
+    const r = await storage.resolveTransferAsRefundedElsewhere(transferId, "admin-1", "refunded via manual credit 10 Sep");
+    expect(r).toMatchObject({ resolved: true, previousStatus: "pending", userId: USER });
+
+    const bt = await client.query<{
+      status: string; refund_status: string; refund_transaction_id: number | null;
+      refund_actioned_by: string; refund_reason: string;
+    }>(
+      `SELECT status, refund_status, refund_transaction_id, refund_actioned_by, refund_reason
+         FROM bank_transfers WHERE id = $1`,
+      [transferId],
+    );
+    const row = bt.rows[0]!;
+    expect(row.status).toBe("failed");
+    expect(row.refund_status).toBe("REFUNDED");
+    // The distinguishing marker of a reconciliation vs a real refund: NO credit row is linked,
+    // because none was created.
+    expect(row.refund_transaction_id).toBeNull();
+    expect(row.refund_actioned_by).toBe("admin-1");
+    expect(row.refund_reason).toContain("already refunded elsewhere");
+
+    // The whole point: no money moved. Balance unchanged and not one refund credit exists.
+    expect(await balanceOf(walletId)).toBe("0.00");
+    expect(await transferRefundCreditsFor(transferId)).toBe(0);
+  });
+
+  it("is idempotent — a second call refuses and still moves no money", async () => {
+    const { walletId, transferId } = await seedPendingBankTransfer({ balance: "0.00", amount: "1000.00" });
+
+    expect(await storage.resolveTransferAsRefundedElsewhere(transferId, "admin-1", "already made whole")).toMatchObject({ resolved: true });
+    // Second attempt sees a row that is no longer 'pending' and refuses.
+    expect(await storage.resolveTransferAsRefundedElsewhere(transferId, "admin-2", "again")).toEqual({ resolved: false, currentStatus: "failed" });
+
+    expect(await balanceOf(walletId)).toBe("0.00");
+    expect(await transferRefundCreditsFor(transferId)).toBe(0);
+  });
+
+  it("refuses a transfer that is not pending, so it cannot overwrite a resolved or in-flight record", async () => {
+    const { walletId, transferId } = await seedPendingBankTransfer({ balance: "0.00", amount: "500.00" });
+    await client.exec(`UPDATE bank_transfers SET status = 'completed' WHERE id = ${transferId}`);
+
+    expect(await storage.resolveTransferAsRefundedElsewhere(transferId, "admin-1", "should be refused")).toEqual({ resolved: false, currentStatus: "completed" });
+
+    const bt = await client.query<{ status: string; refund_status: string | null }>(
+      `SELECT status, refund_status FROM bank_transfers WHERE id = $1`,
+      [transferId],
+    );
+    expect(bt.rows[0]!.status).toBe("completed");
+    expect(bt.rows[0]!.refund_status).toBeNull();
+    expect(await balanceOf(walletId)).toBe("0.00");
+  });
+
+  it("returns null for a transfer that does not exist", async () => {
+    expect(await storage.resolveTransferAsRefundedElsewhere(999999, "admin-1", "nope")).toBeNull();
+  });
+
+  it("settles the original debit's pending statement line to failed (bookkeeping, not a credit)", async () => {
+    const { walletId, transferId } = await seedPendingBankTransfer({ balance: "0.00", amount: "750.00" });
+    // The lingering pending debit line for this transfer, keyed on its ledger reference.
+    await client.query(
+      `INSERT INTO transactions (from_wallet_id, amount, type, status, gateway_transaction_reference, direction)
+         VALUES ($1, $2, 'bank_transfer', 'pending', $3, 'DEBIT')`,
+      [walletId, "750.00", `PP-XFER-${transferId}`],
+    );
+
+    await storage.resolveTransferAsRefundedElsewhere(transferId, "admin-1", "made whole manually");
+
+    const line = await client.query<{ status: string }>(
+      `SELECT status FROM transactions WHERE gateway_transaction_reference = $1`,
+      [`PP-XFER-${transferId}`],
+    );
+    expect(line.rows[0]!.status).toBe("failed");
+    // Settling a statement line is bookkeeping — no credit, no balance change.
+    expect(await balanceOf(walletId)).toBe("0.00");
+    expect(await transferRefundCreditsFor(transferId)).toBe(0);
+  });
+});
+
 describe("the transfer refund index", () => {
   it("exists, and is both UNIQUE and PARTIAL", async () => {
     const res = await client.query<{ indexdef: string }>(
