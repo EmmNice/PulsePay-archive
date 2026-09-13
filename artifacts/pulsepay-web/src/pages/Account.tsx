@@ -8,6 +8,7 @@ import { NavGroupList } from "@/components/NavGroupList";
 import { ACCOUNT_GROUPS } from "@/lib/navigation";
 import { useAuth } from "@/hooks/use-auth";
 import { initials } from "@/lib/format";
+import { accountStanding } from "@/lib/accountTier";
 
 /**
  * My account — everything about the person, reached from the header avatar.
@@ -16,18 +17,23 @@ import { initials } from "@/lib/format";
  * preferences. Services must not repeat any of it.
  */
 
-const TIER_STATUS: Record<number, { status: string; label: string; next: string }> = {
-  0: { status: "unverified", label: "Tier 0 · Basic", next: "Verify your BVN to unlock transfers" },
-  1: { status: "submitted", label: "Tier 1 · Standard", next: "Verify your NIN to raise your limits" },
-  2: { status: "verified", label: "Tier 2 · Premium", next: "Add your address to reach Pro Tier" },
-  3: { status: "verified", label: "Tier 3 · Pro Tier", next: "Maximum limits unlocked" },
-};
+/*
+ * The tier table that used to live here mapped `kycTier` straight to a label, so a customer holding
+ * the Ultimate grant read "Tier 3 · Pro Tier — Maximum limits unlocked" while actually holding
+ * limits well ABOVE that maximum. `accountStanding` is grant-aware and shared with Profile.tsx,
+ * which had its own copy of the same mistake. See lib/accountTier.ts.
+ */
 
 export default function Account() {
   const { user } = useAuth();
 
   const kycTier = (user as any)?.kycTier ?? 0;
-  const tier = TIER_STATUS[kycTier] ?? TIER_STATUS[0];
+  const standing = accountStanding(user);
+  const tier = {
+    status: kycTier === 0 ? "unverified" : kycTier === 1 ? "submitted" : "verified",
+    label: standing.headline,
+    next: standing.next,
+  };
   const fullName = [(user as any)?.firstName, (user as any)?.lastName]
     .filter(Boolean)
     .join(" ")
@@ -85,7 +91,7 @@ export default function Account() {
             the component that renders it, with the copy affordance and the
             provisioning states.
           */}
-          {kycTier < 3 && (
+          {kycTier < 3 && !standing.isUltimate && (
             <Link href="/kyc">
               <Button variant="outline" size="sm" block className="mt-4">
                 {tier.next}
