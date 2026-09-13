@@ -218,44 +218,28 @@ export interface VtpassPackage {
 const PRICE_TOLERANCE_NGN = Number.parseFloat(process.env.VTPASS_PRICE_TOLERANCE_NGN ?? "1");
 
 /**
- * Find the VTpass package a PulsePay product key refers to, by price.
+ * Resolve a package for a variation-priced kind (cable and broadband).
  *
- * ## Why matching is by PRICE and not by name
+ * There is exactly ONE source of authority: an explicit mapping of our product to a provider
+ * `serviceID:variation_code`.
  *
- * PulsePay's product keys (`dstv:compact`) and 9PSB's package ids have no relationship to a VTpass
- * `variation_code` (`dstv79`). Matching on the human name would mean string-matching "DStv Compact
- * N7900" against "compact" — which also matches "Compact Plus", i.e. a ₦12,400 bouquet sold for
- * ₦7,900. So the authoritative signal is the amount the customer was actually debited, and the
- * admin product map is the way to pin an exact code when a price is ambiguous.
+ * ## Why there is no name match and no longer a price match
  *
- * Returns null when nothing matches within tolerance, which the adapter turns into `unconfigured`
- * so the chain falls through rather than vending a package the customer did not buy.
+ * PulsePay's product keys (`dstv:compact`) have no relationship to a VTpass `variation_code`
+ * (`dstv79`). Matching on the human name would string-match "compact" against "DStv Compact N7900"
+ * AND "Compact Plus", i.e. sell a ₦12,400 bouquet for ₦7,900.
+ *
+ * Price used to be the answer, and stopped being one when PulsePay took ownership of its retail
+ * price. That price is deliberately independent of every provider — DStv Compact may be sold at
+ * ₦30,000 while 9PSB charges ₦19,000 and VTpass ₦7,900 — so it identifies nothing, and matching on
+ * it would pick whichever bouquet happened to cost roughly what we charge. `matchVariationByAmount`
+ * was deleted rather than left unused, because a helper that still offers to derive a package from a
+ * price is an invitation to reintroduce exactly that defect.
+ *
+ * Returns null when unmapped, which the adapter turns into `unconfigured` so the chain falls through
+ * with no vend attempted.
  */
-export function matchVariationByAmount(
-  variations: VtpassVariation[],
-  amount: number,
-): VtpassVariation | null {
-  let best: VtpassVariation | null = null;
-  let bestDelta = Number.POSITIVE_INFINITY;
-  for (const v of variations) {
-    const price = Number.parseFloat(String(v.variation_amount));
-    if (!Number.isFinite(price)) continue;
-    const delta = Math.abs(price - amount);
-    if (delta <= PRICE_TOLERANCE_NGN && delta < bestDelta) {
-      best = v;
-      bestDelta = delta;
-    }
-  }
-  return best;
-}
 
-/**
- * Resolve a package for a variation-priced kind (cable, broadband, and data when mapped by price).
- *
- * Order of authority:
- *   1. an explicit admin mapping (`serviceID:variation_code`) — an operator's decision wins;
- *   2. VTpass's own catalogue, matched on the debited amount.
- */
 export async function resolveVtpassPackage(input: {
   kind: VtpassKind;
   productKey: string;
@@ -299,30 +283,27 @@ export async function resolveVtpassPackage(input: {
     );
   }
 
-  const serviceID = serviceIdFor(input.kind, input.productKey);
-  if (!serviceID) return null;
-
-  const variations = await getVtpassVariations(serviceID);
-  if (!variations.length) return null;
-
-  const match = matchVariationByAmount(variations, input.amount);
-  if (!match) {
-    console.warn(
-      `[VtpassCatalogue] no ${serviceID} package priced at ₦${input.amount} ` +
-        `(±₦${PRICE_TOLERANCE_NGN}) — refusing to substitute a different bouquet. ` +
-        `Map ${input.kind}/${input.productKey} explicitly if this is intentional.`,
-    );
-    return null;
-  }
-  return {
-    serviceID,
-    variationCode: match.variation_code,
-    name: match.name,
-    amount: Number.parseFloat(String(match.variation_amount)),
-    fixedPrice: String(match.fixedPrice ?? "Yes").toLowerCase() === "yes",
-    // Read straight from their catalogue, so the cost comparison is meaningful.
-    priceKnown: true,
-  };
+  /*
+   * ── NO MAPPING, NO PACKAGE. THERE IS NO PRICE-BASED FALLBACK ──────────────
+   *
+   * This used to select a variation by matching the debited amount
+   * (`matchVariationByAmount`, since deleted). That was defensible only while the customer's price
+   * came from a provider catalogue. PulsePay now sets its own retail price — deliberately unrelated
+   * to any provider's, e.g. DStv Compact sold at ₦30,000 against 9PSB's ₦19,000 and VTpass's
+   * ₦7,900 — so matching on it would pick whichever bouquet happened to cost about what we charge.
+   * That is how a customer who bought Compact receives Compact Plus, and a decoder keeps what it is
+   * given.
+   *
+   * So an unmapped product resolves to nothing, and the caller reports `unconfigured` with no vend
+   * attempted. The remedy is a mapping, verified against each provider's own package name and code
+   * in the bill catalogue screen.
+   */
+  console.warn(
+    `[VtpassCatalogue] ${input.kind}/${input.productKey} has no VTpass mapping, and a package is ` +
+      `never inferred from the amount charged (that is PulsePay's retail price, not VTpass's). ` +
+      `Map it explicitly to vend it here.`,
+  );
+  return null;
 }
 
 /**

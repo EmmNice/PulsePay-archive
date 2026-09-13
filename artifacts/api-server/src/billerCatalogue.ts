@@ -580,10 +580,13 @@ export async function catalogueBillerId(
 /**
  * The selection rule behind `catalogueBillerId`, without the fetch.
  *
- * Exported for testing without a network or a database, the same reason
- * `matchCableItemByAmount` is exported from psb-bills.ts: this decides which biller a
+ * Exported for testing without a network or a database: this decides which biller a
  * customer's money is sent to, so it is asserted directly rather than through a mocked
  * HTTP client.
+ *
+ * Note this resolves a BILLER, not a package. Package selection is never inferred — it comes from
+ * the bill catalogue's provider mapping (see psb-bills/vtpass-bills), because PulsePay's retail
+ * price is independent of every provider's and so cannot identify a bouquet.
  */
 export function billerIdFromCatalogue(
   billers: readonly Pick<CatalogueBiller, "id" | "billerId">[],
