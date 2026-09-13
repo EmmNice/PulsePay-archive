@@ -953,9 +953,14 @@ export async function deliverBill(opts: DeliverBillOpts): Promise<DeliverBillRes
    * next in the chain.
    *
    * Proved live. 9PSB's sandbox has no test meter data at all — every disco and every meter number
-   * probed answers `400 "Invalid Account number"` — while VTpass validates the same meter
-   * (`ikeja-electric` + `1111111111113` returns TESTMETER1) and vends it with a real token. Under the
-   * old code electricity refunded every time and VTpass was never reached.
+   * probed answers `400 "Invalid Account number"` — while the fallback provider's sandbox validates
+   * a documented test meter and vends it with a real token. Under the old code electricity refunded
+   * every time and the second provider was never reached.
+   *
+   * The meter number this comment used to quote (`1111111111113`) was WRONG, by one digit, and the
+   * error had propagated into the test fixtures. Re-probed on 2026-09-13: that number is rejected by
+   * both providers, and the number that actually validates ends in 1. The verified values now live in
+   * `docs/bill-sandbox-test-data.md` rather than in a comment, so there is one place to correct.
    *
    * `/billspayment/validate` does not move money — it is a lookup. So ANY failure of it, definitive
    * or a timeout, is safe to report as `unconfigured`: nothing was sent to `/pay`, so there is

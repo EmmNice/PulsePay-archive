@@ -110,7 +110,13 @@ function elec(type: "prepaid" | "postpaid", amount = 1000) {
     kind: "electricity" as const,
     transactionId: 5101,
     productKey: `ikeja-electric:${type}`,
-    customerId: "1111111111113",
+    /*
+     * The meter that actually validates on the fallback provider's sandbox. It used to read
+     * ...113, copied from a comment that was wrong by one digit; re-probed 2026-09-13 and corrected.
+     * Nothing in this file depends on the value (the provider is mocked), but a fixture that cannot
+     * be pasted into a real UAT run is a trap. See docs/bill-sandbox-test-data.md.
+     */
+    customerId: "1111111111111",
     amount,
     walletId: 7,
     refundAmount: amount,
