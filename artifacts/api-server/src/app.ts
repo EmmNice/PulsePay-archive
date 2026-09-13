@@ -82,6 +82,7 @@ import { runBillerBrandMigration } from "./migrate_biller_brands";
 import { runBillCatalogueMigration } from "./migrate_bill_catalogue";
 import { runAdminProfileMigration } from "./migrate_admin_profiles";
 import { runStaffIdentityMigration } from "./migrate_staff_identity";
+import { registerStaffRoutes } from "./staff/staffRoutes";
 import { runCardMerchantMigration } from "./migrate_card_merchants";
 import { verifyCardTransactionIdentityMigration } from "./cardTransactionIdentityMigration";
 import { runFundingCardsMigration } from "./migrate_funding_cards";
@@ -1610,6 +1611,13 @@ app.use("/api/", generalApiLimiter);
   }
 
   await registerRoutes(httpServer, app);
+
+  /*
+   * The standalone staff console API, under /api/staff. Mounted alongside the customer routes but
+   * sharing none of their auth: staff sign in with their own credentials, get their own session
+   * cookie (scoped to /api/staff), and are authorised only by the roles on their staff account.
+   */
+  registerStaffRoutes(app);
 
   /*
    * ── Notification delivery ──────────────────────────────────────────────────
