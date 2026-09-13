@@ -407,11 +407,21 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
        */
       const curated = await findCuratedAnswers(String(message).trim());
 
+      /*
+       * The conversation, not just the newest sentence.
+       *
+       * `safeHistory` used to be built here and then read by nothing except the handover ticket
+       * description twenty lines below — so the transcript was considered good enough to hand to a
+       * human agent, while the model three lines earlier was asked to answer with no memory at all.
+       * It re-asked questions the customer had answered, and told one "this is the start of our
+       * conversation on my end" after five exchanges.
+       */
       const result = await AIService.askGeneralAssistant({
         message: String(message).trim(),
         context,
         isAuthenticated: true,
         curatedAnswers: curated.text,
+        history: safeHistory,
       });
 
       // Analytics only, and only once the model actually answered: an entry that fed a failed

@@ -18,6 +18,7 @@ import {
   TICKET_ASSISTANT_UNAVAILABLE,
   type TicketContext,
 } from "./prompts/ticket.js";
+import { conversationFor, type IncomingTurn } from "./conversation.js";
 import { prepareForModel } from "./redact.js";
 import type { AIHealth, AIMessage, AITask, AITextResponse } from "./types/dtos.js";
 import { AIError, classifyAIError } from "./types/errors.js";
@@ -131,6 +132,15 @@ export const AIService = {
      * so the caller owns the retrieval decision. See `support/kbLookup.ts`.
      */
     curatedAnswers?: string;
+    /**
+     * The conversation so far, oldest first.
+     *
+     * Optional because a one-shot question is a legitimate use, but a SUPPORT chat must pass it:
+     * without it the assistant re-reads only the newest sentence, asks a question the customer has
+     * already answered, and — when pressed — apologises that "this is the start of our conversation
+     * on my end". It is repaired and bounded by `conversationFor`, never trusted as sent.
+     */
+    history?: IncomingTurn[];
   }): Promise<AssistantReply> {
     const contextText =
       typeof params.context === "string"
@@ -152,7 +162,7 @@ export const AIService = {
           isAuthenticated: params.isAuthenticated,
           curatedAnswers: params.curatedAnswers,
         }),
-        messages: [{ role: "user", text: safeMessage }],
+        messages: conversationFor({ history: params.history, message: safeMessage }),
         operation: "askGeneralAssistant",
       });
       return {

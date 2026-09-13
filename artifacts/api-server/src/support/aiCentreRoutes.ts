@@ -31,6 +31,7 @@ import type { Express } from "express";
 import { eq } from "drizzle-orm";
 import { users } from "@workspace/db";
 import { db, pool } from "../db.js";
+import { effectiveLimitsPayload } from "../limits.js";
 import { maskAdminUser } from "../piiMask.js";
 import { scoreEntry, type KbEntry } from "./knowledgeBase.js";
 import { TicketService } from "./TicketService.js";
@@ -271,12 +272,27 @@ export function registerSupportAiRoutes(app: Express, deps: Deps): void {
       try {
         const status = String(req.query.status ?? "").trim().toUpperCase();
         const filtered = (HANDOFF_STATUSES as readonly string[]).includes(status);
+        /*
+         * The linked case's REFERENCE, not just its numeric id.
+         *
+         * An agent replying to a handoff writes to the linked case's thread, and the reply endpoint
+         * (`POST /api/admin/support/tickets/:reference/messages`) is keyed on the reference. Sending
+         * only `ticket_id` meant the console could display "Linked case: #79" and still had no way
+         * to address it — so the queue had a transcript, a claim button, and no way to say anything
+         * to the customer.
+         */
         const { rows } = await pool.query(
           filtered
-            ? `SELECT * FROM support_handoffs WHERE status = $1 ORDER BY created_at ASC LIMIT 200`
-            : `SELECT * FROM support_handoffs ORDER BY
-                 CASE status WHEN 'WAITING' THEN 0 WHEN 'CLAIMED' THEN 1 ELSE 2 END,
-                 created_at ASC LIMIT 200`,
+            ? `SELECT h.*, t.reference AS ticket_reference
+                 FROM support_handoffs h
+                 LEFT JOIN support_tickets t ON t.id = h.ticket_id
+                WHERE h.status = $1 ORDER BY h.created_at ASC LIMIT 200`
+            : `SELECT h.*, t.reference AS ticket_reference
+                 FROM support_handoffs h
+                 LEFT JOIN support_tickets t ON t.id = h.ticket_id
+                ORDER BY
+                 CASE h.status WHEN 'WAITING' THEN 0 WHEN 'CLAIMED' THEN 1 ELSE 2 END,
+                 h.created_at ASC LIMIT 200`,
           filtered ? [status] : [],
         );
         const counts = await pool.query<{ status: string; n: string }>(
@@ -395,8 +411,18 @@ export function registerSupportAiRoutes(app: Express, deps: Deps): void {
         }
         const userId = rows[0].user_id;
 
+        /*
+         * Drizzle for the user row, raw SQL for the rest.
+         *
+         * Not a style preference — a bug fix. This was `pool.query("SELECT * FROM users")`, and raw
+         * `pg` returns the COLUMN names: `kyc_tier`, `first_name`. The console reads the camelCase
+         * shape every other admin endpoint returns (`/api/admin/users` goes through drizzle), so
+         * `kycTier` was undefined and the panel rendered `Tier ${undefined ?? 0}` — a confident
+         * "Tier 0" for a customer who is Tier 3 with an Ultimate grant. The name showed blank for
+         * the same reason. An agent trusting that panel would refuse a verified customer.
+         */
         const [user, wallet, handoffs, tickets] = await Promise.all([
-          pool.query(`SELECT * FROM users WHERE id = $1`, [userId]),
+          db.select().from(users).where(eq(users.id, userId)).limit(1),
           pool.query(`SELECT id, balance, currency FROM wallets WHERE user_id = $1`, [userId]),
           pool.query(
             `SELECT reference, status, reason, created_at FROM support_handoffs
@@ -410,14 +436,23 @@ export function registerSupportAiRoutes(app: Express, deps: Deps): void {
           ),
         ]);
 
-        if (!user.rows[0]) {
+        const userRow = user[0];
+        if (!userRow) {
           res.status(404).json({ code: "NOT_FOUND", message: "No account with that number." });
           return;
         }
 
         res.json({
           // Masked server-side, like every other admin read of a customer.
-          user: maskAdminUser(user.rows[0] as any),
+          user: {
+            ...maskAdminUser(userRow as any),
+            /*
+             * The standing the CUSTOMER sees, resolved by the same function that enforces their
+             * limits. Without it the console would say "Tier 3" to an agent while the customer's
+             * own account screen says "Ultimate", and the agent would quote the wrong ceiling.
+             */
+            effectiveLimits: effectiveLimitsPayload(userRow as any),
+          },
           wallets: wallet.rows,
           recentHandoffs: handoffs.rows,
           recentCases: tickets.rows,
