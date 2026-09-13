@@ -45,6 +45,7 @@ import {
   setStaffOtp,
   setStaffPassword,
   setStaffRoles,
+  setStaffProfile,
   setStaffStatus,
   staffConsoleAccess,
   toStaffIdentity,
@@ -57,6 +58,7 @@ import {
   isSuperAdminRole,
   normaliseRoles,
   StaffPrivilegeError,
+  STAFF_ROLES,
   type StaffRole,
 } from "./staffPermissions";
 import { createStaffWebauthnService, staffSecondFactorPolicy, STAFF_CHALLENGE_TTL_MS } from "./staffWebauthn";
@@ -701,7 +703,13 @@ export function registerStaffRoutes(app: Express): void {
     async (_req: Request, res: Response) => {
       try {
         const rows = await db.select().from(staffAccountsTable).orderBy(desc(staffAccountsTable.createdAt));
-        res.json({ accounts: rows.map(toStaffIdentity) });
+        // Also hand the console the closed vocab it renders in its pickers, so a client list can
+        // never drift from what the server will accept.
+        res.json({
+          accounts: rows.map(toStaffIdentity),
+          departments: ASSIGNABLE_DEPARTMENTS,
+          roles: STAFF_ROLES,
+        });
       } catch (e) {
         internalError(res, e);
       }
@@ -813,6 +821,56 @@ export function registerStaffRoutes(app: Express): void {
           targetType: "staff_account",
           targetId,
           metadata: { from: targetRoles, to: roleResult.roles },
+          ipAddress: getClientIp(req),
+        });
+        res.json({ ok: true });
+      } catch (e) {
+        internalError(res, e);
+      }
+    },
+  );
+
+  /* Edit the staffing name and/or department (NOT privilege — roles have their own route). */
+  app.patch(
+    "/api/staff/accounts/:id",
+    staffGate,
+    requireStaffPermission("admins.manage"),
+    async (req: Request, res: Response) => {
+      try {
+        const targetId = String(req.params.id);
+        const target = await getStaffAccountById(targetId);
+        if (!target) {
+          res.status(404).json({ message: "No staff account with that id." });
+          return;
+        }
+        const patch: { fullName?: string; department?: string } = {};
+        if (req.body?.fullName !== undefined) {
+          const name = readFullName(req.body.fullName);
+          if ("error" in name) {
+            res.status(400).json({ message: name.error });
+            return;
+          }
+          patch.fullName = name.fullName;
+        }
+        if (req.body?.department !== undefined) {
+          const dept = readDepartment(req.body.department);
+          if ("error" in dept) {
+            res.status(400).json({ message: dept.error });
+            return;
+          }
+          patch.department = dept.department;
+        }
+        if (patch.fullName === undefined && patch.department === undefined) {
+          res.status(400).json({ message: "Nothing to update." });
+          return;
+        }
+        await setStaffProfile(targetId, patch);
+        await recordStaffAudit({
+          actorStaffId: req.staff!.staffId,
+          action: "STAFF_PROFILE_UPDATE",
+          targetType: "staff_account",
+          targetId,
+          metadata: patch,
           ipAddress: getClientIp(req),
         });
         res.json({ ok: true });

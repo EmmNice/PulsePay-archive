@@ -1,28 +1,17 @@
 /**
- * The staffing roll behind the audit trail.
+ * Staff management — the console screen for the standalone staff identity.
  * ─────────────────────────────────────────────────────────────────────────────
- * Every action in this console is written to `admin_audit_logs` under the acting officer's staff ID,
- * and a compliance review resolves that id back to a person here. So this screen is not an
- * administrative nicety — it is the half of the audit trail that makes the other half legible.
+ * Backed entirely by /api/staff/accounts (the staff identity), NOT the customer users table. A row
+ * here is a `staff_accounts` record: its own login, its own roles, its own audit identity. This
+ * screen lists them and lets a super administrator:
  *
- * ## Why it has to exist rather than being an API-only feature
+ *   - correct the staffing name and department (PATCH /api/staff/accounts/:id),
+ *   - change the roles that grant every permission (PATCH /api/staff/accounts/:id/roles),
+ *   - suspend or restore console access (PATCH /api/staff/accounts/:id/status).
  *
- * The migration backfills every admin who predates staff IDs, and it gives them `UNASSIGNED` as a
- * department — honestly, because nobody has said what it should be and guessing "COMPLIANCE" from a
- * privilege flag would put a fabricated fact into a compliance record. Without a screen, those records
- * stay incomplete for ever and the requirement that every admin carry a department is satisfied only
- * on paper.
- *
- * ## What it deliberately cannot do
- *
- * Change a staff ID, or move one to a different person. An immutable audit row already carries the id;
- * reassigning it would silently re-attribute every historical action taken under it — the exact
- * tampering the audit table's UPDATE trigger prevents, achieved by editing a different table. The
- * server refuses it too; this just does not offer it.
- *
- * Suspension here revokes the CONSOLE and nothing else. It is deliberately not `users.isSuspended`,
- * because an admin is also a customer in this data model and that flag would freeze the person's own
- * wallet as a side effect of an HR decision.
+ * It deliberately cannot change a staff ID (an immutable audit handle) or a password (recovery is a
+ * fresh super-admin invitation). Suspension revokes the CONSOLE and touches nothing else — a staff
+ * account owns no wallet or customer record to freeze.
  */
 import { useMemo, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
@@ -34,106 +23,94 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { formatDate } from "@/lib/formatDate";
 import { toUserMessage } from "@/lib/errors";
 
-interface StaffRow {
-  staff_id: string;
-  user_id: string;
-  full_name: string;
-  corporate_email: string;
-  login_email: string | null;
+interface StaffAccount {
+  id: string;
+  staffId: string;
+  email: string;
+  fullName: string;
   department: string;
-  status: "ACTIVE" | "SUSPENDED";
-  role_id: string;
-  has_admin_access: boolean;
-  created_by_staff_id: string | null;
-  created_at: string;
+  status: "ACTIVE" | "SUSPENDED" | "INVITED";
+  roles: string[];
+  lastLoginAt: string | null;
+  createdAt: string | null;
 }
 
-interface StaffResponse {
-  staff: StaffRow[];
+interface AccountsResponse {
+  accounts: StaffAccount[];
   departments: string[];
-  incomplete: number;
+  roles: string[];
 }
 
-const QUERY_KEY = ["/api/admin/staff"] as const;
+const QUERY_KEY = ["/api/staff/accounts"] as const;
 
-/** Readable department, without inventing one for the backfill value. */
-function departmentLabel(value: string): string {
-  if (value === "UNASSIGNED") return "Not set";
+function titleCase(value: string): string {
   return value.replace(/_/g, " ").toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase());
+}
+
+function departmentLabel(value: string): string {
+  return value === "UNASSIGNED" ? "Not set" : titleCase(value);
 }
 
 export function AdminStaffRoll({ active }: { active: boolean }) {
   const { toast } = useToast();
   const [editing, setEditing] = useState<string | null>(null);
-  const [draft, setDraft] = useState<{ fullName: string; department: string }>({
+  const [draft, setDraft] = useState<{ fullName: string; department: string; roles: string[] }>({
     fullName: "",
     department: "",
+    roles: [],
   });
 
-  const { data, isLoading, isError, error } = useQuery<StaffResponse>({
+  const { data, isLoading, isError, error } = useQuery<AccountsResponse>({
     queryKey: QUERY_KEY,
-    queryFn: async () =>
-      (await apiRequest("GET", `/api/admin/staff`)).json(),
-    // Only when the tab is open: this is a super-admin screen, not something to poll in the background.
+    queryFn: async () => (await apiRequest("GET", "/api/staff/accounts")).json(),
     enabled: active,
   });
 
-  const save = useMutation({
-    mutationFn: async (input: { userId: string; fullName: string; department: string }) =>
-      (
-        await apiRequest("PATCH", `/api/admin/staff/${input.userId}`, {
-          fullName: input.fullName,
-          department: input.department,
-        })
-      ).json(),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: QUERY_KEY });
-      setEditing(null);
-      toast({ title: "Staff record updated" });
-    },
-    onError: (err) =>
-      toast({ title: "Could not save", description: toUserMessage(err), variant: "destructive" }),
+  const invalidate = () => queryClient.invalidateQueries({ queryKey: QUERY_KEY });
+
+  const saveProfile = useMutation({
+    mutationFn: async (input: { id: string; fullName: string; department: string }) =>
+      (await apiRequest("PATCH", `/api/staff/accounts/${input.id}`, {
+        fullName: input.fullName,
+        department: input.department,
+      })).json(),
+    onSuccess: () => { invalidate(); setEditing(null); toast({ title: "Staff record updated" }); },
+    onError: (err) => toast({ title: "Could not save", description: toUserMessage(err), variant: "destructive" }),
+  });
+
+  const saveRoles = useMutation({
+    mutationFn: async (input: { id: string; roles: string[] }) =>
+      (await apiRequest("PATCH", `/api/staff/accounts/${input.id}/roles`, { roles: input.roles })).json(),
+    onSuccess: () => { invalidate(); toast({ title: "Roles updated" }); },
+    onError: (err) => toast({ title: "Could not change roles", description: toUserMessage(err), variant: "destructive" }),
   });
 
   const setStatus = useMutation({
-    mutationFn: async (input: { userId: string; status: "ACTIVE" | "SUSPENDED" }) =>
-      (
-        await apiRequest("PATCH", `/api/admin/staff/${input.userId}/status`, {
-          status: input.status,
-        })
-      ).json(),
+    mutationFn: async (input: { id: string; status: "ACTIVE" | "SUSPENDED" }) =>
+      (await apiRequest("PATCH", `/api/staff/accounts/${input.id}/status`, { status: input.status })).json(),
     onSuccess: (_res, input) => {
-      queryClient.invalidateQueries({ queryKey: QUERY_KEY });
-      toast({
-        title: input.status === "SUSPENDED" ? "Console access suspended" : "Console access restored",
-      });
+      invalidate();
+      toast({ title: input.status === "SUSPENDED" ? "Console access suspended" : "Console access restored" });
     },
-    onError: (err) =>
-      toast({ title: "Could not change status", description: toUserMessage(err), variant: "destructive" }),
+    onError: (err) => toast({ title: "Could not change status", description: toUserMessage(err), variant: "destructive" }),
   });
 
-  const rows = useMemo(() => data?.staff ?? [], [data]);
+  const rows = useMemo(() => data?.accounts ?? [], [data]);
   const departments = data?.departments ?? [];
+  const allRoles = data?.roles ?? [];
 
   if (!active) return null;
 
   if (isLoading) {
     return (
       <div className="space-y-3">
-        {[1, 2, 3].map((i) => (
-          <Skeleton key={i} className="h-16 rounded-xl" />
-        ))}
+        {[1, 2, 3].map((i) => <Skeleton key={i} className="h-16 rounded-xl" />)}
       </div>
     );
   }
 
-  /*
-   * The error state comes BEFORE the empty state.
-   *
-   * A roll that failed to load renders identically to a platform with no admins otherwise — which is
-   * the mistake the security queue made, where a failing panel read as an empty one and an operator
-   * spent an hour on it. See security-queue-cannot-fail-silently.test.ts.
-   */
+  // The error state comes BEFORE the empty state: a roll that failed to load must not read as a
+  // platform with no staff.
   if (isError) {
     return (
       <div
@@ -151,73 +128,54 @@ export function AdminStaffRoll({ active }: { active: boolean }) {
   return (
     <div className="space-y-4" data-testid="admin-staff-roll">
       <div className="space-y-1">
-        <h3 className="text-sm font-bold">Admin staff records</h3>
+        <h3 className="text-sm font-bold">Staff accounts</h3>
         <p className="text-xs text-muted-foreground">
-          Every action in this console is recorded against the acting officer&apos;s staff ID. These are
-          the records those IDs resolve to.
+          Standalone staff identities — their own login, roles and audit id. Not customer accounts.
+          Every console action is recorded against the acting officer&apos;s staff id.
         </p>
       </div>
 
-      {/*
-        The gap the backfill leaves, stated as a prompt rather than left to be discovered.
-        Admins created before staff records existed have no department, and nobody can guess it for them.
-      */}
-      {(data?.incomplete ?? 0) > 0 && (
-        <div
-          className="rounded-xl border border-amber-200 dark:border-amber-900 bg-amber-50 dark:bg-amber-950/30 px-4 py-3 text-xs text-amber-800 dark:text-amber-300 flex items-start gap-2"
-          data-testid="admin-staff-incomplete"
-        >
-          <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-          <span>
-            {data!.incomplete} active {data!.incomplete === 1 ? "record has" : "records have"} no
-            department set. These were created before staff records existed — set one so compliance
-            reporting can group by it.
-          </span>
-        </div>
-      )}
-
       <div className="space-y-2">
         {rows.map((row) => {
-          const isEditing = editing === row.user_id;
+          const isEditing = editing === row.id;
           return (
             <div
-              key={row.staff_id}
+              key={row.id}
               className="rounded-xl border border-border/60 bg-card p-4 space-y-3"
-              data-testid={`staff-row-${row.staff_id}`}
+              data-testid={`staff-row-${row.staffId}`}
             >
               <div className="flex items-start justify-between gap-3 flex-wrap">
                 <div className="min-w-0">
                   <div className="flex items-center gap-2 flex-wrap">
-                    <span className="font-mono text-xs font-bold" data-testid="staff-id">
-                      {row.staff_id}
-                    </span>
-                    <span className="text-sm font-semibold truncate">{row.full_name}</span>
+                    <span className="font-mono text-xs font-bold" data-testid="staff-id">{row.staffId}</span>
+                    <span className="text-sm font-semibold truncate">{row.fullName}</span>
                     {row.status === "SUSPENDED" && (
                       <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-red-100 dark:bg-red-900/40 text-red-700 dark:text-red-300">
                         SUSPENDED
                       </span>
                     )}
-                    {/*
-                      Live privilege, shown next to the staffing status because the two legitimately
-                      disagree: a record is KEPT after a demotion so historical audit lines still
-                      resolve. Showing only `status` would present a demoted admin as active.
-                    */}
-                    {!row.has_admin_access && (
-                      <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-muted text-muted-foreground">
-                        NO ADMIN ACCESS
+                    {row.status === "INVITED" && (
+                      <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-900/40 text-amber-700 dark:text-amber-300">
+                        INVITED
                       </span>
                     )}
                   </div>
-                  <p className="text-xs text-muted-foreground mt-0.5 truncate">
-                    {row.corporate_email}
-                    {row.login_email && row.login_email !== row.corporate_email
-                      ? ` · signs in as ${row.login_email}`
-                      : ""}
-                  </p>
-                  <p className="text-[11px] text-muted-foreground mt-0.5">
-                    {row.role_id} · {departmentLabel(row.department)} · issued{" "}
-                    {formatDate(row.created_at, "d MMM yyyy")}
-                    {row.created_by_staff_id ? ` by ${row.created_by_staff_id}` : ""}
+                  <p className="text-xs text-muted-foreground mt-0.5 truncate">{row.email}</p>
+                  <div className="flex items-center gap-1.5 flex-wrap mt-1.5">
+                    {row.roles.length === 0 ? (
+                      <span className="text-[11px] text-muted-foreground">No roles</span>
+                    ) : (
+                      row.roles.map((r) => (
+                        <span key={r} className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-primary/10 text-primary">
+                          {titleCase(r)}
+                        </span>
+                      ))
+                    )}
+                  </div>
+                  <p className="text-[11px] text-muted-foreground mt-1">
+                    {departmentLabel(row.department)}
+                    {row.createdAt ? ` · joined ${formatDate(row.createdAt, "d MMM yyyy")}` : ""}
+                    {row.lastLoginAt ? ` · last in ${formatDate(row.lastLoginAt, "d MMM yyyy")}` : ""}
                   </p>
                 </div>
 
@@ -225,92 +183,116 @@ export function AdminStaffRoll({ active }: { active: boolean }) {
                   {!isEditing && (
                     <button
                       onClick={() => {
-                        setEditing(row.user_id);
+                        setEditing(row.id);
                         setDraft({
-                          fullName: row.full_name,
+                          fullName: row.fullName,
                           department: row.department === "UNASSIGNED" ? "" : row.department,
+                          roles: [...row.roles],
                         });
                       }}
                       className="px-3 py-1.5 rounded-lg border border-border text-xs font-semibold hover:bg-muted transition-colors"
-                      data-testid={`staff-edit-${row.staff_id}`}
+                      data-testid={`staff-edit-${row.staffId}`}
                     >
                       Edit
                     </button>
                   )}
                   {row.status === "ACTIVE" ? (
                     <button
-                      onClick={() => setStatus.mutate({ userId: row.user_id, status: "SUSPENDED" })}
+                      onClick={() => setStatus.mutate({ id: row.id, status: "SUSPENDED" })}
                       disabled={setStatus.isPending}
                       className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-red-200 dark:border-red-800 text-red-600 dark:text-red-400 text-xs font-semibold hover:bg-red-50 dark:hover:bg-red-900/20 transition-colors disabled:opacity-50"
-                      data-testid={`staff-suspend-${row.staff_id}`}
-                      title="Revokes the admin console only. It does not touch this person's wallet."
+                      data-testid={`staff-suspend-${row.staffId}`}
+                      title="Revokes the console only. A staff account owns no wallet."
                     >
                       <ShieldOff className="w-3.5 h-3.5" /> Suspend
                     </button>
-                  ) : (
+                  ) : row.status === "SUSPENDED" ? (
                     <button
-                      onClick={() => setStatus.mutate({ userId: row.user_id, status: "ACTIVE" })}
+                      onClick={() => setStatus.mutate({ id: row.id, status: "ACTIVE" })}
                       disabled={setStatus.isPending}
                       className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-400 text-xs font-semibold hover:bg-emerald-50 dark:hover:bg-emerald-900/20 transition-colors disabled:opacity-50"
-                      data-testid={`staff-restore-${row.staff_id}`}
+                      data-testid={`staff-restore-${row.staffId}`}
                     >
                       <ShieldCheck className="w-3.5 h-3.5" /> Restore
                     </button>
-                  )}
+                  ) : null}
                 </div>
               </div>
 
               {isEditing && (
-                <div className="flex flex-col sm:flex-row gap-2 pt-1 border-t border-border/60">
-                  <input
-                    value={draft.fullName}
-                    onChange={(e) => setDraft((d) => ({ ...d, fullName: e.target.value }))}
-                    placeholder="Full name"
-                    className="flex-1 px-3 py-2 rounded-lg border border-border bg-background text-sm"
-                    data-testid="staff-draft-name"
-                  />
-                  {/*
-                    A closed list, served by the endpoint rather than duplicated here — a client list
-                    that drifted from the server's would offer a department the save then refuses.
-                  */}
-                  <select
-                    value={draft.department}
-                    onChange={(e) => setDraft((d) => ({ ...d, department: e.target.value }))}
-                    className="px-3 py-2 rounded-lg border border-border bg-background text-sm"
-                    data-testid="staff-draft-department"
-                  >
-                    <option value="">Department…</option>
-                    {departments.map((d) => (
-                      <option key={d} value={d}>
-                        {departmentLabel(d)}
-                      </option>
-                    ))}
-                  </select>
-                  <button
-                    onClick={() =>
-                      save.mutate({
-                        userId: row.user_id,
-                        fullName: draft.fullName,
-                        department: draft.department,
-                      })
-                    }
-                    disabled={save.isPending || !draft.fullName.trim() || !draft.department}
-                    className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-primary-fill text-primary-foreground text-xs font-semibold disabled:opacity-50"
-                    data-testid="staff-draft-save"
-                  >
-                    {save.isPending ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    ) : (
-                      <Check className="w-3.5 h-3.5" />
-                    )}
-                    Save
-                  </button>
-                  <button
-                    onClick={() => setEditing(null)}
-                    className="flex items-center gap-1.5 px-3 py-2 rounded-lg border border-border text-xs font-semibold"
-                  >
-                    <X className="w-3.5 h-3.5" /> Cancel
-                  </button>
+                <div className="space-y-3 pt-2 border-t border-border/60">
+                  <div className="flex flex-col sm:flex-row gap-2">
+                    <input
+                      value={draft.fullName}
+                      onChange={(e) => setDraft((d) => ({ ...d, fullName: e.target.value }))}
+                      placeholder="Full name"
+                      className="flex-1 px-3 py-2 rounded-lg border border-border bg-background text-sm"
+                      data-testid="staff-draft-name"
+                    />
+                    <select
+                      value={draft.department}
+                      onChange={(e) => setDraft((d) => ({ ...d, department: e.target.value }))}
+                      className="px-3 py-2 rounded-lg border border-border bg-background text-sm"
+                      data-testid="staff-draft-department"
+                    >
+                      <option value="">Department…</option>
+                      {departments.map((d) => <option key={d} value={d}>{departmentLabel(d)}</option>)}
+                    </select>
+                    <button
+                      onClick={() => saveProfile.mutate({ id: row.id, fullName: draft.fullName, department: draft.department })}
+                      disabled={saveProfile.isPending || !draft.fullName.trim() || !draft.department}
+                      className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-primary-fill text-primary-foreground text-xs font-semibold disabled:opacity-50"
+                      data-testid="staff-draft-save"
+                    >
+                      {saveProfile.isPending ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
+                      Save details
+                    </button>
+                    <button
+                      onClick={() => setEditing(null)}
+                      className="flex items-center gap-1.5 px-3 py-2 rounded-lg border border-border text-xs font-semibold"
+                    >
+                      <X className="w-3.5 h-3.5" /> Cancel
+                    </button>
+                  </div>
+
+                  {/* Roles — the whole of this account's authority. Saved separately so a name fix
+                      and a privilege change are two deliberate, separately-audited actions. */}
+                  <div>
+                    <p className="text-xs font-semibold mb-1.5">Roles</p>
+                    <div className="flex flex-wrap gap-1.5">
+                      {allRoles.map((r) => {
+                        const on = draft.roles.includes(r);
+                        return (
+                          <button
+                            key={r}
+                            onClick={() =>
+                              setDraft((d) => ({
+                                ...d,
+                                roles: on ? d.roles.filter((x) => x !== r) : [...d.roles, r],
+                              }))
+                            }
+                            className={`text-[11px] font-semibold px-2 py-1 rounded-lg border transition-colors ${
+                              on
+                                ? "bg-primary/10 text-primary border-primary/40"
+                                : "bg-background text-muted-foreground border-border hover:bg-muted"
+                            }`}
+                            data-testid={`staff-role-${row.staffId}-${r}`}
+                          >
+                            {titleCase(r)}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <button
+                      onClick={() => saveRoles.mutate({ id: row.id, roles: draft.roles })}
+                      disabled={saveRoles.isPending}
+                      className="mt-2 flex items-center gap-1.5 px-3 py-2 rounded-lg bg-primary-fill text-primary-foreground text-xs font-semibold disabled:opacity-50"
+                      data-testid="staff-roles-save"
+                    >
+                      {saveRoles.isPending ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
+                      Save roles
+                    </button>
+                  </div>
                 </div>
               )}
             </div>
@@ -319,7 +301,7 @@ export function AdminStaffRoll({ active }: { active: boolean }) {
 
         {rows.length === 0 && (
           <p className="text-xs text-muted-foreground py-6 text-center" data-testid="admin-staff-empty">
-            No staff records yet. They are created when an admin accepts an invitation.
+            No staff accounts yet. Invite one below — they set their own password from the emailed link.
           </p>
         )}
       </div>

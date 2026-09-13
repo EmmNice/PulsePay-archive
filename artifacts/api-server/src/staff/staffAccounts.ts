@@ -206,6 +206,17 @@ export async function setStaffRoles(id: string, roles: StaffRole[]): Promise<voi
     .where(eq(staffAccounts.id, id));
 }
 
+/** Update the staffing name and/or department. Neither touches privilege (that is `roles`). */
+export async function setStaffProfile(
+  id: string,
+  changes: { fullName?: string; department?: string },
+): Promise<void> {
+  const patch: Record<string, unknown> = { updatedAt: new Date() };
+  if (typeof changes.fullName === "string") patch.fullName = changes.fullName;
+  if (typeof changes.department === "string") patch.department = changes.department;
+  await db.update(staffAccounts).set(patch as any).where(eq(staffAccounts.id, id));
+}
+
 export async function recordStaffLogin(id: string): Promise<void> {
   await db
     .update(staffAccounts)
