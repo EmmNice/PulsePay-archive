@@ -565,6 +565,15 @@ export interface DeliverBillOpts {
   needsValidation: boolean; // true for electricity/cable, false for airtime/data
   itemId?: string;          // electricity/cable: itemId from GET BILLER INPUT FIELDS, when isSelectData=Y
   /**
+   * Each provider's OWN vend code, keyed by provider name.
+   *
+   * Set by the cable route from the bill catalogue. `bills.ts` scopes every chain attempt to the
+   * matching entry, so 9PSB receives its itemId and VTpass its variation code — they are unrelated
+   * strings and sharing one was why cable could not fall back. Ignored by the adapters themselves,
+   * which only ever read the already-scoped `itemId`.
+   */
+  providerItemIds?: Record<string, string>;
+  /**
    * What this vend is expected to COST at this provider, in naira, when the caller knows.
    *
    * 9PSB's VAS replies carry no price of their own, so without this a 9PSB vend's margin could not be

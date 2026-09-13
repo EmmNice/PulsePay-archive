@@ -336,7 +336,21 @@ async function dispatchBill(opts: DeliverBillOpts): Promise<DeliverBillResult> {
      */
     isEligible: (provider) => isBillProviderUsable(provider, chain, billProviderEligible),
     attempt: async (provider) => {
-      const result = await BILL_PROVIDERS[provider]!.deliverBill(opts);
+      /*
+       * ── EACH PROVIDER GETS ITS OWN VEND CODE ────────────────────────────────
+       *
+       * The two providers' codes are unrelated: our DStv Padi is `ng_dstv_nltese36` at 9PSB and
+       * `dstv-padi` at VTpass. `opts.itemId` carries the code the RESOLVER picked, which is the
+       * primary's — so handing that same string to the fallback gave it a code it has never heard
+       * of, and cable could never fall back. Scoped here, in the one place that knows which provider
+       * is being attempted, rather than asking every adapter to re-resolve its own mapping.
+       *
+       * Falls back to `opts.itemId` when there is no per-provider entry, which keeps electricity and
+       * any single-provider caller exactly as they were.
+       */
+      const scopedItemId = opts.providerItemIds?.[provider] ?? opts.itemId;
+      const scoped = scopedItemId === opts.itemId ? opts : { ...opts, itemId: scopedItemId };
+      const result = await BILL_PROVIDERS[provider]!.deliverBill(scoped);
       /*
        * Every outcome is recorded, not just the failures. A breaker that only hears about failures
        * cannot close, and would shun a provider permanently after one bad afternoon.

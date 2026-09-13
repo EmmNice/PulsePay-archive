@@ -263,3 +263,42 @@ describe("the fallback rule itself is unchanged", () => {
     expect(billsSource).not.toMatch(/canFallBack[\s\S]{0,120}"pending"/);
   });
 });
+
+/**
+ * Each provider in the chain must receive ITS OWN vend code.
+ * ─────────────────────────────────────────────────────────────────────────────
+ * Reported as "TV is not working". The retail-price change means the amount charged is PulsePay's
+ * figure and can no longer identify a bouquet, so cable now requires an explicit mapping — and the
+ * dispatcher was handing the SAME `itemId` to every provider in the chain. Their codes are unrelated:
+ * our DStv Padi is `ng_dstv_nltese36` at 9PSB and `dstv-padi` at VTpass. So the fallback received a
+ * 9PSB itemId, could not find it, and refused. Cable could never fall back.
+ */
+describe("the chain scopes each attempt to that provider's own vend code", () => {
+  const SRC = fs.readFileSync(path.resolve(__dirname, "../bills.ts"), "utf8");
+
+  it("resolves the code per provider inside attempt(), not once for the whole chain", () => {
+    const at = SRC.indexOf("attempt: async (provider) => {");
+    expect(at, "the attempt callback moved").toBeGreaterThan(-1);
+    const body = SRC.slice(at, SRC.indexOf("recordBillOutcome", at));
+    expect(body).toContain("opts.providerItemIds?.[provider]");
+    // Falls back to the single itemId, so electricity and single-provider callers are unchanged.
+    expect(body).toContain("?? opts.itemId");
+    // The scoped object is what the adapter receives — not the raw opts.
+    expect(body).toMatch(/deliverBill\(scoped\)/);
+  });
+
+  it("does not mutate the shared opts, which every later attempt also reads", () => {
+    /*
+     * A `opts.itemId = …` here would leak the first provider's code into the second attempt — the
+     * very bug being fixed, reintroduced one line lower. A fresh object per attempt is the point.
+     */
+    const at = SRC.indexOf("attempt: async (provider) => {");
+    const body = SRC.slice(at, SRC.indexOf("recordBillOutcome", at));
+    expect(body).not.toMatch(/opts\.itemId\s*=/);
+    expect(body).toContain("{ ...opts, itemId: scopedItemId }");
+  });
+
+  it("still falls back only on unconfigured — the safety rule is untouched", () => {
+    expect(SRC).toContain('canFallBack: (result) => result.status === "unconfigured",');
+  });
+});

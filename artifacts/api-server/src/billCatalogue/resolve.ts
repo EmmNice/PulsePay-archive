@@ -382,6 +382,7 @@ export async function resolveVend(input: {
         provider: legacy.provider,
         providerBillerId: legacy.providerBillerId,
         providerProductCode: null,
+        providerProductCodes: {},
         amount: input.quotedAmount ?? 0,
         /*
          * Electricity has no package and therefore no catalogue cost: the customer names the amount
@@ -399,6 +400,7 @@ export async function resolveVend(input: {
       provider: mapping.provider,
       providerBillerId: mapping.providerBillerId,
       providerProductCode: null,
+      providerProductCodes: {},
       amount: input.quotedAmount ?? 0,
       // See above: a customer-entered amount has no catalogue cost to compare against.
       providerCost: null,
@@ -465,6 +467,13 @@ export async function resolveVend(input: {
   }
 
   const mapping = product ? await pickMapping({ billerId: biller.id, productId: product.id }) : null;
+  /*
+   * Resolved for EVERY provider, not just the winner, because the dispatcher will try more than one.
+   * See providerCodesFor.
+   */
+  const perProvider = product
+    ? await providerCodesFor({ billerId: biller.id, productId: product.id })
+    : {};
 
   if (mapping) {
     return {
@@ -478,6 +487,8 @@ export async function resolveVend(input: {
        * one-row fix rather than a deploy.
        */
       providerProductCode: mapping.providerProductCode ?? pkg.itemId ?? null,
+      /* Every provider's own code, so the fallback is not handed the primary's. */
+      providerProductCodes: perProvider,
       // OUR price is charged; THEIR price is the cost we book against it.
       amount: retail,
       providerCost: pkg.amount,
@@ -509,11 +520,48 @@ export async function resolveVend(input: {
      * trust would bypass those guards on the strength of a catalogue we did not curate.
      */
     providerProductCode: legacy?.providerProductCode ?? null,
+    providerProductCodes: perProvider,
     amount: retail,
     providerCost: pkg.amount,
     providerLabel: pkg.label ?? null,
     managed: false,
   };
+}
+
+/**
+ * EVERY provider's own code for this product, not just the winning one.
+ *
+ * ## Why one code is not enough
+ *
+ * `pickMapping` returns a single provider — the primary. But `bills.deliverBill` runs a CHAIN:
+ * 9PSB first, then VTpass. Passing one `itemId` down that chain means the fallback receives the
+ * PRIMARY's code, and the two providers' codes have no relationship whatsoever — our DStv Padi is
+ * `ng_dstv_nltese36` at 9PSB and `dstv-padi` at VTpass. So VTpass would be handed a 9PSB itemId,
+ * fail to find it, and refuse. The fallback could never work for cable, which is exactly the
+ * "TV is not working" symptom.
+ *
+ * Since cable now REQUIRES an explicit mapping at whichever provider serves it (the amount charged
+ * is PulsePay's retail price and can no longer identify a bouquet), each provider has to be handed
+ * its OWN code. This returns that map so the dispatcher can scope each attempt.
+ *
+ * Product-level code wins; the provider's biller id is inherited from its biller-level row, so an
+ * operator does not repeat it on every bouquet.
+ */
+async function providerCodesFor(input: {
+  billerId: number;
+  productId: number | null;
+}): Promise<Record<string, string>> {
+  const mappings = await mappingsForVend(input);
+  const out: Record<string, string> = {};
+  for (const m of mappings) {
+    // Only a product-level row carries a vend code; a biller-level row carries the biller id.
+    if (m.productId === null) continue;
+    const code = m.providerProductCode?.trim();
+    if (!code) continue;
+    // First wins: `mappingsForVend` is ordered by priority, so this is the operator's preference.
+    if (!(m.provider in out)) out[m.provider] = code;
+  }
+  return out;
 }
 
 /** The best active mapping: product-level beats biller-level, then lowest priority wins. */

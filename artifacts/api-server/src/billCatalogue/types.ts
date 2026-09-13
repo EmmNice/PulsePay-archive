@@ -142,6 +142,17 @@ export interface VendPlan {
    */
   amount: number;
   /**
+   * Each provider's OWN vend code for this product, keyed by provider name.
+   *
+   * The chain tries 9PSB then VTpass, and their codes are unrelated — our DStv Padi is
+   * `ng_dstv_nltese36` at 9PSB and `dstv-padi` at VTpass. A single `providerProductCode` would hand
+   * the fallback the primary's code, which is why cable could never fall back. The dispatcher scopes
+   * each attempt to the right entry here.
+   *
+   * Empty for electricity, which has no package to name.
+   */
+  providerProductCodes: Record<string, string>;
+  /**
    * What the vend is expected to COST PulsePay at this provider, in naira, when known.
    *
    * The provider's own catalogue figure. Recorded against the transaction so margin

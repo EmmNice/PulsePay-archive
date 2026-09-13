@@ -74,7 +74,19 @@ export interface AccountStanding {
 
 export function accountStanding(user: unknown): AccountStanding {
   const tier = Number((user as any)?.kycTier ?? 0);
-  const ultimate = hasUltimateGrant(user);
+  /*
+   * ── THE SERVER'S LABEL WINS ────────────────────────────────────────────────
+   *
+   * `GET /api/auth/user` already returns `effectiveLimits.label`, resolved by `limitsFor` with the
+   * grant applied — the same function that decides the limits actually enforced. The mobile app has
+   * always read it; the web app did not, which is the whole reason this bug was web-only.
+   *
+   * Preferring it means the label a customer sees is produced by the code that enforces their
+   * limits, rather than by a second rule on the client that can disagree with it. The local
+   * computation below stays as the fallback for a cached response that predates the field.
+   */
+  const serverLabel = (user as any)?.effectiveLimits?.label;
+  const ultimate = serverLabel === ULTIMATE_LABEL || hasUltimateGrant(user);
 
   if (ultimate) {
     return {
@@ -92,7 +104,11 @@ export function accountStanding(user: unknown): AccountStanding {
     };
   }
 
-  const label = TIER_LABELS[tier] ?? TIER_LABELS[0]!;
+  /*
+   * The server's label for the ordinary tiers too, so the two never disagree about wording. Falls
+   * back to the local table when the field is absent.
+   */
+  const label = (typeof serverLabel === "string" && serverLabel.trim()) || TIER_LABELS[tier] || TIER_LABELS[0]!;
   const next =
     tier === 0
       ? "Verify your BVN to unlock transfers"
