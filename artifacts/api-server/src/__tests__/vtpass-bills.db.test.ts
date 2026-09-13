@@ -646,11 +646,12 @@ describe("cable, and the cross-provider price guard", () => {
     variationsQueue = [{ body: dstvVariations }];
   });
 
-  it("resolves the bouquet from VTpass's own catalogue by the amount debited", async () => {
+  it("resolves the bouquet from the MAPPED code, not from the amount debited", async () => {
     /*
      * PulsePay's product key is `dstv:compact` and VTpass's code is `dstv79` — there is no
      * relationship between them, and name-matching "compact" would also match "Compact Plus", i.e.
-     * sell a ₦12,400 bouquet for ₦7,900. The debited amount is the only reliable signal.
+     * sell a ₦12,400 bouquet for ₦7,900. So the mapping is the only reliable signal: the amount is
+     * PulsePay's retail price and says nothing about which package was bought.
      */
     const { walletId, txId } = await seedDebited({ amount: "7900.00", type: "cable" });
     payQueue = [{ body: delivered({ amount: "7900", commission: 118.5, total_amount: 7781.5 }) }];
@@ -664,6 +665,7 @@ describe("cable, and the cross-provider price guard", () => {
         customerId: "1212121212",
         amount: 7900,
         refundAmount: 7900,
+        itemId: "dstv79",
       }),
     );
 
@@ -678,12 +680,12 @@ describe("cable, and the cross-provider price guard", () => {
     expect(payCalls[0]).not.toHaveProperty("amount");
   });
 
-  it("REFUSES to vend when VTpass prices the bouquet differently from what we charged", async () => {
+  it("REFUSES to vend an UNMAPPED cable product, whatever the amount", async () => {
     /*
-     * THE guard that made cable safe to enable. The debit was computed from the PRIMARY provider's
-     * catalogue, before the chain chose anyone. If VTpass prices the same bouquet differently,
-     * vending anyway gives the customer a package worth more or less than they paid — and a decoder
-     * has what it has, so no later reconciliation can undo it.
+     * The replacement for the old price-equality guard. A bouquet is never inferred from the amount
+     * charged — that is PulsePay's retail price and bears no relation to VTpass's catalogue — so
+     * without a mapping there is nothing that says which package to buy. Refused with nothing sent,
+     * which is what makes `unconfigured` safe.
      */
     const { walletId, txId } = await seedDebited({ amount: "8500.00", type: "cable" });
     const r = await vtpassBills.deliverBill(
@@ -702,8 +704,8 @@ describe("cable, and the cross-provider price guard", () => {
     expect((await rowOf(txId)).bill_provider).toBeNull();
   });
 
-  it("honours an explicit admin mapping over the price match", async () => {
-    // An operator's decision wins — that is what the mapping table is for.
+  it("honours the legacy admin product map when no itemId is supplied", async () => {
+    // The older bank_controls blob is still a mapping, and a mapping is what identifies a bouquet.
     await client.query(`UPDATE bank_controls SET value = $1 WHERE key = 'bills_product_map_vtpass'`, [
       '{"cable":{"dstv:compact":"dstv:dstv7"}}',
     ]);
@@ -720,7 +722,7 @@ describe("cable, and the cross-provider price guard", () => {
     variationsQueue = [{ body: { code: "083" } }];
     const { walletId, txId } = await seedDebited({ amount: "7900.00", type: "cable" });
     const r = await vtpassBills.deliverBill(
-      opts({ kind: "cable" as any, transactionId: txId, walletId, productKey: "dstv:compact", customerId: "1212121212", amount: 7900, refundAmount: 7900 }),
+      opts({ kind: "cable" as any, transactionId: txId, walletId, productKey: "dstv:compact", customerId: "1212121212", amount: 7900, refundAmount: 7900, itemId: "dstv79" }),
     );
     expect(r.status).toBe("unconfigured");
     expect(payCalls).toHaveLength(0);
@@ -733,7 +735,7 @@ describe("cable, and the cross-provider price guard", () => {
     const { walletId, txId } = await seedDebited({ amount: "3900.00", type: "cable" });
     payQueue = [{ body: delivered() }];
     await vtpassBills.deliverBill(
-      opts({ kind: "cable" as any, transactionId: txId, walletId, productKey: "gotv:jinja", customerId: "1212121212", amount: 3900, refundAmount: 3900 }),
+      opts({ kind: "cable" as any, transactionId: txId, walletId, productKey: "gotv:jinja", customerId: "1212121212", amount: 3900, refundAmount: 3900, itemId: "gotv-jinja" }),
     );
     expect(payCalls[0]).toMatchObject({ serviceID: "gotv", variation_code: "gotv-jinja" });
   });
@@ -838,11 +840,10 @@ describe("a curated cable mapping is vended on margin, not on price equality", (
     expect(payCalls[0]).toMatchObject({ serviceID: "dstv", variation_code: "dstv79" });
   });
 
-  it("still refuses an UNMAPPED product whose price matches nothing", async () => {
+  it("refuses an UNMAPPED product outright, price notwithstanding", async () => {
     /*
-     * The old rule is intact where it is still the only thing identifying the bouquet. Without a
-     * mapping, a package costing a different amount is presumed to be a DIFFERENT package, and
-     * buying it would hand the customer something they did not choose.
+     * There is no longer a price-based path to fall back on: without a mapping nothing identifies the
+     * bouquet, so the vend is refused and the chain moves on with nothing sent.
      */
     const { walletId, txId } = await seedDebited({ amount: "19000.00", type: "cable" });
     const r = await vtpassBills.deliverBill(
