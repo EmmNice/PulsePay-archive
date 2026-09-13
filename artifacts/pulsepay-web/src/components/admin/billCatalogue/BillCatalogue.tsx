@@ -106,6 +106,27 @@ interface ProductRow {
   purchasable: boolean;
   withdrawn: boolean;
   mappings: MappingRow[];
+  /** What each mapped provider says the pinned code actually is. For verifying identity by hand. */
+  providerIdentities: ProviderIdentity[];
+  mappedProviders: string[];
+}
+
+/**
+ * One provider's own account of a mapped code.
+ *
+ * Exists because nothing can verify automatically that our "DStv Compact" is the same bouquet at both
+ * providers: they publish different names, codes and prices, and "Compact" is a prefix of "Compact
+ * Plus" so a name comparison is worse than none. The operator compares these instead.
+ */
+interface ProviderIdentity {
+  provider: string;
+  providerProductCode: string | null;
+  /** The provider's OWN label for that code, or null when they do not publish it. */
+  providerName: string | null;
+  /** The provider's price — our cost at that provider. */
+  providerCost: number | null;
+  /** False when the code is not in the provider's catalogue: it cannot be vended or costed. */
+  found: boolean;
 }
 
 interface ProviderPackage {
@@ -864,6 +885,54 @@ function ProductPanel({
                         publicId={p.publicId}
                         onSave={onPatch}
                       />
+
+                      {/*
+                        ── VERIFY THE MAPPING BY HAND ──────────────────────────
+                        Each provider's own label, code and cost for what we have mapped. Two
+                        similarly named packages are never assumed identical — this is the evidence
+                        an operator checks before trusting a mapping, and the only cross-provider
+                        check available now that the retail price is independent of both.
+                      */}
+                      {p.providerIdentities.length > 0 && (
+                        <div className="mt-2 rounded-lg border border-border/60 bg-muted/30 p-2" data-testid={`identities-${p.publicId}`}>
+                          <p className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-admin-muted-foreground">
+                            Verify each provider sells the same package
+                          </p>
+                          <ul className="space-y-1">
+                            {p.providerIdentities.map((id) => (
+                              <li key={`${id.provider}-${id.providerProductCode}`} className="text-[11px]">
+                                <span className="font-semibold uppercase text-admin-content-foreground">{id.provider}</span>
+                                <span className="text-admin-muted-foreground"> · </span>
+                                <span className="font-mono">{id.providerProductCode ?? "no code"}</span>
+                                {id.found ? (
+                                  <>
+                                    <span className="text-admin-muted-foreground"> · </span>
+                                    <span className="text-admin-content-foreground">{id.providerName ?? "unnamed"}</span>
+                                    <span className="text-admin-muted-foreground"> · costs {naira(id.providerCost)}</span>
+                                    {retailOf(p) !== null && id.providerCost !== null && id.providerCost > retailOf(p)! && (
+                                      <span className="ml-1 font-medium text-destructive">above retail — will not vend</span>
+                                    )}
+                                  </>
+                                ) : (
+                                  <span className="ml-1 font-medium text-destructive">
+                                    not in this provider's catalogue — cannot be vended or costed
+                                  </span>
+                                )}
+                              </li>
+                            ))}
+                          </ul>
+                          {!p.mappedProviders.includes("vtpass") && (
+                            <p className="mt-1 text-[11px] text-amber-500">
+                              No VTpass mapping — this package cannot fall back if 9PSB refuses it.
+                            </p>
+                          )}
+                          {!p.mappedProviders.includes("psb") && (
+                            <p className="mt-1 text-[11px] text-amber-500">
+                              No 9PSB mapping — the primary provider cannot vend this package.
+                            </p>
+                          )}
+                        </div>
+                      )}
                       {active.length === 0 ? (
                         <p className="mt-1 text-[11px] text-amber-500">No provider mapping</p>
                       ) : (

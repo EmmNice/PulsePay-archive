@@ -95,7 +95,7 @@ vi.mock("../storage", () => ({
 }));
 vi.mock("../refundGuard", () => ({ isDuplicateRefund: () => false }));
 
-const { deliverBill, psbMeterItemId, matchCableItemByAmount } = await import("../psb-bills.js");
+const { deliverBill, psbMeterItemId } = await import("../psb-bills.js");
 
 /** 9PSB's real DStv catalogue shape, verbatim from the sandbox. */
 const DSTV_ITEMS = [
@@ -119,13 +119,21 @@ function elec(type: "prepaid" | "postpaid", amount = 1000) {
   };
 }
 
-function cable(amount: number) {
+/**
+ * A cable purchase.
+ *
+ * `itemId` is the bouquet the bill catalogue mapped for 9PSB, and it is REQUIRED: `amount` is now
+ * PulsePay's retail price and no longer identifies a package at any provider. Pass `null` to exercise the unmapped case.
+ */
+function cable(amount: number, itemId: string | null = "ng_dstv_compe36") {
   return {
     kind: "cable" as const,
     transactionId: 5202,
     productKey: "DSTV:Compact",
     customerId: "1212121212",
     amount,
+    /* `null` means UNMAPPED. Passing `undefined` would re-trigger the default above. */
+    ...(itemId === null ? {} : { itemId }),
     walletId: 7,
     refundAmount: amount,
     refundNote: "refund",
@@ -196,67 +204,61 @@ describe("electricity: prepaid and postpaid map to 9PSB's vend types", () => {
   });
 });
 
-describe("cable: the bouquet is chosen by the price the customer paid", () => {
-  it("picks the bouquet whose 9PSB price matches the debit", () => {
-    expect(matchCableItemByAmount(DSTV_ITEMS, 19000)?.itemId).toBe("ng_dstv_compe36");
-    expect(matchCableItemByAmount(DSTV_ITEMS, 22800)?.itemId).toBe("ng_dstv_compe36+ng_dstv_gwalle36");
-    expect(matchCableItemByAmount(DSTV_ITEMS, 20750)?.itemId).toBe("ng_dstv_compe36+ng_dstv_showcompe3");
-  });
-
-  it("refuses when no bouquet matches, rather than picking the nearest", () => {
+/**
+ * A bouquet is identified by its MAPPING, never by the amount charged.
+ * ─────────────────────────────────────────────────────────────────────────────
+ * PulsePay's retail price is set independently of every provider — DStv Compact may be sold at
+ * ₦30,000 while 9PSB charges ₦19,000 and VTpass ₦7,900. So the debited figure carries no information
+ * about WHICH package was bought, and the price-matching selection this file used to assert has been
+ * removed rather than de-prioritised: matching a retail price against 9PSB's catalogue would pick
+ * whichever bouquet happened to cost about what we charge, which is how a customer who bought Compact
+ * receives Compact Plus. A decoder has what it has, and no reconciliation undoes it.
+ */
+describe("cable: the bouquet comes from the mapping, not from the price", () => {
+  it("vends exactly the mapped itemId, whatever the retail price is", async () => {
     /*
-     * THE guard. ₦19,500 is between Compact (19,000) and Showmax (20,750). Choosing either would
-     * charge for one package and buy another, which cannot be undone — so it returns null and the
-     * caller reports `unconfigured` with nothing sent.
+     * ₦30,000 retail against a ₦19,000 bouquet — the two figures deliberately disagree, and the vend
+     * still goes to the mapped package. Under the old rule this was refused outright.
      */
-    expect(matchCableItemByAmount(DSTV_ITEMS, 19500)).toBeNull();
-    expect(matchCableItemByAmount(DSTV_ITEMS, 1)).toBeNull();
-    expect(matchCableItemByAmount(DSTV_ITEMS, 999999)).toBeNull();
-  });
-
-  it("does not match on the NAME, which would collide", () => {
-    /*
-     * "Compact" is a prefix of "Compact + Great Wall". A name match would let a ₦19,000 bouquet
-     * satisfy a ₦22,800 purchase, or the reverse — the exact class of error this exists to prevent.
-     * Asserted by showing the two are distinguished purely by price.
-     */
-    const a = matchCableItemByAmount(DSTV_ITEMS, 19000);
-    const b = matchCableItemByAmount(DSTV_ITEMS, 22800);
-    expect(a!.itemId).not.toBe(b!.itemId);
-    expect(a!.itemName.startsWith("DStv Compact")).toBe(true);
-    expect(b!.itemName.startsWith("DStv Compact")).toBe(true);
-  });
-
-  it("ignores bouquets with no usable price", () => {
-    expect(matchCableItemByAmount([{ itemId: "x", itemName: "no price" }], 19000)).toBeNull();
-    expect(matchCableItemByAmount([{ itemId: "x", itemName: "zero", amount: "0" }], 0)).toBeNull();
-  });
-
-  it("vends the matched bouquet end to end", async () => {
-    const result = await deliverBill(cable(19000));
+    const result = await deliverBill(cable(30000, "ng_dstv_compe36"));
     expect(result.status).toBe("delivered");
     expect(initiateBillsPayment.mock.calls[0][0]).toMatchObject({
       billerId: "CW-DSTV",
       itemId: "ng_dstv_compe36",
-      amount: 19000,
     });
   });
 
-  it("reports unconfigured — and sends NOTHING — when the price does not match", async () => {
+  it("honours a DIFFERENT mapped bouquet at the same retail price", async () => {
+    /*
+     * The property that proves identity is no longer price-derived: same money, different package,
+     * decided solely by the mapping.
+     */
+    await deliverBill(cable(30000, "ng_dstv_compe36+ng_dstv_gwalle36"));
+    expect(initiateBillsPayment.mock.calls[0][0]).toMatchObject({
+      itemId: "ng_dstv_compe36+ng_dstv_gwalle36",
+    });
+  });
+
+  it("reports unconfigured — and sends NOTHING — when the product is not mapped", async () => {
     /*
      * The safety property. `unconfigured` licenses the chain to try another provider, and that is only
-     * sound because neither validate nor pay was called.
+     * sound because neither validate nor pay was called. It is also the correct outcome: without a
+     * mapping there is nothing that says which bouquet to buy, and guessing is the failure mode.
      */
-    const result = await deliverBill(cable(19500));
+    const result = await deliverBill(cable(30000, null));
     expect(result.status).toBe("unconfigured");
     expect(validateBillerInputs).not.toHaveBeenCalled();
     expect(initiateBillsPayment).not.toHaveBeenCalled();
     expect(refunds).toHaveLength(0);
   });
 
-  it("reports unconfigured when the biller publishes no bouquets", async () => {
-    getBillerFields.mockResolvedValue([{ fieldName: "customerId", fieldDescription: "x", validation: "Y" }]);
-    const result = await deliverBill(cable(19000));
+  it("never infers a bouquet even when one happens to cost exactly the retail price", async () => {
+    /*
+     * The trap, asserted directly. ₦19,000 is exactly Compact's 9PSB price, so the old rule would have
+     * selected it confidently. Unmapped now means refused, because the coincidence carries no
+     * authority — that figure is OUR price and its agreement with theirs is meaningless.
+     */
+    const result = await deliverBill(cable(19000, null));
     expect(result.status).toBe("unconfigured");
     expect(initiateBillsPayment).not.toHaveBeenCalled();
   });

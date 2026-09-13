@@ -197,9 +197,14 @@ export interface VtpassPackage {
   serviceID: string;
   variationCode: string;
   name: string;
-  /** VTpass's own price for this package, in naira. */
+  /** VTpass's own price for this package, in naira — PulsePay's COST. Only meaningful if `priceKnown`. */
   amount: number;
   fixedPrice: boolean;
+  /**
+   * True when `amount` came from VTpass's catalogue; false when it is an echo of the caller's figure
+   * because a mapped code was not in the catalogue we could read. See where it is set.
+   */
+  priceKnown: boolean;
 }
 
 /**
@@ -276,6 +281,16 @@ export async function resolveVtpassPackage(input: {
         name: found?.name ?? variationCode,
         amount: found ? Number.parseFloat(String(found.variation_amount)) : input.amount,
         fixedPrice: (found?.fixedPrice ?? "Yes").toLowerCase() === "yes",
+        /*
+         * Whether `amount` is VTpass's OWN figure or merely an echo of what we collected.
+         *
+         * When a mapped code is absent from the fetched catalogue there is no price to read, so
+         * `amount` falls back to the caller's — which would make any cost comparison compare a number
+         * against itself and pass vacuously. The caller needs to know that, because "we could not
+         * establish what this costs" is not the same as "it costs what we charged", and only one of
+         * them is safe to vend on.
+         */
+        priceKnown: Boolean(found),
       };
     }
     console.error(
@@ -305,6 +320,8 @@ export async function resolveVtpassPackage(input: {
     name: match.name,
     amount: Number.parseFloat(String(match.variation_amount)),
     fixedPrice: String(match.fixedPrice ?? "Yes").toLowerCase() === "yes",
+    // Read straight from their catalogue, so the cost comparison is meaningful.
+    priceKnown: true,
   };
 }
 

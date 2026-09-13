@@ -533,6 +533,28 @@ async function resolveProductForKind(
     return svc ? `${svc}:${raw}` : legacyMapped;
   })();
 
+  /*
+   * ── NO MAPPING, NO VEND ───────────────────────────────────────────────────
+   *
+   * `opts.amount` is PulsePay's RETAIL price and is unrelated to any provider's bouquet price by
+   * design. So it cannot identify a package, and the price-matching fallback that used to stand in
+   * for identity here has been removed rather than merely de-prioritised: matching a retail figure
+   * against VTpass's catalogue would pick whichever bouquet happened to cost about what we charge,
+   * which is how somebody who bought Compact ends up with Compact Plus.
+   *
+   * Identity comes from the operator's mapping alone, verified against both providers' own package
+   * names and codes in the bill catalogue screen.
+   */
+  if (!curatedCode) {
+    console.error(
+      `[VtpassBills] cable ${opts.productKey} (tx ${opts.transactionId}) has no mapped VTpass ` +
+        `variation code. A bouquet is never inferred from the amount charged — that is PulsePay's ` +
+        `retail price, not VTpass's. Map this package in the bill catalogue. Reporting unconfigured; ` +
+        `nothing was sent.`,
+    );
+    return null;
+  }
+
   const pkg = await resolveVtpassPackage({
     kind: "cable",
     productKey: opts.productKey,
@@ -541,11 +563,29 @@ async function resolveProductForKind(
   });
   if (!pkg) return null;
 
-  if (curatedCode) {
+  {
     /*
-     * A curated product: WHICH bouquet is already decided, so the remaining question is whether we
-     * collected enough to pay for it. See `coversCost` for why this replaces an equality check here
-     * and only here.
+     * ── AN UNVERIFIABLE COST IS NOT A COST OF ZERO ──────────────────────────
+     *
+     * A mapped code is honoured even when VTpass's catalogue could not be read, and in that case its
+     * `amount` is an echo of what we collected rather than their price — so the cost check below would
+     * compare a number against itself and pass vacuously. Refused instead: this is the FALLBACK
+     * provider, the primary has already been tried, and vending blind is how a bouquet gets bought
+     * above retail with nothing to notice it.
+     */
+    if (!pkg.priceKnown) {
+      console.error(
+        `[VtpassBills] cable ${opts.productKey} (tx ${opts.transactionId}): mapped variation ` +
+          `"${pkg.variationCode}" is not in VTpass's catalogue, so its cost cannot be established. ` +
+          `Refusing rather than vending blind — nothing was sent.`,
+      );
+      return null;
+    }
+
+    /*
+     * WHICH bouquet is already decided by the mapping, so the remaining question is whether we
+     * collected enough to pay for it. See `coversCost`: this protects the float without requiring the
+     * two catalogues to agree on a price, which they never will.
      */
     if (!coversCost(opts.amount, pkg.amount)) {
       console.error(
@@ -571,21 +611,6 @@ async function resolveProductForKind(
           `this transaction. The customer paid the primary provider's price for this package.`,
       );
     }
-  } else if (!priceMatches(opts.amount, pkg.amount)) {
-    /*
-     * No curated mapping, so PRICE is what identifies the bouquet — a package costing a different
-     * amount is presumed to be a different package, and buying it would give the customer
-     * something they did not choose. Loud, because it also means the two catalogues disagree about
-     * a live product, which somebody needs to reconcile.
-     */
-    console.error(
-      `[VtpassBills] PRICE MISMATCH for ${opts.productKey} (tx ${opts.transactionId}): customer was ` +
-        `debited ₦${opts.amount} but VTpass prices "${pkg.name}" (${pkg.variationCode}) at ` +
-        `₦${pkg.amount} (tolerance ₦${vtpassPriceToleranceNgn()}). Refusing to vend a package the ` +
-        `customer did not pay for — map this product to pin the bouquet by code instead. ` +
-        `Leaving it to the next provider.`,
-    );
-    return null;
   }
 
   return {

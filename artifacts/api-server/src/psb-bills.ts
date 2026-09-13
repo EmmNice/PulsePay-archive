@@ -335,10 +335,16 @@ async function resolveBillerId(kind: "electricity" | "cable", productKey: string
  * purchase.
  */
 
-/** How far the debited amount may differ from 9PSB's published bouquet price. */
-const PSB_CABLE_PRICE_TOLERANCE_NGN = Number.parseFloat(
-  process.env.PSB_CABLE_PRICE_TOLERANCE_NGN ?? "1",
-);
+/*
+ * `PSB_CABLE_PRICE_TOLERANCE_NGN` and `matchCableItemByAmount` used to live here: they selected a
+ * bouquet by matching the debited amount against 9PSB's published prices.
+ *
+ * Both are DELETED rather than left unused. PulsePay's retail price is now set independently of every
+ * provider, so the amount charged says nothing about which package was bought — and a helper that
+ * still offers to derive one is an invitation to reintroduce exactly the defect this removal fixes.
+ * A bouquet comes from the bill catalogue's provider mapping, which an operator verifies against both
+ * providers' own package names and codes.
+ */
 
 /** `prepaid` / `postpaid` → 9PSB's vend-type items. Fixed, and confirmed against every disco probed. */
 const PSB_METER_ITEM_IDS: Readonly<Record<string, string>> = {
@@ -350,30 +356,6 @@ export function psbMeterItemId(productKey: string): string | null {
   const type = String(productKey ?? "").split(":")[1]?.trim().toLowerCase();
   if (!type) return null;
   return PSB_METER_ITEM_IDS[type] ?? null;
-}
-
-/**
- * The bouquet whose 9PSB price matches what the customer was charged, or null.
- *
- * Exported for testing without a network: the selection rule is the part that protects the customer's
- * money, so it is asserted directly rather than through a mocked HTTP client.
- */
-export function matchCableItemByAmount(
-  items: readonly { itemId: string; itemName: string; amount?: string }[],
-  debited: number,
-): { itemId: string; itemName: string; amount: number } | null {
-  let best: { itemId: string; itemName: string; amount: number } | null = null;
-  let bestDelta = Number.POSITIVE_INFINITY;
-  for (const it of items) {
-    const price = Number.parseFloat(String(it.amount ?? ""));
-    if (!Number.isFinite(price) || price <= 0) continue;
-    const delta = Math.abs(price - debited);
-    if (delta <= PSB_CABLE_PRICE_TOLERANCE_NGN && delta < bestDelta) {
-      best = { itemId: it.itemId, itemName: it.itemName, amount: price };
-      bestDelta = delta;
-    }
-  }
-  return best;
 }
 
 /**
@@ -401,37 +383,27 @@ async function resolveBillsItemId(
     return item;
   }
 
-  // ── Cable: the bouquet, chosen by the price the customer actually paid ─────
-  const fields = await getBillerFields(billerId).catch((err: any) => {
-    console.warn(`[9PsbBills] could not read ${billerId} bouquets: ${err?.message}`);
-    return [] as Awaited<ReturnType<typeof getBillerFields>>;
-  });
-  const items = fields.find((f) => f.fieldName === "itemId")?.items ?? [];
-  if (!items.length) {
-    console.error(`[9PsbBills] ${billerId} published no bouquets — cannot select one.`);
-    return null;
-  }
-
-  const match = matchCableItemByAmount(items, opts.amount);
-  if (!match) {
-    /*
-     * Loud, and refused. The customer was priced from one catalogue and this is another, so a
-     * mismatch means the two disagree about a live product. Vending anything here would charge for
-     * one bouquet and buy another.
-     */
-    console.error(
-      `[9PsbBills] PRICE MISMATCH for ${opts.productKey} (tx ${opts.transactionId}): customer was ` +
-        `debited ₦${opts.amount} but 9PSB publishes no ${billerId} bouquet at that price ` +
-        `(±₦${PSB_CABLE_PRICE_TOLERANCE_NGN}). Refusing to vend a package the customer did not pay ` +
-        `for — leaving it to the next provider.`,
-    );
-    return null;
-  }
-  console.log(
-    `[9PsbBills] ${billerId} bouquet "${match.itemName}" (${match.itemId}) matches the ` +
-      `₦${opts.amount} debited for tx ${opts.transactionId}`,
+  /*
+   * ── CABLE REQUIRES AN EXPLICIT MAPPING. PRICE CANNOT IDENTIFY A BOUQUET ────
+   *
+   * `opts.amount` is now PulsePay's RETAIL price, which deliberately bears no relation to any
+   * provider's bouquet price — DStv Compact might be sold at ₦30,000 while 9PSB charges ₦19,000 and
+   * VTpass ₦7,900. Selecting a bouquet by matching that figure against 9PSB's catalogue was already
+   * fragile; against a retail price it is meaningless, and worse than meaningless when a DIFFERENT
+   * bouquet happens to cost about what we charge. That is how a customer who bought Compact receives
+   * Compact Plus, and a decoder has what it has.
+   *
+   * So identity now comes from one place only: the operator's mapping, verified against both
+   * providers' own package names and codes in the bill catalogue screen. No mapping, no vend — which
+   * is safe to report as `unconfigured` because nothing has been sent.
+   */
+  console.error(
+    `[9PsbBills] cable ${opts.productKey} (tx ${opts.transactionId}) has no mapped 9PSB itemId. ` +
+      `A bouquet is never inferred from the amount charged — that is PulsePay's retail price, not ` +
+      `9PSB's. Map this package to its 9PSB itemId in the bill catalogue. Reporting unconfigured; ` +
+      `nothing was sent.`,
   );
-  return match.itemId;
+  return null;
 }
 
 // ── Transaction state helpers (identical semantics to flutterwave-bills.ts) ───

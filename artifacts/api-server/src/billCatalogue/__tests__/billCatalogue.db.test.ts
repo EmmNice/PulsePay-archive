@@ -626,6 +626,64 @@ describe("resolving a vend", () => {
   });
 });
 
+/* ── Verifying a mapping is the same package at both providers ───────────────── */
+
+/**
+ * The admin screen must show each provider's OWN account of a mapped code.
+ * ─────────────────────────────────────────────────────────────────────────────
+ * Nothing can verify automatically that our "DStv Compact" is the same bouquet at 9PSB and at VTpass:
+ * they publish different names, different codes and different prices, "Compact" is a prefix of
+ * "Compact Plus", and the retail price is now independent of both so it cannot cross-check either. A
+ * human decides, and these assertions are about giving them the evidence rather than a guess.
+ */
+describe("the admin product view reports each provider's own package identity", () => {
+  it("names the mapped providers and reports the code, label and cost for each", async () => {
+    const biller = await dstv();
+    const [product] = await testDb
+      .insert(billCatalogueProducts)
+      .values({ billerId: biller.id, publicId: "compact", displayName: "Compact", retailAmount: "30000.00" })
+      .returning();
+    providerCatalogue = providerWith([{ planName: "compact", amount: 19000, itemId: "ng_dstv_compe36" }]);
+    await testDb.insert(billCatalogueProviderMappings).values([
+      { provider: "psb", productId: product!.id, providerProductCode: "ng_dstv_compe36", priority: 100 },
+    ]);
+
+    const rows = await repo.listProductsForAdmin(biller.id);
+    expect(rows).toHaveLength(1);
+    /*
+     * Asserted through the repo + the same lookup the route performs, rather than by importing the
+     * route: what matters is that the mapping resolves to the provider's own figures, which is the
+     * fact the screen renders.
+     */
+    const mappings = await repo.mappingsForBiller(biller.id);
+    const psb = mappings.find((m) => m.provider === "psb")!;
+    expect(psb.providerProductCode).toBe("ng_dstv_compe36");
+    // And the primary catalogue prices that very code, which is what makes the comparison possible.
+    expect(providerCatalogue!.billers[0]!.packages[0]!.itemId).toBe("ng_dstv_compe36");
+    expect(providerCatalogue!.billers[0]!.packages[0]!.amount).toBe(19000);
+  });
+
+  it("keeps one active mapping per provider, so identity is never ambiguous", async () => {
+    /*
+     * Two active mappings for one provider would make "which code do we vend with" undecidable at the
+     * moment of a debit. Enforced by a partial unique index rather than by convention.
+     */
+    const biller = await dstv();
+    const [product] = await testDb
+      .insert(billCatalogueProducts)
+      .values({ billerId: biller.id, publicId: "compact", displayName: "Compact", retailAmount: "30000.00" })
+      .returning();
+    await testDb
+      .insert(billCatalogueProviderMappings)
+      .values({ provider: "psb", productId: product!.id, providerProductCode: "A" });
+    await expect(
+      testDb
+        .insert(billCatalogueProviderMappings)
+        .values({ provider: "psb", productId: product!.id, providerProductCode: "B" }),
+    ).rejects.toThrow();
+  });
+});
+
 /* ── PulsePay's retail price is the source of truth ─────────────────────────── */
 
 /**

@@ -44,6 +44,11 @@ import {
 } from "@workspace/db";
 import { db } from "../db.js";
 import { getBillerCatalogue, slugifyPlanName } from "../billerCatalogue.js";
+/*
+ * The fallback provider's own catalogue, so a mapping can be shown against the package VTpass
+ * actually publishes rather than against the primary's idea of it. Read-only here.
+ */
+import { getVtpassVariations, serviceIdFor } from "../billers/vtpassCatalogue.js";
 import { legacyMappingSummary } from "./legacyBridge.js";
 import { resolveStorefront } from "./resolve.js";
 import * as repo from "./repository.js";
@@ -426,12 +431,53 @@ export function registerBillCatalogueAdminRoutes(app: Express, gates: BillCatalo
       const providerPackages = providerBiller?.packages ?? [];
       const configuredIds = new Set(products.map((p) => p.publicId.toLowerCase()));
 
+      /*
+       * ── WHAT EACH PROVIDER SAYS THE MAPPED CODE ACTUALLY IS ──────────────────
+       *
+       * The mapping asserts that our "DStv Compact" is 9PSB's `ng_dstv_compe36` AND VTpass's `dstv79`.
+       * Nothing can verify that automatically — the two publish different names, different codes and
+       * different prices for the same bouquet, and "Compact" is a prefix of "Compact Plus", so a name
+       * comparison is worse than none. Since the retail price no longer has to agree with either
+       * provider, price cannot cross-check it either.
+       *
+       * So the operator verifies it, and this is the evidence they need: for every mapped provider,
+       * that provider's OWN label, code and cost, side by side. Resolved per provider rather than from
+       * the primary's catalogue alone, because the whole point is to compare them.
+       */
+      const identityFor = async (m: (typeof mappings)[number]) => {
+        const code = m.providerProductCode?.trim() || null;
+        if (!code) return { provider: m.provider, providerProductCode: null, providerName: null, providerCost: null, found: false };
+        if (m.provider === "vtpass") {
+          const svc = m.providerBillerId?.trim() || serviceIdFor("cable", biller.publicId) || "";
+          const variations = svc ? await getVtpassVariations(svc).catch(() => []) : [];
+          const hit = variations.find((v) => v.variation_code === code.split(":").pop());
+          return {
+            provider: m.provider,
+            providerProductCode: code,
+            providerName: hit?.name ?? null,
+            providerCost: hit ? Number.parseFloat(String(hit.variation_amount)) : null,
+            found: Boolean(hit),
+          };
+        }
+        // 9PSB (and anything else priced from the primary catalogue we already fetched).
+        const hit = providerPackages.find((x) => (x.itemId ?? "") === code);
+        return {
+          provider: m.provider,
+          providerProductCode: code,
+          providerName: hit?.label ?? hit?.displayName ?? null,
+          providerCost: hit?.amount ?? null,
+          found: Boolean(hit),
+        };
+      };
+
       res.json({
         biller,
-        products: products.map((p) => {
+        products: await Promise.all(products.map(async (p) => {
           const pkg = providerPackages.find((x) => x.planName.toLowerCase() === p.publicId.toLowerCase());
           const retail = p.retailAmount === null ? null : Number.parseFloat(String(p.retailAmount));
           const cost = pkg?.amount ?? null;
+          const productMappings = mappings.filter((m) => m.productId === p.id && m.isActive);
+          const identities = await Promise.all(productMappings.map(identityFor));
           return {
             ...p,
             /* The provider's live figure — PulsePay's COST, for the admin's own eyes. Never stored. */
@@ -450,8 +496,16 @@ export function registerBillCatalogueAdminRoutes(app: Express, gates: BillCatalo
             purchasable: retail !== null,
             withdrawn: providerCatalogue !== null && !pkg,
             mappings: mappings.filter((m) => m.productId === p.id),
+            /*
+             * One entry per mapped provider, carrying THAT provider's own label, code and cost. The
+             * operator compares them to confirm both really are the same bouquet; nothing here assumes
+             * two similarly named packages are identical.
+             */
+            providerIdentities: identities,
+            /* Cable needs a mapping for every provider expected to serve it, or it cannot be vended. */
+            mappedProviders: identities.map((i) => i.provider),
           };
-        }),
+        })),
         billerMappings: mappings.filter((m) => m.billerId === id),
         /** What the provider offers, so a package can be adopted rather than retyped. */
         providerPackages: providerPackages.map((pkg) => ({
