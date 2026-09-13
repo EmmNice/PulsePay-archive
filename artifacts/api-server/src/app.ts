@@ -360,7 +360,15 @@ app.use((req, res, next) => {
     res.setHeader("Access-Control-Allow-Origin", origin!);
     res.setHeader("Access-Control-Allow-Credentials", "true");
     res.setHeader("Access-Control-Allow-Methods", "GET,HEAD,PUT,PATCH,POST,DELETE,OPTIONS");
-    res.setHeader("Access-Control-Allow-Headers", "Content-Type,Authorization,X-Requested-With,X-User-ID,X-Admin-Token");
+    // X-Staff-Token / X-Staff-Challenge are the standalone staff console's cross-origin credentials
+    // (the console is served from staff.pulsepay.com.ng and calls this API on another origin, where
+    // Safari/iOS drop the third-party cookie). They MUST be allowed here or the browser blocks the
+    // post-login session check and the console bounces back to the login screen. X-Admin-Token is
+    // retained for the deprecated 410 endpoints so an old client gets a clean 410, not a CORS error.
+    res.setHeader(
+      "Access-Control-Allow-Headers",
+      "Content-Type,Authorization,X-Requested-With,X-User-ID,X-Admin-Token,X-Staff-Token,X-Staff-Challenge",
+    );
     res.setHeader("Vary", "Origin");
   }
   if (req.method === "OPTIONS") { res.status(204).end(); return; }
