@@ -46,6 +46,7 @@ import {
   setStaffPassword,
   setStaffRoles,
   setStaffProfile,
+  verifyPassword,
   setStaffStatus,
   staffConsoleAccess,
   toStaffIdentity,
@@ -376,6 +377,49 @@ export function registerStaffRoutes(app: Express): void {
   app.post("/api/staff/auth/logout", (req: Request, res: Response) => {
     clearStaffSessionCookie(res);
     res.json({ ok: true });
+  });
+
+  /*
+   * Change your own staff password. Behind the gate (a live staff session), and requires the
+   * CURRENT password as a step-up — holding a session is not enough to change the credential, so a
+   * walked-up unlocked laptop cannot re-key the account. This is how a staff member replaces a
+   * bootstrap/invite password with one of their own, without env vars and without anyone else
+   * seeing it.
+   */
+  app.post("/api/staff/auth/change-password", staffGate, async (req: Request, res: Response) => {
+    try {
+      const currentPassword = typeof req.body?.currentPassword === "string" ? req.body.currentPassword : "";
+      const newPassword = typeof req.body?.newPassword === "string" ? req.body.newPassword : "";
+      if (!newPassword || newPassword.length < 8) {
+        res.status(400).json({ message: "Your new password must be at least 8 characters." });
+        return;
+      }
+      if (newPassword === currentPassword) {
+        res.status(400).json({ message: "Choose a password different from your current one." });
+        return;
+      }
+      const account = await getStaffAccountById(req.staff!.id);
+      if (!account) {
+        res.status(404).json({ message: "Account not found." });
+        return;
+      }
+      if (!(await verifyPassword(currentPassword, account.passwordHash))) {
+        res.status(400).json({ code: "STAFF_BAD_PASSWORD", message: "Your current password is incorrect." });
+        return;
+      }
+      // Already ACTIVE — do not change status, only the credential.
+      await setStaffPassword(req.staff!.id, newPassword, { activate: false });
+      await recordStaffAudit({
+        actorStaffId: req.staff!.staffId,
+        action: "STAFF_PASSWORD_CHANGE",
+        targetType: "staff_account",
+        targetId: req.staff!.id,
+        ipAddress: getClientIp(req),
+      });
+      res.json({ ok: true });
+    } catch (e) {
+      internalError(res, e);
+    }
   });
 
   app.get("/api/staff/auth/session", staffGate, (req: Request, res: Response) => {

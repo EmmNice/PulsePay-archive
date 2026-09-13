@@ -207,6 +207,76 @@ function StatCard({ icon: Icon, label, value, color, sub, trend }: { icon: any; 
 }
 
 // ── Admin Profile Settings Panel ─────────────────────────────────────────────
+/**
+ * Change your own staff password.
+ *
+ * Requires the current password as a step-up, and posts to /api/staff/auth/change-password — the
+ * standalone staff identity, not the customer auth stack. This is how a staff member replaces a
+ * bootstrap/invite password with their own, in the console, without env vars.
+ */
+function StaffPasswordCard() {
+  const { toast } = useToast();
+  const [current, setCurrent] = useState("");
+  const [next, setNext] = useState("");
+  const [confirm, setConfirm] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (next.length < 8) { toast({ title: "New password must be at least 8 characters", variant: "destructive" }); return; }
+    if (next !== confirm) { toast({ title: "Passwords do not match", variant: "destructive" }); return; }
+    setBusy(true);
+    try {
+      const r = await apiRequest("POST", "/api/staff/auth/change-password", { currentPassword: current, newPassword: next });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(d.message || "Could not change password");
+      toast({ title: "Password changed", description: "Use your new password next time you sign in." });
+      setCurrent(""); setNext(""); setConfirm("");
+    } catch (err: any) {
+      toast({ title: "Could not change password", description: err.message, variant: "destructive" });
+    } finally { setBusy(false); }
+  };
+
+  return (
+    <div className="bg-card border border-border/60 rounded-2xl p-5 space-y-3" data-testid="staff-password-card">
+      <div>
+        <h3 className="text-sm font-bold flex items-center gap-2"><Lock className="w-4 h-4" /> Change your password</h3>
+        <p className="text-xs text-muted-foreground mt-1">
+          Set your own staff password. Requires your current password.
+        </p>
+      </div>
+      <form onSubmit={submit} className="space-y-2 max-w-sm">
+        <input
+          type="password" required value={current} onChange={(e) => setCurrent(e.target.value)}
+          placeholder="Current password" autoComplete="current-password"
+          className="w-full px-3 py-2 rounded-lg border border-border bg-background text-sm"
+          data-testid="staff-pw-current"
+        />
+        <input
+          type="password" required value={next} onChange={(e) => setNext(e.target.value)}
+          placeholder="New password (min. 8 characters)" autoComplete="new-password"
+          className="w-full px-3 py-2 rounded-lg border border-border bg-background text-sm"
+          data-testid="staff-pw-new"
+        />
+        <input
+          type="password" required value={confirm} onChange={(e) => setConfirm(e.target.value)}
+          placeholder="Confirm new password" autoComplete="new-password"
+          className="w-full px-3 py-2 rounded-lg border border-border bg-background text-sm"
+          data-testid="staff-pw-confirm"
+        />
+        <button
+          type="submit" disabled={busy || !current || !next || !confirm}
+          className="flex items-center gap-1.5 px-4 py-2 rounded-lg bg-primary-fill text-primary-foreground text-sm font-semibold disabled:opacity-50"
+          data-testid="staff-pw-submit"
+        >
+          {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Lock className="w-4 h-4" />}
+          {busy ? "Changing…" : "Change password"}
+        </button>
+      </form>
+    </div>
+  );
+}
+
 function AdminProfilePanel({ user }: { user: any }) {
   const { toast } = useToast();
   const [editing, setEditing] = useState(false);
@@ -4562,6 +4632,9 @@ export default function Admin() {
               ask for a name correction. See MyStaffProfile.
             */}
             <MyStaffProfile active={tab === "overview"} />
+
+            {/* Change your own staff password — on Overview so every staff member can reach it. */}
+            <StaffPasswordCard />
 
             <div className="bg-card border border-border/60 rounded-2xl p-5 space-y-4" data-testid="admin-passkey-card">
               <div className="flex items-start justify-between gap-3">
