@@ -116,6 +116,12 @@ function elec(type: "prepaid" | "postpaid", amount = 1000) {
     refundAmount: amount,
     refundNote: "refund",
     needsValidation: true,
+    /*
+     * The ACCOUNT HOLDER's phone, not the meter. 9PSB requires a valid Nigerian number on every
+     * bills payment and refuses the meter id, so the route now selects `users.phone` and passes it —
+     * see the phone describe block below.
+     */
+    phoneNumber: "08031234567",
   };
 }
 
@@ -125,7 +131,12 @@ function elec(type: "prepaid" | "postpaid", amount = 1000) {
  * `itemId` is the bouquet the bill catalogue mapped for 9PSB, and it is REQUIRED: `amount` is now
  * PulsePay's retail price and no longer identifies a package at any provider. Pass `null` to exercise the unmapped case.
  */
-function cable(amount: number, itemId: string | null = "ng_dstv_compe36") {
+function cable(
+  amount: number,
+  itemId: string | null = "ng_dstv_compe36",
+  /** The account holder's phone. `null` exercises a purchase made with no usable number on file. */
+  phoneNumber: string | null = "08031234567",
+) {
   return {
     kind: "cable" as const,
     transactionId: 5202,
@@ -138,6 +149,7 @@ function cable(amount: number, itemId: string | null = "ng_dstv_compe36") {
     refundAmount: amount,
     refundNote: "refund",
     needsValidation: true,
+    ...(phoneNumber === null ? {} : { phoneNumber }),
   };
 }
 
@@ -261,6 +273,65 @@ describe("cable: the bouquet comes from the mapping, not from the price", () => 
     const result = await deliverBill(cable(19000, null));
     expect(result.status).toBe("unconfigured");
     expect(initiateBillsPayment).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * `customerPhone` is the account holder's number, and a smartcard is not a phone number.
+ * ─────────────────────────────────────────────────────────────────────────────
+ * Measured in production, after the mappings above were in place. Transaction 186: DStv Padi for IUC
+ * 2222222222, ₦4,400 debited, and 9PSB answered
+ *
+ *     PAY rejected: responseCode 400 — phone number must be valid NGN phone number
+ *
+ * The cable route never selected the customer's phone, so `customerPhone` fell back to
+ * `opts.customerId` — the SMARTCARD. 400 is a definitive failure, so it refunded and the chain
+ * stopped: VTpass, which could have served it, was never asked. Every cable purchase failed this way,
+ * and electricity had the same fallback waiting with a meter number.
+ */
+describe("cable and electricity send a real phone number, or nothing at all", () => {
+  it("sends the account holder's number, never the smartcard", async () => {
+    await deliverBill(cable(4400, "ng_dstv_compe36", "08031234567"));
+    const sent = initiateBillsPayment.mock.calls[0][0];
+    expect(sent.customerPhone).toBe("08031234567");
+    // THE bug: the two fields must not be the same value.
+    expect(sent.customerPhone).not.toBe(sent.customerId);
+    expect(sent.customerPhone).not.toBe("1212121212");
+  });
+
+  it("normalises what is on file, because a stored number is +234 as often as 0", async () => {
+    /*
+     * The reporting customer's row holds `+2347076115021`. 9PSB wants a plain Nigerian number, so
+     * passing the stored string through unchanged would reproduce the same 400 for a customer who
+     * does have a valid phone.
+     */
+    await deliverBill(cable(4400, "ng_dstv_compe36", "+2347076115021"));
+    expect(initiateBillsPayment.mock.calls[0][0].customerPhone).toBe("07076115021");
+  });
+
+  it("declines the vend — sending NOTHING — when there is no usable number", async () => {
+    /*
+     * The important half. `unconfigured` before any request means the chain may try VTpass, which
+     * does not require a phone for cable; the alternative is sending a value 9PSB is guaranteed to
+     * reject, which refunds terminally and serves nobody. Note this is asserted BEFORE validation
+     * too: every requirement of the vend is established before the first request leaves.
+     */
+    const result = await deliverBill(cable(4400, "ng_dstv_compe36", null));
+    expect(result.status).toBe("unconfigured");
+    expect(validateBillerInputs).not.toHaveBeenCalled();
+    expect(initiateBillsPayment).not.toHaveBeenCalled();
+    expect(refunds).toHaveLength(0);
+  });
+
+  it("treats an unusable number the same as a missing one", async () => {
+    // A landline, a truncated mobile, and a placeholder are all "no phone" as far as 9PSB is concerned.
+    for (const bad of ["1212121212", "0803123456", "000", "not a phone"]) {
+      initiateBillsPayment.mockClear();
+      const result = await deliverBill(cable(4400, "ng_dstv_compe36", bad));
+      expect(result.status, `"${bad}" must not be sent as a phone number`).toBe("unconfigured");
+      expect(initiateBillsPayment).not.toHaveBeenCalled();
+    }
+    expect(refunds).toHaveLength(0);
   });
 });
 

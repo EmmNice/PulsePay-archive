@@ -24,6 +24,8 @@ import { eq, and, inArray, isNull, lt, or, sql } from "drizzle-orm";
 import { storage } from "./storage";
 import { isDuplicateRefund } from "./refundGuard";
 import { recordProviderCost } from "./billProviderCost.js";
+/* 9PSB rejects anything that is not a valid NGN number, and a smartcard id is not one. */
+import { normalizeNgPhone } from "./localAuth.js";
 import { isVtpassTaggedPlanId } from "./billers/vtpassPlanTag.js";
 import { RECONCILIATION_REQUIRED } from "./migrate_reconciliation.js";
 import { describeBackoff, isRequeryDue } from "./bills/requeryBackoff.js";
@@ -910,6 +912,33 @@ export async function deliverBill(opts: DeliverBillOpts): Promise<DeliverBillRes
   if (!itemId) return { status: "unconfigured" };
 
   /*
+   * ── THE ACCOUNT HOLDER'S PHONE, NEVER THE SMARTCARD ───────────────────────
+   *
+   * 9PSB's bills payment requires `customerPhone` to be a valid Nigerian number. This used to fall
+   * back to `opts.customerId` when the caller supplied nothing — and for cable and electricity that
+   * id is the SMARTCARD or METER number. Measured in production: a DStv purchase for IUC 2222222222
+   * was rejected `responseCode 400 — phone number must be valid NGN phone number`, refunded, and
+   * because 400 is a definitive failure the chain stopped there. Every cable purchase failed that
+   * way — the customer was debited, refunded, and never served, while VTpass sat next in the chain
+   * and was never asked.
+   *
+   * So the number is normalised, and when there ISN'T one this reports `unconfigured` rather than
+   * sending a value we already know 9PSB refuses. Resolved here, alongside `itemId` and for the same
+   * reason: everything the vend REQUIRES is established before any request leaves, so a missing
+   * requirement costs nothing and is safe to fall through on — nothing was sent, so there is nothing
+   * to double.
+   */
+  const customerPhone = normalizeNgPhone(opts.phoneNumber ?? "");
+  if (!customerPhone) {
+    console.error(
+      `[9PsbBills] ${opts.kind} ${reference}: no valid Nigerian phone number for the account holder ` +
+        `(got ${JSON.stringify(opts.phoneNumber ?? null)}). 9PSB requires one and rejects the ` +
+        `smartcard/meter id, so reporting unconfigured instead of sending a value it will refuse.`,
+    );
+    return { status: "unconfigured", message: "No valid customer phone number for 9PSB bills payment." };
+  }
+
+  /*
    * ── VALIDATION IS NOT A VEND, SO ITS FAILURE IS `unconfigured` ────────────
    *
    * This call was inside the try block below, so a validation rejection was caught by the
@@ -958,7 +987,7 @@ export async function deliverBill(opts: DeliverBillOpts): Promise<DeliverBillRes
       customerId: opts.customerId,
       billerId,
       itemId,
-      customerPhone: opts.phoneNumber || opts.customerId,
+      customerPhone,
       customerName: validated.customerName,
       otherField: validated.otherField,
       amount: opts.amount,

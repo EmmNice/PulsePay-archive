@@ -686,6 +686,37 @@ async function settleDelivery(pending: PendingDelivery, database: Database): Pro
   let ref: string | null = null;
   let detail: string | null = null;
 
+  /*
+   * ── THE ACCOUNT HOLDER'S PHONE, FOR THE RENEWALS THAT DO NOT CARRY ONE ─────
+   *
+   * `resolveBillerTarget` only sees the saved subscription params, so airtime and data renewals
+   * carry a phone (it IS the destination) and cable and electricity carry none. 9PSB's bills
+   * payment requires a valid Nigerian number regardless of the product, and with none supplied
+   * the 9PSB adapter now declines the vend outright rather than sending the smartcard or meter id
+   * — correct, but it would mean every cable auto-renewal silently skipped a working provider.
+   *
+   * So it is resolved here from the wallet's owner, the same wallet → users join the dunning
+   * notifier below already uses. Best-effort: a lookup that fails leaves the field unset, which is
+   * the behaviour that existed before this and still ends in a VTpass attempt rather than an error.
+   */
+  let accountPhone: string | undefined;
+  if (!target.phoneNumber) {
+    try {
+      const [owner] = await database
+        .select({ phone: users.phone })
+        .from(wallets)
+        .leftJoin(users, eq(users.id, wallets.userId))
+        .where(eq(wallets.id, pending.walletId))
+        .limit(1);
+      accountPhone = owner?.phone || undefined;
+    } catch (err) {
+      console.error(
+        `[Subscriptions] could not resolve the account phone for wallet ${pending.walletId}:`,
+        err instanceof Error ? err.message : "unknown error",
+      );
+    }
+  }
+
   try {
     const delivery = await bills.deliverBill({
       kind: target.kind,
@@ -703,7 +734,9 @@ async function settleDelivery(pending: PendingDelivery, database: Database): Pro
       refundNote: `Refund: ${pending.subscriptionName} auto-renew (${describeTarget(target)}) failed`,
       needsValidation: target.needsValidation,
       ...(target.itemId ? { itemId: target.itemId } : {}),
-      ...(target.phoneNumber ? { phoneNumber: target.phoneNumber } : {}),
+      // The destination number for airtime and data; the account holder's, resolved above, for the
+      // kinds whose destination is a smartcard or a meter.
+      ...(target.phoneNumber || accountPhone ? { phoneNumber: target.phoneNumber || accountPhone } : {}),
     });
 
     status = delivery.status === "unconfigured" ? "refunded" : delivery.status;
