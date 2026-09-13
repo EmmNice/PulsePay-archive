@@ -46,6 +46,69 @@ export function sanitizeCustomerNote(note: string | null | undefined): string {
 }
 
 /**
+ * An account or phone number reduced to its last four digits: `•••• 3210`.
+ * ─────────────────────────────────────────────────────────────────────────────
+ * Customer-facing surfaces only. The admin transaction view reads full numbers, because support and
+ * disputes need them.
+ *
+ * ## Why the last four rather than hiding it
+ *
+ * The tail is what makes the row useful — it is how a customer confirms the transfer went to the
+ * account they meant, or that they topped up the right line. The full number adds nothing to that
+ * check and is the part worth not publishing: these screens get screenshotted and receipts get
+ * forwarded, and the beneficiary's NAME is already on the row doing the work of proving who was paid.
+ *
+ * Digits only, so a number written with spaces masks identically to one without. Four digits or fewer
+ * is returned unchanged — masking `1234` reveals nothing and looks broken — and a value with no
+ * digits at all comes back trimmed rather than turned into a row of dots.
+ */
+export function maskTail(value: string | null | undefined): string | null {
+  const raw = String(value ?? '').trim();
+  if (!raw) return null;
+  const digits = raw.replace(/\D+/g, '');
+  if (digits.length <= 4) return raw;
+  return `\u2022\u2022\u2022\u2022 ${digits.slice(-4)}`;
+}
+
+/**
+ * Mask the account number a bank-transfer note carries inside it.
+ *
+ * The server writes a transfer note as `Bank transfer to FATAI GANIU (1100011303) — rent`, so the
+ * note republishes in prose the number the row shows in its own masked field. This masks runs of
+ * seven or more digits, which covers a ten-digit NUBAN and an eleven-digit phone while leaving a
+ * short reference and any comma/decimal amount alone.
+ *
+ * ## Why it takes the transaction type
+ *
+ * Because it must NOT run on every note. An electricity note carries the METER number
+ * (`for Meter: 1111111111111`) and a cable note the smartcard — both are things the customer needs in
+ * full to check against the meter or the decoder, and neither identifies a bank account. So this is
+ * scoped to transfers, where the digit run genuinely is an account number.
+ */
+export function maskAccountsInTransferNote(
+  note: string | null | undefined,
+  type: string | null | undefined,
+): string {
+  const text = String(note ?? '');
+  if (!text) return '';
+  if (!/transfer/i.test(String(type ?? ''))) return text;
+  return maskDigitRuns(text);
+}
+
+/**
+ * Mask every run of seven or more digits in free text, leaving the last four of each.
+ *
+ * The primitive behind `maskAccountsInTransferNote`, exported so the receipt's unparsed-note fallback
+ * uses the same rule and the same `•••• 1234` shape rather than a second implementation of it.
+ *
+ * Seven is the floor on purpose: a ten-digit NUBAN and an eleven-digit phone are caught, while a short
+ * reference and any amount written with a comma or a decimal point are not.
+ */
+export function maskDigitRuns(text: string): string {
+  return String(text ?? '').replace(/\d{7,}/g, (run) => `\u2022\u2022\u2022\u2022 ${run.slice(-4)}`);
+}
+
+/**
  * References PulsePay generates for its OWN reconciliation, which a customer should never be shown
  * as "the reference".
  *

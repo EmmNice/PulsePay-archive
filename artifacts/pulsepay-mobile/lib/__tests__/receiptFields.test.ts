@@ -18,11 +18,23 @@ import { receiptFieldsFromNote } from '../receiptFields';
 const fields = (note: string | null | undefined, opts?: { meterToken?: string | null }) =>
   Object.fromEntries(receiptFieldsFromNote(note, opts).map((r) => [r.label, r.value]));
 
+/*
+ * ── WHY THE PHONE NUMBER IS MASKED HERE ──────────────────────────────────────
+ *
+ * These rows go on the RECEIPT, which is built to be shared — that is the whole point of the share
+ * button. The number topped up is personal data about whoever holds that line, often not the person
+ * the receipt is forwarded to, so only the last four digits are printed. The tail is what the customer
+ * checks the receipt against, and it is enough for that.
+ *
+ * The in-app transaction detail is a different surface, behind the app's own authentication, and is not
+ * masked in the same way for a bill: a customer confirming which line they credited needs the number.
+ * Account numbers ARE masked on both, because the beneficiary's name already identifies the payee.
+ */
 describe('airtime', () => {
-  it('breaks out the network and the number', () => {
+  it('breaks out the network and the number, masked to its last four', () => {
     expect(fields('Airtime top-up (MTN) for 08012345678')).toEqual({
       Network: 'MTN',
-      'Phone number': '08012345678',
+      'Phone number': '\u2022\u2022\u2022\u2022 5678',
     });
   });
 
@@ -34,7 +46,7 @@ describe('airtime', () => {
      */
     expect(fields('Airtime top-up (9mobile) for 08091234567')).toEqual({
       Network: 'T2',
-      'Phone number': '08091234567',
+      'Phone number': '\u2022\u2022\u2022\u2022 4567',
     });
   });
 
@@ -48,7 +60,7 @@ describe('data', () => {
     expect(fields('Data bundle (GLO 1.5GB · 30 days) for 08012345678')).toEqual({
       Network: 'Glo',
       'Data plan': '1.5GB · 30 days',
-      'Phone number': '08012345678',
+      'Phone number': '\u2022\u2022\u2022\u2022 5678',
     });
   });
 
@@ -65,7 +77,7 @@ describe('data', () => {
   it('survives a note with only a network in the brackets', () => {
     expect(fields('Data bundle (Airtel) for 08021234567')).toEqual({
       Network: 'Airtel',
-      'Phone number': '08021234567',
+      'Phone number': '\u2022\u2022\u2022\u2022 4567',
     });
   });
 });

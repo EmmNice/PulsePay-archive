@@ -47,7 +47,12 @@ import path from 'node:path';
  * `expo-router/src/layouts/Stack.tsx` through a transform that rejects JSX — the suite fails to parse
  * before a single assertion runs. That is why the decision was split out; see its docblock.
  */
-import { hasLeftScreen, isInsideScreen } from '../screenInstanceLogic';
+import {
+  hasLeftScreen,
+  isInsideScreen,
+  SUBSCRIPTIONS_SECTION_ROUTES,
+  TRANSACTIONS_SECTION_ROUTES,
+} from '../screenInstanceLogic';
 
 /**
  * The card section's routes, restated here rather than imported.
@@ -106,6 +111,51 @@ describe('what counts as leaving a screen', () => {
       expect(hasLeftScreen(CARD_SECTION_ROUTES, '/cards', '/card-detail')).toBe(false);
       expect(hasLeftScreen(CARD_SECTION_ROUTES, '/card-detail', '/cards')).toBe(false);
       expect(hasLeftScreen(CARD_SECTION_ROUTES, '/cards', '/create-card')).toBe(false);
+    });
+
+    /*
+     * ── Reported: the receipt list jumped to the top ──────────────────────────
+     *
+     * "when I am scrolling through receipts and I tap a receipt to view it, after viewing, the list
+     * automatically takes me to the top — that's another stress for someone looking for a particular
+     * receipt."
+     *
+     * `/transaction-detail` is not a sub-path of `/transactions`, so opening a receipt read as LEAVING
+     * the section and the list was discarded: the scroll position went, and so did the month, search
+     * and category filters. The same defect as the card case above, in a second section.
+     */
+    it('does not treat opening a receipt as leaving the transactions list', () => {
+      expect(hasLeftScreen(TRANSACTIONS_SECTION_ROUTES, '/transactions', '/transaction-detail')).toBe(
+        false,
+      );
+      expect(hasLeftScreen(TRANSACTIONS_SECTION_ROUTES, '/transaction-detail', '/transactions')).toBe(
+        false,
+      );
+    });
+
+    it('still resets the transactions list when the customer genuinely leaves', () => {
+      expect(hasLeftScreen(TRANSACTIONS_SECTION_ROUTES, '/transactions', '/money')).toBe(true);
+      expect(hasLeftScreen(TRANSACTIONS_SECTION_ROUTES, '/transaction-detail', '/')).toBe(true);
+    });
+
+    it('counts a receipt opened with params as inside', () => {
+      expect(isInsideScreen(TRANSACTIONS_SECTION_ROUTES, '/transaction-detail?id=190')).toBe(true);
+    });
+
+    it('applies the same rule to the subscriptions list', () => {
+      expect(
+        hasLeftScreen(SUBSCRIPTIONS_SECTION_ROUTES, '/subscriptions', '/subscription-detail'),
+      ).toBe(false);
+      expect(hasLeftScreen(SUBSCRIPTIONS_SECTION_ROUTES, '/subscriptions', '/money')).toBe(true);
+    });
+
+    it('keeps the sections independent, so none suppresses another', () => {
+      // A receipt is not part of the subscriptions section and must not stop it resetting.
+      expect(
+        hasLeftScreen(SUBSCRIPTIONS_SECTION_ROUTES, '/subscriptions', '/transaction-detail'),
+      ).toBe(true);
+      expect(isInsideScreen(TRANSACTIONS_SECTION_ROUTES, '/subscription-detail')).toBe(false);
+      expect(isInsideScreen(TRANSACTIONS_SECTION_ROUTES, '/transactions-archive')).toBe(false);
     });
 
     it('does treat leaving the section entirely as leaving', () => {
@@ -171,7 +221,14 @@ const WRAPPED: ReadonlyArray<[string, string]> = [
   ['app/vault-detail.tsx', "'/vault-detail'"],
   ['app/vault-create.tsx', "'/vault-create'"],
   ['app/add-money.tsx', "'/add-money'"],
-  ['app/transactions.tsx', "'/transactions'"],
+  /*
+   * The LIST is keyed on the whole section, the DETAIL on its own route. That asymmetry is deliberate
+   * and is the fix for a reported bug: opening a receipt used to count as leaving `/transactions`, so
+   * the list was discarded and came back scrolled to the top with its month/search/category filters
+   * cleared. The detail keeps a single-route key so opening receipt A, going back and opening receipt B
+   * still mounts a fresh screen instead of reusing A's state.
+   */
+  ['app/transactions.tsx', 'TRANSACTIONS_SECTION_ROUTES'],
   ['app/transaction-detail.tsx', "'/transaction-detail'"],
   ['app/security.tsx', "'/security'"],
   ['app/name-change.tsx', "'/name-change'"],
@@ -181,7 +238,8 @@ const WRAPPED: ReadonlyArray<[string, string]> = [
   ['app/profile.tsx', "'/profile'"],
   ['app/account.tsx', "'/account'"],
   ['app/referrals.tsx', "'/referrals'"],
-  ['app/subscriptions.tsx', "'/subscriptions'"],
+  // Same asymmetry, same reason, as the transactions pair above.
+  ['app/subscriptions.tsx', 'SUBSCRIPTIONS_SECTION_ROUTES'],
   ['app/subscription-detail.tsx', "'/subscription-detail'"],
   ['app/diagnostics.tsx', "'/diagnostics'"],
   ['app/(tabs)/money.tsx', "'/money'"],

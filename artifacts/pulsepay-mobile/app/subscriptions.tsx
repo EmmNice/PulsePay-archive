@@ -20,6 +20,7 @@ import { Button } from '@/components/Button';
 import { api, formatDate, formatNaira } from '@/lib/api';
 import { useManualRefresh } from '@/lib/useManualRefresh';
 import { useScreenInstance } from '@/hooks/useScreenInstance';
+import { SUBSCRIPTIONS_SECTION_ROUTES } from '@/lib/screenInstanceLogic';
 import {
   frequencyLabel,
   subscriptionChargeDisplay,
@@ -548,5 +549,7 @@ const styles = StyleSheet.create({
  * hook's docblock for why the trigger is route departure and not blur.
  */
 export default function SubscriptionsScreenRoute() {
-  return <SubscriptionsScreen key={useScreenInstance('/subscriptions')} />;
+  // The section, so opening a subscription and coming back keeps the list where it was. Same defect
+  // and same remedy as the transactions list. See SUBSCRIPTIONS_SECTION_ROUTES.
+  return <SubscriptionsScreen key={useScreenInstance(SUBSCRIPTIONS_SECTION_ROUTES)} />;
 }

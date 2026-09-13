@@ -13,6 +13,11 @@ import type { ReceiptRow } from './receipt';
  * receipt was printing `dstv-padi-n4-400` verbatim in its Package row.
  */
 import { sanitizeProductTitle } from './subscriptionsLogic';
+/*
+ * One masking rule for the whole app, in the module that already owns "what a customer may see".
+ * `maskTail` reduces a number to its last four; `maskDigitRuns` does the same inside free text.
+ */
+import { maskDigitRuns, maskTail } from './customerFacing';
 
 /**
  * ─────────────────────────────────────────────────────────────────────────────
@@ -51,19 +56,7 @@ import { sanitizeProductTitle } from './subscriptionsLogic';
  * than reporting something wrong.
  */
 
-/**
- * Mask runs of 7+ digits in free text down to their last four, e.g. `(0123456789)` becomes
- * `(•••• 6789)`.
- *
- * Only used on the unparsed "Details" fallback, and only for runs of seven or more digits: a
- * Nigerian account number is ten and a phone is eleven, while a money amount carries commas or a
- * decimal and a short id is left alone. It is deliberately conservative — the parsed branches above
- * handle airtime, data, electricity and cable, so the main string that reaches here is a bank
- * transfer description, which embeds the destination account in parentheses.
- */
-function maskAccountRunsInText(text: string): string {
-  return text.replace(/\d{7,}/g, (run) => `\u2022\u2022\u2022\u2022 ${run.slice(-4)}`);
-}
+
 
 /** The stored network id is `9mobile`; the network is called T2. Show the brand. */
 function networkLabel(raw: string): string {
@@ -123,7 +116,12 @@ export function receiptFieldsFromNote(
   const airtime = text.match(AIRTIME);
   if (airtime) {
     push('Network', networkLabel(airtime[1]));
-    push('Phone number', text.match(FOR_TAIL)?.[1]);
+    /*
+     * Masked to the last four. A receipt is built to be forwarded, and the number topped up is
+     * personal data about whoever holds that line — often not the person the receipt is sent to. The
+     * tail is what the customer checks it against, and it is enough for that.
+     */
+    push('Phone number', maskTail(text.match(FOR_TAIL)?.[1]));
     return rows;
   }
 
@@ -145,7 +143,8 @@ export function receiptFieldsFromNote(
     } else {
       push('Network', networkLabel(inner));
     }
-    push('Phone number', text.match(FOR_TAIL)?.[1]);
+    // Masked for the same reason as airtime above.
+    push('Phone number', maskTail(text.match(FOR_TAIL)?.[1]));
     return rows;
   }
 
@@ -186,5 +185,5 @@ export function receiptFieldsFromNote(
    * the raw note carries the full destination account; this receipt is made to be forwarded, and the
    * structured "Destination account" row is already masked, so the copy in the note must be too.
    */
-  return [{ label: 'Details', value: maskAccountRunsInText(text) }];
+  return [{ label: 'Details', value: maskDigitRuns(text) }];
 }
