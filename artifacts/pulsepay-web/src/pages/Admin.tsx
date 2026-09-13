@@ -2050,7 +2050,9 @@ export default function Admin() {
     staffId: string | null;
     fullName: string | null;
     department: string | null;
-  }>({ staffId: null, fullName: null, department: null });
+    email: string | null;
+    roles: string[];
+  }>({ staffId: null, fullName: null, department: null, email: null, roles: [] });
 
   React.useEffect(() => {
     let cancelled = false;
@@ -2058,19 +2060,15 @@ export default function Admin() {
       try {
         // The signed bearer token carries identity across origins. The `?userId=`
         // form this used required no authentication on the server side.
-        const adminToken = sessionStorage.getItem("adminToken") || "";
+        // The signed STAFF bearer carries identity across origins (Safari drops the cookie).
+        const staffToken = sessionStorage.getItem("staffToken") || "";
         /*
-         * `${API_BASE}`, not a hardcoded host.
-         *
-         * This named `https://pulsepay.com.ng` outright, which bypasses API_BASE and
-         * therefore bypasses `VITE_API_BASE_URL` — so a staging or preview build pointed at a
-         * staging backend still checked its admin session against PRODUCTION, and answered
-         * "you are signed in" based on a session on a different deployment. API_BASE already
-         * resolves same-origin, cross-origin admin, and the env override in one place.
+         * `${API_BASE}`, not a hardcoded host — resolves same-origin, cross-origin, and the env
+         * override in one place, so a preview build checks its own backend, not production.
          */
         const r = await fetch(`${API_BASE}/api/admin/session`, {
           credentials: "include",
-          headers: adminToken ? { "X-Admin-Token": adminToken } : {},
+          headers: staffToken ? { "X-Staff-Token": staffToken } : {},
         });
         const data = await r.json();
         if (cancelled) return;
@@ -2087,6 +2085,8 @@ export default function Admin() {
             staffId: typeof data.staffId === "string" ? data.staffId : null,
             fullName: typeof data.fullName === "string" ? data.fullName : null,
             department: typeof data.department === "string" ? data.department : null,
+            email: typeof data.email === "string" ? data.email : null,
+            roles: Array.isArray(data.roles) ? data.roles : [],
           });
         } else {
           setAdminSessionState("redirect");
@@ -4540,7 +4540,9 @@ export default function Admin() {
                     : ""}
                 </p>
               )}
-              <p className="text-micro text-sidebar-foreground/50 truncate">{user?.email}</p>
+              {/* The STAFF account's corporate email — not a customer profile email, which could be
+                  a stale consumer session on the shared API domain. */}
+              <p className="text-micro text-sidebar-foreground/50 truncate">{staffIdentity.email || user?.email}</p>
             </div>
           </div>
         </div>
@@ -4633,7 +4635,8 @@ export default function Admin() {
             */}
             <MyStaffProfile active={tab === "overview"} />
 
-            {/* Change your own staff password — on Overview so every staff member can reach it. */}
+            {/* ── Security ── change password, sign-in keys (2FA). Every staff member can reach it. */}
+            <h2 className="text-xs font-bold uppercase tracking-wide text-muted-foreground pt-2">Security</h2>
             <StaffPasswordCard />
 
             <div className="bg-card border border-border/60 rounded-2xl p-5 space-y-4" data-testid="admin-passkey-card">
