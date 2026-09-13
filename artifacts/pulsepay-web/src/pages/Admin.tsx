@@ -139,7 +139,7 @@ import {
 import { ConfirmDialog } from "@/components/ds/ConfirmDialog";
 
 import { copyText } from "@/lib/clipboard";
-type AdminTab = "overview" | "users" | "customer-360" | "customer-controls" | "transactions" | "support" | "support-ai" | "admin-members" | "controls" | "cards-support" | "cards-ops" | "cards-settings" | "banners" | "notifications" | "email-broadcast" | "email-compose" | "email-campaigns" | "email-audiences" | "email-subscribers" | "email-inbound" | "audit" | "revenue" | "security" | "kyc" | "limit-upgrades" | "audit-log" | "pricing" | "referrals" | "compliance" | "fraud" | "risk" | "approvals" | "tx-monitor" | "doc-vault" | "str-report" | "psb-integration" | "brands" | "biller-pricing" | "profile-changes" | "bill-reconciliation" | "bill-catalogue";
+type AdminTab = "overview" | "profile" | "users" | "customer-360" | "customer-controls" | "transactions" | "support" | "support-ai" | "admin-members" | "controls" | "cards-support" | "cards-ops" | "cards-settings" | "banners" | "notifications" | "email-broadcast" | "email-compose" | "email-campaigns" | "email-audiences" | "email-subscribers" | "email-inbound" | "audit" | "revenue" | "security" | "kyc" | "limit-upgrades" | "audit-log" | "pricing" | "referrals" | "compliance" | "fraud" | "risk" | "approvals" | "tx-monitor" | "doc-vault" | "str-report" | "psb-integration" | "brands" | "biller-pricing" | "profile-changes" | "bill-reconciliation" | "bill-catalogue";
 type SupportFilter = "all" | "open" | "resolved";
 
 class TabErrorBoundary extends Component<{ label: string; children: ReactNode }, { error: Error | null }> {
@@ -184,6 +184,22 @@ function adminMoney(value: number): string {
   if (abs >= 10_000) return `₦${(value / 1_000).toFixed(1)}k`;
   // Grouped and to the kobo. ₦61.32 reads as ₦61.32.
   return `₦${value.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
+
+/**
+ * Exact naira for the customer record desk — never abbreviated.
+ *
+ * `adminMoney` collapses magnitude to `k`/`m` because summary cards trade precision for
+ * scannability. The opposite is true where an operator is about to move a specific
+ * customer's money: a wallet shown as "₦1.2m" beside a debit field is how you approve the
+ * wrong figure. Every balance, adjustment and ledger amount on the control desk therefore
+ * renders in full, grouped, always to the kobo — `₦4,036.00`, not `₦4,036` and not `₦4.0k`.
+ * Accepts the string amounts the API returns (wallet.balance, tx.amount) or a number.
+ */
+function nairaExact(value: string | number | null | undefined): string {
+  const n = typeof value === "number" ? value : parseFloat(String(value ?? ""));
+  if (!Number.isFinite(n)) return "₦0.00";
+  return `₦${n.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 }
 
 function StatCard({ icon: Icon, label, value, color, sub, trend }: { icon: any; label: string; value: string | number; color: string; sub?: string; trend?: "up" | "down" | "neutral" }) {
@@ -2996,6 +3012,16 @@ export default function Admin() {
   const [creditType, setCreditType] = useState<"System Adjustment" | "Promotional Incentive" | "Reversal Settlement">("System Adjustment");
   const [showBalanceConfirm, setShowBalanceConfirm] = useState(false);
   const [showSuspendConfirm, setShowSuspendConfirm] = useState(false);
+  /*
+   * Which section of the customer control desk is showing. The desk carries the most
+   * destructive controls in the console — wallet debits, suspension, PND, PIN reset — and
+   * stacking them in one scroll meant an operator hunting for "grant name edit" scrolled
+   * past "debit wallet". Splitting into four named tabs keeps each class of action on its
+   * own surface: read the record, move money, restrict, or toggle features — one intent at
+   * a time. Only used by the Account Controls view (withControls); the Users directory and
+   * Customer 360 render the same record read-only and never see these tabs.
+   */
+  const [custTab, setCustTab] = useState<"profile-kyc" | "financial" | "security" | "features">("profile-kyc");
   const [restrictionReason, setRestrictionReason] = useState("");
   const [showEditProfile, setShowEditProfile] = useState(false);
   const [editFirstName, setEditFirstName] = useState("");
@@ -3430,7 +3456,8 @@ export default function Admin() {
   };
 
   const handleSuspendClick = () => {
-    if (!suspendReason.trim()) return;
+    // Suspension locks a customer out entirely; it demands the same 8-char audit reason as PND.
+    if (suspendReason.trim().length < 8) return;
     setShowSuspendConfirm(true);
   };
 
@@ -3885,7 +3912,7 @@ export default function Admin() {
      */
     if (!userDetail) return null;
     return (
-                    <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+                    <div className={withControls ? "space-y-4" : "grid grid-cols-1 lg:grid-cols-3 gap-4"}>
                       {/* User profile card */}
                       <div className="bg-card border border-border/60 rounded-2xl p-6 space-y-4 shadow-e1">
                         <div className="text-center">
@@ -3927,6 +3954,31 @@ export default function Admin() {
                           )}
                         </div>
 
+                        {/* Control-desk tab bar — one class of action per surface. */}
+                        {withControls && (
+                          <div className="border-t border-border/50 pt-3">
+                            <div className="flex flex-wrap gap-1" role="tablist" aria-label="Customer record sections">
+                              {([
+                                { id: "profile-kyc", label: "Profile & KYC" },
+                                { id: "financial", label: "Financial Operations" },
+                                { id: "security", label: "Security & Restrictions" },
+                                { id: "features", label: "Feature Access" },
+                              ] as const).map((t) => (
+                                <button
+                                  key={t.id}
+                                  role="tab"
+                                  aria-selected={custTab === t.id}
+                                  onClick={() => setCustTab(t.id)}
+                                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${custTab === t.id ? "bg-primary-fill text-primary-foreground" : "bg-muted hover:bg-muted/80 text-foreground"}`}
+                                  data-testid={`cust-tab-${t.id}`}
+                                >
+                                  {t.label}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+
                         {/*
                           Everything that CHANGES the customer lives behind `withControls`.
 
@@ -3942,7 +3994,7 @@ export default function Admin() {
                         {withControls && (
                           <>
                           {/* Name edit permission — admin grants user the ability to update their own name */}
-                          {userDetail.user?.id !== SUPER_ADMIN_ID && (
+                          {custTab === "profile-kyc" && userDetail.user?.id !== SUPER_ADMIN_ID && (
                             <div className="border-t border-border/50 pt-4">
                               <p className="text-xs font-bold text-muted-foreground uppercase tracking-wide mb-2">Name Edit Permission</p>
                               {(userDetail.user as any)?.allowNameEdit ? (
@@ -3977,11 +4029,11 @@ export default function Admin() {
                             </div>
                           )}
 
-                          {userDetail.wallet && (
+                          {custTab === "financial" && userDetail.wallet && (
                             <div className="border-t border-border/50 pt-4 space-y-3">
                               <div>
                                 <p className="text-xs text-muted-foreground">Wallet Balance</p>
-                                <p className="text-2xl font-bold">₦{parseFloat(userDetail.wallet.balance).toLocaleString("en-NG", { maximumFractionDigits: 2 })}</p>
+                                <p className="text-2xl font-bold" data-testid="admin-wallet-balance">{nairaExact(userDetail.wallet.balance)}</p>
                               </div>
                               <div className="space-y-2">
                                 {/*
@@ -4023,38 +4075,87 @@ export default function Admin() {
                                     <option value="Reversal Settlement">Reversal Settlement</option>
                                   </select>
                                 )}
-                                <Input placeholder="Custom narrative (overrides type)" value={balanceNote} onChange={(e) => setBalanceNote(e.target.value)} className="text-sm" data-testid="admin-balance-note" />
-                                <Button onClick={handleBalanceSubmit} disabled={!(balanceAmount && parseFloat(balanceAmount) > 0) || balanceMutation.isPending} className="w-full" data-testid="admin-balance-submit">{balanceMutation.isPending ? "Updating..." : "Update Balance"}</Button>
+                                {/*
+                                  Narrative is mandatory, not a fallback. A manual credit or debit
+                                  is the one wallet movement with no upstream transaction to explain
+                                  it, so the reason an operator types here is the entire audit trail.
+                                  Gated at 3+ chars and surfaced again in the confirm step.
+                                */}
+                                <Input placeholder="Narrative / audit reason (required)" value={balanceNote} onChange={(e) => setBalanceNote(e.target.value)} className="text-sm" data-testid="admin-balance-note" />
+                                <Button onClick={handleBalanceSubmit} disabled={!(balanceAmount && parseFloat(balanceAmount) > 0) || balanceNote.trim().length < 3 || balanceMutation.isPending} className="w-full" data-testid="admin-balance-submit">{balanceMutation.isPending ? "Updating..." : `${balanceMode === "credit" ? "Credit" : "Debit"} Wallet`}</Button>
+                                {balanceNote.trim().length < 3 && (balanceAmount && parseFloat(balanceAmount) > 0) ? (
+                                  <p className="text-micro text-muted-foreground">A narrative is required before you can continue.</p>
+                                ) : null}
                               </div>
                             </div>
                           )}
 
-                          {/* Balance Confirmation Dialog */}
+                          {/*
+                            Balance Confirmation Dialog.
+
+                            The second step states the arithmetic the operator is about to commit:
+                            the balance it starts from, the signed adjustment, and the balance it
+                            lands on — each in full kobo precision so a mistyped figure shows up as
+                            an implausible result rather than hiding behind an abbreviation. The
+                            narrative captured in the form is echoed back as the audit reason.
+                          */}
                           <AlertDialog open={showBalanceConfirm} onOpenChange={setShowBalanceConfirm}>
                             <AlertDialogContent>
                               <AlertDialogHeader>
-                                <AlertDialogTitle>Confirm Wallet Update</AlertDialogTitle>
+                                <AlertDialogTitle>Confirm {balanceMode === "credit" ? "Credit" : "Debit"}</AlertDialogTitle>
                                 <AlertDialogDescription>
-                                  Are you sure you want to <span className="font-semibold text-foreground">{balanceMode} ₦{balanceAmount || "0"}</span> to this user's wallet?
+                                  Review the adjustment below. This moves real money and is recorded against your account.
                                 </AlertDialogDescription>
                               </AlertDialogHeader>
+                              {(() => {
+                                const source = parseFloat(userDetail?.wallet?.balance ?? "0") || 0;
+                                const amt = parseFloat(balanceAmount) || 0;
+                                const signed = balanceMode === "credit" ? amt : -amt;
+                                const next = source + signed;
+                                return (
+                                  <div className="space-y-2 rounded-lg bg-muted/50 p-3 text-sm" data-testid="balance-confirm-breakdown">
+                                    <div className="flex items-center justify-between">
+                                      <span className="text-muted-foreground">Current balance</span>
+                                      <span className="font-mono">{nairaExact(source)}</span>
+                                    </div>
+                                    <div className="flex items-center justify-between">
+                                      <span className="text-muted-foreground">{balanceMode === "credit" ? "Credit" : "Debit"}</span>
+                                      <span className={`font-mono font-semibold ${balanceMode === "credit" ? "text-emerald-600" : "text-destructive"}`}>
+                                        {balanceMode === "credit" ? "+" : "−"}{nairaExact(amt)}
+                                      </span>
+                                    </div>
+                                    <div className="flex items-center justify-between border-t border-border/60 pt-2">
+                                      <span className="font-semibold text-foreground">New balance</span>
+                                      <span className="font-mono font-bold" data-testid="balance-confirm-new">{nairaExact(next)}</span>
+                                    </div>
+                                    {balanceMode === "debit" && next < 0 && (
+                                      <p className="text-micro text-destructive">This would overdraw the wallet below zero.</p>
+                                    )}
+                                    <div className="border-t border-border/60 pt-2">
+                                      <p className="text-micro font-semibold text-muted-foreground uppercase tracking-wide">Audit reason</p>
+                                      <p className="text-xs text-foreground">{balanceNote.trim() || (balanceMode === "credit" ? creditType : "System Adjustment")}</p>
+                                    </div>
+                                  </div>
+                                );
+                              })()}
                               <div className="flex gap-3 justify-end">
                                 <AlertDialogCancel asChild>
                                   <Button variant="outline" size="sm">Cancel</Button>
                                 </AlertDialogCancel>
                                 <AlertDialogAction asChild>
-                                  <Button size="sm" onClick={confirmBalanceUpdate}>Confirm</Button>
+                                  <Button size="sm" variant={balanceMode === "debit" ? "destructive" : "default"} onClick={confirmBalanceUpdate} data-testid="balance-confirm-action">Confirm {balanceMode === "credit" ? "Credit" : "Debit"}</Button>
                                 </AlertDialogAction>
                               </div>
                             </AlertDialogContent>
                           </AlertDialog>
 
-                          {userDetail.user?.id !== SUPER_ADMIN_ID && (
+                          {custTab === "security" && userDetail.user?.id !== SUPER_ADMIN_ID && (
                             <div className="border-t border-border/50 pt-4">
                               {!userDetail.user?.isSuspended ? (
                                 <div className="space-y-2">
-                                  <Input placeholder="Reason..." value={suspendReason} onChange={(e) => setSuspendReason(e.target.value)} className="text-sm" data-testid="admin-suspend-reason" />
-                                  <Button variant="destructive" size="sm" className="w-full" onClick={handleSuspendClick} disabled={!suspendReason.trim() || suspendMutation.isPending} data-testid="admin-suspend-btn"><Ban className="w-3.5 h-3.5 mr-1" /> {suspendMutation.isPending ? "Suspending..." : "Suspend"}</Button>
+                                  <p className="text-xs font-bold text-muted-foreground uppercase tracking-wide">Suspend Account</p>
+                                  <Input placeholder="Audit reason (required, min 8 chars)..." value={suspendReason} onChange={(e) => setSuspendReason(e.target.value)} className="text-sm" data-testid="admin-suspend-reason" />
+                                  <Button variant="destructive" size="sm" className="w-full" onClick={handleSuspendClick} disabled={suspendReason.trim().length < 8 || suspendMutation.isPending} data-testid="admin-suspend-btn"><Ban className="w-3.5 h-3.5 mr-1" /> {suspendMutation.isPending ? "Suspending..." : "Suspend"}</Button>
                                 </div>
                               ) : (
                                 <Button size="sm" className="w-full" onClick={() => suspendMutation.mutate({ userId: userDetail.user.id, suspend: false })} disabled={suspendMutation.isPending} data-testid="admin-unsuspend-btn"><Undo2 className="w-3.5 h-3.5 mr-1" /> {suspendMutation.isPending ? "Reinstating..." : "Reinstate"}</Button>
@@ -4156,7 +4257,7 @@ export default function Admin() {
                           </AlertDialog>
 
                           {/* PIN Management — always visible for non-super-admin users */}
-                          {userDetail.user?.id !== SUPER_ADMIN_ID && (
+                          {custTab === "security" && userDetail.user?.id !== SUPER_ADMIN_ID && (
                             <div className="border-t border-border/50 pt-4 space-y-2">
                               <p className="text-xs font-bold text-muted-foreground uppercase tracking-wide">PIN Management</p>
                               {userDetail.user?.hasPin ? (
@@ -4171,7 +4272,7 @@ export default function Admin() {
                           )}
 
                           {/* Security Locks — PIN lockout and login block */}
-                          {userDetail.user?.id !== SUPER_ADMIN_ID && (userDetail.user?.isManuallyLocked || (userDetail.user?.accountLockedUntil && new Date(userDetail.user.accountLockedUntil) > new Date()) || userDetail.user?.isLoginBlocked) && (
+                          {custTab === "security" && userDetail.user?.id !== SUPER_ADMIN_ID && (userDetail.user?.isManuallyLocked || (userDetail.user?.accountLockedUntil && new Date(userDetail.user.accountLockedUntil) > new Date()) || userDetail.user?.isLoginBlocked) && (
                             <div className="border-t border-border/50 pt-4 space-y-2">
                               <p className="text-xs font-bold text-muted-foreground uppercase tracking-wide">Security Locks</p>
                               {(userDetail.user?.isManuallyLocked || (userDetail.user?.accountLockedUntil && new Date(userDetail.user.accountLockedUntil) > new Date())) && (
@@ -4188,7 +4289,7 @@ export default function Admin() {
                           )}
 
                           {/* CBN Device Binding Override */}
-                          {userDetail.user?.id !== SUPER_ADMIN_ID && (userDetail.user?.boundDeviceId || userDetail.user?.accountState === "PENDING_REACTIVATION") && (
+                          {custTab === "security" && userDetail.user?.id !== SUPER_ADMIN_ID && (userDetail.user?.boundDeviceId || userDetail.user?.accountState === "PENDING_REACTIVATION") && (
                             <div className="border-t border-border/50 pt-4 space-y-2">
                               <p className="text-xs font-bold text-muted-foreground uppercase tracking-wide">Device Binding (CBN)</p>
                               {userDetail.user?.accountState === "PENDING_REACTIVATION" ? (
@@ -4220,6 +4321,7 @@ export default function Admin() {
                           )}
 
                           {/* KYC Tier Override */}
+                          {custTab === "profile-kyc" && (
                           <div className="border-t border-border/50 pt-4 space-y-2">
                             <p className="text-xs font-bold text-muted-foreground uppercase tracking-wide">KYC Tier Override</p>
                             <div className="flex gap-1">
@@ -4237,9 +4339,10 @@ export default function Admin() {
                             </div>
                             {kycOverrideMutation.isPending && <p className="text-xs text-muted-foreground text-center">Updating...</p>}
                           </div>
+                          )}
 
                           {/* RBAC Role Assignments — super-admin only */}
-                          {isSuperAdmin && userDetail.user?.id !== SUPER_ADMIN_ID && userDetail.user?.isAdmin && (
+                          {custTab === "features" && isSuperAdmin && userDetail.user?.id !== SUPER_ADMIN_ID && userDetail.user?.isAdmin && (
                             <div className="border-t border-border/50 pt-4">
                               <h4 className="text-sm font-bold mb-3">Role Permissions (RBAC)</h4>
                               <div className="space-y-2">
@@ -4271,7 +4374,7 @@ export default function Admin() {
                           )}
 
                           {/* Access Control Section */}
-                          {userDetail.user?.id !== SUPER_ADMIN_ID && (
+                          {custTab === "features" && userDetail.user?.id !== SUPER_ADMIN_ID && (
                             <div className="border-t border-border/50 pt-4">
                               <h4 className="text-sm font-bold mb-3">Access Control</h4>
                               <div className="space-y-2">
@@ -4331,9 +4434,11 @@ export default function Admin() {
                         )}
                       </div>
 
-                      {/* Transactions */}
+                      {/* Transactions — always beside the read-only record; on the control desk it
+                          is the ledger under the Financial Operations tab. */}
+                      {(!withControls || custTab === "financial") && (
                       <div className="lg:col-span-2 bg-card border border-border/60 rounded-2xl p-6">
-                        <h3 className="font-bold mb-4">Transactions ({userDetail.transactions?.length || 0})</h3>
+                        <h3 className="font-bold mb-4">Transaction Ledger ({userDetail.transactions?.length || 0})</h3>
                         {userDetail.transactions && userDetail.transactions.length > 0 ? (
                           <div className="space-y-2 max-h-[500px] overflow-y-auto">
                             {userDetail.transactions.map((tx: any) => {
@@ -4351,7 +4456,7 @@ export default function Admin() {
                                     <p className="text-micro text-muted-foreground mt-0.5">{txDate}</p>
                                   </div>
                                   <div className="text-right shrink-0">
-                                    <p className="text-xs font-bold">₦{parseFloat(tx.amount).toLocaleString("en-NG", { maximumFractionDigits: 2 })}</p>
+                                    <p className="text-xs font-bold">{nairaExact(tx.amount)}</p>
                                     <StatusBadge status={tx.status} />
                                   </div>
                                 </div>
@@ -4362,6 +4467,7 @@ export default function Admin() {
                           <p className="text-xs text-muted-foreground">No transactions</p>
                         )}
                       </div>
+                      )}
                     </div>
     );
   };
@@ -4505,12 +4611,19 @@ export default function Admin() {
           >
             <LogOut className="w-4 h-4" /> Sign out
           </button>
-          <div className="flex items-center gap-3 px-3 py-2.5 rounded-lg bg-sidebar-accent border border-sidebar-border mt-1">
+          {/* Tapping your identity opens your Profile / Account page — standard placement, away from
+              the customer screens. */}
+          <button
+            type="button"
+            onClick={() => { navigateToTab("profile"); setMobileSidebarOpen(false); }}
+            className="w-full text-left flex items-center gap-3 px-3 py-2.5 rounded-lg bg-sidebar-accent border border-sidebar-border mt-1 hover:bg-sidebar-primary/10 transition-colors"
+            data-testid="btn-open-my-profile"
+          >
             {user?.profileImageUrl ? (
               <img src={user.profileImageUrl} className="w-8 h-8 rounded-full object-cover ring-2 ring-sidebar-primary/30 shrink-0" alt="avatar" />
             ) : (
               <div className="w-8 h-8 rounded-full bg-sidebar-primary flex items-center justify-center text-white text-xs font-bold shrink-0">
-                {(user?.firstName?.[0] || "A").toUpperCase()}
+                {(staffIdentity.fullName?.[0] || user?.firstName?.[0] || "A").toUpperCase()}
               </div>
             )}
             <div className="flex-1 min-w-0">
@@ -4544,7 +4657,7 @@ export default function Admin() {
                   a stale consumer session on the shared API domain. */}
               <p className="text-micro text-sidebar-foreground/50 truncate">{staffIdentity.email || user?.email}</p>
             </div>
-          </div>
+          </button>
         </div>
       </aside>
 
@@ -4622,83 +4735,89 @@ export default function Admin() {
         <div className="flex-1 overflow-y-auto p-4 lg:p-6 space-y-5 bg-admin-content">
 
         {/* Tab content */}
+        {tab === "profile" && (
+          <div className="space-y-4 max-w-2xl">
+              {/* ── Your passkeys ──
+                  On the staff Profile page, and for every admin rather than only super-admins,
+                  because every admin has to enrol before passkey enforcement can be switched on.
+                  The Profile page is opened from the identity card and is not role-gated, so a
+                  screen only super-admins can reach would make enrolment impossible. */}
+              {/*
+                Your own staff record, beside your sign-in keys and for the same reason: every admin needs
+                it, so it cannot live on a tab only super admins can reach. Read-only, with one action —
+                ask for a name correction. See MyStaffProfile.
+              */}
+              <MyStaffProfile active={tab === "profile"} />
+  
+              {/* ── Security ── change password, sign-in keys (2FA). Every staff member can reach it. */}
+              <h2 className="text-xs font-bold uppercase tracking-wide text-muted-foreground pt-2">Security</h2>
+              <StaffPasswordCard />
+  
+              <div className="bg-card border border-border/60 rounded-2xl p-5 space-y-4" data-testid="admin-passkey-card">
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <h3 className="text-sm font-bold flex items-center gap-2">
+                      <Fingerprint className="w-4 h-4" /> Your sign-in keys
+                    </h3>
+                    <p className="text-xs text-muted-foreground mt-1">
+                      {passkeys.length === 0
+                        ? "You are signing in with an emailed code. Register a security key or this device to stop using codes."
+                        : "Emailed codes are no longer accepted for your account. Keep a second device registered so losing one does not lock you out."}
+                    </p>
+                  </div>
+                  {passkeyData?.enforcementOn && (
+                    <span className="shrink-0 text-micro font-bold px-2 py-1 rounded-full bg-green-500/15 text-green-600">
+                      REQUIRED
+                    </span>
+                  )}
+                </div>
+  
+                {passkeys.length > 0 && (
+                  <div className="space-y-2">
+                    {passkeys.map((k: any) => (
+                      <div key={k.id} className="flex items-center justify-between gap-3 p-2 rounded-lg bg-muted/50" data-testid={`passkey-${k.id}`}>
+                        <div className="min-w-0">
+                          <p className="text-xs font-semibold truncate">{k.deviceLabel || "Unnamed device"}</p>
+                          <p className="text-micro text-muted-foreground">
+                            Added {k.createdAt ? new Date(k.createdAt).toLocaleDateString() : "—"}
+                            {k.lastUsedAt ? ` · last used ${new Date(k.lastUsedAt).toLocaleDateString()}` : " · never used"}
+                          </p>
+                        </div>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          className="shrink-0 text-destructive"
+                          disabled={revokePasskeyMutation.isPending}
+                          onClick={() => revokePasskeyMutation.mutate(k.id)}
+                          data-testid={`passkey-remove-${k.id}`}
+                        >
+                          Remove
+                        </Button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+  
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <Input
+                    value={passkeyLabel}
+                    onChange={(e) => setPasskeyLabel(e.target.value)}
+                    placeholder="Name this device (e.g. YubiKey 5C)"
+                    className="text-sm"
+                    data-testid="passkey-label-input"
+                  />
+                  <Button onClick={enrolPasskey} disabled={passkeyBusy} className="shrink-0" data-testid="passkey-enrol-btn">
+                    <KeyRound className="w-4 h-4 mr-1" />
+                    {passkeyBusy ? "Waiting for device…" : "Register a key"}
+                  </Button>
+                </div>
+              </div>
+  
+          </div>
+        )}
+
         {tab === "overview" && (
           <div className="space-y-4">
-            {/* ── Your passkeys ──
-                On Overview, and for every admin rather than only super-admins, because
-                every admin has to enrol before passkey enforcement can be switched on.
-                A screen only super-admins can reach would make that impossible. */}
-            {/*
-              Your own staff record, beside your sign-in keys and for the same reason: every admin needs
-              it, so it cannot live on a tab only super admins can reach. Read-only, with one action —
-              ask for a name correction. See MyStaffProfile.
-            */}
-            <MyStaffProfile active={tab === "overview"} />
-
-            {/* ── Security ── change password, sign-in keys (2FA). Every staff member can reach it. */}
-            <h2 className="text-xs font-bold uppercase tracking-wide text-muted-foreground pt-2">Security</h2>
-            <StaffPasswordCard />
-
-            <div className="bg-card border border-border/60 rounded-2xl p-5 space-y-4" data-testid="admin-passkey-card">
-              <div className="flex items-start justify-between gap-3">
-                <div>
-                  <h3 className="text-sm font-bold flex items-center gap-2">
-                    <Fingerprint className="w-4 h-4" /> Your sign-in keys
-                  </h3>
-                  <p className="text-xs text-muted-foreground mt-1">
-                    {passkeys.length === 0
-                      ? "You are signing in with an emailed code. Register a security key or this device to stop using codes."
-                      : "Emailed codes are no longer accepted for your account. Keep a second device registered so losing one does not lock you out."}
-                  </p>
-                </div>
-                {passkeyData?.enforcementOn && (
-                  <span className="shrink-0 text-micro font-bold px-2 py-1 rounded-full bg-green-500/15 text-green-600">
-                    REQUIRED
-                  </span>
-                )}
-              </div>
-
-              {passkeys.length > 0 && (
-                <div className="space-y-2">
-                  {passkeys.map((k: any) => (
-                    <div key={k.id} className="flex items-center justify-between gap-3 p-2 rounded-lg bg-muted/50" data-testid={`passkey-${k.id}`}>
-                      <div className="min-w-0">
-                        <p className="text-xs font-semibold truncate">{k.deviceLabel || "Unnamed device"}</p>
-                        <p className="text-micro text-muted-foreground">
-                          Added {k.createdAt ? new Date(k.createdAt).toLocaleDateString() : "—"}
-                          {k.lastUsedAt ? ` · last used ${new Date(k.lastUsedAt).toLocaleDateString()}` : " · never used"}
-                        </p>
-                      </div>
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        className="shrink-0 text-destructive"
-                        disabled={revokePasskeyMutation.isPending}
-                        onClick={() => revokePasskeyMutation.mutate(k.id)}
-                        data-testid={`passkey-remove-${k.id}`}
-                      >
-                        Remove
-                      </Button>
-                    </div>
-                  ))}
-                </div>
-              )}
-
-              <div className="flex flex-col sm:flex-row gap-2">
-                <Input
-                  value={passkeyLabel}
-                  onChange={(e) => setPasskeyLabel(e.target.value)}
-                  placeholder="Name this device (e.g. YubiKey 5C)"
-                  className="text-sm"
-                  data-testid="passkey-label-input"
-                />
-                <Button onClick={enrolPasskey} disabled={passkeyBusy} className="shrink-0" data-testid="passkey-enrol-btn">
-                  <KeyRound className="w-4 h-4 mr-1" />
-                  {passkeyBusy ? "Waiting for device…" : "Register a key"}
-                </Button>
-              </div>
-            </div>
-
             {/* Stats grid */}
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
               {statsLoading ? (
@@ -4709,7 +4828,7 @@ export default function Admin() {
                 <>
                   <StatCard icon={Users} label="Total Users" value={stats?.totalUsers || 0} color="bg-gradient-to-br from-blue-500 to-cyan-500" />
                   <StatCard icon={ArrowLeftRight} label="Transactions" value={stats?.totalTransactions || 0} color="bg-gradient-to-br from-green-500 to-emerald-500" />
-                  <StatCard icon={TrendingUp} label="Total Volume" value={`₦${parseFloat(stats?.totalVolume || "0").toLocaleString("en-NG", { maximumFractionDigits: 2 })}`} color="bg-gradient-to-br from-purple-500 to-pink-500" />
+                  <StatCard icon={TrendingUp} label="Total Volume" value={nairaExact(stats?.totalVolume)} color="bg-gradient-to-br from-purple-500 to-pink-500" />
                   <StatCard icon={HeadphonesIcon} label="Support Messages" value={stats?.totalSupportMessages || 0} color="bg-gradient-to-br from-orange-500 to-red-500" />
                 </>
               )}

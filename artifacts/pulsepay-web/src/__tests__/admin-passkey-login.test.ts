@@ -91,13 +91,15 @@ describe("enrolment lives in the console", () => {
     expect(admin).toContain('data-testid="admin-passkey-card"');
   });
 
-  it("is on Overview, so every admin can reach it and not only super-admins", () => {
+  it("is on the staff Profile page, so every admin can reach it and not only super-admins", () => {
     // Enforcement cannot be switched on until everyone has enrolled; a super-admin-only
-    // screen would make that impossible.
-    const at = admin.indexOf('{tab === "overview" && (');
-    const overview = admin.slice(at, at + 4000);
-    expect(overview).toContain('data-testid="admin-passkey-card"');
-    expect(overview).not.toContain("isSuperAdmin &&");
+    // screen would make that impossible. The card moved off Overview onto the dedicated
+    // Profile page (opened from the identity card), which is itself not role-gated.
+    const at = admin.indexOf('{tab === "profile" && (');
+    expect(at, "the staff Profile tab block is missing").toBeGreaterThan(-1);
+    const profile = admin.slice(at, at + 4000);
+    expect(profile).toContain('data-testid="admin-passkey-card"');
+    expect(profile).not.toContain("isSuperAdmin &&");
   });
 
   it("says plainly that enrolling ends code-based sign-in for that account", () => {
