@@ -59,6 +59,14 @@ vi.mock("../psb-vas", () => ({
     ["300", "400", "401", "403", "404"].includes(
       String((e as { providerResponseCode?: string })?.providerResponseCode),
     ),
+  /*
+   * Only `401`/`403`, which mean the provider refused US and are reported `unconfigured` so the
+   * chain reaches the next provider (see psbProviderFaultFallsBack.test.ts). The `300` and `400`
+   * used in this file are customer-specific declines and still refund terminally, so nothing here
+   * changes.
+   */
+  isVasProviderFault: (e: unknown) =>
+    ["401", "403"].includes(String((e as { providerResponseCode?: string })?.providerResponseCode)),
   vasResponseCode: (e: unknown) => (e as { providerResponseCode?: string })?.providerResponseCode ?? null,
   psbVasDebitAccountConfigured: true,
 }));

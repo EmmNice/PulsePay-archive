@@ -60,6 +60,7 @@ vi.mock("../psb-vas", () => ({
   getBillsPaymentStatus: (...a: unknown[]) => getBillsPaymentStatus(...(a as [])),
   isVasTimeout: () => false,
   isVasDefinitiveFailure: () => false,
+  isVasProviderFault: () => false,
   vasResponseCode: () => "",
   psbVasDebitAccountConfigured: true,
 }));
