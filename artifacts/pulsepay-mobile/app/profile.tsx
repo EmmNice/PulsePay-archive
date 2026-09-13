@@ -21,7 +21,7 @@ import { useScreenLayout } from '@/hooks/useScreenLayout';
 import { useAuth } from '@/context/AuthContext';
 import { useAccountNumber } from '@/hooks/useAccountNumber';
 import { api, ApiError } from '@/lib/api';
-import { TIER_DISPLAY } from '@/lib/kyc';
+import { TIER_DISPLAY, accountStanding } from '@/lib/kyc';
 import { useScreenInstance } from '@/hooks/useScreenInstance';
 import {
   AVATAR_SEEDS,
@@ -120,7 +120,7 @@ function ProfileScreen() {
    * than the hardcoded "Pro Tier". Falls back to the local tier table for an older app build that
    * predates `effectiveLimits`. See `GET /api/auth/user`.
    */
-  const tierLabel = user?.effectiveLimits?.label ?? TIER_DISPLAY[tier]?.label ?? `Tier ${tier}`;
+  const standing = accountStanding(user);
   const name = fullName(user ?? {});
   const memberSince = memberSinceLabel(user?.createdAt);
 
@@ -194,7 +194,7 @@ function ProfileScreen() {
           <Text style={[styles.name, { color: colors.foreground }]}>{name}</Text>
           <View style={[styles.tierChip, { backgroundColor: `${colors.primary}18` }]}>
             <Text style={[styles.tierText, { color: colors.primary }]}>
-              Tier {tier} · {tierLabel}
+              {standing.headline}
             </Text>
           </View>
         </View>

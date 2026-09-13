@@ -470,6 +470,46 @@ export function premiumVipGrantFrom(row: {
 }
 
 /**
+ * The `effectiveLimits` block every user-serialising endpoint returns.
+ *
+ * ## Why this is a function and not three inline copies
+ *
+ * This is how "Ultimate" reaches the customer: `limitsFor` with the grant returns
+ * `label: "Ultimate"` and the ₦5,000,000 figures, and the ordinary tier row for everyone else. The
+ * clients prefer this over their local `TIER_DISPLAY`/`TIER_LABELS` table precisely because a
+ * hardcoded table cannot know about a per-customer grant.
+ *
+ * It was built inline on `GET /api/auth/user` only — and the mobile app hydrates its user from
+ * `GET /api/auth/me` and from the login response, neither of which had it. So on mobile
+ * `effectiveLimits` was ALWAYS undefined, every screen silently fell back to the tier table, and a
+ * customer holding the Ultimate grant read "Tier 3 · Premium" on their account screen while the
+ * limit-upgrade screen (which asks a different endpoint) correctly said "Your account is Ultimate".
+ * Deriving it in one place is what stops the three endpoints disagreeing again.
+ *
+ * `balanceCap` is serialised as `null` when uncapped: JSON turns Infinity into null anyway, and null
+ * is what the clients already read as "No limit".
+ */
+export function effectiveLimitsPayload(row: {
+  kycTier?: number | null;
+  accountType?: string | null;
+  premiumVipDailyNgn?: string | number | null;
+  premiumVipPerTxnNgn?: string | number | null;
+  premiumVipBalanceUncapped?: boolean | null;
+}): { label: string; perTransaction: number; daily: number; balanceCap: number | null } {
+  const effective = limitsFor({
+    tier: row.kycTier,
+    accountType: row.accountType,
+    premiumVip: premiumVipGrantFrom(row),
+  });
+  return {
+    label: effective.label,
+    perTransaction: effective.perTransaction,
+    daily: effective.daily,
+    balanceCap: Number.isFinite(effective.balanceCap) ? effective.balanceCap : null,
+  };
+}
+
+/**
  * CBN device-change rule: for 24 hours after switching devices a flat
  * ₦20,000 ceiling applies, overriding the tier limits when it is stricter.
  */

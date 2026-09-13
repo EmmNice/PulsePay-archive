@@ -464,6 +464,7 @@ import {
   getTierLimits,
   balanceCapForWallet,
   premiumVipGrantFrom,
+  effectiveLimitsPayload,
   formatLimit,
   limitsFor,
   normalizeAccountType,
@@ -1710,20 +1711,11 @@ export async function registerRoutes(
        * `balanceCap` is serialised as `null` when uncapped: JSON turns Infinity into null anyway,
        * and null is what the client already reads as "No limit".
        */
-      const effective = limitsFor({
-        tier: user.kycTier,
-        accountType: user.accountType,
-        premiumVip: premiumVipGrantFrom(user),
-      });
-
       res.json({
         ...safeUser,
-        effectiveLimits: {
-          label: effective.label,
-          perTransaction: effective.perTransaction,
-          daily: effective.daily,
-          balanceCap: Number.isFinite(effective.balanceCap) ? effective.balanceCap : null,
-        },
+        // One shared derivation, so this endpoint, /api/auth/me and the login response cannot
+        // disagree about a customer's label and ceilings. See effectiveLimitsPayload.
+        effectiveLimits: effectiveLimitsPayload(user),
         isAccountLocked: isLocked,
         // Same instant as accountLockedUntil, named for what it actually gates.
         transfersRestrictedUntil: isLocked ? (user.accountLockedUntil ?? null) : null,
