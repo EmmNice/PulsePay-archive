@@ -9,6 +9,7 @@ import { useToast } from "@/hooks/use-toast";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { toUserMessage } from "@/lib/errors";
+import { accountStanding } from "@/lib/accountTier";
 
 /**
  * KYC tier presentation.
@@ -18,11 +19,16 @@ import { toUserMessage } from "@/lib/errors";
  * the tier badge belongs to My account. Kept here purely so the photo ring
  * reflects verification state.
  */
-const TIER_CONFIG: Record<number, { label: string; badge: string; badgeColor: string; ring: string }> = {
-  0: { label: "Basic",   badge: "Tier 0", badgeColor: "bg-warning-surface text-warning", ring: "ring-warning/30" },
-  1: { label: "Standard", badge: "Tier 1", badgeColor: "bg-info-surface text-info",       ring: "ring-info/30" },
-  2: { label: "Premium",     badge: "Tier 2", badgeColor: "bg-success-surface text-success", ring: "ring-success/30" },
-  3: { label: "Pro Tier",      badge: "Tier 3", badgeColor: "bg-primary-surface text-accent-foreground", ring: "ring-primary/30" },
+/*
+ * Only the COLOURS live here now. The label and badge come from `accountStanding`, because this
+ * table used to render "Pro Tier / Tier 3" for a customer holding the Ultimate grant — the same
+ * defect Account.tsx had, in its own copy. See lib/accountTier.ts.
+ */
+const TIER_STYLE: Record<number, { badgeColor: string; ring: string }> = {
+  0: { badgeColor: "bg-warning-surface text-warning", ring: "ring-warning/30" },
+  1: { badgeColor: "bg-info-surface text-info",       ring: "ring-info/30" },
+  2: { badgeColor: "bg-success-surface text-success", ring: "ring-success/30" },
+  3: { badgeColor: "bg-primary-surface text-accent-foreground", ring: "ring-primary/30" },
 };
 
 function InfoRow({ label, value, verified }: { label: string; value: string; verified?: boolean }) {
@@ -51,7 +57,13 @@ export default function Profile() {
   const { toast } = useToast();
 
   const kycTier = (user as any)?.kycTier ?? 0;
-  const tierCfg = TIER_CONFIG[kycTier] ?? TIER_CONFIG[0];
+  const standing = accountStanding(user);
+  const tierCfg = {
+    ...(TIER_STYLE[kycTier] ?? TIER_STYLE[0]!),
+    label: standing.label,
+    /* Ultimate carries no tier badge — see accountStanding for why. */
+    badge: standing.badge ?? standing.label,
+  };
   const initials = (((user as any)?.firstName?.[0] || "") + ((user as any)?.lastName?.[0] || "") || "U").toUpperCase();
   const fullName = [user?.firstName, (user as any)?.middleName, user?.lastName].filter(Boolean).join(" ") || "—";
   const allowNameEdit = !!(user as any)?.allowNameEdit;
