@@ -281,6 +281,10 @@ const OPS_ONLY: Record<string, string> = {
   "/api/admin/webauthn/credentials/:id": "superseded by /api/staff/webauthn/credentials/:id; 410 stub",
   "/api/admin/invites/verify/:token": "superseded by /api/staff/invites/verify/:token; 410 stub",
   "/api/admin/invites/accept": "superseded by /api/staff/invites/accept; 410 stub",
+  "/api/admin/invites": "superseded by /api/staff/invites (console uses the staff invite flow); 410 stub",
+  "/api/admin/invites/:id": "superseded by /api/staff/invites/:id; 410 stub",
+  "/api/admin/staff/:userId": "superseded by PATCH /api/staff/accounts/:id (staff management screen); 410 stub",
+  "/api/admin/staff/:userId/status": "superseded by PATCH /api/staff/accounts/:id/status; 410 stub",
 
   // ── Superseded. The console reaches the same data by a better route.
   "/api/admin/members": "superseded — the admin members tab filters /api/admin/users",

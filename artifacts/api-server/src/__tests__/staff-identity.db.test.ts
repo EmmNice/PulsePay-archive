@@ -105,6 +105,37 @@ describe("staff permissions come only from the staff role system (property 3)", 
   });
 });
 
+describe("editing a staff record (name/department) and roles are separate, audited changes", () => {
+  it("updates name and department without touching roles", async () => {
+    const acct = await staffAccounts.createStaffAccount({
+      email: "editme@pulsepay.com.ng",
+      fullName: "Wrong Name",
+      department: "UNASSIGNED",
+      roles: ["support"],
+      password: "editpass12345",
+    });
+    await staffAccounts.setStaffProfile(acct.id, { fullName: "Correct Name", department: "COMPLIANCE" });
+    const after = await staffAccounts.getStaffAccountById(acct.id);
+    expect(after?.fullName).toBe("Correct Name");
+    expect(after?.department).toBe("COMPLIANCE");
+    // Roles are untouched by a profile edit — privilege changes go through setStaffRoles only.
+    expect(staffAccounts.toStaffIdentity(after!).roles).toEqual(["support"]);
+  });
+
+  it("changing roles replaces the role set (the whole of the account's authority)", async () => {
+    const acct = await staffAccounts.createStaffAccount({
+      email: "promote@pulsepay.com.ng",
+      fullName: "To Promote",
+      department: "FINANCE",
+      roles: ["support"],
+      password: "promopass1234",
+    });
+    await staffAccounts.setStaffRoles(acct.id, ["finance", "compliance"]);
+    const after = await staffAccounts.getStaffAccountById(acct.id);
+    expect(staffAccounts.toStaffIdentity(after!).roles).toEqual(["finance", "compliance"]);
+  });
+});
+
 describe("suspension immediately prevents staff access (property 5)", () => {
   it("flips staffConsoleAccess on the very next read of the row", async () => {
     const acct = await staffAccounts.createStaffAccount({

@@ -17,7 +17,6 @@ import { CardReconciliationPanel } from "@/components/admin/CardReconciliationPa
 import { CardSupportPanel } from "@/components/admin/CardSupportPanel";
 import { LimitUpgradeQueue } from "@/components/admin/LimitUpgradeQueue";
 import { AdminStaffRoll } from "@/components/admin/AdminStaffRoll";
-import { StaffNameRequests } from "@/components/admin/StaffNameRequests";
 import { MyStaffProfile } from "@/components/admin/MyStaffProfile";
 import { FraudQueue } from "@/components/admin/FraudQueue";
 import { RiskPanel } from "@/components/admin/RiskPanel";
@@ -2056,7 +2055,8 @@ export default function Admin() {
   const [search, setSearch] = useState("");
   const [adminMembersSearch, setAdminMembersSearch] = useState("");
   const [inviteEmail, setInviteEmail] = useState("");
-  const [inviteRole, setInviteRole] = useState<"admin" | "super_admin" | "finance_admin" | "support_admin" | "card_admin">("admin");
+  // Staff roles (the new standalone identity vocabulary). Least-privilege default.
+  const [inviteRole, setInviteRole] = useState<string>("support");
   /*
    * The staffing details, set by the ISSUING super-admin rather than collected on the acceptance form.
    *
@@ -2683,7 +2683,11 @@ export default function Admin() {
   });
 
   const { data: adminInvitesList = [], refetch: refetchInvites } = useQuery<any[]>({
-    queryKey: ["/api/admin/invites"],
+    queryKey: ["/api/staff/invites"],
+    queryFn: async () => {
+      const d = await (await apiRequest("GET", "/api/staff/invites")).json();
+      return d.invites ?? [];
+    },
     enabled: isSuperAdmin && tab === "admin-members",
   });
 
@@ -2872,8 +2876,8 @@ export default function Admin() {
   });
 
   const revokeInviteMutation = useMutation({
-    mutationFn: (id: number) => apiRequest("DELETE", `/api/admin/invites/${id}`, {}),
-    onSuccess: () => { queryClient.invalidateQueries({ queryKey: ["/api/admin/invites"] }); toast({ title: "Invitation revoked" }); },
+    mutationFn: (id: number) => apiRequest("DELETE", `/api/staff/invites/${id}`, {}),
+    onSuccess: () => { queryClient.invalidateQueries({ queryKey: ["/api/staff/invites"] }); toast({ title: "Invitation revoked" }); },
     onError: () => toast({ title: "Error", description: "Could not revoke invitation.", variant: "destructive" }),
   });
 
@@ -2887,9 +2891,9 @@ export default function Admin() {
     if (!inviteEmail || !inviteFullName.trim() || !inviteDepartment) return;
     setInviteLoading(true);
     try {
-      const res = await apiRequest("POST", "/api/admin/invites", {
+      const res = await apiRequest("POST", "/api/staff/invites", {
         email: inviteEmail,
-        role: inviteRole,
+        roles: [inviteRole],
         fullName: inviteFullName,
         department: inviteDepartment,
       });
@@ -5092,63 +5096,16 @@ export default function Admin() {
               {isSuperAdmin && (
                 <div className="bg-card border border-border/60 rounded-2xl p-5 shadow-e1">
                   <TabErrorBoundary label="Admin staff records">
-                    <AdminStaffRoll active={tab === "admin-members"} />
                     {/*
-                      Under the roll, on the same tab: a name correction is a change TO the roll, and a
-                      super admin looking at one is the person who decides the other. A separate tab
-                      would be a queue nobody thinks to open.
+                      The staff roll IS the management surface now: it lists staff accounts and lets a
+                      super admin edit the name/department, change roles, and suspend/restore console
+                      access — all on /api/staff/accounts. A name correction is an inline edit here, so
+                      the old name-change request queue is gone.
                     */}
-                    <div className="mt-8">
-                      <StaffNameRequests active={tab === "admin-members"} />
-                    </div>
+                    <AdminStaffRoll active={tab === "admin-members"} />
                   </TabErrorBoundary>
                 </div>
               )}
-
-              {/* Current Admins List */}
-              <div className="bg-card border border-border/60 rounded-2xl overflow-hidden shadow-e1">
-                <div className="p-5 border-b border-border/50">
-                  <h2 className="font-bold text-base">Current Administrators</h2>
-                </div>
-                <div className="divide-y divide-border/50 max-h-[400px] overflow-y-auto">
-                  {usersLoading ? (
-                    [1,2,3].map(i => <div key={i} className="flex items-center gap-3 p-4"><Skeleton className="w-10 h-10 rounded-full" /><div className="flex-1 space-y-1.5"><Skeleton className="h-4 w-32" /><Skeleton className="h-3 w-48" /></div><Skeleton className="h-9 w-24 rounded-lg" /></div>)
-                  ) : adminUsers.length === 0 ? (
-                    <div className="py-12 text-center text-muted-foreground"><Users className="w-10 h-10 mx-auto mb-3 opacity-30" />No admins available</div>
-                  ) : (
-                    adminUsers.map((u: any) => {
-                      const isSA = u.id === SUPER_ADMIN_ID;
-                      const canRevoke = isSA ? false : adminUsers.filter(a => a.isSuperAdmin).length > 0;
-                      return (
-                        <div key={u.id} className="flex items-center gap-3 p-4 hover:bg-muted/30 transition-colors">
-                          <div className="w-10 h-10 rounded-full bg-gradient-to-br from-primary to-accent flex items-center justify-center text-white font-bold text-sm shrink-0">
-                            {(u.firstName?.[0] || u.email?.[0] || "?").toUpperCase()}
-                          </div>
-                          <div className="flex-1 min-w-0">
-                            <div className="flex items-center gap-2">
-                              <p className="text-sm font-semibold truncate">{u.firstName || "—"} {u.lastName || ""}</p>
-                              {isSA && <Crown className="w-3.5 h-3.5 text-yellow-500 shrink-0" />}
-                              {!isSA && <ShieldCheck className="w-3.5 h-3.5 text-primary shrink-0" />}
-                            </div>
-                            <p className="text-xs text-muted-foreground truncate">{u.email || "No email"}</p>
-                          </div>
-                          {!isSA && (
-                            <button
-                              onClick={() => { setSelectedUserForAdmin(u); setAdminAction("revoke"); setShowAdminConfirm(true); }}
-                              disabled={roleMutation.isPending || !canRevoke}
-                              className="px-4 py-2 rounded-lg text-xs font-semibold transition-colors shrink-0 bg-red-100 text-red-700 hover:bg-red-200 disabled:opacity-50 disabled:cursor-not-allowed"
-                              data-testid={`btn-admin-toggle-${u.id}`}
-                              title={!canRevoke ? "Cannot revoke: at least one super admin must remain" : ""}
-                            >
-                              Revoke
-                            </button>
-                          )}
-                        </div>
-                      );
-                    })
-                  )}
-                </div>
-              </div>
 
               {/* ── Invite New Admin ── */}
               <div className="bg-card border border-border/60 rounded-2xl overflow-hidden">
@@ -5207,15 +5164,18 @@ export default function Admin() {
                     </select>
                     <select
                       value={inviteRole}
-                      onChange={e => setInviteRole(e.target.value as "admin" | "super_admin")}
+                      onChange={e => setInviteRole(e.target.value)}
                       className="px-3 py-2.5 rounded-xl border border-border bg-background text-sm focus:outline-none focus:ring-2 focus:ring-primary/30 shrink-0"
                       data-testid="select-invite-role"
                     >
-                      <option value="admin">Admin</option>
                       <option value="super_admin">Super Admin</option>
-                      <option value="finance_admin">Finance Admin</option>
-                      <option value="support_admin">Support Admin</option>
-                      <option value="card_admin">Card Admin</option>
+                      <option value="operations">Operations</option>
+                      <option value="finance">Finance</option>
+                      <option value="compliance">Compliance</option>
+                      <option value="support">Support</option>
+                      <option value="risk">Risk</option>
+                      <option value="technical">Technical</option>
+                      <option value="auditor">Auditor (read-only)</option>
                     </select>
                     <button
                       type="submit"
@@ -5232,13 +5192,13 @@ export default function Admin() {
                 </div>
 
                 {/* Pending invitations list */}
-                {adminInvitesList.filter(i => !i.usedAt && new Date(i.expiresAt) > new Date()).length > 0 && (
+                {adminInvitesList.filter(i => !i.acceptedAt && new Date(i.expiresAt) > new Date()).length > 0 && (
                   <div className="border-t border-border/50">
                     <div className="px-5 py-3 border-b border-border/30">
                       <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">Pending Invitations</p>
                     </div>
                     <div className="divide-y divide-border/40">
-                      {adminInvitesList.filter(i => !i.usedAt && new Date(i.expiresAt) > new Date()).map((inv: any) => (
+                      {adminInvitesList.filter(i => !i.acceptedAt && new Date(i.expiresAt) > new Date()).map((inv: any) => (
                         <div key={inv.id} className="flex items-center gap-3 px-5 py-3">
                           <div className="w-8 h-8 rounded-full bg-amber-100 flex items-center justify-center shrink-0">
                             <Mail className="w-4 h-4 text-amber-600" />
@@ -5246,7 +5206,7 @@ export default function Admin() {
                           <div className="flex-1 min-w-0">
                             <p className="text-sm font-medium truncate">{inv.email}</p>
                             <p className="text-xs text-muted-foreground">
-                              {inv.role === "super_admin" ? "Super Admin" : inv.role === "finance_admin" ? "Finance Admin" : inv.role === "support_admin" ? "Support Admin" : inv.role === "card_admin" ? "Card Admin" : "Admin"} · expires {new Date(inv.expiresAt).toLocaleDateString()}
+                              {(Array.isArray(inv.roles) ? inv.roles : []).map((r: string) => r.replace(/_/g, " ")).join(", ") || "Staff"} · expires {new Date(inv.expiresAt).toLocaleDateString()}
                             </p>
                           </div>
                           <button
@@ -5262,54 +5222,6 @@ export default function Admin() {
                     </div>
                   </div>
                 )}
-              </div>
-
-              {/* Search for User to Grant Admin */}
-              <div className="bg-card border border-border/60 rounded-2xl overflow-hidden">
-                <div className="p-5 border-b border-border/50">
-                  <h2 className="font-bold text-base mb-3">Grant Admin to Existing User</h2>
-                  <p className="text-xs text-muted-foreground mb-3">Search by email to find and grant admin access</p>
-                  <div className="relative">
-                    <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
-                    <input value={adminMembersSearch} onChange={e => setAdminMembersSearch(e.target.value)} placeholder="Enter email address..." className="w-full pl-9 pr-9 py-2.5 rounded-xl border border-border bg-background text-sm focus:outline-none focus:ring-2 focus:ring-primary/30" data-testid="input-admin-member-search" />
-                    {adminMembersSearch && <button onClick={() => setAdminMembersSearch("")} className="absolute right-3 top-1/2 -translate-y-1/2"><X className="w-4 h-4 text-muted-foreground" /></button>}
-                  </div>
-                </div>
-
-                <div className="divide-y divide-border/50">
-                  {usersLoading ? (
-                    <div className="flex items-center gap-3 p-4"><Skeleton className="w-10 h-10 rounded-full" /><div className="flex-1 space-y-1.5"><Skeleton className="h-4 w-32" /><Skeleton className="h-3 w-48" /></div><Skeleton className="h-9 w-24 rounded-lg" /></div>
-                  ) : !adminMembersSearch ? (
-                    <div className="py-12 text-center text-muted-foreground"><Search className="w-10 h-10 mx-auto mb-3 opacity-30" />Enter an email to search</div>
-                  ) : !adminMembersSearchResult ? (
-                    <div className="py-12 text-center text-muted-foreground"><AlertCircle className="w-10 h-10 mx-auto mb-3 opacity-30" />No user found with that email</div>
-                  ) : (
-                    (() => {
-                      const u = adminMembersSearchResult;
-                      const isUserAdmin = u.isAdmin || u.id === SUPER_ADMIN_ID;
-                      return (
-                        <div className="flex items-center gap-3 p-4 hover:bg-muted/30 transition-colors">
-                          <div className="w-10 h-10 rounded-full bg-gradient-to-br from-primary to-accent flex items-center justify-center text-white font-bold text-sm shrink-0">
-                            {(u.firstName?.[0] || u.email?.[0] || "?").toUpperCase()}
-                          </div>
-                          <div className="flex-1 min-w-0">
-                            <p className="text-sm font-semibold truncate">{u.firstName || "—"} {u.lastName || ""}</p>
-                            <p className="text-xs text-muted-foreground truncate">{u.email}</p>
-                          </div>
-                          <button
-                            onClick={() => { setSelectedUserForAdmin(u); setAdminAction("grant"); setShowAdminConfirm(true); }}
-                            disabled={roleMutation.isPending || isUserAdmin}
-                            className={`px-4 py-2 rounded-lg text-xs font-semibold transition-colors shrink-0 ${isUserAdmin ? "bg-gray-100 text-gray-500 cursor-not-allowed" : "bg-primary/10 text-primary hover:bg-primary/20"}`}
-                            data-testid={`btn-admin-search-grant-${u.id}`}
-                            title={isUserAdmin ? "User is already an admin" : ""}
-                          >
-                            {isUserAdmin ? "Already Admin" : "Grant Admin"}
-                          </button>
-                        </div>
-                      );
-                    })()
-                  )}
-                </div>
               </div>
             </div>
           ) : (
