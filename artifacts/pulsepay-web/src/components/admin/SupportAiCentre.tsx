@@ -23,6 +23,7 @@ import { apiRequest } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
 import { formatDate } from "@/lib/formatDate";
 import { formatNaira } from "@/lib/format";
+import { accountStanding } from "@/lib/accountTier";
 
 /**
  * The AI Support Centre — deliberately NOT part of the Support Center tab.
@@ -69,6 +70,13 @@ interface Handoff {
    * raised, which is visible below rather than silent.
    */
   ticket_id: number | null;
+  /**
+   * The linked case's reference, joined server-side.
+   *
+   * Replying is addressed by reference, not by id, so without this the console could show that a
+   * case existed and still had no way to write to it.
+   */
+  ticket_reference: string | null;
   status: string;
   claimed_by_admin_id: string | null;
   claimed_at: string | null;
@@ -184,6 +192,14 @@ function HandoffQueue({ adminUserId }: { adminUserId: string }) {
   const [status, setStatus] = useState<string>("WAITING");
   const [expanded, setExpanded] = useState<string | null>(null);
   const [note, setNote] = useState("");
+  /**
+   * The reply to the customer — deliberately separate state from `note`.
+   *
+   * They are different acts with different audiences and one of them is irreversible. An operator
+   * typed "Hello how can we assist you" into the resolve note, pressed the only button there was,
+   * and closed the request without the customer ever hearing from anybody.
+   */
+  const [reply, setReply] = useState("");
 
   const { data, isLoading } = useQuery<{ handoffs: Handoff[]; counts: Record<string, number> }>({
     queryKey: ["/api/admin/support/handoffs", status],
@@ -223,6 +239,48 @@ function HandoffQueue({ adminUserId }: { adminUserId: string }) {
     },
   });
 
+  /**
+   * Send the customer a message.
+   *
+   * Posts to the LINKED CASE's thread rather than to a new handoff-only channel, because that
+   * pipeline is already built and already reaches the customer: `TicketService.addMessage` with
+   * `author_type: 'agent'` writes an in-app notification AND an email, and the case screen in the
+   * app renders agent messages. Inventing a second message store for handoffs would have given the
+   * customer a reply in a place nothing displays.
+   */
+  const sendReply = useMutation({
+    mutationFn: async ({ ticketReference, body }: { ticketReference: string; body: string }) => {
+      const res = await apiRequest(
+        "POST",
+        `/api/admin/support/tickets/${ticketReference}/messages`,
+        {
+          body,
+          /*
+           * `false`, and not configurable here. This is the reply the customer is waiting for; an
+           * internal note would look identical to the agent who sent it and be invisible to the
+           * person who asked for help.
+           */
+          internal: false,
+        },
+      );
+      return await res.json();
+    },
+    onSuccess: () => {
+      toast({
+        title: "Reply sent",
+        description: "The customer has been notified by email and in their app.",
+      });
+      setReply("");
+      refresh();
+    },
+    onError: (e: any) =>
+      toast({
+        title: "Could not send",
+        description: e?.message ?? "Please try again.",
+        variant: "destructive",
+      }),
+  });
+
   const resolve = useMutation({
     mutationFn: async ({ reference, note }: { reference: string; note: string }) => {
       const res = await apiRequest(
@@ -235,6 +293,7 @@ function HandoffQueue({ adminUserId }: { adminUserId: string }) {
     onSuccess: () => {
       toast({ title: "Resolved", description: "The request has been closed." });
       setNote("");
+      setReply("");
       setExpanded(null);
       refresh();
     },
@@ -296,6 +355,8 @@ function HandoffQueue({ adminUserId }: { adminUserId: string }) {
                     onClick={() => {
                       setExpanded(open ? null : h.reference);
                       setNote("");
+                      // A half-typed reply must not follow the agent into a different customer's row.
+                      setReply("");
                     }}
                     className="w-full text-left px-4 py-3.5 hover:bg-muted/40 transition-colors"
                   >
@@ -374,7 +435,70 @@ function HandoffQueue({ adminUserId }: { adminUserId: string }) {
                           {h.resolution_note ? ` — ${h.resolution_note}` : ""}
                         </div>
                       ) : (
-                        <div className="flex flex-col sm:flex-row gap-2 sm:items-end">
+                        <>
+                          {/*
+                            ── REPLYING TO THE CUSTOMER ──────────────────────────────────────────
+                            The queue used to offer a transcript, a Claim button and a resolve note,
+                            and no way to say anything to the person who had asked to speak to
+                            somebody. The claim toast told the agent to "contact the customer now"
+                            without giving them anything to contact them WITH.
+                          */}
+                          <div className="space-y-2">
+                            <p className="text-[11px] uppercase tracking-wide text-muted-foreground font-semibold">
+                              Reply to the customer
+                            </p>
+                            <Textarea
+                              value={reply}
+                              onChange={(e) => setReply(e.target.value)}
+                              rows={3}
+                              placeholder="Type your reply. The customer gets it in their app and by email."
+                              className="text-xs"
+                              data-testid={`input-handoff-reply-${h.reference}`}
+                            />
+                            <div className="flex flex-wrap items-center gap-2">
+                              <Button
+                                size="sm"
+                                onClick={() =>
+                                  sendReply.mutate({
+                                    ticketReference: h.ticket_reference!,
+                                    body: reply.trim(),
+                                  })
+                                }
+                                disabled={
+                                  sendReply.isPending || !reply.trim() || !h.ticket_reference
+                                }
+                                data-testid={`btn-handoff-reply-${h.reference}`}
+                              >
+                                {sendReply.isPending ? (
+                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                ) : (
+                                  "Send reply"
+                                )}
+                              </Button>
+                              {h.ticket_reference ? (
+                                <span className="text-[11px] text-muted-foreground">
+                                  Sent as PulsePay Support on case{" "}
+                                  <span className="font-mono">{h.ticket_reference}</span> — the
+                                  customer is notified in-app and by email.
+                                </span>
+                              ) : (
+                                /*
+                                 * Disabled with the reason stated. A reply needs a case to live on;
+                                 * a button that silently did nothing would be worse than no button,
+                                 * which is what this whole change is about.
+                                 */
+                                <span
+                                  className="text-[11px] text-amber-600 dark:text-amber-400"
+                                  data-testid={`handoff-reply-blocked-${h.reference}`}
+                                >
+                                  No case is linked to this handoff, so there is no thread to reply
+                                  on. Raise a case for this customer in Support Center first.
+                                </span>
+                              )}
+                            </div>
+                          </div>
+
+                          <div className="flex flex-col sm:flex-row gap-2 sm:items-end pt-1">
                           {h.status === "WAITING" && (
                             <Button
                               size="sm"
@@ -389,10 +513,15 @@ function HandoffQueue({ adminUserId }: { adminUserId: string }) {
                               )}
                             </Button>
                           )}
+                          {/*
+                            Says "internal" now. Identical-looking boxes where one messages a
+                            customer and the other closes the request is how a greeting ended up
+                            filed as a resolution note.
+                          */}
                           <Input
                             value={note}
                             onChange={(e) => setNote(e.target.value)}
-                            placeholder="How was it resolved? (optional)"
+                            placeholder="Internal note — the customer never sees this (optional)"
                             className="text-xs h-9"
                             data-testid={`input-resolve-note-${h.reference}`}
                           />
@@ -409,7 +538,8 @@ function HandoffQueue({ adminUserId }: { adminUserId: string }) {
                               "Mark resolved"
                             )}
                           </Button>
-                        </div>
+                          </div>
+                        </>
                       )}
                     </div>
                   )}
@@ -930,7 +1060,22 @@ function AccountLookup() {
             />
             <Field label="Email" value={data.user.email} />
             <Field label="Phone" value={data.user.phone} />
-            <Field label="KYC tier" value={`Tier ${data.user.kycTier ?? 0}`} />
+            {/*
+              `accountStanding`, not `Tier ${x}` — so an agent reads the same words the customer
+              reads on their own account screen, including "Ultimate" for a granted customer.
+
+              And no `?? 0` default. This field said "Tier 0" for a fully verified Tier 3 customer
+              because the value was undefined, and a fallback that invents the WORST possible answer
+              is the one that gets a verified customer refused. Absent now renders as "—".
+            */}
+            <Field
+              label="Account standing"
+              value={
+                data.user.kycTier === undefined || data.user.kycTier === null
+                  ? null
+                  : accountStanding(data.user).headline
+              }
+            />
           </div>
 
           {data.wallets?.length > 0 && (

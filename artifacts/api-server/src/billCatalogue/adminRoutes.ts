@@ -99,6 +99,15 @@ const publicId = z
   .max(120)
   .regex(/^[A-Za-z0-9._-]+$/, "Only letters, digits, dot, underscore and hyphen.");
 
+/**
+ * The provider the aggregated catalogue is built from.
+ *
+ * `fetchFromProvider` reads 9PSB's categories and biller fields, so an `itemId` appearing in
+ * `getBillerCatalogue` is a 9PSB code and can only be mapped to `psb`. Named rather than inlined so
+ * the coupling is findable if that source ever changes.
+ */
+const PRIMARY_BILL_PROVIDER = "psb" as const;
+
 const billerCreate = z.object({
   categoryKey: z.enum(["cable", "electricity"]),
   publicId: publicId.max(60),
@@ -607,7 +616,91 @@ export function registerBillCatalogueAdminRoutes(app: Express, gates: BillCatalo
         after: auditable(created!),
       });
 
-      res.status(201).json({ product: created, normalisedPublicId: normalised });
+      /*
+       * ── ADOPTING A PACKAGE RECORDS WHICH PACKAGE WAS ADOPTED ──────────────────
+       *
+       * "Offer" used to create the product and nothing else, so pressing it on a bouquet the
+       * provider was publishing produced a row that could never be sold even once it was priced:
+       * cable REQUIRES an explicit product-level mapping, and `resolveBillsItemId` refuses without
+       * one. The operator was left to re-find the same package in a second step and paste its code
+       * by hand — the step where a wrong bouquet gets chosen, and the one that had left fourteen
+       * packages unmapped.
+       *
+       * This is not an inference. The vend path already requires
+       * `slugifyPlanName(our public_id) === the provider package's planName` (or it refuses
+       * PRODUCT_WITHDRAWN), so the item whose code is recorded here is the same item the resolver
+       * would insist on anyway. Only the PRIMARY provider's catalogue is consulted; a fallback
+       * provider publishes different codes under different names and its identity stays a human
+       * decision.
+       *
+       * Fails closed rather than guessing: no match, no `itemId`, or MORE THAN ONE package sharing
+       * the slug, and the product is created unmapped exactly as before. Ambiguity is the case where
+       * choosing for the operator would be choosing wrong.
+       */
+      let mappedTo: string | null = null;
+      try {
+        const category = (await repo.listCategories({ includeInactive: true })).find(
+          (c) => c.id === biller.categoryId,
+        );
+        const catalogue = await getBillerCatalogue((category?.key ?? "cable") as BillCategoryKey).catch(
+          () => null,
+        );
+        const providerBiller =
+          catalogue?.billers.find((b) => b.id.toLowerCase() === biller.publicId.toLowerCase()) ?? null;
+        const matches = (providerBiller?.packages ?? []).filter(
+          (p) => p.planName.toLowerCase() === normalised.toLowerCase() && (p.itemId ?? "").trim(),
+        );
+        const code = matches.length === 1 ? matches[0]!.itemId!.trim() : null;
+        if (code) {
+          const [mapping] = await db
+            .insert(billCatalogueProviderMappings)
+            .values({
+              provider: PRIMARY_BILL_PROVIDER,
+              productId: created!.id,
+              providerProductCode: code,
+              priority: 100,
+              isActive: true,
+              createdBy: who.id,
+              updatedBy: who.id,
+            })
+            .returning();
+          mappedTo = code;
+          /*
+           * Its own audit action, distinct from the one the mapping route below writes.
+           *
+           * An upsert is an operator deciding what a product IS at a provider, and it supersedes a
+           * predecessor inside a transaction. This is a code recorded alongside the package it was
+           * adopted from: no predecessor, no separate decision. Auditing them as the same event
+           * would hide which mappings a human actually chose — the exact question a wrong-bouquet
+           * complaint has to answer.
+           */
+          await auditLog(
+            req,
+            "BILL_CATALOGUE_MAPPING_ADOPTED",
+            "bill_catalogue_provider_mapping",
+            String(mapping!.id),
+            { before: null, after: auditable(mapping!), productId: created!.id },
+          );
+        }
+      } catch (err) {
+        /*
+         * The product exists and is the thing the operator asked for; losing its mapping is
+         * recoverable by hand, losing the product is not. Logged loudly because an operator who
+         * expected a mapping needs to know they have to add one.
+         */
+        console.error(
+          `[BillCatalogue] product ${created!.id} (${normalised}) was created but its provider ` +
+            `mapping could not be recorded — map it by hand:`,
+          err,
+        );
+      }
+
+      res.status(201).json({
+        product: created,
+        normalisedPublicId: normalised,
+        /* So the console can say which code it recorded, rather than the operator having to check. */
+        mappedProviderProductCode: mappedTo,
+      });
     } catch (err) {
       internalError(res, err);
     }
