@@ -153,6 +153,16 @@ describe('electricity and cable', () => {
     expect(fields('DSTV (Compact Plus) for IUC: 2222222222').Package).toBe('Compact Plus');
   });
 
+  it('masks an account-length number embedded in an unparsed note, but leaves short numbers and amounts', () => {
+    // 7+ digits mask; a short reference and a comma/decimal amount are left alone.
+    expect(fields('Reversal ref 12345 for ₦1,500.00')).toEqual({
+      Details: 'Reversal ref 12345 for ₦1,500.00',
+    });
+    expect(fields('Settlement to 9988776655')).toEqual({
+      Details: 'Settlement to \u2022\u2022\u2022\u2022 6655',
+    });
+  });
+
   it('does not let the cable pattern swallow other notes', () => {
     /*
      * Cable's provider is the first word with no leading label, so its pattern is anchored on
@@ -160,7 +170,9 @@ describe('electricity and cable', () => {
      * — the same trap recorded in fin/categorise.ts. This is the assertion that holds it.
      */
     expect(fields('Bank transfer to ADAEZE OKONKWO (0123456789) — rent')).toEqual({
-      Details: 'Bank transfer to ADAEZE OKONKWO (0123456789) — rent',
+      // Still handed back as Details (the cable pattern must not claim it), but with the embedded
+      // account number masked — a forwarded receipt should not carry a full destination account.
+      Details: 'Bank transfer to ADAEZE OKONKWO (\u2022\u2022\u2022\u2022 6789) — rent',
     });
   });
 });
