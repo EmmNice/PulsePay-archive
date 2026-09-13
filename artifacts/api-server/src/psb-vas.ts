@@ -488,6 +488,39 @@ export function isVasDefinitiveFailure(err: unknown): boolean {
   return typeof code === "string" && DEFINITIVE_FAILURE_CODES.has(code);
 }
 
+/**
+ * Codes that mean the PROVIDER refused us, not that this customer's request was bad.
+ *
+ * `401 UNAUTHORIZED` and `403 FORBIDDEN` are rejections of the CALLER: bad or expired
+ * credentials, a product this account is not permitted to sell, an unentitled endpoint.
+ * They are decided before anything is vended, and — this is the part that matters for
+ * routing — they are never customer-specific. Every request will be refused the same way
+ * until somebody changes the configuration at the provider.
+ *
+ * That is the definition of `unconfigured`, not of a failed vend, so `psb-bills.ts` reports
+ * these as `unconfigured` and the chain falls through to the next provider on the SAME
+ * request. Treating them as a decline instead is what made a whole class of bills
+ * unbuyable: each one was debited, refused, refunded, and the healthy provider next in the
+ * chain was never asked, because `refunded` is deliberately terminal.
+ *
+ * `300 FAILED`, `400 BAD REQUEST` and `404 NOT FOUND` are NOT here on purpose. Those can
+ * legitimately be about one customer's meter number, phone number or bouquet, so they stay
+ * a decline-and-refund and only shun the provider after a run of them.
+ */
+const PROVIDER_FAULT_CODES = new Set(["401", "403"]);
+
+/**
+ * Did the provider refuse the CALLER rather than reject this particular request?
+ *
+ * Distinct from `isVasDefinitiveFailure`: both mean nothing was vended, but this one also
+ * means nothing ever will be until the configuration changes, which makes it safe — and
+ * correct — to hand the vend to the next provider instead of refunding.
+ */
+export function isVasProviderFault(err: unknown): boolean {
+  const code = (err as { providerResponseCode?: string } | null)?.providerResponseCode;
+  return typeof code === "string" && PROVIDER_FAULT_CODES.has(code);
+}
+
 /** The provider's response code, for logs and for explaining a refund. */
 export function vasResponseCode(err: unknown): string | null {
   return (err as { providerResponseCode?: string } | null)?.providerResponseCode ?? null;

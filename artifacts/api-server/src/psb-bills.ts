@@ -40,6 +40,7 @@ import {
   getBillsPaymentStatus,
   isVasTimeout,
   isVasDefinitiveFailure,
+  isVasProviderFault,
   vasResponseCode,
   vasSandboxMode,
 } from "./psb-vas";
@@ -516,14 +517,33 @@ function normalizeStatus(raw: string): "SUCCESS" | "FAILED" | "IN_PROGRESS" | "N
  */
 const POLL_BUDGET_MS = 20_000;
 
+/**
+ * The outcome of a requery.
+ *
+ * `verdict` is what the row becomes. `stated` answers a DIFFERENT question that the verdict alone
+ * cannot: did the provider ever actually SAY "in progress", or did we simply never get an answer?
+ *
+ * Both used to collapse to `IN_PROGRESS`, and that conflation is why nothing ever rerouted. The
+ * circuit breaker treats a `pending` as evidence the provider is WORKING — correct when the provider
+ * accepted the vend, badly wrong when its status endpoint answers `"404"` for every reference, which
+ * is what this deployment's host does. Every failed vend then scored as a success, the breaker never
+ * opened, and 9PSB kept receiving every bill first while VTpass sat next in the chain unasked.
+ */
+interface PollOutcome {
+  verdict: "SUCCESS" | "FAILED" | "IN_PROGRESS";
+  /** True only if the provider explicitly reported the transaction as pending/in progress. */
+  stated: boolean;
+}
+
 async function pollStatus(
   fetchStatus: (reference: string) => Promise<{ status: string }>,
   reference: string,
   attempts: number,
   delayMs: number,
   label: string,
-): Promise<"SUCCESS" | "FAILED" | "IN_PROGRESS"> {
+): Promise<PollOutcome> {
   const deadline = Date.now() + POLL_BUDGET_MS;
+  let stated = false;
   for (let i = 0; i < attempts; i++) {
     if (Date.now() >= deadline) {
       console.warn(`[9PsbBills] ${label} poll budget exhausted for ${reference}; leaving to the reconciler`);
@@ -533,7 +553,10 @@ async function pollStatus(
     try {
       const s = await fetchStatus(reference);
       const n = normalizeStatus(s.status);
-      if (n === "SUCCESS" || n === "FAILED") return n;
+      if (n === "SUCCESS" || n === "FAILED") return { verdict: n, stated };
+      // The provider answered, and what it said was "still going". That IS a health signal.
+      if (n === "IN_PROGRESS") stated = true;
+      /* NOT_FOUND / UNKNOWN: an answer that carries no verdict. Deliberately not `stated`. */
     } catch (err) {
       if (isVasTimeout(err)) {
         console.warn(
@@ -544,7 +567,7 @@ async function pollStatus(
       /* transient provider error: keep polling */
     }
   }
-  return "IN_PROGRESS";
+  return { verdict: "IN_PROGRESS", stated };
 }
 
 async function pollTopupStatus(reference: string, attempts = 3, delayMs = 1500) {
@@ -712,19 +735,32 @@ export async function deliverBill(opts: DeliverBillOpts): Promise<DeliverBillRes
         );
       }
 
-      const final = await pollTopupStatus(reference);
-      if (final === "SUCCESS") {
+      const poll = await pollTopupStatus(reference);
+      if (poll.verdict === "SUCCESS") {
         await markTx(opts.transactionId, "completed", reference);
         return { status: "delivered", providerRef: reference };
       }
-      if (final === "FAILED") {
+      if (poll.verdict === "FAILED") {
         return doRefund(
           "This top-up did not go through. Your wallet has been refunded.",
-          `TOPUP requery returned ${final}`,
+          `TOPUP requery returned ${poll.verdict}`,
         );
       }
       await markTx(opts.transactionId, "processing", reference);
-      return { status: "pending", providerRef: reference };
+      /*
+       * ── "PENDING" IS ONLY A HEALTH SIGNAL IF THE PROVIDER SAID SO ─────────
+       *
+       * `IN_PROGRESS` is the provider telling us it accepted the vend: that provider is
+       * working, and the breaker should count it as a success. Anything else here —
+       * `NOT_FOUND`, `UNKNOWN` — is the status endpoint declining to give a verdict at all,
+       * which is silence wearing a different hat and must NOT read as healthy.
+       *
+       * This mattered because the VAS status endpoint answers `"404"` for every reference on
+       * this deployment's host. Every parked vend therefore scored as a SUCCESS, the breaker
+       * never opened, and 9PSB kept receiving every bill first while the provider that could
+       * vend it sat next in the chain unasked.
+       */
+      return { status: "pending", providerRef: reference, indeterminate: !poll.stated };
     } catch (err: any) {
       /*
        * ── A STATED FAILURE IS NOT A MYSTERY ────────────────────────────────
@@ -743,6 +779,27 @@ export async function deliverBill(opts: DeliverBillOpts): Promise<DeliverBillRes
        * Only genuine silence — a timeout, a socket failure, a 500 — still requeries,
        * because there the vend may really have landed and refunding could pay twice.
        */
+      /*
+       * ── REFUSED THE CALLER, NOT THE CUSTOMER ─────────────────────────────
+       *
+       * `401`/`403` reject US — credentials, or a product this account may not sell. Nothing
+       * was vended and nothing will be until the configuration changes, so this is
+       * `unconfigured`, which lets the chain try the next provider on THIS request rather
+       * than refunding and stopping. See isVasProviderFault, and the note in bills.ts on why
+       * falling through is safe when nothing was sent.
+       */
+      if (isVasProviderFault(err)) {
+        console.warn(
+          `[9PsbBills] ${opts.kind} ${reference} — provider refused the request ` +
+            `(responseCode ${vasResponseCode(err)}). Reporting unconfigured so the chain can ` +
+            `try the next provider; no vend was attempted.`,
+        );
+        return {
+          status: "unconfigured",
+          message: `9PSB refused the request (responseCode ${vasResponseCode(err)})`,
+        };
+      }
+
       if (isVasDefinitiveFailure(err)) {
         console.warn(
           `[9PsbBills] ${opts.kind} ${reference} rejected by provider ` +
@@ -761,24 +818,27 @@ export async function deliverBill(opts: DeliverBillOpts): Promise<DeliverBillRes
        * BEFORE the requery, because the requery has its own timeout and would overwrite it.
        */
       const silent = isVasTimeout(err);
-      const final = await pollTopupStatus(reference, 2, 1500);
-      if (final === "SUCCESS") {
+      const poll = await pollTopupStatus(reference, 2, 1500);
+      if (poll.verdict === "SUCCESS") {
         await markTx(opts.transactionId, "completed", reference);
         return { status: "delivered", providerRef: reference };
       }
-      if (final === "FAILED") {
+      if (poll.verdict === "FAILED") {
         return doRefund(
           "This top-up did not go through. Your wallet has been refunded.",
-          `TOPUP requery returned ${final} after provider ${silent ? "timeout" : "error"}`,
+          `TOPUP requery returned ${poll.verdict} after provider ${silent ? "timeout" : "error"}`,
         );
       }
       /*
        * IN_PROGRESS, NOT_FOUND or UNKNOWN after a request we are not sure about. Park
        * it: the reconciler owns it from here, and the reference is deterministic so it
        * can always be requeried.
+       *
+       * Indeterminate unless the provider itself stated the transaction is in progress — silence,
+       * and an answer with no verdict in it, are the same fact for routing purposes.
        */
       await markTx(opts.transactionId, "processing", reference);
-      return { status: "pending", providerRef: reference, indeterminate: silent };
+      return { status: "pending", providerRef: reference, indeterminate: silent || !poll.stated };
     }
   }
 
@@ -893,19 +953,20 @@ export async function deliverBill(opts: DeliverBillOpts): Promise<DeliverBillRes
       );
     }
 
-    const final = await pollBillsStatus(reference);
-    if (final === "SUCCESS") {
+    const poll = await pollBillsStatus(reference);
+    if (poll.verdict === "SUCCESS") {
       await markTx(opts.transactionId, "completed", reference);
       return { status: "delivered", providerRef: reference };
     }
-    if (final === "FAILED") {
+    if (poll.verdict === "FAILED") {
       return doRefund(
         "This payment did not go through. Your wallet has been refunded.",
-        `PAY requery returned ${final}`,
+        `PAY requery returned ${poll.verdict}`,
       );
     }
     await markTx(opts.transactionId, "processing", reference);
-    return { status: "pending", providerRef: reference };
+    // Only a provider-stated IN_PROGRESS is a success signal — see the note in the topup branch.
+    return { status: "pending", providerRef: reference, indeterminate: !poll.stated };
   } catch (err: any) {
     /*
      * Same rule as the topup branch: a stated verdict is refunded now, silence is requeried. See the
@@ -916,6 +977,24 @@ export async function deliverBill(opts: DeliverBillOpts): Promise<DeliverBillRes
      * correct answer rather than a refund. Refunding it was what stopped the chain and left
      * electricity unservable on a deployment where VTpass could vend the same meter.
      */
+    /*
+     * Refused the CALLER, not the customer — same rule as the topup branch. `401`/`403` mean
+     * credentials or entitlement, decided before any vend, and identical for every request until
+     * the configuration changes. Reported `unconfigured` so electricity and cable reach the next
+     * provider on THIS request instead of being debited, refused and refunded.
+     */
+    if (isVasProviderFault(err)) {
+      console.warn(
+        `[9PsbBills] ${opts.kind} ${reference} — provider refused the request ` +
+          `(responseCode ${vasResponseCode(err)}). Reporting unconfigured so the chain can try ` +
+          `the next provider; no vend was attempted.`,
+      );
+      return {
+        status: "unconfigured",
+        message: `9PSB refused the request (responseCode ${vasResponseCode(err)})`,
+      };
+    }
+
     if (isVasDefinitiveFailure(err)) {
       console.warn(
         `[9PsbBills] ${opts.kind} ${reference} rejected by provider ` +
@@ -933,19 +1012,19 @@ export async function deliverBill(opts: DeliverBillOpts): Promise<DeliverBillRes
      * which is what the breaker needs to know — see `indeterminate` on DeliverBillResult.
      */
     const silent = isVasTimeout(err);
-    const final = await pollBillsStatus(reference, 2, 1500);
-    if (final === "SUCCESS") {
+    const poll = await pollBillsStatus(reference, 2, 1500);
+    if (poll.verdict === "SUCCESS") {
       await markTx(opts.transactionId, "completed", reference);
       return { status: "delivered", providerRef: reference };
     }
-    if (final === "FAILED") {
+    if (poll.verdict === "FAILED") {
       return doRefund(
         "This payment did not go through. Your wallet has been refunded.",
-        `PAY requery returned ${final} after provider ${silent ? "timeout" : "error"}`,
+        `PAY requery returned ${poll.verdict} after provider ${silent ? "timeout" : "error"}`,
       );
     }
     await markTx(opts.transactionId, "processing", reference);
-    return { status: "pending", providerRef: reference, indeterminate: silent };
+    return { status: "pending", providerRef: reference, indeterminate: silent || !poll.stated };
   }
 }
 

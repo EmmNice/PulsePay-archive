@@ -66,6 +66,9 @@ vi.mock("../psb-vas", () => ({
    * covered by `psb-vas-failure-verdict.test.ts`.
    */
   isVasDefinitiveFailure: () => true,
+  /* Not a caller-refusal in these scenarios — they are about products 9PSB does not sell, which are
+     reported `unconfigured` BEFORE any vend is attempted. */
+  isVasProviderFault: () => false,
   vasResponseCode: () => "",
   psbVasDebitAccountConfigured: true,
 }));
