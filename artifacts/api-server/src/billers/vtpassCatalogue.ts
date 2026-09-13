@@ -322,6 +322,36 @@ export function priceMatches(debited: number, packagePrice: number): boolean {
   return Math.abs(debited - packagePrice) <= PRICE_TOLERANCE_NGN;
 }
 
+/**
+ * Did we collect at least what this package is going to cost us?
+ *
+ * ## Why this exists alongside `priceMatches`
+ *
+ * `priceMatches` answers a question about IDENTITY: when nothing tells us WHICH bouquet the
+ * customer chose, the price is the only signal available, so a package that costs a different
+ * amount is presumed to be a different package and is refused.
+ *
+ * That is the right rule only while price is doing the identifying. Once an operator has mapped
+ * "our DStv Compact" to a specific VTpass `variation_code` — through the bill catalogue or the
+ * product map — identity is already settled, and insisting the two providers ALSO agree on the
+ * price blocks a vend we know to be the correct product. The two catalogues genuinely disagree
+ * (measured 2026-09-07: 9PSB prices DStv Compact at ₦19,000, VTpass at ₦7,900), so that
+ * insistence made cable unbuyable through the fallback.
+ *
+ * For a curated product the question that actually protects PulsePay is not "do the prices match"
+ * but "does what we collected cover what we are about to spend". That is this function.
+ *
+ *   collected ₦19,000, costs ₦7,900  → covered. Vend: the customer gets the bouquet they chose.
+ *   collected ₦7,900,  costs ₦19,000 → NOT covered. Refused: vending would drain our float by
+ *                                      ₦11,100 on every purchase, which is the loss this guards.
+ *
+ * The tolerance is reused so a rounding difference of a naira is not treated as a shortfall.
+ */
+export function coversCost(collected: number, packagePrice: number): boolean {
+  if (!Number.isFinite(packagePrice) || packagePrice <= 0) return false;
+  return collected + PRICE_TOLERANCE_NGN >= packagePrice;
+}
+
 export const vtpassPriceToleranceNgn = () => PRICE_TOLERANCE_NGN;
 
 // ── Customer verification (meter / smartcard) ────────────────────────────────
