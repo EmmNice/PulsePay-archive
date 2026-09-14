@@ -432,9 +432,12 @@ describe('the funding shortcut does not flash the detail screen first', () => {
      * it to go". The fix shows a spinner across that window instead of the wrong screen.
      */
     expect(DETAIL).toContain('resolvingFundIntent');
-    // Now covers `withdraw` as well: both are reached only from the Cards tab, so both would
-    // otherwise flash the detail screen before arriving at the form the customer asked for.
-    expect(DETAIL).toMatch(/useState\(moneyIntent !== null\)/);
+    /*
+     * Covers every intent the Cards tab can send, not just funding: withdraw, and the management
+     * rows (`transactions`, `card-controls`). All of them are reached ONLY from that tab, so any one
+     * of them left out would flash the detail screen before arriving where the customer asked to go.
+     */
+    expect(DETAIL).toMatch(/moneyIntent !== null \|\| viewIntent !== null/);
     expect(DETAIL).toContain('cardsQ.isLoading || resolvingFundIntent ?');
   });
 
@@ -445,8 +448,9 @@ describe('the funding shortcut does not flash the detail screen first', () => {
      * spinning forever.
      */
     const effect = DETAIL.slice(DETAIL.indexOf('fundIntentApplied.current = true'));
-    expect(effect.slice(0, 200)).toContain('setResolvingFundIntent(false)');
-    const guard = DETAIL.slice(DETAIL.indexOf('if (moneyIntent === null) return;'));
+    // Window widened as the effect grew to branch on the management intents as well as the money ones.
+    expect(effect.slice(0, 500)).toContain('setResolvingFundIntent(false)');
+    const guard = DETAIL.slice(DETAIL.indexOf('if (moneyIntent === null && viewIntent === null) return;'));
     expect(guard.slice(0, 120)).toContain('if (cardsQ.isLoading) return;');
   });
 });
