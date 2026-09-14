@@ -146,6 +146,9 @@ import { applyNameChangeNow, intendedNameFrom, mirrorWalletName } from "../nameC
 import {
   compareTiers,
   describeTierComparison,
+  describeTierOrder,
+  mayGrantTier3,
+  MIN_PROVIDER_TIER_FOR_TIER3,
   recordUpgradeRequest,
   refreshProviderTier,
 } from "../kyc/providerTier";
@@ -8573,6 +8576,44 @@ export async function registerRoutes(
       if (user.kycTier < 2) { res.status(400).json({ message: "Complete Tier 2 (NIN verification) first" }); return; }
       if (user.kycTier >= 3) { res.status(400).json({ message: "Already at Tier 3 (Premium)" }); return; }
 
+      /*
+       * ── Tier 3 is the step after tier 2, at the BANK as well as here ───────────
+       *
+       * `kycTier >= 2` above is our own record. It is now provider-backed for anyone upgraded since
+       * the locally-granted tier 2 was removed — but customers granted one before that still hold
+       * tier 2 here while the bank has them on tier 1, and letting them open a tier 3 application
+       * would have them photograph a document and wait on a review that cannot legitimately pass.
+       *
+       * Read from the STORED mirror rather than calling the bank. This is a customer-facing route
+       * and one provider round trip per attempt would add latency and a failure mode to a screen
+       * that has neither.
+       *
+       * Fails OPEN when the mirror has never been filled in: refusing on "nobody has checked yet"
+       * would block every customer on a wallet that simply has not been read. The approval gate is
+       * where this fails closed — it does a live read and refuses without proof — so the strict
+       * check still happens before anything is granted.
+       */
+      // Already scoped to the current provider and returns every column, mirror included.
+      const tier3Va = await storage.getVirtualAccount(userId);
+      if (tier3Va) {
+        const order = mayGrantTier3(
+          compareTiers({
+            ourTier: user.kycTier,
+            providerRaw: tier3Va.providerTier,
+            checkedAt: tier3Va.providerTierCheckedAt,
+          }),
+        );
+        if (!order.ok && order.code === "PROVIDER_BELOW_TIER_2") {
+          res.status(409).json({
+            code: "TIER_ORDER_NOT_MET",
+            message:
+              "Your Tier 2 upgrade is still being completed by our banking partner. " +
+              "Tier 3 becomes available once that finishes — we will let you know.",
+          });
+          return;
+        }
+      }
+
       const { address, city, state, documentType, documentUrl } = req.body;
       if (!address || !city || !state) { res.status(400).json({ message: "Address, city and state are required" }); return; }
 
@@ -9395,6 +9436,13 @@ export async function registerRoutes(
             checkedAt: tier.checkedAt,
             detail: describeTierComparison(tier),
             /*
+             * Whether tier 3 may be granted at all yet. Carried on the row so the review screen can
+             * say why Approve will refuse BEFORE the reviewer presses it — being told after the
+             * round trip is how an operator learns to reach for the override.
+             */
+            tier3Allowed: mayGrantTier3(tier).ok,
+            tier3Blocker: describeTierOrder(mayGrantTier3(tier)),
+            /*
              * Whether a real upgrade request was ever submitted for this customer, and for what.
              * Null here is the state every tier-3 customer was in: nobody had ever asked the
              * provider, and no field on the customer could reveal it.
@@ -9478,26 +9526,29 @@ export async function registerRoutes(
 
       if (action === "APPROVE") {
         /*
-         * ── What this approval does and does not do ────────────────────────────────
+         * ── TIERS ARE SEQUENTIAL ───────────────────────────────────────────────────
          *
-         * It raises PulsePay's OWN tier, and therefore our limits. It does NOT move the tier at
-         * the bank, and the bank's caps are what apply to money in the account.
+         * Tier 3 is the step above tier 2, not an alternative to it. The provider treats them the
+         * same way: one `wallet_upgrade` endpoint serves both, and a tier 3 request moves a tier-2
+         * wallet up rather than skipping a level.
          *
-         * That was true before and completely invisible: no code path has ever sent
-         * `wallet_upgrade` with `tier: "3"`, so for every tier-3 customer in production the bank
-         * had never been asked and still reported tier 1. Nothing compared the two, so nothing
-         * said so.
+         * This approval used to ignore that entirely. It raised `users.kyc_tier` to 3 on the
+         * strength of a proof of address alone, with nothing consulting the bank — and no code path
+         * has ever sent `wallet_upgrade` with `tier: "3"`, so the bank had never been asked for
+         * tier 3 either. The result in production was customers on tier 3 here while the bank had
+         * them on tier 1: they had not merely skipped a step, they had skipped the whole tier 2
+         * verification at the institution that actually holds the money, and the limits attached to
+         * tier 3 rested on evidence nobody checked.
          *
-         * It cannot be fixed by calling the provider from here. Their tier-3 request requires the
-         * full mandatory document set — customer photo, both sides of the ID, signature, utility
-         * bill — plus the proof of address. Only the proof of address is retained: the rest arrive
-         * from the client during the Tier 2 submission and are never stored, so there is nothing
-         * here to assemble a payload from. Manufacturing substitutes would be the same dishonesty
-         * this change removes.
+         * So the bank's tier is read live and the ordering is enforced. It fails closed — an
+         * unreadable tier blocks — because treating "we could not ask" as permission would turn a
+         * provider outage into a route for granting the highest tier we offer.
          *
-         * So the provider's tier is READ and recorded instead, and the gap is stated plainly in
-         * the audit entry and the response. An operator approving this can see exactly what they
-         * are and are not granting.
+         * What this approval still does NOT do is move the tier at the bank. Their tier 3 request
+         * needs the full mandatory document set (customer photo, both sides of the ID, signature,
+         * utility bill) plus the proof of address, and only the proof of address is retained — the
+         * rest arrive from the client during Tier 2 and are never stored. Tier 3 is applied for
+         * separately, and collecting those documents in that application is the remaining piece.
          */
         let providerComparison: Awaited<ReturnType<typeof refreshProviderTier>> | null = null;
         const approvalVa = await storage.getVirtualAccount(userId);
@@ -9510,6 +9561,64 @@ export async function registerRoutes(
               return raw === undefined || raw === null ? null : String(raw);
             },
           );
+        }
+
+        const order = mayGrantTier3(
+          providerComparison ??
+            compareTiers({ ourTier: user.kycTier, providerRaw: null, checkedAt: null }),
+        );
+        const orderOverridden = req.body?.overrideTierOrder === true;
+
+        if (!order.ok && !orderOverridden) {
+          /*
+           * The application is NOT rejected. The customer has done nothing wrong and their document
+           * is still valid — what is missing is tier 2 completing at the bank. So it stays
+           * PENDING_REVIEW and the same reviewer can approve it the moment the bank catches up.
+           */
+          await auditLog(req, "KYC_TIER3_BLOCKED_BY_ORDER", "user", userId, {
+            reviewedBy: adminId,
+            providerTier: order.providerTier,
+            providerTierState: providerComparison?.state ?? "unchecked",
+            code: order.code,
+          });
+          /*
+           * 409 rather than 400: the reviewer did nothing wrong either, and unlike a failed
+           * document check this WILL succeed once the bank acts. The distinction decides whether
+           * they are told to fix something or to wait.
+           */
+          res.status(409).json({
+            code: "TIER_ORDER_NOT_MET",
+            providerCode: order.code,
+            message: describeTierOrder(order),
+            providerTier: order.providerTier,
+            requiredProviderTier: MIN_PROVIDER_TIER_FOR_TIER3,
+            canOverride: true,
+          });
+          return;
+        }
+
+        if (!order.ok && orderOverridden) {
+          /*
+           * An override is a compliance operator asserting, against the evidence, that granting the
+           * third level is right while the second is unconfirmed at the bank. Without a recorded
+           * reason it cannot be told apart from a mis-click, and this is exactly the decision an
+           * audit asks about later.
+           */
+          if (!reason) {
+            res.status(400).json({
+              code: "OVERRIDE_NEEDS_REASON",
+              message:
+                "Overriding the tier order requires a reason explaining why tier 3 is correct while the bank has not confirmed tier 2.",
+            });
+            return;
+          }
+          await auditLog(req, "KYC_TIER3_ORDER_OVERRIDE", "user", userId, {
+            reviewedBy: adminId,
+            providerTier: order.providerTier,
+            providerTierState: providerComparison?.state ?? "unchecked",
+            code: order.code,
+            reason,
+          });
         }
 
         await db.update(users).set({
@@ -9530,6 +9639,12 @@ export async function registerRoutes(
           providerTier: providerComparison?.providerTier ?? null,
           providerTierState: providerComparison?.state ?? "unchecked",
           providerLimitsUnchanged: true,
+          /*
+           * Present on every entry rather than only when true, so "was the ordering respected"
+           * can be answered by reading one field instead of inferring it from an absence.
+           */
+          tierOrderRespected: order.ok,
+          ...(orderOverridden ? { tierOrderOverridden: true, overrideReason: reason } : {}),
         });
         console.log(`[KYC] Admin ${adminId} approved Tier 3 for user ${userId}`);
         // Send approval email (non-blocking)
@@ -9569,6 +9684,12 @@ export async function registerRoutes(
              * the reviewer's mental model is "I just upgraded this customer".
              */
             limitsUnchangedAtBank: true,
+            /*
+             * An out-of-order grant is reported back, not just recorded. The reviewer who forced it
+             * should see the consequence named in the same breath as the success.
+             */
+            tierOrderRespected: order.ok,
+            ...(orderOverridden ? { tierOrderOverridden: true } : {}),
           },
         });
       } else {

@@ -1145,13 +1145,26 @@ function KycReviewPanel({ pendingKyc, onRefresh, isSuperAdmin }: { pendingKyc: a
     setRejectReason("");
     setDocUrl(null);
     setTierInfo(null);
+    setOrderBlocked(null);
     if (u.kycDocPath) loadDoc(u.id);
   };
 
-  const handleReview = async (action: "APPROVE" | "REJECT") => {
+  /** Set when the server refuses an approval because the bank has not reached tier 2. */
+  const [orderBlocked, setOrderBlocked] = React.useState<any | null>(null);
+
+  const handleReview = async (action: "APPROVE" | "REJECT", overrideOrder = false) => {
     if (!selected) return;
     if (action === "REJECT" && !rejectReason.trim()) {
       toast({ title: "Rejection reason required", variant: "destructive" });
+      return;
+    }
+    if (overrideOrder && !rejectReason.trim()) {
+      toast({
+        title: "A reason is required to override",
+        description:
+          "Say why tier 3 is correct while the bank has not confirmed tier 2. It is recorded against you.",
+        variant: "destructive",
+      });
       return;
     }
     setReviewing(true);
@@ -1159,10 +1172,31 @@ function KycReviewPanel({ pendingKyc, onRefresh, isSuperAdmin }: { pendingKyc: a
       const r = await apiRequest("POST", "/api/admin/kyc/review", {
         userId: selected.id,
         action,
-        reason: action === "REJECT" ? rejectReason.trim() : undefined,
+        /*
+         * The reason field doubles as the override reason. An override without one is refused
+         * server-side, and a forced out-of-order grant is the decision an audit asks about later.
+         */
+        reason: action === "REJECT" || overrideOrder ? rejectReason.trim() : undefined,
+        ...(overrideOrder ? { overrideTierOrder: true } : {}),
       });
       const d = await r.json();
-      if (!r.ok) throw new Error(d.message);
+      if (!r.ok) {
+        /*
+         * The ordering refusal is not a failure the reviewer caused, and it is not permanent — it
+         * clears once the bank completes tier 2. So it is surfaced as its own state with the
+         * override offered from there, rather than as a generic error toast.
+         */
+        if (d?.code === "TIER_ORDER_NOT_MET") {
+          setOrderBlocked(d);
+          toast({
+            title: "Tier 2 is not complete at the bank",
+            description: d.message,
+            variant: "destructive",
+          });
+          return;
+        }
+        throw new Error(d.message);
+      }
       /*
        * On approval, say what did NOT change as well as what did. "Upgraded to Tier 3" alone reads
        * as though the account is a tier 3 account everywhere — but this raises OUR limits only,
@@ -1327,6 +1361,15 @@ function KycReviewPanel({ pendingKyc, onRefresh, isSuperAdmin }: { pendingKyc: a
                         </p>
                         <p className="mt-1 text-muted-foreground">{t.detail}</p>
                         {/*
+                          Stated BEFORE the reviewer presses Approve. Being refused after the round
+                          trip is how an operator learns to reach straight for the override.
+                        */}
+                        {t.tier3Allowed === false && (
+                          <p className="mt-1 font-semibold" data-testid={`tier3-blocked-${selected.id}`}>
+                            Tier 3 cannot be granted yet — {t.tier3Blocker}
+                          </p>
+                        )}
+                        {/*
                           Whether a real upgrade request was ever submitted. Null is the state every
                           tier-3 customer was in: nobody had asked the bank, and nothing on the
                           customer's record could reveal it.
@@ -1402,6 +1445,37 @@ function KycReviewPanel({ pendingKyc, onRefresh, isSuperAdmin }: { pendingKyc: a
                       </button>
                     )}
                   </div>
+
+                  {/*
+                    ── Approve refused because tier 2 is not complete at the bank ──────────
+                    The application stays PENDING_REVIEW and nothing was written: the customer has
+                    done nothing wrong and their document is still valid, so this is a wait rather
+                    than a rejection. The override lives here, directly under the reason it exists,
+                    and it reuses the note field below — which the server requires.
+                  */}
+                  {orderBlocked && (
+                    <div
+                      className="rounded-xl p-3 border bg-amber-50 dark:bg-amber-900/20 border-amber-200 dark:border-amber-800 space-y-2"
+                      data-testid="kyc-order-blocked"
+                    >
+                      <p className="text-xs font-bold text-foreground">Not approved — tiers are sequential</p>
+                      <p className="text-xs text-muted-foreground">{orderBlocked.message}</p>
+                      <p className="text-micro text-muted-foreground">
+                        Nothing was written. This application stays in the queue and can be approved
+                        once the bank completes Tier 2.
+                      </p>
+                      <Button
+                        variant="destructive"
+                        className="w-full rounded-xl h-9 font-semibold gap-2 text-xs"
+                        onClick={() => handleReview("APPROVE", true)}
+                        disabled={reviewing}
+                        data-testid="btn-kyc-override-order"
+                      >
+                        <AlertTriangle className="w-3.5 h-3.5" />
+                        Approve anyway — needs a reason, recorded against you
+                      </Button>
+                    </div>
+                  )}
 
                   {/* Approve / Reject actions */}
                   <div className="border-t border-border/50 pt-4 space-y-3">
