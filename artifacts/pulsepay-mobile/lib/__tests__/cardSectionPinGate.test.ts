@@ -432,7 +432,9 @@ describe('the funding shortcut does not flash the detail screen first', () => {
      * it to go". The fix shows a spinner across that window instead of the wrong screen.
      */
     expect(DETAIL).toContain('resolvingFundIntent');
-    expect(DETAIL).toMatch(/useState\(intent === 'fund'\)/);
+    // Now covers `withdraw` as well: both are reached only from the Cards tab, so both would
+    // otherwise flash the detail screen before arriving at the form the customer asked for.
+    expect(DETAIL).toMatch(/useState\(moneyIntent !== null\)/);
     expect(DETAIL).toContain('cardsQ.isLoading || resolvingFundIntent ?');
   });
 
@@ -444,7 +446,7 @@ describe('the funding shortcut does not flash the detail screen first', () => {
      */
     const effect = DETAIL.slice(DETAIL.indexOf('fundIntentApplied.current = true'));
     expect(effect.slice(0, 200)).toContain('setResolvingFundIntent(false)');
-    const guard = DETAIL.slice(DETAIL.indexOf("if (intent !== 'fund') return;"));
+    const guard = DETAIL.slice(DETAIL.indexOf('if (moneyIntent === null) return;'));
     expect(guard.slice(0, 120)).toContain('if (cardsQ.isLoading) return;');
   });
 });

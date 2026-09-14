@@ -171,6 +171,15 @@ function CardsScreen() {
     // The hero's floating pill said "New Card". It lives here now, and only here.
     { icon: 'plus', label: 'New Card', tint: colors.primary, onPress: () => router.push('/create-card') },
     { icon: 'arrow-down-left', label: 'Fund', tint: colors.credit, onPress: () => openTarget({ intent: 'fund' }) },
+    /*
+      Withdraw sits beside Fund because the detail screen no longer carries either.
+      
+      That screen exists to be READ — the number, the CVV, the billing address for a foreign
+      checkout — and money movement does not belong directly under a revealed PAN. Moving Fund out
+      without moving Withdraw with it would have left money on a card and no way to take it off, so
+      both are here and both arrive at the same forms through `intent`.
+    */
+    { icon: 'arrow-up-right', label: 'Withdraw', tint: colors.warning, onPress: () => openTarget({ intent: 'withdraw' }) },
     {
       icon: frozenByCustomer ? 'play-circle' : 'pause-circle',
       label: frozenByCustomer ? 'Unfreeze' : 'Freeze',

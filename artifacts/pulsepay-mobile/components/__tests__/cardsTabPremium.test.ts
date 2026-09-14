@@ -297,7 +297,29 @@ describe('4b: Fund / Freeze / Manage operate on the active card', () => {
   it('Fund is a shortcut to the funding form, not a fourth way to open the same screen', () => {
     expect(cardsTab).toMatch(/openTarget\(\{ intent: 'fund' \}\)/);
     expect(cardDetail).toMatch(/intent \?: string|intent\?: string/);
-    expect(cardDetail).toContain("intent !== 'fund'");
+    // Generalised to cover `withdraw` too — see the next case for why both are here now.
+    expect(cardDetail).toContain("intent === 'fund' || intent === 'withdraw'");
+  });
+
+  it('Withdraw is a shortcut on the same terms, because the detail screen no longer has one', () => {
+    /*
+     * The detail screen used to carry Fund and Withdraw directly beneath the revealed card number.
+     * That screen exists to be READ — the number, the CVV, the billing address for a foreign
+     * checkout — so money movement was moved off it.
+     *
+     * Withdraw had to move WITH Fund rather than after it: taking the button off the detail screen
+     * while leaving no other entry point would have left money sitting on a card with no way to
+     * take it off.
+     */
+    expect(cardsTab).toMatch(/openTarget\(\{ intent: 'withdraw' \}\)/);
+    expect(cardDetail).not.toMatch(/title="Fund"/);
+    expect(cardDetail).not.toMatch(/title="Withdraw"/);
+  });
+
+  it('a withdrawal shortcut is dropped for an empty card, not just an unusable one', () => {
+    // Opening the form for a card with no balance means typing an amount to be refused for
+    // something the screen already knew. Funding has no such condition.
+    expect(cardDetail).toContain("(moneyIntent === 'fund' || balance > 0)");
   });
 
   it('the shortcut waits for the card and is dropped if it cannot be funded', () => {
@@ -316,10 +338,13 @@ describe('4b: Fund / Freeze / Manage operate on the active card', () => {
      */
     const at = cardDetail.indexOf('fundIntentApplied');
     expect(at, 'no one-shot guard on the fund intent').toBeGreaterThan(-1);
-    const effect = cardDetail.slice(at, cardDetail.indexOf('}, [intent', at));
+    const effect = cardDetail.slice(at, cardDetail.indexOf('}, [moneyIntent', at));
     expect(effect).toContain('cardsQ.isLoading');
-    // Only a usable card opens the funding form.
-    expect(effect).toMatch(/if \(card && cardUsable\) setMode\('fund'\)/);
+    /*
+     * Only a usable card opens either form. The condition now also covers `withdraw`, which is
+     * additionally gated on a balance — see the case above.
+     */
+    expect(effect).toMatch(/if \(card && cardUsable && \(moneyIntent === 'fund' \|\| balance > 0\)\) setMode\(moneyIntent\)/);
     // One-shot: without it, closing the form back to `detail` is undone at once.
     expect(effect).toContain('fundIntentApplied.current = true');
     expect(cardDetail).not.toMatch(/useState<Mode>\(intent/);
