@@ -44,7 +44,64 @@ Rejected on `ikeja-electric` prepaid: `1111111111113`, `0123456789`, `1234567890
 attempt (transaction 186). No sandbox provider accepts it, so that purchase could never have
 succeeded on sandbox whatever our code did.
 
-## Primary provider (9PSB) — CORRECTED 2026-09-14: not a missing-test-data problem
+## Primary provider (9PSB) electricity — WORKS. Test meter `12345678910`
+
+Every disco validates. Verified 2026-09-14 against all eleven billers 9PSB publishes:
+
+```
+POST /vas/api/v1/billspayment/validate
+{"billerId":"BP-IKEJA","customerId":"12345678910","itemId":"VT01","amount":"1000"}
+  → 200 {"status":"success","message":"Validation successful",
+         "data":{"customerName":"Ciroma Chukwuma Adekunle","amount":"1000",
+                 "otherField":"Address: 012 Fake Cresent, Fake City, Fake State"}}
+```
+
+`BP-ABUJA`, `BP-EKO`, `BP-IKEJA`, `BP-IBADAN`, `BP-ENUGU`, `BP-PH`, `BP-JOS`, `BP-KADUNA`, `BP-KANO`,
+`BP-BENIN`, `BP-YOLA` — all eleven, `VT01` prepaid, all validate with this meter.
+
+It is a **simulator**, not the live disco: the same meter returns a different random name on each call
+("Mohammed Abiola", "Lolade Joshua", "Ciroma Adekunle"), and the address is literally
+`012 Fake Cresent, Fake City, Fake State`. So no real meter number is needed for UAT.
+
+### Two electricity biller families, and do not mix them
+
+9PSB publish the same discos twice, under two schemes with different item vocabularies:
+
+| family | example | itemIds | notes |
+|---|---|---|---|
+| `BP-*` | `BP-IKEJA` (IKEDC) | `VT01` PREPAID, `VT02` POSTPAID | what our catalogue maps, and what we send |
+| `CW-*` | `CW-01` (IKEDC) | `E01E` "Ikeja Prepaid", `E05E` Eko, `E07E` Abuja … | per-disco item codes |
+
+Both validate. Crossing them does not: `{"billerId":"BP-IKEJA","itemId":"E01E"}` →
+`400 "Invalid ItemId for Biller"`. Today's sandbox `GET /billspayment/billers/1` returns the `BP-*`
+family only, while the collection's saved response lists both — so treat the live
+`fields/{billerId}` response as authoritative for which itemIds a biller accepts, never the collection.
+
+### Consequence: electricity has a second provider again
+
+Electricity had been running on the fallback provider alone. That is exactly the single-provider
+fragility behind the 14 September outage, where two declines on a bad meter shunned the only provider
+that could vend and the next customer was refunded with `no eligible provider`.
+
+### This section was wrong twice before this. Both times for the same reason
+
+1. It first concluded **"9PSB has no electricity test data at all"** from the fact that every meter
+   returned `Invalid Account number`. The observation was true; the conclusion was not.
+2. When 9PSB said *"you don't need test credentials for electricity"*, it was corrected to
+   **"untested, and we need a real meter number"**. Also wrong.
+
+Both errors have one cause: **we only ever tried meter numbers borrowed from the FALLBACK provider's
+sandbox.** `1111111111111` exists in VTpass's mock and nowhere else. Nobody held 9PSB's VAS
+documentation, so nobody had their test meter, and a provider correctly rejecting a meter that does
+not exist was read first as missing test data and then as needing production data.
+
+The documentation existed. `docs/9psb-vas.postman.json` — 9PSB's "VAS API COLLECTION EXTERNAL",
+committed verbatim — carries a saved `SUCCESS - ELECTRICITY VALIDATION` example with the meter in it.
+
+**The lesson worth keeping: a provider rejecting our test fixture is not evidence about the provider.**
+Two separate wrong conclusions were published from one unexamined fixture.
+
+## Superseded: the original "no test data" reasoning
 
 This section previously concluded "no electricity or cable test data at all", on the evidence that
 every disco and every meter probed against `/billspayment/validate` answers
