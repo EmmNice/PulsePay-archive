@@ -39,7 +39,7 @@ import {
 } from "@workspace/db";
 
 import { db } from "../db.js";
-import { maskAccountNumber, maskEmail, maskPhone } from "../piiMask.js";
+import { maskAccountNumber, maskEmail } from "../piiMask.js";
 import { toSafeUser } from "../safeUser.js";
 import { customerFacingForTicket } from "../support/status.js";
 import { classifyQuery, type MatchReason } from "./customerLookupQuery.js";
@@ -207,7 +207,9 @@ export async function searchCustomers(query: string): Promise<CustomerMatch[]> {
     userId: r.id,
     name: [r.firstName, r.lastName].filter(Boolean).join(" ").trim() || null,
     email: r.email ? maskEmail(r.email) : null,
-    phone: maskPhone(r.phone),
+    // In full — see the note in piiMask.ts. A number an agent cannot read is a number they cannot
+    // confirm a top-up against, which is most of what this lookup is used for.
+    phone: r.phone ?? null,
     accountNumber: accountByUser.has(r.id) ? maskAccountNumber(accountByUser.get(r.id)!) : null,
     kycTier: r.kycTier ?? null,
     riskRating: (r as any).riskRating ?? null,
@@ -255,8 +257,11 @@ export async function buildCustomerProfile(userId: string): Promise<CustomerProf
   if (!userRow) return null;
 
   const safe = toSafeUser(userRow as any) as Record<string, unknown> & { id: string };
-  // Mask the contact fields on the safe user itself, so nothing downstream can read them raw.
-  if (typeof (safe as any).phone === "string") (safe as any).phone = maskPhone((safe as any).phone);
+  /*
+   * The email is masked; the phone is not. See the note in piiMask.ts for why the two differ — in
+   * short, a phone number is what the customer transacts WITH and an agent has to be able to read it
+   * back to confirm a top-up, whereas an email in bulk is a phishing list.
+   */
   if (typeof (safe as any).email === "string") (safe as any).email = maskEmail((safe as any).email as string);
 
   const [account] = await db
