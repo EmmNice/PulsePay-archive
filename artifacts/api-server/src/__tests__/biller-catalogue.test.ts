@@ -193,11 +193,36 @@ describe("mapping provider biller names to the ids the clients already use", () 
      * is what was broken. Any future abbreviation that overlaps an existing one fails here rather
      * than after somebody reorders the list.
      */
+    /*
+     * ── THESE ARE THE NAMES 9PSB ACTUALLY SENDS ──────────────────────────────
+     *
+     * Measured 2026-09-14: `GET /billspayment/billers/1` names every disco by ABBREVIATION —
+     * "IKEDC", "EKEDC", "IEDC", "AEDC", "EEDC", "PHED", "KEDCO", "BEDC", "JEDC", "KEDC", "YEDC".
+     *
+     * `["EKEDC", null]` used to sit in this list. That was recording the BUG rather than a
+     * guarantee: EKEDC is Eko Electricity Distribution Company, and returning null for it meant
+     * 9PSB's Eko biller was dropped from the catalogue on every refresh. Ikeja and Ibadan were
+     * dropped the same way, so the three biggest discos we sell could only be served by the fallback
+     * provider — which is what made electricity a single-provider product and the 14 September
+     * outage possible.
+     *
+     * The property this test exists for is untouched: no name may resolve to a DIFFERENT disco. Its
+     * generic form — no two patterns matching one name — is asserted in the next test, and passes.
+     */
     const abbreviations = [
-      ["IKEJA", "IKEJA"], ["EKEDC", null], ["EKO", "EKO"], ["AEDC", "AEDC"], ["PHED", "PHED"],
-      ["KEDCO", "KANO"], ["EEDC", "ENUGU"], ["IBEDC", "IBEDC"], ["BEDC", "BEDC"],
-      // 9PSB publishes these two; PulsePay does not sell them, so they resolve to nothing.
-      ["JEDC", null], ["KAEDCO", null],
+      ["IKEJA", "IKEJA"], ["IKEDC", "IKEJA"],
+      ["EKO", "EKO"], ["EKEDC", "EKO"],
+      ["AEDC", "AEDC"], ["PHED", "PHED"], ["KEDCO", "KANO"], ["EEDC", "ENUGU"],
+      ["IBEDC", "IBEDC"], ["IEDC", "IBEDC"],
+      ["BEDC", "BEDC"],
+      /*
+       * 9PSB publishes these; PulsePay does not sell them, so they resolve to nothing. Each is still
+       * NAMED in the map, so it starts working the day the disco is added to the shared DISCOS list.
+       *
+       * `KEDC` (Kaduna) against `KEDCO` (Kano) is the near-miss to keep an eye on: the trailing word
+       * boundary is the only thing separating them.
+       */
+      ["JEDC", null], ["KAEDCO", null], ["KEDC", null], ["YEDC", null],
     ] as const;
 
     for (const [name, expected] of abbreviations) {

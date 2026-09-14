@@ -145,3 +145,25 @@ writing was **₦1,994,979.25**, so it is not the constraint today. Check it bef
 `bank_controls` has `airtime_enabled`, `data_enabled`, `electricity_enabled`, `cable_enabled` all
 `true`, `vas_convenience_fee_enabled` `true`, and a ₦200 convenience fee configured for each cable
 provider and each disco. So a UAT purchase is charged the retail price plus ₦200, as a single debit.
+
+
+---
+
+## A note on `docs/9psb-vas.postman.json`
+
+It is 9PSB's export, committed for the endpoint shapes and the saved example payloads — including the
+electricity test meter that resolved this whole question.
+
+**It has been redacted.** Their export contained two bearer tokens and their own sandbox API key and
+secret in the saved AUTHENTICATE examples. Those are replaced with `{{apiKey}}` / `{{secretKey}}` and
+`<REDACTED-BEARER-TOKEN>`, matching how the live request in the same collection is already
+parameterised. Nothing documentary was lost.
+
+It was committed unredacted first, and `no-committed-credentials.test.ts` caught it on the next full
+run. Redaction does not undo that: **git history keeps the original, and history is what gets cloned.**
+The credentials are 9PSB's sandbox pair (`PK_TEST_…`) rather than ours, so the action is on them —
+9PSB should rotate that key, and it is on the open-questions list to tell them.
+
+The lesson for us is smaller and entirely ours: a third-party export is untrusted input, and the
+credential scan is part of the definition of done for committing one, not something to discover
+afterwards.
