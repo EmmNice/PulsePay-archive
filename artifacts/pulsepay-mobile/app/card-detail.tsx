@@ -1128,15 +1128,26 @@ function CardDetailScreen() {
    * effect must still resolve so the render can fall through to "Card not found." rather than
    * spin forever.
    */
-  const [resolvingFundIntent, setResolvingFundIntent] = useState(intent === 'fund');
+  /*
+   * Handles `withdraw` as well as `fund`, for the same reason and on the same terms.
+   *
+   * Both are now reached ONLY from the Cards tab's quick actions — the detail screen no longer
+   * carries money-movement buttons of its own. So `withdraw` needs the identical treatment or the
+   * quick action would land on the detail screen and leave the customer to find it themselves.
+   *
+   * A withdrawal additionally needs a balance: opening the form for an empty card means typing an
+   * amount to be refused for something the screen already knew.
+   */
+  const moneyIntent = intent === 'fund' || intent === 'withdraw' ? intent : null;
+  const [resolvingFundIntent, setResolvingFundIntent] = useState(moneyIntent !== null);
   useEffect(() => {
     if (fundIntentApplied.current) return;
-    if (intent !== 'fund') return;
+    if (moneyIntent === null) return;
     if (cardsQ.isLoading) return;
     fundIntentApplied.current = true;
-    if (card && cardUsable) setMode('fund');
+    if (card && cardUsable && (moneyIntent === 'fund' || balance > 0)) setMode(moneyIntent);
     setResolvingFundIntent(false);
-  }, [intent, cardsQ.isLoading, card, cardUsable]);
+  }, [moneyIntent, cardsQ.isLoading, card, cardUsable, balance]);
 
   /** Badge colours per state. Warning for a block, muted for an end state. */
   const stateTone = (() => {
@@ -1398,6 +1409,20 @@ function CardDetailScreen() {
                       was telling Verve holders their payments would fail without an address
                       in Wyoming.
                     */}
+                    {/*
+                      ── Why the address is a block and not a RevealRow ──────────────────
+                      
+                      `RevealRow` right-aligns its value and lets it wrap. That is right for a PAN or
+                      a reference, and wrong for an address: "1603 Capitol Avenue, Cheyenne, Wyoming,
+                      82001, US" broke into three ragged right-aligned lines, which is the scattered
+                      layout that was reported and the reason it was taken off the naira card.
+                      
+                      It is NOT removed here, because a dollar card needs it. A foreign checkout
+                      AVS-checks this address and declines when it does not match, and this screen is
+                      the only place the customer can find it — so deleting it would leave them
+                      unable to complete a payment with no way to discover why. The layout was the
+                      complaint; the layout is what changed.
+                    */}
                     {reveal.billingAddress && (
                       <>
                         <RevealRow
@@ -1405,6 +1430,7 @@ function CardDetailScreen() {
                           value={reveal.billingAddressLine}
                           copyValue={reveal.billingAddressLine}
                           copyable
+                          stacked
                         />
                         <RevealRow
                           label="Postal Code (ZIP)"
@@ -1475,30 +1501,21 @@ function CardDetailScreen() {
 
                 {card.status !== 'terminated' && (
                   <>
-                    <View style={styles.actionRow}>
-                      <Button
-                        title="Fund"
-                        style={styles.halfBtn}
-                        icon={<Feather name="arrow-down-left" size={15} color="#FFFFFF" />}
-                        onPress={() => { setActionError(''); setFundAmount(''); setMode('fund'); }}
-                        disabled={!cardUsable}
-                      />
-                      {/*
-                        Withdraw is now disabled for the same states as Fund, and for an
-                        empty card. It was enabled unconditionally — so a frozen card
-                        offered a Withdraw button that the server refuses with CARD_FROZEN,
-                        and an empty one offered a withdrawal that can only fail. Web
-                        already gated both.
-                      */}
-                      <Button
-                        title="Withdraw"
-                        variant="outline"
-                        style={styles.halfBtn}
-                        icon={<Feather name="arrow-up-right" size={15} color={colors.primary} />}
-                        onPress={() => { setActionError(''); setWithdrawAmount(''); setMode('withdraw'); }}
-                        disabled={!cardUsable || balance <= 0}
-                      />
-                    </View>
+                    {/*
+                      ── Fund and Withdraw are NOT on this screen ────────────────────────
+                      
+                      This screen is what a customer opens to READ their card — the number, the CVV,
+                      the expiry, the billing address for a foreign checkout. Putting money movement
+                      directly under the revealed PAN made the one screen that exists to be read
+                      aloud into the screen that also moves money, for both currencies.
+                      
+                      Both actions live on the Cards tab's quick actions instead, which is where
+                      "New Card" and "Freeze" already are, and both arrive back here through
+                      `intent` — so the flows themselves are untouched and nothing is stranded on a
+                      card. `intent=withdraw` was added alongside `intent=fund` for exactly that:
+                      removing the button without an entry point would have left money on a card
+                      with no way to take it off.
+                    */}
 
                     {/*
                       Only offer Unfreeze when the customer can actually lift it.
@@ -3153,11 +3170,21 @@ function RevealRow({
   value,
   copyValue,
   copyable = false,
+  stacked = false,
 }: {
   label: string;
   value?: string | null;
   copyValue?: string | null;
   copyable?: boolean;
+  /**
+   * Put the value BELOW the label, left-aligned, one line per comma-separated part.
+   *
+   * For the billing address. The default layout right-aligns a value and lets it wrap, which is
+   * correct for a PAN or a reference and wrong for an address — "1603 Capitol Avenue, Cheyenne,
+   * Wyoming, 82001, US" broke into three ragged right-aligned lines. That is the scattered layout
+   * that was reported, and the reason the address was taken off the naira card.
+   */
+  stacked?: boolean;
 }) {
   const colors = useColors();
   const [copied, setCopied] = useState(false);
@@ -3171,6 +3198,53 @@ function RevealRow({
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
   };
+
+  const copyButton =
+    copyable && toCopy ? (
+      /*
+       * `flexShrink: 0`, so the button is never the thing that gives way. It was half cut off in the
+       * report — and a copy affordance that cannot be pressed is worse than none, since the customer
+       * has already been told the value is copyable.
+       */
+      <TouchableOpacity
+        onPress={handleCopy}
+        hitSlop={12}
+        accessibilityRole="button"
+        accessibilityLabel={`Copy ${label}`}
+        style={styles.revealCopy}
+      >
+        <Feather name={copied ? 'check' : 'copy'} size={15} color={copied ? colors.success : colors.primary} />
+      </TouchableOpacity>
+    ) : null;
+
+  if (stacked) {
+    return (
+      <View style={[styles.revealStack, { borderBottomColor: colors.border }]}>
+        <View style={styles.revealStackHead}>
+          <Text style={[styles.revealLabel, { color: colors.mutedForeground }]}>{label}</Text>
+          {copyButton}
+        </View>
+        {/*
+          Split on the commas the server already joined on, so the client is not re-deriving an
+          address it does not own. Copying still yields the single line the server sent, because a
+          checkout form wants it on one line.
+        */}
+        {shown
+          .split(',')
+          .map((part) => part.trim())
+          .filter(Boolean)
+          .map((part, i) => (
+            <Text
+              key={`${i}-${part}`}
+              style={[styles.revealStackLine, { color: colors.foreground }]}
+              selectable
+            >
+              {part}
+            </Text>
+          ))}
+      </View>
+    );
+  }
 
   return (
     <View style={[styles.revealRow, { borderBottomColor: colors.border }]}>
@@ -3286,6 +3360,15 @@ const styles = StyleSheet.create({
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
   revealLabel: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13, flexShrink: 0 },
+  /* The stacked variant — label and copy button on one line, value on its own lines beneath. */
+  revealStack: { paddingVertical: 12, borderBottomWidth: StyleSheet.hairlineWidth, gap: 4 },
+  revealStackHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  revealStackLine: {
+    fontFamily: 'PlusJakartaSans_600SemiBold',
+    fontSize: 14.5,
+    lineHeight: 20,
+    textAlign: 'left',
+  },
   revealValueWrap: {
     flex: 1,
     minWidth: 0,
