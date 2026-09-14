@@ -59,5 +59,9 @@ if [ -z "${LEDGER_TEST_DATABASE_URL:-}" ]; then
   done
 fi
 
-echo "--> target: ${LEDGER_TEST_DATABASE_URL%%\?*}"
+# Host and database only. This printed `${LEDGER_TEST_DATABASE_URL%%\?*}`, which strips the
+# query string but KEEPS `user:password@` — so running this in CI put a database password in
+# the job log. The userinfo is removed as well now.
+target="${LEDGER_TEST_DATABASE_URL%%\?*}"
+echo "--> target: $(printf '%s' "$target" | sed -E 's#^([a-zA-Z]+://)[^/@]*@#\1#')"
 node scripts/ledger-adversarial.cjs

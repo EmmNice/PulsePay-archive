@@ -69,10 +69,18 @@ describe("decimalPlacesOf", () => {
     expect(decimalPlacesOf("")).toBe(0);
   });
 
-  it("does not throw on exponent notation", () => {
-    // No literal decimal part to inspect; the caller's range checks handle it.
-    expect(decimalPlacesOf(1e-7)).toBe(0);
-    expect(decimalPlacesOf("1E5")).toBe(0);
+  it("expands exponent notation instead of waving it through", () => {
+    /*
+     * This used to assert 0 for both, on the reasoning that there is no literal decimal
+     * part to inspect and "the caller's range checks handle it". Both callers are the two
+     * transfer precision gates, and their only range check is a LOWER bound — so nothing
+     * handled it, and "1004.999e0" passed the gate and was debited as ₦1005.00: more than
+     * the customer submitted. The exponent is applied to the mantissa's fraction now.
+     */
+    expect(decimalPlacesOf(1e-7)).toBe(7); // 0.0000001 — sub-kobo, must be refused
+    expect(decimalPlacesOf("1E5")).toBe(0); // 100000 — a whole number, still 0
+    expect(decimalPlacesOf("1.2e3")).toBe(0); // 1200
+    expect(decimalPlacesOf("1004.999e0")).toBe(3); // the bypass that prompted this
   });
 
   it("does not throw on non-numeric input", () => {

@@ -113,9 +113,34 @@ export function toKobo(value: number | string): number {
 export function decimalPlacesOf(value: unknown): number {
   if (value === null || value === undefined) return 0;
   const raw = String(value).trim();
-  // Exponent form ("1e-7") has no literal decimal part to inspect; treat as 0
-  // and let the caller's range checks handle it.
-  if (!raw.includes(".") || /e/i.test(raw)) return 0;
+  if (raw === "") return 0;
+
+  /*
+   * Exponent form is EXPANDED rather than waved through.
+   *
+   * This used to `return 0` for anything containing `e`, on the reasoning that there is no
+   * literal decimal part to inspect and "the caller's range checks handle it". Both callers
+   * are the transfer precision gates, and their only range check is a LOWER bound
+   * (`amount >= MINIMUM_TRANSFER_NGN`) — so nothing handled it. `"1004.999e0"` reported 0
+   * places, passed the gate, and was written as `parsed.toFixed(2)` = ₦1005.00: the customer
+   * debited MORE than the figure they submitted, which is the exact harm this function
+   * exists to refuse. Measured on 2026-09-14; see ledger-adversarial-gaps.test.ts.
+   *
+   * The true number of decimal places of `<mantissa>e<exp>` is the mantissa's fractional
+   * length minus the exponent, floored at zero: "1.2e3" is 1200 (0 places), "1e-7" is
+   * 0.0000001 (7 places, sub-kobo, must be refused).
+   */
+  const exponential = /^[+-]?(\d*)(?:\.(\d*))?[eE]([+-]?\d+)$/.exec(raw);
+  if (exponential) {
+    // A malformed exponent string is not this function's problem to report — callers
+    // validate finiteness separately, and this must never be the thing that throws.
+    if (!Number.isFinite(Number(raw))) return 0;
+    const fraction = (exponential[2] ?? "").replace(/0+$/, "");
+    const places = fraction.length - Number(exponential[3]);
+    return places > 0 ? places : 0;
+  }
+
+  if (!raw.includes(".")) return 0;
   const fraction = raw.slice(raw.indexOf(".") + 1).replace(/0+$/, "");
   return fraction.length;
 }
