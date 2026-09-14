@@ -48,10 +48,18 @@ describe("the general assistant has exactly one HTTP entry point", () => {
 
   const callers = productionSources().filter((rel) => CALLER.test(read(rel)));
 
-  it("is reached from support/routes.ts and nowhere else", () => {
-    // If this fails with an extra file, the question to answer is not "how do I make the
-    // test pass" but "does that new route consult the knowledge base" — see below.
-    expect(callers).toEqual(["support/routes.ts"]);
+  it("is reached from one shared helper and nowhere else", () => {
+    /*
+     * If this fails with an extra file, the question to answer is not "how do I make the
+     * test pass" but "does that new route consult the knowledge base" — see below.
+     *
+     * It used to be `support/routes.ts`, the single route that existed. The live-chat work added a
+     * second HTTP entry point — the session message endpoint — so the call moved into a shared
+     * `assistantReply` helper that both go through. That is a stronger position than the one this
+     * assertion started from: a new route cannot skip the corpus by forgetting to look it up,
+     * because it does not talk to the model directly at all.
+     */
+    expect(callers).toEqual(["support/liveChat/assistant.ts"]);
   });
 
   it("consults the knowledge base wherever it is reached", () => {

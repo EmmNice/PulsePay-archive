@@ -9,12 +9,14 @@ import {
   FlaskConical,
   Hand,
   Loader2,
+  MessageSquare,
   Plus,
   Search,
   Trash2,
   UserSearch,
 } from "lucide-react";
 
+import { SupportLiveChat } from "./SupportLiveChat";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -43,7 +45,7 @@ import { accountStanding } from "@/lib/accountTier";
  *  - LOOKUP    — type the one identifier a customer always knows, their account number.
  */
 
-type Panel = "queue" | "training" | "lookup";
+type Panel = "live" | "queue" | "training" | "lookup";
 
 const HANDOFF_TONE: Record<string, "info" | "warning" | "success" | "muted" | "destructive"> = {
   WAITING: "warning",
@@ -120,7 +122,24 @@ export function SupportAiCentre({ adminUserId }: { adminUserId: string }) {
   });
   const waiting = queue?.counts?.WAITING ?? 0;
 
+  /*
+   * The live queue's own count, for the tab badge. Polled here as well as inside the panel so an
+   * agent sitting on another tab still sees somebody arrive — that is the whole point of a badge.
+   */
+  const { data: liveQueue } = useQuery<{ counts: Record<string, number> }>({
+    queryKey: ["/api/admin/support/live", "counts"],
+    queryFn: async () => (await apiRequest("GET", "/api/admin/support/live")).json(),
+    refetchInterval: 15_000,
+  });
+  const liveWaiting = liveQueue?.counts?.WAITING_AGENT ?? 0;
+
   const PANELS: { key: Panel; label: string; icon: any; count?: number }[] = [
+    /*
+     * Live chat first, because it is the only panel where somebody is waiting in real time. The
+     * handoff queue beside it is the older out-of-band flow: a request to be contacted, not a
+     * conversation.
+     */
+    { key: "live", label: "Live chat", icon: MessageSquare, count: liveWaiting || undefined },
     { key: "queue", label: "Handoff queue", icon: Hand, count: waiting || undefined },
     { key: "training", label: "Train the assistant", icon: BookOpen },
     { key: "lookup", label: "Account lookup", icon: UserSearch },
@@ -168,6 +187,7 @@ export function SupportAiCentre({ adminUserId }: { adminUserId: string }) {
         })}
       </div>
 
+      {panel === "live" && <SupportLiveChat adminUserId={adminUserId} />}
       {panel === "queue" && <HandoffQueue adminUserId={adminUserId} />}
       {panel === "training" && <KbTraining />}
       {panel === "lookup" && <AccountLookup />}

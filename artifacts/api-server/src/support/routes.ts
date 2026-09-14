@@ -9,7 +9,10 @@ import { isPublicReference, transferProviderReference } from "../transfers/publi
 import { activeEmailProviderName, inboundEmailEnabled } from "../email/send.js";
 import { activeEmailProvider } from "../email/registry.js";
 import { TicketService, type Actor } from "./TicketService.js";
-import * as chatMemory from "./chatMemory.js";
+import { registerLiveChatRoutes } from "./liveChat/routes.js";
+import { assistantReply } from "./liveChat/assistant.js";
+import { publishStatus } from "./liveChat/hub.js";
+import * as liveChat from "./liveChat/store.js";
 import { normaliseTicketReference } from "./reference.js";
 import {
   formatCustomerTransactionReference,
@@ -49,6 +52,14 @@ import { registerSupportAiRoutes } from "./aiCentreRoutes.js";
 interface Deps {
   isAuthenticated: RequestHandler;
   isAdminMiddleware: RequestHandler;
+  /**
+   * The Support Admin gate, for the live chat agent endpoints.
+   *
+   * Passed in rather than rebuilt here, for the same reason every other gate is: a second
+   * implementation of an authorization check is the shape of bug `requireAdminRole` was consolidated
+   * to prevent.
+   */
+  isSupportAdmin: RequestHandler;
   checkSuspension: RequestHandler;
   getUserId: (req: any) => string;
   /** Matches the auditLog helper in routes.ts: (req, action, targetType, targetId, details). */
@@ -221,7 +232,8 @@ function actorFromUser(user: any, fallbackName = "Customer"): Actor {
 }
 
 export function registerSupportRoutes(app: Express, deps: Deps): void {
-  const { isAuthenticated, isAdminMiddleware, checkSuspension, getUserId, auditLog } = deps;
+  const { isAuthenticated, isAdminMiddleware, isSupportAdmin, checkSuspension, getUserId, auditLog } =
+    deps;
 
   /*
    * The AI support centre — the trainable answer corpus and the human-handoff queue — is
@@ -232,6 +244,17 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
    * assistant is a conversation that can hand you to a person. See support/aiCentreRoutes.ts.
    */
   registerSupportAiRoutes(app, { isAuthenticated, isAdminMiddleware, getUserId });
+
+  /*
+   * The live conversation: sessions a customer can come back to, and a human who takes over inside
+   * the same thread.
+   *
+   * Separate from the case routes above and from the knowledge base beside them, because it is a
+   * third thing again: a CASE is a record you follow, the KB is what the assistant knows, and this
+   * is a conversation. Conflating the first and the third is what produced a live chat that told the
+   * customer to reply to an email.
+   */
+  registerLiveChatRoutes(app, { isAuthenticated, isSupportAdmin, getUserId, auditLog });
 
   /** Resolve a ticket the caller owns, or answer for us. */
   async function loadOwnTicket(req: any, res: any) {
@@ -342,13 +365,28 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
 
   // ── PulseAssist support chat ─────────────────────────────────────────────
   /**
-   * Pre-ticket AI chat. The customer talks to PulseAssist before filing a case.
-   * If the assistant decides it cannot resolve the issue it appends [HANDOVER],
-   * and we automatically create a ticket and escalate to a human agent.
+   * The original chat endpoint, now a thin front door onto a live-chat SESSION.
+   *
+   * ## Why it still exists
+   *
+   * Installed apps call it. An endpoint that customers' phones are pointed at cannot be replaced by
+   * deleting it, so it now does exactly what the session endpoints do — same store, same thread, same
+   * agent queue — and an app that has not been updated keeps working, just without live delivery.
+   *
+   * ## What changed inside it
+   *
+   * It no longer creates a CASE. A [HANDOVER] used to raise a `PP-` ticket and escalate it, which is
+   * how asking to speak to somebody produced an email telling the customer to reply to that email to
+   * continue a live conversation. Now it moves the session into the agent queue, in place, and a
+   * person joins the thread the customer is already looking at. Cases are still created by the
+   * raise-a-case flow, and only by it.
+   *
+   * `history` in the request body is now IGNORED. The server holds the conversation, so a
+   * client-supplied copy is at best redundant and at worst a caller telling us what we said.
    */
   app.post("/api/support/chat", isAuthenticated, supportChatLimiter, async (req: any, res) => {
     try {
-      const { message, history } = req.body ?? {};
+      const { message } = req.body ?? {};
       if (!message?.trim()) {
         res.status(400).json({ message: "Message required" });
         return;
@@ -361,11 +399,7 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
         return;
       }
 
-      // Cap history to 20 entries to bound request payload size and AI token cost.
-      const clientHistory: Array<{ role?: string; text?: string }> = Array.isArray(history)
-        ? history.slice(-20)
-        : [];
-
+      const text = String(message).trim();
       const userId = getUserId(req);
       const [user] = await db.select().from(users).where(eq(users.id, userId));
       if (!user) {
@@ -373,157 +407,74 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
         return;
       }
 
-      // Build context identical to /api/ai/chat
-      const tierNames: Record<number, string> = {
-        0: "Unverified",
-        1: "Tier 1 (BVN verified)",
-        2: "Tier 2 — Pro (Full KYC)",
-        3: "Tier 3 — Premium",
-      };
-      /*
-       * Grant-aware, so the assistant does not tell an approved Ultimate customer they are on the
-       * standard tier. Without this the KYC line read "Tier 3 — Premium" for a customer with a
-       * ₦5,000,000 grant, and the assistant would then "explain" the ₦2,000,000 tier limit to
-       * someone who does not have it. `premiumVipGrantFrom` reads the grant off the full user row
-       * this route already loaded.
-       */
-      const isPremiumVip = premiumVipGrantFrom(user) !== null;
-      const kycLine = isPremiumVip
-        ? "Ultimate (Tier 3 with compliance-approved raised limits — up to ₦5,000,000 daily)"
-        : (tierNames[(user as any).kycTier ?? 0] ?? "Unverified");
-      const context = [
-        `User: ${user.firstName || "User"}`,
-        `KYC: ${kycLine}`,
-        `BVN verified: ${(user as any).bvnVerified ? "Yes" : "No"}`,
-        `NIN verified: ${(user as any).ninVerified ? "Yes" : "No"}`,
-      ].join(" | ");
+      const session = await liveChat.openSessionFor(userId);
+      await liveChat.appendMessage({ sessionId: session.id, author: "customer", text });
 
       /*
-       * Curated answers first, so support's own wording outranks the built-in documentation.
-       *
-       * Before this, the assistant's entire knowledge was a template literal compiled into the
-       * bundle: correcting a wrong fee or a moved step meant a code deploy, so the only people
-       * who find out which answers are wrong had no way to fix one. Never throws — a corpus
-       * that cannot be read degrades to the built-in knowledge, which is what it had before.
+       * A person already has this conversation, so the assistant stays out of it. Answering here
+       * would have the assistant talking over an agent in the same thread.
        */
-      /*
-       * ── THE SERVER'S COPY WINS ────────────────────────────────────────────
-       *
-       * Passing the client's history to the model fixed the assistant answering with no context,
-       * but only for as long as the client still HELD a history. The chat thread was React state:
-       * navigating away and back, or reloading the app, produced an empty history and the assistant
-       * started the conversation over — which is exactly what it appeared to do again after the
-       * first fix, because nothing had been persisted.
-       *
-       * The client's copy stays as the fallback for the one case the server cannot cover: turns that
-       * happened before this table existed, or a memory read that failed. It is not preferred, since
-       * it is also the copy a caller could fabricate.
-       */
-      const storedHistory = await chatMemory.recentTurns(userId);
-      const effectiveHistory = storedHistory.length > 0 ? storedHistory : clientHistory;
-
-      const curated = await findCuratedAnswers(String(message).trim());
-
-      /*
-       * The conversation, not just the newest sentence.
-       *
-       * The history used to be built here and then read by nothing except the handover ticket
-       * description below — so the transcript was considered good enough to hand to a human agent,
-       * while the model three lines earlier was asked to answer with no memory at all. It re-asked
-       * questions the customer had answered, and told one "this is the start of our conversation on
-       * my end" after five exchanges.
-       */
-      const result = await AIService.askGeneralAssistant({
-        message: String(message).trim(),
-        context,
-        isAuthenticated: true,
-        curatedAnswers: curated.text,
-        history: effectiveHistory,
-      });
-
-      // Analytics only, and only once the model actually answered: an entry that fed a failed
-      // reply was not "served". Fire-and-forget by design.
-      if (!result.degraded) recordCuratedUse(curated.selected);
-
-      // Detect [HANDOVER] signal (pattern from AIService.assistWithTicket)
-      const handover = /\[HANDOVER\]\s*$/i.test(result.reply);
-      const cleanReply = result.reply.replace(/\[HANDOVER\]\s*$/i, "").trim();
-
-      /*
-       * Remembered before the response is written, and only when a model actually answered.
-       * Storing a degraded "support is unavailable" line would teach the next turn that the
-       * assistant had said something it did not.
-       */
-      if (!result.degraded) {
-        await chatMemory.appendTurns(userId, [
-          { role: "user", text: String(message).trim() },
-          { role: "assistant", text: cleanReply },
-        ]);
-      }
-
-      if (handover) {
-        /*
-         * The agent reads the same history the model was given.
-         *
-         * Built from `effectiveHistory` rather than the client's copy, so the transcript an agent
-         * picks up is the server's record. When they diverge — a reinstalled app, a fabricated
-         * payload — the stored turns are the ones that actually happened.
-         */
-        const historyLines = effectiveHistory.length > 0
-          ? effectiveHistory
-              .slice(-10)
-              .map((h) =>
-                `${h.role === "user" ? "Customer" : "PulsePay Support"}: ${h.text ?? ""}`,
-              )
-              .join("\n")
-          : "";
-        const description = historyLines
-          ? `${historyLines}\nCustomer: ${String(message).trim()}\nPulsePay Support: ${cleanReply}`
-          : `Customer: ${String(message).trim()}\nPulsePay Support: ${cleanReply}`;
-
-        const actor = actorFromUser(user);
-        /*
-         * Category defaults to "general/question" intentionally. The AI has already
-         * determined this needs human help via [HANDOVER], but extracting a structured
-         * category from freeform conversation would be unreliable and add latency
-         * (another AI call). The ticket subject ("Escalated from PulseAssist chat")
-         * plus the full conversation in the description give the human agent enough
-         * context to triage without a pre-assigned category. This is a known
-         * simplification; if triage becomes a bottleneck we can add category
-         * extraction as a follow-up.
-         */
-        const ticket = await TicketService.create(
-          {
-            userId,
-            source: "app",
-            category: "general",
-            issueType: "question",
-            subject: "Escalated from support chat",
-            description,
-          },
-          actor,
-        );
-
-        if (ticket) {
-          await TicketService.escalate(
-            ticket.id,
-            { type: "ai", name: "PulsePay Support" },
-            "Support chat determined this issue requires human assistance",
-          );
-        }
-
+      if (session.status !== "AI") {
         res.json({
-          reply: cleanReply,
+          reply: null,
           handover: true,
-          ticketReference: ticket?.reference ?? null,
+          withAgent: true,
+          sessionId: session.id,
+          sessionStatus: session.status,
         });
         return;
       }
 
+      /*
+       * History comes from the store, and the customer's new message is dropped from the tail because
+       * it is passed separately as `message`.
+       */
+      const thread = await liveChat.messagesSince(session.id, 0);
+      const history = thread
+        .filter((m) => m.author === "customer" || m.author === "assistant")
+        .slice(-13, -1)
+        .map((m) => ({
+          role: m.author === "customer" ? ("user" as const) : ("assistant" as const),
+          text: m.text,
+        }));
+
+      const outcome = await assistantReply({ user, message: text, history });
+
+      /*
+       * A degraded reply reaches the customer but is never stored: keeping it would teach the next
+       * turn that the assistant had said something it did not.
+       */
+      if (!outcome.degraded) {
+        await liveChat.appendMessage({
+          sessionId: session.id,
+          author: "assistant",
+          text: outcome.reply,
+          authorName: "PulsePay Support",
+        });
+      }
+
+      let status = session.status as string;
+      if (outcome.handover) {
+        const waiting = await liveChat.requestAgent(session.id);
+        status = waiting?.status ?? status;
+        await liveChat.appendMessage({
+          sessionId: session.id,
+          author: "system",
+          text: "You're being connected to a member of our team. They'll join this chat shortly.",
+        });
+        await publishStatus(session.id);
+      }
+
       res.json({
-        reply: cleanReply,
-        handover: false,
-        ...(result.degraded ? { degraded: true } : {}),
+        reply: outcome.reply,
+        handover: outcome.handover,
+        sessionId: session.id,
+        sessionStatus: status,
+        /*
+         * `ticketReference` is deliberately absent now. There is no case for a chat, and returning a
+         * reference would put one back on the customer's screen.
+         */
+        ...(outcome.degraded ? { degraded: true } : {}),
       });
     } catch (e: any) {
       console.error("[Support Chat] Error:", e?.message);
