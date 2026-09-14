@@ -59,7 +59,7 @@
                 "header": [],
                 "body": {
                   "mode": "raw",
-                  "raw": "{\r\n    \"username\": \"PK_TEST_2Aufw49wci\",\r\n    \"password\": \"EdQDUBMrf4pekY4dXkq2Ki8WSHJ9BM0z\"\r\n}",
+                  "raw": "{\r\n    \"username\": \"{{apiKey}}\",\r\n    \"password\": \"{{secretKey}}\"\r\n}",
                   "options": {
                     "raw": {
                       "language": "json"
@@ -126,7 +126,7 @@
                 }
               ],
               "cookie": [],
-              "body": "{\n    \"status\": \"success\",\n    \"responseCode\": \"200\",\n    \"message\": \"Authentication Successful\",\n    \"data\": {\n        \"accessToken\": \"eyJ0eXAiOiJKV1QiLCJrZXlJZCI6InZhc19qd3QiLCJhbGciOiJIUzUxMiJ9.eyJjbGllbnRJZCI6IlBLX1RFU1RfMkF1Znc0OXdjaSIsImFjY291bnRObyI6IjEwMTgwMDA2IiwiYXV0aG9yaXRpZXMiOlsiQklMTFNfUEFZTUVOVCIsIlRPUF9VUCJdLCJzdWIiOiJWQVNfVEVTVCIsImlzcyI6Ijlwc2IuY29tLm5nIiwiaWF0IjoxNjgwMDEwNjIyLCJqdGkiOiIyMzMzZWQ2MS02OTEyLTRkMzItYjVjZi1jYTkzNjFhZGJjY2IiLCJleHAiOjE2ODAwMTc4MjJ9.h9kb-ii-RZ-p9TjCbfhna8hAMbAfFTufCOhsu9Peh6MrZ28a2UuTr3vuHCDNYu0FPxqPlhLP0kFOo-1rCYB4eQ\",\n        \"expiresIn\": 7200000\n    }\n}"
+              "body": "{\n    \"status\": \"success\",\n    \"responseCode\": \"200\",\n    \"message\": \"Authentication Successful\",\n    \"data\": {\n        \"accessToken\": \"<REDACTED-BEARER-TOKEN>\",\n        \"expiresIn\": 7200000\n    }\n}"
             },
             {
               "name": "INVALID CREDENTIAL",
@@ -135,7 +135,7 @@
                 "header": [],
                 "body": {
                   "mode": "raw",
-                  "raw": "{\r\n    \"username\": \"PK_TEST_2Aufw49wi\",\r\n    \"password\": \"EdQDUBMrf4pekY4dXkq2Ki8WSHJ9BM0z\"\r\n}",
+                  "raw": "{\r\n    \"username\": \"{{apiKey}}\",\r\n    \"password\": \"{{secretKey}}\"\r\n}",
                   "options": {
                     "raw": {
                       "language": "json"
@@ -2430,7 +2430,7 @@
     },
     {
       "key": "token",
-      "value": "eyJ0eXAiOiJKV1QiLCJrZXlJZCI6InZhc19qd3QiLCJhbGciOiJIUzUxMiJ9.eyJhdXRob3JpdGllcyI6WyJCSUxMU19QQVlNRU5UIiwiVE9QX1VQIl0sInN1YiI6IkNVUlJFWCIsImlzcyI6Ijlwc2IuY29tLm5nIiwiaWF0IjoxNzAxMDI3ODk2LCJqdGkiOiJkMGFlMjZjOS1iOWRkLTQ1ZDgtYjQyYi03ZTQxMTE4MDQ1ZTUiLCJleHAiOjE3MDEwMzUwOTZ9.AJo95WeI65_HsnPWV-fdGZPZlYBMV1I0hbhMeMDR1kOLH4lrqj0Jy6wrp-uOYLcLMXtoRV8yFbVQcQ8Ek1e_VA",
+      "value": "<REDACTED-BEARER-TOKEN>",
       "type": "string"
     }
   ]

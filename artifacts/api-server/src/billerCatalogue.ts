@@ -256,14 +256,42 @@ export function clientBillerId(kind: CatalogueKind, providerName: string): strin
    *
    * The full names need no bounding: "abuja", "benin", "ibadan" are not substrings of each other.
    */
+  /*
+   * ── EVERY NAME 9PSB ACTUALLY SENDS, INCLUDING THE ABBREVIATED ONES ────────
+   *
+   * Measured 2026-09-14 against their live sandbox. `GET /billspayment/billers/1` returns eleven
+   * electricity billers, and it names them by ABBREVIATION, not by city:
+   *
+   *   BP-IKEJA  "IKEDC"    BP-EKO    "EKEDC"   BP-IBADAN "IEDC"    BP-KADUNA "KEDC"
+   *   BP-ABUJA  "AEDC"     BP-ENUGU  "EEDC"    BP-PH     "PHED"    BP-KANO   "KEDCO"
+   *   BP-BENIN  "BEDC"     BP-JOS    "JEDC"    BP-YOLA   "YEDC"
+   *
+   * `/ikeja/` does not match "IKEDC". Neither did `/\beko\b/` match "EKEDC", nor `/\bibedc\b/`
+   * match "IEDC". So the three biggest discos we sell were DROPPED from 9PSB's catalogue on every
+   * refresh, and because a dropped biller is indistinguishable from a provider that does not carry
+   * the product, electricity for Ikeja, Eko and Ibadan could only ever be served by the fallback.
+   *
+   * That is what made electricity a single-provider product, which is what made the 14 September
+   * outage possible: two declines shunned the only provider that could vend, and the next customer
+   * was refunded with "no eligible provider". It also wasted weeks on the belief that 9PSB had no
+   * electricity test data — their sandbox vends Ikeja perfectly, prepaid and postpaid, with a token.
+   *
+   * Every pattern below is bounded, and `disco name collisions` in biller-catalogue.test.ts asserts
+   * no provider name resolves to two ids. Two near-misses worth knowing about when editing:
+   *   • `\bkedc\b` (Kaduna) must NOT match "KEDCO" (Kano). The trailing \b stops it, because "o" is
+   *     a word character.
+   *   • `\biedc\b` (Ibadan) must NOT match inside "IKEDC" or "BEDC". It does not — "iedc" is not a
+   *     substring of either — but this is exactly the shape of the AEDC/Kaduna collision this list
+   *     already carries a warning about.
+   */
   const map: Array<[RegExp, string]> = [
-    [/ikeja/, "IKEJA"],
-    [/\beko\b/, "EKO"],
+    [/ikeja|\bikedc\b/, "IKEJA"],
+    [/\beko\b|\bekedc\b/, "EKO"],
     [/abuja|\baedc\b/, "AEDC"],
     [/port\s?harcourt|\bphed\b/, "PHED"],
     [/kano|\bkedco\b/, "KANO"],
     [/enugu|\beedc\b/, "ENUGU"],
-    [/ibadan|\bibedc\b/, "IBEDC"],
+    [/ibadan|\bibedc\b|\biedc\b/, "IBEDC"],
     [/benin|\bbedc\b/, "BEDC"],
     /*
      * Jos and Kaduna: 9PSB publishes them and PulsePay does not sell them.
@@ -281,7 +309,14 @@ export function clientBillerId(kind: CatalogueKind, providerName: string): strin
      * distributor from the list and be told it was invalid.
      */
     [/\bjos\b|\bjedc\b/, "JOS"],
-    [/kaduna|\bkaedco\b/, "KADUNA"],
+    [/kaduna|\bkaedco\b|\bkedc\b/, "KADUNA"],
+    /*
+     * Yola, same treatment: 9PSB publishes "YEDC" and PulsePay does not sell it, so `isSellableDisco`
+     * drops it. Named anyway, so the day it is added to the shared DISCOS list it resolves with no
+     * edit here — and so that a future reader does not have to re-measure their biller list to find
+     * out what the eleventh name was.
+     */
+    [/yola|\byedc\b/, "YOLA"],
   ];
   for (const [pattern, id] of map) if (pattern.test(n)) return isSellableDisco(id) ? id : null;
   return null;
