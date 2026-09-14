@@ -683,10 +683,84 @@ describe("the admin queue and the verification outcome", () => {
     expect(branch).toContain("return;");
   });
 
-  it("checks `verified` before the effective-time branch, not after", () => {
-    expect(queue.indexOf("_result?.verified === false")).toBeLessThan(
-      queue.indexOf("_result?.nameChangeEffectiveAt"),
-    );
+  it("checks `verified` before any success branch, not after", () => {
+    /*
+     * The ordering is the whole control. A `verified: false` response carries no `walletName`
+     * either, so a success branch evaluated first would fall through to "Change applied" for a
+     * request that had just been REJECTED.
+     *
+     * This used to be stated against `nameChangeEffectiveAt`, which no longer exists: a reviewed
+     * name change is applied at once now, because the bank has already amended the account by the
+     * time it is approved.
+     */
+    const verified = queue.indexOf("_result?.verified === false");
+    const wallet = queue.indexOf("_result?.walletName");
+    expect(verified).toBeGreaterThan(-1);
+    expect(wallet).toBeGreaterThan(-1);
+    expect(verified).toBeLessThan(wallet);
+  });
+
+  it("does not promise the customer's name changes on a timer", () => {
+    /*
+     * Reversed deliberately. The queue used to toast "Name change scheduled — takes effect at
+     * 4:32". That copy described a delay that existed to stop what a payer sees changing
+     * underneath them — but a payer sees the BANK's value, and by the time a request is approved
+     * the bank has already changed it. The delay only widened the window in which we contradicted
+     * them.
+     */
+    expect(queue).not.toContain("nameChangeEffectiveAt");
+    expect(queue).not.toContain("describeNameChangeTime");
+  });
+
+  it("shows the reviewer the name the bank answers with, read live", () => {
+    /*
+     * The decisive fact on the screen and the one that cannot be inferred from anything else on
+     * it: our own stored account name is a copy, and the copy going stale is the bug this exists
+     * to prevent.
+     */
+    expect(queue).toContain("packet.providerName");
+    expect(queue).toContain("providerName.confirmed");
+    expect(raw).toMatch(/has NOT made the amendment yet/);
+  });
+
+  it("offers the override only after the check has actually refused", () => {
+    /*
+     * An override is only ever the answer to a specific refusal, so it is rendered from the
+     * blocked state rather than sitting next to Approve permanently. A control that is always
+     * available stops reading as exceptional.
+     */
+    expect(queue).toContain("PROVIDER_NAME_NOT_UPDATED");
+    expect(queue).toContain("blocked[request.id]");
+    const override = queue.slice(queue.indexOf("blocked[request.id] && ("));
+    expect(override).toContain('decide(request, "APPROVE", true)');
+  });
+
+  it("requires a note before overriding, client-side as well", () => {
+    expect(queue).toContain("overrideProviderCheck && !note");
+  });
+
+  it("says plainly that an override cannot change what payers see", () => {
+    expect(raw).toMatch(/cannot change what the bank\s+answers/);
+  });
+
+  it("only offers the re-check on a request that is already decided", () => {
+    /*
+     * While a request is in flight, approving re-reads the name live and the check passes on its
+     * own. A second button there would be a different route to the same effect.
+     */
+    expect(queue).toContain("button-refresh-wallet-name");
+    expect(queue).toContain('request.status !== "PENDING" && request.status !== "PROCESSING"');
+  });
+
+  it("can reach decided requests at all, which is what makes a stale name fixable", () => {
+    // A request approved before the check existed has no in-flight row left to re-approve.
+    expect(queue).toContain("statusFilter");
+    expect(queue).toContain("/api/admin/profile-change-requests?status=");
+  });
+
+  it("hides the decision buttons on a request that is already decided", () => {
+    // The server answers 409 ALREADY_REVIEWED, so the buttons could only ever produce an error.
+    expect(queue).toContain('request.status === "PENDING" || request.status === "PROCESSING"');
   });
 
   it("links to the proof through the tokenised path the server minted", () => {

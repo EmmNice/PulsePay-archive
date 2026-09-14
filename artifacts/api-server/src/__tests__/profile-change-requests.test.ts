@@ -535,23 +535,85 @@ describe("the endpoints", () => {
       expect(handler).toContain("UNREADABLE_REQUEST");
     });
 
-    it("schedules a name change rather than applying it", () => {
-      // Approving arms the change; nameChangePromoter.ts applies it an hour later.
+    it("applies a name change, rather than arming it for an hour", () => {
+      /*
+       * Reversed deliberately. Approving used to ARM the change, on the reasoning that what a
+       * payer sees must not change underneath them.
+       *
+       * But the payer sees 9PSB's value, not ours — a name enquiry is answered by the bank —
+       * and by the time an operator approves, 9PSB have ALREADY amended it. Their confirmation
+       * is the precondition for approving at all. So our copy is the one lagging, and delaying
+       * it only widens the window in which we contradict the bank of record.
+       *
+       * The hour still applies to the self-serve `allowNameEdit` path, where nobody outside
+       * this system has agreed to anything — see admin-cannot-rename-customers.test.ts.
+       */
       expect(handler).toContain("affectsProviderIdentity(changes)");
-      expect(handler).toContain("scheduleNamePatch(");
+      expect(handler).toContain("applyNameChangeNow(");
+      expect(handler).not.toContain("scheduleNamePatch(");
     });
 
-    it("does NOT re-sync the providers here, because the name is not written yet", () => {
+    it("refuses to apply a name 9PSB have not actually changed", () => {
       /*
-       * The ordering trap this replaced. `enqueueCardKycSync` reads the `users` row later,
-       * in a worker; the name is not written until the schedule fires. Enqueueing at
-       * approval time pushed the OLD name to the card issuer and then considered itself
+       * The gate, and the regression behind it. Wallet 1100090640 was approved on 7 September
+       * with 9PSB never having been told: `users` moved to the new name, `wallet_enquiry` kept
+       * answering with the old one, and every payer who checked that account for the following
+       * week was shown the name the customer was trying to leave behind. Nothing noticed,
+       * because nothing compared the two.
+       *
+       * An approval is a claim about the outside world. `wallet_enquiry` can check it, so it
+       * is never taken on trust.
+       */
+      expect(handler).toContain("PaymentService.getVirtualAccount(");
+      expect(handler).toContain("checkProviderHoldsName(");
+      expect(handler).toContain("PROVIDER_NAME_NOT_UPDATED");
+    });
+
+    it("puts a request 9PSB have not actioned back on the queue, rather than rejecting it", () => {
+      /*
+       * The customer has done nothing wrong and their documents are still valid — the only
+       * thing missing is 9PSB. Rejecting would make them resubmit an identical request, and
+       * would consume the evidence they had already provided.
+       */
+      expect(handler).toMatch(/status:\s*"PENDING",\s*reviewedBy:\s*null/);
+    });
+
+    it("an override is audited and requires a written reason", () => {
+      /*
+       * Bypassing the check is a compliance operator asserting, against the evidence, that the
+       * bank's record is right. Without a reason recorded it cannot be told apart from a
+       * mis-click, and this is exactly the decision an audit asks about afterwards.
+       */
+      expect(handler).toContain("OVERRIDE_NEEDS_NOTE");
+      expect(handler).toContain('"PROFILE_CHANGE_PROVIDER_OVERRIDE"');
+      expect(handler).toContain('"PROFILE_CHANGE_PROVIDER_NOT_READY"');
+    });
+
+    it("an override does not invent a wallet name", () => {
+      /*
+       * `confirmedWalletName` is the ONLY value ever mirrored into
+       * `virtual_accounts.account_name`, and it is set only on the passing branch. An override
+       * may bypass our check; it cannot make 9PSB answer something else, and writing our
+       * optimistic version would tell the customer their funding screen shows a name payers
+       * will not see.
+       */
+      expect(handler).toMatch(/confirmedWalletName = providerCheck\.heldName/);
+      expect(handler).toContain("providerHeldName: confirmedWalletName");
+    });
+
+    it("re-syncs the card issuer, and only after the name is written", () => {
+      /*
+       * The ordering trap. `enqueueCardKycSync` reads the `users` row later, in a worker, so
+       * enqueueing before the write pushes the OLD name to the issuer and then considers itself
        * done, with nothing to correct it afterwards.
        *
-       * Asserted as an absence because the failure is silent: the enqueue succeeds, the
-       * worker succeeds, and the card simply carries the wrong name for ever.
+       * It is now safe here because it is passed to `applyNameChangeNow` as a callback, which
+       * invokes it after its own UPDATE. That ordering is asserted where it lives, in
+       * nameChangeApply.db.test.ts — a source-level check here could only see that the two
+       * appear together.
        */
-      expect(handler).not.toContain("enqueueCardKycSync");
+      expect(handler).toContain("enqueueCardKycSync");
+      expect(handler).toContain("profile_name_change_applied");
     });
 
     it("spends the one-time name-edit grant, so its card stops being offered", () => {

@@ -194,6 +194,66 @@ describe("one bad row does not stop the pass", () => {
   });
 });
 
+describe("the wallet name is left to 9PSB", () => {
+  it("does not write a locally composed name over the account-name-enquiry column", async () => {
+    /*
+     * This sweep used to compose `First Last` into `virtual_accounts.account_name`. The intent
+     * was right — that column is what a payer sees before sending money — but the value could
+     * only ever be wrong: the enquiry is answered by 9PSB, who compose the name themselves and
+     * have no rename call, so our version disagrees with the bank in wording and word order.
+     *
+     * This is the self-serve path. Nobody has sent 9PSB an ID and authorisation letter, so they
+     * still hold the old name, and that IS what a payer will be shown. Leaving the column alone
+     * is the honest behaviour; the alternative shows the customer a name payers will not see.
+     */
+    await client.exec(`
+      CREATE TABLE IF NOT EXISTS virtual_accounts (
+        id serial PRIMARY KEY,
+        user_id text,
+        account_reference text,
+        account_name text,
+        account_number text,
+        bank_name text,
+        all_accounts text,
+        provider text
+      );
+    `);
+    await client.exec(`DELETE FROM virtual_accounts;`);
+    await arm("u1", "2026-09-01T14:00:00.000Z");
+    await client.exec(`
+      INSERT INTO virtual_accounts (user_id, account_reference, account_name, account_number, bank_name, provider)
+      VALUES ('u1', 'ref-u1', 'PULSEPAY/OBI ADA', '1100090640', '9PSB', 'psb')
+    `);
+
+    const stale: string[] = [];
+    const out = await promoteDueNameChanges({
+      db: testDb as any,
+      now: NOW,
+      onStaleSurface: ({ surface }) => stale.push(surface),
+    });
+
+    expect(out.promoted).toBe(1);
+    // The name the customer is called did change.
+    expect((await nameOf("u1")).first_name).toBe("Adaeze");
+    // The name the bank answers with did not.
+    const va: any = await client.query(`SELECT account_name FROM virtual_accounts WHERE user_id = 'u1'`);
+    expect(va.rows[0].account_name).toBe("PULSEPAY/OBI ADA");
+    // And the divergence is reported rather than assumed away.
+    expect(stale).toContain("virtual_accounts.account_name");
+  });
+
+  it("reports the embossed card name as stale too, which no write can fix", async () => {
+    await arm("u1", "2026-09-01T14:00:00.000Z");
+    const stale: string[] = [];
+    await promoteDueNameChanges({
+      db: testDb as any,
+      now: NOW,
+      onStaleSurface: ({ surface }) => stale.push(surface),
+    });
+    expect(stale).toContain("virtual_cards.name_on_card");
+  });
+});
+
 describe("a corrupt schedule is cleared, not applied", () => {
   it("never writes an empty name onto a live account", async () => {
     /*

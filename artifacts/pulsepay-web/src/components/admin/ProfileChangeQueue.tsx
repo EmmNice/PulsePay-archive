@@ -15,7 +15,6 @@ import { useState } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { queryClient, apiRequest, API_BASE } from "@/lib/queryClient";
 import { formatDate } from "@/lib/formatDate";
-import { describeNameChangeTime } from "@/features/profile/changeRequestLogic";
 import { useToast } from "@/hooks/use-toast";
 import {
   UserCog,
@@ -27,6 +26,8 @@ import {
   FileText,
   FolderOpen,
   PenLine,
+  AlertTriangle,
+  RefreshCw,
 } from "lucide-react";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Button } from "@/components/ui/button";
@@ -96,7 +97,29 @@ export function ProfileChangeQueue({ active }: { active: boolean }) {
     documentType: string | null;
     authorisationLetterUrl: string | null;
     account: { accountNumber: string; bankName: string; accountName: string } | null;
+    /*
+     * What the bank answers a name enquiry with TODAY, read live rather than from our own
+     * column. This is the decisive fact on the screen: the wallet name cannot be changed from
+     * here, only mirrored, so `confirmed: false` means approving will be refused.
+     */
+    providerName: {
+      heldName: string | null;
+      expectedName: string;
+      confirmed: boolean;
+      code: string | null;
+      detail: string;
+    } | null;
   } | null>(null);
+
+  /*
+   * Requests whose approval was refused because the bank has not made the amendment yet.
+   *
+   * Kept per row rather than as one banner: a reviewer works through a queue, and a message
+   * about the row they looked at two rows ago is worse than no message.
+   */
+  const [blocked, setBlocked] = useState<
+    Record<number, { message: string; heldName: string | null; expectedName: string | null }>
+  >({});
 
   const loadPacket = async (id: number) => {
     setPacketFor(id);
@@ -115,38 +138,116 @@ export function ProfileChangeQueue({ active }: { active: boolean }) {
     }
   };
 
+  /*
+   * ── Why already-decided requests are reachable ───────────────────────────────
+   *
+   * The name on the account is amended by the bank, and they do it out of band — an operator
+   * emails them the ID and the signed letter, and some time later a person at the bank makes the
+   * change. There is no notification when that happens.
+   *
+   * For a request still in flight that does not matter: approving re-reads the name live, so the
+   * check simply passes once they have done it. But a request approved BEFORE that check existed
+   * is closed, and its wallet name can still be stale with no in-flight row left to re-approve —
+   * which is the exact state one live customer is in. Without a way to look at decided requests,
+   * that is unfixable from the console.
+   */
+  const [statusFilter, setStatusFilter] = useState<"PENDING" | "APPROVED">("PENDING");
+
   const { data, isLoading } = useQuery<{ requests: AdminChangeRequest[]; count: number }>({
-    queryKey: ["/api/admin/profile-change-requests"],
+    queryKey: ["/api/admin/profile-change-requests", statusFilter],
     queryFn: async () =>
-      (await apiRequest("GET", `/api/admin/profile-change-requests`)).json(),
+      (
+        await apiRequest(
+          "GET",
+          `/api/admin/profile-change-requests?status=${statusFilter}`,
+        )
+      ).json(),
     enabled: active,
     staleTime: 30 * 1000,
     refetchInterval: active ? 60_000 : false,
   });
 
+  /*
+   * Pull in whatever name the bank currently answers with.
+   *
+   * Safe by construction: the only value it can write is a string the bank just gave us, never
+   * one composed here. So running it at the wrong moment does nothing rather than something
+   * wrong.
+   */
+  const refreshWalletName = useMutation({
+    mutationFn: async (input: { userId: string; requestId: number }) => {
+      const res = await apiRequest(
+        "POST",
+        `/api/admin/users/${input.userId}/wallet-name/refresh`,
+      );
+      const body = await res.json();
+      if (!res.ok) throw new Error(body.message || "Could not re-check the name");
+      return body;
+    },
+    onSuccess: (result, input) => {
+      queryClient.invalidateQueries({ queryKey: ["/api/admin/users"] });
+      toast(
+        result?.changed
+          ? {
+              title: "Account name updated",
+              description: `Now reads ${result.after} (was ${result.before}).`,
+            }
+          : {
+              title: "No change",
+              description: `The bank still answers with ${result?.after ?? "the same name"}.`,
+            },
+      );
+      void loadPacket(input.requestId);
+    },
+    onError: (err: any) =>
+      toast({ title: "Could not re-check", description: err?.message, variant: "destructive" }),
+  });
+
   const review = useMutation({
-    mutationFn: async (input: { id: number; action: "APPROVE" | "REJECT"; note: string }) => {
+    mutationFn: async (input: {
+      id: number;
+      action: "APPROVE" | "REJECT";
+      note: string;
+      overrideProviderCheck?: boolean;
+    }) => {
       const res = await apiRequest(
         "POST",
         `/api/admin/profile-change-requests/${input.id}/review`,
-        { action: input.action, note: input.note },
+        {
+          action: input.action,
+          note: input.note,
+          ...(input.overrideProviderCheck ? { overrideProviderCheck: true } : {}),
+        },
       );
       const body = await res.json();
-      if (!res.ok) throw new Error(body.message || "Review failed");
+      if (!res.ok) {
+        /*
+         * The refusal carries structure, and it has to survive the throw. A 409 here is not a
+         * failure the reviewer caused — it is the platform reporting that the bank has not done
+         * its part yet — and the difference decides whether they are shown "try again" or
+         * "here is what to do next".
+         */
+        const err = new Error(body.message || "Review failed") as Error & {
+          code?: string;
+          heldName?: string | null;
+          expectedName?: string | null;
+        };
+        err.code = body.code;
+        err.heldName = body.heldName ?? null;
+        err.expectedName = body.expectedName ?? null;
+        throw err;
+      }
       return body;
     },
     onSuccess: (_result, input) => {
       queryClient.invalidateQueries({ queryKey: ["/api/admin/profile-change-requests"] });
       // The customer's own record changed, so anything showing their name is now stale.
       queryClient.invalidateQueries({ queryKey: ["/api/admin/users"] });
-      /*
-       * "Scheduled", not "applied", when a name is involved.
-       *
-       * A name change is armed on approval and becomes visible an hour later, so telling the
-       * reviewer it is applied would send them to look at a record that still shows the old
-       * name and conclude the approval failed. The server reports the effective time for
-       * exactly this.
-       */
+      // A successful decision clears any earlier refusal for the row.
+      setBlocked((prev) => {
+        const { [input.id]: _gone, ...rest } = prev;
+        return rest;
+      });
       /*
        * An approval that failed verification comes back HTTP 200.
        *
@@ -168,23 +269,63 @@ export function ProfileChangeQueue({ active }: { active: boolean }) {
         });
         return;
       }
+      if (input.action !== "APPROVE") {
+        toast({ title: "Request declined" });
+        return;
+      }
+      /*
+       * The wallet name is reported explicitly on success, because "applied" is ambiguous on
+       * this screen: the customer's record and the name the bank answers with are two different
+       * facts, and an override deliberately moves only the first.
+       */
+      const wallet = _result?.walletName;
       toast(
-        input.action !== "APPROVE"
-          ? { title: "Request declined" }
-          : _result?.nameChangeEffectiveAt
+        wallet && wallet.overridden
+          ? {
+              title: "Applied — bank name NOT confirmed",
+              description: `The customer's record now reads the new name, but the account still answers with ${wallet.heldName ?? "the old name"}. Anyone paying them will see that until the bank amends it.`,
+              variant: "destructive",
+            }
+          : wallet && wallet.confirmedByProvider
             ? {
-                title: "Name change scheduled",
-                description: `It takes effect ${describeNameChangeTime(new Date(_result.nameChangeEffectiveAt))} — the record still shows the old name until then.`,
+                title: "Name change applied",
+                description: `The account now answers with ${wallet.heldName}.`,
               }
             : { title: "Change applied" },
       );
     },
-    onError: (err: any) =>
-      toast({ title: "Review failed", description: err?.message, variant: "destructive" }),
+    onError: (err: any, input) => {
+      if (err?.code === "PROVIDER_NAME_NOT_UPDATED") {
+        /*
+         * Not a failure, and deliberately not phrased as one. The reviewer's next step is with
+         * 9PSB, not with this screen, so the message names that step and the row keeps its
+         * place in the queue.
+         */
+        setBlocked((prev) => ({
+          ...prev,
+          [input.id]: {
+            message: err.message,
+            heldName: err.heldName ?? null,
+            expectedName: err.expectedName ?? null,
+          },
+        }));
+        toast({
+          title: "Not yet amended at the bank",
+          description: err.message,
+          variant: "destructive",
+        });
+        return;
+      }
+      toast({ title: "Review failed", description: err?.message, variant: "destructive" });
+    },
     onSettled: () => setBusyId(null),
   });
 
-  const decide = (request: AdminChangeRequest, action: "APPROVE" | "REJECT") => {
+  const decide = (
+    request: AdminChangeRequest,
+    action: "APPROVE" | "REJECT",
+    overrideProviderCheck = false,
+  ) => {
     const note = (notes[request.id] ?? "").trim();
     // Refused client-side as well as server-side, so the reviewer is told before the round
     // trip rather than after it clears nothing.
@@ -196,8 +337,22 @@ export function ProfileChangeQueue({ active }: { active: boolean }) {
       });
       return;
     }
+    /*
+     * The same rule as a refusal, for the same reason. An override is a compliance operator
+     * asserting, against the evidence, that the bank's record is right — and without a reason
+     * recorded it cannot be told apart afterwards from a mis-click.
+     */
+    if (overrideProviderCheck && !note) {
+      toast({
+        title: "A reason is required to override",
+        description:
+          "Say why the account name is correct despite the check disagreeing. It is recorded against you.",
+        variant: "destructive",
+      });
+      return;
+    }
     setBusyId(request.id);
-    review.mutate({ id: request.id, action, note });
+    review.mutate({ id: request.id, action, note, overrideProviderCheck });
   };
 
   const requests = data?.requests ?? [];
@@ -216,9 +371,33 @@ export function ProfileChangeQueue({ active }: { active: boolean }) {
         </h3>
         <p className="text-micro text-muted-foreground mt-1">
           Name and date-of-birth corrections customers have asked for. Approving commits exactly
-          the values shown — a date of birth applies at once, a name goes live an hour later
-          because it is on the customer's statements and card.
+          the values shown. Send the ID and signed letter to the bank first: a name is only
+          applied here once the bank confirms it has amended the account, because the name a payer
+          sees on a transfer comes from them and not from us.
         </p>
+      </div>
+
+      {/*
+        Decided requests are reachable because the bank amends a name out of band and tells nobody.
+        A request approved before that was checked can still hold a stale account name, with no
+        in-flight row left to re-approve — so it has to be openable to be fixable.
+      */}
+      <div className="flex gap-1.5" data-testid="profile-change-status-filter">
+        {(["PENDING", "APPROVED"] as const).map((option) => (
+          <button
+            key={option}
+            type="button"
+            onClick={() => setStatusFilter(option)}
+            className={`text-micro font-bold uppercase tracking-wider px-2.5 py-1 rounded-full border ${
+              statusFilter === option
+                ? "bg-primary/10 text-primary border-primary/30"
+                : "text-muted-foreground border-border/50 hover:text-foreground"
+            }`}
+            data-testid={`filter-${option.toLowerCase()}`}
+          >
+            {option === "PENDING" ? "Waiting" : "Already approved"}
+          </button>
+        ))}
       </div>
 
       {isLoading ? (
@@ -369,6 +548,71 @@ export function ProfileChangeQueue({ active }: { active: boolean }) {
                       <p className="text-muted-foreground">No account number on this customer yet.</p>
                     )}
                     {/*
+                      ── What the bank answers with today ──────────────────────────────
+                      The one fact that decides whether this request can be approved, and the one
+                      the reviewer cannot get anywhere else. The name on the account is amended by
+                      the bank, not here; until they have done it, approving would move our records
+                      ahead of theirs and every payer checking the account would still be shown the
+                      old name.
+                    */}
+                    {packet.providerName && (
+                      <div
+                        className={`rounded-md px-2.5 py-2 border ${
+                          packet.providerName.confirmed
+                            ? "bg-success-surface border-success/30"
+                            : "bg-warning-surface border-warning/30"
+                        }`}
+                        data-testid={`packet-provider-name-${request.id}`}
+                      >
+                        <p className="font-semibold">
+                          {packet.providerName.confirmed
+                            ? "The bank has made the amendment"
+                            : "The bank has NOT made the amendment yet"}
+                        </p>
+                        <p className="mt-0.5">
+                          Name enquiry currently returns{" "}
+                          <span className="font-mono">
+                            {packet.providerName.heldName ?? "— could not be read —"}
+                          </span>
+                        </p>
+                        {!packet.providerName.confirmed && (
+                          <>
+                            <p className="mt-0.5">
+                              Expected{" "}
+                              <span className="font-mono">{packet.providerName.expectedName}</span>
+                            </p>
+                            <p className="mt-1 text-muted-foreground">
+                              {packet.providerName.detail}
+                            </p>
+                          </>
+                        )}
+                        {/*
+                          Only offered on a request that is already decided. While it is still in
+                          flight, approving re-reads the name live and the check passes on its own —
+                          a separate button there would be a second way to do the same thing.
+                        */}
+                        {request.status !== "PENDING" && request.status !== "PROCESSING" && (
+                          <button
+                            type="button"
+                            disabled={refreshWalletName.isPending}
+                            onClick={() =>
+                              refreshWalletName.mutate({
+                                userId: request.userId,
+                                requestId: request.id,
+                              })
+                            }
+                            className="mt-1.5 font-semibold text-primary inline-flex items-center gap-1 hover:underline disabled:opacity-50"
+                            data-testid={`button-refresh-wallet-name-${request.id}`}
+                          >
+                            <RefreshCw
+                              className={`w-3.5 h-3.5 ${refreshWalletName.isPending ? "animate-spin" : ""}`}
+                            />
+                            Re-check the name with the bank
+                          </button>
+                        )}
+                      </div>
+                    )}
+                    {/*
                       The customer's signed instruction, or its absence, said plainly. A request with
                       no letter has no authority behind it: the honest action is to ask the customer to
                       submit again, not to approve a name change nobody signed for.
@@ -449,10 +693,53 @@ export function ProfileChangeQueue({ active }: { active: boolean }) {
                 </div>
               )}
 
+              {/*
+                ── Approval refused because the bank has not acted ──────────────────
+                The row is still PENDING and nothing was written. This is not an error the
+                reviewer made, so it names their next step — send the documents to the bank — and
+                offers the override only from here, where the reason for needing one is on screen
+                directly above the button.
+              */}
+              {blocked[request.id] && (
+                <div
+                  className="rounded-lg bg-warning-surface border border-warning/30 px-3 py-2 space-y-1"
+                  data-testid={`provider-blocked-${request.id}`}
+                >
+                  <p className="text-xs font-semibold">Not applied — the bank still has the old name</p>
+                  <p className="text-micro text-muted-foreground">{blocked[request.id].message}</p>
+                  {blocked[request.id].heldName && (
+                    <p className="text-micro">
+                      Enquiry returns{" "}
+                      <span className="font-mono">{blocked[request.id].heldName}</span>
+                      {blocked[request.id].expectedName && (
+                        <>
+                          {" "}· expected{" "}
+                          <span className="font-mono">{blocked[request.id].expectedName}</span>
+                        </>
+                      )}
+                    </p>
+                  )}
+                  <Button
+                    size="sm"
+                    variant="destructive"
+                    disabled={busyId === request.id}
+                    onClick={() => decide(request, "APPROVE", true)}
+                    data-testid={`button-override-${request.id}`}
+                  >
+                    <AlertTriangle className="w-3.5 h-3.5" />
+                    <span className="ml-1.5">Approve anyway (recorded against you)</span>
+                  </Button>
+                  <p className="text-micro text-muted-foreground">
+                    Overriding updates the customer's record only. It cannot change what the bank
+                    answers, so payers will still see the old name.
+                  </p>
+                </div>
+              )}
+
               <input
                 value={notes[request.id] ?? ""}
                 onChange={(e) => setNotes({ ...notes, [request.id]: e.target.value })}
-                placeholder="Note — required to decline, shown to the customer"
+                placeholder="Note — required to decline or override, shown to the customer"
                 className="w-full text-xs bg-background border border-border/60 rounded-lg px-2.5 py-2"
                 data-testid={`input-note-${request.id}`}
               />
@@ -464,29 +751,39 @@ export function ProfileChangeQueue({ active }: { active: boolean }) {
                 buttons live would offer the reviewer an action whose only outcome is an error.
               */}
               <div className="flex gap-2">
-                <Button
-                  size="sm"
-                  disabled={busyId === request.id || request.status === "PROCESSING"}
-                  onClick={() => decide(request, "APPROVE")}
-                  data-testid={`button-approve-${request.id}`}
-                >
-                  {busyId === request.id ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  ) : (
-                    <CheckCircle2 className="w-3.5 h-3.5" />
-                  )}
-                  <span className="ml-1.5">Approve</span>
-                </Button>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  disabled={busyId === request.id || request.status === "PROCESSING"}
-                  onClick={() => decide(request, "REJECT")}
-                  data-testid={`button-reject-${request.id}`}
-                >
-                  <XCircle className="w-3.5 h-3.5" />
-                  <span className="ml-1.5">Decline</span>
-                </Button>
+                {/*
+                  Hidden rather than disabled on a request that has already been decided. The
+                  server answers 409 ALREADY_REVIEWED for anything that is no longer PENDING, so
+                  showing the buttons on the "Already approved" list would offer an action whose
+                  only possible outcome is an error.
+                */}
+                {(request.status === "PENDING" || request.status === "PROCESSING") && (
+                  <>
+                    <Button
+                      size="sm"
+                      disabled={busyId === request.id || request.status === "PROCESSING"}
+                      onClick={() => decide(request, "APPROVE")}
+                      data-testid={`button-approve-${request.id}`}
+                    >
+                      {busyId === request.id ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                      )}
+                      <span className="ml-1.5">Approve</span>
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={busyId === request.id || request.status === "PROCESSING"}
+                      onClick={() => decide(request, "REJECT")}
+                      data-testid={`button-reject-${request.id}`}
+                    >
+                      <XCircle className="w-3.5 h-3.5" />
+                      <span className="ml-1.5">Decline</span>
+                    </Button>
+                  </>
+                )}
                 <p className="text-micro text-muted-foreground self-center ml-auto">
                   {formatDate(request.createdAt, "MMM d HH:mm")}
                 </p>

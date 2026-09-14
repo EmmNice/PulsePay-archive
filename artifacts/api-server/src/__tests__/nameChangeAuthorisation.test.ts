@@ -290,28 +290,45 @@ describe("the document route serves either file, and only to its owner", () => {
 describe("an approved name reaches the places that show it", () => {
   const promoter = stripComments(read("nameChangePromoter.ts"));
 
-  it("updates the account name, not only the user row", () => {
+  it("does NOT write a locally composed name into the account-name column", () => {
     /*
-     * `virtual_accounts.account_name` is what an account-name enquiry returns — the name a stranger
-     * checks before sending money, and the one the customer's own Add money screen shows. It was
-     * written once at provisioning and never again.
+     * Reversed deliberately, and the reversal is the fix rather than a retreat.
+     *
+     * `virtual_accounts.account_name` is what an account-name enquiry returns — the name a
+     * stranger checks before sending money. This sweep used to compose `First Last` and write it
+     * there. The intent was right; the value could only ever be wrong, because the enquiry is
+     * answered by the BANK, who compose the name themselves and expose no rename call. Our
+     * version disagrees with theirs in wording and in word order, which is exactly what
+     * psb-account-name-source.test.ts documents as a bug.
+     *
+     * This is the self-serve `allowNameEdit` path: nobody has sent the bank an ID and an
+     * authorisation letter, so the bank still holds the old name — and that IS what a payer will
+     * be shown. Leaving the column alone is the honest behaviour. Writing our optimistic version
+     * would tell the customer their funding screen shows a name payers will not see.
      */
-    expect(promoter).toContain("update(virtualAccounts)");
-    expect(promoter).toContain("accountName: fullName");
+    expect(promoter).not.toContain("update(virtualAccounts)");
+    expect(promoter).not.toContain("accountName: fullName");
   });
 
-  it("does it after the user row is written, not at approval time", () => {
-    // An hour earlier the name was still the old one; a copy taken then would have propagated it.
-    expect(promoter.indexOf("promoteNamePatch")).toBeLessThan(promoter.indexOf("update(virtualAccounts)"));
+  it("reports the account name as a surface it cannot fix", () => {
+    /*
+     * The divergence is real and has to be visible; the alternative to writing a wrong value is
+     * saying so, not saying nothing.
+     */
+    expect(promoter).toContain("virtual_accounts.account_name");
+    expect(promoter).toContain("onStaleSurface");
   });
 
-  it("does not let that write undo the name change", () => {
-    // The `users` write is the change. If the account-name copy fails the customer's name is still
-    // correct everywhere that reads `users`, so it is reported rather than thrown.
-    const at = promoter.indexOf("update(virtualAccounts)");
-    const around = promoter.slice(at - 400, at + 500);
-    expect(around).toContain("try {");
-    expect(around).toContain("onStaleSurface");
+  it("the mirror lives on the reviewed path, where the bank has actually agreed", () => {
+    /*
+     * The one place a wallet name IS written: an approval, which happens only after the bank
+     * confirms the amendment, and which mirrors their exact string rather than composing one.
+     */
+    const apply = stripComments(read("nameChangeApply.ts"));
+    expect(apply).toContain("export async function mirrorWalletName");
+    expect(apply).toContain("heldName");
+    // Scoped to the confirmed wallet, not every row the customer has.
+    expect(apply).toContain("eq(virtualAccounts.accountNumber, input.accountNumber)");
   });
 
   it("reports the card face, which no write can fix", () => {

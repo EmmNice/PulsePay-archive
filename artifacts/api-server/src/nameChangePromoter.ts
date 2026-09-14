@@ -24,7 +24,7 @@
  */
 
 import { and, eq, isNotNull, lte } from "drizzle-orm";
-import { users, virtualAccounts } from "@workspace/db";
+import { users } from "@workspace/db";
 import { db as defaultDb } from "./db";
 import { promoteNamePatch, cancelNamePatch, scheduledNameOf } from "./nameChangeSchedule";
 
@@ -123,36 +123,30 @@ export async function promoteDueNameChanges(deps: PromoteDeps = {}): Promise<Pro
       promoted += 1;
 
       /*
-       * ── The name lives in more than one place ─────────────────────────────────
+       * ── Why the wallet name is NOT written here ───────────────────────────────
        *
-       * `users` was the only row this sweep wrote, and it is not the only row that holds the
-       * customer's name. `virtual_accounts.account_name` is the name returned by an ACCOUNT NAME
-       * ENQUIRY — what anybody about to pay this customer sees before they send money, and what the
-       * Add money screen shows the customer themselves. It was written once at provisioning and
-       * never again, so an approved name change left the old name on display in the one place a
-       * stranger checks before parting with money.
+       * This sweep used to compose `First Last` and write it into
+       * `virtual_accounts.account_name`. The intent was right — that column is the answer to an
+       * ACCOUNT NAME ENQUIRY, what anybody about to pay this customer sees before they send
+       * money — but the implementation could only ever make it wrong.
        *
-       * Updated here rather than at approval time for the same reason the card re-sync is: an hour
-       * earlier the name was still the old one, and a copy taken then would have propagated it.
+       * The enquiry is answered by 9PSB, not by us. They compose the name themselves at
+       * `open_wallet` and freeze it, and their WaaS surface has no rename call. So the value in
+       * that column is meaningful only as a MIRROR of what they hold, which is precisely what
+       * psb-account-name-source.test.ts documents: composing our own version produces a string
+       * that disagrees with the bank in wording and in word order, and the Add money screen then
+       * shows the customer a name that payers will not see.
        *
-       * Non-fatal and separate from the `users` write. If this fails the customer's name is still
-       * correct everywhere that reads `users`, and the next pass will not retry it — so it is
-       * reported rather than swallowed, which is what `onStaleSurface` is for.
+       * This is the self-serve `allowNameEdit` path. Nobody has emailed 9PSB an ID and an
+       * authorisation letter, so 9PSB still hold the old name — and that IS the truth about what
+       * a payer will be shown. Leaving the column alone is therefore the correct behaviour, and
+       * the surface is reported so the mismatch is visible rather than assumed away.
+       *
+       * The reviewed path is different and lives elsewhere: an approval there happens only after
+       * 9PSB confirm the amendment, and it mirrors their exact string — see
+       * nameChangeApply.ts and THE PROVIDER GATE in the review route.
        */
-      try {
-        const fullName = [scheduled.name.firstName, scheduled.name.lastName]
-          .filter(Boolean)
-          .join(" ")
-          .trim();
-        if (fullName) {
-          await db
-            .update(virtualAccounts)
-            .set({ accountName: fullName })
-            .where(eq(virtualAccounts.userId, row.id));
-        }
-      } catch {
-        deps.onStaleSurface?.({ userId: row.id, surface: "virtual_accounts.account_name" });
-      }
+      deps.onStaleSurface?.({ userId: row.id, surface: "virtual_accounts.account_name" });
 
       /*
        * The card face is NOT updated, and that is a provider limit rather than an omission.
