@@ -2063,12 +2063,20 @@ export default function Admin() {
    * fixes and "—" is something everybody ignores.
    */
   const [staffIdentity, setStaffIdentity] = React.useState<{
+    /**
+     * The staff ACCOUNT id — what the server records as the acting officer.
+     *
+     * Distinct from `staffId`, which is the human-readable badge ("PP0405"). Every admin write is
+     * attributed to this, so it is also what the console has to compare against to know which queue
+     * items are its own.
+     */
+    accountId: string | null;
     staffId: string | null;
     fullName: string | null;
     department: string | null;
     email: string | null;
     roles: string[];
-  }>({ staffId: null, fullName: null, department: null, email: null, roles: [] });
+  }>({ accountId: null, staffId: null, fullName: null, department: null, email: null, roles: [] });
 
   React.useEffect(() => {
     let cancelled = false;
@@ -2098,6 +2106,7 @@ export default function Admin() {
            * cached query could.
            */
           setStaffIdentity({
+            accountId: typeof data.userId === "string" ? data.userId : null,
             staffId: typeof data.staffId === "string" ? data.staffId : null,
             fullName: typeof data.fullName === "string" ? data.fullName : null,
             department: typeof data.department === "string" ? data.department : null,
@@ -2205,15 +2214,40 @@ export default function Admin() {
   const [showAdminConfirm, setShowAdminConfirm] = useState(false);
   const [adminAction, setAdminAction] = useState<"grant" | "revoke">("grant");
   const [searchResultUser, setSearchResultUser] = useState<any | null>(null);
-  const isSuperAdmin = user?.isSuperAdmin === true;
-  const isCardAdmin = user?.isCardAdmin === true;
-  const isComplianceAdmin = user?.isComplianceAdmin === true;
+  /*
+   * ── ROLES COME FROM THE STAFF SESSION ───────────────────────────────────────
+   *
+   * These four booleans gate the entire sidebar, and they used to be read off `useAuth()`, i.e. off
+   * `GET /api/auth/user` — a CUSTOMER endpoint, behind the customer session gate, serving a `users`
+   * row.
+   *
+   * The console no longer has a customer session. The staff-identity cutover moved admin login to
+   * `/api/staff/auth/*` and stopped every admin route reading the `users` table, which was right — but
+   * this line was left pointing at the old source. So `/api/auth/user` answered 401, `useAuth()`
+   * returned null (it maps 401 to "nobody" without surfacing an error), all four flags went false,
+   * and every role-gated tab silently vanished: Cards, Bill catalogue, Kill switches, Fraud, Risk,
+   * Compliance, Email, Staff members. A super admin was left with only the ungated tabs and a badge
+   * reading "Administrator", which looks exactly like things having been deleted.
+   *
+   * `/api/admin/session` — already fetched above, on mount, for the session guard — returns the real
+   * `staff_accounts.roles`. Deriving from it is also the only version of this that cannot drift from
+   * the server: the mapping below is `flagsFromStaffRoles` in `staff/staffAdminBridge.ts`, role for
+   * role, and the nav's `isSuperAdmin || isCardAdmin` expressions then match `requireAdminRole`'s
+   * predicates exactly.
+   *
+   * Note `isCardAdmin` is the **technical** role, not a "cards" role. Guessing `includes("cards")`
+   * here would leave Card Support hidden for the people whose job it is.
+   */
+  const staffRoles = staffIdentity.roles;
+  const isSuperAdmin = staffRoles.includes("super_admin");
+  const isCardAdmin = staffRoles.includes("technical");
+  const isComplianceAdmin = staffRoles.includes("compliance");
   /*
    * Needed for the Inbound Log tab, which is the one Email screen a Support Admin can reach —
    * `email.inbound.read` is held by the support role, while every other Email permission is
    * super-admin only. See the gating note on the Email tabs.
    */
-  const isSupportAdmin = user?.isSupportAdmin === true;
+  const isSupportAdmin = staffRoles.includes("support");
   /**
    * The category Compose should open with, set by "Compose to this audience" on the Audiences screen.
    *
@@ -3569,8 +3603,16 @@ export default function Admin() {
   };
 
   // ── Admin Live Chat state ────────────────────────────────────
-  const adminUserId = user?.id || "";
-  const adminName = [user?.firstName, user?.lastName].filter(Boolean).join(" ") || "Admin";
+  /*
+   * The acting officer, from the STAFF session — same reason as the role flags above.
+   *
+   * This was `user?.id`, which is now always empty on the admin origin, and it is passed to the
+   * Support Center and the AI Support Centre. Empty meant nothing could match
+   * `claimed_by_admin_id`, so the "Mine" badge never appeared on a handoff the reader had claimed
+   * themselves — a quiet wrongness rather than an error, which is the kind that survives.
+   */
+  const adminUserId = staffIdentity.accountId || "";
+  const adminName = staffIdentity.fullName || "Admin";
 
   /*
    * Tab and user navigation. These were interleaved with the removed live-chat
