@@ -367,67 +367,55 @@ describe('4b: Fund / Freeze / Manage operate on the active card', () => {
 
 /* ── 5. Portfolio Value ──────────────────────────────────────────────────────── */
 
-describe('5: Portfolio Value is legible and the currencies are separated', () => {
-  it('sits on its own elevated surface', () => {
+describe('5: the portfolio dashboard is gone, replaced by the active card\'s balance', () => {
+  /*
+   * Reversed deliberately. This block used to pin the portfolio panel's legibility — its own
+   * surface, caption alpha, a rule between the currencies, the naira figure's primacy.
+   *
+   * Every one of those was a real fix to a real contrast problem, and the panel was still the wrong
+   * thing to have on this screen. It summed every card into a naira total and a dollar total, above
+   * a carousel of individual cards — so the largest number on the screen sat directly over a card
+   * face whose balance it was not, and answered a question nobody asks while looking at one card.
+   *
+   * What replaces it moves with the carousel and describes the card you are actually looking at.
+   */
+  it('has no portfolio panel left', () => {
+    expect(cardsTab).not.toContain('PORTFOLIO VALUE');
+    expect(cardsTab).not.toContain('portfolioPanel');
+    // And its styles went with it, rather than sitting unused waiting to be reached for.
+    for (const dead of ['portfolioLabel', 'portfolioNgn', 'portfolioCaption', 'portfolioRule', 'portfolioSecondary', 'portfolioUsd']) {
+      expect(cardsTab, `${dead} survived`).not.toContain(dead);
+    }
+  });
+
+  it('shows the balance of the card the customer is looking at', () => {
+    // `target` is the ACTIVE card, so the figure moves with the carousel.
+    const at = cardsTab.indexOf('card-available-balance');
+    expect(at).toBeGreaterThan(-1);
+    const block = cardsTab.slice(at, at + 900);
+    expect(block).toContain('Available balance');
+    expect(block).toContain('target.currency');
+  });
+
+  it('sits between the card and the actions, so it reads as belonging to the card', () => {
+    const balance = cardsTab.indexOf('card-available-balance');
+    const carousel = cardsTab.indexOf('<CardCarousel');
+    const actions = cardsTab.indexOf('primaryActionRow');
+    expect(carousel).toBeLessThan(balance);
+    expect(balance).toBeLessThan(actions);
+  });
+
+  it('shrinks a long amount rather than clipping it', () => {
     /*
-     * A drop shadow is invisible against a near-black gradient, so elevation is a
-     * lighter fill plus a defined edge.
+     * The one place on this tab where `numberOfLines` is right: a truncated balance is worse than a
+     * small one. Paired with `adjustsFontSizeToFit`, as the portfolio figure was.
      */
-    const panel = styleBlock(cardsTab, 'portfolioPanel');
-    expect(panel).toContain('backgroundColor');
-    expect(panel).toContain('borderWidth');
-    expect(panel).toContain('borderRadius');
-  });
-
-  it('every caption on the hero clears the alpha it was reported at', () => {
-    /*
-     * As shipped: the section label at 0.40 and both currency captions at 0.35
-     * white on a #161D2B gradient — roughly 2.1:1, where AA for small text is
-     * 4.5:1. The largest number on the screen sat above a caption that could not
-     * be read to tell you what currency it was in.
-     */
-    expect(whiteAlpha(cardsTab, 'portfolioLabel')).toBeGreaterThanOrEqual(0.6);
-    expect(whiteAlpha(cardsTab, 'portfolioCaption')).toBeGreaterThanOrEqual(0.6);
-    expect(whiteAlpha(cardsTab, 'heroSub')).toBeGreaterThanOrEqual(0.6);
-    expect(whiteAlpha(cardsTab, 'pillText')).toBeGreaterThanOrEqual(0.8);
-  });
-
-  it('sets the captions at a size that resolves', () => {
-    // 9.5pt with 0.8 tracking was decorative. These carry the currency.
-    expect(numberIn(cardsTab, 'portfolioCaption', 'fontSize')).toBeGreaterThanOrEqual(10.5);
-  });
-
-  it('separates NGN from USD with a rule rather than a gap', () => {
-    /*
-     * Was two figures side by side with `gap: 20` and a hairline between them,
-     * which read as one crowded row. NGN is now the primary figure and USD a
-     * labelled secondary row beneath a full-width rule.
-     */
-    const rule = styleBlock(cardsTab, 'portfolioRule');
-    expect(rule).toContain('backgroundColor');
-    expect(rule).toMatch(/marginTop|marginBottom/);
-    expect(cardsTab).toContain('portfolioSecondary');
-    // The cramped arrangement, gone.
-    expect(cardsTab).not.toContain('portfolioDivider');
-    expect(cardsTab).not.toMatch(/marginTop:\s*-\d/);
-  });
-
-  it('gives the naira figure clear primacy', () => {
-    expect(numberIn(cardsTab, 'portfolioNgn', 'fontSize')).toBeGreaterThan(
-      numberIn(cardsTab, 'portfolioUsd', 'fontSize') * 1.4,
-    );
-  });
-
-  it('shrinks a large portfolio instead of wrapping it out of the panel', () => {
-    // Tens of millions of naira is thirteen glyphs plus separators and a sign. At
-    // a fixed size that wraps and pushes the rule and the USD row out of the card.
-    const at = cardsTab.indexOf('styles.portfolioNgn');
-    const el = cardsTab.slice(at, cardsTab.indexOf('>', at));
-    expect(el).toContain('adjustsFontSizeToFit');
-    expect(el).toContain('numberOfLines={1}');
+    const at = cardsTab.indexOf('card-available-balance');
+    const block = cardsTab.slice(at, at + 900);
+    expect(block).toContain('adjustsFontSizeToFit');
+    expect(block).toContain('numberOfLines');
   });
 });
-
 
 describe('the action hierarchy: three primary pills, then a management list', () => {
   const pillBlock = () => {
@@ -469,12 +457,13 @@ describe('the action hierarchy: three primary pills, then a management list', ()
     expect(cardsTab).toContain('colors.primaryForeground');
   });
 
-  it('has a management list of three rows, replacing the icon grid', () => {
+  it('has a management list of four rows, replacing the icon grid', () => {
     const block = manageBlock();
-    expect(block).toContain("label: 'Card Details & Limits'");
-    expect(block).toContain("label: 'Card Transaction History'");
+    expect(block).toContain("label: 'Card Details'");
+    expect(block).toContain("label: 'Transactions'");
+    expect(block).toContain("label: 'Settings'");
     expect(block).toContain("label: 'Request New Card'");
-    expect([...block.matchAll(/label:/g)]).toHaveLength(3);
+    expect([...block.matchAll(/label:/g)]).toHaveLength(4);
     // The grid is gone, not merely hidden.
     expect(cardsTab).not.toContain('quickActions');
     expect(cardsTab).not.toContain('styles.actionItem');
@@ -487,8 +476,9 @@ describe('the action hierarchy: three primary pills, then a management list', ()
      * which had crept back.
      */
     const block = manageBlock();
-    expect(block).toContain("intent: 'card-controls'");
+    expect(block).toContain("intent: 'reveal'");
     expect(block).toContain("intent: 'transactions'");
+    expect(block).toContain("intent: 'settings'");
     expect(block).toContain("router.push('/create-card')");
   });
 

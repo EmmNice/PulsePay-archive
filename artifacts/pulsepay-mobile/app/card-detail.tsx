@@ -1110,6 +1110,13 @@ function CardDetailScreen() {
    * back to `detail` would be immediately undone by this effect re-running.
    */
   const fundIntentApplied = useRef(false);
+  /**
+   * The mode an `intent` opened this screen on, if any.
+   *
+   * Read by `goBack` so that backing out of a mode the customer was DROPPED into leaves the screen,
+   * instead of walking up a hierarchy they never came down. See the note there.
+   */
+  const landedMode = useRef<Mode | null>(null);
   /*
    * ── The flash this removes ─────────────────────────────────────────────────
    *
@@ -1146,7 +1153,23 @@ function CardDetailScreen() {
    * card — refusing those would be inventing a restriction the server does not have. Only moving
    * money needs the card to be usable.
    */
-  const viewIntent = intent === 'transactions' || intent === 'card-controls' ? intent : null;
+  const viewIntent = ((): Mode | null => {
+    switch (intent) {
+      case 'transactions':
+      case 'card-controls':
+      case 'settings':
+        return intent;
+      /*
+       * `reveal` maps to the PIN gate, not to a revealed state. The whole point of the row is that
+       * seeing the number costs a PIN or a biometric — arriving already revealed would be a way to
+       * skip that, from a deep link.
+       */
+      case 'reveal':
+        return 'reveal-pin';
+      default:
+        return null;
+    }
+  })();
   const [resolvingFundIntent, setResolvingFundIntent] = useState(
     moneyIntent !== null || viewIntent !== null,
   );
@@ -1157,8 +1180,10 @@ function CardDetailScreen() {
     fundIntentApplied.current = true;
     if (viewIntent && card) {
       setMode(viewIntent);
+      landedMode.current = viewIntent;
     } else if (moneyIntent && card && cardUsable && (moneyIntent === 'fund' || balance > 0)) {
       setMode(moneyIntent);
+      landedMode.current = moneyIntent;
     }
     setResolvingFundIntent(false);
   }, [moneyIntent, viewIntent, cardsQ.isLoading, card, cardUsable, balance]);
@@ -1237,6 +1262,24 @@ function CardDetailScreen() {
     // Backing out abandons the pending change, so a half-authorised control cannot linger.
     if (mode === 'controls-pin') { setPendingControls(null); setMode('card-controls'); return; }
     if (mode === 'detail') { router.back(); return; }
+    /*
+     * ── Back goes where the customer CAME from ────────────────────────────────
+     *
+     * The reported bug: back landed somewhere they had never been.
+     *
+     * The fall-throughs below walk this screen's own hierarchy — `card-controls` returns to
+     * `settings`, everything else to `detail`. That is right for somebody who arrived through those
+     * screens. It is wrong for somebody who arrived from the Cards tab, because the tab now opens
+     * these modes DIRECTLY through `intent`: tap "Card Transaction History" and back dropped you on
+     * the card detail screen, tap "Card Details & Limits" and back dropped you on Card Settings —
+     * two places that were never on the customer's path.
+     *
+     * `landedMode` records the mode the intent opened. While that is still the mode on screen, back
+     * leaves the route entirely, which returns to the tab that pushed it. Going deeper clears the
+     * match, so `card-controls` → `merchants` → back still returns to `card-controls` rather than
+     * abandoning the screen.
+     */
+    if (landedMode.current && mode === landedMode.current) { router.back(); return; }
     /*
      * The card-PIN flow steps BACKWARDS through its own stages rather than
      * abandoning the whole thing, so a mistyped confirmation does not throw away

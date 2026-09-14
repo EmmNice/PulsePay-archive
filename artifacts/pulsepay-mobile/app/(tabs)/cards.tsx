@@ -229,16 +229,27 @@ function CardsScreen() {
   */
   const manageActions: ManageAction[] = [
     {
-      icon: 'sliders',
-      label: 'Card Details & Limits',
-      hint: 'Card number, CVV, spending controls',
-      onPress: () => openTarget({ intent: 'card-controls' }),
+      /*
+        Straight into the PIN or biometric gate, then the revealed number, CVV, expiry and — for a
+        dollar card — the billing address. Unchanged behaviour: the same reveal the detail screen has
+        always had, reachable in one tap instead of two.
+      */
+      icon: 'eye',
+      label: 'Card Details',
+      hint: 'Number, CVV and expiry — asks for your PIN',
+      onPress: () => openTarget({ intent: 'reveal' }),
     },
     {
       icon: 'list',
-      label: 'Card Transaction History',
+      label: 'Transactions',
       hint: 'Everything this card was spent on',
       onPress: () => openTarget({ intent: 'transactions' }),
+    },
+    {
+      icon: 'settings',
+      label: 'Settings',
+      hint: 'Card PIN, limits, online payments, merchants',
+      onPress: () => openTarget({ intent: 'settings' }),
     },
     {
       // The hero's floating pill said "New Card". It lives here now, and only here.
@@ -335,22 +346,20 @@ function CardsScreen() {
                 figure competing with the first across a 20pt gap. Every caption
                 is now at 62% or above.
               */}
-              <View style={styles.portfolioPanel}>
-                <Text style={styles.portfolioLabel}>PORTFOLIO VALUE</Text>
-
-                <Text style={styles.portfolioNgn} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.6}>
-                  {formatCardAmount(totals.ngn, 'NGN')}
-                </Text>
-                <Text style={styles.portfolioCaption}>Nigerian Naira</Text>
-
-                <View style={styles.portfolioRule} />
-
-                <View style={styles.portfolioSecondary}>
-                  <Text style={styles.portfolioCaption}>US Dollar</Text>
-                  <Text style={styles.portfolioUsd}>{formatCardAmount(totals.usd, 'USD')}</Text>
-                </View>
-              </View>
-
+              {/*
+                ── The portfolio dashboard is gone ────────────────────────────
+                
+                It summed every card into a naira total and a dollar total, above a carousel of
+                individual cards. Two problems with that on this screen.
+                
+                It answered a question nobody was asking here: the balance that matters when you are
+                looking at one card face is THAT card's, and the total across all of them told you
+                nothing you could act on. And it was the largest number on the screen, so it read as
+                the balance of the card underneath it — which it was not.
+                
+                Replaced by an available-balance strip directly beneath the carousel, which moves
+                with the card and always describes the one you are looking at.
+              */}
               <View style={styles.pillRow}>
                 <View style={styles.pill}>
                   <Feather name="credit-card" size={11} color="rgba(255,255,255,0.72)" />
@@ -410,6 +419,41 @@ function CardsScreen() {
                 router.push({ pathname: '/card-detail', params: { cardId: card.cardId } })
               }
             />
+
+            {/*
+              ── The balance of the card you are looking at ───────────────────
+              
+              Directly beneath the carousel and above the actions, so it reads as belonging to the
+              card face above it — and it does, because it moves with the active card. The portfolio
+              total it replaces was a sum across every card, sitting where it looked like the balance
+              of whichever card happened to be on screen.
+            */}
+            {!!target && (
+              <View
+                style={[styles.balanceStrip, { backgroundColor: colors.card, borderColor: colors.border }]}
+                testID="card-available-balance"
+              >
+                <Text style={[styles.balanceStripLabel, { color: colors.mutedForeground }]}>
+                  Available balance
+                </Text>
+                <Text
+                  style={[styles.balanceStripValue, { color: colors.foreground }]}
+                  /*
+                   * Shrinks a long amount rather than clipping it — the same treatment the portfolio
+                   * figure had, and the only place on this tab where that is the right behaviour,
+                   * because a truncated balance is worse than a small one.
+                   */
+                  numberOfLines={1}
+                  adjustsFontSizeToFit
+                  minimumFontScale={0.7}
+                >
+                  {formatCardAmount(
+                    typeof target.balance === 'string' ? parseFloat(target.balance) || 0 : target.balance ?? 0,
+                    target.currency,
+                  )}
+                </Text>
+              </View>
+            )}
 
             {/*
               ── Primary actions, as pills ────────────────────────────────────
@@ -536,48 +580,13 @@ const styles = StyleSheet.create({
    * elevation is carried by a lighter fill plus a defined edge — the same way the
    * pills below it read as sitting on the hero rather than in it.
    */
-  portfolioPanel: {
-    backgroundColor: 'rgba(255,255,255,0.07)',
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: 'rgba(255,255,255,0.16)',
-    borderRadius: 20,
-    paddingHorizontal: 18,
-    paddingTop: 14,
-    paddingBottom: 14,
-    gap: 4,
-  },
-  portfolioLabel: {
-    fontFamily: 'PlusJakartaSans_600SemiBold',
-    fontSize: 10,
-    letterSpacing: 1.4,
-    // 0.4 → 0.7. This is the label that says what the number underneath means.
-    color: 'rgba(255,255,255,0.7)',
-    marginBottom: 2,
-  },
   /*
    * 30pt, and it shrinks rather than wrapping. A portfolio in the tens of millions
    * of naira is thirteen glyphs plus separators and a currency sign; at a fixed
    * size that wraps onto a second line and pushes the rule and the USD row down
    * out of the panel.
    */
-  portfolioNgn: { fontFamily: 'PlusJakartaSans_700Bold', fontSize: 30, color: '#FFFFFF', letterSpacing: -0.6 },
-  portfolioCaption: {
-    fontFamily: 'PlusJakartaSans_500Medium',
-    // 9.5 → 11, and sentence case rather than letter-spaced caps. At 9.5pt with
-    // 0.8 tracking these were decorative; they carry the currency, so they are
-    // not decorative.
-    fontSize: 11,
-    color: 'rgba(255,255,255,0.62)',
-  },
   // Full width, so the two currencies are separated rather than adjacent.
-  portfolioRule: {
-    height: StyleSheet.hairlineWidth,
-    backgroundColor: 'rgba(255,255,255,0.16)',
-    marginTop: 12,
-    marginBottom: 10,
-  },
-  portfolioSecondary: { flexDirection: 'row', alignItems: 'baseline', justifyContent: 'space-between' },
-  portfolioUsd: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 18, color: 'rgba(255,255,255,0.95)' },
 
   pillRow: { flexDirection: 'row', gap: 8, flexWrap: 'wrap' },
   pill: {
@@ -605,6 +614,28 @@ const styles = StyleSheet.create({
    * `pillRow` keeps `flexWrap`, so a longer label set (or a large accessibility font) moves a pill
    * onto a second line instead of clipping it.
    */
+  /*
+   * ── The available-balance strip ────────────────────────────────────────────
+   *
+   * A row, not a panel. It carries one figure and one label, and the card face directly above it is
+   * already the visual anchor — a second bordered panel competing with it is what the portfolio
+   * dashboard was doing wrong.
+   */
+  balanceStrip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 12,
+    marginHorizontal: 20,
+    marginTop: 16,
+    paddingHorizontal: 16,
+    paddingVertical: 14,
+    borderRadius: 14,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  balanceStripLabel: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13 },
+  // `flexShrink` so a long amount shrinks inside the row rather than pushing the label out of it.
+  balanceStripValue: { fontFamily: 'Outfit_600SemiBold', fontSize: 22, flexShrink: 1 },
   primaryActionRow: {
     flexDirection: 'row',
     flexWrap: 'wrap',
