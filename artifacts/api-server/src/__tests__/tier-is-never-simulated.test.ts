@@ -118,6 +118,86 @@ describe("tier 3 is honest about what it grants", () => {
   });
 });
 
+describe("tiers are sequential, and the ordering is enforced where it is granted", () => {
+  const review = (() => {
+    const at = ROUTES.indexOf('app.post("/api/admin/kyc/review"');
+    expect(at, "the tier 3 review route moved").toBeGreaterThan(-1);
+    return ROUTES.slice(at, at + 12000);
+  })();
+
+  it("refuses tier 3 while the bank has not granted tier 2", () => {
+    /*
+     * The production state this closes. Tier 3 was granted on a proof of address alone, with
+     * nothing consulting the bank — so customers held tier 3 here while the bank had them on
+     * tier 1, having skipped the entire tier 2 verification at the institution holding the money.
+     */
+    expect(review).toContain("mayGrantTier3(");
+    expect(review).toContain("TIER_ORDER_NOT_MET");
+    expect(review).toContain('"KYC_TIER3_BLOCKED_BY_ORDER"');
+  });
+
+  it("leaves the application in the queue rather than rejecting it", () => {
+    /*
+     * The customer has done nothing wrong and their document is still valid. Rejecting would make
+     * them resubmit an identical application and would consume the evidence they already gave.
+     */
+    const blocked = review.slice(review.indexOf("if (!order.ok && !orderOverridden)"));
+    expect(blocked.slice(0, 1800)).not.toMatch(/kycStatus: "REJECTED"/);
+    expect(blocked.slice(0, 1800)).toContain("return;");
+  });
+
+  it("reads the bank's tier live at the point of granting", () => {
+    // The stored mirror is a cache. A grant must not rest on one that could be days old.
+    const gate = review.indexOf("refreshProviderTier(");
+    const decide = review.indexOf("mayGrantTier3(");
+    expect(gate).toBeGreaterThan(-1);
+    expect(gate).toBeLessThan(decide);
+  });
+
+  it("an override is audited and requires a reason", () => {
+    expect(review).toContain("OVERRIDE_NEEDS_REASON");
+    expect(review).toContain('"KYC_TIER3_ORDER_OVERRIDE"');
+  });
+
+  it("records on every approval whether the ordering was respected", () => {
+    /*
+     * Present on the entry rather than only when violated, so "was this granted in order" is one
+     * field to read instead of an absence to infer.
+     */
+    const approve = review.slice(review.indexOf('"KYC_TIER3_APPROVE"'));
+    expect(approve.slice(0, 900)).toContain("tierOrderRespected: order.ok");
+  });
+
+  it("fails closed, in the pure rule itself", () => {
+    const helper = read("kyc/providerTier.ts");
+    expect(helper).toContain("export const MIN_PROVIDER_TIER_FOR_TIER3 = 2");
+    // An unreadable tier must block, not pass.
+    expect(codeOnly(helper)).toMatch(/if \(c\.providerTier === null\)[\s\S]{0,120}PROVIDER_TIER_UNKNOWN/);
+  });
+
+  it("the customer cannot start a tier 3 application out of order either", () => {
+    /*
+     * Otherwise they photograph a document and wait on a review that cannot legitimately pass. Uses
+     * the stored mirror rather than a live call, because this is a customer-facing path — and fails
+     * OPEN on a never-checked wallet, since the grant gate is where it must fail closed.
+     */
+    const at = ROUTES.indexOf('app.post("/api/kyc/address"');
+    expect(at).toBeGreaterThan(-1);
+    const route = ROUTES.slice(at, at + 4000);
+    expect(route).toContain("mayGrantTier3(");
+    expect(route).toContain('code: "TIER_ORDER_NOT_MET"');
+    // Only the definite case blocks; unknown does not.
+    expect(route).toContain('order.code === "PROVIDER_BELOW_TIER_2"');
+    expect(route).not.toContain("refreshProviderTier(");
+  });
+
+  it("tells the reviewer before they press approve, not after", () => {
+    // A control that only speaks after a refusal teaches operators to reach for the override.
+    expect(ROUTES).toContain("tier3Allowed: mayGrantTier3(tier).ok");
+    expect(ROUTES).toContain("tier3Blocker: describeTierOrder(mayGrantTier3(tier))");
+  });
+});
+
 describe("the read paths cannot promote a tier", () => {
   it("both auto-correct sites go through the gated helper", () => {
     /*

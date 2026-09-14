@@ -16,6 +16,8 @@ const {
   compareTiers,
   describeTierComparison,
   tierNeedsAttention,
+  mayGrantTier3,
+  describeTierOrder,
 } = await import("../kyc/providerTier");
 
 const CHECKED = new Date("2026-09-14T10:00:00.000Z");
@@ -123,5 +125,67 @@ describe("a missing tier here is still comparable", () => {
     const c = compareTiers({ ourTier: null, providerRaw: "1", checkedAt: CHECKED });
     expect(c.ourTier).toBe(0);
     expect(c.state).toBe("behind");
+  });
+});
+
+describe("tiers are sequential", () => {
+  const at = (providerRaw: string | null, checkedAt: Date | null = CHECKED) =>
+    mayGrantTier3(compareTiers({ ourTier: 2, providerRaw, checkedAt }));
+
+  it("refuses tier 3 while the bank still has the wallet on tier 1", () => {
+    /*
+     * The production state. Three customers held tier 3 here while the bank had them on tier 1 —
+     * so they had not merely skipped a step, they had skipped the entire tier 2 verification at the
+     * institution that holds the money.
+     */
+    const v = at("1");
+    expect(v.ok).toBe(false);
+    expect(v.ok === false && v.code).toBe("PROVIDER_BELOW_TIER_2");
+    expect(v.providerTier).toBe(1);
+  });
+
+  it("allows tier 3 once the bank has granted tier 2", () => {
+    const v = at("2");
+    expect(v.ok).toBe(true);
+    expect(v.providerTier).toBe(2);
+  });
+
+  it("allows it when the bank is already at tier 3", () => {
+    // Not an error — the bank being ahead is a customer being under-served, not a risk.
+    expect(at("3").ok).toBe(true);
+  });
+
+  it("accepts the bank's other vocabulary for the same fact", () => {
+    // Their upgrade webhook says "tier2" where wallet_enquiry says "2".
+    expect(at("tier2").ok).toBe(true);
+    expect(at("tier1").ok).toBe(false);
+  });
+
+  it("fails closed when the bank's tier cannot be read", () => {
+    /*
+     * Treating "we could not ask" as permission would turn a provider outage into a route for
+     * granting the highest tier we offer. That is the wrong direction to be wrong in.
+     */
+    for (const [raw, checked] of [
+      [null, null],
+      ["", CHECKED],
+      ["banana", CHECKED],
+      ["0", CHECKED],
+    ] as Array<[string | null, Date | null]>) {
+      const v = at(raw, checked);
+      expect(v.ok, `allowed tier 3 on providerRaw=${JSON.stringify(raw)}`).toBe(false);
+      expect(v.ok === false && v.code).toBe("PROVIDER_TIER_UNKNOWN");
+    }
+  });
+
+  it("explains the ordering rather than only refusing", () => {
+    const said = describeTierOrder(at("1"));
+    expect(said).toContain("tier 1");
+    expect(said).toMatch(/sequential/i);
+    expect(said).toMatch(/before tier 3/i);
+  });
+
+  it("names re-checking as the next step when the tier is unreadable", () => {
+    expect(describeTierOrder(at(null, null))).toMatch(/re-check/i);
   });
 });

@@ -118,6 +118,70 @@ export function tierNeedsAttention(c: TierComparison): boolean {
   return c.state === "ahead" || c.state === "unreadable";
 }
 
+/**
+ * The tier the bank must already hold before a tier 3 may be granted.
+ *
+ * Tiers are sequential: tier 3 is the step ABOVE tier 2, not an alternative to it. The provider
+ * treats them that way too — one `wallet_upgrade` endpoint serves both, and a tier 3 request is a
+ * request to move a tier-2 wallet up, not a way to skip a level.
+ */
+export const MIN_PROVIDER_TIER_FOR_TIER3 = 2;
+
+export type TierOrderVerdict =
+  | { ok: true; providerTier: number }
+  | {
+      ok: false;
+      /**
+       * `PROVIDER_TIER_UNKNOWN` — we cannot read what the bank holds, so ordering cannot be proven.
+       * `PROVIDER_BELOW_TIER_2` — the bank has not granted tier 2 yet, so tier 3 is out of order.
+       */
+      code: "PROVIDER_TIER_UNKNOWN" | "PROVIDER_BELOW_TIER_2";
+      providerTier: number | null;
+    };
+
+/**
+ * May tier 3 be granted, given what the bank currently holds?
+ *
+ * ## Why this gate exists
+ *
+ * Tier 3 was granted purely locally: an admin approved a proof of address and `users.kyc_tier`
+ * became 3. Nothing looked at the bank. In production that produced customers sitting on tier 3
+ * here while the bank had them on tier 1 — so they had not merely skipped a step, they had skipped
+ * the ENTIRE tier 2 verification at the institution that actually holds the money.
+ *
+ * A tier is a claim about identity assurance. Granting the third level while the second was never
+ * completed is not an ordering nicety; it means the limits attached to tier 3 rest on evidence
+ * nobody checked.
+ *
+ * ## Fails closed
+ *
+ * An unreadable or unchecked provider tier BLOCKS. The alternative — treating "we could not ask"
+ * as permission — makes a provider outage into a route for granting the highest tier we offer,
+ * which is precisely the wrong direction to be wrong in. There is an audited override for the
+ * cases a human can justify.
+ */
+export function mayGrantTier3(c: TierComparison): TierOrderVerdict {
+  if (c.providerTier === null) {
+    return { ok: false, code: "PROVIDER_TIER_UNKNOWN", providerTier: null };
+  }
+  if (c.providerTier < MIN_PROVIDER_TIER_FOR_TIER3) {
+    return { ok: false, code: "PROVIDER_BELOW_TIER_2", providerTier: c.providerTier };
+  }
+  return { ok: true, providerTier: c.providerTier };
+}
+
+/** What an operator is told when the ordering refuses. Names the next step, not just the refusal. */
+export function describeTierOrder(v: TierOrderVerdict): string {
+  if (v.ok) return `The bank has this wallet on tier ${v.providerTier}, so tier 3 is the next step.`;
+  switch (v.code) {
+    case "PROVIDER_TIER_UNKNOWN":
+      return "The bank's tier for this wallet could not be read, so it cannot be confirmed that tier 2 is complete. Re-check before approving.";
+    case "PROVIDER_BELOW_TIER_2":
+    default:
+      return `The bank still has this wallet on tier ${v.providerTier}. Tier 2 has to complete at the bank before tier 3 can be granted — tiers are sequential, and approving now would skip the tier 2 verification entirely.`;
+  }
+}
+
 export interface ProviderTierRow {
   providerTier: string | null;
   providerTierCheckedAt: Date | null;
