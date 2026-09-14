@@ -1,14 +1,24 @@
 /**
- * The handoff form is a message in the chat, not a modal over it.
+ * Reaching a person is a change of author in the same thread, not a form and not an email.
  *
- * Asserted against the source, which is this package's established idiom for
- * structural properties (see `supportChatResponsiveness.test.ts`, which explains why:
- * what matters here is *which branches exist and what they replaced*, not pixels).
+ * ## What this file used to say, and why it changed
  *
- * Two of these assertions guard against a crash rather than a regression in taste — a
- * `ScrollView` nested inside the chat's `FlatList` on the same axis is a React Native
- * error, and it is the single easiest thing to reintroduce by copying the old sheet
- * back in.
+ * It used to assert that the handoff form was a message in the chat rather than a modal over it.
+ * That was a real improvement at the time — the modal covered the message that had just asked the
+ * customer to confirm their details, and took the case reference away with it on dismiss.
+ *
+ * But the form was solving the wrong problem. Submitting it opened a CASE, and an agent replying to
+ * that case replied by EMAIL. So a customer sitting in a support chat, having just asked to speak to
+ * somebody, was told to go and answer an email in order to carry on the same conversation. Moving
+ * the form from a modal into the stream made that journey prettier without making it shorter.
+ *
+ * The conversation is now server-held with a per-message `seq`, and a person takes it over in place:
+ * the assistant's turns, the customer's, and an agent's are one thread in one order. Asking for a
+ * human flips the session to `WAITING_AGENT` and an agent claims it. There is nothing to fill in,
+ * because the customer is already authenticated and the agent can see their record.
+ *
+ * Asserted against the source, which is this package's idiom for structural properties — what
+ * matters is which paths exist and what they replaced, not pixels.
  */
 import { describe, it, expect } from 'vitest';
 import fs from 'node:fs';
@@ -19,159 +29,136 @@ const strip = (s: string) => s.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\
 
 const chat = read('app/support/chat.tsx');
 const chatCode = strip(chat);
-const form = read('components/HandoffForm.tsx');
-const formCode = strip(form);
+const hook = read('lib/liveChat.ts');
+const hookCode = strip(hook);
 
-describe('the form renders inline', () => {
-  it('is not a Modal, anywhere', () => {
+describe('the form and the sheet before it are both gone', () => {
+  it('deletes the form rather than leaving it unused', () => {
     /*
-     * The whole point of the change. A modal covered the message that had just asked the
-     * customer to confirm their details, and took the reference away with it on dismiss.
+     * The same rule that removed `TalkToHumanSheet.tsx` when the form replaced it: dead code that
+     * still looks live is how the old path gets resurrected. Its own test asserted exactly this
+     * about its predecessor.
      */
-    expect(formCode).not.toMatch(/\bModal\b/);
-    expect(formCode).not.toMatch(/accessibilityViewIsModal/);
-    expect(formCode).not.toMatch(/animationType/);
+    expect(fs.existsSync(path.resolve(__dirname, '../../components/HandoffForm.tsx'))).toBe(false);
+    expect(fs.existsSync(path.resolve(__dirname, '../../components/TalkToHumanSheet.tsx'))).toBe(false);
   });
 
-  it('contains no ScrollView', () => {
-    /*
-     * NOT a style preference. This renders inside a FlatList; a ScrollView nested in a
-     * VirtualizedList on the same axis throws. The old sheet had one.
-     */
-    expect(formCode).not.toMatch(/ScrollView/);
-  });
-
-  it('contains no KeyboardAvoidingView', () => {
-    // The chat screen already has one. Two nested handlers fight over the same inset.
-    expect(formCode).not.toMatch(/KeyboardAvoidingView/);
-  });
-
-  it('is rendered from renderMessage, not beside the FlatList', () => {
-    const render = chatCode.slice(chatCode.indexOf('const renderMessage'));
-    const body = render.slice(0, render.indexOf('[colors,'));
-    expect(body).toMatch(/item\.kind === 'handoff'/);
-    expect(body).toMatch(/<HandoffForm/);
-  });
-
-  it('has no modal visibility state left behind', () => {
-    // Dead state that still looks live is how a modal gets resurrected.
+  it('leaves no reference to it on the chat screen', () => {
+    expect(chatCode).not.toMatch(/HandoffForm/);
+    expect(chatCode).not.toMatch(/appendHandoffForm/);
+    expect(chatCode).not.toMatch(/handoffResult/);
+    expect(chatCode).not.toMatch(/buildTranscript/);
+    // Nor the modal state that predated it.
     expect(chatCode).not.toMatch(/handoffVisible/);
-    expect(chatCode).not.toMatch(/setHandoffVisible/);
-    expect(chatCode).not.toMatch(/TalkToHumanSheet/);
   });
 
-  it('deletes the old sheet rather than leaving it unused', () => {
-    const sheet = path.resolve(__dirname, '../../components/TalkToHumanSheet.tsx');
-    expect(fs.existsSync(sheet)).toBe(false);
+  it('no longer builds a transcript to hand over', () => {
+    /*
+     * There is nothing to hand over. The thread IS the transcript, and the agent reads the same
+     * rows the customer is looking at — which is why a takeover no longer requires the customer to
+     * explain everything a second time.
+     */
+    expect(chatCode).not.toMatch(/Customer: /);
+    expect(chatCode).not.toMatch(/PulsePay Support: /);
   });
 });
 
-describe('both entry points put the form in the stream', () => {
-  it('the keyword path appends the form instead of opening a sheet', () => {
-    const send = chatCode.slice(chatCode.indexOf('const send = useCallback'));
-    const body = send.slice(0, send.indexOf('const renderMessage'));
-    expect(body).toMatch(/if \(wantsHuman\(text\)\)/);
-    expect(body).toMatch(/appendHandoffForm\(text\)/);
+describe('asking for a person', () => {
+  it('flips the conversation rather than opening a case', () => {
+    expect(chatCode).toMatch(/requestAgent/);
+    // A case is a separate thing a customer can still raise. It is not what this does.
+    expect(chatCode).not.toMatch(/ticketReference/);
+    expect(chatCode).not.toMatch(/support\/handoff/);
   });
 
-  it('the offline banner appends it (the standing pill was removed)', () => {
-    // The always-visible "Talk to a human" pill was removed as clutter on an
-    // assistant-first screen, leaving exactly one no-argument call site: the banner
-    // shown when the assistant is offline. The typed-request path uses the argument
-    // form `appendHandoffForm(text)` and so is not counted here.
-    const calls = chatCode.match(/appendHandoffForm\(\)/g) ?? [];
-    expect(calls.length).toBe(1);
+  it('sends what the customer typed before escalating', () => {
+    /*
+     * The old path intercepted the keyword and never sent the message, so the words that triggered
+     * the escalation were absent from the thread the agent then read. Sent first now, so the agent
+     * sees the request in context.
+     */
+    const send = chatCode.indexOf('await send(text)');
+    const escalate = chatCode.indexOf('if (wantsHuman(text)) await requestAgent()');
+    expect(send).toBeGreaterThan(-1);
+    expect(escalate).toBeGreaterThan(send);
   });
 
-  it('still keeps the escalation reachable when the assistant is offline', () => {
-    const at = chat.indexOf('banner-assistant-offline');
-    expect(at).toBeGreaterThan(-1);
-    const after = chat.slice(at, at + 700);
-    expect(after).toMatch(/button-handoff-from-unavailable/);
-    expect(after).toMatch(/Talk to a human/);
+  it('is reachable by tapping as well as by typing', () => {
+    // Typing is not discoverable on its own, and the old standing pill was removed as clutter.
+    expect(chat).toMatch(/button-request-agent/);
+    expect(chat).toMatch(/Talk to a person/);
   });
 });
 
-describe('the transcript an agent receives', () => {
-  it('excludes the form row from the transcript', () => {
-    /*
-     * A handoff row has no text. Without this filter the agent's transcript carries a
-     * blank "PulsePay Support:" line where the form sits.
-     */
-    const fn = chatCode.slice(chatCode.indexOf('const buildTranscript'));
-    const body = fn.slice(0, fn.indexOf('const appendHandoffForm'));
-    expect(body).toMatch(/m\.id !== 'welcome' && m\.kind !== 'handoff'/);
+describe('an agent is a distinct voice in the thread', () => {
+  it('renders an agent turn differently from the assistant', () => {
+    // Using the assistant's mark for a human reply would tell the customer a person was a model.
+    expect(chatCode).toMatch(/item\.author === 'agent'/);
+    expect(chatCode).toMatch(/authorName/);
   });
 
-  it('excludes the form row from the AI history too', () => {
-    // Sending an empty assistant turn to the model is noise it may try to explain.
-    const fn = chatCode.slice(chatCode.indexOf('const history = messages'));
-    const body = fn.slice(0, fn.indexOf('api.post'));
-    expect(body).toMatch(/m\.id !== 'welcome' && m\.kind !== 'handoff'/);
+  it('renders a system line as a state change, not as a participant', () => {
+    expect(chatCode).toMatch(/item\.author === 'system'/);
+    expect(chatCode).toMatch(/styles\.systemText/);
   });
 
-  it('freezes the transcript when the form appears, not when it is submitted', () => {
+  it('never shows the agent their real name from the server', () => {
     /*
-     * Otherwise anything typed into the chat while the form was open would be spliced
-     * into the agent's history out of order.
+     * The server masks it to "PulsePay Support" so staff identities are not handed out. The client
+     * falls back to the same string, so a missing name cannot leak through as blank either.
      */
-    const fn = chatCode.slice(chatCode.indexOf('const appendHandoffForm'));
-    const body = fn.slice(0, fn.indexOf('const completeHandoff'));
-    expect(body).toMatch(/const transcript = buildTranscript\(reason\)/);
-    expect(body).toMatch(/transcript,/);
+    expect(chatCode).toMatch(/authorName \?\? 'PulsePay Support'/);
   });
 });
 
-describe('the reference survives', () => {
-  it('stores the result on the message, not in the form component', () => {
+describe('the conversation survives leaving the screen', () => {
+  it('holds no message array of its own', () => {
     /*
-     * FlatList unmounts rows that scroll out of view. A reference held only in the
-     * form's own state would vanish from a long conversation — which is precisely the
-     * failure that moving off the modal was supposed to fix.
+     * The whole regression class. Messages in component state meant the thread was gone on
+     * unmount, so "what did support tell me" had no answer and an agent's reply could not arrive
+     * at all.
      */
-    expect(chatCode).toMatch(/handoffResult/);
-    const fn = chatCode.slice(chatCode.indexOf('const completeHandoff'));
-    const body = fn.slice(0, fn.indexOf('const dismissHandoff'));
-    expect(body).toMatch(/setMessages/);
-    expect(body).toMatch(/handoffResult: result/);
+    expect(chatCode).not.toMatch(/useState<ChatMessage\[\]>/);
+    expect(chatCode).toMatch(/useLiveChat\(\)/);
   });
 
-  it('renders a receipt rather than a dismiss button once submitted', () => {
-    expect(formCode).toMatch(/if \(result\)/);
-    expect(formCode).toMatch(/text-handoff-reference/);
-    expect(formCode).toMatch(/inline-handoff-receipt/);
-    // No "Done" that throws the reference away.
-    expect(formCode).not.toMatch(/button-handoff-done/);
+  it('keys rows by the server sequence, not a local timestamp', () => {
+    /*
+     * `id-${Date.now()}` was fine for append-only local state and is wrong for a merged thread: the
+     * same message legitimately arrives twice, once from the POST and once from the socket.
+     */
+    expect(chatCode).toMatch(/keyExtractor=\{\(m\) => String\(m\.seq\)\}/);
+    expect(chatCode).not.toMatch(/\$\{Date\.now\(\)\}/);
   });
 
-  it('keeps only one open form at a time', () => {
-    // Tapping "Talk to a human" twice should not stack two forms.
-    const fn = chatCode.slice(chatCode.indexOf('const appendHandoffForm'));
-    const body = fn.slice(0, fn.indexOf('const completeHandoff'));
-    expect(body).toMatch(/prev\.some\(\(m\) => m\.kind === 'handoff' && !m\.handoffResult\)/);
+  it('merges by seq so a duplicate delivery is not a duplicate bubble', () => {
+    const absorb = hookCode.slice(hookCode.indexOf('const absorb'));
+    expect(absorb.slice(0, 600)).toMatch(/new Map\(prev\.map\(\(m\) => \[m\.seq, m\]\)\)/);
+    expect(absorb.slice(0, 600)).toMatch(/sort\(\(a, b\) => a\.seq - b\.seq\)/);
+  });
+
+  it('lists past conversations, including closed ones', () => {
+    // A closed chat is the record of what was agreed. Losing it would make the customer re-explain.
+    expect(chat).toMatch(/chat-history-panel/);
+    expect(chatCode).toMatch(/openSession/);
+    expect(hookCode).toMatch(/refreshSessions/);
   });
 });
 
-describe('what the form still asks for', () => {
-  it('collects the account number and email rather than reading the session', () => {
+describe('closing is terminal', () => {
+  it('removes the composer instead of disabling it', () => {
     /*
-     * Preserved deliberately from the sheet. A mismatch between what somebody believes
-     * their details are and what is on the account is the most useful diagnostic an
-     * agent can be handed, and prefilling erases it.
+     * A reopen would put an agent who has finished and moved on silently back on the hook for a
+     * thread nobody is watching. The customer starts a new chat; this one stays readable.
      */
-    expect(formCode).toMatch(/input-handoff-account-number/);
-    expect(formCode).toMatch(/input-handoff-email/);
-    expect(formCode).not.toMatch(/useAuth\(\)/);
+    expect(chat).toMatch(/chat-closed-bar/);
+    expect(chat).toMatch(/button-start-new-chat/);
+    const closedBranch = chatCode.slice(chatCode.indexOf('{closed ? ('));
+    expect(closedBranch.slice(0, 900)).not.toMatch(/<TextInput/);
   });
 
-  it('validates both fields before spending a round trip', () => {
-    expect(formCode).toMatch(/digits\.length !== 10/);
-    expect(formCode).toMatch(/\^\[\^@\\s\]\+@/);
-  });
-
-  it('maps the server error codes onto the field they concern', () => {
-    // A validation failure shown as a banner makes the customer re-read every field.
-    expect(formCode).toMatch(/ACCOUNT_NUMBER_INVALID/);
-    expect(formCode).toMatch(/EMAIL_INVALID/);
+  it('the send handler refuses on a closed thread even if a composer were rendered', () => {
+    // Defence in depth: the guard does not rely on the branch above staying correct.
+    expect(chatCode).toMatch(/if \(!text \|\| sending \|\| closed\) return;/);
   });
 });

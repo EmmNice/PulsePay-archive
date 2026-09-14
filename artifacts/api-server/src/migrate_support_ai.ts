@@ -51,6 +51,8 @@ export const SUPPORT_AI_TABLES = [
   "support_kb_entries",
   "support_handoffs",
   "support_chat_turns",
+  "support_chat_sessions",
+  "support_chat_messages",
 ] as const;
 
 /**
@@ -62,6 +64,19 @@ export const SUPPORT_AI_UNIQUE_INDEXES = [
     breaks:
       "the reference a customer quotes would stop being unique, so an agent searching for it " +
       "could open the wrong person's request",
+  },
+  {
+    name: "support_chat_messages_seq_idx",
+    breaks:
+      "two messages in one conversation could share a position, so the order an agent reads " +
+      "would not be the order things were said, and a reconnecting client resuming from a " +
+      "sequence number could silently skip one",
+  },
+  {
+    name: "support_chat_messages_token_idx",
+    breaks:
+      "a send retried after a dropped connection would post the message twice, which reads to " +
+      "the agent as the customer repeating themselves",
   },
 ] as const;
 
@@ -182,6 +197,118 @@ export function supportAiCommands(): string[] {
     // The only read: this customer's most recent turns.
     `CREATE INDEX IF NOT EXISTS support_chat_turns_user_idx
        ON support_chat_turns (user_id, created_at DESC)`,
+
+    /*
+     * ══ LIVE CHAT: SESSIONS ═════════════════════════════════════════════════
+     *
+     * A conversation a customer can leave and come back to, and that a human can TAKE OVER in place.
+     *
+     * ## Why this supersedes support_chat_turns
+     *
+     * That table stored the assistant's memory as a rolling window of turns per user, because a
+     * support chat had no notion of a conversation that begins and ends. It does now — a session is
+     * exactly that notion — so the model's history and the transcript the customer sees are the same
+     * rows, in `support_chat_messages`. Two stores for one conversation is how they drift.
+     * `support_chat_turns` is left in place rather than dropped: nothing reads it, and dropping a
+     * table in production to tidy up is a worse trade than an unused one sitting there.
+     *
+     * ## The status ladder, and why CLOSED is terminal
+     *
+     *   AI             the assistant is answering
+     *   WAITING_AGENT  the customer asked for a person; this is the agent queue
+     *   WITH_AGENT     an agent has claimed it and is talking to them
+     *   CLOSED         finished, read-only, forever
+     *
+     * A closed session cannot be reopened, by requirement: when support closes the issue the customer
+     * starts a NEW chat rather than reviving an old one. That is enforced in the store and again by
+     * the CHECK below refusing any status outside the ladder — so a "reopen" would have to be written
+     * deliberately rather than fall out of an UPDATE somebody wrote in a hurry.
+     *
+     * ## No case, deliberately
+     *
+     * Asking for a human does NOT raise a `PP-` case. A case is the formal record for something that
+     * needs tracking and a resolution; this is a conversation. They were conflated, which is how a
+     * customer ended up being told to reply to an EMAIL to continue a live chat. Cases are still
+     * created by the raise-a-case flow, and only by it.
+     *
+     * `next_seq` is the per-session sequence allocator. It lives on this row so that allocating a
+     * number takes a single row lock — see `store.ts`. Without it, two writers computing
+     * MAX(seq)+1 concurrently produce the same number, and the unique index below turns that into a
+     * failed send rather than two messages silently sharing a position.
+     */
+    `CREATE TABLE IF NOT EXISTS support_chat_sessions (
+       id              SERIAL PRIMARY KEY,
+       user_id         VARCHAR NOT NULL,
+       status          VARCHAR NOT NULL DEFAULT 'AI'
+                       CHECK (status IN ('AI', 'WAITING_AGENT', 'WITH_AGENT', 'CLOSED')),
+       title           TEXT,
+       preview         TEXT,
+       next_seq        INTEGER NOT NULL DEFAULT 0,
+       agent_staff_id  VARCHAR,
+       agent_name      TEXT,
+       waiting_since   TIMESTAMPTZ,
+       claimed_at      TIMESTAMPTZ,
+       closed_at       TIMESTAMPTZ,
+       closed_by       VARCHAR,
+       created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+       updated_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+     )`,
+    // The customer's saved chat list, most recently active first.
+    `CREATE INDEX IF NOT EXISTS support_chat_sessions_user_idx
+       ON support_chat_sessions (user_id, updated_at DESC)`,
+    /*
+     * The agent queue: who is waiting, longest first. Partial, because the queue only ever asks
+     * about sessions that are not finished, and an index carrying every closed conversation for the
+     * life of the product would be read for nothing on every poll.
+     */
+    `CREATE INDEX IF NOT EXISTS support_chat_sessions_queue_idx
+       ON support_chat_sessions (status, waiting_since)
+       WHERE status IN ('WAITING_AGENT', 'WITH_AGENT')`,
+
+    /*
+     * ══ LIVE CHAT: MESSAGES ═════════════════════════════════════════════════
+     *
+     * One row per thing said, by anybody. `author` spans the assistant, the customer, a human agent
+     * and the system, so a takeover is a change of author within one thread rather than a jump to a
+     * different surface — which is the whole point of the redesign.
+     *
+     * ## seq: ordering AND resume, and why it is not created_at
+     *
+     * `created_at` cannot order a chat. Two messages can share a millisecond, clocks are not
+     * monotonic, and a client reconnecting needs to say "I have everything up to X" in a way that
+     * cannot skip or repeat — a timestamp cursor does both at a boundary. `seq` is a gapless integer
+     * per session: the client resumes with `sinceSeq` and the server replays `seq > sinceSeq` from
+     * this table, so recovery does not depend on any in-memory buffer surviving.
+     *
+     * UNIQUE (session_id, seq) is the guarantee. If the allocator is ever raced, the second writer
+     * fails loudly instead of two messages occupying the same position in one conversation.
+     *
+     * ## client_token: dedup
+     *
+     * A send that times out on a bad connection gets retried by the client. Without a token that
+     * posts the message twice, and on a support thread a duplicate is not cosmetic — it looks to the
+     * agent like the customer said the same thing twice, and to the customer like a bug. The partial
+     * unique index makes the retry idempotent: same token, same session, same row.
+     */
+    `CREATE TABLE IF NOT EXISTS support_chat_messages (
+       id              SERIAL PRIMARY KEY,
+       session_id      INTEGER NOT NULL REFERENCES support_chat_sessions(id) ON DELETE CASCADE,
+       seq             INTEGER NOT NULL,
+       author          VARCHAR NOT NULL
+                       CHECK (author IN ('customer', 'assistant', 'agent', 'system')),
+       author_staff_id VARCHAR,
+       author_name     TEXT,
+       text            TEXT NOT NULL,
+       client_token    VARCHAR,
+       created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+     )`,
+    // Ordering, and the guarantee that no two messages share a position.
+    `CREATE UNIQUE INDEX IF NOT EXISTS support_chat_messages_seq_idx
+       ON support_chat_messages (session_id, seq)`,
+    // Dedup. Partial, because most messages (the assistant's, the system's) carry no token.
+    `CREATE UNIQUE INDEX IF NOT EXISTS support_chat_messages_token_idx
+       ON support_chat_messages (session_id, client_token)
+       WHERE client_token IS NOT NULL`,
   ];
 }
 

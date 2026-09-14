@@ -55,7 +55,12 @@ describe("nothing blocks the first paint", () => {
 describe("offline degrades, it does not remove", () => {
   it("shows a banner rather than a page", () => {
     expect(CHAT).toMatch(/banner-assistant-offline/);
-    expect(CHAT).toMatch(/aiAvailable === false && \(/);
+    /*
+     * Also hidden once a person is on the chat, and on a closed thread. "The assistant is offline"
+     * is irrelevant when a human is already answering, and on a closed chat it offers an
+     * escalation that cannot happen.
+     */
+    expect(CHAT).toMatch(/aiAvailable === false && !withAgent && !closed && \(/);
   });
 
   it("keeps the escalation reachable from the banner", () => {
@@ -63,40 +68,76 @@ describe("offline degrades, it does not remove", () => {
     // person, not a reason to make them go and find another way in.
     const banner = CHAT.slice(CHAT.indexOf("banner-assistant-offline"));
     expect(banner.slice(0, 700)).toMatch(/button-handoff-from-unavailable/);
-    expect(banner.slice(0, 700)).toMatch(/Talk to a human/);
+    expect(banner.slice(0, 700)).toMatch(/Talk to a person/);
+    // And it escalates the real conversation rather than raising a form.
+    expect(banner.slice(0, 700)).toMatch(/onRequestAgent/);
   });
 
-  it("answers locally instead of spending a round trip it knows will fail", () => {
-    const guard = CHAT.indexOf("if (aiAvailable === false)");
-    expect(guard).toBeGreaterThan(-1);
-    // And before setSending(true), or the customer watches a spinner for nothing.
-    expect(guard).toBeLessThan(CHAT.indexOf("setSending(true)"));
-  });
-
-  it("leaves the text box editable while offline", () => {
+  it("never fabricates a turn nobody said", () => {
     /*
-     * `editable` is tied to `sending` only. A disabled composer gives the customer nothing to
-     * do and no explanation — and the keyword path ("I want to speak to a human") still
-     * works with no model at all, so disabling it would break a working feature.
+     * Reversed deliberately. The screen used to answer locally when it knew the assistant was
+     * down — appending "I'm offline at the moment…" as an assistant message — to save a round
+     * trip.
+     *
+     * That was fine while the transcript was local component state. It is not fine now: the thread
+     * is held server-side and read by whoever takes the chat over, so a locally invented assistant
+     * turn puts words in the transcript that no participant said and that the agent then has to
+     * read past. The same applies to the old error bubble.
+     *
+     * The send goes to the server, which is also the only thing that can tell us the truth about
+     * the model's state at that moment.
      */
-    expect(CHAT).toMatch(/editable=\{!sending\}/);
-    expect(CHAT).not.toMatch(/editable=\{[^}]*aiAvailable/);
+    expect(CHAT).not.toMatch(/if \(aiAvailable === false\)/);
+    expect(CHAT).not.toMatch(/I'm offline at the moment/);
+    expect(CHAT).not.toMatch(/Sorry, I'm having trouble right now/);
+    // The probe now only drives the banner.
+    expect([...CHAT.matchAll(/aiAvailable/g)].length).toBeLessThan(8);
+  });
+
+  it("leaves the text box usable at all times", () => {
+    /*
+     * Stronger than before: `editable` is gone entirely rather than being tied to `sending`.
+     *
+     * A disabled composer gives the customer nothing to do and no explanation. Sending is an
+     * ordinary POST and does not depend on the socket — only receiving does — so there is no state
+     * in which typing should be refused. The send handler guards on `sending` and `closed`.
+     */
+    expect(CHAT).not.toMatch(/editable=\{/);
   });
 });
 
-describe("asking for a person still bypasses the model entirely", () => {
-  it("checks the keyword before the offline short-circuit and before sending", () => {
+describe("asking for a person fetches a person", () => {
+  it("sends the message first, then escalates directly", () => {
     /*
-     * Ordering matters and is easy to break. A request for a human must be intercepted
-     * whatever the model's state — including when the assistant is offline, which is
-     * precisely when it is most likely to be asked for.
+     * Ordering reversed on purpose, and the mechanism changed.
+     *
+     * Before: the keyword was intercepted BEFORE sending, and the message was never sent — it
+     * raised a form that opened a case and replied by email. So the thing the customer actually
+     * typed was not in the transcript, and the conversation moved to a different surface.
+     *
+     * Now the message is sent first so it is on the record either way, and `requestAgent` is
+     * called straight afterwards rather than hoping the model emits a handover marker. It is
+     * idempotent server-side, so it is safe alongside the assistant escalating the same turn.
      */
-    const wantsHuman = CHAT.indexOf("if (wantsHuman(text))");
-    const offline = CHAT.indexOf("if (aiAvailable === false)");
-    const sending = CHAT.indexOf("setSending(true)");
-    expect(wantsHuman).toBeGreaterThan(-1);
-    expect(wantsHuman).toBeLessThan(offline);
-    expect(offline).toBeLessThan(sending);
+    const send = CHAT.indexOf("await send(text)");
+    const keyword = CHAT.indexOf("if (wantsHuman(text)) await requestAgent()");
+    expect(send).toBeGreaterThan(-1);
+    expect(keyword).toBeGreaterThan(send);
+  });
+
+  it("does not raise a form or open a case", () => {
+    /*
+     * The handoff form and its case are gone from this screen. A live chat that answers by email
+     * is not a live chat — see inlineHandoffForm.test.ts for the full reasoning.
+     */
+    expect(CHAT).not.toContain("HandoffForm");
+    expect(CHAT).not.toContain("ticketReference");
+  });
+
+  it("offers an explicit way through while the assistant is handling it", () => {
+    // Present but quiet, and gone the moment it is redundant.
+    expect(CHAT).toMatch(/button-request-agent/);
+    expect(CHAT).toMatch(/withAssistant && \(/);
   });
 });
 

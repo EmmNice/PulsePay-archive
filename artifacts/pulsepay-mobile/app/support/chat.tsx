@@ -4,149 +4,98 @@ import {
   FlatList,
   KeyboardAvoidingView,
   Platform,
+  ScrollView,
   StyleSheet,
   Text,
   TextInput,
   TouchableOpacity,
   View,
 } from 'react-native';
-import { router } from 'expo-router';
 import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
 import { ScreenHeader } from '@/components/ScreenHeader';
-import { HandoffForm, type HandoffResult } from '@/components/HandoffForm';
 import { AssistMark } from '@/components/brand/AssistMark';
 import { useScreenLayout } from '@/hooks/useScreenLayout';
 import { api } from '@/lib/api';
 import { wantsHuman } from '@/lib/humanHandoffIntent';
-
-interface ChatMessage {
-  id: string;
-  role: 'user' | 'assistant';
-  text: string;
-  ticketReference?: string | null;
-  /**
-   * What this row IS.
-   *
-   * Added because the handoff form now lives in the stream rather than in a modal over
-   * it. Optional and defaulting to `'text'` so every existing append site is unchanged
-   * — a discriminant that had to be set everywhere would be a discriminant somebody
-   * forgets.
-   */
-  kind?: 'text' | 'handoff';
-  /** `kind: 'handoff'` only — the transcript frozen at the moment the form appeared. */
-  transcript?: string;
-  /** `kind: 'handoff'` only — prefills the note. */
-  initialReason?: string;
-  /**
-   * `kind: 'handoff'` only — set once submitted.
-   *
-   * Held on the MESSAGE, not in the form's own state, because `FlatList` unmounts rows
-   * that scroll out of view. A reference living only in the component would disappear
-   * from a long conversation, which is the exact failure moving off the modal was meant
-   * to fix.
-   */
-  handoffResult?: HandoffResult | null;
-}
-
-interface ChatResponse {
-  reply: string;
-  handover: boolean;
-  ticketReference?: string | null;
-}
+import { useLiveChat, type LiveChatMessage, type LiveChatSession } from '@/lib/liveChat';
 
 /**
- * PulseAssist support chat screen.
+ * PulsePay Support — one live conversation, kept.
  *
- * The customer can ask questions before filing a formal case. If the AI
- * determines it cannot resolve the issue, a support ticket is created
- * automatically and escalated to a human agent.
+ * ## What changed, and why
+ *
+ * This screen used to hold the conversation in component state and POST each turn to
+ * `/api/support/chat`. Three consequences, all reported:
+ *
+ *   1. Leaving the screen lost the thread. Nothing was stored, so "what did support tell me" had
+ *      no answer.
+ *   2. Asking for a person raised a form that opened a CASE and replied by email. A customer
+ *      sitting in a chat was told to go and answer an email to carry on the same conversation.
+ *   3. Nothing arrived on its own. An agent's reply appeared only if the customer happened to
+ *      send something else.
+ *
+ * The conversation now lives on the server with a gapless `seq` per message, and a WebSocket
+ * delivers additions as they happen. A human takes over IN PLACE: the assistant's turns, the
+ * customer's, and an agent's are the same thread in the same order, and a takeover is a change of
+ * author rather than a move to another surface.
+ *
+ * ## What the socket is and is not
+ *
+ * It only delivers. Every send is an ordinary authenticated POST, so a dropped socket costs the
+ * customer immediacy and nothing else — they can still send, and anything missed arrives on the
+ * next read. The previous live chat on this platform was removed for relaying messages over a
+ * socket with nothing checked per message, and that must not come back.
+ *
+ * ## Closing is terminal
+ *
+ * When support closes a chat it stays closed: the composer goes away and the customer starts a new
+ * one. A reopen would mean an agent who has finished and moved on is silently back on the hook for
+ * a thread nobody is watching. The closed thread stays readable in the history list.
  */
+/**
+ * Shown when a conversation has no turns yet.
+ *
+ * A plain string rather than JSX text, so the apostrophes are real apostrophes rather than
+ * `&apos;` entities — `support-brand.test.ts` pins this wording, and the customer-facing name is
+ * PulsePay Support rather than the engine behind it.
+ *
+ * It is NOT a stored message. The old screen seeded local state with a fake assistant turn, which
+ * then had to be filtered out of every transcript and every history payload by id. The thread is
+ * server-held now, so a greeting that nobody said stays out of it.
+ */
+const GREETING =
+  "Hi! You're chatting with PulsePay Support. Ask me anything and I'll do my best to help. " +
+  "If I can't, I'll pass you to a member of our team.";
+
 export default function SupportChatScreen() {
   const colors = useColors();
   const { bottomPad } = useScreenLayout();
   const flatListRef = useRef<FlatList>(null);
 
-  const [aiAvailable, setAiAvailable] = useState<boolean | null>(null);
-  const [messages, setMessages] = useState<ChatMessage[]>([
-    {
-      id: 'welcome',
-      role: 'assistant',
-      text: "Hi! You're chatting with PulsePay Support. Ask me anything about PulsePay and I'll do my best to help. If I can't resolve it, I'll create a support case for you.",
-    },
-  ]);
+  const {
+    session,
+    sessions,
+    messages,
+    live,
+    loading,
+    sending,
+    withAssistant,
+    withAgent,
+    closed,
+    send,
+    requestAgent,
+    startNew,
+    refreshSessions,
+    openSession,
+  } = useLiveChat();
+
   const [input, setInput] = useState('');
-  const [sending, setSending] = useState(false);
+  const [aiAvailable, setAiAvailable] = useState<boolean | null>(null);
+  const [showHistory, setShowHistory] = useState(false);
+  const [escalating, setEscalating] = useState(false);
 
-  /**
-   * The conversation, formatted for an agent to read.
-   *
-   * Sent with a handoff so whoever picks it up already knows what was tried. Being made to
-   * explain the whole problem a second time is the actual complaint people have about being
-   * transferred; the waiting is secondary.
-   */
-  const buildTranscript = useCallback(
-    (extra?: string) =>
-      [
-        ...messages
-          // `welcome` is our own greeting, and a handoff row is a FORM — neither is
-          // something anybody said. Without the second filter the agent's transcript
-          // would carry a blank "PulsePay Support:" line where the form sits.
-          .filter((m) => m.id !== 'welcome' && m.kind !== 'handoff')
-          .map((m) => `${m.role === 'user' ? 'Customer' : 'PulsePay Support'}: ${m.text}`),
-        ...(extra ? [`Customer: ${extra}`] : []),
-      ].join('\n'),
-    [messages],
-  );
-
-  /**
-   * Put the handoff form into the conversation.
-   *
-   * Was `openHandoff`, which set `handoffVisible` and raised a bottom sheet over the
-   * chat. The form is now a turn in the stream: it appears where the customer is
-   * looking, does not cover the message that asked them to confirm their details, and
-   * leaves its reference behind in the transcript once submitted.
-   *
-   * The transcript is frozen HERE, at the moment the form appears, rather than being
-   * read when the customer presses send. Otherwise anything typed into the chat while
-   * the form sat open would be spliced into the history an agent receives, out of
-   * order.
-   *
-   * Only ever one form at a time — tapping "Talk to a human" twice should not stack two.
-   */
-  const appendHandoffForm = useCallback(
-    (reason?: string) => {
-      const transcript = buildTranscript(reason);
-      setMessages((prev) => {
-        if (prev.some((m) => m.kind === 'handoff' && !m.handoffResult)) return prev;
-        return [
-          ...prev,
-          {
-            id: `h-${Date.now()}`,
-            role: 'assistant',
-            text: '',
-            kind: 'handoff',
-            transcript,
-            initialReason: reason?.trim() ?? '',
-            handoffResult: null,
-          },
-        ];
-      });
-    },
-    [buildTranscript],
-  );
-
-  /** Records the reference on the message, so it survives the row being recycled. */
-  const completeHandoff = useCallback((id: string, result: HandoffResult) => {
-    setMessages((prev) => prev.map((m) => (m.id === id ? { ...m, handoffResult: result } : m)));
-  }, []);
-
-  /** "Keep chatting instead" — drop the form back out of the conversation. */
-  const dismissHandoff = useCallback((id: string) => {
-    setMessages((prev) => prev.filter((m) => m.id !== id));
-  }, []);
-
-  // Check AI availability before allowing chat
+  // Check assistant availability. Not gated on — see the banner note below.
   useEffect(() => {
     let cancelled = false;
     (async () => {
@@ -160,198 +109,248 @@ export default function SupportChatScreen() {
     return () => { cancelled = true; };
   }, []);
 
-  const send = useCallback(async () => {
+  const onSend = useCallback(async () => {
     const text = input.trim();
-    if (!text || sending) return;
-
-    const userMsg: ChatMessage = { id: `u-${Date.now()}`, role: 'user', text };
-    setMessages((prev) => [...prev, userMsg]);
+    if (!text || sending || closed) return;
     setInput('');
-
-    /*
-     * A request for a person is answered by fetching a person, not by asking the model what
-     * it thinks about that.
-     *
-     * This is checked before the request is sent, and returns without sending it. The old
-     * behaviour was to hand "I want to speak to a human" to the assistant and hope it chose
-     * to emit [HANDOVER]; when it did not, the customer was given a list of support channels —
-     * one of which was this very chat — and no person was ever told.
-     *
-     * Intercepting is also simply faster and cheaper: no round trip, no model spend, and the
-     * form opens in the same frame as the message appears.
-     */
-    if (wantsHuman(text)) {
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: `a-${Date.now()}`,
-          role: 'assistant',
-          text: "Of course. I just need to confirm a couple of details and I'll pass you to a member of our team.",
-        },
-      ]);
-      // The form arrives as the next turn, directly under that message — which is why
-      // the message can say "a couple of details" and have them be visible.
-      appendHandoffForm(text);
-      return;
-    }
-
-    /*
-     * Known to be down: answer locally rather than spending a round trip to be told so.
-     *
-     * The composer stays enabled on purpose even when the assistant is offline — a disabled
-     * text box gives the customer nothing to do and no explanation. Typing still works, and
-     * the reply names the escalation that does work.
-     */
-    if (aiAvailable === false) {
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: `a-${Date.now()}`,
-          role: 'assistant',
-          text: "I'm offline at the moment, so I can't answer that myself. Tap “Talk to a human” and a member of our team will pick it up.",
-        },
-      ]);
-      return;
-    }
-
-    setSending(true);
-
     try {
-      const history = messages
-        // Same two exclusions as `buildTranscript`: a handoff row has no text, and
-        // sending an empty assistant turn to the model is noise it may try to explain.
-        .filter((m) => m.id !== 'welcome' && m.kind !== 'handoff')
-        .map((m) => ({ role: m.role, text: m.text }));
-
-      const data = await api.post<ChatResponse>('/api/support/chat', {
-        message: text,
-        history,
-      });
-
-      const assistantMsg: ChatMessage = {
-        id: `a-${Date.now()}`,
-        role: 'assistant',
-        text: data.handover
-          ? `${data.reply}\n\nI've created a support case for you so our team can help directly.`
-          : data.reply,
-        ticketReference: data.ticketReference ?? null,
-      };
-      setMessages((prev) => [...prev, assistantMsg]);
+      await send(text);
+      /*
+       * A request for a person is answered by fetching a person.
+       *
+       * The message is sent FIRST so it is on the record either way, then the escalation is
+       * requested directly rather than being left to the model to notice. The old screen handed
+       * "I want to speak to a human" to the assistant and hoped it emitted a handover marker; when
+       * it did not, the customer got a list of support channels — one of which was this chat — and
+       * no person was ever told.
+       *
+       * `requestAgent` is idempotent server-side, so this is safe alongside the assistant deciding
+       * to escalate the same turn.
+       */
+      if (wantsHuman(text)) await requestAgent();
     } catch {
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: `a-${Date.now()}`,
-          role: 'assistant',
-          // Names the button directly below this message rather than sending the customer off
-          // to another screen to start again.
-          text: "Sorry, I'm having trouble right now. Try again in a moment, or tap “Talk to a human” below and our team will pick this up.",
-        },
-      ]);
-    } finally {
-      setSending(false);
+      /*
+       * Deliberately silent, and deliberately not a bubble.
+       *
+       * The thread is server-held now, so a failed send has not corrupted anything: the message
+       * either exists or it does not, and the next read settles it. Injecting a fake "something
+       * went wrong" turn would put a message in the transcript that no participant said, which an
+       * agent then has to read past.
+       */
     }
-  }, [input, sending, messages, appendHandoffForm, aiAvailable]);
+  }, [input, sending, closed, send, requestAgent]);
+
+  const onRequestAgent = useCallback(async () => {
+    setEscalating(true);
+    try {
+      await requestAgent();
+    } catch {
+      /* The status strip reflects the real state on the next read. */
+    } finally {
+      setEscalating(false);
+    }
+  }, [requestAgent]);
+
+  const onStartNew = useCallback(async () => {
+    setShowHistory(false);
+    setInput('');
+    await startNew();
+  }, [startNew]);
+
+  const onOpenHistory = useCallback(async () => {
+    setShowHistory((v) => !v);
+    await refreshSessions();
+  }, [refreshSessions]);
 
   const renderMessage = useCallback(
-    ({ item }: { item: ChatMessage }) => {
+    ({ item }: { item: LiveChatMessage }) => {
+      const isCustomer = item.author === 'customer';
+
       /*
-       * A handoff row is the form, not a bubble.
-       *
-       * Branching before the bubble styles rather than trying to fit three inputs into a
-       * 78%-width speech bubble. `key` is not needed — FlatList supplies it — but the
-       * form's own state resets by remounting, which is what `dismissHandoff` then
-       * re-adding relies on.
+       * A system line is not somebody speaking — it is the thread reporting what happened to it
+       * ("connecting you to a person", "this chat was closed"). Centred and quiet so it reads as a
+       * state change rather than as a participant with an opinion.
        */
-      if (item.kind === 'handoff') {
+      if (item.author === 'system') {
         return (
-          <HandoffForm
-            transcript={item.transcript}
-            initialReason={item.initialReason}
-            result={item.handoffResult ?? null}
-            onSubmitted={(result) => completeHandoff(item.id, result)}
-            onCollapse={() => dismissHandoff(item.id)}
-          />
+          <View style={styles.systemRow}>
+            <Text style={[styles.systemText, { color: colors.mutedForeground }]}>{item.text}</Text>
+          </View>
         );
       }
 
-      const isUser = item.role === 'user';
+      const isAgent = item.author === 'agent';
       return (
         <View
           style={[
             styles.messageBubbleWrap,
-            isUser ? styles.userBubbleWrap : styles.assistantBubbleWrap,
+            isCustomer ? styles.userBubbleWrap : styles.assistantBubbleWrap,
           ]}
         >
-          {!isUser && (
-            <View style={[styles.avatar, { backgroundColor: `${colors.primary}18` }]}>
-              {/* The drawn mark, not a stock speech bubble — see components/brand/AssistMark.tsx. */}
-              <AssistMark size={13} color={colors.primary} strokeWidth={2} />
-            </View>
-          )}
-          <View
-            style={[
-              styles.bubble,
-              isUser
-                ? { backgroundColor: colors.primary }
-                : { backgroundColor: colors.card, borderWidth: StyleSheet.hairlineWidth, borderColor: colors.border },
-            ]}
-          >
-            <Text
+          {!isCustomer && (
+            <View
               style={[
-                styles.bubbleText,
-                { color: isUser ? colors.primaryForeground : colors.foreground },
+                styles.avatar,
+                { backgroundColor: isAgent ? `${colors.success}1F` : `${colors.primary}18` },
               ]}
             >
-              {item.text}
-            </Text>
-            {item.ticketReference && (
-              <TouchableOpacity
-                onPress={() =>
-                  router.push({
-                    pathname: '/support/[reference]',
-                    params: { reference: item.ticketReference! },
-                  })
-                }
-                style={styles.ticketLink}
-              >
-                <Text style={[styles.ticketLinkText, { color: colors.primary }]}>
-                  View case {item.ticketReference} →
-                </Text>
-              </TouchableOpacity>
+              {isAgent ? (
+                <Feather name="user" size={13} color={colors.success} />
+              ) : (
+                /* The drawn mark, not a stock speech bubble — see components/brand/AssistMark.tsx. */
+                <AssistMark size={13} color={colors.primary} strokeWidth={2} />
+              )}
+            </View>
+          )}
+          <View style={styles.bubbleColumn}>
+            {/*
+              Named only for an agent's turn. The assistant does not introduce itself on every
+              message, and the agent's REAL name is never sent to the client — the server masks it
+              to "PulsePay Support" so staff identities are not handed out.
+            */}
+            {isAgent && (
+              <Text style={[styles.authorName, { color: colors.mutedForeground }]}>
+                {item.authorName ?? 'PulsePay Support'}
+              </Text>
             )}
+            <View
+              style={[
+                styles.bubble,
+                isCustomer
+                  ? { backgroundColor: colors.primary }
+                  : {
+                      backgroundColor: colors.card,
+                      borderWidth: StyleSheet.hairlineWidth,
+                      borderColor: colors.border,
+                    },
+              ]}
+            >
+              <Text
+                style={[
+                  styles.bubbleText,
+                  { color: isCustomer ? colors.primaryForeground : colors.foreground },
+                ]}
+              >
+                {item.text}
+              </Text>
+            </View>
           </View>
         </View>
       );
     },
-    // completeHandoff/dismissHandoff are stable, but listed so a future change to
-    // either cannot silently leave a stale closure behind in a memoised row.
-    [colors, completeHandoff, dismissHandoff],
+    [colors],
+  );
+
+  /** One row in the history list. */
+  const renderHistoryRow = useCallback(
+    (s: LiveChatSession) => (
+      <TouchableOpacity
+        key={s.id}
+        onPress={() => {
+          setShowHistory(false);
+          void openSession(s.id);
+        }}
+        style={[styles.historyRow, { borderColor: colors.border, backgroundColor: colors.card }]}
+        testID={`chat-history-${s.id}`}
+      >
+        <View style={styles.flex}>
+          <Text style={[styles.historyTitle, { color: colors.foreground }]} numberOfLines={1}>
+            {s.title || 'Support chat'}
+          </Text>
+          {!!s.preview && (
+            <Text style={[styles.historyPreview, { color: colors.mutedForeground }]} numberOfLines={1}>
+              {s.preview}
+            </Text>
+          )}
+        </View>
+        {s.status === 'CLOSED' ? (
+          <Text style={[styles.historyBadge, { color: colors.mutedForeground }]}>Closed</Text>
+        ) : (
+          <View style={[styles.openDot, { backgroundColor: colors.success }]} />
+        )}
+      </TouchableOpacity>
+    ),
+    [colors, openSession],
   );
 
   return (
     <View style={[styles.flex, { backgroundColor: colors.background }]}>
       {/*
-        The customer-facing name is PulsePay Support. PulseAssist is the engine behind
-        it and is credited in the subtitle — it is not a product the customer talks to.
+        The customer-facing name is PulsePay Support. PulseAssist is the engine behind it and is
+        credited in the subtitle — it is not a product the customer talks to.
       */}
-      <ScreenHeader title="PulsePay Support" subtitle="Powered by PulseAssist" />
+      <ScreenHeader
+        title="PulsePay Support"
+        subtitle={withAgent ? 'A member of our team is on this chat' : 'Powered by PulseAssist'}
+        right={
+          <TouchableOpacity
+            onPress={onOpenHistory}
+            accessibilityRole="button"
+            accessibilityLabel="Previous chats"
+            testID="button-chat-history"
+            hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+          >
+            <Feather name="clock" size={18} color={colors.mutedForeground} />
+          </TouchableOpacity>
+        }
+      />
+
+      {/*
+        ── The status strip ──────────────────────────────────────────────────────
+        Honest about the connection, because the customer's next move depends on it. "Reconnecting"
+        while a person is typing is very different from a silent chat that looks fine — and the old
+        screen could not tell the difference because nothing arrived on its own at all.
+
+        Only shown once there is a live conversation; on a closed thread it would describe a socket
+        that is deliberately not connected.
+      */}
+      {!!session && !closed && (
+        <View style={styles.statusStrip}>
+          <View
+            style={[
+              styles.liveDot,
+              { backgroundColor: live ? colors.success : colors.warning },
+            ]}
+          />
+          <Text style={[styles.statusText, { color: colors.mutedForeground }]} testID="chat-status">
+            {live
+              ? withAgent
+                ? session.status === 'WAITING_AGENT'
+                  ? 'Waiting for a member of our team'
+                  : 'Connected to a member of our team'
+                : 'Live'
+              : 'Reconnecting…'}
+          </Text>
+          {/*
+            An explicit way to reach a person, offered only while the assistant is handling it.
+            A standing pill was reported as clutter on an assistant-first screen, so this sits in
+            the status line instead — present, not shouting, and gone the moment it is redundant.
+          */}
+          {withAssistant && (
+            <TouchableOpacity
+              onPress={onRequestAgent}
+              disabled={escalating}
+              accessibilityRole="button"
+              testID="button-request-agent"
+            >
+              <Text style={[styles.statusAction, { color: colors.primary }]}>
+                {escalating ? 'Connecting…' : 'Talk to a person'}
+              </Text>
+            </TouchableOpacity>
+          )}
+        </View>
+      )}
 
       {/*
         The chat renders immediately. It is not gated on /api/ai/status.
 
-        It used to be: `aiAvailable === null` painted a full-screen spinner, so opening
-        support meant watching a spinner until a network round trip finished before the
-        composer even existed. On a slow Nigerian connection that is seconds of nothing on a
-        screen somebody has opened because they already have a problem — and the probe is not
-        load-bearing. Nothing about typing a question requires knowing the model's health in
-        advance; the send itself finds out, and the handoff path needs no model at all.
-
-        When the probe does come back negative it shows as a banner above the conversation
-        rather than replacing it, so "the assistant is down" never removes the customer's
-        ability to reach a person.
+        It used to be: `aiAvailable === null` painted a full-screen spinner, so opening support meant
+        watching one until a network round trip finished before the composer even existed. On a slow
+        connection that is seconds of nothing on a screen somebody opened because they already have
+        a problem — and the probe is not load-bearing. Nothing about typing a question requires
+        knowing the model's health in advance, and reaching a person needs no model at all.
       */}
-      {aiAvailable === false && (
+      {aiAvailable === false && !withAgent && !closed && (
         <View
           style={[
             styles.offlineBanner,
@@ -364,12 +363,28 @@ export default function SupportChatScreen() {
             The assistant is offline. You can still reach a member of our team.
           </Text>
           <TouchableOpacity
-            onPress={() => appendHandoffForm()}
+            onPress={onRequestAgent}
             accessibilityRole="button"
             testID="button-handoff-from-unavailable"
           >
-            <Text style={[styles.offlineBannerAction, { color: colors.primary }]}>Talk to a human</Text>
+            <Text style={[styles.offlineBannerAction, { color: colors.primary }]}>Talk to a person</Text>
           </TouchableOpacity>
+        </View>
+      )}
+
+      {/* ── Previous chats ── */}
+      {showHistory && (
+        <View style={[styles.historyPanel, { borderColor: colors.border }]} testID="chat-history-panel">
+          <Text style={[styles.historyHeading, { color: colors.mutedForeground }]}>Previous chats</Text>
+          {sessions.length === 0 ? (
+            <Text style={[styles.historyEmpty, { color: colors.mutedForeground }]}>
+              Nothing here yet.
+            </Text>
+          ) : (
+            <ScrollView style={styles.historyScroll} keyboardShouldPersistTaps="handled">
+              {sessions.map(renderHistoryRow)}
+            </ScrollView>
+          )}
         </View>
       )}
 
@@ -378,89 +393,150 @@ export default function SupportChatScreen() {
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
         keyboardVerticalOffset={Platform.OS === 'ios' ? 90 : 0}
       >
-        <FlatList
-          ref={flatListRef}
-          data={messages}
-          keyExtractor={(m) => m.id}
-          renderItem={renderMessage}
-          contentContainerStyle={[styles.messagesList, { paddingBottom: 12 }]}
-          onContentSizeChange={() =>
-            flatListRef.current?.scrollToEnd({ animated: true })
-          }
-          ListFooterComponent={
-            sending ? (
+        {loading && messages.length === 0 ? (
+          <View style={styles.loadingWrap}>
+            <ActivityIndicator size="small" color={colors.primary} />
+          </View>
+        ) : (
+          <FlatList
+            ref={flatListRef}
+            data={messages}
+            keyExtractor={(m) => String(m.seq)}
+            renderItem={renderMessage}
+            contentContainerStyle={[styles.messagesList, { paddingBottom: 12 }]}
+            onContentSizeChange={() => flatListRef.current?.scrollToEnd({ animated: true })}
+            ListEmptyComponent={
               <View style={[styles.messageBubbleWrap, styles.assistantBubbleWrap]}>
                 <View style={[styles.avatar, { backgroundColor: `${colors.primary}18` }]}>
                   <AssistMark size={13} color={colors.primary} strokeWidth={2} />
                 </View>
-                <ActivityIndicator size="small" color={colors.primary} />
+                <View
+                  style={[
+                    styles.bubble,
+                    {
+                      backgroundColor: colors.card,
+                      borderWidth: StyleSheet.hairlineWidth,
+                      borderColor: colors.border,
+                    },
+                  ]}
+                >
+                  <Text style={[styles.bubbleText, { color: colors.foreground }]}>{GREETING}</Text>
+                </View>
               </View>
-            ) : null
-          }
-        />
+            }
+            ListFooterComponent={
+              sending ? (
+                <View style={[styles.messageBubbleWrap, styles.assistantBubbleWrap]}>
+                  <View style={[styles.avatar, { backgroundColor: `${colors.primary}18` }]}>
+                    <AssistMark size={13} color={colors.primary} strokeWidth={2} />
+                  </View>
+                  <ActivityIndicator size="small" color={colors.primary} />
+                </View>
+              ) : null
+            }
+          />
+        )}
 
         {/*
-          No standing "Talk to a human" pill here any more — it was reported as clutter on an
-          assistant-first screen. Reaching a person is still covered three ways: the assistant
-          escalates and opens a case automatically when it cannot resolve something; typing the
-          request (handled by `wantsHuman` in `send`) brings up the handoff form; and if the
-          assistant is offline the banner above offers it directly.
+          ── Closed is closed ──────────────────────────────────────────────────────
+          No composer, and no way to type into a thread nobody is watching. Reopening would put an
+          agent who has finished back on the hook silently, so the customer starts a new chat and
+          this one stays readable in the history.
         */}
-
-        <View
-          style={[
-            styles.inputRow,
-            { backgroundColor: colors.background, borderTopColor: colors.border, paddingBottom: bottomPad + 12 },
-          ]}
-        >
-          <TextInput
-            value={input}
-            onChangeText={setInput}
-            placeholder="Type your question..."
-            placeholderTextColor={colors.mutedForeground}
+        {closed ? (
+          <View
             style={[
-              styles.input,
-              {
-                backgroundColor: colors.card,
-                borderColor: colors.border,
-                color: colors.foreground,
-              },
+              styles.closedBar,
+              { borderTopColor: colors.border, paddingBottom: bottomPad + 12 },
             ]}
-            editable={!sending}
-            onSubmitEditing={send}
-            returnKeyType="send"
-          />
-          <TouchableOpacity
-            onPress={send}
-            disabled={!input.trim() || sending}
-            style={[
-              styles.sendButton,
-              {
-                backgroundColor: input.trim() && !sending ? colors.primary : colors.muted,
-              },
-            ]}
-            accessibilityRole="button"
-            accessibilityLabel="Send message"
+            testID="chat-closed-bar"
           >
-            <Feather
-              name="send"
-              size={18}
-              color={input.trim() && !sending ? colors.primaryForeground : colors.mutedForeground}
+            <Text style={[styles.closedText, { color: colors.mutedForeground }]}>
+              This chat was closed by our team.
+            </Text>
+            <TouchableOpacity
+              onPress={onStartNew}
+              style={[styles.newChatButton, { backgroundColor: colors.primary }]}
+              accessibilityRole="button"
+              testID="button-start-new-chat"
+            >
+              <Feather name="plus" size={15} color={colors.primaryForeground} />
+              <Text style={[styles.newChatText, { color: colors.primaryForeground }]}>
+                Start a new chat
+              </Text>
+            </TouchableOpacity>
+          </View>
+        ) : (
+          <View
+            style={[
+              styles.inputRow,
+              {
+                backgroundColor: colors.background,
+                borderTopColor: colors.border,
+                paddingBottom: bottomPad + 12,
+              },
+            ]}
+          >
+            <TextInput
+              value={input}
+              onChangeText={setInput}
+              placeholder={withAgent ? 'Message our team…' : 'Type your question...'}
+              placeholderTextColor={colors.mutedForeground}
+              style={[
+                styles.input,
+                {
+                  backgroundColor: colors.card,
+                  borderColor: colors.border,
+                  color: colors.foreground,
+                },
+              ]}
+              /*
+               * Stays editable while a send is in flight and while the socket is down. A disabled
+               * composer gives the customer nothing to do and no explanation, and sending does not
+               * depend on the socket — only receiving does.
+               */
+              onSubmitEditing={onSend}
+              returnKeyType="send"
+              testID="input-chat-message"
             />
-          </TouchableOpacity>
-        </View>
+            <TouchableOpacity
+              onPress={onSend}
+              disabled={!input.trim() || sending}
+              style={[
+                styles.sendButton,
+                { backgroundColor: input.trim() && !sending ? colors.primary : colors.muted },
+              ]}
+              accessibilityRole="button"
+              accessibilityLabel="Send message"
+              testID="button-send-message"
+            >
+              <Feather
+                name="send"
+                size={18}
+                color={input.trim() && !sending ? colors.primaryForeground : colors.mutedForeground}
+              />
+            </TouchableOpacity>
+          </View>
+        )}
       </KeyboardAvoidingView>
-
     </View>
   );
 }
 
 const styles = StyleSheet.create({
   flex: { flex: 1 },
+  loadingWrap: { flex: 1, alignItems: 'center', justifyContent: 'center' },
   messagesList: { paddingHorizontal: 16, paddingTop: 12 },
   messageBubbleWrap: { flexDirection: 'row', marginBottom: 12 },
   userBubbleWrap: { justifyContent: 'flex-end' },
   assistantBubbleWrap: { justifyContent: 'flex-start', alignItems: 'flex-start' },
+  bubbleColumn: { maxWidth: '78%' },
+  authorName: {
+    fontFamily: 'PlusJakartaSans_600SemiBold',
+    fontSize: 11,
+    marginBottom: 3,
+    marginLeft: 2,
+  },
   avatar: {
     width: 26,
     height: 26,
@@ -471,7 +547,6 @@ const styles = StyleSheet.create({
     marginTop: 2,
   },
   bubble: {
-    maxWidth: '78%',
     borderRadius: 18,
     paddingHorizontal: 14,
     paddingVertical: 10,
@@ -481,12 +556,73 @@ const styles = StyleSheet.create({
     fontSize: 14,
     lineHeight: 20,
   },
-  ticketLink: { marginTop: 8 },
-  ticketLinkText: {
-    fontFamily: 'PlusJakartaSans_600SemiBold',
-    fontSize: 12.5,
-    textDecorationLine: 'underline',
+  systemRow: { alignItems: 'center', marginBottom: 12, paddingHorizontal: 24 },
+  systemText: {
+    fontFamily: 'PlusJakartaSans_400Regular',
+    fontSize: 12,
+    lineHeight: 17,
+    textAlign: 'center',
   },
+  statusStrip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    paddingHorizontal: 16,
+    paddingTop: 8,
+  },
+  liveDot: { width: 7, height: 7, borderRadius: 4 },
+  statusText: {
+    flex: 1,
+    fontFamily: 'PlusJakartaSans_400Regular',
+    fontSize: 12,
+  },
+  statusAction: {
+    fontFamily: 'PlusJakartaSans_600SemiBold',
+    fontSize: 12,
+  },
+  historyPanel: {
+    marginHorizontal: 16,
+    marginTop: 10,
+    paddingTop: 8,
+    borderTopWidth: StyleSheet.hairlineWidth,
+  },
+  historyHeading: {
+    fontFamily: 'PlusJakartaSans_600SemiBold',
+    fontSize: 11,
+    textTransform: 'uppercase',
+    letterSpacing: 0.5,
+    marginBottom: 6,
+  },
+  historyScroll: { maxHeight: 190 },
+  historyEmpty: {
+    fontFamily: 'PlusJakartaSans_400Regular',
+    fontSize: 12.5,
+    paddingBottom: 8,
+  },
+  historyRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    marginBottom: 6,
+  },
+  historyTitle: {
+    fontFamily: 'PlusJakartaSans_600SemiBold',
+    fontSize: 13,
+  },
+  historyPreview: {
+    fontFamily: 'PlusJakartaSans_400Regular',
+    fontSize: 11.5,
+    marginTop: 1,
+  },
+  historyBadge: {
+    fontFamily: 'PlusJakartaSans_600SemiBold',
+    fontSize: 11,
+  },
+  openDot: { width: 7, height: 7, borderRadius: 4 },
   inputRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -511,13 +647,30 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  /*
-   * The full-screen "unavailable" styles that lived here — centered, unavailableTitle,
-   * unavailableText, backButton, backButtonText, secondaryAction, secondaryActionText —
-   * were removed with the blocking states they belonged to. The chat no longer replaces
-   * itself with a spinner or an error page; it renders immediately and degrades to the
-   * banner below.
-   */
+  closedBar: {
+    alignItems: 'center',
+    gap: 10,
+    paddingHorizontal: 16,
+    paddingTop: 14,
+    borderTopWidth: StyleSheet.hairlineWidth,
+  },
+  closedText: {
+    fontFamily: 'PlusJakartaSans_400Regular',
+    fontSize: 12.5,
+    textAlign: 'center',
+  },
+  newChatButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    borderRadius: 12,
+    paddingHorizontal: 16,
+    paddingVertical: 11,
+  },
+  newChatText: {
+    fontFamily: 'PlusJakartaSans_600SemiBold',
+    fontSize: 13.5,
+  },
   offlineBanner: {
     flexDirection: 'row',
     alignItems: 'center',

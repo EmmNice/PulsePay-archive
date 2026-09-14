@@ -64,9 +64,19 @@ describe('the assistant no longer wears a stock chat glyph', () => {
     'utf8',
   );
 
-  it('renders the mark in the assistant bubble and the typing indicator', () => {
-    // Two places: a message from the assistant, and the pending state before one arrives.
-    expect([...chat.matchAll(/<AssistMark/g)]).toHaveLength(2);
+  it('renders the mark wherever the assistant speaks, and nowhere else', () => {
+    /*
+     * Three places now: a message from the assistant, the greeting shown before a conversation has
+     * any turns, and the pending state before a reply arrives. It was two — the greeting used to be
+     * a fabricated message injected into local state, and the thread is now server-held, so the
+     * greeting is an empty-list placeholder instead.
+     *
+     * An AGENT's bubble deliberately does not wear it: a person is not the assistant, and using the
+     * same mark for both would tell the customer a human reply came from a model.
+     */
+    expect([...chat.matchAll(/<AssistMark/g)]).toHaveLength(3);
+    // The agent avatar is a person glyph, in the success colour.
+    expect(chat).toMatch(/name="user"/);
   });
 
   it('has no message-circle left anywhere on the screen', () => {

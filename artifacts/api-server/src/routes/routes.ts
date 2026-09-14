@@ -171,6 +171,7 @@ import {
   titleIfUnset,
 } from "../ai/finConversation.js";
 import { registerSupportRoutes } from "../support/routes";
+import { attachLiveChatSockets } from "../support/liveChat/wsServer";
 import { users } from "@workspace/db";
 import bcrypt from "bcryptjs";
 import * as transfers from "../transfers";
@@ -3418,10 +3419,21 @@ export async function registerRoutes(
   registerSupportRoutes(app, {
     isAuthenticated,
     isAdminMiddleware,
+    isSupportAdmin: isSupportAdminMiddleware,
     checkSuspension,
     getUserId,
     auditLog,
   });
+
+  /*
+   * The live-chat WebSocket endpoint.
+   *
+   * This is where the old live-chat WebSocket server used to be attached, and why `httpServer` has
+   * always been a parameter of this function. The old one was removed for relaying messages with
+   * nothing checked per message; this one DELIVERS ONLY — every write is an authenticated HTTP
+   * request — and authenticates its handshake with a thirty-second single-use ticket.
+   */
+  attachLiveChatSockets(httpServer);
 
   /*
    * Inbound email → the SAME support cases.
