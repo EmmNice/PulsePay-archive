@@ -335,30 +335,39 @@ function TicketWorkspace({
     onError: fail,
   });
 
+  /**
+   * Two destinations, chosen at the moment of sending.
+   *
+   * This was pinned to `internal: true` for a good reason at the time: the customer's side of a case
+   * was read-only, so a customer-facing reply created a thread where an agent could ask a question
+   * nobody could answer. That reasoning has inverted. The customer can write to the thread again, and
+   * staff can now reply from the handoff queue — so the pin had become the thing making cases silent:
+   * every message an agent wrote here was invisible to the person waiting for it.
+   *
+   * Explicit rather than a checkbox with a default. The two acts have different audiences and one of
+   * them is public to the customer, so it should not be reachable by not noticing a toggle.
+   */
   const send = useMutation({
-    mutationFn: async () =>
+    mutationFn: async (internal: boolean) =>
       apiRequest("POST", `/api/admin/support/tickets/${reference}/messages`, {
         body: reply.trim(),
+        internal,
         /*
-         * Pinned true, not defaulted true.
-         *
-         * The customer's side of a case is read-only, so a customer-facing reply created a
-         * thread where an agent could ask a question nobody could answer. The one thing the
-         * customer is told is the resolution. Hard-coding this means the composer cannot post
-         * to them even if a future edit reintroduces a toggle.
-         */
-        internal: true,
-        /*
-         * Always false now: `requestInformation` moved the case to ACTION_REQUIRED, which is a
-         * status meaning "waiting on the customer". Nothing can be waited for from somebody who
-         * cannot reply, so setting it would strand the case in a state it can never leave.
+         * `requestInformation` moves the case to ACTION_REQUIRED — "waiting on the customer". Safe to
+         * send now that they can actually answer, but only ever on a customer-facing reply: parking a
+         * case on a note nobody can read would strand it.
          */
         requestInformation: false,
       }),
-    onSuccess: () => {
+    onSuccess: (_d, internal) => {
       setReply("");
       refresh();
-      toast({ title: "Note added" });
+      toast({
+        title: internal ? "Note added" : "Reply sent",
+        description: internal
+          ? "Visible to staff only."
+          : "The customer has been notified in-app and by email.",
+      });
     },
     onError: fail,
   });
@@ -782,43 +791,36 @@ function TicketWorkspace({
             </div>
 
             {/*
-              ── The composer is INTERNAL ONLY ─────────────────────────────────
-              The "Reply to the customer" mode and the "I'm asking the customer for
-              information" option are gone, along with the checkbox that switched between
-              them.
+              ── TWO DESTINATIONS, CHOSEN EXPLICITLY ───────────────────────────
+              This composer was internal-only, because the customer's side of a case was
+              read-only: a free-text reply created a thread where an agent could ask a question
+              the customer had no way to answer, which looks like a conversation and behaves
+              like a wall.
 
-              A case is not a chat. The customer's side is read-only — they cannot type back —
-              so a free-text reply created a thread where an agent could ask a question the
-              customer had no way to answer. That is worse than not asking: it looks like a
-              conversation and behaves like a wall.
+              The customer can write to the thread again, so that reasoning no longer holds —
+              and the pin had become the reason cases were silent. Every message written here
+              went nowhere near the person waiting for it, and the only thing they ever received
+              was the resolution.
 
-              The single customer-facing message on a case is now the RESOLUTION, below. One
-              statement, written when there is something definite to say.
-
-              Internal notes stay, unchanged and unchangeable: agents need to annotate a case
-              for each other, and `internal` is now pinned true rather than defaulted true, so
-              nothing here can post to the customer even by mistake.
+              Two buttons rather than a checkbox. Both acts are one click, neither is a default,
+              and the audience is written on the button doing the sending.
             */}
             <div className="space-y-2 border-t border-border/60 p-4">
               <div className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
-                <StickyNote className="h-3.5 w-3.5" />
-                Internal note — the customer never sees this
+                <Send className="h-3.5 w-3.5" />
+                Reply to the customer, or leave a note for staff
               </div>
               <Textarea
                 value={reply}
                 onChange={(e) => setReply(e.target.value)}
                 rows={3}
-                placeholder="Context for whoever picks this up next…"
+                placeholder="Type your message…"
                 data-testid="input-admin-reply"
               />
-              <div className="flex flex-wrap items-center gap-3">
-                <span className="text-[11px] text-muted-foreground">
-                  To tell the customer something, use Mark resolved.
-                </span>
+              <div className="flex flex-wrap items-center gap-2">
                 <Button
                   size="sm"
-                  className="ml-auto"
-                  onClick={() => send.mutate()}
+                  onClick={() => send.mutate(false)}
                   disabled={!reply.trim() || send.isPending}
                   data-testid="btn-admin-send-reply"
                 >
@@ -827,10 +829,24 @@ function TicketWorkspace({
                   ) : (
                     <>
                       <Send className="mr-1.5 h-3.5 w-3.5" />
-                      Add note
+                      Send to customer
                     </>
                   )}
                 </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => send.mutate(true)}
+                  disabled={!reply.trim() || send.isPending}
+                  data-testid="btn-admin-add-note"
+                >
+                  <StickyNote className="mr-1.5 h-3.5 w-3.5" />
+                  Internal note
+                </Button>
+                <span className="text-[11px] text-muted-foreground">
+                  A reply reaches them in-app and by email, as PulsePay Support. A note is staff
+                  only.
+                </span>
               </div>
             </div>
           </div>

@@ -47,7 +47,11 @@
  */
 import { pool } from "./db.js";
 
-export const SUPPORT_AI_TABLES = ["support_kb_entries", "support_handoffs"] as const;
+export const SUPPORT_AI_TABLES = [
+  "support_kb_entries",
+  "support_handoffs",
+  "support_chat_turns",
+] as const;
 
 /**
  * Indexes whose uniqueness is load-bearing, and what breaks without each.
@@ -147,6 +151,37 @@ export function supportAiCommands(): string[] {
        ON support_handoffs (account_number)`,
     `CREATE INDEX IF NOT EXISTS support_handoffs_user_idx
        ON support_handoffs (user_id, created_at DESC)`,
+
+    /*
+     * ── The assistant's memory ──────────────────────────────────────────────
+     *
+     * The support conversation used to live ONLY in the client's React state. The server received
+     * whatever the app still happened to be holding and kept nothing, so leaving the chat screen and
+     * coming back — or reloading the app — sent an empty history and the assistant genuinely started
+     * again. A customer who had explained a failed transfer was asked to describe it from scratch,
+     * and there was no way to tell that apart from a bug in the model.
+     *
+     * Turns are stored per user rather than per conversation, and read back through a time window.
+     * A conversation object would need the customer to declare when a conversation has ended, which
+     * a support chat has no natural moment for — Fin has "start a new chat", this does not.
+     *
+     * `role` is constrained to the two values the model accepts. A third would reach the provider
+     * mapped to `user`, i.e. it would put words in the customer's mouth, so the database refuses it
+     * rather than the mapping layer silently absorbing it.
+     *
+     * No foreign key on `user_id`: this is evidence of what the assistant was told and what it
+     * answered, and it must survive anything it references.
+     */
+    `CREATE TABLE IF NOT EXISTS support_chat_turns (
+       id          SERIAL PRIMARY KEY,
+       user_id     VARCHAR NOT NULL,
+       role        VARCHAR NOT NULL CHECK (role IN ('user', 'assistant')),
+       text        TEXT NOT NULL,
+       created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+     )`,
+    // The only read: this customer's most recent turns.
+    `CREATE INDEX IF NOT EXISTS support_chat_turns_user_idx
+       ON support_chat_turns (user_id, created_at DESC)`,
   ];
 }
 
