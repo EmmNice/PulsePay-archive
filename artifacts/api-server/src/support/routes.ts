@@ -9,6 +9,7 @@ import { isPublicReference, transferProviderReference } from "../transfers/publi
 import { activeEmailProviderName, inboundEmailEnabled } from "../email/send.js";
 import { activeEmailProvider } from "../email/registry.js";
 import { TicketService, type Actor } from "./TicketService.js";
+import * as chatMemory from "./chatMemory.js";
 import { normaliseTicketReference } from "./reference.js";
 import {
   formatCustomerTransactionReference,
@@ -361,7 +362,7 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
       }
 
       // Cap history to 20 entries to bound request payload size and AI token cost.
-      const safeHistory: Array<{ role?: string; text?: string }> = Array.isArray(history)
+      const clientHistory: Array<{ role?: string; text?: string }> = Array.isArray(history)
         ? history.slice(-20)
         : [];
 
@@ -405,23 +406,39 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
        * who find out which answers are wrong had no way to fix one. Never throws — a corpus
        * that cannot be read degrades to the built-in knowledge, which is what it had before.
        */
+      /*
+       * ── THE SERVER'S COPY WINS ────────────────────────────────────────────
+       *
+       * Passing the client's history to the model fixed the assistant answering with no context,
+       * but only for as long as the client still HELD a history. The chat thread was React state:
+       * navigating away and back, or reloading the app, produced an empty history and the assistant
+       * started the conversation over — which is exactly what it appeared to do again after the
+       * first fix, because nothing had been persisted.
+       *
+       * The client's copy stays as the fallback for the one case the server cannot cover: turns that
+       * happened before this table existed, or a memory read that failed. It is not preferred, since
+       * it is also the copy a caller could fabricate.
+       */
+      const storedHistory = await chatMemory.recentTurns(userId);
+      const effectiveHistory = storedHistory.length > 0 ? storedHistory : clientHistory;
+
       const curated = await findCuratedAnswers(String(message).trim());
 
       /*
        * The conversation, not just the newest sentence.
        *
-       * `safeHistory` used to be built here and then read by nothing except the handover ticket
-       * description twenty lines below — so the transcript was considered good enough to hand to a
-       * human agent, while the model three lines earlier was asked to answer with no memory at all.
-       * It re-asked questions the customer had answered, and told one "this is the start of our
-       * conversation on my end" after five exchanges.
+       * The history used to be built here and then read by nothing except the handover ticket
+       * description below — so the transcript was considered good enough to hand to a human agent,
+       * while the model three lines earlier was asked to answer with no memory at all. It re-asked
+       * questions the customer had answered, and told one "this is the start of our conversation on
+       * my end" after five exchanges.
        */
       const result = await AIService.askGeneralAssistant({
         message: String(message).trim(),
         context,
         isAuthenticated: true,
         curatedAnswers: curated.text,
-        history: safeHistory,
+        history: effectiveHistory,
       });
 
       // Analytics only, and only once the model actually answered: an entry that fed a failed
@@ -432,10 +449,28 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
       const handover = /\[HANDOVER\]\s*$/i.test(result.reply);
       const cleanReply = result.reply.replace(/\[HANDOVER\]\s*$/i, "").trim();
 
+      /*
+       * Remembered before the response is written, and only when a model actually answered.
+       * Storing a degraded "support is unavailable" line would teach the next turn that the
+       * assistant had said something it did not.
+       */
+      if (!result.degraded) {
+        await chatMemory.appendTurns(userId, [
+          { role: "user", text: String(message).trim() },
+          { role: "assistant", text: cleanReply },
+        ]);
+      }
+
       if (handover) {
-        // Build a description from the conversation history
-        const historyLines = safeHistory.length > 0
-          ? safeHistory
+        /*
+         * The agent reads the same history the model was given.
+         *
+         * Built from `effectiveHistory` rather than the client's copy, so the transcript an agent
+         * picks up is the server's record. When they diverge — a reinstalled app, a fabricated
+         * payload — the stored turns are the ones that actually happened.
+         */
+        const historyLines = effectiveHistory.length > 0
+          ? effectiveHistory
               .slice(-10)
               .map((h) =>
                 `${h.role === "user" ? "Customer" : "PulsePay Support"}: ${h.text ?? ""}`,
@@ -561,7 +596,21 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
   app.get("/api/support/tickets", isAuthenticated, async (req: any, res) => {
     try {
       const tickets = await TicketService.listForCustomer(getUserId(req));
-      res.json({ tickets: tickets.map(toCustomerTicket) });
+      /*
+       * `Promise.all`, because `toCustomerTicket` is async.
+       *
+       * It became async when it started resolving a transfer's live public reference, and five call
+       * sites gained an `await` in that change. This one is inside a `.map()` and did not, so the
+       * route serialised an array of PROMISES. `JSON.stringify` of a promise is `{}`, so every field
+       * of every ticket arrived undefined: the customer's "My feedback" list showed blank subjects,
+       * "Updated Invalid Date", an empty status pill, and — because `isOpenTicket(undefined)` is
+       * false — filed every case under Closed. The data was never wrong; none of it was ever sent.
+       *
+       * Called through an arrow rather than passed by reference: `.map` also supplies the index and
+       * the array, and a serialiser that silently accepts extra arguments is how the next version of
+       * this bug gets in.
+       */
+      res.json({ tickets: await Promise.all(tickets.map((t) => toCustomerTicket(t))) });
     } catch (e: any) {
       console.error("[Support] ticket list failed:", e?.message);
       res.status(500).json({ message: "Could not load your tickets" });
@@ -709,7 +758,7 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
     const withAnswer = hasAnswer
       ? await TicketService.recordSatisfaction(ticket.id, { resolved: true, comment: null })
       : null;
-    res.json(toCustomerTicket(withAnswer ?? updated));
+    res.json(await toCustomerTicket(withAnswer ?? updated));
   });
 
   app.post("/api/support/tickets/:reference/reopen", isAuthenticated, checkSuspension, async (req: any, res) => {
@@ -732,7 +781,7 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
       });
       return;
     }
-    res.json(toCustomerTicket(result.ticket));
+    res.json(await toCustomerTicket(result.ticket));
   });
 
   // ══ ADMIN ═══════════════════════════════════════════════════════════════

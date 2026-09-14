@@ -48,6 +48,8 @@ export default function TicketDetailScreen() {
 
   const [reopenReason, setReopenReason] = useState('');
   const [showReopen, setShowReopen] = useState(false);
+  /** What the customer is writing back to support. */
+  const [reply, setReply] = useState('');
   const [actionError, setActionError] = useState<string | null>(null);
   /** Set when the customer answers "No", so the reason box appears with the question answered. */
   const [saidUnresolved, setSaidUnresolved] = useState(false);
@@ -118,6 +120,34 @@ export default function TicketDetailScreen() {
     onSuccess: (_data, resolved) => {
       setActionError(null);
       if (!resolved) setSaidUnresolved(true);
+      refresh();
+      qc.invalidateQueries({ queryKey: ['support', 'tickets'] });
+    },
+    onError,
+  });
+
+  /*
+   * ── THE CUSTOMER CAN ANSWER AGAIN ───────────────────────────────────────────
+   *
+   * The composer was removed from this screen on the grounds that a case is a record, not a chat,
+   * and that somebody typing into a thread nobody watches for new input believes they are being
+   * heard while nothing changes.
+   *
+   * That was true of a thread staff could not reply on. It is not true now: an agent's reply reaches
+   * this thread and notifies in-app and by email, so the thread has a live other end — and with no
+   * composer the customer had no way to answer a question an agent had asked them. A case sitting in
+   * ACTION_REQUIRED ("waiting on the customer") could never leave it.
+   *
+   * The server does the rest: a customer message sets `lastCustomerReplyAt` and moves an
+   * ACTION_REQUIRED case back to UNDER_REVIEW by itself, so replying here puts the case back in
+   * front of an agent rather than into a void. A closed case is refused with 409, which is why the
+   * box is not offered on one.
+   */
+  const sendMessage = useMutation({
+    mutationFn: () => api.post(`/api/support/tickets/${reference}/messages`, { body: reply.trim() }),
+    onSuccess: () => {
+      setReply('');
+      setActionError(null);
       refresh();
       qc.invalidateQueries({ queryKey: ['support', 'tickets'] });
     },
@@ -499,26 +529,59 @@ export default function TicketDetailScreen() {
           </View>
 
           {/*
-            A case is now READ-ONLY for the customer.
+            Writable while the case is live, read-only once it is done.
 
-            The composer here let somebody add messages to their own case, which sounds
-            helpful and was not. PulsePay is powered by a bank: a duplicate charge or a stuck
-            credit is resolved on 9PSB's queue, and a customer typing into a thread nobody is
-            watching for new input believes they are being heard while nothing changes. The
-            two support routes are now deliberately separate — this one is a CASE you follow,
-            and the assistant is where a conversation happens.
-
-            Support can still write to this thread; `TicketService.reply` is unchanged and an
-            agent message appears above exactly as it did. What has gone is the illusion of a
-            two-way chat on a case whose progress is not ours to promise.
+            The composer was removed entirely when staff could not reply here. Now that they can —
+            and now that an agent asking for information has no other way to be answered — the box
+            comes back, but only where a reply can actually go somewhere: a closed case is refused by
+            the server with 409, so offering the box on one would be the same broken promise in the
+            other direction.
           */}
-          <View style={[styles.closedNote, { borderTopColor: colors.border, backgroundColor: colors.muted }]}>
-            <Text style={[styles.closedText, { color: colors.mutedForeground }]}>
-              {isFinished
-                ? 'This history stays here for your records.'
-                : "You'll see every update on this case here. If we need anything from you, we'll ask in this thread."}
-            </Text>
-          </View>
+          {isTerminal ? (
+            <View style={[styles.closedNote, { borderTopColor: colors.border, backgroundColor: colors.muted }]}>
+              <Text style={[styles.closedText, { color: colors.mutedForeground }]}>
+                This case is closed, so this history stays here for your records. To raise something
+                new, start a new case from Support.
+              </Text>
+            </View>
+          ) : (
+            <View style={[styles.replyRow, { borderTopColor: colors.border }]}>
+              <TextInput
+                value={reply}
+                onChangeText={setReply}
+                placeholder="Reply to support…"
+                placeholderTextColor={colors.mutedForeground}
+                multiline
+                editable={!sendMessage.isPending}
+                style={[
+                  styles.replyInput,
+                  { borderColor: colors.border, color: colors.foreground, backgroundColor: colors.background },
+                ]}
+                testID="input-case-reply"
+              />
+              <TouchableOpacity
+                onPress={() => sendMessage.mutate()}
+                disabled={!reply.trim() || sendMessage.isPending}
+                style={[
+                  styles.sendBtn,
+                  {
+                    backgroundColor: reply.trim() && !sendMessage.isPending ? colors.primary : colors.muted,
+                  },
+                ]}
+                testID="btn-case-reply"
+              >
+                {sendMessage.isPending ? (
+                  <ActivityIndicator size="small" color={colors.primaryForeground} />
+                ) : (
+                  <Feather
+                    name="send"
+                    size={17}
+                    color={reply.trim() ? colors.primaryForeground : colors.mutedForeground}
+                  />
+                )}
+              </TouchableOpacity>
+            </View>
+          )}
         </View>
 
         {/*

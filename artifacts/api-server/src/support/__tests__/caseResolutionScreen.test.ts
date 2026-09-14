@@ -100,15 +100,31 @@ describe("the screen shows only controls that can succeed", () => {
     expect(SCREEN).not.toMatch(/reopened the maximum number of times/);
   });
 
-  it("does not render a composer on any case", () => {
+  it("renders the composer only on a case that can still receive a reply", () => {
     /*
-     * Requirement 2 asked for the typing box to be hidden on a closed case. It was already gone for
-     * ALL cases — deliberately, in earlier work — so there is nothing to hide, and this pins that
-     * rather than claiming a fix that was not made. The reopen reason box is the only text input.
+     * The original requirement was that the typing box must not appear on a CLOSED case, and earlier
+     * work satisfied it by removing the box from every case — correct at the time, because staff had
+     * no way to reply on a case thread and a customer typing into it was talking to nobody.
+     *
+     * That has changed: an agent reply now reaches this thread and notifies the customer, and an
+     * agent who asks for information needs an answer — a case in ACTION_REQUIRED could otherwise
+     * never leave it. So the box is back, and the original requirement is asserted directly instead
+     * of via its old side effect: present on a live case, absent on a terminal one, which is also
+     * what the server enforces by answering 409 on a closed case.
      */
-    const inputs = SCREEN.match(/<TextInput/g) ?? [];
-    expect(inputs).toHaveLength(1);
+    expect(SCREEN).toMatch(/testID="input-case-reply"/);
     expect(SCREEN).toMatch(/value=\{reopenReason\}/);
+
+    // The composer must sit in the ELSE of the terminal check, not before it.
+    const composerAt = SCREEN.indexOf('testID="input-case-reply"');
+    const guardAt = SCREEN.lastIndexOf("isTerminal ? (", composerAt);
+    expect(guardAt).toBeGreaterThan(-1);
+
+    const guardToComposer = SCREEN.slice(guardAt, composerAt);
+    // The terminal branch says the case is closed, and hands off to a new case rather than a box.
+    expect(guardToComposer).toMatch(/This case is closed/);
+    // And the composer is on the other side of the branch.
+    expect(guardToComposer).toMatch(/\) : \(/);
   });
 });
 
