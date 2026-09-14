@@ -1,0 +1,411 @@
+/**
+ * THE JOURNAL UNDER GENUINE CONCURRENCY.
+ * ═════════════════════════════════════════════════════════════════════════════
+ *
+ * PGlite is a single connection, so `ledger-double-entry.test.ts` cannot express two
+ * transactions running at once — and "the book stays balanced under concurrency" is
+ * exactly the claim that cannot be reasoned into existence. This suite opens real
+ * concurrent connections to a real PostgreSQL server and counts what happened.
+ *
+ * It is SKIPPED unless `LEDGER_TEST_DATABASE_URL` names a throwaway database, so CI
+ * without a server stays green rather than silently not running:
+ *
+ *     LEDGER_TEST_DATABASE_URL=postgres://postgres@127.0.0.1:55432/ledger_test \
+ *       pnpm --filter @workspace/api-server exec vitest run ledger-journal-concurrency
+ *
+ * It DROPs and recreates its tables, and refuses a host that looks managed.
+ */
+import { describe, it, expect, beforeAll, beforeEach, afterAll, vi } from "vitest";
+import { Pool } from "pg";
+
+const URL = process.env.LEDGER_TEST_DATABASE_URL ?? "";
+const LOOKS_MANAGED = /rds\.amazonaws\.com|railway|supabase|neon\.tech/i.test(URL);
+const ENABLED = !!URL && !LOOKS_MANAGED;
+
+process.env.DATABASE_URL ??= "postgres://unused:unused@127.0.0.1:5432/unused";
+vi.mock("../db", () => ({ get db() { return {}; }, pool: {} }));
+
+const { doubleEntryLedgerCommands, ledgerSeedCommands } = await import(
+  "../migrate_double_entry_ledger.js"
+);
+const { runBackfillOn } = await import("../ledgerBackfill.js");
+const { verifyLedger } = await import("../ledgerVerify.js");
+
+const pool = ENABLED ? new Pool({ connectionString: URL, max: 50 }) : (null as unknown as Pool);
+
+const q = {
+  async query(sql: string, params?: unknown[]) {
+    const r = await pool.query(sql, params as any[]);
+    return { rows: r.rows as any[], rowCount: r.rowCount };
+  },
+};
+
+const BASE_DDL = `
+  DROP TABLE IF EXISTS ledger_entries, ledger_transactions, ledger_account_balances,
+                       ledger_accounts, ledger_posting_rules, transactions, wallets CASCADE;
+  CREATE TABLE wallets (
+    id       serial PRIMARY KEY,
+    user_id  text NOT NULL,
+    balance  numeric(10,2) NOT NULL DEFAULT 0.00,
+    currency text NOT NULL DEFAULT 'NGN'
+  );
+  ALTER TABLE wallets ADD CONSTRAINT wallets_balance_is_a_sane_amount
+    CHECK (balance <> 'NaN'::numeric AND balance >= 0);
+  CREATE TABLE transactions (
+    id serial PRIMARY KEY,
+    from_wallet_id integer,
+    to_wallet_id integer,
+    amount numeric(10,2) NOT NULL,
+    type text NOT NULL,
+    status text NOT NULL DEFAULT 'completed',
+    note text,
+    created_at timestamp DEFAULT now(),
+    gateway_transaction_reference text,
+    available_balance_before numeric(12,2),
+    available_balance_after numeric(12,2),
+    direction text
+  );
+`;
+
+async function resetAll() {
+  await pool.query(BASE_DDL);
+  for (const cmd of doubleEntryLedgerCommands()) await pool.query(cmd);
+  for (const cmd of ledgerSeedCommands()) await pool.query(cmd);
+}
+
+async function seedWallet(balance: string): Promise<number> {
+  const r = await pool.query(
+    `INSERT INTO wallets (user_id, balance) VALUES ('u', $1::numeric) RETURNING id`,
+    [balance],
+  );
+  return Number(r.rows[0].id);
+}
+
+async function walletBalance(id: number): Promise<string> {
+  const r = await pool.query(`SELECT balance FROM wallets WHERE id = $1`, [id]);
+  return r.rows[0].balance;
+}
+
+async function derived(code: string): Promise<number> {
+  const r = await pool.query(
+    `SELECT COALESCE(b.balance_minor,0)::bigint AS m FROM ledger_accounts a
+       LEFT JOIN ledger_account_balances b ON b.account_id = a.id WHERE a.code = $1`,
+    [code],
+  );
+  return Number(r.rows[0]?.m ?? 0);
+}
+
+/**
+ * The production debit, guarded exactly as `storage.debitWallet` writes it, with the
+ * ledger row inserted in the SAME transaction — which is what the trigger hangs off.
+ */
+async function guardedSpend(walletId: number, amount: string, type = "airtime"): Promise<boolean> {
+  const c = await pool.connect();
+  try {
+    await c.query("BEGIN");
+    await c.query(`SELECT id FROM wallets WHERE id = $1 FOR UPDATE`, [walletId]);
+    const upd = await c.query(
+      `UPDATE wallets SET balance = balance - $2::numeric
+        WHERE id = $1 AND balance >= $2::numeric AND $2::numeric > 0
+        RETURNING balance`,
+      [walletId, amount],
+    );
+    if (upd.rowCount === 0) {
+      await c.query("ROLLBACK");
+      return false;
+    }
+    const after = upd.rows[0].balance as string;
+    const before = (Number(after) + Number(amount)).toFixed(2);
+    await c.query(
+      `INSERT INTO transactions (from_wallet_id, amount, type, status, direction,
+                                 available_balance_before, available_balance_after)
+       VALUES ($1, $2::numeric, $3, 'completed', 'DEBIT', $4::numeric, $5::numeric)`,
+      [walletId, amount, type, before, after],
+    );
+    await c.query("COMMIT");
+    return true;
+  } catch (e) {
+    await c.query("ROLLBACK").catch(() => {});
+    throw e;
+  } finally {
+    c.release();
+  }
+}
+
+async function guardedCredit(walletId: number, amount: string, type = "funding"): Promise<void> {
+  const c = await pool.connect();
+  try {
+    await c.query("BEGIN");
+    await c.query(`SELECT id FROM wallets WHERE id = $1 FOR UPDATE`, [walletId]);
+    const upd = await c.query(
+      `UPDATE wallets SET balance = balance + $2::numeric WHERE id = $1 RETURNING balance`,
+      [walletId, amount],
+    );
+    const after = upd.rows[0].balance as string;
+    const before = (Number(after) - Number(amount)).toFixed(2);
+    await c.query(
+      `INSERT INTO transactions (to_wallet_id, amount, type, status, direction,
+                                 available_balance_before, available_balance_after)
+       VALUES ($1, $2::numeric, $3, 'completed', 'CREDIT', $4::numeric, $5::numeric)`,
+      [walletId, amount, type, before, after],
+    );
+    await c.query("COMMIT");
+  } finally {
+    c.release();
+  }
+}
+
+beforeAll(async () => {
+  if (!ENABLED) return;
+  await resetAll();
+});
+beforeEach(async () => {
+  if (!ENABLED) return;
+  await resetAll();
+});
+afterAll(async () => {
+  if (ENABLED) await pool.end();
+});
+
+describe.skipIf(!ENABLED)("the journal under genuine concurrency", () => {
+  it("stays balanced when 40 spends race for one balance", async () => {
+    const w = await seedWallet("3000.00");
+    const results = await Promise.allSettled(
+      Array.from({ length: 40 }, () => guardedSpend(w, "200.00")),
+    );
+    const won = results.filter((r) => r.status === "fulfilled" && r.value === true).length;
+
+    expect(won).toBe(15);
+    expect(await walletBalance(w)).toBe("0.00");
+
+    const v = await verifyLedger(q);
+    expect(v.trialBalanceMinor).toBe(0);
+    // The journal recorded exactly the money that moved, no more and no less.
+    expect(await derived(`liability:wallet:${w}`)).toBe(-300000);
+    const entries = await pool.query(
+      `SELECT count(*)::int AS n FROM ledger_transactions WHERE kind = 'airtime'`,
+    );
+    expect(Number(entries.rows[0].n)).toBe(15);
+  });
+
+  it("keeps one journal transaction per money row under 30 concurrent replays", async () => {
+    const w = await seedWallet("1000.00");
+    await guardedSpend(w, "100.00");
+    const id = Number(
+      (await pool.query(`SELECT id FROM transactions ORDER BY id DESC LIMIT 1`)).rows[0].id,
+    );
+
+    await Promise.allSettled(
+      Array.from({ length: 30 }, () =>
+        pool.query(`SELECT ledger_post_transaction($1::bigint)`, [id]),
+      ),
+    );
+
+    const n = await pool.query(
+      `SELECT count(*)::int AS n FROM ledger_transactions WHERE ref = $1`,
+      [`tx:${id}`],
+    );
+    expect(Number(n.rows[0].n)).toBe(1);
+    const e = await pool.query(
+      `SELECT count(*)::int AS n FROM ledger_entries e
+         JOIN ledger_transactions t ON t.id = e.transaction_id WHERE t.ref = $1`,
+      [`tx:${id}`],
+    );
+    expect(Number(e.rows[0].n)).toBe(2);
+    expect(await derived(`liability:wallet:${w}`)).toBe(-10000);
+    expect((await verifyLedger(q)).trialBalanceMinor).toBe(0);
+  });
+
+  it("conserves money exactly when credits and debits interleave", async () => {
+    const w = await seedWallet("5000.00");
+    await Promise.allSettled([
+      ...Array.from({ length: 12 }, () => guardedSpend(w, "300.00")),
+      ...Array.from({ length: 8 }, () => guardedCredit(w, "250.00")),
+    ]);
+
+    const stored = Number(await walletBalance(w));
+    const derivedMinor = await derived(`liability:wallet:${w}`);
+    // Opening 5000 was never journalled, so the journal holds only the movement.
+    expect(derivedMinor).toBe(Math.round((stored - 5000) * 100));
+    expect((await verifyLedger(q)).trialBalanceMinor).toBe(0);
+  });
+
+  it("nets internal clearing to zero across concurrent transfer pairs", async () => {
+    const a = await seedWallet("10000.00");
+    const b = await seedWallet("0.00");
+
+    const transfer = async (amount: string) => {
+      const c = await pool.connect();
+      try {
+        await c.query("BEGIN");
+        await c.query(`SELECT id FROM wallets WHERE id IN ($1,$2) ORDER BY id FOR UPDATE`, [a, b]);
+        const dr = await c.query(
+          `UPDATE wallets SET balance = balance - $2::numeric
+            WHERE id = $1 AND balance >= $2::numeric RETURNING balance`,
+          [a, amount],
+        );
+        if (dr.rowCount === 0) { await c.query("ROLLBACK"); return false; }
+        const aAfter = dr.rows[0].balance as string;
+        const cr = await c.query(
+          `UPDATE wallets SET balance = balance + $2::numeric WHERE id = $1 RETURNING balance`,
+          [b, amount],
+        );
+        const bAfter = cr.rows[0].balance as string;
+        // Both legs, exactly as the transfer route writes them.
+        await c.query(
+          `INSERT INTO transactions (from_wallet_id, to_wallet_id, amount, type, status,
+                                     available_balance_before, available_balance_after)
+           VALUES ($1,$2,$3::numeric,'transfer_out','completed',$4::numeric,$5::numeric)`,
+          [a, b, amount, (Number(aAfter) + Number(amount)).toFixed(2), aAfter],
+        );
+        await c.query(
+          `INSERT INTO transactions (from_wallet_id, to_wallet_id, amount, type, status,
+                                     available_balance_before, available_balance_after)
+           VALUES ($1,$2,$3::numeric,'transfer_in','completed',$4::numeric,$5::numeric)`,
+          [a, b, amount, (Number(bAfter) - Number(amount)).toFixed(2), bAfter],
+        );
+        await c.query("COMMIT");
+        return true;
+      } catch (e) {
+        await c.query("ROLLBACK").catch(() => {});
+        return false;
+      } finally {
+        c.release();
+      }
+    };
+
+    await Promise.allSettled(Array.from({ length: 20 }, () => transfer("400.00")));
+
+    const v = await verifyLedger(q);
+    expect(v.trialBalanceMinor).toBe(0);
+    // Every transfer that committed did so with both legs.
+    expect(v.internalClearingMinor).toBe(0);
+    const aMoved = await derived(`liability:wallet:${a}`);
+    const bMoved = await derived(`liability:wallet:${b}`);
+    expect(aMoved + bMoved).toBe(0);
+  });
+
+  it("rolls the journal back with the money when a transaction fails midway", async () => {
+    const w = await seedWallet("1000.00");
+    const c = await pool.connect();
+    let threw = false;
+    try {
+      await c.query("BEGIN");
+      await c.query(
+        `UPDATE wallets SET balance = balance - 400.00 WHERE id = $1 AND balance >= 400.00`,
+        [w],
+      );
+      await c.query(
+        `INSERT INTO transactions (from_wallet_id, amount, type, status, direction,
+                                   available_balance_before, available_balance_after)
+         VALUES ($1, 400.00, 'airtime', 'completed', 'DEBIT', 1000.00, 600.00)`,
+        [w],
+      );
+      // Stands in for anything failing after the money moved — a provider error, a crash.
+      await c.query(`INSERT INTO transactions (amount, type) VALUES (1.00, NULL)`);
+      await c.query("COMMIT");
+    } catch {
+      threw = true;
+      await c.query("ROLLBACK").catch(() => {});
+    } finally {
+      c.release();
+    }
+
+    expect(threw).toBe(true);
+    expect(await walletBalance(w)).toBe("1000.00");
+    // The journal entry went with it: no orphan accounting for money that did not move.
+    expect(await derived(`liability:wallet:${w}`)).toBe(0);
+    const n = await pool.query(`SELECT count(*)::int AS n FROM ledger_entries`);
+    expect(Number(n.rows[0].n)).toBe(0);
+    expect((await verifyLedger(q)).trialBalanceMinor).toBe(0);
+  });
+
+  it("survives concurrent backfill runs without double-posting", async () => {
+    const w = await seedWallet("0.00");
+    await pool.query(`DROP TRIGGER IF EXISTS transactions_post_to_ledger ON transactions`);
+    for (let i = 0; i < 10; i++) {
+      await pool.query(
+        `INSERT INTO transactions (to_wallet_id, amount, type, status,
+                                   available_balance_before, available_balance_after)
+         VALUES ($1, 100.00, 'funding', 'completed', $2::numeric, $3::numeric)`,
+        [w, (i * 100).toFixed(2), ((i + 1) * 100).toFixed(2)],
+      );
+    }
+    await pool.query(`UPDATE wallets SET balance = 1000.00 WHERE id = $1`, [w]);
+
+    // Four backfills at once, which is what four booting containers would do.
+    await Promise.allSettled([runBackfillOn(q), runBackfillOn(q), runBackfillOn(q), runBackfillOn(q)]);
+
+    const n = await pool.query(`SELECT count(*)::int AS n FROM ledger_transactions`);
+    expect(Number(n.rows[0].n)).toBe(10); // ten rows, no opening entry needed
+    expect(await derived(`liability:wallet:${w}`)).toBe(100000);
+    const v = await verifyLedger(q);
+    expect(v.trialBalanceMinor).toBe(0);
+    expect(v.walletDisagreements).toHaveLength(0);
+    expect(v.balanced).toBe(true);
+  });
+
+  it("keeps the whole book balanced under a mixed concurrent load on many wallets", async () => {
+    const wallets: number[] = [];
+    for (let i = 0; i < 6; i++) wallets.push(await seedWallet("4000.00"));
+
+    const ops: Array<Promise<unknown>> = [];
+    for (const w of wallets) {
+      ops.push(
+        guardedSpend(w, "190.00", "airtime"),
+        guardedSpend(w, "350.00", "data"),
+        guardedSpend(w, "2000.00", "card_funding"),
+        guardedSpend(w, "1000.00", "bank_transfer"),
+        guardedSpend(w, "3045.00", "card_maintenance_fee"),
+        guardedCredit(w, "5000.00", "funding"),
+        guardedCredit(w, "10000.00", "credit"),
+        guardedCredit(w, "1477.50", "card_withdrawal"),
+        guardedCredit(w, "1000.00", "reversal"),
+      );
+    }
+    await Promise.allSettled(ops);
+
+    const v = await verifyLedger(q);
+    expect(v.trialBalanceMinor).toBe(0);
+    expect(v.cacheDisagreements).toHaveLength(0);
+
+    // Every wallet's journal movement equals its stored movement from ₦4,000.
+    for (const w of wallets) {
+      const stored = Number(await walletBalance(w));
+      expect(await derived(`liability:wallet:${w}`)).toBe(Math.round((stored - 4000) * 100));
+      expect(Number(stored)).toBeGreaterThanOrEqual(0);
+    }
+  });
+
+  it("refuses an unbalanced journal transaction even under concurrent inserts", async () => {
+    const attempts = await Promise.allSettled(
+      Array.from({ length: 10 }, async (_, i) => {
+        const c = await pool.connect();
+        try {
+          await c.query("BEGIN");
+          await c.query(`INSERT INTO ledger_transactions (ref, kind) VALUES ($1, 'test')`, [
+            `bad:${i}`,
+          ]);
+          await c.query(
+            `INSERT INTO ledger_entries (transaction_id, account_id, direction, amount_minor, currency)
+             SELECT t.id, a.id, 'DEBIT', 100, 'NGN' FROM ledger_transactions t, ledger_accounts a
+              WHERE t.ref = $1 AND a.code = 'income:fees'`,
+            [`bad:${i}`],
+          );
+          await c.query("COMMIT");
+          return "committed";
+        } catch {
+          await c.query("ROLLBACK").catch(() => {});
+          return "refused";
+        } finally {
+          c.release();
+        }
+      }),
+    );
+    const committed = attempts.filter(
+      (a) => a.status === "fulfilled" && a.value === "committed",
+    ).length;
+    expect(committed).toBe(0);
+    expect((await verifyLedger(q)).trialBalanceMinor).toBe(0);
+  });
+});

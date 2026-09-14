@@ -43,6 +43,9 @@ import { runVirtualAccountProviderMigration } from "./migrate_virtual_account_pr
 import { runProviderTierMigration } from "./migrate_provider_tier";
 import { runAccountUniquenessMigration } from "./migrate_account_uniqueness";
 import { ensureCreditQuarantineTable } from "./migrate_credit_quarantine";
+import { ensureDoubleEntryLedger } from "./migrate_double_entry_ledger";
+import { runLedgerBackfill } from "./ledgerBackfill";
+import { verifyLiveLedger, describeVerification } from "./ledgerVerify";
 import { runPerformanceIndexMigration } from "./migrate_performance_indexes";
 import { runCardFxMigrations } from "./migrate_card_fx";
 import { runSwervMigrations } from "./migrate_swerv";
@@ -692,6 +695,60 @@ app.use("/api/", generalApiLimiter);
       { err: e },
       "Credit-quarantine migration FAILED — unattributable inbound credits cannot be recorded",
     );
+  }
+  /*
+   * ── THE DOUBLE-ENTRY JOURNAL ────────────────────────────────────────────────
+   *
+   * Three steps, in this order, and the order matters.
+   *
+   * 1. DDL first. The posting trigger lives on `transactions`, so until this runs no money
+   *    movement is journalled — and because the trigger is created by this migration, a
+   *    deployment that has not run it simply has no journal rather than a broken one.
+   *
+   * 2. Backfill second, and it must be second: the trigger only fires on INSERT, so rows
+   *    written before it existed have to be replayed. Guarded by `applied_migrations`, so
+   *    the full-table scan happens once rather than on every boot.
+   *
+   * 3. Verification third, logged. This is the line that would have caught the ₦5,000
+   *    continuity break on the day it happened instead of five days later.
+   *
+   * All three are non-fatal, matching every other migration here. An incomplete journal is
+   * a reporting problem; the money paths are guarded independently and are unaffected by a
+   * failure in any of this. Refusing to boot over an accounting mirror would convert a
+   * reporting gap into an outage.
+   */
+  try {
+    await ensureDoubleEntryLedger();
+  } catch (e) {
+    logger.error({ err: e }, "Double-entry ledger migration FAILED — money movement will not be journalled");
+  }
+  try {
+    const backfill = await runLedgerBackfill();
+    if (!backfill.alreadyApplied) {
+      logger.info(
+        {
+          transactionsSeen: backfill.transactionsSeen,
+          transactionsPosted: backfill.transactionsPosted,
+          walletsWithUnexplainedResidual: backfill.walletsWithResidual.length,
+          unexplainedNgn: (backfill.openingResidualTotalMinor / 100).toFixed(2),
+          unmappedEntries: backfill.unmappedEntries,
+          unmappedTypes: backfill.unmappedTypes,
+        },
+        "Ledger backfill applied",
+      );
+    }
+  } catch (e) {
+    logger.error({ err: e }, "Ledger backfill FAILED — historical transactions are not journalled");
+  }
+  try {
+    const verification = await verifyLiveLedger();
+    const line = describeVerification(verification);
+    if (verification.balanced) logger.info({ verification }, line);
+    // A discrepancy is logged at error level because every one of them is either missing
+    // history or money that moved without a record. Neither should be read past.
+    else logger.error({ verification }, line);
+  } catch (e) {
+    logger.error({ err: e }, "Ledger verification could not run");
   }
   /*
    * The indexes the hot read paths need. Uses CREATE INDEX CONCURRENTLY, so it does not
