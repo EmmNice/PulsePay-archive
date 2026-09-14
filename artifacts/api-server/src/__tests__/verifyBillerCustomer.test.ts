@@ -76,18 +76,51 @@ describe("the four outcomes are distinct", () => {
     expect(fn).not.toMatch(/\bthrow\b/);
   });
 
-  it("does not send an amount, so validation cannot be read as a quote", () => {
+  it("never reads an amount back out of validation, so it cannot become a quote", () => {
     /*
-     * Some billers echo back an authoritative price for whatever amount they are given.
-     * Sending one here would surface a figure that looks like a quote for a payment the
-     * customer has not made yet.
+     * ── WHAT THIS TEST USED TO SAY, AND WHY IT CHANGED ────────────────────────
+     *
+     * It asserted that NO amount is sent, for a good reason: some billers echo back an authoritative
+     * price for whatever they are given, and surfacing that would look like a quote for a payment the
+     * customer has not made.
+     *
+     * 9PSB's electricity billers mark `amount` mandatory and refuse the lookup without it —
+     * `400 "amount is required"`. So not sending one did not protect the customer from a phantom
+     * quote; it meant no meter could be identified at all, and the refusal was shown to them as
+     * "we could not find this meter number" on a meter that was perfectly valid.
+     *
+     * The guarantee was never really "send no amount" — it was "no figure from validation may reach
+     * the customer as a price". That is asserted directly now, which is stricter than the old form:
+     * the old one would have passed a version that sent no amount and then rendered an echoed one.
      */
     const fn = BILLS_CODE.slice(
       BILLS_CODE.indexOf("export async function verifyBillerCustomer"),
-      BILLS_CODE.indexOf("export async function verifyBillerCustomer") + 1400,
+      BILLS_CODE.indexOf("export async function verifyBillerCustomer") + 2600,
     );
+
+    // An amount IS sent, because their validator will not answer without one.
     const call = fn.slice(fn.indexOf("validateBillerInputs("));
-    expect(call.slice(0, 220)).not.toMatch(/amount:/);
+    expect(call.slice(0, 400)).toMatch(/amount:/);
+
+    // And nothing reads a figure back out of the response.
+    const body = fn.slice(fn.indexOf("validateBillerInputs("), fn.indexOf("catch (err"));
+    expect(body).toMatch(/customerName/);
+    expect(body).not.toMatch(/validated\.amount/);
+  });
+
+  it("does not report our own malformed request as the customer's bad meter", () => {
+    /*
+     * A `400` from this provider means two unrelated things: "Invalid Account number" is about the
+     * customer, "itemId is required" is about us. Both used to become `not_found` — an alarming, false
+     * statement about the customer's details caused by a field we forgot — and because `not_found` is
+     * an answer rather than a shrug, it also stopped the chain before the fallback could be asked.
+     */
+    const fn = BILLS_CODE.slice(BILLS_CODE.indexOf("export async function verifyBillerCustomer"));
+    expect(fn).toContain("isVasMalformedRequest(err)");
+    const at = fn.indexOf("isVasMalformedRequest(err)");
+    expect(fn.slice(at, at + 400)).toMatch(/status: "unsupported"/);
+    // And it is checked BEFORE the definitive-failure branch, or it could never be reached.
+    expect(at).toBeLessThan(fn.indexOf("isVasDefinitiveFailure(err)"));
   });
 });
 
