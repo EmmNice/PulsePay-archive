@@ -438,3 +438,89 @@ describe("the fraud review vocabulary matches the server exactly", () => {
     expect(listFrom(QUEUE, "FRAUD_ACTIONS")).toEqual(listFrom(ROUTES, "VALID_ACTIONS"));
   });
 });
+
+
+/*
+ * ─────────────────────────────────────────────────────────────────────────────
+ * THE SIDEBAR'S ROLE SOURCE
+ * ─────────────────────────────────────────────────────────────────────────────
+ * Reported as "why is something deleted from admin panel like cards and the rest even catalogue".
+ * Nothing was deleted. Every role-gated tab had disappeared at once.
+ *
+ * The four booleans that gate the sidebar were read from `useAuth()`, i.e. from
+ * `GET /api/auth/user` — a CUSTOMER endpoint, behind the customer session gate, serving a `users`
+ * row. The staff-identity cutover then moved admin login to `/api/staff/auth/*` and stopped admin
+ * routes reading the `users` table, which was correct, but left this one line pointing at the old
+ * source. `/api/auth/user` answered 401, `useAuth()` maps 401 to "nobody" without surfacing an
+ * error, all four flags went false, and a super admin lost Cards, Bill catalogue, Kill switches,
+ * Fraud, Risk, Compliance, Email and Staff members — with a badge reading "Administrator".
+ *
+ * It failed in the worst available direction: silently, for every staff account, with the server
+ * still authorising those routes perfectly. Nothing was broken enough to throw.
+ *
+ * So the source is asserted here. This is the third defect in three days whose whole character was
+ * a confident wrong answer on screen rather than an error, and a scan is the only thing that
+ * notices a value quietly coming from the wrong place.
+ */
+describe("the sidebar's role flags come from the staff session", () => {
+  const ADMIN = fs.readFileSync(
+    path.join(REPO, "artifacts/pulsepay-web/src/pages/Admin.tsx"),
+    "utf8",
+  );
+  const BRIDGE = fs.readFileSync(
+    path.join(REPO, "artifacts/api-server/src/staff/staffAdminBridge.ts"),
+    "utf8",
+  );
+
+  it("does not derive them from the customer user object", () => {
+    for (const flag of ["isSuperAdmin", "isCardAdmin", "isComplianceAdmin", "isSupportAdmin"]) {
+      expect(
+        ADMIN,
+        `${flag} is being read from the customer /api/auth/user payload, which is 401 on the admin origin`,
+      ).not.toMatch(new RegExp(`const ${flag}\\s*=\\s*user\\?\\.`));
+    }
+  });
+
+  it("derives them from the roles the staff session returned", () => {
+    expect(ADMIN).toMatch(/const staffRoles = staffIdentity\.roles/);
+    expect(ADMIN).toMatch(/const isSuperAdmin = staffRoles\.includes\("super_admin"\)/);
+    expect(ADMIN).toMatch(/const isCardAdmin = staffRoles\.includes\("technical"\)/);
+    expect(ADMIN).toMatch(/const isComplianceAdmin = staffRoles\.includes\("compliance"\)/);
+    expect(ADMIN).toMatch(/const isSupportAdmin = staffRoles\.includes\("support"\)/);
+  });
+
+  it("maps each role to the same name the server maps it to", () => {
+    /*
+     * The real invariant. If the server ever renames a role, or the client guesses a plausible name
+     * that does not exist — `roles.includes("cards")` for the card admin, say — the nav silently
+     * hides a tab from exactly the people whose job it is, and the server would have allowed them.
+     */
+    const serverMapping = BRIDGE.match(/flagsFromStaffRoles[\s\S]*?\n}/)?.[0] ?? "";
+    expect(serverMapping).toBeTruthy();
+
+    for (const [flag, role] of [
+      ["isSuperAdmin", "super_admin"],
+      ["isCardAdmin", "technical"],
+      ["isComplianceAdmin", "compliance"],
+      ["isSupportAdmin", "support"],
+    ] as const) {
+      expect(
+        serverMapping,
+        `the server no longer maps ${flag} to "${role}" — the sidebar and the route gates have drifted`,
+      ).toMatch(new RegExp(`${flag}:\\s*roles\\.includes\\("${role}"\\)`));
+    }
+  });
+
+  it("attributes admin actions to the staff account, not to a customer id", () => {
+    // `adminUserId` was `user?.id`, so it was "" — nothing could match `claimed_by_admin_id` and the
+    // "Mine" badge never appeared on a handoff the reader had claimed themselves.
+    expect(ADMIN).toMatch(/const adminUserId = staffIdentity\.accountId \|\| ""/);
+    expect(ADMIN).not.toMatch(/const adminUserId = user\?\.id/);
+  });
+
+  it("keeps a loading guard, so the nav cannot paint before the roles arrive", () => {
+    // Without this the sidebar would render once with no roles and visibly reshuffle a moment later,
+    // which looks exactly like the bug being fixed.
+    expect(ADMIN).toMatch(/adminSessionState === "checking"/);
+  });
+});
