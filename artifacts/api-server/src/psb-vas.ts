@@ -521,6 +521,37 @@ export function isVasProviderFault(err: unknown): boolean {
   return typeof code === "string" && PROVIDER_FAULT_CODES.has(code);
 }
 
+/**
+ * Did the provider reject the request because WE built it wrong?
+ *
+ * ## Why this has to be told apart from a bad meter number
+ *
+ * A `400` from 9PSB covers two completely different things. "Invalid Account number" is about the
+ * customer: the meter does not exist, and telling them so is correct and useful. "itemId is required"
+ * is about US: we left a mandatory field out, and the customer's meter was never even looked at.
+ *
+ * Both arrived as `isVasDefinitiveFailure`, so both were reported to the customer as
+ * **"We could not find this meter number"** — a real meter, a working provider, and a warning that
+ * their money could go astray, caused entirely by a field we forgot to send. Worse, `not_found` is an
+ * ANSWER, so the verification chain stopped and the provider that could have confirmed the meter was
+ * never asked.
+ *
+ * Matched on the message rather than the code because the code cannot distinguish them; 9PSB's
+ * validator names the missing field ("itemId is required", "amount is required", "billerId is
+ * required"), which is a far better signal than anything we could infer.
+ *
+ * Callers should treat this as `unsupported` / `unconfigured`: nothing was vended, nothing is known
+ * about the customer, and the request must not be presented to them as their mistake.
+ */
+export function isVasMalformedRequest(err: unknown): boolean {
+  const e = err as { providerResponseCode?: string; message?: string } | null;
+  if (e?.providerResponseCode !== "400") return false;
+  const message = String(e?.message ?? "");
+  return /\bis required\b|required parameters?\b|missing (?:required )?(?:parameters?|fields?)/i.test(
+    message,
+  );
+}
+
 /** The provider's response code, for logs and for explaining a refund. */
 export function vasResponseCode(err: unknown): string | null {
   return (err as { providerResponseCode?: string } | null)?.providerResponseCode ?? null;

@@ -43,6 +43,7 @@ import {
   getBillsPaymentStatus,
   isVasTimeout,
   isVasDefinitiveFailure,
+  isVasMalformedRequest,
   isVasProviderFault,
   vasResponseCode,
   vasSandboxMode,
@@ -353,6 +354,28 @@ const PSB_METER_ITEM_IDS: Readonly<Record<string, string>> = {
   prepaid: "VT01",
   postpaid: "VT02",
 };
+
+/**
+ * The amount sent on a VERIFICATION when the customer has not named one yet.
+ *
+ * 9PSB refuse `validate` without an `amount`, and a meter lookup happens before the customer has
+ * decided what to buy. This is a parameter their validator requires in order to answer "whose meter is
+ * this", not a price: `validate` moves no money, the value is never shown to anybody, and any amount
+ * echoed back in the response is ignored.
+ */
+const IDENTITY_PROBE_AMOUNT = 1000;
+
+/**
+ * The customer's own amount, when it is a usable figure.
+ *
+ * Anything malformed, zero or negative falls back to the identity probe rather than being sent as-is:
+ * a lookup is not the place to discover that an amount cannot be parsed, and an amount of `0` is
+ * refused by the validator for a different reason than the one being tested.
+ */
+function intendedAmount(raw: string | undefined): number | null {
+  const n = Number.parseFloat(String(raw ?? "").trim());
+  return Number.isFinite(n) && n > 0 ? n : null;
+}
 
 export function psbMeterItemId(productKey: string): string | null {
   const type = String(productKey ?? "").split(":")[1]?.trim().toLowerCase();
@@ -1406,22 +1429,62 @@ export async function verifyBillerCustomer(opts: {
   /** Meter number or smartcard / IUC number. */
   customerId: string;
   itemId?: string;
+  /**
+   * What the customer intends to pay, when they have said.
+   *
+   * Optional, and never required: it exists so the lookup we send is the one we mean once the amount
+   * is known. See `IDENTITY_PROBE_AMOUNT` for what happens before that, and why an amount has to be
+   * sent at all.
+   */
+  amount?: string;
 }): Promise<VerifyCustomerResult> {
   if (!psbVasEnabled) return { status: "unsupported" };
 
   const billerId = await resolveBillerId(opts.kind, opts.productKey);
   if (!billerId) return { status: "unsupported" };
 
+  /*
+   * ── THE itemId IS MANDATORY, AND THE CLIENT DOES NOT SEND ONE ──────────────
+   *
+   * 9PSB refuse `validate` outright without it: `400 "itemId is required"`. The electricity screen
+   * sends only `productKey` ("IKEJA:prepaid"), because a meter has no package to pick — so every
+   * lookup arrived incomplete, was refused, and the refusal was read as "this meter does not exist".
+   * A customer with a perfectly good meter was warned their money could go astray.
+   *
+   * Derived here rather than asked of the client: the meter TYPE is already in the product key, the
+   * mapping is fixed and confirmed against every disco (`psbMeterItemId`), and deriving it server-side
+   * fixes the app versions already installed instead of only the next release.
+   *
+   * Cable keeps passing its own — a bouquet is a real choice that only the caller knows.
+   */
+  const itemId = opts.itemId?.trim() || (opts.kind === "electricity" ? psbMeterItemId(opts.productKey) ?? undefined : undefined);
+
   try {
     const validated = await validateBillerInputs({
       billerId,
       customerId: opts.customerId,
-      itemId: opts.itemId,
+      itemId,
       /*
-       * No amount. Validation is being used here purely to identify the account, and
-       * some billers echo back an authoritative price for the amount they are given —
-       * sending one would invite a figure that then looks like a quote.
+       * ── AN AMOUNT, BECAUSE THEIR VALIDATOR DEMANDS ONE ──────────────────────
+       *
+       * This used to send none, with the reasoning: "validation is being used purely to identify the
+       * account, and some billers echo back an authoritative price — sending one would invite a
+       * figure that then looks like a quote."
+       *
+       * The instinct is right and the consequence was not. 9PSB's electricity billers mark `amount`
+       * as mandatory and refuse the lookup without it — `400 "amount is required"` — so the account
+       * was never identified at all, and the refusal was reported to the customer as
+       * "we could not find this meter number".
+       *
+       * So an amount is sent, and the echo is disarmed instead: only the customer name and the address
+       * field are read below, and any figure echoed in their response is deliberately never read.
+       * Nothing here is charged or shown as a price — `validate` moves no money, and what the customer
+       * pays comes from what they type, priced at debit time.
+       *
+       * The customer's own amount is used when they have typed one, so the request we make is the
+       * one we mean. Before that, an identity probe: enough to satisfy the validator, never surfaced.
        */
+      amount: intendedAmount(opts.amount) ?? IDENTITY_PROBE_AMOUNT,
     });
 
     const name = String(validated.customerName ?? "").trim();
@@ -1441,6 +1504,21 @@ export async function verifyBillerCustomer(opts: {
      * "no such customer" is the honest reading. Anything else — a timeout, a 500, a
      * socket failure — is our problem and must not be reported as the customer's.
      */
+    /*
+     * OUR malformed request is never the customer's fault.
+     *
+     * A missing mandatory field also comes back as `400`, and reporting that as `not_found` told
+     * customers their meter did not exist because of a bug at this end — and, because `not_found` is
+     * an answer rather than a shrug, it stopped the chain before the provider that could have
+     * confirmed the meter was asked. `unsupported` is the honest reading: we could not ask.
+     */
+    if (isVasMalformedRequest(err)) {
+      console.error(
+        `[PsbBills] 9PSB refused our ${opts.kind} verification as malformed — this is our bug, not ` +
+          `the customer's, and the lookup has been handed to the next provider: ${err?.message}`,
+      );
+      return { status: "unsupported" };
+    }
     if (isVasDefinitiveFailure(err)) return { status: "not_found" };
     return { status: "unavailable", reason: err?.message ?? "Verification is unavailable" };
   }
