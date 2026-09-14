@@ -52,6 +52,7 @@ import {
   shell,
 } from "./email/components.js";
 import { formatMoney } from "./moneyFormat.js";
+import { parseMeterToken } from "./electricityToken.js";
 
 export {
   sendEmail,
@@ -671,7 +672,11 @@ export function billPaidEmailHtml(opts: {
   token?: string | null;
 }): string {
   const { firstName, type, amount, description, newBalance } = opts;
-  const token = String(opts.token ?? "").trim();
+  /*
+   * Parsed rather than printed. The provider sends a labelled, pipe-joined string carrying a token
+   * and sometimes a bonus token — and sometimes a placeholder of all zeros. See electricityToken.ts.
+   */
+  const tokenParts = parseMeterToken(opts.token);
   return emailWrapper(`
   <tr><td class="pp-gutter" style="padding:40px 40px 32px;">
     <p style="margin:0 0 4px;font-size:15px;color:#6b7280;">Hi ${firstName},</p>
@@ -690,14 +695,38 @@ export function billPaidEmailHtml(opts: {
        * because a meter keypad takes the digits and nothing else, and the app shows the same
        * unbroken string.
        */
-      token
+      tokenParts.token
         ? `
     <div style="background:#FFF7ED;border:1px solid #FED7AA;border-radius:12px;padding:16px 20px;margin:0 0 20px;">
       <p style="margin:0 0 6px;font-size:12px;font-weight:700;letter-spacing:0.06em;text-transform:uppercase;color:#9A3412;">Your meter token</p>
-      <p style="margin:0;font-family:'SFMono-Regular',Consolas,'Liberation Mono',Menlo,monospace;font-size:20px;font-weight:700;color:${BRAND.ink};word-break:break-all;line-height:1.4;">${token}</p>
-      <p style="margin:8px 0 0;font-size:12px;color:#9A3412;">Type this into your meter to load the units.</p>
+      <p style="margin:0;font-family:'SFMono-Regular',Consolas,'Liberation Mono',Menlo,monospace;font-size:20px;font-weight:700;color:${BRAND.ink};word-break:break-all;line-height:1.4;">${tokenParts.token}</p>${
+            /*
+             * A bonus token gets its own labelled line rather than riding on the end of the first
+             * behind a pipe. It used to read "Token : … | BONUS : …" INSIDE a block already headed
+             * "Your meter token", so the label was duplicated, the pipe looked like noise, and a
+             * second number appeared that nothing explained.
+             */
+            tokenParts.bonus
+              ? `
+      <p style="margin:12px 0 0;font-size:12px;font-weight:700;letter-spacing:0.06em;text-transform:uppercase;color:#9A3412;">Bonus token</p>
+      <p style="margin:0;font-family:'SFMono-Regular',Consolas,'Liberation Mono',Menlo,monospace;font-size:20px;font-weight:700;color:${BRAND.ink};word-break:break-all;line-height:1.4;">${tokenParts.bonus}</p>`
+              : ""
+          }
+      <p style="margin:8px 0 0;font-size:12px;color:#9A3412;">Type ${tokenParts.bonus ? "these into your meter" : "this into your meter"} to load the units.</p>
     </div>`
-        : ""
+        : tokenParts.placeholder
+          ? /*
+             * The provider answered with a placeholder — all zeros. Saying so is the only honest
+             * option: printing it would give the customer a number that fails at the meter with no
+             * explanation, and printing nothing at all would leave them wondering whether a token
+             * was ever coming.
+             */
+            `
+    <div style="background:#FFF7ED;border:1px solid #FED7AA;border-radius:12px;padding:16px 20px;margin:0 0 20px;">
+      <p style="margin:0 0 6px;font-size:12px;font-weight:700;letter-spacing:0.06em;text-transform:uppercase;color:#9A3412;">Your meter token</p>
+      <p style="margin:0;font-size:14px;color:${BRAND.ink};line-height:1.5;">Your payment went through, but the disco has not issued your token yet. It usually follows within a few minutes — we will send it as soon as it arrives. If it does not, contact support and quote this payment.</p>
+    </div>`
+          : ""
     }
     <table width="100%" cellpadding="0" cellspacing="0">${detailRow("Description", description)}
       ${detailRow("Date & Time", formatDate())}

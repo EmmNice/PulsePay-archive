@@ -44,7 +44,18 @@ beforeAll(async () => {
 beforeEach(async () => {
   await pg.query(`DELETE FROM support_chat_messages`);
   await pg.query(`DELETE FROM support_chat_sessions`);
+  await pg.query(`DELETE FROM support_agent_presence`);
 });
+
+/** An agent who polled the queue `secondsAgo` ago. Presence is a heartbeat, nothing more. */
+async function present(staffId: string, secondsAgo = 0) {
+  await pg.query(
+    `INSERT INTO support_agent_presence (staff_id, staff_name, last_seen_at)
+     VALUES ($1, $2, now() - ($3 || ' seconds')::interval)
+     ON CONFLICT (staff_id) DO UPDATE SET last_seen_at = EXCLUDED.last_seen_at`,
+    [staffId, `Agent ${staffId}`, String(secondsAgo)],
+  );
+}
 
 async function session(userId = "user-1") {
   return store.openSessionFor(userId);
@@ -300,5 +311,155 @@ describe("the agent queue", () => {
     await store.requestAgent(s.id);
     await store.closeSession(s.id, "staff-1");
     expect(await store.agentQueue()).toEqual([]);
+  });
+});
+
+
+describe("a waiting customer is handed to somebody without anyone pressing anything", () => {
+  it("assigns to a present agent", async () => {
+    /*
+     * The reported complaint: the assistant says it is transferring the customer, and then nothing
+     * happens until a person notices the queue and presses Claim. The customer is left holding a
+     * promise.
+     */
+    const s = await session();
+    await store.requestAgent(s.id);
+    await present("staff-1");
+
+    const assigned = await store.autoAssign(s.id);
+    expect(assigned?.status).toBe("WITH_AGENT");
+    expect(assigned?.agentStaffId).toBe("staff-1");
+  });
+
+  it("leaves it in the queue when nobody is there", async () => {
+    /*
+     * Null is the correct outcome, not a failure. A conversation sitting in a visible queue is
+     * better off than one parked on somebody who is not at their desk — the queue is what draws
+     * attention to it.
+     */
+    const s = await session();
+    await store.requestAgent(s.id);
+    expect(await store.autoAssign(s.id)).toBeNull();
+    expect((await store.sessionById(s.id))?.status).toBe("WAITING_AGENT");
+  });
+
+  it("ignores an agent whose console stopped polling", async () => {
+    // "Has a login" is not the same question as "is here now".
+    const s = await session();
+    await store.requestAgent(s.id);
+    await present("stale", store.AGENT_PRESENT_WINDOW_SECONDS + 30);
+    expect(await store.autoAssign(s.id)).toBeNull();
+  });
+
+  it("spreads work rather than always picking the same person", async () => {
+    /*
+     * Ordering by `staff_id` alone is stable, which is exactly the wrong kind of stable for
+     * distributing work: every new customer would go to whoever sorts first.
+     */
+    await present("staff-a");
+    await present("staff-b");
+
+    const first = await session("user-1");
+    await store.requestAgent(first.id);
+    const one = await store.autoAssign(first.id);
+
+    const second = await session("user-2");
+    await store.requestAgent(second.id);
+    const two = await store.autoAssign(second.id);
+
+    expect(one?.agentStaffId).toBeTruthy();
+    expect(two?.agentStaffId).toBeTruthy();
+    // The second goes to whoever is not already carrying one.
+    expect(two?.agentStaffId).not.toBe(one?.agentStaffId);
+  });
+
+  it("cannot double-assign a conversation somebody already claimed", async () => {
+    /*
+     * Auto-assign goes through `claimSession`, so it inherits the conditional UPDATE. It is the same
+     * path with the button pressed for you, not a second weaker route into the same state.
+     */
+    const s = await session();
+    await store.requestAgent(s.id);
+    await present("staff-1");
+    expect(await store.claimSession(s.id, "human", "Human")).toBeTruthy();
+    expect(await store.autoAssign(s.id)).toBeNull();
+    expect((await store.sessionById(s.id))?.agentStaffId).toBe("human");
+  });
+});
+
+describe("an assigned conversation nobody attends goes back in the queue", () => {
+  it("releases it when the agent has said nothing and has gone away", async () => {
+    /*
+     * The safety net auto-assignment REQUIRES. Assigning by itself can make things worse: a customer
+     * handed to somebody with the console open and nobody in the chair is worse off than one in a
+     * visible queue, because nothing is drawing attention to them any more.
+     */
+    const s = await session();
+    await store.requestAgent(s.id);
+    await present("ghost");
+    await store.autoAssign(s.id);
+    await present("ghost", 600);
+
+    expect(await store.releaseAbandoned(180)).toEqual([s.id]);
+    const after = await store.sessionById(s.id);
+    expect(after?.status).toBe("WAITING_AGENT");
+    expect(after?.agentStaffId).toBeNull();
+  });
+
+  it("leaves a conversation the agent has actually replied in", async () => {
+    /*
+     * An agent who has spoken owns it, however long they then take to type. That is a conversation in
+     * progress, not an abandoned one, and yanking it away mid-thought would be worse than the bug.
+     */
+    const s = await session();
+    await store.requestAgent(s.id);
+    await present("busy");
+    await store.autoAssign(s.id);
+    await store.appendMessage({ sessionId: s.id, author: "agent", text: "Hello", authorName: "Agent" });
+    await present("busy", 600);
+
+    expect(await store.releaseAbandoned(180)).toEqual([]);
+    expect((await store.sessionById(s.id))?.status).toBe("WITH_AGENT");
+  });
+
+  it("leaves a conversation whose agent is still polling", async () => {
+    const s = await session();
+    await store.requestAgent(s.id);
+    await present("here");
+    await store.autoAssign(s.id);
+
+    expect(await store.releaseAbandoned(180)).toEqual([]);
+    expect((await store.sessionById(s.id))?.status).toBe("WITH_AGENT");
+  });
+
+  it("never touches a closed conversation", async () => {
+    // Closed is terminal. Reopening one by housekeeping would be the worst possible way to break it.
+    const s = await session();
+    await store.requestAgent(s.id);
+    await present("gone");
+    await store.autoAssign(s.id);
+    await store.closeSession(s.id, "gone");
+    await present("gone", 600);
+
+    expect(await store.releaseAbandoned(180)).toEqual([]);
+    expect((await store.sessionById(s.id))?.status).toBe("CLOSED");
+  });
+});
+
+describe("presence", () => {
+  it("is an upsert, so a console polling every few seconds does not grow a table", async () => {
+    await store.touchAgentPresence("staff-1", "Ada");
+    await store.touchAgentPresence("staff-1", "Ada");
+    const { rows } = await pg.query<{ n: string }>(
+      `SELECT count(*)::text AS n FROM support_agent_presence`,
+    );
+    expect(rows[0].n).toBe("1");
+  });
+
+  it("keeps the name current, so the queue does not show a stale one", async () => {
+    await store.touchAgentPresence("staff-1", "Ada Obi");
+    await store.touchAgentPresence("staff-1", "Ada Chukwu");
+    const agent = await store.nextAvailableAgent();
+    expect(agent?.staffName).toBe("Ada Chukwu");
   });
 });

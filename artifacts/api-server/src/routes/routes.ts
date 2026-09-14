@@ -153,6 +153,7 @@ import {
   refreshProviderTier,
 } from "../kyc/providerTier";
 import { derivedKycTier } from "../kyc/derivedTier";
+import { meterTokenToStore } from "../electricityToken";
 import {
   checkProviderHoldsName,
   describeProviderNameCheck,
@@ -2469,9 +2470,20 @@ export async function registerRoutes(
        * `isNull` guard for the same reason the webhook has one: whichever arrives first wins, and a
        * token already recorded is never overwritten by a second source.
        */
-      if (delivery.token) {
+      /*
+       * A placeholder is not stored. The provider answers some vends with all zeros —
+       * "Token : 0000-0000-0000-0000-0000 | BONUS : 0000-0000-0000-0000-0000" — and storing that
+       * puts a number on the receipt that fails at the meter with no explanation.
+       *
+       * Filtered HERE, where the value arrives, so no later reader has to recognise a fake token
+       * individually: the receipt email, the in-app receipt and the admin trace all read this one
+       * column. `meterTokenToStore` also normalises the provider's labels away and keeps a genuine
+       * bonus token alongside the real one.
+       */
+      const tokenToStore = meterTokenToStore(delivery.token);
+      if (tokenToStore) {
         await db.update(transactions)
-          .set({ meterToken: delivery.token, meterTokenAt: new Date() })
+          .set({ meterToken: tokenToStore, meterTokenAt: new Date() })
           .where(and(eq(transactions.id, transaction.id), isNull(transactions.meterToken)));
       }
       // Only claim success once the provider actually delivered. A pending vend is

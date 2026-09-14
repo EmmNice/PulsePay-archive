@@ -53,6 +53,7 @@ export const SUPPORT_AI_TABLES = [
   "support_chat_turns",
   "support_chat_sessions",
   "support_chat_messages",
+  "support_agent_presence",
 ] as const;
 
 /**
@@ -264,6 +265,26 @@ export function supportAiCommands(): string[] {
     `CREATE INDEX IF NOT EXISTS support_chat_sessions_queue_idx
        ON support_chat_sessions (status, waiting_since)
        WHERE status IN ('WAITING_AGENT', 'WITH_AGENT')`,
+
+    /*
+     * ══ LIVE CHAT: WHO IS ACTUALLY AT THEIR DESK ════════════════════════════
+     *
+     * Auto-assignment needs to know which agents are present, and "has a login" is not the same
+     * question. Handing a waiting customer to somebody who logged in this morning and went out is
+     * worse than leaving them in the queue: the queue is visible and a parked chat is not.
+     *
+     * So presence is a heartbeat, and the heartbeat is traffic that already exists — the agent
+     * console polls the queue every five to twelve seconds while it is open, and each poll stamps
+     * this table. No new client work, and nothing to remember to send.
+     *
+     * One row per staff member, overwritten. There is no history here on purpose: this answers "is
+     * this person here right now", and a log of every poll would be an enormous table nobody reads.
+     */
+    `CREATE TABLE IF NOT EXISTS support_agent_presence (
+       staff_id      text PRIMARY KEY,
+       staff_name    text NOT NULL,
+       last_seen_at  timestamptz NOT NULL DEFAULT now()
+     )`,
 
     /*
      * ══ LIVE CHAT: MESSAGES ═════════════════════════════════════════════════
