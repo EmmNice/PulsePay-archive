@@ -12484,7 +12484,31 @@ export async function registerRoutes(
        * server enforces another. This was a bare `100` here and nowhere else — see
        * `MINIMUM_TRANSFER_NGN`.
        */
-      if (isNaN(parsed) || parsed < MINIMUM_TRANSFER_NGN) { res.status(400).json({ code: "BELOW_MINIMUM_TRANSFER", minimumTransferNgn: MINIMUM_TRANSFER_NGN, message: `Minimum transfer amount is ₦${MINIMUM_TRANSFER_NGN}` }); return; }
+      /*
+       * `Number.isFinite` rather than `!isNaN`: `isNaN(Infinity)` is false, so an amount of
+       * `Infinity` passed this gate, survived `parsed < MINIMUM_TRANSFER_NGN`, and reached the
+       * debit as the string "Infinity" — which Postgres 15 accepts as a legal `numeric`. It
+       * failed closed there only because `balance >= 'Infinity'` is false. Refused here instead,
+       * where the reason can be stated accurately.
+       */
+      if (!Number.isFinite(parsed) || parsed < MINIMUM_TRANSFER_NGN) { res.status(400).json({ code: "BELOW_MINIMUM_TRANSFER", minimumTransferNgn: MINIMUM_TRANSFER_NGN, message: `Minimum transfer amount is ₦${MINIMUM_TRANSFER_NGN}` }); return; }
+      /*
+       * Sub-kobo precision is refused, not rounded — the same rule and the same wording as
+       * `POST /api/transfers/internal`.
+       *
+       * This route did not have the check. The amount is written with `.toFixed(2)` and the fee
+       * is added in kobo, so ₦100.999 was accepted here and became a ₦101.00 debit: the customer
+       * is charged more than the figure they submitted, and nothing records that a different one
+       * was requested. Naira has two decimal places; more than that is a malformed request, and
+       * the two transfer routes must not disagree about it.
+       */
+      if (decimalPlacesOf(amount) > 2) {
+        res.status(400).json({
+          code: "AMOUNT_PRECISION",
+          message: "Enter an amount in naira and kobo — at most two decimal places.",
+        });
+        return;
+      }
 
       // Transfer PIN verification & lockout check.
       //

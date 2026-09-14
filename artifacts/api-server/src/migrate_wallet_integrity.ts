@@ -119,6 +119,45 @@ export const CONSTRAINTS: IntegrityConstraint[] = [
     reason:
       "approveTransferRefund treats anything other than 'REQUESTED' as 'not awaiting approval'. An unexpected value therefore does not raise an error, it makes the refund permanently unapprovable while the endpoint reports a plausible 409.",
   },
+  /*
+   * ── THE ONE CONSTRAINT THAT COVERS EVERY DEBIT PATH AT ONCE ─────────────────
+   *
+   * A negative amount turns a debit into a credit. `SET balance = balance - <amount>`
+   * guarded by `WHERE balance >= <amount>` does NOT catch it, because every balance is
+   * greater than or equal to a negative number: the row matches, and the wallet goes
+   * UP. Measured against a real Postgres 15 — a ₦100 wallet "debited" by -₦500 became
+   * ₦600.
+   *
+   * There are twelve places in this codebase that debit a wallet with their own inline
+   * UPDATE rather than going through `storage.debitWallet`. Auditing all twelve for a
+   * positivity check is a thing that is true today and silently stops being true the
+   * next time somebody adds a thirteenth. This constraint does not depend on that
+   * audit: every one of those twelve writes a `transactions` row inside the same
+   * transaction as the balance change, so a non-positive amount fails the INSERT and
+   * takes the balance change down with it on rollback.
+   *
+   * `amount <> 'NaN'` for the reason spelled out on the wallets constraint above: NaN
+   * is a legal `numeric` value that compares greater than everything, so `> 0` alone
+   * lets it through.
+   *
+   * Added `NOT VALID` like every other entry here, because `addConstraintSql` is shared.
+   * That is the right default and it is not a weakness for this constraint: `NOT VALID`
+   * skips only the one-off backfill scan, and still enforces the check on every INSERT
+   * and UPDATE from the moment it lands — which is the entire protection being bought.
+   *
+   * It also happens to have nothing to grandfather in. Production was counted before
+   * this was written (2026-09-14: zero rows with `amount <= 0`, zero with
+   * `amount = 'NaN'`), so a later `ALTER TABLE transactions VALIDATE CONSTRAINT
+   * transactions_amount_is_positive` would succeed and is worth running when a
+   * maintenance window allows the scan.
+   */
+  {
+    table: "transactions",
+    name: "transactions_amount_is_positive",
+    check: "amount <> 'NaN'::numeric AND amount > 0",
+    reason:
+      "A ledger amount is a magnitude; direction is carried by from_wallet_id/to_wallet_id and `direction`. A negative amount inverts a debit into a credit, and the `balance >= amount` guard on every debit cannot detect it because every balance exceeds a negative number.",
+  },
 ];
 
 /**

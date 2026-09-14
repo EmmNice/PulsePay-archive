@@ -34,7 +34,13 @@ describe("POST /api/transfers/external", () => {
   // this test was written (HMAC request-signing, WebAuthn/biometric grant
   // consumption) pushed `getOrCreateWallet`'s call site further into the
   // handler body without changing the property this test asserts.
-  const block = routeBlock('app.post("/api/transfers/external"', 6000);
+  //
+  // Widened again from 6000 for the same reason: the amount validation gained a
+  // `Number.isFinite` check and the `decimalPlacesOf(amount) > 2` guard that
+  // `POST /api/transfers/internal` already had, both with the commentary
+  // explaining them. Ordering is still what is under test — only the byte offset
+  // of the last step moved.
+  const block = routeBlock('app.post("/api/transfers/external"', 8000);
 
   it("checks our own account mapping before doing anything else with the request body", () => {
     const ownershipCheckIdx = block.indexOf("getVirtualAccountByNumber");
