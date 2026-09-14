@@ -611,3 +611,61 @@ describe('the CARD PIN is a separate thing, and stays NGN-only', () => {
     expect(detail).not.toContain('!card.issuerHoldsPin ? null');
   });
 });
+
+
+describe('back goes where the customer came from', () => {
+  // Its own copy: the one above is scoped to the describe that declares it.
+  const DETAIL = codeOnly(read('app/card-detail.tsx'));
+
+  /*
+   * The reported bug: backing out of the card section landed somewhere the customer had never been.
+   *
+   * The detail screen walks its own hierarchy on back — `card-controls` returns to `settings`,
+   * everything else to `detail`. Correct for somebody who arrived through those screens. Wrong for
+   * somebody who arrived from the Cards tab, because its management rows open these modes DIRECTLY
+   * through `intent`: tap "Transactions" and back dropped you on the card detail screen, tap
+   * "Card Details" and back dropped you on Card Settings. Neither was on their path.
+   */
+  it('remembers which mode an intent opened', () => {
+    expect(DETAIL).toContain('landedMode');
+    const effect = DETAIL.slice(DETAIL.indexOf('fundIntentApplied.current = true'));
+    expect(effect.slice(0, 500)).toMatch(/landedMode\.current = viewIntent/);
+    expect(effect.slice(0, 500)).toMatch(/landedMode\.current = moneyIntent/);
+  });
+
+  it('leaves the screen instead of walking a hierarchy the customer skipped', () => {
+    expect(DETAIL).toMatch(/if \(landedMode\.current && mode === landedMode\.current\) \{ router\.back\(\); return; \}/);
+  });
+
+  it('checks the landing mode BEFORE the hierarchy fall-throughs', () => {
+    /*
+     * Ordering is the whole fix. `setMode('settings')` for `card-controls` sits below; if that ran
+     * first the customer would still be sent to a screen they never opened.
+     */
+    const landing = DETAIL.indexOf('mode === landedMode.current');
+    const fallthrough = DETAIL.indexOf("setMode('settings');\n      return;");
+    expect(landing).toBeGreaterThan(-1);
+    expect(fallthrough).toBeGreaterThan(-1);
+    expect(landing).toBeLessThan(fallthrough);
+  });
+
+  it('still steps back through a PIN flow rather than abandoning it', () => {
+    /*
+     * The landing check must not swallow the flows that deliberately step backwards — a mistyped
+     * card-PIN confirmation returns to the previous stage rather than throwing the PIN away, and
+     * those checks sit above it.
+     */
+    const landing = DETAIL.indexOf('mode === landedMode.current');
+    for (const earlier of ["if (mode === 'fund-pin')", "if (mode === 'withdraw-pin')", "if (mode === 'controls-pin')"]) {
+      expect(DETAIL.indexOf(earlier), earlier).toBeLessThan(landing);
+    }
+  });
+
+  it('opens the reveal behind its PIN gate, not already revealed', () => {
+    /*
+     * `intent=reveal` maps to `reveal-pin`. Arriving already revealed would make a deep link a way
+     * to skip the PIN or biometric that seeing a card number is supposed to cost.
+     */
+    expect(DETAIL).toMatch(/case 'reveal':[\s\S]{0,200}return 'reveal-pin'/);
+  });
+});
