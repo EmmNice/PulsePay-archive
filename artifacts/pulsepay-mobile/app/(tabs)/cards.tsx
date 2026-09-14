@@ -64,10 +64,36 @@ import { CARD_SECTION_ROUTES } from '@/context/CardSessionContext';
  * 5. PORTFOLIO VALUE. Rebuilt — see the styles.
  */
 
-interface QuickAction {
+/**
+ * A primary action, as a filled pill directly beneath the carousel.
+ *
+ * There are exactly three, and they are the three things somebody opens this tab to DO: put money
+ * on the card, take money off it, stop it being used. Everything else is management and belongs in
+ * the list below.
+ *
+ * `emphasis` drives contrast rather than a colour prop. The previous row rendered every label in
+ * `mutedForeground` on a card background — five identical low-contrast tiles, so nothing read as the
+ * main action and the labels themselves were hard to read.
+ */
+interface PillAction {
   icon: keyof typeof Feather.glyphMap;
   label: string;
-  tint: string;
+  emphasis: 'primary' | 'standard';
+  onPress: () => void;
+}
+
+/**
+ * A management row. Full-width, labelled in words, with a chevron.
+ *
+ * This replaces a five-icon grid whose labels were truncated to fit — "Card Transaction History"
+ * cannot be rendered under a 16px icon in a fifth of the screen width, and abbreviating it to
+ * "History" or clipping it to "Card Transact…" is how an app stops looking like a bank. A list has
+ * as much room as the label needs.
+ */
+interface ManageAction {
+  icon: keyof typeof Feather.glyphMap;
+  label: string;
+  hint: string;
   onPress: () => void;
 }
 
@@ -167,26 +193,60 @@ function CardsScreen() {
    */
   const frozenByCustomer = target?.state === 'FROZEN_BY_CUSTOMER';
 
-  const quickActions: QuickAction[] = [
-    // The hero's floating pill said "New Card". It lives here now, and only here.
-    { icon: 'plus', label: 'New Card', tint: colors.primary, onPress: () => router.push('/create-card') },
-    { icon: 'arrow-down-left', label: 'Fund', tint: colors.credit, onPress: () => openTarget({ intent: 'fund' }) },
-    /*
-      Withdraw sits beside Fund because the detail screen no longer carries either.
-      
-      That screen exists to be READ — the number, the CVV, the billing address for a foreign
-      checkout — and money movement does not belong directly under a revealed PAN. Moving Fund out
-      without moving Withdraw with it would have left money on a card and no way to take it off, so
-      both are here and both arrive at the same forms through `intent`.
-    */
-    { icon: 'arrow-up-right', label: 'Withdraw', tint: colors.warning, onPress: () => openTarget({ intent: 'withdraw' }) },
+  /*
+    ── The three primary actions ──────────────────────────────────────────────
+    
+    Money on, money off, and stop the card. Directly beneath the carousel, so each one reads as
+    acting on the card face above it — which it does.
+    
+    "Add Money" rather than "Fund": funding is what the ledger does, adding money is what the
+    customer does. Both money actions arrive at the detail screen's forms through `intent`, because
+    that screen exists to be READ — the number, the CVV, the billing address for a foreign checkout —
+    and money movement does not belong directly under a revealed PAN.
+  */
+  const pillActions: PillAction[] = [
+    { icon: 'plus', label: 'Add Money', emphasis: 'primary', onPress: () => openTarget({ intent: 'fund' }) },
+    { icon: 'arrow-up-right', label: 'Withdraw', emphasis: 'standard', onPress: () => openTarget({ intent: 'withdraw' }) },
     {
+      /*
+        Named for the direction it will produce, from the server's derived `state`. Reading raw
+        `status` here would offer "Unfreeze" for a freeze PulsePay imposed, which the detail screen
+        then correctly refuses to lift.
+      */
       icon: frozenByCustomer ? 'play-circle' : 'pause-circle',
       label: frozenByCustomer ? 'Unfreeze' : 'Freeze',
-      tint: '#3B82F6',
+      emphasis: 'standard',
       onPress: () => openTarget(),
     },
-    { icon: 'settings', label: 'Manage', tint: colors.warning, onPress: () => openTarget() },
+  ];
+
+  /*
+    ── Management ─────────────────────────────────────────────────────────────
+    
+    Three rows, each to a DIFFERENT place. The grid this replaces had "Freeze" and "Manage" both
+    landing on the detail screen in the identical state — two controls for one outcome, which is the
+    duplication the tab was rebuilt to remove, and it had crept back.
+  */
+  const manageActions: ManageAction[] = [
+    {
+      icon: 'sliders',
+      label: 'Card Details & Limits',
+      hint: 'Card number, CVV, spending controls',
+      onPress: () => openTarget({ intent: 'card-controls' }),
+    },
+    {
+      icon: 'list',
+      label: 'Card Transaction History',
+      hint: 'Everything this card was spent on',
+      onPress: () => openTarget({ intent: 'transactions' }),
+    },
+    {
+      // The hero's floating pill said "New Card". It lives here now, and only here.
+      icon: 'plus-circle',
+      label: 'Request New Card',
+      hint: 'Naira or dollar',
+      onPress: () => router.push('/create-card'),
+    },
   ];
 
   const hasCards = !isLoading && cards.length > 0;
@@ -351,22 +411,84 @@ function CardsScreen() {
               }
             />
 
-            <View style={styles.actionsRow}>
-              {quickActions.map((a) => (
+            {/*
+              ── Primary actions, as pills ────────────────────────────────────
+              
+              Filled, so they read as things to press. The row they replace used five tiles with
+              `mutedForeground` labels on a card background — every action identical in weight, so
+              nothing looked primary, and the labels were the lowest-contrast text on the screen.
+              
+              No `numberOfLines` anywhere in here. A label that has to be clipped to fit is a label
+              that was never going to be read, and "Add Money" clipped to "Add Mo…" is how an app
+              stops looking like a bank. The pills flex to their content instead.
+            */}
+            <View style={styles.primaryActionRow}>
+              {pillActions.map((a) => {
+                const filled = a.emphasis === 'primary';
+                return (
+                  <TouchableOpacity
+                    key={a.label}
+                    style={[
+                      styles.primaryAction,
+                      filled
+                        ? { backgroundColor: colors.primary, borderColor: colors.primary }
+                        : { backgroundColor: colors.card, borderColor: colors.border },
+                    ]}
+                    onPress={a.onPress}
+                    activeOpacity={0.85}
+                    accessibilityRole="button"
+                    accessibilityLabel={a.label}
+                    testID={`card-action-${a.label.toLowerCase().replace(/\s+/g, '-')}`}
+                  >
+                    <Feather
+                      name={a.icon}
+                      size={15}
+                      color={filled ? colors.primaryForeground : colors.foreground}
+                    />
+                    <Text
+                      style={[
+                        styles.primaryActionLabel,
+                        { color: filled ? colors.primaryForeground : colors.foreground },
+                      ]}
+                    >
+                      {a.label}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+
+            {/*
+              ── Management, as a list ────────────────────────────────────────
+              
+              Full-width rows with the label written out in words. "Card Transaction History" cannot
+              be rendered under a 16px icon in a fifth of the screen width; a list has as much room
+              as the label needs, and each row can say what it leads to.
+            */}
+            <View
+              style={[styles.manageList, { backgroundColor: colors.card, borderColor: colors.border }]}
+            >
+              {manageActions.map((a, i) => (
                 <TouchableOpacity
                   key={a.label}
-                  style={[styles.actionItem, { backgroundColor: colors.card, borderColor: colors.border, borderRadius: 16 }]}
+                  style={[
+                    styles.manageRow,
+                    i > 0 ? { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.border } : null,
+                  ]}
                   onPress={a.onPress}
-                  activeOpacity={0.8}
+                  activeOpacity={0.7}
                   accessibilityRole="button"
                   accessibilityLabel={a.label}
+                  testID={`card-manage-${a.label.toLowerCase().replace(/[^a-z]+/g, '-')}`}
                 >
-                  <View style={[styles.actionIcon, { backgroundColor: `${a.tint}1A` }]}>
-                    <Feather name={a.icon} size={16} color={a.tint} />
+                  <View style={[styles.manageIcon, { backgroundColor: `${colors.primary}14` }]}>
+                    <Feather name={a.icon} size={16} color={colors.primary} />
                   </View>
-                  <Text style={[styles.actionLabel, { color: colors.mutedForeground }]} numberOfLines={1}>
-                    {a.label}
-                  </Text>
+                  <View style={styles.manageText}>
+                    <Text style={[styles.manageLabel, { color: colors.foreground }]}>{a.label}</Text>
+                    <Text style={[styles.manageHint, { color: colors.mutedForeground }]}>{a.hint}</Text>
+                  </View>
+                  <Feather name="chevron-right" size={18} color={colors.mutedForeground} />
                 </TouchableOpacity>
               ))}
             </View>
@@ -472,19 +594,59 @@ const styles = StyleSheet.create({
   pillText: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 11, color: 'rgba(255,255,255,0.88)' },
 
   recoveryWrap: { paddingHorizontal: 16, paddingTop: 14 },
-  actionsRow: { flexDirection: 'row', gap: 10, paddingHorizontal: 20, paddingTop: 20, paddingBottom: 4 },
-  actionItem: {
-    flex: 1,
+  /*
+   * ── The primary pills ──────────────────────────────────────────────────────
+   *
+   * `flex: 1` with `flexShrink` left alone and NO `numberOfLines` on the label: the row divides the
+   * width evenly and each pill is tall enough for its text. The grid this replaces had to add
+   * horizontal padding to stop "Unfreeze" being squeezed into its icon — a sign the layout was
+   * fighting the labels rather than fitting them.
+   *
+   * `pillRow` keeps `flexWrap`, so a longer label set (or a large accessibility font) moves a pill
+   * onto a second line instead of clipping it.
+   */
+  primaryActionRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 10,
+    paddingHorizontal: 20,
+    paddingTop: 20,
+    paddingBottom: 4,
+  },
+  primaryAction: {
+    flexGrow: 1,
+    flexBasis: 0,
+    minWidth: 104,
+    flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
-    paddingVertical: 12,
-    // 6pt of horizontal padding rather than none: "Unfreeze" is the longest label
-    // and needs the row to give it room instead of squeezing it into the icon.
-    paddingHorizontal: 6,
+    justifyContent: 'center',
+    gap: 7,
+    paddingVertical: 13,
+    paddingHorizontal: 14,
+    borderRadius: 999,
     borderWidth: StyleSheet.hairlineWidth,
   },
-  actionIcon: { width: 34, height: 34, borderRadius: 11, alignItems: 'center', justifyContent: 'center' },
-  actionLabel: { fontFamily: 'PlusJakartaSans_500Medium', fontSize: 11 },
+  primaryActionLabel: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 13.5 },
+  /* ── The management list ─────────────────────────────────────────────────── */
+  manageList: {
+    marginHorizontal: 20,
+    marginTop: 16,
+    borderRadius: 16,
+    borderWidth: StyleSheet.hairlineWidth,
+    overflow: 'hidden',
+  },
+  manageRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 14,
+  },
+  manageIcon: { width: 34, height: 34, borderRadius: 11, alignItems: 'center', justifyContent: 'center' },
+  // `flex: 1` so the label and hint take the room the chevron does not, and wrap rather than clip.
+  manageText: { flex: 1, gap: 2 },
+  manageLabel: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 14.5 },
+  manageHint: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 11.5, lineHeight: 16 },
   loader: { marginTop: 40 },
   empty: { alignItems: 'center', gap: 10, paddingTop: 50, paddingHorizontal: 32 },
   emptyTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 18 },

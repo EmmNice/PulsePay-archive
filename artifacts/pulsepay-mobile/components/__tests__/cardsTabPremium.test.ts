@@ -142,13 +142,19 @@ describe('2: the create-card CTA exists once', () => {
     expect(hero).not.toContain('TouchableOpacity');
   });
 
-  it('keeps the words the customer was shown, in the quick action row', () => {
-    // "+ New Card" was the pill's label. The row's action was "Create"; it is now
-    // the pill's wording, so nothing the customer recognised was thrown away.
-    const open = cardsTab.indexOf('quickActions: QuickAction[]');
+  it('keeps the words the customer was shown, now in the management list', () => {
+    /*
+     * "+ New Card" was the hero pill's label, then the quick action row's. It is now a management
+     * row reading "Request New Card" — still the customer's own words, and no longer competing for
+     * attention with the three things they came to the tab to do.
+     *
+     * Creating a card is not a primary action: it happens once or twice in the life of an account,
+     * where adding money happens weekly. It sat in the same visual weight as Fund and Freeze.
+     */
+    const open = cardsTab.indexOf('manageActions: ManageAction[]');
     const close = cardsTab.indexOf('];', open);
     const row = cardsTab.slice(open, close);
-    expect(row).toContain("label: 'New Card'");
+    expect(row).toContain("label: 'Request New Card'");
     expect(row).toContain("router.push('/create-card')");
   });
 
@@ -344,7 +350,15 @@ describe('4b: Fund / Freeze / Manage operate on the active card', () => {
      * Only a usable card opens either form. The condition now also covers `withdraw`, which is
      * additionally gated on a balance — see the case above.
      */
-    expect(effect).toMatch(/if \(card && cardUsable && \(moneyIntent === 'fund' \|\| balance > 0\)\) setMode\(moneyIntent\)/);
+    expect(effect).toMatch(
+      /moneyIntent && card && cardUsable && \(moneyIntent === 'fund' \|\| balance > 0\)/,
+    );
+    /*
+     * The management intents are deliberately NOT gated on usability: reading your limits or your
+     * transaction history is something you can do on a frozen or empty card, and refusing that would
+     * invent a restriction the server does not have.
+     */
+    expect(effect).toMatch(/if \(viewIntent && card\)/);
     // One-shot: without it, closing the form back to `detail` is undone at once.
     expect(effect).toContain('fundIntentApplied.current = true');
     expect(cardDetail).not.toMatch(/useState<Mode>\(intent/);
@@ -411,5 +425,91 @@ describe('5: Portfolio Value is legible and the currencies are separated', () =>
     const el = cardsTab.slice(at, cardsTab.indexOf('>', at));
     expect(el).toContain('adjustsFontSizeToFit');
     expect(el).toContain('numberOfLines={1}');
+  });
+});
+
+
+describe('the action hierarchy: three primary pills, then a management list', () => {
+  const pillBlock = () => {
+    const open = cardsTab.indexOf('pillActions: PillAction[]');
+    expect(open, 'the primary action row moved').toBeGreaterThan(-1);
+    return cardsTab.slice(open, cardsTab.indexOf('];', open));
+  };
+  const manageBlock = () => {
+    const open = cardsTab.indexOf('manageActions: ManageAction[]');
+    expect(open, 'the management list moved').toBeGreaterThan(-1);
+    return cardsTab.slice(open, cardsTab.indexOf('];', open));
+  };
+
+  it('offers exactly the three things somebody opens this tab to do', () => {
+    /*
+     * Money on, money off, stop the card. The five-tile grid this replaces gave equal weight to
+     * "New Card" — something that happens once or twice in the life of an account — and to adding
+     * money, which happens weekly. Nothing read as primary because everything was styled the same.
+     */
+    const block = pillBlock();
+    expect(block).toContain("label: 'Add Money'");
+    expect(block).toContain("label: 'Withdraw'");
+    expect(block).toMatch(/label: frozenByCustomer \? 'Unfreeze' : 'Freeze'/);
+    expect([...block.matchAll(/label:/g)]).toHaveLength(3);
+  });
+
+  it('says "Add Money" rather than "Fund"', () => {
+    // Funding is what the ledger does; adding money is what the customer does.
+    expect(pillBlock()).not.toContain("label: 'Fund'");
+  });
+
+  it('makes one of them visibly primary', () => {
+    /*
+     * The grid rendered every label in `mutedForeground` on a card background — the lowest-contrast
+     * text on the screen, on the controls most likely to be pressed.
+     */
+    expect(pillBlock()).toContain("emphasis: 'primary'");
+    expect(cardsTab).toContain('backgroundColor: colors.primary');
+    expect(cardsTab).toContain('colors.primaryForeground');
+  });
+
+  it('has a management list of three rows, replacing the icon grid', () => {
+    const block = manageBlock();
+    expect(block).toContain("label: 'Card Details & Limits'");
+    expect(block).toContain("label: 'Card Transaction History'");
+    expect(block).toContain("label: 'Request New Card'");
+    expect([...block.matchAll(/label:/g)]).toHaveLength(3);
+    // The grid is gone, not merely hidden.
+    expect(cardsTab).not.toContain('quickActions');
+    expect(cardsTab).not.toContain('styles.actionItem');
+  });
+
+  it('sends every management row somewhere DIFFERENT', () => {
+    /*
+     * The grid had "Freeze" and "Manage" both landing on the detail screen in the identical state —
+     * two controls for one outcome, which is the duplication this tab was rebuilt to remove and
+     * which had crept back.
+     */
+    const block = manageBlock();
+    expect(block).toContain("intent: 'card-controls'");
+    expect(block).toContain("intent: 'transactions'");
+    expect(block).toContain("router.push('/create-card')");
+  });
+
+  it('truncates no button label anywhere on the tab', () => {
+    /*
+     * "Card Transaction History" cannot be rendered under a 16px icon in a fifth of the screen
+     * width, and clipping it to "Card Transact…" is how an app stops looking like a bank.
+     *
+     * The one remaining `numberOfLines` is on the portfolio VALUE, which pairs it with
+     * `adjustsFontSizeToFit` — that shrinks a long amount rather than cutting it off, which is the
+     * opposite behaviour and correct for a number.
+     */
+    const clipped = [...cardsTab.matchAll(/numberOfLines/g)];
+    expect(clipped).toHaveLength(1);
+    const at = cardsTab.indexOf('numberOfLines');
+    expect(cardsTab.slice(at, at + 120)).toContain('adjustsFontSizeToFit');
+  });
+
+  it('lets a pill wrap rather than clip when the text needs more room', () => {
+    // A large accessibility font must move a pill to a second line, not shave its label.
+    const styles = cardsTab.slice(cardsTab.indexOf('primaryActionRow: {'));
+    expect(styles.slice(0, 260)).toContain("flexWrap: 'wrap'");
   });
 });

@@ -1139,15 +1139,29 @@ function CardDetailScreen() {
    * amount to be refused for something the screen already knew.
    */
   const moneyIntent = intent === 'fund' || intent === 'withdraw' ? intent : null;
-  const [resolvingFundIntent, setResolvingFundIntent] = useState(moneyIntent !== null);
+  /*
+   * The management rows on the Cards tab arrive the same way, and are NOT gated on usability.
+   *
+   * Reading your limits or your transaction history is something you can do on a frozen or empty
+   * card — refusing those would be inventing a restriction the server does not have. Only moving
+   * money needs the card to be usable.
+   */
+  const viewIntent = intent === 'transactions' || intent === 'card-controls' ? intent : null;
+  const [resolvingFundIntent, setResolvingFundIntent] = useState(
+    moneyIntent !== null || viewIntent !== null,
+  );
   useEffect(() => {
     if (fundIntentApplied.current) return;
-    if (moneyIntent === null) return;
+    if (moneyIntent === null && viewIntent === null) return;
     if (cardsQ.isLoading) return;
     fundIntentApplied.current = true;
-    if (card && cardUsable && (moneyIntent === 'fund' || balance > 0)) setMode(moneyIntent);
+    if (viewIntent && card) {
+      setMode(viewIntent);
+    } else if (moneyIntent && card && cardUsable && (moneyIntent === 'fund' || balance > 0)) {
+      setMode(moneyIntent);
+    }
     setResolvingFundIntent(false);
-  }, [moneyIntent, cardsQ.isLoading, card, cardUsable, balance]);
+  }, [moneyIntent, viewIntent, cardsQ.isLoading, card, cardUsable, balance]);
 
   /** Badge colours per state. Warning for a block, muted for an end state. */
   const stateTone = (() => {
