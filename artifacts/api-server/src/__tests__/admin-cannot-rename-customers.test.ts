@@ -85,8 +85,34 @@ describe("the route surface", () => {
       "POST /api/admin/me/name-change-request",
       // The decision. Writes the name the STAFF MEMBER stored, never one the reviewer supplied.
       "POST /api/admin/name-change-requests/:id/review",
+      /*
+       * Copies the account name the BANK reports into our mirror of it. It writes no `users`
+       * name column and cannot originate a value: the only string it can store is one
+       * `wallet_enquiry` just returned, so the rule this file states is not merely obeyed here
+       * but unbreakable — an operator running it cannot choose the outcome.
+       *
+       * It exists because the bank amends a wallet name out of band, with no notification, so a
+       * request approved before that was checked can hold a stale mirror and no in-flight row
+       * to re-approve.
+       */
+      "POST /api/admin/users/:userId/wallet-name/refresh",
       "PATCH /api/admin/users/:id/unlock-name-edit",
     ].sort());
+  });
+
+  it("the wallet-name refresh can only echo the provider, never choose a name", () => {
+    const route = routeBlocks.find(
+      (r) => r.path === "/api/admin/users/:userId/wallet-name/refresh",
+    )!;
+    const code = codeOnly(route.body);
+    // The value written comes from the provider response and from nowhere else.
+    expect(code).toContain("live.accountName");
+    expect(code).toContain("heldName,");
+    // Never from the request body, and never composed from the customer's row.
+    expect(code).not.toMatch(/req\.body/);
+    for (const field of NAME_FIELDS) {
+      expect(code, `wallet-name refresh assigns ${field}`).not.toMatch(new RegExp(`${field}\\s*:`));
+    }
   });
 
   it("that route writes allowNameEdit and nothing else", () => {
@@ -358,26 +384,43 @@ describe("approving a change request applies the customer's values, not the revi
   });
 });
 
-describe("so the 60-minute delay has no gap", () => {
-  it("both of the two name-change paths schedule rather than apply", () => {
+describe("so neither name-change path can be taken unilaterally", () => {
+  it("the self-serve path waits an hour; the reviewed path waits for 9PSB", () => {
     /*
-     * There are exactly two, and they are the two above. If either applied a name directly the
-     * delay would be advisory: a customer could take the fast door and nothing would say which
-     * door had been used.
+     * These two were both scheduled, so that neither was a fast door. They now differ, and the
+     * difference is the point rather than a gap.
+     *
+     * `PATCH /api/auth/profile` is a customer typing a correction that nobody outside this
+     * system has agreed to. The hour still applies: it is the window in which the change is
+     * visible, notified and reversible before it propagates.
+     *
+     * The review route is the opposite. 9PSB amend the wallet name from the ID and
+     * authorisation letter we email them, and their confirmation is what allows the approval to
+     * happen at all. A timer there would delay our copy of a change the bank has already made,
+     * so the control is a check against `wallet_enquiry` instead — a stronger one, because it
+     * verifies the fact rather than waiting out a clock.
      */
     const profile = routeBlocks.find((r) => r.path === "/api/auth/profile" && r.method === "PATCH")!;
     const review = routeBlocks.find(
       (r) => r.path === "/api/admin/profile-change-requests/:id/review",
     )!;
     expect(codeOnly(profile.body)).toContain("scheduleNamePatch(");
-    expect(codeOnly(review.body)).toContain("scheduleNamePatch(");
+    expect(codeOnly(review.body)).not.toContain("scheduleNamePatch(");
+    expect(codeOnly(review.body)).toContain("checkProviderHoldsName(");
   });
 
-  it("only the promoter writes a live name column", () => {
-    // Everything else arms `pendingFirstName`; `promoteNamePatch` is the single writer of
-    // `firstName`, and it runs from the sweep.
+  it("there are exactly two writers of a live name column, and both are auditable", () => {
+    /*
+     * `promoteNamePatch` for the delayed self-serve path, `applyNamePatch` for a reviewed
+     * approval. Any third writer of `firstName` would be a way to rename a customer that
+     * neither the hour nor the 9PSB check applies to, which is the property this guards.
+     */
     const schedule = readFileSync(join(__dirname, "../nameChangeSchedule.ts"), "utf8");
     expect(schedule).toContain("export function promoteNamePatch");
     expect(codeOnly(schedule)).toMatch(/firstName: scheduled\.name\.firstName/);
+
+    const apply = readFileSync(join(__dirname, "../nameChangeApply.ts"), "utf8");
+    expect(apply).toContain("export function applyNamePatch");
+    expect(codeOnly(apply)).toMatch(/firstName: name\.firstName/);
   });
 });

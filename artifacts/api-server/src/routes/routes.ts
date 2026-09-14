@@ -141,7 +141,14 @@ import {
   type FieldChange,
 } from "../profileChangeRequests";
 import { validateDocumentBytes } from "../documentBytes";
-import { scheduleNamePatch, describeNameChangeTime } from "../nameChangeSchedule";
+import { scheduleNamePatch } from "../nameChangeSchedule";
+import { applyNameChangeNow, intendedNameFrom, mirrorWalletName } from "../nameChangeApply";
+import {
+  checkProviderHoldsName,
+  describeProviderNameCheck,
+  expectedProviderName,
+  type ProviderNameCheck,
+} from "../nameChangeProviderCheck";
 import { namedPeriods } from "../ai/finPeriods";
 import { lagosMonthName, startOfLagosDay, startOfPreviousLagosMonth } from "../ai/finPeriods.js";
 import { getDataPlanCatalogue, resolveDataPlan } from "../dataPlans.js";
@@ -10024,15 +10031,82 @@ export async function registerRoutes(
           .from(users)
           .where(eq(users.id, row.userId));
 
-        const [account] = await db
+        const heldAccounts = await db
           .select({
             accountNumber: virtualAccounts.accountNumber,
             bankName: virtualAccounts.bankName,
             accountName: virtualAccounts.accountName,
+            provider: virtualAccounts.provider,
+            isActive: virtualAccounts.isActive,
           })
           .from(virtualAccounts)
-          .where(eq(virtualAccounts.userId, row.userId))
-          .limit(1);
+          .where(eq(virtualAccounts.userId, row.userId));
+
+        /*
+         * The 9PSB wallet in preference to anything else, rather than whichever row came back
+         * first. A legacy Wema row can belong to the same customer, and it is not the account a
+         * name correction is about — 9PSB are the only provider who can amend a name.
+         */
+        const account =
+          heldAccounts.find((a) => a.provider === VIRTUAL_ACCOUNT_PROVIDER_PSB && a.isActive) ??
+          heldAccounts.find((a) => a.provider === VIRTUAL_ACCOUNT_PROVIDER_PSB) ??
+          heldAccounts[0];
+
+        /*
+         * ── What 9PSB hold RIGHT NOW ──────────────────────────────────────────────────
+         *
+         * Read live rather than taken from our column, because the entire question a reviewer
+         * has to answer on this screen is whether 9PSB have actually made the amendment yet.
+         * Our own `account_name` cannot answer it: it is a copy, and the copy going stale is
+         * the bug this screen now exists to prevent.
+         *
+         * Degrades to `null` on any provider failure. A review file that will not open because
+         * 9PSB are unreachable is worse than one that opens saying the name could not be read —
+         * the reviewer still needs the documents, the diff and the letter.
+         */
+        let providerName: {
+          heldName: string | null;
+          expectedName: string;
+          confirmed: boolean;
+          code: string | null;
+          detail: string;
+        } | null = null;
+
+        if (account?.provider === VIRTUAL_ACCOUNT_PROVIDER_PSB && account.accountNumber) {
+          const packetChanges = safeParseChanges(row.changes);
+          if (packetChanges.length && affectsProviderIdentity(packetChanges)) {
+            const p = approvedPatch(packetChanges) as Record<string, any>;
+            const wanted = intendedNameFrom(
+              { firstName: p.firstName, middleName: p.middleName, lastName: p.lastName },
+              customer ?? {},
+            );
+            try {
+              const live = await PaymentService.getVirtualAccount(account.accountNumber);
+              const check = checkProviderHoldsName(live.accountName, wanted);
+              providerName = {
+                heldName: live.accountName || null,
+                expectedName: check.expected,
+                confirmed: check.ok,
+                code: check.ok ? null : check.code,
+                detail: describeProviderNameCheck(check),
+              };
+            } catch (providerErr: any) {
+              console.error(
+                `[ProfileChangeRequest] wallet_enquiry failed while building the review packet for ${id}:`,
+                providerErr?.code,
+                providerErr?.message,
+              );
+              providerName = {
+                heldName: null,
+                expectedName: expectedProviderName(wanted),
+                confirmed: false,
+                code: "PROVIDER_UNREACHABLE",
+                detail:
+                  "9PSB could not be reached, so the name they hold could not be read. Approving is blocked until it can be.",
+              };
+            }
+          }
+        }
 
         /*
          * Audited on every mint, not on the first one. This is a route that hands an operator a
@@ -10085,6 +10159,14 @@ export async function registerRoutes(
                 accountName: account.accountName,
               }
             : null,
+          /*
+           * The decisive fact on this screen: what 9PSB answer a name enquiry with today.
+           *
+           * `confirmed: false` means approving will be refused — 9PSB have not made the
+           * amendment, so applying it here would put our records ahead of the bank and every
+           * payer checking the account would still be shown the old name.
+           */
+          providerName,
           customer: customer
             ? {
                 currentName: [customer.firstName, customer.middleName, customer.lastName]
@@ -10197,12 +10279,10 @@ export async function registerRoutes(
 
         // ── APPROVE ───────────────────────────────────────────────────────────────
         /*
-         * Approving ARMS the name change; it does not apply it.
-         *
-         * The name waits an hour before it is visible, through the same helper the
-         * customer's own `PATCH /api/auth/profile` uses — see nameChangeSchedule.ts. A
-         * date of birth is not on the card, not in an account-name enquiry and not on a
-         * statement header, so it has nothing to propagate and applies immediately.
+         * Approving APPLIES the name change, and only after 9PSB are confirmed to have made
+         * it. See THE PROVIDER GATE below for why an approval here is a claim about the
+         * outside world rather than an instruction, and why it is verified instead of
+         * trusted.
          */
         /*
          * ── THE GATE ──────────────────────────────────────────────────────────────────
@@ -10335,47 +10415,204 @@ export async function registerRoutes(
           patch as Record<string, any>;
 
         const nameWasRequested = affectsProviderIdentity(changes);
-        const schedulePatch = nameWasRequested
-          ? scheduleNamePatch(
-              {
-                // `approvedPatch` only carries the fields the customer asked to change, so
-                // the rest of the name comes from the row: the schedule stores the whole
-                // intended name, not a diff.
-                firstName: pFirst ?? user.firstName ?? "",
-                middleName: pMiddle !== undefined ? pMiddle : (user.middleName ?? null),
-                lastName: pLast ?? user.lastName ?? "",
-              },
-              {
-                firstName: user.firstName ?? "",
-                middleName: user.middleName ?? null,
-                lastName: user.lastName ?? "",
-              },
-            )
-          : null;
+        const intendedName = intendedNameFrom(
+          // `approvedPatch` only carries the fields the customer asked to change, so the
+          // rest of the name comes from the row: what is applied is the whole name, not a diff.
+          { firstName: pFirst, middleName: pMiddle, lastName: pLast },
+          user,
+        );
 
-        await db
-          .update(users)
-          .set({
-            ...immediate,
-            ...(schedulePatch ?? {}),
-            /*
-             * The one-time `allowNameEdit` grant is spent by this approval.
-             *
-             * It was only ever cleared inside `PATCH /api/auth/profile`, so a customer who
-             * was granted a direct edit and then went through the review queue instead kept
-             * the grant for ever — and the "Update your name — one-time edit granted by
-             * support" card stayed on their profile permanently, offering a second bite that
-             * was never intended. Their correction has now been made either way.
-             */
-            allowNameEdit: false,
-            updatedAt: new Date(),
-          })
-          .where(eq(users.id, request.userId));
+        /*
+         * ── THE PROVIDER GATE ─────────────────────────────────────────────────────────
+         *
+         * A name change is not something PulsePay can perform. 9PSB compose the wallet name
+         * at `open_wallet` and freeze it; their WaaS surface has no rename call. The real
+         * process is manual: the customer's ID and signed authorisation letter are emailed to
+         * 9PSB, 9PSB amend the name, they confirm, and only then does an operator approve
+         * here.
+         *
+         * So an approval asserts something about the outside world — "9PSB have already done
+         * it" — and `wallet_enquiry` can tell us whether that is true. It is therefore never
+         * taken on trust.
+         *
+         * This is not a theoretical control. Wallet 1100090640 was approved on 7 September
+         * with 9PSB never having been told: `users` moved to the new name, 9PSB kept
+         * answering with the old one, and because a name enquiry is answered by THEM, every
+         * payer who checked that account for the following week was shown the name the
+         * customer was trying to leave behind. Nothing in the system noticed, because nothing
+         * ever compared the two.
+         */
+        let providerCheck: ProviderNameCheck | null = null;
+        let confirmedWalletName: string | null = null;
+        let walletAccountNumber: string | null = null;
+        let providerOverridden = false;
+        const overrideRequested = req.body?.overrideProviderCheck === true;
+
+        if (nameWasRequested) {
+          const storedVa = await storage.getVirtualAccount(request.userId);
+          // A legacy row is not a 9PSB wallet, so 9PSB have no record to disagree with.
+          const wallet = storedVa && isCurrentProviderAccount(storedVa) ? storedVa : null;
+          walletAccountNumber = wallet?.accountNumber ?? null;
+
+          if (wallet?.accountNumber) {
+            try {
+              const live = await PaymentService.getVirtualAccount(wallet.accountNumber);
+              providerCheck = checkProviderHoldsName(live.accountName, intendedName);
+            } catch (providerErr: any) {
+              /*
+               * A provider we cannot reach is not a provider that has agreed. Treated as "no
+               * name" — which blocks — rather than as a pass, because the failure mode of
+               * guessing here is a permanent mismatch at the bank of record that nothing
+               * reconciles.
+               */
+              console.error(
+                `[ProfileChangeRequest] wallet_enquiry failed for request ${id} (${wallet.accountNumber}):`,
+                providerErr?.code,
+                providerErr?.message,
+              );
+              providerCheck = {
+                ok: false,
+                code: "NO_PROVIDER_NAME",
+                heldName: "",
+                expected: expectedProviderName(intendedName),
+              };
+            }
+
+            if (providerCheck.ok) {
+              confirmedWalletName = providerCheck.heldName;
+            } else if (!overrideRequested) {
+              /*
+               * The request is NOT rejected — the customer has done nothing wrong and their
+               * documents are still good. It goes back to PENDING so the same reviewer can
+               * approve it the moment 9PSB confirm.
+               */
+              await db
+                .update(profileChangeRequests)
+                .set({ status: "PENDING", reviewedBy: null, updatedAt: new Date() })
+                .where(eq(profileChangeRequests.id, id));
+
+              await auditLog(req, "PROFILE_CHANGE_PROVIDER_NOT_READY", "user", request.userId, {
+                requestId: id,
+                changes: summariseChanges(changes),
+                accountNumber: wallet.accountNumber,
+                heldName: providerCheck.heldName,
+                expectedName: providerCheck.expected,
+                providerCode: providerCheck.code,
+              });
+
+              /*
+               * 409, where the verification failure above deliberately answers 200.
+               *
+               * The distinction is whether retrying can ever succeed. A failed name
+               * verification is final — the same request will fail the same way for ever, so
+               * telling the reviewer to try again would be a lie. This is the opposite: it
+               * WILL succeed once 9PSB act, and the reviewer's next step is to wait for them.
+               */
+              res.status(409).json({
+                code: "PROVIDER_NAME_NOT_UPDATED",
+                providerCode: providerCheck.code,
+                message: describeProviderNameCheck(providerCheck),
+                heldName: providerCheck.heldName,
+                expectedName: providerCheck.expected,
+                accountNumber: wallet.accountNumber,
+                canOverride: true,
+              });
+              return;
+            } else if (!note) {
+              /*
+               * An override is a compliance operator asserting, in their own words, that the
+               * name at the bank is correct despite the check disagreeing. Without a reason
+               * recorded it is indistinguishable from a mis-click, and this is precisely the
+               * decision an audit will ask about later.
+               */
+              await db
+                .update(profileChangeRequests)
+                .set({ status: "PENDING", reviewedBy: null, updatedAt: new Date() })
+                .where(eq(profileChangeRequests.id, id));
+              res.status(400).json({
+                code: "OVERRIDE_NEEDS_NOTE",
+                message:
+                  "Overriding the 9PSB name check requires a note explaining why the wallet name is correct.",
+              });
+              return;
+            } else {
+              providerOverridden = true;
+              /*
+               * Applied WITHOUT mirroring the wallet name: `confirmedWalletName` stays null,
+               * so `virtual_accounts.account_name` keeps whatever 9PSB actually answer with.
+               * An override may bypass our check; it cannot make the bank say something else.
+               */
+              await auditLog(req, "PROFILE_CHANGE_PROVIDER_OVERRIDE", "user", request.userId, {
+                requestId: id,
+                changes: summariseChanges(changes),
+                accountNumber: wallet.accountNumber,
+                heldName: providerCheck.heldName,
+                expectedName: providerCheck.expected,
+                providerCode: providerCheck.code,
+                note,
+              });
+            }
+          }
+        }
+
+        /*
+         * The one-time `allowNameEdit` grant is spent by this approval.
+         *
+         * It was only ever cleared inside `PATCH /api/auth/profile`, so a customer who was
+         * granted a direct edit and then went through the review queue instead kept the grant
+         * for ever — and the "Update your name — one-time edit granted by support" card stayed
+         * on their profile permanently, offering a second bite that was never intended. Their
+         * correction has now been made either way.
+         */
+        const usersPatch = { ...immediate, allowNameEdit: false };
+
+        if (nameWasRequested) {
+          /*
+           * Applied NOW, not armed for an hour.
+           *
+           * The delay in nameChangeSchedule.ts exists so that what a payer sees cannot change
+           * between them confirming a name and sending the money. On this path 9PSB have
+           * already changed it — that is the precondition for approving at all — so our copy
+           * is the one lagging, and delaying it only widens the window in which we disagree
+           * with the bank. The delay still applies to the self-serve `allowNameEdit` path,
+           * where nothing has been confirmed by anybody.
+           */
+          await applyNameChangeNow(
+            {
+              userId: request.userId,
+              name: intendedName,
+              kycTier: user.kycTier,
+              providerHeldName: confirmedWalletName,
+              accountNumber: walletAccountNumber,
+              extraPatch: usersPatch,
+            },
+            {
+              db,
+              resync: ({ userId, tier }) =>
+                cardKycSync
+                  .enqueueCardKycSync({ userId, tier, reason: "profile_name_change_applied" })
+                  .catch(() => {}),
+              onStaleSurface: ({ surface }) => {
+                console.error(
+                  `[ProfileChangeRequest] request ${id}: ${surface} still holds the old name ` +
+                    `for user ${request.userId}`,
+                );
+              },
+            },
+          );
+        } else {
+          // A date of birth is not on the card, not in a name enquiry and not on a statement
+          // header, so it has nothing to propagate.
+          await db
+            .update(users)
+            .set({ ...usersPatch, updatedAt: new Date() })
+            .where(eq(users.id, request.userId));
+        }
+
         await db
           .update(profileChangeRequests)
           .set({ status: "APPROVED", reviewNote: note || null, reviewedBy: adminId, reviewedAt: new Date(), updatedAt: new Date() })
           .where(eq(profileChangeRequests.id, id));
-        const nameEffectiveAt = (schedulePatch?.pendingNameEffectiveAt as Date | undefined) ?? null;
 
         await auditLog(req, "PROFILE_CHANGE_APPROVE", "user", request.userId, {
           requestId: id,
@@ -10384,18 +10621,11 @@ export async function registerRoutes(
         });
 
         /*
-         * The card issuer re-sync deliberately does NOT happen here.
-         *
-         * The name is not local data — it goes to 9PSB on identity calls, is pushed to the
-         * card issuer by cards/kycSync.ts, is embossed on the virtual card and is printed
-         * on every statement. But `enqueueCardKycSync` reads the `users` row later, in a
-         * worker, and the name is not written until the schedule fires an hour from now.
-         * Enqueueing at approval time would push the OLD name to the issuer and then
-         * consider itself done, with nothing to correct it afterwards.
-         *
-         * So the re-sync is enqueued by nameChangePromoter.ts, immediately after the write.
-         * A date-of-birth-only change never had a provider side, hence the guard here is
-         * gone rather than inverted.
+         * The card issuer re-sync is enqueued by `applyNameChangeNow` above, immediately
+         * AFTER the `users` write and never before it. `enqueueCardKycSync` reads the row
+         * later, in a worker; enqueued before the write it would push the OLD name to the
+         * issuer and then consider itself done, with nothing to correct it afterwards. A
+         * date-of-birth-only change never had a provider side, so it enqueues nothing.
          */
 
         logSecurityEvent("profile_change_approved", {
@@ -10406,17 +10636,14 @@ export async function registerRoutes(
         }).catch(() => {});
 
         /*
-         * Past tense only when it is actually true. A name change is approved now and
-         * visible in an hour, so "Your details have been updated" would be a claim the
-         * customer can immediately disprove by looking at their own profile — which is
-         * precisely the confusion this whole screen has already been fixed for once.
+         * Past tense, and now true when it is said. The name is live on the row before this
+         * runs, so there is no window in which the customer is told their name has changed
+         * and finds the old one on their profile.
          */
         notifyUser({
           userId: request.userId,
-          title: nameEffectiveAt ? "Your name change was approved" : "Your details have been updated",
-          body: nameEffectiveAt
-            ? `${summariseChanges(changes)}. It shows on your account ${describeNameChangeTime(nameEffectiveAt)}.`
-            : summariseChanges(changes),
+          title: nameWasRequested ? "Your name change was approved" : "Your details have been updated",
+          body: summariseChanges(changes),
           type: "success",
           channelId: "security",
           dedupeKey: `profile-change-${id}-approved`,
@@ -10424,35 +10651,152 @@ export async function registerRoutes(
         if (user.email) {
           sendEmail({
             to: user.email,
-            subject: nameEffectiveAt
+            subject: nameWasRequested
               ? "Your PulsePay name change was approved"
               : "Your PulsePay details have been updated",
             html: profileChangeApprovedEmailHtml(
-              user.firstName || "there",
-              nameEffectiveAt
-                ? `${summariseChanges(changes)} — this shows on your account ${describeNameChangeTime(nameEffectiveAt)}.`
-                : summariseChanges(changes),
+              // The NEW first name: greeting a customer by the name they just corrected is
+              // the one place that mistake is most visible.
+              (nameWasRequested ? intendedName.firstName : user.firstName) || "there",
+              summariseChanges(changes),
             ),
           }).catch(() => {});
         }
 
         /*
-         * `applied` names only what is live now. The scheduled name is reported separately
-         * so the admin console can say "takes effect at 4:32" instead of "Change applied",
-         * which would be untrue for an hour.
+         * `applied` names what is live now — which, on this path, is everything.
+         *
+         * `walletName` reports what 9PSB hold, because that is the value a payer sees and it
+         * is the one thing the operator cannot infer from the request being approved. When an
+         * override was used it is explicitly flagged as unconfirmed rather than omitted:
+         * silence would read as "fine".
          */
         res.json({
           success: true,
           status: "APPROVED",
-          applied: immediate,
-          ...(nameEffectiveAt
+          applied: {
+            ...immediate,
+            ...(nameWasRequested
+              ? {
+                  firstName: intendedName.firstName,
+                  middleName: intendedName.middleName,
+                  lastName: intendedName.lastName,
+                }
+              : {}),
+          },
+          ...(nameWasRequested
             ? {
-                scheduled: { firstName: pFirst, middleName: pMiddle, lastName: pLast },
-                nameChangeEffectiveAt: nameEffectiveAt.toISOString(),
+                walletName: {
+                  accountNumber: walletAccountNumber,
+                  confirmedByProvider: !!confirmedWalletName,
+                  heldName: confirmedWalletName ?? providerCheck?.heldName ?? null,
+                  expectedName: providerCheck?.expected ?? expectedProviderName(intendedName),
+                  ...(providerOverridden ? { overridden: true } : {}),
+                },
               }
             : {}),
         });
       } catch (e: any) { internalError(res, e, "Review failed"); }
+    },
+  );
+
+  /**
+   * POST /api/admin/users/:userId/wallet-name/refresh — re-read the wallet name from 9PSB.
+   *
+   * ## Why this exists
+   *
+   * 9PSB amend a wallet name out of band: an operator emails them an ID and an authorisation
+   * letter, and some time later a human at 9PSB changes it. There is no webhook for that, and
+   * no API to ask them to do it — so the moment our copy becomes stale is a moment nothing in
+   * this system can observe.
+   *
+   * Normally the approval flow closes that gap, because it reads `wallet_enquiry` at the point
+   * of approving. But a customer can end up outside that flow entirely: wallet 1100090640 was
+   * approved on 7 September BEFORE the gate existed, so `users` holds the corrected name while
+   * 9PSB still answer with the old one, and there is no PENDING request left to re-approve. The
+   * request is closed; only the mirror is wrong.
+   *
+   * This is the operator's tool for exactly that: pull in whatever 9PSB currently say. It is
+   * safe by construction because it is the only thing it can do — the value written is always a
+   * string 9PSB just gave us, never one composed here, so the worst outcome of running it at
+   * the wrong moment is that nothing changes.
+   */
+  app.post(
+    "/api/admin/users/:userId/wallet-name/refresh",
+    isAdminMiddleware,
+    isComplianceAdminMiddleware,
+    async (req: any, res) => {
+      try {
+        const userId = String(req.params.userId ?? "");
+        if (!userId) { res.status(400).json({ message: "A customer id is required" }); return; }
+
+        const stored = await storage.getVirtualAccount(userId);
+        if (!stored?.accountNumber || !isCurrentProviderAccount(stored)) {
+          /*
+           * A legacy row is not a 9PSB wallet and `wallet_enquiry` will reject its number. Said
+           * plainly rather than reported as a provider error, because the two call for entirely
+           * different follow-up.
+           */
+          res.status(404).json({
+            code: "NO_PSB_WALLET",
+            message: "This customer has no 9PSB wallet, so there is no provider name to read.",
+          });
+          return;
+        }
+
+        let live: Awaited<ReturnType<typeof PaymentService.getVirtualAccount>>;
+        try {
+          live = await PaymentService.getVirtualAccount(stored.accountNumber);
+        } catch (providerErr: any) {
+          console.error(
+            `[WalletName] wallet_enquiry failed for ${stored.accountNumber}:`,
+            providerErr?.code,
+            providerErr?.message,
+          );
+          res.status(502).json({
+            code: "PROVIDER_UNREACHABLE",
+            message: "9PSB could not be reached. Nothing was changed.",
+          });
+          return;
+        }
+
+        const heldName = (live.accountName ?? "").trim();
+        if (!heldName) {
+          // `account_name` is NOT NULL and is rendered on the funding screen; an empty
+          // provider response must not be allowed to blank it.
+          res.status(502).json({
+            code: "NO_PROVIDER_NAME",
+            message: "9PSB returned no name for this wallet. Nothing was changed.",
+          });
+          return;
+        }
+
+        const before = stored.accountName;
+        const result = await mirrorWalletName({
+          accountNumber: stored.accountNumber,
+          heldName,
+          db,
+        });
+
+        if (result.columnUpdated || result.blobUpdated) {
+          await auditLog(req, "WALLET_NAME_REFRESH", "user", userId, {
+            accountNumber: stored.accountNumber,
+            before,
+            after: heldName,
+            columnUpdated: result.columnUpdated,
+            blobUpdated: result.blobUpdated,
+          });
+        }
+
+        res.json({
+          success: true,
+          accountNumber: stored.accountNumber,
+          before,
+          after: heldName,
+          changed: result.columnUpdated || result.blobUpdated,
+          ...result,
+        });
+      } catch (e: any) { internalError(res, e, "Could not refresh the wallet name"); }
     },
   );
 
