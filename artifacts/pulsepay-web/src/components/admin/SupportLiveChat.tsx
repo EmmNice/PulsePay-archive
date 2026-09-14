@@ -78,11 +78,27 @@ export function SupportLiveChat({ adminUserId }: { adminUserId: string }) {
     queryKey: ["/api/admin/support/live"],
     queryFn: async () => (await apiRequest("GET", "/api/admin/support/live")).json(),
     /*
-     * The QUEUE polls; an open conversation does not — it has a socket. Twelve seconds is for a new
-     * customer arriving in the list, which nobody is watching to the second.
+     * Faster while somebody is actually waiting.
+     *
+     * Twelve seconds was chosen for "a new customer appears in a list nobody watches to the second".
+     * But once a customer HAS asked for a person they are sitting looking at a chat, and the
+     * assistant has just told them somebody will join shortly — so the wait between that promise and
+     * an agent seeing it is the wait that matters. Five seconds while the queue is non-empty, twelve
+     * when it is idle, so an unattended console does not poll hard all day.
      */
-    refetchInterval: 12_000,
+    refetchInterval: (q) =>
+      ((q.state.data as any)?.counts?.WAITING_AGENT ?? 0) > 0 ? 5_000 : 12_000,
+    // Otherwise a console left open on another tab shows a stale queue when the agent returns.
+    refetchOnWindowFocus: true,
   });
+
+  /*
+   * Keyed by the STATUS value, because `queueCounts` groups by `status` — so the key is
+   * `WAITING_AGENT`, not `waiting`. Worth stating: a friendlier-looking `counts.waiting` reads
+   * perfectly and is always undefined, which would leave the banner permanently hidden and the fast
+   * poll permanently off, with nothing failing to show that it never worked.
+   */
+  const waitingCount = queue?.counts?.WAITING_AGENT ?? 0;
 
   const sessions = queue?.sessions ?? [];
 
@@ -95,6 +111,29 @@ export function SupportLiveChat({ adminUserId }: { adminUserId: string }) {
             Longest wait first. Claiming one takes it off everybody else's list.
           </p>
         </div>
+
+        {/*
+          ── Somebody is waiting ──────────────────────────────────────────────
+          The assistant tells the customer a person will join shortly, so from that moment there is
+          somebody watching a chat and waiting. A status badge on a row three items down does not
+          carry that; this does, and it names the action.
+
+          Shown above the list rather than inside it so it is visible whichever conversation the
+          agent currently has open.
+        */}
+        {waitingCount > 0 && (
+          <div
+            className="flex items-center gap-2 border-b border-warning/30 bg-warning-surface px-4 py-2"
+            data-testid="live-chat-waiting-banner"
+          >
+            <Circle className="h-2 w-2 shrink-0 animate-pulse fill-warning text-warning" />
+            <p className="text-[11px] font-semibold text-foreground">
+              {waitingCount === 1
+                ? "1 customer is waiting to be picked up"
+                : `${waitingCount} customers are waiting to be picked up`}
+            </p>
+          </div>
+        )}
 
         {isLoading ? (
           <div className="flex justify-center py-12">
@@ -209,7 +248,38 @@ function Conversation({
     });
   }, []);
 
-  // Initial read. Also the recovery path if the socket never connects at all.
+  /*
+   * ── Why the callbacks are held in refs ────────────────────────────────────
+   *
+   * So that the effects below can depend on `sessionId` and NOTHING else.
+   *
+   * The socket effect used to list `absorb` and `onChanged` as dependencies. `onChanged` is created
+   * inline by the parent, so it is a new function on every parent render — and the parent re-renders
+   * every twelve seconds, because the queue beside it polls on that interval. The effect was
+   * therefore torn down and re-run every twelve seconds.
+   *
+   * That is worse than it sounds. Connecting is asynchronous: it mints a ticket over HTTP first, so
+   * the teardown frequently arrived BEFORE the socket had opened. Cleanup set `closing = true`, the
+   * pending connect returned early, and `onopen` never ran — so `live` never became true, the
+   * console sat on "Reconnecting…" permanently, and no message was ever delivered. The agent had to
+   * reload the page to see what the customer had said.
+   *
+   * A ref gives the effect the latest function without making its identity part of the deps.
+   */
+  const absorbRef = useRef(absorb);
+  absorbRef.current = absorb;
+  const onChangedRef = useRef(onChanged);
+  onChangedRef.current = onChanged;
+  const toastRef = useRef(toast);
+  toastRef.current = toast;
+
+  /*
+   * Initial read.
+   *
+   * Keyed on `sessionId` alone. `toast` was in here, and it is not a stable reference in every
+   * version of the hook — a re-run resets `messages` and `lastSeq` to zero and re-reads the whole
+   * thread, which flickers the conversation an agent is mid-reply in.
+   */
   useEffect(() => {
     let cancelled = false;
     setMessages([]);
@@ -220,15 +290,34 @@ function Conversation({
       if (cancelled) return;
       setSession(data.session);
       setCustomer(data.customer);
-      absorb(data.messages ?? []);
+      absorbRef.current(data.messages ?? []);
     })().catch(() => {
-      if (!cancelled) toast({ title: "Could not load that conversation", variant: "destructive" });
+      if (!cancelled) toastRef.current({ title: "Could not load that conversation", variant: "destructive" });
     });
     return () => {
       cancelled = true;
     };
-  }, [sessionId, absorb, toast]);
+  }, [sessionId]);
 
+  /*
+   * ── Why the callbacks are held in refs ────────────────────────────────────
+   *
+   * The socket effect below must depend on `sessionId` and NOTHING else.
+   *
+   * It used to list `absorb` and `onChanged` as dependencies. `onChanged` is created inline by the
+   * parent, so it is a new function on every parent render — and the parent re-renders every twelve
+   * seconds because the queue beside it polls on that interval. So the effect was torn down and
+   * re-run every twelve seconds.
+   *
+   * That is worse than it sounds. Connecting is asynchronous: it mints a ticket over HTTP first, so
+   * a twelve-second teardown frequently arrived BEFORE the socket had opened. The cleanup set
+   * `closing = true`, the pending connect returned early, and `onopen` never ran — so `live` never
+   * became true, the console sat on "Reconnecting…" permanently, and no message was ever delivered.
+   * The agent had to reload the page to see anything the customer had said.
+   *
+   * Refs give the effect a stable handle on the latest function without making its identity part of
+   * the dependency list.
+   */
   /*
    * ── THE SOCKET ────────────────────────────────────────────────────────────
    *
@@ -269,11 +358,22 @@ function Conversation({
         };
 
         socket.onmessage = (event) => {
-          const frame = JSON.parse(String(event.data));
-          if (frame.t === "message") absorb([frame.message]);
+          /*
+           * A frame we cannot parse must not kill the stream. `onmessage` throwing does not close
+           * the socket, so one malformed frame would silently drop that delivery and every
+           * subsequent one would still arrive — but the thrown error is invisible, which makes a
+           * missing message impossible to diagnose.
+           */
+          let frame: any;
+          try {
+            frame = JSON.parse(String(event.data));
+          } catch {
+            return;
+          }
+          if (frame.t === "message") absorbRef.current([frame.message]);
           if (frame.t === "status") {
             setSession((s) => (s ? { ...s, status: frame.status } : s));
-            onChanged();
+            onChangedRef.current();
           }
         };
 
@@ -303,7 +403,48 @@ function Conversation({
       if (heartbeat) clearInterval(heartbeat);
       socket?.close();
     };
-  }, [sessionId, absorb, onChanged]);
+    // `sessionId` ONLY — see the note on the refs above. A callback identity in here reconnects the
+    // socket on every parent render, which is what made this permanently "Reconnecting…".
+  }, [sessionId]);
+
+  /*
+   * ── The fallback that means the agent is never blind ──────────────────────
+   *
+   * Polls the conversation whenever the socket is NOT connected, and stops the moment it is.
+   *
+   * The socket is the fast path, not the only path. Without this, anything that prevents an upgrade
+   * — a proxy that does not pass one through, a missing SESSION_SECRET making the ticket endpoint
+   * fail closed, a corporate network — leaves the agent staring at a conversation that silently
+   * stops updating while the customer is typing into it. That is the exact failure that was
+   * reported, and a reconnect loop alone cannot fix it because the problem is that connecting does
+   * not work at all.
+   *
+   * Four seconds because a person is actively waiting on the other side, and `sinceSeq` keeps each
+   * poll to the messages that are new.
+   */
+  useEffect(() => {
+    if (live) return;
+    let cancelled = false;
+    const tick = async () => {
+      try {
+        const res = await apiRequest(
+          "GET",
+          `/api/admin/support/live/${sessionId}?sinceSeq=${lastSeq.current}`,
+        );
+        const data = await res.json();
+        if (cancelled) return;
+        if (data.session) setSession(data.session);
+        absorbRef.current(data.messages ?? []);
+      } catch {
+        /* The next tick tries again; a failed poll is not worth a toast on a background refresh. */
+      }
+    };
+    const id = setInterval(tick, 4_000);
+    return () => {
+      cancelled = true;
+      clearInterval(id);
+    };
+  }, [sessionId, live]);
 
   useEffect(() => {
     bottom.current?.scrollIntoView({ block: "end" });
