@@ -44,14 +44,38 @@ Rejected on `ikeja-electric` prepaid: `1111111111113`, `0123456789`, `1234567890
 attempt (transaction 186). No sandbox provider accepts it, so that purchase could never have
 succeeded on sandbox whatever our code did.
 
-## Primary provider (9PSB) — no electricity or cable test data at all
+## Primary provider (9PSB) — CORRECTED 2026-09-14: not a missing-test-data problem
 
-Every disco and every meter number probed against `/billspayment/validate` on the sandbox host
-answers `400 "Invalid Account number"`. Same for cable smartcards. This is why the
-validation-is-not-a-vend fall-through exists: a validation failure is reported `unconfigured` so the
-chain reaches the provider that can actually serve the request. It is asked as an open question in
-`docs/9psb-open-questions.md`; until they supply test meters, electricity and cable UAT run entirely
-on the fallback provider.
+This section previously concluded "no electricity or cable test data at all", on the evidence that
+every disco and every meter probed against `/billspayment/validate` answers
+`400 "Invalid Account number"`. That observation is right. **The conclusion drawn from it was wrong.**
+
+9PSB told us on 2026-09-14: *"You don't need test credentials for electricity."* Re-probing with
+controls shows our request is correct and only the meter number is being rejected — see
+`docs/9psb-reply-2026-09-14.md` for the verbatim exchange. Briefly:
+
+| request | response |
+|---|---|
+| valid biller, our meter | `Invalid Account number` |
+| same, `itemId` omitted | `itemId is required` |
+| same, `amount` omitted | `amount is required` |
+| `billerId: BP-NOWHERE` | `Biller Not Found` |
+
+Their validator is reading every field we send and accepting all of them. `billerId` resolves,
+`itemId` (`VT01` prepaid / `VT02` postpaid) is accepted, `amount` is accepted.
+
+**Every meter we ever tested against 9PSB was borrowed from the FALLBACK provider's sandbox** —
+`1111111111111` and friends are synthetic values that exist only in that provider's mock. 9PSB's
+sandbox appears to reach the real disco, so a meter that does not exist is correctly rejected. We
+have never once given 9PSB a real meter number.
+
+So: electricity on the primary provider is **untested, not unavailable**, and the fix is one real
+meter number rather than anything in our code. Until that test happens, electricity still runs on the
+fallback provider — which is exactly the single-provider fragility that produced the 14 September
+outage, so this is worth closing.
+
+Open with them: whether sandbox `validate` reaches the live disco, and whether `customerPhone`
+(marked `validation: "Y"` in their `fields` response) is required on `validate` as well as on `pay`.
 
 ## Fallback provider wallet
 
