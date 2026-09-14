@@ -52,7 +52,6 @@ import {
   applyAccountUpgrade,
   classifyUpgradeStatus,
 } from "./webhooks/handleInboundWebhook";
-import { autocompleteTier2InSandbox } from "./kyc/tier2Sandbox";
 import { logSecurityEvent } from "./securityTelemetry";
 
 const TAG = "[KycUpgradeReconcile]";
@@ -501,25 +500,19 @@ export async function reconcilePendingUpgrades(
       }
 
       /*
-       * Genuinely pending at 9PSB. In their sandbox that is a permanent condition, not a
-       * stage — measured directly: upgrade_status reports "Pending" indefinitely,
-       * wallet_enquiry still reports tier 1, no account_upgrade webhook has ever arrived
-       * for anyone, and their `approvalStatus` field is inert across eleven values.
+       * Genuinely pending at the provider, and it stays that way.
        *
-       * So when we are talking to their sandbox there is nothing to wait for, and the
-       * honest thing is to complete the upgrade ourselves and record that no provider
-       * verified it. Refused outright against a live 9PSB host — see tier2SandboxGate.
+       * This pass used to complete such an upgrade itself, granting the tier locally and
+       * recording `identity_status = 'SIMULATED'` to note that nothing had verified it. The
+       * observation behind that was correct — their queue accepts a request and then sits on
+       * it indefinitely, which is measured and escalated with them — but the conclusion was
+       * not. A tier asserts that an identity was verified to a standard; granting one because
+       * the verifier is unresponsive makes us the verifier, and it left customers holding a
+       * tier the bank had never checked.
+       *
+       * So a pending upgrade now stays pending, and the wait is reported below rather than
+       * resolved by fiat.
        */
-      if (await autocompleteTier2InSandbox({
-        userId: candidate.userId,
-        accountNumber: candidate.accountNumber,
-        tag: TAG,
-        trigger: "reconcile",
-      })) {
-        result.resolved += 1;
-        continue;
-      }
-
       result.stillPending += 1;
 
       /*

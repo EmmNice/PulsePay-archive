@@ -44,8 +44,12 @@ const PRE_MIGRATION_DDL = `
     contract_code text,
     currency_code text DEFAULT 'NGN',
     is_active boolean NOT NULL DEFAULT true,
-    created_at timestamp DEFAULT now()
-  );
+    created_at timestamp DEFAULT now(),
+    provider_tier text,
+    provider_tier_checked_at timestamp,
+    provider_upgrade_requested_tier text,
+    provider_upgrade_requested_at timestamp
+);
 `;
 
 async function runMigration() {

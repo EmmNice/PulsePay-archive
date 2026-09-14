@@ -60,6 +60,10 @@ beforeAll(async () => {
       currency_code text,
       is_active boolean DEFAULT true,
       provider text,
+      provider_tier text,
+      provider_tier_checked_at timestamp,
+      provider_upgrade_requested_tier text,
+      provider_upgrade_requested_at timestamp,
       created_at timestamp
     );
   `);

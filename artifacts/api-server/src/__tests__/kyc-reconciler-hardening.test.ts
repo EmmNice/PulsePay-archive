@@ -115,32 +115,56 @@ describe("the stuck-upgrade alert does not bury itself", () => {
   });
 });
 
-describe("the sandbox completion is wired in, and only where it belongs", () => {
-  it("runs on a pending outcome, after the terminal branches", () => {
+describe("the reconciler never completes an upgrade itself", () => {
+  /*
+   * Reversed deliberately.
+   *
+   * This pass used to finish a stuck upgrade locally: raise the tier and write
+   * `identity_status = 'SIMULATED'` to record that nothing had verified it. The observation
+   * behind it was correct and is still true — the provider's queue accepts a request and then
+   * sits on it indefinitely, which is measured and escalated with them.
+   *
+   * The conclusion was wrong. A tier asserts that an identity was verified to a standard, so
+   * granting one because the verifier is unresponsive makes the platform the verifier. In
+   * production it left two customers holding tier 2 that no provider had ever checked, and
+   * because nothing compared our tier against the bank's, nobody found out.
+   */
+  it("has no local grant path left in it at all", () => {
     /*
-     * Order matters. A real approval or decline from 9PSB must always win over the
-     * sandbox shortcut — the shortcut exists only for the case where there is genuinely
-     * no outcome to wait for.
+     * Asserted against code with the comments stripped. The prose in this file explains why the
+     * grant was removed and necessarily names what it used to write, so a raw substring search
+     * would be satisfied by the explanation rather than by the behaviour.
      */
-    const approvedAt = reconciler.indexOf('outcome === "approved"');
-    // The CALL, not the import at the top of the file.
-    const autocompleteAt = reconciler.indexOf("if (await autocompleteTier2InSandbox(");
-    expect(approvedAt, "the terminal-outcome branch moved").toBeGreaterThan(-1);
-    expect(autocompleteAt, "the sandbox completion call is missing").toBeGreaterThan(-1);
-    expect(autocompleteAt).toBeGreaterThan(approvedAt);
-
-    // And after the unrecognised branch too: a status nobody has taught us must still
-    // raise its alarm rather than be quietly resolved by the shortcut.
-    const unrecognisedAt = reconciler.indexOf('outcome === "unrecognised"');
-    expect(unrecognisedAt).toBeGreaterThan(-1);
-    expect(autocompleteAt).toBeGreaterThan(unrecognisedAt);
+    const code = reconciler
+      .replace(/\/\*[\s\S]*?\*\//g, " ")
+      .replace(/^\s*\/\/.*$/gm, " ");
+    expect(code).not.toContain("autocompleteTier2InSandbox");
+    expect(code).not.toContain("SIMULATED");
+    // Nor a hand-rolled equivalent: this pass must not write a tier by any route.
+    expect(code).not.toMatch(/kycTier:\s*(?:2|3|sql)/);
   });
 
-  it("counts a sandbox completion as resolved and stops processing that candidate", () => {
-    const block = reconciler.slice(reconciler.indexOf("if (await autocompleteTier2InSandbox("));
-    expect(block.slice(0, 400)).toMatch(/result\.resolved \+= 1/);
-    // Without the continue it would fall through and also be counted still-pending.
-    expect(block.slice(0, 400)).toMatch(/continue;/);
+  it("counts a pending upgrade as still pending rather than resolved", () => {
+    /*
+     * `resolved` must mean the provider decided. If a pending upgrade could increment it, the
+     * counter that tells an operator whether the queue is moving would report progress that
+     * had not happened.
+     */
+    const pendingAt = reconciler.indexOf("result.stillPending += 1");
+    expect(pendingAt, "the pending branch moved").toBeGreaterThan(-1);
+    const before = reconciler.slice(Math.max(0, pendingAt - 1200), pendingAt);
+    expect(before).not.toMatch(/result\.resolved \+= 1/);
+  });
+
+  it("still lets a real approval or decline win, and still flags an unknown status", () => {
+    // The terminal branches are the only things that may conclude an upgrade.
+    const approvedAt = reconciler.indexOf('outcome === "approved"');
+    const unrecognisedAt = reconciler.indexOf('outcome === "unrecognised"');
+    const pendingAt = reconciler.indexOf("result.stillPending += 1");
+    expect(approvedAt).toBeGreaterThan(-1);
+    expect(unrecognisedAt).toBeGreaterThan(-1);
+    expect(pendingAt).toBeGreaterThan(approvedAt);
+    expect(pendingAt).toBeGreaterThan(unrecognisedAt);
   });
 });
 
@@ -171,19 +195,25 @@ describe("an upgrade that concludes stops being polled", () => {
     expect(block).toMatch(/identityPendingSince: new Date\(\)/);
   });
 
-  it("attempts sandbox completion at submit time, so Tier 2 lands like Tier 1", () => {
+  it("grants nothing at submit time, and records that the provider was asked", () => {
     /*
-     * Doing this only in the hourly reconciler would technically be automatic but would
-     * leave the customer watching "Under review" for up to an hour for a pass that has
-     * nothing new to learn. Tier 1 grants in-request; this makes Tier 2 match.
+     * Reversed deliberately. Submit used to complete the upgrade locally so that Tier 2 landed
+     * in-request like Tier 1, rather than leaving the customer on "Under review" waiting for a
+     * provider that never answers.
+     *
+     * The customer experience argument was real; the mechanism was not acceptable. It granted a
+     * KYC tier that nothing had verified. So submit now records the REQUEST — evidence that a
+     * real call went out, and for which tier — and the customer keeps tier 1 limits until the
+     * provider actually decides.
      */
     const routes = fs.readFileSync(path.join(SRC, "routes/routes.ts"), "utf8");
     const tier2Submit = routes.indexOf("PENDING — accepted for review");
     const block = routes.slice(tier2Submit, tier2Submit + 3000);
-    expect(block).toMatch(/autocompleteTier2InSandbox\(/);
-    expect(block).toMatch(/trigger: "submit"/);
-    // A sandbox grant must be labelled as such in the response, so it is never mistaken
-    // for a real 9PSB review by a reader or by a test.
-    expect(block).toMatch(/simulated: true/);
+    expect(block).not.toMatch(/autocompleteTier2InSandbox\(/);
+    expect(block).not.toMatch(/simulated: true/);
+    // The tier the customer holds is unchanged on this branch.
+    expect(block).toMatch(/kycTier: user\.kycTier/);
+    // And the submission is on record, above this branch.
+    expect(routes).toMatch(/recordUpgradeRequest\(\{ accountNumber: upgradeVa\.accountNumber, tier: "2" \}\)/);
   });
 });

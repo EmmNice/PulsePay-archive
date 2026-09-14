@@ -102,6 +102,10 @@ beforeAll(async () => {
       contract_code text,
       currency_code text DEFAULT 'NGN',
       provider text NOT NULL DEFAULT 'legacy',
+      provider_tier text,
+      provider_tier_checked_at timestamp,
+      provider_upgrade_requested_tier text,
+      provider_upgrade_requested_at timestamp,
       is_active boolean DEFAULT true,
       created_at timestamp DEFAULT now()
     );

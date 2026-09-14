@@ -40,6 +40,7 @@ import { runCardPciMigration } from "./migrate_card_pci";
 import { runDobEncryptionMigration } from "./migrate_dob_encryption";
 import { runProviderRenameMigrations } from "./migrate_provider_rename";
 import { runVirtualAccountProviderMigration } from "./migrate_virtual_account_provider";
+import { runProviderTierMigration } from "./migrate_provider_tier";
 import { runAccountUniquenessMigration } from "./migrate_account_uniqueness";
 import { ensureCreditQuarantineTable } from "./migrate_credit_quarantine";
 import { runPerformanceIndexMigration } from "./migrate_performance_indexes";
@@ -639,6 +640,22 @@ app.use("/api/", generalApiLimiter);
     logger.error(
       { err: e },
       "Virtual-account provider migration FAILED — accounts may be unlabelled and will NOT be served",
+    );
+  }
+  /*
+   * The provider-tier mirror, immediately after — it adds columns to the same table and its
+   * drift report reads `provider`, so it must not run before that column is populated.
+   *
+   * Logged rather than fatal. The columns only ever hold a copy of what the provider reports:
+   * without them nothing can compare our tier against the bank's, which is the state the
+   * platform was already in, so failing to add them is not worse than not serving at all.
+   */
+  try {
+    await runProviderTierMigration();
+  } catch (e) {
+    logger.error(
+      { err: e },
+      "Provider-tier migration FAILED — our KYC tier cannot be reconciled against the bank's",
     );
   }
   /*

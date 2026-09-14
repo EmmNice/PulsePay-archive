@@ -215,7 +215,11 @@ describe("the wallet name is left to 9PSB", () => {
         account_number text,
         bank_name text,
         all_accounts text,
-        provider text
+        provider text,
+        provider_tier text,
+        provider_tier_checked_at timestamp,
+        provider_upgrade_requested_tier text,
+        provider_upgrade_requested_at timestamp
       );
     `);
     await client.exec(`DELETE FROM virtual_accounts;`);
