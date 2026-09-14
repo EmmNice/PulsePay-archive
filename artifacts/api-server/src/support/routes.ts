@@ -35,7 +35,6 @@ import { findResolutionOutcome, listResolutionOutcomes } from "./resolution.js";
 import { premiumVipGrantFrom } from "../limits.js";
 import { publicSupportLimiter, supportChatLimiter } from "../security";
 import { internalError } from "../http-errors";
-import { maskPhone } from "../piiMask.js";
 import { findCuratedAnswers, recordCuratedUse } from "./kbLookup.js";
 import { registerSupportAiRoutes } from "./aiCentreRoutes.js";
 
@@ -904,15 +903,21 @@ export function registerSupportRoutes(app: Express, deps: Deps): void {
             id: customer.id,
             name: [customer.firstName, customer.lastName].filter(Boolean).join(" ").trim(),
             email: customer.email,
-            phone: maskPhone(customer.phone),
-            phoneMasked: true,
+            /*
+             * In full. A ticket is the one place an agent has to be able to read the number back to
+             * the customer — most often to confirm which line an airtime or data top-up went to —
+             * and a masked number cannot settle that, because the prefix identifies nobody and the
+             * last three digits do not separate the intended line from a typo one digit out.
+             */
+            phone: customer.phone,
             kycTier: customer.kycTier,
           }
         : {
             name: ticket.contactName,
             email: ticket.contactEmail,
-            phone: maskPhone(ticket.contactPhone),
-            phoneMasked: true,
+            // The contact number the reporter gave. Masking the only way to call them back is
+            // self-defeating on a support ticket.
+            phone: ticket.contactPhone,
           },
       messages,
       timeline: events,

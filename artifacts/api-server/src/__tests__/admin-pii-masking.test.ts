@@ -17,51 +17,50 @@ import { describe, it, expect } from "vitest";
 
 process.env.DATABASE_URL ??= "postgres://unused:unused@127.0.0.1:5432/unused";
 
+const PII = await import("../piiMask.js");
 const {
   MASKED_ADMIN_FIELDS,
   maskAccountNumber,
   maskAdminTransfer,
   maskAdminUser,
   maskEmail,
-  maskPhone,
-} = await import("../piiMask.js");
+} = PII;
 
 const SRC = path.resolve(__dirname, "..");
 const read = (rel: string) => fs.readFileSync(path.join(SRC, rel), "utf8");
 
-describe("masking a phone number", () => {
-  it("keeps the operator prefix and the last three digits", () => {
-    // Enough to recognise a network and let a customer confirm their own number; not
-    // enough to dial it or to accumulate a list worth anything.
-    expect(maskPhone("09154800783")).toBe("0915••••783");
+describe("a phone number is NOT masked", () => {
+  /*
+   * Reversed deliberately, and the reversal is the fix rather than a retreat.
+   *
+   * Masking it made support unable to do the job the screen exists for. A mobile number here is not
+   * a credential — it is the thing being transacted WITH. When a customer says an airtime or data
+   * top-up reached the wrong line, the agent's entire job is to read back the number it actually
+   * went to and confirm it digit for digit. `0803••••783` cannot settle that: every subscriber on
+   * the network shares the prefix, and three visible digits do not separate the intended line from
+   * a typo one digit out.
+   *
+   * It is also already printed in full on the customer's own receipt, so masking it in the console
+   * protected nothing and cost support the answer.
+   */
+  it("has no phone masker left to reach for", () => {
+    expect((PII as any).maskPhone).toBeUndefined();
   });
 
-  it("normalises the international forms so the mask does not depend on storage", () => {
-    expect(maskPhone("+2349154800783")).toBe("0915••••783");
-    expect(maskPhone("2349154800783")).toBe("0915••••783");
+  it("passes the number through the admin user serialiser untouched", () => {
+    const out = maskAdminUser({ id: "u1", email: "a@b.com", phone: "09154800783" });
+    expect(out.phone).toBe("09154800783");
   });
 
-  it("ignores punctuation", () => {
-    expect(maskPhone("0915 480 0783")).toBe("0915••••783");
-    expect(maskPhone("0915-480-0783")).toBe("0915••••783");
-  });
-
-  it("never returns enough digits to dial", () => {
-    const masked = maskPhone("09154800783")!;
-    expect(masked.replace(/\D/g, "").length).toBeLessThan(11);
-  });
-
-  it("masks a too-short value entirely rather than guessing at its shape", () => {
-    expect(maskPhone("12345")).toBe("•••••");
-    expect(maskPhone("1")).toBe("•••");
-  });
-
-  it("reports nothing when there is nothing on file", () => {
-    // So the console can tell "no number" from "masked" and not offer a Reveal button
-    // for a field that does not exist.
-    expect(maskPhone(null)).toBeNull();
-    expect(maskPhone(undefined)).toBeNull();
-    expect(maskPhone("  ")).toBeNull();
+  it("still masks the account number on the same payload", () => {
+    /*
+     * The asymmetry is the point. An account number is a destination money can be pushed to, so a
+     * screen full of them has direct value to somebody who should not have it. A mobile number is
+     * how the customer is already reachable.
+     */
+    const out = maskAdminUser({ id: "u1", phone: "09154800783", accountNumber: "1100090640" });
+    expect(out.phone).toBe("09154800783");
+    expect(out.accountNumber).not.toContain("1100090");
   });
 });
 
@@ -94,9 +93,11 @@ describe("masking an email", () => {
 });
 
 describe("the admin serialisers", () => {
-  it("masks the phone on a user payload and says so", () => {
+  it("leaves the phone on a user payload in full, and still flags the payload", () => {
+    // `piiMasked` still means "an account number on this payload is masked", which the console
+    // branches on to decide whether to offer Reveal.
     const out = maskAdminUser({ id: "u1", email: "a@b.com", phone: "09154800783" });
-    expect(out.phone).toBe("0915••••783");
+    expect(out.phone).toBe("09154800783");
     expect(out.piiMasked).toBe(true);
     // The email is not masked here — see the note on maskEmail.
     expect(out.email).toBe("a@b.com");
@@ -131,7 +132,8 @@ describe("the admin serialisers", () => {
   });
 
   it("names the fields it masks, so the list is inspectable", () => {
-    expect(MASKED_ADMIN_FIELDS).toContain("phone");
+    // `phone` is deliberately absent — see "a phone number is NOT masked" above.
+    expect(MASKED_ADMIN_FIELDS).not.toContain("phone");
     expect(MASKED_ADMIN_FIELDS).toContain("accountNumber");
     expect(MASKED_ADMIN_FIELDS).toContain("recipientAccountNumber");
   });

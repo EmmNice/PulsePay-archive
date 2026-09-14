@@ -12,7 +12,21 @@
  * So the admin serialisers below produce masked values, and the ONLY way to obtain a full
  * one is the explicit reveal endpoint — which re-checks the administrator's password and
  * records who unmasked whose record. That is the difference between "support staff cannot
- * casually read every customer's phone number" and "support staff are asked not to".
+ * casually read every customer's account number" and "support staff are asked not to".
+ *
+ * ## What is masked, and what is deliberately not
+ *
+ * The ACCOUNT NUMBER is masked: it is a destination money can be pushed to, so a screen full of
+ * them has direct value to somebody who should not have it. The EMAIL is masked: in bulk it is a
+ * phishing list.
+ *
+ * The PHONE NUMBER is not, and that asymmetry is the point rather than an oversight. A mobile
+ * number here is not a credential — it is the thing being transacted WITH. When a customer says an
+ * airtime or data top-up reached the wrong line, the agent's whole job is to read back the number
+ * it actually went to and confirm it digit for digit, and `0803••••567` cannot settle that: every
+ * subscriber on the network shares the prefix, and three visible digits do not separate the
+ * intended line from a typo one digit out. It is also already printed in full on the customer's own
+ * receipt, so masking it in the console protected nothing and cost support the answer.
  *
  * ## What is already handled elsewhere
  *
@@ -30,31 +44,6 @@
  * administrator who is determined to collect data — that is what the reveal audit trail
  * and least privilege are for.
  */
-
-/**
- * `0803••••567` — enough to confirm a number a customer just read out, not enough to dial.
- *
- * The operator prefix is kept because it is the part an agent uses to recognise a network
- * and to sanity-check a top-up, and it identifies nobody: tens of millions of lines share
- * each one. The last three are kept for the same reason a bank reads back the last four of
- * a card — a customer can confirm their own number without the agent knowing it.
- */
-export function maskPhone(phone: string | null | undefined): string | null {
-  const raw = String(phone ?? "").trim();
-  if (!raw) return null;
-
-  const digits = raw.replace(/\D/g, "");
-  // Too short to be a phone number: mask it entirely rather than guess at its shape.
-  if (digits.length < 7) return "•".repeat(Math.max(3, digits.length));
-
-  // Normalise +234… and 234… to the local form so the mask is consistent whichever way
-  // the number was stored.
-  const local = digits.startsWith("234") ? `0${digits.slice(3)}` : digits;
-  const head = local.slice(0, 4);
-  const tail = local.slice(-3);
-  const hidden = Math.max(1, local.length - head.length - tail.length);
-  return `${head}${"•".repeat(hidden)}${tail}`;
-}
 
 /**
  * `••••••7892` for a 10-digit NUBAN — the last four, which is the industry convention.
@@ -91,7 +80,14 @@ export function maskEmail(email: string | null | undefined): string | null {
 }
 
 /** The fields the admin serialiser masks, so the list is inspectable and testable. */
-export const MASKED_ADMIN_FIELDS = ["phone", "accountNumber", "recipientAccountNumber"] as const;
+/*
+ * `phone` is deliberately NOT on this list — see the note on `maskAdminUser`.
+ *
+ * Kept accurate rather than aspirational: this array is what the console and the tests read to know
+ * which fields are masked, so leaving `phone` on it after the masking was removed would describe a
+ * control that no longer exists.
+ */
+export const MASKED_ADMIN_FIELDS = ["accountNumber", "recipientAccountNumber"] as const;
 
 /**
  * Mask the PII on an admin-facing user payload.
@@ -102,7 +98,23 @@ export const MASKED_ADMIN_FIELDS = ["phone", "accountNumber", "recipientAccountN
  */
 export function maskAdminUser<T extends Record<string, any>>(user: T): Record<string, any> {
   const out: Record<string, any> = { ...user };
-  if ("phone" in out) out.phone = maskPhone(out.phone);
+  /*
+   * ── The phone number is NOT masked ────────────────────────────────────────
+   *
+   * It was, and it made support unable to do the job the screen exists for.
+   *
+   * A phone number is not a credential here — it is the thing being transacted WITH. When a
+   * customer says an airtime or data top-up went to the wrong number, the agent's entire job is to
+   * read back the number it actually went to and confirm it digit for digit. `0803••••567` cannot
+   * settle that: every number on the network shares the prefix, and the three visible digits do not
+   * distinguish the friend's line from a typo one digit out.
+   *
+   * The account number stays masked below, and that asymmetry is deliberate rather than
+   * inconsistent. An account number is a destination money can be pushed to, so exposing it in bulk
+   * has a direct fraud value; a mobile number is how the customer is already reachable and is
+   * printed in full on their own receipt. Masking one and not the other matches what each is worth
+   * to somebody who should not have it.
+   */
   if ("accountNumber" in out) out.accountNumber = maskAccountNumber(out.accountNumber);
   /*
    * A marker the client can branch on.
