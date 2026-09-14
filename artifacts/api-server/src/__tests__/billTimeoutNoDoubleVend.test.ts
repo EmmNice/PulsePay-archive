@@ -115,7 +115,16 @@ vi.mock("../db", () => ({
 vi.mock("../storage", () => ({ storage: {} }));
 
 const bills = await import("../bills.js");
-const { resetBillProviderHealth, isBillProviderShunned } = await import(
+/*
+ * `isBillProviderShunnedForAnyKind` rather than `isBillProviderShunned`, because the breaker is
+ * scoped per bill KIND now: these vends are airtime, so the state lives under the airtime scope and
+ * the kind-less question would address an unscoped bucket the vend path never writes to.
+ *
+ * The claim being asserted is unchanged and is the one in each test's name — after a timeout, this
+ * provider is shunned. The cross-kind reader also does not consume the half-open probe, which keeps
+ * these assertions from altering the behaviour they are checking.
+ */
+const { resetBillProviderHealth, isBillProviderShunnedForAnyKind } = await import(
   "../bills/providerHealth.js"
 );
 
@@ -172,7 +181,7 @@ describe("a 9PSB timeout on the transaction in flight", () => {
      * the transaction that produced it.
      */
     await bills.deliverBill(opts(4242));
-    expect(isBillProviderShunned("psb")).toBe(true);
+    expect(isBillProviderShunnedForAnyKind("psb")).toBe(true);
     expect(vtpassDeliver).not.toHaveBeenCalled();
   });
 
@@ -314,7 +323,7 @@ describe("the same rule applies to VTpass", () => {
       indeterminate: true,
     }));
     await bills.deliverBill(opts(7001));
-    expect(isBillProviderShunned("vtpass")).toBe(true);
+    expect(isBillProviderShunnedForAnyKind("vtpass")).toBe(true);
 
     // The next NEW transaction goes to 9PSB instead.
     psbDeliver.mockClear();

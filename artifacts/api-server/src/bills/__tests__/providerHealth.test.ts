@@ -297,3 +297,107 @@ describe('a provider that goes SILENT is shunned on the first timeout', () => {
     expect(isBillProviderShunned('psb')).toBe(true);
   });
 });
+
+
+/*
+ * ─────────────────────────────────────────────────────────────────────────────
+ * THE LIVE ELECTRICITY OUTAGE THIS SECTION PINS
+ * ─────────────────────────────────────────────────────────────────────────────
+ * Electricity worked one day and failed the next, on the same meter number.
+ *
+ * What happened, from the transaction rows: a customer tried two IKEJA postpaid payments with meter
+ * numbers that do not exist. VTpass declined both — correctly, code 016. That reached the breaker's
+ * threshold of two, and the breaker was keyed on the PROVIDER ALONE, so VTpass was shunned for every
+ * bill kind for ten minutes. VTpass is the only provider that can actually vend electricity on this
+ * deployment (9PSB's VAS sandbox answers "Invalid Account number" for every meter and reports
+ * `unconfigured`, which is deliberately not a health signal — so 9PSB always looks healthy and always
+ * counts as the "alternative" that permits shunning). The next electricity payment, on the meter that
+ * had worked the day before, was refunded with `no eligible provider` without any provider being asked.
+ *
+ * Two independent faults, each sufficient on its own:
+ *   1. the breaker's scope was too wide — one kind's failures shunned all kinds;
+ *   2. a streak was counted per ATTEMPT rather than per CUSTOMER, so one person getting a detail wrong
+ *      repeatedly looked exactly like a provider outage.
+ */
+describe("a customer's mistake is not a provider outage", () => {
+  it("does not count repeat declines from the same customer", () => {
+    // Same wallet, two different bad meters — which is precisely what happened.
+    recordBillOutcome("vtpass", "refunded", "code 016", { kind: "electricity", actorKey: "wallet-1" });
+    recordBillOutcome("vtpass", "refunded", "code 016", { kind: "electricity", actorKey: "wallet-1" });
+    recordBillOutcome("vtpass", "refunded", "code 016", { kind: "electricity", actorKey: "wallet-1" });
+
+    expect(isBillProviderShunned("vtpass", "electricity")).toBe(false);
+    expect(isBillProviderUsable("vtpass", CHAIN, bothConfigured, "electricity")).toBe(true);
+  });
+
+  it("still shuns when DIFFERENT customers fail, which is the actual pattern", () => {
+    recordBillOutcome("vtpass", "refunded", "code 016", { kind: "electricity", actorKey: "wallet-1" });
+    recordBillOutcome("vtpass", "refunded", "code 016", { kind: "electricity", actorKey: "wallet-2" });
+
+    expect(isBillProviderShunned("vtpass", "electricity")).toBe(true);
+  });
+
+  it("counts a fresh customer after a repeat from the previous one", () => {
+    // The dedupe must not swallow a real second data point that arrives late.
+    recordBillOutcome("vtpass", "refunded", "x", { kind: "electricity", actorKey: "wallet-1" });
+    recordBillOutcome("vtpass", "refunded", "x", { kind: "electricity", actorKey: "wallet-1" });
+    expect(isBillProviderShunned("vtpass", "electricity")).toBe(false);
+
+    recordBillOutcome("vtpass", "refunded", "x", { kind: "electricity", actorKey: "wallet-9" });
+    expect(isBillProviderShunned("vtpass", "electricity")).toBe(true);
+  });
+
+  it("keeps counting when no customer is attributed, so the old guarantee is unchanged", () => {
+    recordBillOutcome("psb", "refunded", "declined", { kind: "cable" });
+    recordBillOutcome("psb", "refunded", "declined", { kind: "cable" });
+    expect(isBillProviderShunned("psb", "cable")).toBe(true);
+  });
+});
+
+describe("the breaker is scoped to one bill kind", () => {
+  it("shunning electricity leaves airtime, data and cable alone", () => {
+    recordBillOutcome("vtpass", "refunded", "code 016", { kind: "electricity", actorKey: "w1" });
+    recordBillOutcome("vtpass", "refunded", "code 016", { kind: "electricity", actorKey: "w2" });
+
+    expect(isBillProviderShunned("vtpass", "electricity")).toBe(true);
+    for (const kind of ["airtime", "data", "cable"]) {
+      expect(isBillProviderShunned("vtpass", kind)).toBe(false);
+      expect(isBillProviderUsable("vtpass", CHAIN, bothConfigured, kind)).toBe(true);
+    }
+  });
+
+  it("reports the provider as shunned across kinds for diagnostics, without spending the probe", async () => {
+    const { isBillProviderShunnedForAnyKind } = await import("../providerHealth.js");
+
+    recordBillOutcome("vtpass", "refunded", "code 016", { kind: "electricity", actorKey: "w1" });
+    recordBillOutcome("vtpass", "refunded", "code 016", { kind: "electricity", actorKey: "w2" });
+
+    expect(isBillProviderShunnedForAnyKind("vtpass")).toBe(true);
+    // Reading it twice must not hand out electricity's single half-open probe.
+    expect(isBillProviderShunnedForAnyKind("vtpass")).toBe(true);
+    expect(isBillProviderShunned("vtpass", "electricity")).toBe(true);
+  });
+
+  it("keeps each kind's recovery independent", () => {
+    recordBillOutcome("vtpass", "refunded", "x", { kind: "electricity", actorKey: "w1" });
+    recordBillOutcome("vtpass", "refunded", "x", { kind: "electricity", actorKey: "w2" });
+    expect(isBillProviderShunned("vtpass", "electricity")).toBe(true);
+
+    // A success on another kind says nothing about electricity, and must not reopen it.
+    recordBillOutcome("vtpass", "delivered", undefined, { kind: "airtime", actorKey: "w3" });
+    expect(isBillProviderShunned("vtpass", "electricity")).toBe(true);
+
+    // A success on electricity does.
+    recordBillOutcome("vtpass", "delivered", undefined, { kind: "electricity", actorKey: "w4" });
+    expect(isBillProviderShunned("vtpass", "electricity")).toBe(false);
+  });
+
+  it("names the kind in the snapshot, so an operator can see WHICH product is degraded", () => {
+    recordBillOutcome("vtpass", "refunded", "code 016", { kind: "electricity", actorKey: "w1" });
+    recordBillOutcome("vtpass", "refunded", "code 016", { kind: "electricity", actorKey: "w2" });
+
+    const snapshot = billProviderHealthSnapshot();
+    expect(Object.keys(snapshot)).toContain("vtpass@electricity");
+    expect(snapshot["vtpass@electricity"]!.healthy).toBe(false);
+  });
+});

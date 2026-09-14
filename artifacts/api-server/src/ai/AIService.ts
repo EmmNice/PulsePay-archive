@@ -19,6 +19,7 @@ import {
   type TicketContext,
 } from "./prompts/ticket.js";
 import { conversationFor, type IncomingTurn } from "./conversation.js";
+import { toPlainText } from "./plainText.js";
 import { prepareForModel } from "./redact.js";
 import type { AIHealth, AIMessage, AITask, AITextResponse } from "./types/dtos.js";
 import { AIError, classifyAIError } from "./types/errors.js";
@@ -166,7 +167,16 @@ export const AIService = {
         operation: "askGeneralAssistant",
       });
       return {
-        reply: response.text,
+        /*
+         * Stripped of markdown, not just asked for without it.
+         *
+         * The support chat bubble has no renderer, so a reply formatted in markdown reached the
+         * customer with the markers showing: "1. **Choose your distribution company**". The prompt now
+         * forbids it too, but a prompt is a request — this is the part that cannot quietly stop
+         * working after a model swap or a prompt edit. Fin is deliberately untouched: its client DOES
+         * render these markers.
+         */
+        reply: toPlainText(response.text),
         degraded: false,
         provider: response.provider,
         model: response.model,
