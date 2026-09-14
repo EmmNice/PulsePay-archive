@@ -40,6 +40,7 @@ import { encodeQueuePayload, meterTokenFingerprint } from "./webhookQueuePayload
 // Statically imported, unlike email/sms below: `notifyUser` pulls in only the two Drizzle tables it
 // writes, so there is no heavy transport client to defer, and it is on the hot path of every credit.
 import { notifyUser } from "../notifications/notifyUser";
+import { meterTokenToStore } from "../electricityToken";
 
 /**
  * The tier a successful 9PSB §6a `wallet_upgrade` grants when the provider does not
@@ -1970,7 +1971,16 @@ async function applyMeterToken(
   markLog: (status: "processed" | "failed" | "skipped", reason?: string) => Promise<void>,
   markQueue: (status: "done" | "failed", error?: string) => Promise<void>,
 ): Promise<void> {
-  const token = String(evt.meterToken ?? "").trim();
+  /*
+   * Normalised on arrival, exactly as the synchronous purchase path does.
+   *
+   * The provider sends a labelled, pipe-joined value — and sometimes a placeholder of all zeros.
+   * `meterTokenToStore` returns null for a placeholder, so the branches below treat it as "no token
+   * arrived" rather than storing a number that fails at the meter with no explanation. Both routes
+   * into `meter_token` therefore agree about what a token is; a filter on only one of them would be
+   * a filter that works until the other one fires.
+   */
+  const token = meterTokenToStore(evt.meterToken) ?? "";
   const reference = evt.merchantRef ?? null;
 
   /*

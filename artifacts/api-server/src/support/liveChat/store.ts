@@ -314,6 +314,114 @@ export async function claimSession(
 }
 
 /**
+ * "I am at my desk." Stamped by the agent console's own queue poll.
+ *
+ * Presence is inferred from traffic that already exists rather than from a dedicated heartbeat the
+ * client has to remember to send. Nothing new to keep alive, and it cannot drift out of step with
+ * whether the console is actually open.
+ */
+export async function touchAgentPresence(staffId: string, staffName: string): Promise<void> {
+  await pool.query(
+    `INSERT INTO support_agent_presence (staff_id, staff_name, last_seen_at)
+     VALUES ($1, $2, now())
+     ON CONFLICT (staff_id)
+       DO UPDATE SET last_seen_at = now(), staff_name = EXCLUDED.staff_name`,
+    [staffId, staffName],
+  );
+}
+
+/** How long after their last poll an agent still counts as present. */
+export const AGENT_PRESENT_WINDOW_SECONDS = 45;
+
+/**
+ * The agent who should get the next conversation, or null when nobody is there.
+ *
+ * Ordered by who is carrying the least: fewest live chats first, then whoever was given work
+ * longest ago. Without the second term a team where everyone has zero chats would hand every new
+ * customer to the same person — `staff_id` ordering is stable, which is exactly the wrong kind of
+ * stable for distributing work.
+ *
+ * `AGENT_PRESENT_WINDOW_SECONDS` is deliberately a little over the slowest poll interval, so an
+ * agent is not judged absent in the gap between two polls.
+ */
+export async function nextAvailableAgent(): Promise<{ staffId: string; staffName: string } | null> {
+  const { rows } = await pool.query<{ staff_id: string; staff_name: string }>(
+    `SELECT p.staff_id, p.staff_name
+       FROM support_agent_presence p
+       LEFT JOIN support_chat_sessions s
+         ON s.agent_staff_id = p.staff_id AND s.status = 'WITH_AGENT'
+      WHERE p.last_seen_at > now() - ($1 || ' seconds')::interval
+      GROUP BY p.staff_id, p.staff_name
+      ORDER BY COUNT(s.id) ASC, MAX(s.claimed_at) ASC NULLS FIRST
+      LIMIT 1`,
+    [String(AGENT_PRESENT_WINDOW_SECONDS)],
+  );
+  return rows[0] ? { staffId: rows[0].staff_id, staffName: rows[0].staff_name } : null;
+}
+
+/**
+ * Hand a waiting conversation to whoever is free, without anybody pressing anything.
+ *
+ * Goes through `claimSession`, so it inherits the conditional UPDATE: if an agent claims the same
+ * conversation in the same moment, exactly one of the two wins and the other gets null. Auto-assign
+ * is therefore not a second, weaker path to the same state — it is the same path with the button
+ * pressed for you.
+ *
+ * Returns null when nobody is present, and that is the correct outcome rather than a failure: the
+ * conversation stays in the queue where it is visible, which is better than being parked on somebody
+ * who is not there.
+ */
+export async function autoAssign(sessionId: number): Promise<ChatSession | null> {
+  const agent = await nextAvailableAgent();
+  if (!agent) return null;
+  const claimed = await claimSession(sessionId, agent.staffId, agent.staffName);
+  /*
+   * Logged rather than written to the admin audit trail. This runs inside the CUSTOMER's request, so
+   * `auditLog(req, …)` would attribute the assignment to the customer — an audit entry naming the
+   * wrong actor is worse than none. Who holds the conversation is on the session row either way.
+   */
+  if (claimed) {
+    console.log(`[LiveChat] session ${sessionId} auto-assigned to staff ${agent.staffId}`);
+  }
+  return claimed;
+}
+
+/**
+ * Put a conversation back in the queue when the agent holding it has walked away.
+ *
+ * This is the safety net auto-assignment REQUIRES. Assigning by itself can make things worse: a
+ * customer handed to somebody with the console open but nobody in the chair is worse off than one
+ * sitting in a visible queue, because nothing is drawing attention to them any more.
+ *
+ * Released only when all three hold — the agent has said nothing in the conversation, they have not
+ * polled for well over the presence window, and the chat is not already finished. An agent who has
+ * replied owns it, however long they then take to type; that is a conversation in progress, not an
+ * abandoned one.
+ *
+ * Returns the ids released so the caller can announce the change to anyone watching.
+ */
+export async function releaseAbandoned(idleSeconds = 180): Promise<number[]> {
+  const { rows } = await pool.query<{ id: number }>(
+    `UPDATE support_chat_sessions s
+        SET status = 'WAITING_AGENT', agent_staff_id = NULL, agent_name = NULL,
+            claimed_at = NULL, waiting_since = COALESCE(s.waiting_since, now()), updated_at = now()
+      WHERE s.status = 'WITH_AGENT'
+        AND NOT EXISTS (
+          SELECT 1 FROM support_chat_messages m
+           WHERE m.session_id = s.id AND m.author = 'agent'
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM support_agent_presence p
+           WHERE p.staff_id = s.agent_staff_id
+             AND p.last_seen_at > now() - ($1 || ' seconds')::interval
+        )
+      RETURNING s.id`,
+    [String(idleSeconds)],
+  );
+  return rows.map((r) => r.id);
+}
+
+/**
  * Finish the conversation. Terminal.
  *
  * There is no reopen, by requirement: a customer whose chat has been closed starts a new one. The

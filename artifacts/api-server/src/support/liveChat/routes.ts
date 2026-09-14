@@ -237,6 +237,29 @@ export function registerLiveChatRoutes(app: Express, deps: Deps): void {
             author: "system",
             text: "You're being connected to a member of our team. They'll join this chat shortly.",
           });
+          /*
+           * Hand it to whoever is free, immediately.
+           *
+           * The assistant has just told the customer that somebody will join shortly, so the wait
+           * between that promise and an agent actually having the conversation is the wait that
+           * matters. Requiring a person to notice the queue and press Claim made every handover feel
+           * manual — and when nobody happened to be looking, the customer sat waiting on a promise.
+           *
+           * Null when nobody is present, which leaves it in the queue where it is visible. That is
+           * the right outcome, not a failure.
+           */
+          const assigned = await store.autoAssign(session.id).catch((e) => {
+            console.error("[LiveChat] auto-assign failed:", e?.message);
+            return null;
+          });
+          if (assigned) {
+            current = assigned;
+            await store.appendMessage({
+              sessionId: session.id,
+              author: "system",
+              text: "A member of our team has joined the chat.",
+            });
+          }
           await publishStatus(session.id);
         }
 
@@ -269,6 +292,7 @@ export function registerLiveChatRoutes(app: Express, deps: Deps): void {
     }
     try {
       const updated = await store.requestAgent(session.id);
+      let current = updated ?? session;
       // Only announce the first time, so pressing twice does not post the line twice.
       if (session.status === "AI" && updated?.status === "WAITING_AGENT") {
         await store.appendMessage({
@@ -276,9 +300,28 @@ export function registerLiveChatRoutes(app: Express, deps: Deps): void {
           author: "system",
           text: "You're being connected to a member of our team. They'll join this chat shortly.",
         });
+        /*
+         * Assigned here too, on identical terms to the assistant's own handover.
+         *
+         * Two entry points to the same state must not behave differently — a customer who taps
+         * "Talk to a person" and one the assistant escalates are in the same position, and it would
+         * be indefensible for only one of them to be picked up automatically.
+         */
+        const assigned = await store.autoAssign(session.id).catch((e) => {
+          console.error("[LiveChat] auto-assign failed:", e?.message);
+          return null;
+        });
+        if (assigned) {
+          current = assigned;
+          await store.appendMessage({
+            sessionId: session.id,
+            author: "system",
+            text: "A member of our team has joined the chat.",
+          });
+        }
         await publishStatus(session.id);
       }
-      res.json({ session: wireSession(updated ?? session) });
+      res.json({ session: wireSession(current) });
     } catch (err: any) {
       console.error("[LiveChat] request-agent failed:", err?.message);
       res.status(500).json({ message: "Could not reach the team just now." });
@@ -301,8 +344,35 @@ export function registerLiveChatRoutes(app: Express, deps: Deps): void {
   // ══ AGENT ═════════════════════════════════════════════════════════════════
 
   /** The queue: who is waiting, longest first. */
-  app.get("/api/admin/support/live", isSupportAdmin, async (_req: any, res) => {
+  app.get("/api/admin/support/live", isSupportAdmin, async (req: any, res) => {
     try {
+      /*
+       * This poll is also the presence heartbeat, and the point at which an abandoned conversation
+       * goes back in the queue.
+       *
+       * Both live here rather than in a cron because this endpoint is called precisely when somebody
+       * is looking at the queue — so the release happens exactly when there is an audience for the
+       * result, and a console nobody has open does nothing at all. A cron would run all night to
+       * reshuffle conversations no agent is watching.
+       */
+      const staffId = String(req.staff?.staffAccountId ?? req.staff?.id ?? getUserId(req));
+      const staffName = req.staff?.fullName ?? req.staff?.name ?? "PulsePay Support";
+      await store.touchAgentPresence(staffId, staffName);
+
+      /*
+       * Released BEFORE the queue is read, so this response already reflects it. Announced per
+       * session so a customer whose chat was parked on an absent agent sees it return to waiting
+       * rather than sitting on a stale "a member of our team has joined".
+       */
+      try {
+        for (const released of await store.releaseAbandoned()) {
+          await publishStatus(released);
+        }
+      } catch (releaseErr: any) {
+        // Never let housekeeping fail the queue an agent is trying to read.
+        console.error("[LiveChat] releasing abandoned chats failed:", releaseErr?.message);
+      }
+
       const [sessions, counts] = await Promise.all([store.agentQueue(), store.queueCounts()]);
       res.json({
         sessions: sessions.map((s) => ({
