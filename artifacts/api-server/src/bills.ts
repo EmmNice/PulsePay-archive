@@ -334,7 +334,7 @@ async function dispatchBill(opts: DeliverBillOpts): Promise<DeliverBillResult> {
      * double. See bills/providerHealth.ts — including why `unconfigured` is deliberately not a
      * health signal, and why the last usable provider is never shunned.
      */
-    isEligible: (provider) => isBillProviderUsable(provider, chain, billProviderEligible),
+    isEligible: (provider) => isBillProviderUsable(provider, chain, billProviderEligible, opts.kind),
     attempt: async (provider) => {
       /*
        * ── EACH PROVIDER GETS ITS OWN VEND CODE ────────────────────────────────
@@ -363,6 +363,17 @@ async function dispatchBill(opts: DeliverBillOpts): Promise<DeliverBillResult> {
        */
       recordBillOutcome(provider, result.status, result.message, {
         indeterminate: result.indeterminate === true,
+        /*
+         * Scoped to the KIND, and attributed to the CUSTOMER.
+         *
+         * Without the kind, two electricity declines shunned VTpass for airtime, data and cable too.
+         * Without the customer, one person trying two invalid meter numbers looked like a provider
+         * outage — and because VTpass is the only provider that can vend electricity here, the next
+         * customer's valid meter was refunded with "no eligible provider" without anything being
+         * asked. Both were live.
+         */
+        kind: opts.kind,
+        actorKey: String(opts.walletId),
       });
       return result;
     },

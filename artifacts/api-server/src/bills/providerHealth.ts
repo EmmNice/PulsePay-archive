@@ -93,17 +93,52 @@ interface Health {
   probing: boolean;
   lastFailureMessage?: string;
   lastOutcomeAt?: number;
+  /**
+   * Who the last counted decline belonged to.
+   *
+   * A streak only means something if it is made of DIFFERENT customers. One person working through
+   * meter numbers that do not exist produces a run of declines that says nothing about the provider,
+   * and counting each one is what took electricity down.
+   */
+  lastDeclineActor?: string;
 }
 
 const health = new Map<string, Health>();
 
-function entry(provider: string): Health {
-  let h = health.get(provider);
+/**
+ * The breaker's scope: one provider, one bill KIND.
+ *
+ * It used to be one provider, full stop, and that turned a customer's typing mistake into an outage.
+ * Two electricity declines — one customer trying two meter numbers that do not exist — shunned VTpass
+ * for airtime, data, cable and electricity alike. VTpass is the only provider that can actually vend
+ * electricity here (9PSB's VAS sandbox answers "Invalid Account number" for every meter), so the next
+ * electricity payment found nothing eligible and was refunded with "no eligible provider" — on a
+ * meter that had worked the day before.
+ *
+ * Per kind, because that is the granularity at which providers actually differ: 9PSB carries cable and
+ * not electricity, and a provider being unable to sell one product says nothing about the others.
+ */
+function scopeKey(provider: string, kind?: string): string {
+  return kind ? `${provider}@${kind}` : provider;
+}
+
+function entry(provider: string, kind?: string): Health {
+  const key = scopeKey(provider, kind);
+  let h = health.get(key);
   if (!h) {
     h = { consecutiveFailures: 0, openedAt: null, probing: false };
-    health.set(provider, h);
+    health.set(key, h);
   }
   return h;
+}
+
+/** Every scope belonging to one provider, for the questions that are not about a single kind. */
+function scopesOf(provider: string): Health[] {
+  const out: Health[] = [];
+  for (const [key, h] of health) {
+    if (key === provider || key.startsWith(`${provider}@`)) out.push(h);
+  }
+  return out;
 }
 
 /** Exported for tests, so breaker state cannot leak between them. */
@@ -133,9 +168,24 @@ export function recordBillOutcome(
      * for everything — while a healthy provider sat next in the chain and was never asked.
      */
     indeterminate?: boolean;
+    /**
+     * The bill kind this outcome was for. Scopes the breaker — see `scopeKey`.
+     *
+     * Optional only so existing callers and tests that ask about a provider as a whole keep working;
+     * the vend path always supplies it.
+     */
+    kind?: string;
+    /**
+     * Who the attempt was for — the customer's wallet, not the meter or phone number.
+     *
+     * Used to refuse to count the same customer's declines twice. Deliberately not the meter number:
+     * the incident that prompted this was one person trying two DIFFERENT invalid meters, which a
+     * meter-keyed check would have counted as two independent failures, exactly as before.
+     */
+    actorKey?: string;
   } = {},
 ): void {
-  const h = entry(provider);
+  const h = entry(provider, opts.kind);
   h.lastOutcomeAt = Date.now();
   h.probing = false;
 
@@ -176,17 +226,43 @@ export function recordBillOutcome(
 
   if (status === "delivered" || status === "pending") {
     if (h.openedAt !== null) {
-      console.log(`[BillHealth] ${provider} recovered — breaker closed`);
+      console.log(`[BillHealth] ${provider}${opts.kind ? `/${opts.kind}` : ""} recovered — breaker closed`);
     }
     h.consecutiveFailures = 0;
     h.openedAt = null;
     h.lastFailureMessage = undefined;
+    h.lastDeclineActor = undefined;
     return;
   }
 
   // refunded — the provider was asked and could not do it.
+
+  /*
+   * ── ONE CUSTOMER IS ONE DATA POINT ─────────────────────────────────────────
+   *
+   * The threshold exists so that a decline needs "a second occurrence to look like a pattern". A
+   * second attempt by the SAME customer is not that pattern, and treating it as one is what caused a
+   * live outage: somebody tried two invalid meter numbers, VTpass declined both — correctly — and the
+   * breaker concluded VTpass was broken. The next customer's valid meter was refunded without any
+   * provider being asked.
+   *
+   * So a repeat decline from the same wallet refreshes the record but does not advance the count. Two
+   * different customers failing at the same provider still opens it on the second, which is the case
+   * the breaker is actually for.
+   */
+  if (opts.actorKey && h.lastDeclineActor === opts.actorKey) {
+    h.lastFailureMessage = message;
+    console.log(
+      `[BillHealth] ${provider}${opts.kind ? `/${opts.kind}` : ""} declined again for the same ` +
+        `customer — not counted toward the breaker. A repeat from one customer is one data point, ` +
+        `usually a detail they are getting wrong, not a provider fault. Last: ${message ?? "(none)"}`,
+    );
+    return;
+  }
+
   h.consecutiveFailures += 1;
   h.lastFailureMessage = message;
+  if (opts.actorKey) h.lastDeclineActor = opts.actorKey;
   /*
    * `openedAt` is RESET on every failure past the threshold, not only on the first one.
    *
@@ -203,16 +279,24 @@ export function recordBillOutcome(
     h.openedAt = Date.now();
     if (reopening) return;
     console.warn(
-      `[BillHealth] ${provider} failed ${h.consecutiveFailures} vends in a row — shunning it for ` +
+      `[BillHealth] ${provider}${opts.kind ? `/${opts.kind}` : ""} failed ${h.consecutiveFailures} ` +
+        `vends in a row for different customers — shunning it for ` +
         `${Math.round(COOLDOWN_MS / 1000)}s so the chain starts at the next provider. ` +
         `Last failure: ${message ?? "(no message)"}`,
     );
   }
 }
 
-/** Is this provider currently shunned, ignoring whether anybody else could take the work? */
-export function isBillProviderShunned(provider: string): boolean {
-  const h = health.get(provider);
+/**
+ * Is this provider currently shunned for this kind, ignoring whether anybody else could take the work?
+ *
+ * Addresses exactly one scope, and may hand out that scope's single half-open probe. `kind` omitted
+ * addresses the unscoped bucket — which is what a caller asking about a provider in general means, and
+ * what the tests for the probe latch use. For "shunned for anything at all", which must NOT spend a
+ * probe belonging to one kind, use `isBillProviderShunnedForAnyKind`.
+ */
+export function isBillProviderShunned(provider: string, kind?: string): boolean {
+  const h = health.get(scopeKey(provider, kind));
   if (!h || h.openedAt === null) return false;
 
   if (Date.now() - h.openedAt >= COOLDOWN_MS) {
@@ -245,12 +329,14 @@ export function isBillProviderUsable(
   provider: string,
   chain: readonly string[],
   credentialed: (name: string) => boolean,
+  /** The bill kind, so a provider shunned for electricity is still used for airtime. */
+  kind?: string,
 ): boolean {
   if (!credentialed(provider)) return false;
-  if (!isBillProviderShunned(provider)) return true;
+  if (!isBillProviderShunned(provider, kind)) return true;
 
   const alternative = chain.some(
-    (other) => other !== provider && credentialed(other) && !isBillProviderShunned(other),
+    (other) => other !== provider && credentialed(other) && !isBillProviderShunned(other, kind),
   );
   if (!alternative) {
     console.warn(
@@ -260,6 +346,19 @@ export function isBillProviderUsable(
     return true;
   }
   return false;
+}
+
+/**
+ * Is this provider shunned for ANY kind? Read-only.
+ *
+ * For diagnostics, which describe the provider as a whole and must not consume a half-open probe that
+ * belongs to one kind — a readiness check that silently spent electricity's probe would change the
+ * behaviour it was reporting on.
+ */
+export function isBillProviderShunnedForAnyKind(provider: string): boolean {
+  return scopesOf(provider).some(
+    (h) => h.openedAt !== null && Date.now() - h.openedAt < COOLDOWN_MS,
+  );
 }
 
 /** For the readiness and diagnostic routes: what the breaker currently thinks. */
@@ -312,7 +411,15 @@ export function buildBillsRoutingSnapshot(
    * snapshot deliberately does not call it for anything but the health map, which is built from
    * stored state.
    */
-  const usable = chain.filter((p) => isBillProviderUsable(p, chain, credentialed));
+  /*
+   * Cross-kind and read-only. The breaker is scoped per kind now, so a snapshot that asked the
+   * kind-less question would report an unscoped bucket the vend path never writes to — i.e. it would
+   * always say everything is healthy. And it must not consume a probe: see
+   * `isBillProviderShunnedForAnyKind`.
+   */
+  const usable = chain.filter(
+    (p) => credentialed(p) && !isBillProviderShunnedForAnyKind(p),
+  );
   return {
     chain: [...chain],
     configured: chain.filter(credentialed),
