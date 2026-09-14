@@ -354,6 +354,7 @@ function probeFor(table: string): string {
     wallets: "wallets_probe",
     subscriptions: "subs_probe",
     bank_transfers: "xfers_probe",
+    transactions: "tx_probe",
   };
   const probe = probes[table];
   if (!probe) throw new Error(`No probe table for ${table} — add one to probeFor()`);
@@ -370,6 +371,7 @@ describe("the database refuses the shape regardless of the application", () => {
         status text NOT NULL DEFAULT 'pending',
         refund_status text
       );
+      CREATE TABLE tx_probe (id serial PRIMARY KEY, amount numeric(12,2) NOT NULL);
     `);
     for (const c of CONSTRAINTS) {
       await client.exec(addConstraintSql({ ...c, table: probeFor(c.table) }));
@@ -380,6 +382,33 @@ describe("the database refuses the shape regardless of the application", () => {
     await expect(
       client.query(`INSERT INTO wallets_probe (balance) VALUES ('NaN'::numeric)`),
     ).rejects.toThrow();
+  });
+
+  /*
+   * `transactions_amount_is_positive` matters most for the eleven debit sites that write
+   * their own inline UPDATE instead of calling `storage.debitWallet`. A negative amount
+   * turns `balance = balance - <amt>` into a credit, and the `balance >= <amt>` guard
+   * cannot detect it because every balance exceeds a negative number. Each of those
+   * sites writes a `transactions` row in the same transaction as the balance change, so
+   * this constraint is what rolls the whole thing back. Full coverage of the invariant
+   * lives in ledger-overspend-invariant.test.ts.
+   */
+  it("rejects a negative ledger amount", async () => {
+    await expect(client.query(`INSERT INTO tx_probe (amount) VALUES (-1.00)`)).rejects.toThrow();
+  });
+
+  it("rejects a zero ledger amount", async () => {
+    await expect(client.query(`INSERT INTO tx_probe (amount) VALUES (0)`)).rejects.toThrow();
+  });
+
+  it("rejects a NaN ledger amount", async () => {
+    await expect(
+      client.query(`INSERT INTO tx_probe (amount) VALUES ('NaN'::numeric)`),
+    ).rejects.toThrow();
+  });
+
+  it("still accepts an ordinary positive ledger amount", async () => {
+    await expect(client.query(`INSERT INTO tx_probe (amount) VALUES (0.01)`)).resolves.toBeTruthy();
   });
 
   it("rejects a negative wallet balance", async () => {

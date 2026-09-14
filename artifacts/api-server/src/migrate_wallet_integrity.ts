@@ -119,6 +119,49 @@ export const CONSTRAINTS: IntegrityConstraint[] = [
     reason:
       "approveTransferRefund treats anything other than 'REQUESTED' as 'not awaiting approval'. An unexpected value therefore does not raise an error, it makes the refund permanently unapprovable while the endpoint reports a plausible 409.",
   },
+  /*
+   * ── THE ONE CONSTRAINT THAT COVERS EVERY DEBIT PATH AT ONCE ─────────────────
+   *
+   * A negative amount turns a debit into a credit. `SET balance = balance - <amount>`
+   * guarded by `WHERE balance >= <amount>` does NOT catch it, because every balance is
+   * greater than or equal to a negative number: the row matches, and the wallet goes
+   * UP. Measured against a real Postgres 15 — a ₦100 wallet "debited" by -₦500 became
+   * ₦600.
+   *
+   * There are twelve places in this codebase that debit a wallet with their own inline
+   * UPDATE rather than going through `storage.debitWallet`. Auditing all twelve for a
+   * positivity check is a thing that is true today and silently stops being true the
+   * next time somebody adds a thirteenth. This constraint does not depend on that
+   * audit: every one of those twelve writes a `transactions` row inside the same
+   * transaction as the balance change, so a non-positive amount fails the INSERT and
+   * takes the balance change down with it on rollback.
+   *
+   * `amount <> 'NaN'` for the reason spelled out on the wallets constraint above: NaN
+   * is a legal `numeric` value that compares greater than everything, so `> 0` alone
+   * lets it through.
+   *
+   * Added `NOT VALID` like every other entry here, because `addConstraintSql` is shared.
+   * That is the right default and it is not a weakness for this constraint: `NOT VALID`
+   * skips only the one-off backfill scan, and still enforces the check on every INSERT
+   * and UPDATE from the moment it lands — which is the entire protection being bought.
+   *
+   * It also happens to have nothing to grandfather in. Production was counted before
+   * this was written (2026-09-14: zero rows with `amount <= 0`, zero with
+   * `amount = 'NaN'`), so a later `ALTER TABLE transactions VALIDATE CONSTRAINT
+   * transactions_amount_is_positive` would succeed and is worth running when a
+   * maintenance window allows the scan.
+   */
+  {
+    table: "transactions",
+    name: "transactions_amount_is_positive",
+    check: "amount <> 'NaN'::numeric AND amount > 0",
+    // Without this an operator gets a bare count on the largest table in the schema and has
+    // to go hunting for the values before they can act — the deficiency the other
+    // constraints' reportColumn reasoning exists to avoid.
+    reportColumn: "amount",
+    reason:
+      "A ledger amount is a magnitude; direction is carried by from_wallet_id/to_wallet_id and `direction`. A negative amount inverts a debit into a credit, and the `balance >= amount` guard on every debit cannot detect it because every balance exceeds a negative number.",
+  },
 ];
 
 /**
@@ -223,11 +266,33 @@ export function violatingValuesSql(c: IntegrityConstraint): string {
 
 export async function runWalletIntegrityMigration(): Promise<void> {
   for (const c of CONSTRAINTS) {
+    /*
+     * Skip everything below if the constraint is already there.
+     *
+     * The violation count is a sequential scan — the predicate is negated, so no index can
+     * serve it — and it used to run on EVERY boot regardless. That was harmless on `wallets`
+     * and `subscriptions`, and is not harmless on `transactions`, which is the largest table
+     * in the schema and sits in the boot path ahead of readiness.
+     */
+    let alreadyPresent = false;
+    try {
+      const { rows } = await pool.query(
+        `SELECT 1 FROM pg_constraint WHERE conname = $1 LIMIT 1`,
+        [c.name],
+      );
+      alreadyPresent = rows.length > 0;
+    } catch {
+      // Fall through to the full path; a failure here must not skip the constraint.
+    }
+    if (alreadyPresent) continue;
+
     // Report before adding, so the number reflects what was already there rather
     // than what the constraint has since prevented.
+    let violations = 0;
     try {
       const { rows } = await pool.query(violationCountSql(c));
       const n = Number(rows[0]?.n ?? 0);
+      violations = n;
       if (n > 0) {
         /*
          * The offending VALUES, where the constraint names a column to report.
@@ -262,7 +327,56 @@ export async function runWalletIntegrityMigration(): Promise<void> {
       console.warn(`[WalletIntegrity] Could not count violations on ${c.table}: ${e?.message}`);
     }
 
-    await pool.query(addConstraintSql(c));
+    /*
+     * DO NOT add the constraint when rows already violate it.
+     *
+     * `NOT VALID` skips the initial scan but is still enforced on every subsequent UPDATE, so
+     * adding it over a violating row makes that row PERMANENTLY un-updatable — whatever column
+     * the update touches. The warning above already spells this out; it just did not act on it.
+     * On a `bank_transfers` row that is a transfer which can never be settled or refunded, and
+     * on a `transactions` row it is a ledger entry whose status can never change again. The
+     * count is in hand at exactly this point, so use it: report, skip, and let the operator
+     * correct the rows. The next boot adds the constraint.
+     */
+    if (violations > 0) {
+      console.error(
+        `[WalletIntegrity] NOT adding ${c.name}: ${violations} pre-existing row(s) violate it, and a ` +
+          `NOT VALID constraint is still enforced on UPDATE — adding it would make those rows ` +
+          `permanently un-updatable. Correct them and redeploy.`,
+      );
+      continue;
+    }
+
+    /*
+     * `ADD CONSTRAINT` needs ACCESS EXCLUSIVE, and `NOT VALID` removes the scan, not the lock.
+     * On `transactions` that means queuing behind in-flight reads while every new reader and
+     * writer queues behind the DDL request. A short `lock_timeout` turns the worst case into
+     * "not added on this boot", which the caller already tolerates, instead of a ledger stall.
+     *
+     * Each ALTER is isolated so a failure on one constraint cannot skip the rest of the loop —
+     * or, as before, the credit-marker index below it, which is what enforces single-crediting.
+     */
+    const client = await pool.connect();
+    try {
+      /*
+       * One explicit transaction on ONE connection, because `SET LOCAL` is scoped to a
+       * transaction: issued in autocommit it is a no-op that warns, and issued through
+       * `pool.query` it can land on a different pooled connection from the ALTER, so the
+       * timeout would not apply to the statement it is meant to bound.
+       */
+      await client.query("BEGIN");
+      await client.query(`SET LOCAL lock_timeout = '3s'`);
+      await client.query(addConstraintSql(c));
+      await client.query("COMMIT");
+    } catch (e: any) {
+      await client.query("ROLLBACK").catch(() => {});
+      console.error(
+        `[WalletIntegrity] Could not add ${c.name} on ${c.table}: ${e?.message}. ` +
+          `It will be retried on the next boot; ${c.reason}`,
+      );
+    } finally {
+      client.release();
+    }
   }
 
   /*

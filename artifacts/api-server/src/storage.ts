@@ -455,7 +455,25 @@ export class DatabaseStorage implements IStorage {
     type = "debit",
     opts?: { gatewayReference?: string; enforceLimitsForUserId?: string },
   ): Promise<{ wallet: Wallet; transaction: Transaction }> {
-    if (amount <= 0) throw new Error("Debit amount must be greater than zero");
+    /*
+     * `Number.isFinite` FIRST, because `NaN <= 0` is false.
+     *
+     * This read `if (amount <= 0)`. NaN fails every comparison in JavaScript, so a NaN
+     * amount sailed straight past it and reached the SQL below as the string "NaN",
+     * which Postgres accepts as a valid `numeric` value. There it failed closed by luck
+     * rather than by design: Postgres orders NaN ABOVE every other number, so
+     * `balance >= 'NaN'` is false and the guarded UPDATE matched no row — but the
+     * customer was then told "Insufficient balance", which is not what happened and
+     * sends whoever reads the log looking in the wrong place.
+     *
+     * Infinity had the same shape: `Infinity <= 0` is false, `(Infinity).toFixed(2)` is
+     * "Infinity", and `'Infinity'::numeric` is legal in Postgres 15.
+     *
+     * Both are now refused here, with the accurate reason, before any row is touched.
+     */
+    if (!Number.isFinite(amount) || amount <= 0) {
+      throw new Error("Debit amount must be greater than zero");
+    }
 
     /*
      * BINDING financial-recovery check, at the chokepoint every wallet debit passes through.
@@ -506,10 +524,28 @@ export class DatabaseStorage implements IStorage {
 
       // Lock the row to prevent race conditions / double-spend
       await tx.execute(sql`SELECT id FROM wallets WHERE id = ${walletId} FOR UPDATE`);
+      /*
+       * ── WHY `> 0` IS IN THE SQL AND NOT ONLY IN JAVASCRIPT ──────────────────
+       *
+       * `balance = balance - <amount>` with a NEGATIVE amount is a CREDIT, and the
+       * `balance >= <amount>` guard does not stop it — every balance is >= a negative
+       * number, so the row matches and the wallet goes UP. Proved against a real
+       * Postgres 15: a ₦100 wallet debited by -₦500 became ₦600.
+       *
+       * Nothing exploits that today; every route that reaches here validates the
+       * amount first. But the whole point of this being the chokepoint is that it
+       * must not depend on its callers being careful, and a single missing check in
+       * one route added later would mint money. The guard belongs in the same
+       * statement as the deduction, next to the balance test it complements.
+       *
+       * Written as a predicate on the parameter rather than a JS `if` so it holds for
+       * the value the DATABASE actually receives — the same reason `balance >=` is
+       * here and not read into JS and compared there.
+       */
       const [updated] = await tx
         .update(wallets)
         .set({ balance: sql`${wallets.balance} - ${amount.toFixed(2)}::numeric` })
-        .where(sql`${wallets.id} = ${walletId} AND ${wallets.balance} >= ${amount.toFixed(2)}::numeric`)
+        .where(sql`${wallets.id} = ${walletId} AND ${wallets.balance} >= ${amount.toFixed(2)}::numeric AND ${amount.toFixed(2)}::numeric > 0`)
         .returning();
       if (!updated) {
         const [existing] = await tx.select({ balance: wallets.balance }).from(wallets).where(eq(wallets.id, walletId));

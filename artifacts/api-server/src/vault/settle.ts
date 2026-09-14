@@ -170,11 +170,42 @@ export async function settleOnePayout(
       .returning();
 
     if (penalty > 0) {
+      /*
+       * The `balance >=` guard is here for the same reason it is on every other debit in
+       * this codebase, even though this particular one cannot overdraw today.
+       *
+       * Why it cannot: the gross credit above lands in the SAME transaction, and the
+       * penalty is a percentage of that gross, so the balance is always at least
+       * `gross` when this runs. This was therefore the one debit in the product with no
+       * `balance >=` predicate, and it was safe by arithmetic rather than by guard.
+       *
+       * Why it gets one anyway: "safe by arithmetic" is a property of how `penalty` is
+       * currently computed, held together by a relationship two files apart. Change the
+       * penalty basis, settle a payout whose gross credit is reordered or split, or
+       * reuse this block for a fee that is not a fraction of the credit, and the
+       * protection silently disappears with nothing failing a test. The guard costs one
+       * predicate and makes the safety local and self-evident.
+       *
+       * `netWallet` was also dereferenced unchecked below — with no predicate the UPDATE
+       * always matched, so `netWallet.balance` was safe; with a predicate it might not
+       * be, so the refusal is explicit and the whole settlement rolls back.
+       */
       const [netWallet] = await tx
         .update(wallets)
         .set({ balance: sql`${wallets.balance} - ${penalty.toFixed(2)}::numeric` })
-        .where(eq(wallets.id, claimed.walletId))
+        .where(
+          and(
+            eq(wallets.id, claimed.walletId),
+            sql`${wallets.balance} >= ${penalty.toFixed(2)}::numeric`,
+          ),
+        )
         .returning();
+      if (!netWallet) {
+        throw new Error(
+          `Vault payout ${claimed.id}: balance cannot cover the ₦${penalty.toFixed(2)} break ` +
+            "penalty after the gross credit — refusing to overdraw the wallet.",
+        );
+      }
       await tx.insert(transactions).values({
         fromWalletId: claimed.walletId,
         toWalletId: null,
