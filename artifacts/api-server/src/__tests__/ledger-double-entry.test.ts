@@ -87,9 +87,13 @@ beforeEach(async () => {
   // Append-only triggers block DELETE, so the journal is torn down by dropping it.
   await client.exec(`
     DROP TRIGGER IF EXISTS transactions_post_to_ledger ON transactions;
+    DROP TRIGGER IF EXISTS transactions_post_to_ledger_after_update ON transactions;
     DROP TRIGGER IF EXISTS ledger_entries_append_only ON ledger_entries;
     DROP TRIGGER IF EXISTS ledger_transactions_append_only ON ledger_transactions;
     TRUNCATE ledger_entries, ledger_transactions, ledger_account_balances RESTART IDENTITY;
+    -- The poster's skip worklist. Counts against verifyLedger().balanced, so it has to be
+    -- reset between cases or a skip recorded by one test fails reconciliation in the next.
+    TRUNCATE ledger_skipped_transactions;
     DELETE FROM ledger_accounts;
     DELETE FROM transactions;
     DELETE FROM wallets;

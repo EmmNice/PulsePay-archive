@@ -55,6 +55,12 @@ export interface LedgerVerification {
   openingBalanceMinor: number;
   suspenseMinor: number;
   entryCount: number;
+  /**
+   * Rows the poster could not place, by reason. A row awaiting settlement is expected and
+   * transient; anything else means the journal is knowingly short, which is the condition
+   * that previously went unnoticed for five days because nothing recorded it.
+   */
+  skippedTransactions: Array<{ reason: string; count: number; totalMinor: number }>;
   /** True only when 1–5 all hold. 6 is informational. */
   balanced: boolean;
 }
@@ -142,17 +148,49 @@ async function balanceOf(db: LedgerQueryable, code: string): Promise<number> {
   return Number(rows[0]?.m ?? 0);
 }
 
+/**
+ * Rows the poster could not place, grouped by reason.
+ *
+ * `awaiting_settlement` is normal and self-clearing: the row has not moved money yet, and
+ * the AFTER UPDATE trigger posts it when it settles. Every other reason is a real gap.
+ */
+export async function skippedTransactions(
+  db: LedgerQueryable,
+): Promise<Array<{ reason: string; count: number; totalMinor: number }>> {
+  const { rows } = await db.query(`
+    SELECT reason,
+           count(*)::int AS n,
+           COALESCE(ROUND(SUM(ABS(COALESCE(amount, 0))) * 100), 0)::bigint AS total_minor
+      FROM ledger_skipped_transactions
+     GROUP BY reason
+     ORDER BY n DESC`);
+  return rows.map((r: any) => ({
+    reason: String(r.reason),
+    count: Number(r.n),
+    totalMinor: Number(r.total_minor),
+  }));
+}
+
 export async function verifyLedger(db: LedgerQueryable): Promise<LedgerVerification> {
-  const [trial, cache, wallets, negatives, clearing, opening, suspense, counted] = await Promise.all([
-    trialBalance(db),
-    cacheDisagreements(db),
-    walletDisagreements(db),
-    negativeCustomerBalances(db),
-    balanceOf(db, "liability:internal_clearing"),
-    balanceOf(db, "equity:opening_balance"),
-    balanceOf(db, "suspense:unmapped"),
-    db.query(`SELECT count(*)::int AS n FROM ledger_entries`),
-  ]);
+  const [trial, cache, wallets, negatives, clearing, opening, suspense, counted, skipped] =
+    await Promise.all([
+      trialBalance(db),
+      cacheDisagreements(db),
+      walletDisagreements(db),
+      negativeCustomerBalances(db),
+      balanceOf(db, "liability:internal_clearing"),
+      balanceOf(db, "equity:opening_balance"),
+      balanceOf(db, "suspense:unmapped"),
+      db.query(`SELECT count(*)::int AS n FROM ledger_entries`),
+      skippedTransactions(db),
+    ]);
+
+  /*
+   * An unpostable row makes the journal incomplete, so it counts against `balanced` — with
+   * `awaiting_settlement` excluded, because a pending row has not moved money and its
+   * absence from the journal is correct rather than a discrepancy.
+   */
+  const unresolvedSkips = skipped.filter((s) => s.reason !== "awaiting_settlement");
 
   return {
     trialBalanceMinor: trial,
@@ -163,12 +201,14 @@ export async function verifyLedger(db: LedgerQueryable): Promise<LedgerVerificat
     openingBalanceMinor: opening,
     suspenseMinor: suspense,
     entryCount: Number(counted.rows[0]?.n ?? 0),
+    skippedTransactions: skipped,
     balanced:
       trial === 0 &&
       cache.length === 0 &&
       wallets.length === 0 &&
       negatives.length === 0 &&
-      clearing === 0,
+      clearing === 0 &&
+      unresolvedSkips.length === 0,
   };
 }
 
@@ -185,6 +225,9 @@ export function describeVerification(v: LedgerVerification): string {
   if (v.internalClearingMinor !== 0) parts.push(`internalClearing=${ngn(v.internalClearingMinor)} (one-legged transfer)`);
   if (v.openingBalanceMinor !== 0) parts.push(`unexplainedOpening=${ngn(v.openingBalanceMinor)}`);
   if (v.suspenseMinor !== 0) parts.push(`suspense=${ngn(v.suspenseMinor)}`);
+  for (const s of v.skippedTransactions) {
+    parts.push(`skipped[${s.reason}]=${s.count} row(s) ${ngn(s.totalMinor)}`);
+  }
   return `${v.balanced ? "LEDGER OK" : "LEDGER DISCREPANCY"} — ${parts.join(", ")}`;
 }
 

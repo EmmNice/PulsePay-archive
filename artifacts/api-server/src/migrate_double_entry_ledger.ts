@@ -357,6 +357,33 @@ export function doubleEntryLedgerCommands(): string[] {
       note         text
     )`,
 
+    // ── 3b. ROWS THE POSTER COULD NOT PLACE ─────────────────────────────────
+    /*
+     * Every `RETURN 0` in the poster used to be silent. An unmapped TYPE was always handled
+     * well — it posts against `suspense:unmapped`, so the journal stays balanced and the gap
+     * is countable — but a row the poster could not place for a DATA reason (no balance
+     * snapshots, no wallet attribution, an amount rounding below one kobo) simply vanished.
+     * The journal was then short by an amount nobody could name, which is the precise
+     * condition this whole migration exists to end: the ₦5,000 break that sat open for five
+     * days did so because nothing recorded that anything was missing.
+     *
+     * So a skip is now a row here. Not append-only, because this is a live worklist rather
+     * than a journal: a row is deleted when it becomes postable, and `reason` is refreshed if
+     * it is skipped again for a different cause. `ledgerVerify` reports the count.
+     */
+    `
+    CREATE TABLE IF NOT EXISTS ledger_skipped_transactions (
+      transaction_id bigint PRIMARY KEY,
+      reason         text NOT NULL,
+      txn_type       text,
+      amount         numeric(12,2),
+      status         text,
+      first_seen_at  timestamptz NOT NULL DEFAULT now(),
+      last_seen_at   timestamptz NOT NULL DEFAULT now()
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_ledger_skipped_reason
+       ON ledger_skipped_transactions (reason)`,
+
     // ── 4. APPEND-ONLY ──────────────────────────────────────────────────────
     /*
      * A financial journal that can be edited is not a journal. Corrections are new
@@ -538,6 +565,28 @@ export function doubleEntryLedgerCommands(): string[] {
     END;
     $$ LANGUAGE plpgsql`,
 
+    // ── 7b. Recording a row the poster could not place ──────────────────────
+    /*
+     * Called at every skip exit in the poster. Deliberately cannot fail the caller: it
+     * writes to a diagnostic worklist, and a money path must not break because a note about
+     * it could not be filed.
+     */
+    `
+    CREATE OR REPLACE FUNCTION ledger_record_skip(p_txn_id bigint, p_reason text)
+    RETURNS void AS $$
+    BEGIN
+      INSERT INTO ledger_skipped_transactions
+        (transaction_id, reason, txn_type, amount, status, first_seen_at, last_seen_at)
+      SELECT t.id, p_reason, t.type, t.amount, t.status, now(), now()
+        FROM transactions t WHERE t.id = p_txn_id
+      ON CONFLICT (transaction_id) DO UPDATE
+        SET reason = EXCLUDED.reason,
+            status = EXCLUDED.status,
+            amount = EXCLUDED.amount,
+            last_seen_at = now();
+    END;
+    $$ LANGUAGE plpgsql`,
+
     // ── 8. The universal poster ─────────────────────────────────────────────
     /*
      * Runs for every `transactions` row, in the caller's transaction.
@@ -564,6 +613,7 @@ export function doubleEntryLedgerCommands(): string[] {
       v_dr integer;
       v_cr integer;
       v_moved numeric;
+      v_posted bigint;
     BEGIN
       SELECT * INTO NEW FROM transactions WHERE id = p_txn_id;
       IF NEW.id IS NULL THEN RETURN 0; END IF;
@@ -578,12 +628,29 @@ export function doubleEntryLedgerCommands(): string[] {
       IF NEW.available_balance_before IS NOT NULL AND NEW.available_balance_after IS NOT NULL THEN
         v_moved := NEW.available_balance_after - NEW.available_balance_before;
         IF v_moved = 0 THEN
+          /*
+           * Snapshots agree, so no money moved and there is nothing to post. That is a
+           * correct no-op for a genuinely zero row — but a row that CLAIMS a non-zero
+           * amount while its own snapshots say the balance did not move is a contradiction
+           * in the source record, and the journal is the wrong place to resolve it silently.
+           */
+          IF COALESCE(NEW.amount, 0) <> 0 THEN
+            PERFORM ledger_record_skip(p_txn_id, 'amount_without_recorded_movement');
+          END IF;
           RETURN 0;
         END IF;
         v_side   := CASE WHEN v_moved < 0 THEN 'DEBIT' ELSE 'CREDIT' END;
         v_amount := ROUND(ABS(v_moved) * 100)::bigint;
       ELSE
         IF NEW.status IS DISTINCT FROM 'completed' THEN
+          /*
+           * No snapshots and not settled: nothing has moved YET, so not posting is right.
+           * It is recorded because the poster used to be AFTER INSERT only, which made this
+           * skip permanent — the row settled, the money moved, and the journal never heard.
+           * The transactions_post_to_ledger_after_update trigger now re-attempts on the
+           * status change, and this row is cleared when it posts.
+           */
+          PERFORM ledger_record_skip(p_txn_id, 'awaiting_settlement');
           RETURN 0;
         END IF;
         IF v_rule.txn_type IS NULL THEN
@@ -595,6 +662,11 @@ export function doubleEntryLedgerCommands(): string[] {
       END IF;
 
       IF v_amount IS NULL OR v_amount <= 0 THEN
+        -- A non-zero amount that rounds below one kobo is a real figure the journal cannot
+        -- represent, not a no-op. An exactly-zero row is a no-op and is left alone.
+        IF COALESCE(NEW.amount, 0) <> 0 OR v_moved IS NOT NULL THEN
+          PERFORM ledger_record_skip(p_txn_id, 'amount_below_one_kobo');
+        END IF;
         RETURN 0;
       END IF;
 
@@ -606,6 +678,12 @@ export function doubleEntryLedgerCommands(): string[] {
       END IF;
 
       IF v_wallet_id IS NULL THEN
+        /*
+         * Money moved with neither wallet id set. There is no correct account to post the
+         * customer side to, so this cannot be journalled — but it is the most serious of the
+         * skips, not the least: an amount moved and the journal cannot say whose.
+         */
+        PERFORM ledger_record_skip(p_txn_id, 'no_wallet_attribution');
         RETURN 0;
       END IF;
 
@@ -659,7 +737,7 @@ export function doubleEntryLedgerCommands(): string[] {
         v_dr := v_counter;    v_cr := v_wallet_acc;
       END IF;
 
-      RETURN ledger_post_pair(
+      v_posted := ledger_post_pair(
         'tx:' || NEW.id,
         COALESCE(NEW.type, 'unknown'),
         COALESCE(NEW.created_at, now()),
@@ -676,6 +754,15 @@ export function doubleEntryLedgerCommands(): string[] {
           'unmapped', (v_rule.txn_type IS NULL)
         )
       );
+
+      /*
+       * The row is placed, so it is no longer outstanding. Deleted unconditionally rather
+       * than only when v_posted <> 0: a ref conflict means some other call posted it, which
+       * is equally "no longer missing from the journal".
+       */
+      DELETE FROM ledger_skipped_transactions WHERE transaction_id = p_txn_id;
+
+      RETURN v_posted;
     END;
     $$ LANGUAGE plpgsql`,
 
@@ -696,9 +783,44 @@ export function doubleEntryLedgerCommands(): string[] {
     END;
     $$ LANGUAGE plpgsql`,
 
-    `DROP TRIGGER IF EXISTS transactions_post_to_ledger ON transactions`,
-    `CREATE TRIGGER transactions_post_to_ledger
+    /*
+     * `CREATE OR REPLACE TRIGGER` rather than `DROP` + `CREATE`, which is what this was.
+     *
+     * The drop and the create were two separate autocommitted statements on the hottest
+     * table in the schema, run on EVERY boot of EVERY instance. That left a committed window
+     * in which `transactions` had no posting trigger, so any money that moved during it was
+     * never journalled — and nothing recorded that the window happened, because the caller
+     * only logs a throw. Two instances booting concurrently could also interleave as
+     * drop-drop-create-create, where the second create fails with 42710 and aborts the rest
+     * of the command list.
+     *
+     * Replacing atomically closes both. Available since PostgreSQL 14; verified on the
+     * deployment target (15) and on PGlite 0.5.4 (18.3), which is what the suites run.
+     */
+    `CREATE OR REPLACE TRIGGER transactions_post_to_ledger
        AFTER INSERT ON transactions
+       FOR EACH ROW EXECUTE FUNCTION transactions_post_to_ledger_fn()`,
+
+    /*
+     * ── AND AGAIN WHEN THE ROW SETTLES ──────────────────────────────────────
+     *
+     * AFTER INSERT alone was not sufficient, and the hole was not the refund paths — those
+     * all return money by inserting a NEW row, so they post correctly. It was a row inserted
+     * before its money moved: no balance snapshots and a status other than 'completed' hits
+     * the `awaiting_settlement` exit, and with no UPDATE trigger nothing ever revisited it.
+     * The row settled, the wallet moved, and the journal was permanently short.
+     *
+     * Re-posting is safe by construction rather than by care: `ledger_post_pair` is
+     * `ON CONFLICT (ref) DO NOTHING` on the deterministic ref `tx:<id>`, so a row that is
+     * already journalled writes nothing, moves no balance, and returns 0. That is also why
+     * this fires on any UPDATE rather than only on a status transition — cheap when there is
+     * nothing to do, and it cannot double-post.
+     *
+     * Note this does NOT make the journal mutable: a correction to an already-posted row
+     * still requires a new reversing entry, because the original ref is taken.
+     */
+    `CREATE OR REPLACE TRIGGER transactions_post_to_ledger_after_update
+       AFTER UPDATE ON transactions
        FOR EACH ROW EXECUTE FUNCTION transactions_post_to_ledger_fn()`,
   ];
 }
@@ -746,6 +868,20 @@ export function ledgerSeedCommands(): string[] {
 export async function ensureDoubleEntryLedger(): Promise<void> {
   const client = await pool.connect();
   try {
+    /*
+     * A bound on how long any statement here may WAIT for a lock.
+     *
+     * Replacing the trigger on `transactions` needs ACCESS EXCLUSIVE on it, and a DDL request
+     * that is waiting also queues every reader and writer that arrives behind it — so an
+     * unbounded wait during boot turns a routine migration into a ledger-wide stall for as
+     * long as some in-flight statement holds its lock. Failing instead is the better outcome:
+     * the caller already treats this whole migration as non-fatal and retries on next boot,
+     * and until it succeeds the journal is merely absent rather than the product being down.
+     *
+     * Session-level `SET` rather than `SET LOCAL` because these statements run in autocommit;
+     * `SET LOCAL` outside a transaction is a no-op that only warns.
+     */
+    await client.query(`SET lock_timeout = '5s'`);
     for (const cmd of doubleEntryLedgerCommands()) {
       await client.query(cmd);
     }
@@ -753,6 +889,11 @@ export async function ensureDoubleEntryLedger(): Promise<void> {
       await client.query(cmd);
     }
   } finally {
+    /*
+     * Reset before the connection returns to the pool, or every later query on it inherits
+     * the timeout. `RESET` is cheap and a failure here must not mask a migration error.
+     */
+    await client.query(`RESET lock_timeout`).catch(() => {});
     client.release();
   }
 }

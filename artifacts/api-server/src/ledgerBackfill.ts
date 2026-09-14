@@ -63,6 +63,12 @@ export interface BackfillReport {
   unmappedEntries: number;
   unmappedTypes: string[];
   walletsWithResidual: WalletResidual[];
+  /**
+   * Wallets whose derived balance STILL disagrees with the stored one after the opening
+   * entries were posted. This is the backfill's real post-condition: it must be empty, and
+   * a non-empty list is why the transaction is rolled back.
+   */
+  walletsStillDisagreeing: WalletResidual[];
   openingResidualTotalMinor: number;
   trialBalanceMinor: number;
 }
@@ -150,8 +156,20 @@ export async function postOpeningResidual(
   const { rows } = await db.query(
     `
     WITH wallet_acc AS (
+      /*
+       * allow_negative = true, matching the live poster exactly. This argument was false,
+       * and the disagreement was not cosmetic: ledger_account_id returns the existing row
+       * for a code that is already present, so whichever of the two creates the account wins
+       * PERMANENTLY and the poster's true is ignored from then on. The accounts the backfill
+       * creates are precisely those of wallets whose history produced no postable rows — the
+       * ones most likely to drift — and on those, a later posted debit that took the DERIVED
+       * balance below zero made ledger_assert_not_negative raise check_violation INSIDE
+       * the customer's money transaction. A real payment failed because the accounting mirror
+       * had a gap in its own history, which is the one thing the poster's long comment says
+       * must never happen. Reproduced on 2026-09-14; see ledger-adversarial-gaps.test.ts.
+       */
       SELECT ledger_account_id(
-        'liability:wallet:' || $1::text, 'LIABILITY', 'NGN', 'CUSTOMER', $1::text, false
+        'liability:wallet:' || $1::text, 'LIABILITY', 'NGN', 'CUSTOMER', $1::text, true
       ) AS id
     ), equity_acc AS (
       SELECT ledger_account_id(
@@ -234,7 +252,16 @@ export async function runBackfillOn(db: BackfillQueryable): Promise<Omit<Backfil
 
   const unmapped = await unmappedSummary(db);
   const trial = await trialBalanceMinor(db);
-  // Recomputed AFTER the opening entries, so a non-empty list here is a genuine failure.
+  /*
+   * Recomputed AFTER the opening entries, so a non-empty list here is a genuine failure.
+   *
+   * This was computed and then never read — the report returned `residualsBefore` and the
+   * commit gate looked at the trial balance, which is identically zero because
+   * `ledger_post_pair` only ever writes balanced pairs. So the backfill's only guard could
+   * not fail for anything the backfill could actually get wrong. This is the real
+   * post-condition: every wallet the journal now derives must agree with its stored
+   * balance, because that is precisely what the opening entries were posted to achieve.
+   */
   const residualsAfter = await computeWalletResiduals(db);
 
   return {
@@ -244,6 +271,7 @@ export async function runBackfillOn(db: BackfillQueryable): Promise<Omit<Backfil
     unmappedEntries: unmapped.count,
     unmappedTypes: unmapped.types,
     walletsWithResidual: residualsBefore,
+    walletsStillDisagreeing: residualsAfter,
     openingResidualTotalMinor: openingTotal,
     trialBalanceMinor: trial,
   };
@@ -266,6 +294,7 @@ export async function runLedgerBackfill(): Promise<BackfillReport> {
     unmappedEntries: 0,
     unmappedTypes: [],
     walletsWithResidual: [],
+    walletsStillDisagreeing: [],
     openingResidualTotalMinor: 0,
     trialBalanceMinor: 0,
   };
@@ -281,11 +310,35 @@ export async function runLedgerBackfill(): Promise<BackfillReport> {
       return empty;
     }
     const report = await runBackfillOn(client as unknown as BackfillQueryable);
+    /*
+     * TWO gates, because the obvious one cannot fail.
+     *
+     * `trialBalanceMinor !== 0` was the only check here, and it is unfalsifiable: every
+     * write goes through `ledger_post_pair`, which inserts exactly two entries of equal
+     * amount and opposite direction, so the sum is identically zero no matter what the
+     * backfill misclassified, dropped or attributed to the wrong wallet. It is kept because
+     * it costs nothing and would catch an entry written by some future path that bypasses
+     * the primitive — but it is not the post-condition.
+     *
+     * The post-condition is that no wallet's derived balance disagrees with its stored one.
+     * The opening entries exist precisely to close those gaps, so anything still open
+     * afterwards means the replay did not do what it claimed.
+     */
     if (report.trialBalanceMinor !== 0) {
-      // Refusing to commit an unbalanced book is the entire point of the exercise.
       await client.query("ROLLBACK");
       throw new Error(
         `Ledger backfill produced an unbalanced journal (debits - credits = ${report.trialBalanceMinor} kobo) — rolled back.`,
+      );
+    }
+    if (report.walletsStillDisagreeing.length > 0) {
+      await client.query("ROLLBACK");
+      const worst = report.walletsStillDisagreeing
+        .slice(0, 5)
+        .map((r) => `wallet ${r.walletId}: stored ${r.storedMinor} vs derived ${r.derivedMinor} kobo`)
+        .join("; ");
+      throw new Error(
+        `Ledger backfill left ${report.walletsStillDisagreeing.length} wallet(s) whose derived balance ` +
+          `does not equal the stored balance after opening entries were posted — rolled back. ${worst}`,
       );
     }
     await client.query("COMMIT");
