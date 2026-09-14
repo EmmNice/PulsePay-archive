@@ -144,6 +144,13 @@ import { validateDocumentBytes } from "../documentBytes";
 import { scheduleNamePatch } from "../nameChangeSchedule";
 import { applyNameChangeNow, intendedNameFrom, mirrorWalletName } from "../nameChangeApply";
 import {
+  compareTiers,
+  describeTierComparison,
+  recordUpgradeRequest,
+  refreshProviderTier,
+} from "../kyc/providerTier";
+import { derivedKycTier } from "../kyc/derivedTier";
+import {
   checkProviderHoldsName,
   describeProviderNameCheck,
   expectedProviderName,
@@ -353,7 +360,6 @@ import { countOtherActiveAdmins } from "../adminApprovers";
 import { upgradeApprovalStatusConfigured } from "../psb-upgrade-approval";
 import { simulatePsbUpgradeWebhook, SimulationRefused } from "../psbWebhookSimulator";
 import { extractUpgradeStatus } from "../kycUpgradeReconciler";
-import { autocompleteTier2InSandbox } from "../kyc/tier2Sandbox";
 import { buildTier2AddressPatch } from "../kyc/tier2Address";
 import { isValidNigerianPostcode } from "@workspace/kyc-tier2";
 import { classifyUpgradeStatus } from "../webhooks/handleInboundWebhook";
@@ -1663,13 +1669,21 @@ export async function registerRoutes(
       const [user] = await db.select().from(users).where(eq(users.id, userId));
       if (!user) { res.status(404).json({ message: "User not found" }); return; }
 
-      // ── Auto-correct KYC tier mismatch ──────────────────────────────────────
-      // Keeps the tier shown everywhere (profile sheet, limits) in sync with the
-      // verifications the user has actually completed, in case a tier write was missed.
+      /*
+       * ── Auto-correct KYC tier mismatch ──────────────────────────────────────
+       *
+       * A net for a tier write that got missed, and nothing more. It only ever RAISES a tier,
+       * and only when `identity_status` says something actually verified the identity behind
+       * the flag — see kyc/derivedTier.ts.
+       *
+       * That gate is the fix rather than a refinement. This block used to promote on
+       * `ninVerified` alone, so a row marked `SIMULATED` — which exists to record that no
+       * verification happened — was promoted exactly as eagerly as a verified one. And because
+       * it runs on the route a customer hits most, it was also an undo button: a wrongly
+       * granted tier set back to 1 was restored by their next screen load.
+       */
       {
-        let correctedTier = user.kycTier;
-        if (user.bvnVerified && correctedTier < 1) correctedTier = 1;
-        if (user.ninVerified && correctedTier < 2) correctedTier = 2;
+        const correctedTier = derivedKycTier(user as any);
         if (correctedTier !== user.kycTier) {
           await db.update(users).set({ kycTier: correctedTier, updatedAt: new Date() }).where(eq(users.id, userId));
           user.kycTier = correctedTier;
@@ -8132,13 +8146,17 @@ export async function registerRoutes(
 
     if (!user) { res.json({ kycTier: 0, bvnVerified: false, ninVerified: false }); return; }
 
-    // ── Auto-correct tier mismatch ──────────────────────────────────────────
-    // If user has completed BVN (Tier 1) but kycTier is still 0, fix it
-    let correctedTier = user.kycTier;
-    if (user.bvnVerified && correctedTier < 1) correctedTier = 1;
-    // If user has completed NIN (Tier 2) but kycTier is still 1, fix it
-    if (user.ninVerified && correctedTier < 2) correctedTier = 2;
-    // If tier was wrong, persist the correction silently
+    /*
+     * ── Auto-correct tier mismatch ──────────────────────────────────────────
+     *
+     * The same net as `GET /api/auth/user`, through the same helper so the two routes cannot
+     * disagree about what tier a row justifies — they carried duplicate copies of this logic,
+     * and a fix applied to one would have left the other as the way around it.
+     *
+     * Raises only, and only on a verified identity. See kyc/derivedTier.ts for why promoting on
+     * `ninVerified` alone was a promotion path with nothing behind it.
+     */
+    const correctedTier = derivedKycTier(user as any);
     if (correctedTier !== user.kycTier) {
       await db.update(users).set({ kycTier: correctedTier, updatedAt: new Date() }).where(eq(users.id, userId));
       console.log(`[KYC] Auto-corrected tier mismatch for user ${userId}: ${user.kycTier} → ${correctedTier}`);
@@ -8784,6 +8802,19 @@ export async function registerRoutes(
         }); return; }
       }
 
+      /*
+       * Record that we ASKED the provider, and for which tier.
+       *
+       * Written on submission rather than on completion, and not conditional on the outcome,
+       * because the fact worth keeping is that a real request went out. "Requested tier 2 on
+       * the 14th, the bank still reports tier 1" is a complete and actionable sentence.
+       * Without this stamp that row is indistinguishable from a tier nobody ever asked for —
+       * which is exactly how three tier-3 customers went unnoticed.
+       */
+      await recordUpgradeRequest({ accountNumber: upgradeVa.accountNumber, tier: "2" }).catch(
+        (e) => console.error(`[KYC Tier2] could not record the upgrade request:`, e?.message),
+      );
+
       // PENDING — accepted for review. The outcome arrives via the 9PSB
       // account-upgrade webhook (§9b). Tier stays where it is until then.
       if (upgradeResult.status !== "SUCCESS") {
@@ -8803,42 +8834,25 @@ export async function registerRoutes(
         }).where(eq(users.id, userId));
 
         /*
-         * 9PSB's sandbox never decides, so in the sandbox finish it now.
+         * ── Why nothing is granted here any more ──────────────────────────────────
          *
-         * Measured, not assumed: for the account stuck since 25 August, upgrade_status
-         * reported "Pending" for a week while wallet_enquiry still reported tier 1, no
-         * account_upgrade webhook has ever arrived for anyone, and their `approvalStatus`
-         * field was tested with eleven values and does nothing. There is no outcome in
-         * flight to wait for.
+         * This is where Tier 2 used to be completed locally when the provider's queue never
+         * decided: `autocompleteTier2InSandbox` raised the tier and wrote
+         * `identity_status = 'SIMULATED'` to record that nothing had verified it.
          *
-         * Doing it here rather than only in the hourly reconciler is what makes Tier 2
-         * behave like Tier 1 from the customer's side — granted in the same request,
-         * rather than after a wait of up to an hour for a pass that has nothing new to
-         * learn. The reconciler still covers anything already pending.
+         * That has been removed. The reasoning behind it was sound about the provider — their
+         * upgrade queue does accept a request and then sit on it indefinitely, which is
+         * measured and escalated — but the conclusion was wrong. A tier is a statement that an
+         * identity was verified to a given standard, and granting one because the verifier is
+         * unresponsive makes the platform the verifier. In production it left two customers
+         * holding tier 2 that no provider had ever checked, and because nothing compared our
+         * tier against the bank's, nobody knew.
          *
-         * Refused outright against a live 9PSB host, whatever NODE_ENV says.
+         * The honest outcome when the provider has not decided is that the request is pending.
+         * The customer keeps tier 1 limits, the request is recorded above so it is provably in
+         * the provider's queue, and the reconciler keeps polling. If the provider never
+         * answers, that is an escalation with them — not a gap for us to fill on their behalf.
          */
-        const autocompleted = await autocompleteTier2InSandbox({
-          userId,
-          accountNumber: upgradeVa.accountNumber,
-          tag: "[KYC Tier2]",
-          trigger: "submit",
-        });
-        if (autocompleted) {
-          const [fresh] = await db
-            .select({ kycTier: users.kycTier })
-            .from(users)
-            .where(eq(users.id, userId));
-          { res.json({
-            message: "Tier 2 verification complete.",
-            status: "APPROVED",
-            kycTier: fresh?.kycTier ?? 2,
-            // Named plainly so a sandbox grant is never mistaken for a real 9PSB review,
-            // by a person reading a response or by a test asserting on one.
-            simulated: true,
-          }); return; }
-        }
-
         { res.status(202).json({
           message:
             upgradeResult.message ||
@@ -9298,6 +9312,18 @@ export async function registerRoutes(
        * needs the CUSTOMER chased, and identityPending needs 9PSB chased. Merging
        * them would put items in a review queue that cannot be reviewed here.
        */
+      /*
+       * Joined to the wallet so every row carries what the BANK says about its tier.
+       *
+       * From the stored mirror, not a live call: this is a list endpoint and one provider
+       * request per applicant would make the queue slow and fail whenever the provider is
+       * unwell. `POST /api/admin/users/:userId/provider-tier/refresh` is the live read, per
+       * customer, when a reviewer wants it.
+       *
+       * Left-joined and scoped to the current provider, so an applicant with no wallet — or with
+       * only a retired legacy row — still appears rather than being dropped from the queue by
+       * the join.
+       */
       const rows = await db.select({
         id: users.id,
         email: users.email,
@@ -9310,21 +9336,62 @@ export async function registerRoutes(
         address: users.address,
         createdAt: users.createdAt,
         updatedAt: users.updatedAt,
-      }).from(users).where(
-        or(
-          inArray(users.kycStatus, ["PENDING_REVIEW", "AWAITING_DOCUMENT"]),
-          eq(users.identityStatus, "PENDING"),
-        ),
-      );
+        accountNumber: virtualAccounts.accountNumber,
+        providerTierRaw: virtualAccounts.providerTier,
+        providerTierCheckedAt: virtualAccounts.providerTierCheckedAt,
+        providerUpgradeRequestedTier: virtualAccounts.providerUpgradeRequestedTier,
+        providerUpgradeRequestedAt: virtualAccounts.providerUpgradeRequestedAt,
+      }).from(users)
+        .leftJoin(
+          virtualAccounts,
+          and(
+            eq(virtualAccounts.userId, users.id),
+            eq(virtualAccounts.provider, VIRTUAL_ACCOUNT_PROVIDER_PSB),
+          ),
+        )
+        .where(
+          or(
+            inArray(users.kycStatus, ["PENDING_REVIEW", "AWAITING_DOCUMENT"]),
+            eq(users.identityStatus, "PENDING"),
+          ),
+        );
 
-      const withWait = rows.map((r) => ({
-        ...r,
-        // How long this applicant has been stuck, so the oldest can be worked
-        // first instead of the queue being an undifferentiated list.
-        waitingDays: r.updatedAt
-          ? Math.floor((Date.now() - new Date(r.updatedAt).getTime()) / (24 * 60 * 60 * 1000))
-          : null,
-      }));
+      const withWait = rows.map((r) => {
+        /*
+         * Our tier beside the bank's, on every row.
+         *
+         * The reviewer approving a tier 3 is the person who most needs to know that the bank has
+         * the wallet on tier 1 — because approving here raises OUR limits and does not move
+         * theirs, and the bank's caps are what apply to money in the account.
+         */
+        const tier = compareTiers({
+          ourTier: r.kycTier,
+          providerRaw: r.providerTierRaw,
+          checkedAt: r.providerTierCheckedAt,
+        });
+        return {
+          ...r,
+          // How long this applicant has been stuck, so the oldest can be worked
+          // first instead of the queue being an undifferentiated list.
+          waitingDays: r.updatedAt
+            ? Math.floor((Date.now() - new Date(r.updatedAt).getTime()) / (24 * 60 * 60 * 1000))
+            : null,
+          providerTier: {
+            state: tier.state,
+            tier: tier.providerTier,
+            raw: tier.providerRaw,
+            checkedAt: tier.checkedAt,
+            detail: describeTierComparison(tier),
+            /*
+             * Whether a real upgrade request was ever submitted for this customer, and for what.
+             * Null here is the state every tier-3 customer was in: nobody had ever asked the
+             * provider, and no field on the customer could reveal it.
+             */
+            requestedTier: r.providerUpgradeRequestedTier,
+            requestedAt: r.providerUpgradeRequestedAt,
+          },
+        };
+      });
 
       const pendingReview = withWait.filter((r) => r.kycStatus === "PENDING_REVIEW");
       const awaitingDocument = withWait.filter((r) => r.kycStatus === "AWAITING_DOCUMENT");
@@ -9398,6 +9465,41 @@ export async function registerRoutes(
       }
 
       if (action === "APPROVE") {
+        /*
+         * ── What this approval does and does not do ────────────────────────────────
+         *
+         * It raises PulsePay's OWN tier, and therefore our limits. It does NOT move the tier at
+         * the bank, and the bank's caps are what apply to money in the account.
+         *
+         * That was true before and completely invisible: no code path has ever sent
+         * `wallet_upgrade` with `tier: "3"`, so for every tier-3 customer in production the bank
+         * had never been asked and still reported tier 1. Nothing compared the two, so nothing
+         * said so.
+         *
+         * It cannot be fixed by calling the provider from here. Their tier-3 request requires the
+         * full mandatory document set — customer photo, both sides of the ID, signature, utility
+         * bill — plus the proof of address. Only the proof of address is retained: the rest arrive
+         * from the client during the Tier 2 submission and are never stored, so there is nothing
+         * here to assemble a payload from. Manufacturing substitutes would be the same dishonesty
+         * this change removes.
+         *
+         * So the provider's tier is READ and recorded instead, and the gap is stated plainly in
+         * the audit entry and the response. An operator approving this can see exactly what they
+         * are and are not granting.
+         */
+        let providerComparison: Awaited<ReturnType<typeof refreshProviderTier>> | null = null;
+        const approvalVa = await storage.getVirtualAccount(userId);
+        if (approvalVa?.accountNumber && isCurrentProviderAccount(approvalVa)) {
+          providerComparison = await refreshProviderTier(
+            { accountNumber: approvalVa.accountNumber, ourTier: 3, db },
+            async (accountNumber) => {
+              const live = await PaymentService.getVirtualAccount(accountNumber);
+              const raw = (live.meta as any)?.tier;
+              return raw === undefined || raw === null ? null : String(raw);
+            },
+          );
+        }
+
         await db.update(users).set({
           kycTier: 3,
           kycStatus: "APPROVED",
@@ -9406,7 +9508,17 @@ export async function registerRoutes(
           kycRejectionReason: null,
           updatedAt: new Date(),
         }).where(eq(users.id, userId));
-        await auditLog(req, "KYC_TIER3_APPROVE", "user", userId, { reviewedBy: adminId });
+        await auditLog(req, "KYC_TIER3_APPROVE", "user", userId, {
+          reviewedBy: adminId,
+          /*
+           * Recorded on the approval itself, because "what did the bank hold when this was
+           * granted" is the question a compliance review asks, and it is unanswerable later once
+           * the mirror has been refreshed again.
+           */
+          providerTier: providerComparison?.providerTier ?? null,
+          providerTierState: providerComparison?.state ?? "unchecked",
+          providerLimitsUnchanged: true,
+        });
         console.log(`[KYC] Admin ${adminId} approved Tier 3 for user ${userId}`);
         // Send approval email (non-blocking)
         if (user.email) {
@@ -9426,7 +9538,27 @@ export async function registerRoutes(
           reason: "tier3_address_approved",
         }).catch(() => {});
 
-        res.json({ success: true, message: "KYC approved — user upgraded to Tier 3", kycTier: 3 });
+        /*
+         * The response says what moved and what did not. "Upgraded to Tier 3" on its own reads as
+         * though the account is now a tier 3 account everywhere, which is not what happened.
+         */
+        res.json({
+          success: true,
+          message: "KYC approved — user upgraded to Tier 3",
+          kycTier: 3,
+          providerTier: {
+            state: providerComparison?.state ?? "unchecked",
+            tier: providerComparison?.providerTier ?? null,
+            detail: providerComparison
+              ? describeTierComparison(providerComparison)
+              : "The bank's tier for this wallet could not be read, so it is not known whether it matches.",
+            /*
+             * Stated explicitly rather than left to be inferred from the tier numbers, because
+             * the reviewer's mental model is "I just upgraded this customer".
+             */
+            limitsUnchangedAtBank: true,
+          },
+        });
       } else {
         if (!reason) { res.status(400).json({ message: "Rejection reason is required" }); return; }
         await db.update(users).set({
@@ -10797,6 +10929,87 @@ export async function registerRoutes(
           ...result,
         });
       } catch (e: any) { internalError(res, e, "Could not refresh the wallet name"); }
+    },
+  );
+
+  /**
+   * POST /api/admin/users/:userId/provider-tier/refresh — read the bank's tier, live.
+   *
+   * ## Why this is needed
+   *
+   * `users.kyc_tier` is the tier PulsePay grants; the provider's tier is what the bank has
+   * actually verified. They are set by different parties, and in production they had diverged for
+   * every customer above tier 1 — three on tier 3 that no `wallet_upgrade` call had ever been made
+   * for, two on a locally granted tier 2 — while the bank reported tier 1 for all of them.
+   *
+   * `wallet_enquiry` had been returning the real answer on every call the whole time. It was
+   * parsed, put in a DTO field, and dropped. Nothing compared it, so nothing reported it.
+   *
+   * ## Why it cannot change a tier
+   *
+   * It writes the mirror and nothing else. A reconciler that also promoted customers would be a
+   * second promotion path to keep correct, and an automatic demotion would let one bad provider
+   * response strip a customer's limits. So this records what the bank says and describes the gap;
+   * acting on the gap is a decision for a person with the evidence in front of them.
+   */
+  app.post(
+    "/api/admin/users/:userId/provider-tier/refresh",
+    isAdminMiddleware,
+    isComplianceAdminMiddleware,
+    async (req: any, res) => {
+      try {
+        const userId = String(req.params.userId ?? "");
+        if (!userId) { res.status(400).json({ message: "A customer id is required" }); return; }
+
+        const [customer] = await db
+          .select({ kycTier: users.kycTier })
+          .from(users)
+          .where(eq(users.id, userId));
+        if (!customer) { res.status(404).json({ message: "Customer not found" }); return; }
+
+        const stored = await storage.getVirtualAccount(userId);
+        if (!stored?.accountNumber || !isCurrentProviderAccount(stored)) {
+          res.status(404).json({
+            code: "NO_PSB_WALLET",
+            message: "This customer has no wallet with the current provider, so there is no tier to read.",
+          });
+          return;
+        }
+
+        const comparison = await refreshProviderTier(
+          { accountNumber: stored.accountNumber, ourTier: customer.kycTier, db },
+          async (accountNumber) => {
+            const live = await PaymentService.getVirtualAccount(accountNumber);
+            // The provider reports the tier in the DTO's `meta`, verbatim.
+            const raw = (live.meta as any)?.tier;
+            return raw === undefined || raw === null ? null : String(raw);
+          },
+        );
+
+        /*
+         * Audited, and audited as a READ. It changes no customer-facing state, but "who checked
+         * this customer's tier against the bank, and what did the bank say" is exactly the
+         * question a compliance review asks afterwards.
+         */
+        await auditLog(req, "PROVIDER_TIER_REFRESH", "user", userId, {
+          accountNumber: stored.accountNumber,
+          ourTier: comparison.ourTier,
+          providerTier: comparison.providerTier,
+          providerRaw: comparison.providerRaw,
+          state: comparison.state,
+        });
+
+        res.json({
+          success: true,
+          accountNumber: stored.accountNumber,
+          ourTier: comparison.ourTier,
+          providerTier: comparison.providerTier,
+          providerRaw: comparison.providerRaw,
+          state: comparison.state,
+          checkedAt: comparison.checkedAt,
+          detail: describeTierComparison(comparison),
+        });
+      } catch (e: any) { internalError(res, e, "Could not read the provider's tier"); }
     },
   );
 

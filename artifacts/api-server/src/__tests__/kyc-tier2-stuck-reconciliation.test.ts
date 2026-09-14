@@ -384,8 +384,12 @@ beforeAll(async () => {
     );
     CREATE TABLE virtual_accounts (
       account_number text PRIMARY KEY,
-      user_id text
-    );
+      user_id text,
+      provider_tier text,
+      provider_tier_checked_at timestamp,
+      provider_upgrade_requested_tier text,
+      provider_upgrade_requested_at timestamp
+);
   `);
 });
 

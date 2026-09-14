@@ -1117,10 +1117,34 @@ function KycReviewPanel({ pendingKyc, onRefresh, isSuperAdmin }: { pendingKyc: a
     } finally { setLoadingDoc(false); }
   };
 
+  /*
+   * The bank's tier, re-read live on request.
+   *
+   * The queue already carries a stored mirror of it, so the reviewer sees the comparison without
+   * waiting on the provider. This is for when they want to confirm it right now — typically just
+   * before approving.
+   */
+  const [tierInfo, setTierInfo] = React.useState<any | null>(null);
+  const [checkingTier, setCheckingTier] = React.useState(false);
+
+  const recheckProviderTier = async (userId: string) => {
+    setCheckingTier(true);
+    try {
+      const r = await apiRequest("POST", `/api/admin/users/${userId}/provider-tier/refresh`);
+      const d = await r.json();
+      if (!r.ok) throw new Error(d.message || "Could not read the tier");
+      setTierInfo(d);
+      onRefresh();
+    } catch (e: any) {
+      toast({ title: "Could not re-check", description: e.message, variant: "destructive" });
+    } finally { setCheckingTier(false); }
+  };
+
   const handleSelect = (u: any) => {
     setSelected(u);
     setRejectReason("");
     setDocUrl(null);
+    setTierInfo(null);
     if (u.kycDocPath) loadDoc(u.id);
   };
 
@@ -1139,10 +1163,20 @@ function KycReviewPanel({ pendingKyc, onRefresh, isSuperAdmin }: { pendingKyc: a
       });
       const d = await r.json();
       if (!r.ok) throw new Error(d.message);
+      /*
+       * On approval, say what did NOT change as well as what did. "Upgraded to Tier 3" alone reads
+       * as though the account is a tier 3 account everywhere — but this raises OUR limits only,
+       * and the bank's caps are what apply to money in the account.
+       */
+      const bank = d?.providerTier;
       toast({
-        title: action === "APPROVE" ? "✅ KYC Approved" : "❌ KYC Rejected",
+        title: action === "APPROVE" ? "✅ Tier 3 approved here" : "❌ KYC Rejected",
         description: action === "APPROVE"
-          ? `${selected.firstName || selected.email} upgraded to Tier 3`
+          ? `${selected.firstName || selected.email} is now Tier 3 on PulsePay. ${
+              bank?.tier != null
+                ? `The bank still has this wallet on Tier ${bank.tier}, so their limits have not changed.`
+                : "The bank's tier for this wallet could not be read."
+            }`
           : `Rejection sent to ${selected.firstName || selected.email}`,
       });
       setSelected(null);
@@ -1247,6 +1281,68 @@ function KycReviewPanel({ pendingKyc, onRefresh, isSuperAdmin }: { pendingKyc: a
                       </div>
                     ))}
                   </div>
+
+                  {/*
+                    ── What the bank has this wallet on ──────────────────────────────
+                    Approving here raises OUR limits. It does not move the bank's, and the bank's
+                    caps are what apply to money in the account — so a reviewer needs to see the
+                    two tiers side by side before deciding, not infer that they agree.
+
+                    `detail` and the state both come from the server so this screen and the
+                    compliance record cannot describe the same gap differently.
+                  */}
+                  {(() => {
+                    const t = tierInfo ?? selected.providerTier;
+                    if (!t) return null;
+                    const state = t.state;
+                    const bad = state === "ahead" || state === "unreadable";
+                    const providerTier = tierInfo ? tierInfo.providerTier : t.tier;
+                    return (
+                      <div
+                        className={`rounded-xl p-3 border text-xs ${
+                          bad
+                            ? "bg-amber-50 dark:bg-amber-900/20 border-amber-200 dark:border-amber-800"
+                            : "bg-muted/40 border-border/50"
+                        }`}
+                        data-testid={`kyc-provider-tier-${selected.id}`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <p className="font-bold uppercase tracking-wide text-micro text-muted-foreground">
+                            Tier at the bank
+                          </p>
+                          <button
+                            type="button"
+                            disabled={checkingTier}
+                            onClick={() => void recheckProviderTier(selected.id)}
+                            className="text-micro font-semibold text-primary inline-flex items-center gap-1 hover:underline disabled:opacity-50"
+                            data-testid={`btn-recheck-tier-${selected.id}`}
+                          >
+                            <RefreshCw className={`w-3 h-3 ${checkingTier ? "animate-spin" : ""}`} />
+                            Re-check
+                          </button>
+                        </div>
+                        <p className="mt-1 font-semibold">
+                          Bank: {providerTier != null ? `Tier ${providerTier}` : "not read"} · Here: Tier{" "}
+                          {selected.kycTier}
+                        </p>
+                        <p className="mt-1 text-muted-foreground">{t.detail}</p>
+                        {/*
+                          Whether a real upgrade request was ever submitted. Null is the state every
+                          tier-3 customer was in: nobody had asked the bank, and nothing on the
+                          customer's record could reveal it.
+                        */}
+                        {!tierInfo && (
+                          <p className="mt-1 text-muted-foreground">
+                            {t.requestedTier
+                              ? `Upgrade to tier ${t.requestedTier} requested${
+                                  t.requestedAt ? ` on ${formatDate(t.requestedAt, "d MMM yyyy")}` : ""
+                                }.`
+                              : "No upgrade has ever been requested from the bank for this wallet."}
+                          </p>
+                        )}
+                      </div>
+                    );
+                  })()}
 
                   {/* Document viewer */}
                   <div className="space-y-2">

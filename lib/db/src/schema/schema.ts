@@ -400,6 +400,31 @@ export const virtualAccounts = pgTable("virtual_accounts", {
    * `migrate_virtual_account_provider.ts` backfills existing rows.
    */
   provider: text("provider").notNull().default("legacy"),
+  /**
+   * The KYC tier the PROVIDER reports for this wallet, mirrored from `wallet_enquiry`.
+   *
+   * Distinct from `users.kyc_tier`, which is the tier PulsePay grants. Those are set by
+   * different parties and they had silently diverged for every customer above tier 1: three
+   * customers held tier 3 that no `wallet_upgrade` call had ever been made for, and two held a
+   * locally granted tier 2, while 9PSB reported tier 1 for all of them.
+   *
+   * Stored as text because that is what 9PSB return (`"1"`), and because their upgrade webhook
+   * already uses a different vocabulary (`"tier2"`). Kept verbatim so this stays a mirror
+   * rather than an interpretation — the comparison happens in code, where it is tested.
+   *
+   * NULL means nobody has asked yet; `provider_tier_checked_at` is what tells the two apart.
+   */
+  providerTier: text("provider_tier"),
+  providerTierCheckedAt: timestamp("provider_tier_checked_at"),
+  /**
+   * Evidence that a real upgrade request was submitted to the provider, and for which tier.
+   *
+   * This is the only thing that distinguishes "we asked and they have not answered" from
+   * "nobody ever asked" — which was the true state of every tier-3 customer, and which
+   * `users.kyc_tier` could not reveal.
+   */
+  providerUpgradeRequestedTier: text("provider_upgrade_requested_tier"),
+  providerUpgradeRequestedAt: timestamp("provider_upgrade_requested_at"),
   // All accounts JSON (for showing all bank options)
   //
   // Monnify-era semantics: it held the several collection banks that one reference
