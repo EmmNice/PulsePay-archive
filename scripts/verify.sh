@@ -144,22 +144,31 @@ pnpm -r --if-present run test || fail "tests"
 #     exactly 1 credit; a failed ledger insert rolls the debit back entirely.
 #   · ledger-journal-concurrency.db.test.ts — 8 cases. The deferred balance constraint under
 #     concurrency, concurrent backfills, mid-transaction rollback.
+#   · vas-cutover-concurrency.db.test.ts   — 4 cases. ONE opening position when 20 replicas race
+#     to capture it. A doubled opening position is uniquely unrecoverable by observation: it
+#     debits asset:vas_prepaid and credits equity:opening_balance twice, so the journal stays
+#     BALANCED and no provider statement exists to contradict it. Removing the guards makes this
+#     pin twenty of them.
 #
 # It SKIPS LOUDLY rather than passing when no throwaway PostgreSQL is reachable. A gate that
 # reports success for work it did not do is worse than no gate: it is the thing that made the
 # original problem invisible. Set LEDGER_TEST_DATABASE_URL to a disposable database, or run
 # `artifacts/api-server/scripts/run-ledger-adversarial.sh`, which starts its own container.
-step "Ledger invariant under real concurrency (44 assertions + 13 cases)"
+step "Ledger + float invariants under real concurrency (44 assertions + 17 cases)"
 if [ -n "${LEDGER_TEST_DATABASE_URL:-}" ]; then
   ( cd artifacts/api-server && node scripts/ledger-adversarial.cjs ) \
     || fail "ledger adversarial harness: the overspend invariant does NOT hold under concurrency"
   ( cd artifacts/api-server \
       && pnpm exec vitest run src/__tests__/ledger-journal-concurrency.db.test.ts ) \
     || fail "ledger journal concurrency suite"
+  ( cd artifacts/api-server \
+      && pnpm exec vitest run src/__tests__/vas-cutover-concurrency.db.test.ts ) \
+    || fail "VAS float cutover concurrency suite: the opening position is NOT unique under a race"
 else
   printf '\033[1;33m  ⚠ SKIPPED — no LEDGER_TEST_DATABASE_URL set.\033[0m\n' >&2
-  printf '  The overspend invariant is therefore NOT proven under concurrency by this run.\n' >&2
-  printf '  Gate 3 covered it on PGlite, which is a single connection and cannot race.\n' >&2
+  printf '  The overspend invariant is therefore NOT proven under concurrency by this run,\n' >&2
+  printf '  and neither is the uniqueness of the VAS float opening position under a race.\n' >&2
+  printf '  Gate 3 covered both on PGlite, which is a single connection and cannot race.\n' >&2
   printf '  To prove it:  LEDGER_TEST_DATABASE_URL=postgres://user@host:5432/throwaway pnpm run verify\n' >&2
   printf '  or:           artifacts/api-server/scripts/run-ledger-adversarial.sh\n\n' >&2
   LEDGER_SKIPPED=1

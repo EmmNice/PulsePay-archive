@@ -39,6 +39,7 @@ import { sql } from "drizzle-orm";
 
 import { db } from "../db";
 import { BILL_PROVIDER_COST_TYPE, PROVIDER_REPORTED_COST_PROVIDER } from "../billProviderCost";
+import { cutoverPosture, type EvidenceEnvironment } from "./providerCutover";
 
 /** VAS transaction types that draw down a prepaid provider float. */
 export const VAS_VEND_TYPES = ["airtime", "data", "cable", "electricity", "subscription"] as const;
@@ -83,9 +84,63 @@ export interface VasVendRow {
 
 export interface VasReconciliation {
   provider: string;
+  /**
+   * Which system's money this report describes. Every figure below is scoped to it.
+   *
+   * This is not decoration. A deployment that spent its validation period against
+   * `sandbox.vtpass.com` has sandbox snapshots and sandbox top-ups stored, and anchoring a production
+   * reconciliation on those would be the exact substitution of test data for financial evidence that
+   * the environment columns exist to prevent.
+   */
+  environment: EvidenceEnvironment;
   /** The authoritative figure, as VTpass reported it. Null when no snapshot has been taken. */
   providerBalanceMinor: number | null;
   providerBalanceTakenAt: string | null;
+  /**
+   * Rows belonging to a DIFFERENT environment than this report. Reported, never netted off.
+   *
+   * The journal has no environment dimension — a sandbox top-up debited `asset:vas_prepaid` exactly as
+   * a production one would — so when this is non-zero the journal genuinely contains money from
+   * another system and the disagreement below is that mix, not a lost entry. Saying so is the only
+   * honest option: silently including the foreign rows would balance the books with test data, and
+   * silently excluding them would report a phantom gap with no explanation.
+   */
+  foreignEnvironmentTopupMinor: number;
+  foreignEnvironmentTopupCount: number;
+  /** Whether an opening position has been pinned for THIS environment, and what it is. */
+  openingPositionPinned: boolean;
+  /**
+   * A float increase between two authoritative snapshots that no attested top-up explains.
+   *
+   * ## Why this is detected and NOT closed
+   *
+   * VTpass exposes four endpoints — balance, merchant-verify, pay and requery — and none of them is a
+   * statement. So there is no provider record of money arriving in the float, and top-up recording
+   * cannot be fully automated the way drawdown can: a vend reply carries its own cost, but a bank
+   * transfer into the float is invisible to every call we can make.
+   *
+   * What IS available is the balance going UP. Two authoritative snapshots bracket a window, and if the
+   * balance rose by more than the top-ups attested for that window, money arrived that nobody recorded.
+   * The amount is known; its PROVENANCE is not.
+   *
+   * That distinction is why this is a finding and not an entry. Creating a top-up row from the delta
+   * would fabricate the attestation the row exists to carry — it would name no bank reference, no
+   * sender and no accountable person, while looking identical to a real one. Worse, it would silently
+   * absorb any OTHER cause of an increase: a provider credit, a reversal, a mis-posted transfer from
+   * another merchant. So the delta is reported, a person supplies the reference, and the amount they
+   * attest to is what enters the books.
+   *
+   * Null when fewer than two authoritative snapshots exist, or when the balance did not rise.
+   */
+  unattestedIncrease: {
+    minor: number;
+    fromBalanceMinor: number;
+    toBalanceMinor: number;
+    fromTakenAt: string;
+    toTakenAt: string;
+    /** Top-ups attested with `occurred_at` inside the window, which is what the rise is netted against. */
+    attestedInWindowMinor: number;
+  } | null;
   /** The journal's position for the prepaid float. */
   journalPrepaidMinor: number;
   /** Sum of provider-reported drawdowns we have recorded, for matched vends. */
@@ -134,7 +189,15 @@ export type VasReconciliationStatus =
   | "EXCEPTIONS_FOUND"
   /** The journal disagrees with the provider-reported drawdown it should equal. */
   | "JOURNAL_DISAGREES"
-  /** No provider balance snapshot exists, so there is no authoritative anchor at all. */
+  /**
+   * The journal contains float movement from a DIFFERENT environment than this deployment.
+   *
+   * Reported ahead of a plain journal disagreement because the cause and the remedy are different: the
+   * numbers are not lost, they belong to another system, and no amount of recording production
+   * evidence will reconcile them. A person decides whether the foreign entries should be reversed.
+   */
+  | "ENVIRONMENT_MIX"
+  /** No provider balance snapshot exists FOR THIS ENVIRONMENT, so there is no authoritative anchor. */
   | "NO_PROVIDER_ANCHOR";
 
 const EMPTY_COUNTS: Record<VasVendClass, number> = {
@@ -172,8 +235,18 @@ interface Queryable {
   query(text: string, params?: unknown[]): Promise<{ rows: any[] }>;
 }
 
-/** Runs against the live pool by default; a connection can be injected for tests. */
-export async function reconcileVtpassPrepaid(dbq?: Queryable): Promise<VasReconciliation> {
+/**
+ * Runs against the live pool by default; a connection can be injected for tests.
+ *
+ * `environment` defaults to the deployment's resolved cutover posture, which is what makes a
+ * production reconciliation anchor on production evidence without any call site remembering to ask.
+ * It is injectable so a test can assert both sides of the scoping rather than only the one this
+ * process happens to be in.
+ */
+export async function reconcileVtpassPrepaid(
+  dbq?: Queryable,
+  environment?: EvidenceEnvironment,
+): Promise<VasReconciliation> {
   const q: Queryable =
     dbq ??
     ({
@@ -182,6 +255,18 @@ export async function reconcileVtpassPrepaid(dbq?: Queryable): Promise<VasReconc
         return { rows: (r?.rows ?? r) as any[] };
       },
     } as Queryable);
+
+  /*
+   * The environment is interpolated into the SQL below, so it is validated against the closed set
+   * rather than trusted from the type. TypeScript does not survive a JavaScript caller, and this
+   * function is reachable from an admin route — an unchecked string reaching a money query is not a
+   * risk worth carrying for the sake of one comparison.
+   */
+  const requested = environment ?? cutoverPosture(PROVIDER_REPORTED_COST_PROVIDER).effective;
+  const env: EvidenceEnvironment =
+    requested === "live" || requested === "sandbox" || requested === "unknown"
+      ? requested
+      : "unknown";
 
   const typeList = VAS_VEND_TYPES.map((t) => `'${t}'`).join(",");
 
@@ -289,11 +374,25 @@ export async function reconcileVtpassPrepaid(dbq?: Queryable): Promise<VasReconc
    * stays separate for the life of the account: one is a bank transfer somebody made, the other is a
    * declaration of what the float already held, and reporting them as one figure would misstate both.
    */
+  /*
+   * Scoped to THIS environment, and the rows belonging to other environments counted separately.
+   *
+   * The `CASE` split is what keeps the two apart: `environment = env` feeds the reconciliation, and
+   * everything else feeds `foreign_*`, which is reported and never netted off. An unscoped SUM here
+   * would let a sandbox validation period's top-ups balance a production float.
+   */
   const topups = await q
     .query(
-      `SELECT COALESCE(SUM(CASE WHEN source <> 'OPENING_POSITION' THEN amount_minor END), 0)::bigint AS topup_minor,
-              COALESCE(SUM(CASE WHEN source =  'OPENING_POSITION' THEN amount_minor END), 0)::bigint AS opening_minor,
-              count(*)::int AS n
+      `SELECT COALESCE(SUM(CASE WHEN environment = '${env}' AND source <> 'OPENING_POSITION'
+                                THEN amount_minor END), 0)::bigint AS topup_minor,
+              COALESCE(SUM(CASE WHEN environment = '${env}' AND source =  'OPENING_POSITION'
+                                THEN amount_minor END), 0)::bigint AS opening_minor,
+              COALESCE(SUM(CASE WHEN environment = '${env}' THEN 1 ELSE 0 END), 0)::int AS n,
+              COALESCE(SUM(CASE WHEN environment = '${env}' AND source = 'OPENING_POSITION'
+                                THEN 1 ELSE 0 END), 0)::int AS opening_rows,
+              COALESCE(SUM(CASE WHEN environment <> '${env}' THEN amount_minor END), 0)::bigint
+                AS foreign_minor,
+              COALESCE(SUM(CASE WHEN environment <> '${env}' THEN 1 ELSE 0 END), 0)::int AS foreign_rows
          FROM vas_provider_topup
         WHERE provider = '${PROVIDER_REPORTED_COST_PROVIDER}'`,
     )
@@ -301,23 +400,118 @@ export async function reconcileVtpassPrepaid(dbq?: Queryable): Promise<VasReconc
   const recordedTopupMinor = Number(topups.rows[0]?.topup_minor ?? 0);
   const openingPositionMinor = Number(topups.rows[0]?.opening_minor ?? 0);
   const topupCount = Number(topups.rows[0]?.n ?? 0);
+  const openingPositionPinned = Number(topups.rows[0]?.opening_rows ?? 0) > 0;
+  const foreignEnvironmentTopupMinor = Number(topups.rows[0]?.foreign_minor ?? 0);
+  const foreignEnvironmentTopupCount = Number(topups.rows[0]?.foreign_rows ?? 0);
 
-  // The authoritative anchor, if one has been taken.
+  /*
+   * The authoritative anchor for THIS environment, if one has been taken.
+   *
+   * `id DESC` as the tiebreaker, not decoration: two snapshots taken in the same transaction share a
+   * `now()`, so ordering by the timestamp alone picks between them arbitrarily. The anchor for a money
+   * reconciliation must not be a coin flip.
+   *
+   * The environment filter is the load-bearing part. Without it the most recent snapshot wins
+   * regardless of which host produced it, so a single sandbox sweep after a production cutover would
+   * silently re-anchor the whole reconciliation on test data.
+   */
   const snap = await q.query(
-    /*
-     * `id DESC` as the tiebreaker, not decoration: two snapshots taken in the same transaction share
-     * a `now()`, so ordering by the timestamp alone picks between them arbitrarily. The anchor for a
-     * money reconciliation must not be a coin flip.
-     */
     `SELECT balance_minor::bigint AS m, taken_at
        FROM vas_provider_balance_snapshot
       WHERE provider = '${PROVIDER_REPORTED_COST_PROVIDER}'
+        AND environment = '${env}'
       ORDER BY taken_at DESC, id DESC LIMIT 1`,
   ).catch(() => ({ rows: [] as any[] }));
   const providerBalanceMinor = snap.rows[0] ? Number(snap.rows[0].m) : null;
   const providerBalanceTakenAt = snap.rows[0]?.taken_at
     ? new Date(snap.rows[0].taken_at).toISOString()
     : null;
+
+  /*
+   * ── UNATTESTED FLOAT INCREASE ────────────────────────────────────────────────────────────────
+   *
+   * The two most recent authoritative snapshots bracket a window, and inside that window the float's
+   * movement is fully predictable from evidence we hold:
+   *
+   *     expected_to = from − VTpass-reported drawdown + attested top-ups
+   *
+   * Anything left over is money that moved without evidence. This is the closest thing to automatic
+   * top-up detection that VTpass makes possible: it has no statement endpoint, so a bank transfer into
+   * the float is invisible to every call available — but the BALANCE RISING is not.
+   *
+   * Two details that decide whether the figure means anything:
+   *
+   *   · Only VTpass drawdown counts. `asset:vas_prepaid` is also credited for 9PSB vends, but those do
+   *     not touch the VTpass balance at all, so including them would predict a fall that never
+   *     happened and manufacture an "unattested increase" out of ordinary 9PSB volume.
+   *   · Top-ups are matched on `occurred_at`, not `recorded_at`. A transfer entered days later belongs
+   *     to the window the money moved in, which is exactly the window somebody is trying to explain.
+   */
+  const window = await q
+    .query(
+      `WITH snaps AS (
+         SELECT balance_minor, taken_at,
+                ROW_NUMBER() OVER (ORDER BY taken_at DESC, id DESC) AS rn
+           FROM vas_provider_balance_snapshot
+          WHERE provider = '${PROVIDER_REPORTED_COST_PROVIDER}'
+            AND environment = '${env}'
+       ),
+       bounds AS (
+         SELECT (SELECT balance_minor FROM snaps WHERE rn = 2) AS from_minor,
+                (SELECT taken_at      FROM snaps WHERE rn = 2) AS from_at,
+                (SELECT balance_minor FROM snaps WHERE rn = 1) AS to_minor,
+                (SELECT taken_at      FROM snaps WHERE rn = 1) AS to_at
+       )
+       SELECT b.from_minor, b.from_at, b.to_minor, b.to_at,
+              COALESCE((
+                SELECT ROUND(SUM(COALESCE(p.wholesale_cost, 0)) * 100)::bigint
+                  FROM platform_revenue p
+                  JOIN transactions t ON t.id::text = p.reference_id
+                 WHERE p.type = '${BILL_PROVIDER_COST_TYPE}'
+                   AND t.bill_provider = '${PROVIDER_REPORTED_COST_PROVIDER}'
+                   AND p.created_at >  b.from_at
+                   AND p.created_at <= b.to_at
+              ), 0)::bigint AS drawdown_minor,
+              COALESCE((
+                SELECT SUM(amount_minor)
+                  FROM vas_provider_topup
+                 WHERE provider = '${PROVIDER_REPORTED_COST_PROVIDER}'
+                   AND environment = '${env}'
+                   AND source <> 'OPENING_POSITION'
+                   AND occurred_at >  b.from_at
+                   AND occurred_at <= b.to_at
+              ), 0)::bigint AS attested_minor
+         FROM bounds b
+        WHERE b.from_at IS NOT NULL AND b.to_at IS NOT NULL`,
+    )
+    .catch(() => ({ rows: [] as any[] }));
+
+  let unattestedIncrease: VasReconciliation["unattestedIncrease"] = null;
+  const w = window.rows[0];
+  if (w && w.from_at && w.to_at) {
+    const fromMinor = Number(w.from_minor);
+    const toMinor = Number(w.to_minor);
+    const drawdown = Number(w.drawdown_minor ?? 0);
+    const attested = Number(w.attested_minor ?? 0);
+    const expectedTo = fromMinor - drawdown + attested;
+    const discrepancy = toMinor - expectedTo;
+    /*
+     * Only a POSITIVE discrepancy is an unattested increase. A negative one is unexplained drawdown,
+     * which the vend classification above already reports as MISSING_COST for the case that can be
+     * attributed to a transaction — so it is not double-reported here under a name that would imply
+     * money arrived.
+     */
+    if (discrepancy > 0) {
+      unattestedIncrease = {
+        minor: discrepancy,
+        fromBalanceMinor: fromMinor,
+        toBalanceMinor: toMinor,
+        fromTakenAt: new Date(w.from_at).toISOString(),
+        toTakenAt: new Date(w.to_at).toISOString(),
+        attestedInWindowMinor: attested,
+      };
+    }
+  }
 
   /*
    * What the journal SHOULD hold, from our own records: everything attested in, less everything drawn
@@ -345,8 +539,29 @@ export async function reconcileVtpassPrepaid(dbq?: Queryable): Promise<VasReconc
   if (providerBalanceMinor === null) {
     status = "NO_PROVIDER_ANCHOR";
     reason =
-      "No VTpass balance snapshot has been taken, so there is no authoritative figure to reconcile " +
-      "against. Run the VAS sweep, or GET /api/admin/diag/vas-prepaid, to take one.";
+      `No VTpass balance snapshot has been taken for the "${env}" environment, so there is no ` +
+      "authoritative figure to reconcile against. Run the VAS sweep, or GET " +
+      "/api/admin/diag/vas-prepaid, to take one." +
+      (env === "live"
+        ? ""
+        : ` This deployment is not declared production, so any snapshot it takes describes the ${env} ` +
+          "system and is never used as production evidence.");
+  } else if (foreignEnvironmentTopupMinor !== 0) {
+    /*
+     * Checked BEFORE the vend exceptions and the journal comparison, because it invalidates both. When
+     * the journal contains float movement from another system, the drawdown arithmetic below is
+     * comparing figures from two different floats, and reporting a "difference of N kobo" would invite
+     * somebody to go looking for a missing entry that does not exist.
+     */
+    status = "ENVIRONMENT_MIX";
+    reason =
+      `${foreignEnvironmentTopupCount} top-up row(s) totalling ${foreignEnvironmentTopupMinor} kobo ` +
+      `belong to a different environment than this deployment ("${env}"), and the journal has no ` +
+      "environment dimension — so asset:vas_prepaid already carries movement from another system. " +
+      "Those rows are NOT netted off and NOT counted as evidence here: including them would balance " +
+      "this float with data from another, and excluding them silently would report a gap with no " +
+      "stated cause. A person must decide whether the foreign entries should be reversed out of the " +
+      "journal before this float can reconcile.";
   } else if (exceptionCount > 0) {
     status = "EXCEPTIONS_FOUND";
     reason =
@@ -374,11 +589,26 @@ export async function reconcileVtpassPrepaid(dbq?: Queryable): Promise<VasReconc
       `Every vend matches a provider-reported cost and the journal agrees with our records, but VTpass ` +
       `reports ${providerBalanceMinor} kobo while the journal holds ${journalPrepaidMinor} — a ` +
       `difference of ${delta} kobo. ` +
-      (topupCount === 0
-        ? "No top-ups have been recorded at all, so this is the entire history of money paid into the " +
-          "float, including its opening position. Record them to close it."
-        : "A top-up or an opening position is unrecorded. Record the missing evidence — this figure is " +
-          "never closed by inference.");
+      /*
+       * The three causes are genuinely different work, so they are named separately rather than
+       * collapsed into "record the missing evidence". An unpinned opening position is the cutover not
+       * having happened, which is automatic once the deployment is declared production; a missing
+       * top-up needs a bank reference from a person. Telling an operator to go find a bank statement
+       * when the real answer is "set PROVIDER_ENV=live" wastes the one thing this report is for.
+       */
+      (!openingPositionPinned
+        ? `No opening position has been pinned for the "${env}" environment, so the float's starting ` +
+          "point is not in the books and this difference includes all of it. " +
+          (env === "live"
+            ? "The cutover captures it automatically on the next sweep from VTpass's own reported " +
+              "balance."
+            : "It will NOT be captured here: this deployment is not declared production, and a " +
+              "sandbox balance is never used as the production opening position.")
+        : topupCount === 0
+          ? "No top-ups have been recorded at all, so this is the entire history of money paid into " +
+            "the float. Record them to close it."
+          : "A top-up is unrecorded. Record the missing evidence — this figure is never closed by " +
+            "inference.");
   } else {
     status = "RECONCILED";
     reason =
@@ -393,6 +623,11 @@ export async function reconcileVtpassPrepaid(dbq?: Queryable): Promise<VasReconc
 
   return {
     provider: PROVIDER_REPORTED_COST_PROVIDER,
+    environment: env,
+    foreignEnvironmentTopupMinor,
+    foreignEnvironmentTopupCount,
+    openingPositionPinned,
+    unattestedIncrease,
     providerBalanceMinor,
     providerBalanceTakenAt,
     journalPrepaidMinor,
@@ -418,8 +653,12 @@ export async function reconcileVtpassPrepaid(dbq?: Queryable): Promise<VasReconc
 
 /**
  * Crude positional binding so the same SQL can run through drizzle's `sql.raw` and through a test
- * client. Only used for the parameterless queries above; every value interpolated into those strings
- * is a module constant, never input.
+ * client. Only used for the parameterless queries above.
+ *
+ * Every value interpolated into those strings is either a module constant or `env` — and `env` is
+ * narrowed to one of three literals immediately on entry precisely because it is the one interpolated
+ * value that arrives as an argument. That check is not redundant with its TypeScript type: this
+ * function is reachable from an admin route, and a type does not survive a JavaScript caller.
  */
 function bindParams(text: string, params: unknown[]): string {
   if (params.length === 0) return text;

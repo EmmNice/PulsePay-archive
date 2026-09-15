@@ -167,11 +167,20 @@ async function trialBalance(): Promise<number> {
   return Number(r.rows[0]?.d ?? 0);
 }
 
-async function snapshot(balanceNgn: number) {
+/**
+ * A provider balance snapshot, attributed to an environment.
+ *
+ * The environment is explicit and defaults to `sandbox` because that is the posture this test process
+ * actually has — `PROVIDER_ENV` is unset and VTpass therefore resolves to `sandbox.vtpass.com` — so a
+ * snapshot written without one would be `unknown` and correctly ignored by the reconciliation. Writing
+ * it out rather than letting the column default is the point: a snapshot with no environment is not
+ * evidence about any float, and the tests should not be able to pretend otherwise by accident.
+ */
+async function snapshot(balanceNgn: number, environment: "sandbox" | "live" | "unknown" = "sandbox") {
   await client.query(
-    `INSERT INTO vas_provider_balance_snapshot (provider, balance_minor, source)
-     VALUES ($1, $2::bigint, 'GET /api/balance')`,
-    [PROVIDER_REPORTED_COST_PROVIDER, String(Math.round(balanceNgn * 100))],
+    `INSERT INTO vas_provider_balance_snapshot (provider, balance_minor, source, environment)
+     VALUES ($1, $2::bigint, 'GET /api/balance', $3)`,
+    [PROVIDER_REPORTED_COST_PROVIDER, String(Math.round(balanceNgn * 100)), environment],
   );
 }
 
@@ -405,7 +414,16 @@ describe("the reconciled case", () => {
      */
     expect(r.status).toBe("DRAWDOWN_RECONCILED");
     expect(r.topupCount).toBe(0);
-    expect(r.reason).toMatch(/No top-ups have been recorded at all/i);
+    /*
+     * The reason names the SPECIFIC cause, which here is that no opening position has been pinned —
+     * the float's starting point is not in the books, so the whole delta is unexplained by
+     * construction. It also states that this deployment will not capture one, because it is sandbox.
+     * Both halves matter: an operator told to go hunting for a bank statement when the real answer is
+     * "this is not a production deployment" has been sent to do useless work.
+     */
+    expect(r.openingPositionPinned).toBe(false);
+    expect(r.reason).toMatch(/No opening position has been pinned for the "sandbox" environment/i);
+    expect(r.reason).toMatch(/sandbox balance is never used as the production opening position/i);
     // Reported, not closed: VTpass says ₦50,000, the journal holds −₦970.
     expect(r.unexplainedDeltaMinor).toBe(5000000 - -97000);
     // And no top-up entry was invented anywhere to make it balance.

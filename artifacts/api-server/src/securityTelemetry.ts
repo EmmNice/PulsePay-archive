@@ -687,6 +687,36 @@ export type SecurityEventType =
    */
   | "vas_prepaid_reconciliation_failed"
   /*
+   * A provider float's OPENING POSITION was pinned automatically from the provider's own reported
+   * balance — the sandbox-to-production cutover.
+   *
+   * Raised by `vas/openingPosition.ts`, once per float per environment for the life of the system. It
+   * is on the security trail rather than only in the top-up table because it is the single place where
+   * a figure becomes financial evidence with no human entering it: the amount is the provider's reply,
+   * captured behind four gates (the provider reports its own balance, the deployment is unambiguously
+   * production, the call succeeded, and no position is already pinned).
+   *
+   * `high`, not `critical`. Nothing is wrong — this is the intended transition, and the event exists so
+   * that the moment a float acquired its starting point is auditable after the fact rather than
+   * reconstructed from row timestamps. A REFUSED cutover is not this event; that shows up as the
+   * reconciliation continuing to report no anchor.
+   */
+  | "vas_float_cutover_captured"
+  /*
+   * A provider float's balance went UP between two authoritative snapshots by more than the top-ups
+   * attested for that window.
+   *
+   * Money arriving in the float that nobody recorded. Raised by `vas/vtpassSweep.ts`, and it is
+   * deliberately a FINDING rather than a correction: the increase is real and its amount is known, but
+   * its provenance is not, and creating a top-up row from the delta would manufacture the attestation
+   * this system exists to require. Somebody supplies the bank reference; the delta never becomes an
+   * entry on its own.
+   *
+   * `high` — the float is understated in our books, which misstates the asset, but no customer money is
+   * at risk and no path to loss is open.
+   */
+  | "vas_float_unattested_increase"
+  /*
    * A payment provider's verification response did not carry the metadata we
    * attached when we started the payment.
    *
@@ -1062,6 +1092,9 @@ export const SEVERITY_MAP: Record<SecurityEventType, Severity> = {
   // Default only. The sweep passes an explicit severity per finding; see the union member.
   ledger_verification_failed: "critical",
   vas_prepaid_reconciliation_failed: "high",
+  // The intended production transition, recorded so it is auditable — not a fault.
+  vas_float_cutover_captured: "high",
+  vas_float_unattested_increase: "high",
   phone_verified_via_sandbox_code: "high",
   provider_metadata_missing: "medium",
   // A facial pass can restore access to a locked account, so it is as

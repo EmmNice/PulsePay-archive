@@ -262,6 +262,9 @@ import { sweepLedgerVerification, findingsFrom } from "../ledgerVerifySweep";
 import { sweepVasPrepaid } from "../vas/vtpassSweep";
 import { reconcileVtpassPrepaid } from "../vas/vtpassReconciliation";
 import { recordVasTopup } from "../migrate_vas_prepaid";
+import { findPinnedOpeningPosition } from "../vas/openingPosition";
+import { cutoverPosture, openingCaptureEligibility } from "../vas/providerCutover";
+import { floatEvidenceReport } from "../vas/providerFloatEvidence";
 import { verifyLiveLedger, describeVerification } from "../ledgerVerify";
 import { replayDeferredCardEvents } from "../cards/deferredCardEvents";
 import * as cardLedgerReversal from "../cards/ledgerReversal";
@@ -21009,8 +21012,21 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
           await sweepVasPrepaid();
         }
         const report = await reconcileVtpassPrepaid();
+        const pinned = await findPinnedOpeningPosition("vtpass").catch(() => null);
         res.json({
           ...report,
+          /*
+           * The cutover state, because "why is this float not reconciled" is almost always answered
+           * here rather than in the vend list: either no opening position is pinned, or this
+           * deployment is not declared production so none will be.
+           */
+          cutover: {
+            posture: cutoverPosture("vtpass"),
+            eligibility: openingCaptureEligibility("vtpass"),
+            pinnedOpeningPosition: pinned,
+          },
+          /** Which floats can be reconciled against a provider figure at all, and which cannot. */
+          floatEvidence: floatEvidenceReport(),
           /*
            * Stated in the payload rather than only in a docblock, because `DRAWDOWN_RECONCILED` is the
            * field most likely to be over-read. What is reconciled is every provider-reported drawdown
@@ -21019,11 +21035,19 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
           coverage: {
             note:
               "Reconciled: every VTpass vend against its provider-reported cost, and the total " +
-              "drawdown against asset:vas_prepaid. NOT reconciled: the float's absolute level. " +
-              "`unexplainedDeltaMinor` is VTpass's balance less what our records account for, and it " +
-              "includes every manual top-up ever made because nothing records those. No top-up entry " +
-              "is inferred to close it. 9PSB VAS reports neither a balance nor a cost, so its volume " +
-              "is counted as UNEVIDENCED_PROVIDER and never folded into the reconciled figure.",
+              "drawdown against asset:vas_prepaid. Once an opening position is pinned and every " +
+              "top-up is attested, the float's absolute level reconciles too and the status becomes " +
+              "RECONCILED; until then it is DRAWDOWN_RECONCILED and `unexplainedDeltaMinor` states " +
+              "the gap. No top-up entry is ever inferred to close it. " +
+              "Every figure here is scoped to the `environment` field: sandbox snapshots and sandbox " +
+              "top-ups are never used as production evidence, and rows from another environment are " +
+              "reported as `foreignEnvironmentTopupMinor` rather than netted off. " +
+              "`unattestedIncrease` is money that arrived in the float with no attestation — VTpass " +
+              "has no statement endpoint, so the amount is detectable but its provenance is not, and " +
+              "it stays a finding until somebody records the transfer with its bank reference. " +
+              "9PSB VAS reports neither a pooled balance nor a cost, so its volume is counted as " +
+              "UNEVIDENCED_PROVIDER, never folded into the reconciled figure, and its own float's " +
+              "opening position stays BLOCKED — see `floatEvidence`.",
           },
         });
       } catch (e: any) {
@@ -21187,7 +21211,8 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         const limit = Number.isFinite(raw) && raw > 0 ? Math.min(raw, 500) : 100;
         const result: any = await db.execute(sql`
           SELECT id, provider, amount_minor, provider_reference, source, occurred_at,
-                 recorded_at, recorded_by, note, observed_balance_minor, journal_ref
+                 recorded_at, recorded_by, note, observed_balance_minor, journal_ref,
+                 environment, declared_environment, provider_host, captured_at, evidence_digest
             FROM vas_provider_topup
            WHERE provider = 'vtpass'
            ORDER BY occurred_at DESC, id DESC

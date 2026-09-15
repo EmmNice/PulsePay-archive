@@ -41,9 +41,12 @@
  * same reasoning the historical backfill uses for a balance it cannot source. It is labelled, it names
  * who declared it, and it is reported separately from real top-ups for the whole life of the account.
  */
+import { createHash } from "node:crypto";
+
 import { sql } from "drizzle-orm";
 
 import { db } from "./db";
+import { cutoverPosture, type EvidenceEnvironment } from "./vas/providerCutover";
 
 export const VAS_PREPAID_DDL: readonly string[] = [
   `CREATE TABLE IF NOT EXISTS vas_provider_balance_snapshot (
@@ -91,6 +94,105 @@ export const VAS_PREPAID_DDL: readonly string[] = [
      ON vas_provider_topup (provider, provider_reference)`,
   `CREATE INDEX IF NOT EXISTS vas_provider_topup_occurred_idx
      ON vas_provider_topup (provider, occurred_at DESC)`,
+
+  /*
+   * ── ENVIRONMENT PROVENANCE ────────────────────────────────────────────────────────────────────
+   *
+   * Added because the tables above recorded WHAT a balance was and WHEN, but not WHICH SYSTEM
+   * answered. Without that, a sandbox balance and a production balance are the same row shape, and a
+   * deployment that spent its validation period against `sandbox.vtpass.com` would leave rows that a
+   * later production reconciliation would happily anchor on. That is the exact failure mode of
+   * treating test data as financial evidence, and no amount of care at the call site fixes it once
+   * the rows are indistinguishable.
+   *
+   * `environment` is the EFFECTIVE environment: `live` only when the deployment declares
+   * `PROVIDER_ENV=live` AND the host it actually called is the live host. Anything else is
+   * `sandbox`, or `unknown` when it cannot be established.
+   *
+   * ## Why the default is `unknown` and not `sandbox`
+   *
+   * Rows written before this column existed have no recorded environment. Defaulting them to
+   * `sandbox` would be an assertion about money we cannot support — those rows may well be
+   * production. `unknown` is the truthful value, and it is treated as NOT production evidence, so an
+   * unlabelled row can never anchor a production reconciliation while still remaining visible.
+   */
+  `ALTER TABLE vas_provider_balance_snapshot
+     ADD COLUMN IF NOT EXISTS environment text NOT NULL DEFAULT 'unknown'`,
+  /** What `PROVIDER_ENV` claimed, kept separate so a declaration/host contradiction stays visible. */
+  `ALTER TABLE vas_provider_balance_snapshot
+     ADD COLUMN IF NOT EXISTS declared_environment text`,
+  /** The host that actually answered. The evidence behind the `environment` verdict. */
+  `ALTER TABLE vas_provider_balance_snapshot
+     ADD COLUMN IF NOT EXISTS provider_host text`,
+  `CREATE INDEX IF NOT EXISTS vas_provider_balance_snapshot_env_idx
+     ON vas_provider_balance_snapshot (provider, environment, taken_at DESC)`,
+
+  `ALTER TABLE vas_provider_topup
+     ADD COLUMN IF NOT EXISTS environment text NOT NULL DEFAULT 'unknown'`,
+  `ALTER TABLE vas_provider_topup
+     ADD COLUMN IF NOT EXISTS declared_environment text`,
+  `ALTER TABLE vas_provider_topup
+     ADD COLUMN IF NOT EXISTS provider_host text`,
+  /*
+   * The provider's own reply, stored verbatim. For an automatically captured opening position this IS
+   * the evidence — there is no bank reference and no operator attestation behind it, so the raw
+   * response is what makes the figure defensible later. Kept as jsonb rather than text so it stays
+   * queryable, and it is never the source of a recomputed amount.
+   */
+  `ALTER TABLE vas_provider_topup
+     ADD COLUMN IF NOT EXISTS provider_response jsonb`,
+  /** A digest of that response, so tampering with a stored figure is detectable. */
+  `ALTER TABLE vas_provider_topup
+     ADD COLUMN IF NOT EXISTS evidence_digest text`,
+  /*
+   * When the figure was READ from the provider, as distinct from `occurred_at` (when the money moved)
+   * and `recorded_at` (when the row was written). An opening position has all three, and they are
+   * genuinely different instants: the float was funded before we looked, we looked at capture time,
+   * and the row landed a moment later.
+   */
+  `ALTER TABLE vas_provider_topup
+     ADD COLUMN IF NOT EXISTS captured_at timestamptz`,
+
+  /*
+   * ONE opening position per provider per environment, enforced by the database.
+   *
+   * The unique index on (provider, provider_reference) already stops the same reference being entered
+   * twice, but it would happily accept two opening positions under two different references — and an
+   * opening position is the one row where that is catastrophic rather than merely untidy: it would
+   * double the float's declared starting point, and because the figure is credited to
+   * `equity:opening_balance` there is no external statement that would contradict it.
+   *
+   * A partial unique index is the right shape because the constraint applies to exactly one value of
+   * `source` and must not restrict real top-ups, which legitimately recur.
+   */
+  `CREATE UNIQUE INDEX IF NOT EXISTS vas_provider_topup_opening_idx
+     ON vas_provider_topup (provider, environment)
+     WHERE source = 'OPENING_POSITION'`,
+
+  /*
+   * ── A ZERO OPENING POSITION IS A REAL STATEMENT ────────────────────────────────────────────────
+   *
+   * The original CHECK was `amount_minor > 0`, which is right for a top-up: money that did not move is
+   * not a top-up. It is WRONG for an opening position, and the difference matters at exactly the
+   * moment this code runs.
+   *
+   * If the production float is empty when the cutover happens, the honest opening position is zero —
+   * and recording it PINS that fact. Without a pinned zero, the capture stays eligible, and the next
+   * sweep after somebody funds the float would capture that funding as the "opening position": a real
+   * top-up, credited to `equity:opening_balance` instead of the operating account, permanently
+   * misattributed and invisible to the top-up attestation trail.
+   *
+   * So zero is permitted for `OPENING_POSITION` alone. Dropped-then-added rather than created inline,
+   * because the constraint already exists in deployed databases; `DROP CONSTRAINT IF EXISTS`
+   * immediately before the `ADD` is what keeps the pair idempotent across re-runs.
+   */
+  `ALTER TABLE vas_provider_topup
+     DROP CONSTRAINT IF EXISTS vas_provider_topup_amount_minor_check`,
+  `ALTER TABLE vas_provider_topup
+     DROP CONSTRAINT IF EXISTS vas_provider_topup_amount_check`,
+  `ALTER TABLE vas_provider_topup
+     ADD CONSTRAINT vas_provider_topup_amount_check
+     CHECK (amount_minor > 0 OR (amount_minor = 0 AND source = 'OPENING_POSITION'))`,
 ];
 
 export async function runVasPrepaidMigration(): Promise<void> {
@@ -98,6 +200,28 @@ export async function runVasPrepaidMigration(): Promise<void> {
     await db.execute(sql.raw(statement));
   }
   console.log("[Migrate] VAS provider balance snapshot + top-up tables ready");
+}
+
+/**
+ * The name of the unique constraint a query violated, or null if that is not what went wrong.
+ *
+ * Walks the error CHAIN rather than reading `e.message`, because drizzle wraps the driver error: the
+ * outer message is a generic "Failed query: …" with the SQL and parameters, and the PostgreSQL fields
+ * that actually identify the constraint — `code` 23505 and `constraint` — survive only on the cause.
+ * Matching on the outer message text would therefore never fire, which is precisely the failure this
+ * function was written in response to.
+ *
+ * Depth-limited so a self-referencing cause cannot spin.
+ */
+function violatedConstraint(error: unknown): string | null {
+  let current: any = error;
+  for (let depth = 0; current && depth < 6; depth += 1) {
+    if (String(current.code ?? "") === "23505" && current.constraint) {
+      return String(current.constraint);
+    }
+    current = current.cause;
+  }
+  return null;
 }
 
 /** Where a top-up came from. Decides which account the money is credited out of. */
@@ -118,6 +242,32 @@ export interface VasTopupInput {
   recordedBy: string;
   note?: string | null;
   observedBalanceMinor?: number | null;
+  /**
+   * The provider's own reply, when the figure came from one. Stored verbatim and digested.
+   *
+   * For an automatically captured opening position this is the ONLY evidence — there is no bank
+   * reference and no human attestation behind it — so it is what makes the figure defensible later.
+   * Omitted for a manual entry, where the attestation and the provider reference are the evidence.
+   */
+  providerResponse?: unknown;
+  /** When the figure was READ from the provider, as distinct from when the money moved. */
+  capturedAt?: Date | null;
+  /**
+   * Which system the figure describes. Resolved from the deployment's cutover posture when omitted,
+   * which is what makes every row environment-attributed without each call site remembering to do it.
+   */
+  environment?: EvidenceEnvironment;
+  /**
+   * The rest of the posture, supplied together with `environment` or not at all.
+   *
+   * These exist because a caller that resolved its posture from an INJECTED environment — the cutover
+   * does, so it can be tested — would otherwise get `environment` from its own resolution and
+   * `declared_environment`/`provider_host` from `process.env`. The row would then claim to be live
+   * evidence while naming a sandbox host: internally contradictory provenance, which is worse than
+   * none, because it looks complete.
+   */
+  declaredEnvironment?: string;
+  providerHost?: string | null;
 }
 
 export type VasTopupResult =
@@ -150,8 +300,22 @@ export type VasTopupResult =
  * ledger entry cannot diverge, and a re-run posts nothing.
  */
 export async function recordVasTopup(input: VasTopupInput): Promise<VasTopupResult> {
-  if (!Number.isInteger(input.amountMinor) || input.amountMinor <= 0) {
-    return { ok: false, reason: "amount must be a positive whole number of kobo" };
+  /*
+   * Zero is permitted for an opening position and nothing else — see the CHECK in the DDL. An empty
+   * float at cutover is a fact worth pinning; a zero-kobo "top-up" is not a movement.
+   */
+  const zeroAllowed = input.source === "OPENING_POSITION";
+  if (
+    !Number.isInteger(input.amountMinor) ||
+    input.amountMinor < 0 ||
+    (input.amountMinor === 0 && !zeroAllowed)
+  ) {
+    return {
+      ok: false,
+      reason: zeroAllowed
+        ? "amount must be a whole number of kobo, zero or more"
+        : "amount must be a positive whole number of kobo",
+    };
   }
   const reference = String(input.providerReference ?? "").trim();
   if (!reference) return { ok: false, reason: "a provider reference is required" };
@@ -164,15 +328,42 @@ export async function recordVasTopup(input: VasTopupInput): Promise<VasTopupResu
 
   const journalRef = `vas:topup:${input.provider}:${reference}`;
 
+  /*
+   * Environment provenance, stamped here rather than at each call site. A row that reaches this
+   * function without an environment gets the deployment's resolved posture — never a default of
+   * `live`, and never a default that would make a sandbox figure look like production evidence.
+   */
+  const posture = cutoverPosture(input.provider);
+  const environment: EvidenceEnvironment = input.environment ?? posture.effective;
+  /*
+   * Taken from the caller when it supplied them, so a row's environment, declaration and host always
+   * describe the SAME resolution. Falling back to this process's posture for the other two fields
+   * while honouring an injected `environment` would produce a row that claims to be live evidence
+   * from a sandbox host.
+   */
+  const declaredEnvironment = input.declaredEnvironment ?? posture.declared;
+  const providerHost = input.providerHost !== undefined ? input.providerHost : posture.host;
+  const responseJson =
+    input.providerResponse === undefined || input.providerResponse === null
+      ? null
+      : JSON.stringify(input.providerResponse);
+  const evidenceDigest = responseJson
+    ? createHash("sha256").update(responseJson).digest("hex")
+    : null;
+
   try {
     const inserted: any = await db.execute(sql`
       INSERT INTO vas_provider_topup
         (provider, amount_minor, provider_reference, source, occurred_at, recorded_by, note,
-         observed_balance_minor, journal_ref)
+         observed_balance_minor, journal_ref, environment, declared_environment, provider_host,
+         provider_response, evidence_digest, captured_at)
       VALUES (${input.provider}, ${input.amountMinor}::bigint, ${reference}, ${input.source},
               ${input.occurredAt.toISOString()}::timestamptz, ${input.recordedBy},
               ${input.note ?? null},
-              ${input.observedBalanceMinor ?? null}, ${journalRef})
+              ${input.observedBalanceMinor ?? null}, ${journalRef},
+              ${environment}, ${declaredEnvironment}, ${providerHost},
+              ${responseJson}::jsonb, ${evidenceDigest},
+              ${input.capturedAt ? input.capturedAt.toISOString() : null}::timestamptz)
       ON CONFLICT (provider, provider_reference) DO NOTHING
       RETURNING id
     `);
@@ -196,6 +387,16 @@ export async function recordVasTopup(input: VasTopupInput): Promise<VasTopupResu
      * close. The opposite ordering would risk a journal entry with no attestation behind it, which is
      * the one shape this whole table exists to prevent.
      */
+    /*
+     * A zero opening position is recorded as the anchor but NOT journalled: `DR 0 / CR 0` moves
+     * nothing, and the journal's position for an empty float is already zero. The row exists to pin
+     * the fact, so a later increase is treated as a top-up needing attestation rather than being
+     * captured as a second "opening" balance.
+     */
+    if (input.amountMinor === 0) {
+      return { ok: true, id: Number(rows[0]!.id), journalRef, duplicate: false };
+    }
+
     const { postPlatformPair } = await import("./ledgerPost.js");
     await postPlatformPair({
       ref: journalRef,
@@ -212,13 +413,35 @@ export async function recordVasTopup(input: VasTopupInput): Promise<VasTopupResu
         provider_reference: reference,
         recorded_by: input.recordedBy,
         occurred_at: input.occurredAt.toISOString(),
+        environment,
+        declared_environment: declaredEnvironment,
+        provider_host: providerHost,
+        evidence_digest: evidenceDigest,
       },
     });
 
     return { ok: true, id: Number(rows[0]!.id), journalRef, duplicate: false };
   } catch (e: any) {
-    console.error(`[VasPrepaid] could not record top-up ${reference}: ${e?.message}`);
-    return { ok: false, reason: String(e?.message ?? e) };
+    /*
+     * The partial unique index on (provider, environment) WHERE source = 'OPENING_POSITION' is a
+     * SEPARATE constraint from the one the ON CONFLICT clause names, so a second opening position
+     * entered under a different reference arrives here as a raw unique violation rather than as a
+     * quiet no-op. Translated into the reason it actually is: a float has one starting point, and the
+     * database is refusing to let it have two.
+     */
+    const message = String(e?.message ?? e);
+    if (violatedConstraint(e) === "vas_provider_topup_opening_idx") {
+      return {
+        ok: false,
+        reason:
+          `An opening position already exists for ${input.provider} in the ${environment} ` +
+          "environment. A float has exactly one starting point, and recording a second under a new " +
+          "reference would double its declared opening balance against equity:opening_balance, where " +
+          "no external statement would contradict it. Correct the existing row instead.",
+      };
+    }
+    console.error(`[VasPrepaid] could not record top-up ${reference}: ${message}`);
+    return { ok: false, reason: message };
   }
 }
 
@@ -232,16 +455,33 @@ export async function recordProviderBalance(args: {
   provider: string;
   balanceMinor: number;
   source: string;
-}): Promise<boolean> {
-  if (!Number.isFinite(args.balanceMinor)) return false;
+  /** Overrides the resolved posture. Tests use it; production never needs to. */
+  environment?: EvidenceEnvironment;
+}): Promise<{ ok: boolean; environment: EvidenceEnvironment; id: number | null }> {
+  if (!Number.isFinite(args.balanceMinor)) {
+    return { ok: false, environment: "unknown", id: null };
+  }
+
+  /*
+   * Every snapshot carries which system answered it. Without this a balance read from
+   * `sandbox.vtpass.com` and one read from `vtpass.com` are the same row, and a production
+   * reconciliation would anchor on whichever was most recent.
+   */
+  const posture = cutoverPosture(args.provider);
+  const environment: EvidenceEnvironment = args.environment ?? posture.effective;
+
   try {
-    await db.execute(sql`
-      INSERT INTO vas_provider_balance_snapshot (provider, balance_minor, source)
-      VALUES (${args.provider}, ${Math.round(args.balanceMinor)}::bigint, ${args.source})
+    const result: any = await db.execute(sql`
+      INSERT INTO vas_provider_balance_snapshot
+        (provider, balance_minor, source, environment, declared_environment, provider_host)
+      VALUES (${args.provider}, ${Math.round(args.balanceMinor)}::bigint, ${args.source},
+              ${environment}, ${posture.declared}, ${posture.host})
+      RETURNING id
     `);
-    return true;
+    const rows = (result?.rows ?? result) as Array<{ id: number }>;
+    return { ok: true, environment, id: rows?.[0] ? Number(rows[0].id) : null };
   } catch (e: any) {
     console.error(`[VasPrepaid] could not record ${args.provider} balance: ${e?.message}`);
-    return false;
+    return { ok: false, environment, id: null };
   }
 }
