@@ -722,33 +722,119 @@ function timingSafeStringEqual(a: string, b: string): boolean {
 }
 
 /**
- * Verify the `Authorization: Basic base64(username:password)` header 9PSB
- * sends on every inbound webhook notification (transfer / account-upgrade).
+ * Why a 9PSB webhook Basic-auth check passed or failed — WITHOUT ever exposing a secret.
+ *
+ * ── WHY THIS EXISTS ──────────────────────────────────────────────────────────
+ *
+ * Production showed every 9PSB inbound delivery in history — transfers and, by inference,
+ * upgrades — rejected `rejected_bad_auth`, 12 of 12, none ever accepted. The credential IS
+ * configured, so it is a MISMATCH, not an absence. But `verifyPsbWebhookBasicAuth` returned a
+ * bare boolean, so the rejection recorded nothing about WHAT the caller presented — and with the
+ * incoming `Authorization` header not stored anywhere, there was no way to tell a wrong password
+ * from a wrong username from a wrong auth SCHEME. The single most useful thing for resolving the
+ * handshake with 9PSB was therefore missing.
+ *
+ * This reports the distinguishing facts and nothing sensitive:
+ *   · the presented USERNAME — the identifier both parties agree on, and the fastest way to see
+ *     "they send X, we expect Y";
+ *   · which half matched (`usernameMatched` / `passwordMatched`), as booleans;
+ *   · the SCHEME they used, so `Bearer …` or a custom header is distinguishable from a wrong
+ *     password;
+ *   · LENGTHS of the expected and presented secrets, never their values.
+ *
+ * The password itself is never returned, logged, or compared outside `timingSafeStringEqual`.
  */
-export function verifyPsbWebhookBasicAuth(authHeader: string | undefined): boolean {
+export type PsbWebhookAuthReason =
+  | "OK"
+  | "NOT_CONFIGURED"
+  | "NO_HEADER"
+  | "WRONG_SCHEME"
+  | "MALFORMED_BASE64"
+  | "NO_COLON"
+  | "USERNAME_MISMATCH"
+  | "PASSWORD_MISMATCH"
+  | "USERNAME_AND_PASSWORD_MISMATCH";
+
+export interface PsbWebhookAuthDiagnosis {
+  ok: boolean;
+  reason: PsbWebhookAuthReason;
+  /** The scheme token the caller used, e.g. "Basic", "Bearer". Lower-cased. */
+  presentedScheme?: string;
+  /** The username the caller sent. Safe to surface — it is the shared identifier, not a secret. */
+  presentedUsername?: string;
+  usernameMatched?: boolean;
+  passwordMatched?: boolean;
+  expectedUsernameLength?: number;
+  presentedUsernameLength?: number;
+  expectedPasswordLength?: number;
+  /** Length only — the presented password value is never captured. */
+  presentedPasswordLength?: number;
+}
+
+/**
+ * Diagnose the `Authorization: Basic base64(username:password)` header 9PSB sends on every
+ * inbound webhook. Returns the pass/fail plus the non-secret facts needed to reconcile a
+ * mismatch. `verifyPsbWebhookBasicAuth` is the boolean wrapper the pipeline uses.
+ */
+export function diagnosePsbWebhookBasicAuth(
+  authHeader: string | undefined,
+): PsbWebhookAuthDiagnosis {
   if (!PSB_WEBHOOK_USERNAME || !PSB_WEBHOOK_PASSWORD) {
     console.warn(
       "[9PSB Webhook] PSB_WEBHOOK_USERNAME/PSB_WEBHOOK_PASSWORD not configured — rejecting all requests.",
     );
-    return false;
+    return { ok: false, reason: "NOT_CONFIGURED" };
   }
-  if (!authHeader || !authHeader.startsWith("Basic ")) return false;
+  if (!authHeader) return { ok: false, reason: "NO_HEADER" };
+
+  const spaceAt = authHeader.indexOf(" ");
+  const scheme = (spaceAt === -1 ? authHeader : authHeader.slice(0, spaceAt)).toLowerCase();
+  if (scheme !== "basic" || spaceAt === -1) {
+    return { ok: false, reason: "WRONG_SCHEME", presentedScheme: scheme };
+  }
 
   let decoded: string;
   try {
-    decoded = Buffer.from(authHeader.slice(6), "base64").toString("utf8");
+    decoded = Buffer.from(authHeader.slice(spaceAt + 1).trim(), "base64").toString("utf8");
   } catch {
-    return false;
+    return { ok: false, reason: "MALFORMED_BASE64", presentedScheme: scheme };
   }
   const sep = decoded.indexOf(":");
-  if (sep === -1) return false;
+  if (sep === -1) return { ok: false, reason: "NO_COLON", presentedScheme: scheme };
 
   const user = decoded.slice(0, sep);
   const pass = decoded.slice(sep + 1);
-  return (
-    timingSafeStringEqual(user, PSB_WEBHOOK_USERNAME) &&
-    timingSafeStringEqual(pass, PSB_WEBHOOK_PASSWORD)
-  );
+  const usernameMatched = timingSafeStringEqual(user, PSB_WEBHOOK_USERNAME);
+  const passwordMatched = timingSafeStringEqual(pass, PSB_WEBHOOK_PASSWORD);
+
+  const shared = {
+    presentedScheme: scheme,
+    presentedUsername: user,
+    usernameMatched,
+    passwordMatched,
+    expectedUsernameLength: PSB_WEBHOOK_USERNAME.length,
+    presentedUsernameLength: user.length,
+    expectedPasswordLength: PSB_WEBHOOK_PASSWORD.length,
+    presentedPasswordLength: pass.length,
+  };
+
+  if (usernameMatched && passwordMatched) return { ok: true, reason: "OK", ...shared };
+  if (!usernameMatched && !passwordMatched) {
+    return { ok: false, reason: "USERNAME_AND_PASSWORD_MISMATCH", ...shared };
+  }
+  return {
+    ok: false,
+    reason: usernameMatched ? "PASSWORD_MISMATCH" : "USERNAME_MISMATCH",
+    ...shared,
+  };
+}
+
+/**
+ * Verify the `Authorization: Basic base64(username:password)` header 9PSB
+ * sends on every inbound webhook notification (transfer / account-upgrade).
+ */
+export function verifyPsbWebhookBasicAuth(authHeader: string | undefined): boolean {
+  return diagnosePsbWebhookBasicAuth(authHeader).ok;
 }
 
 // ══════════════════════════════════════════════════════════════════════════════

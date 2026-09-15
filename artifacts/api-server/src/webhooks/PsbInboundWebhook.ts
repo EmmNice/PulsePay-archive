@@ -32,7 +32,7 @@
 
 import { createHash } from "crypto";
 import * as psb from "../psb-waas";
-import { verifyPsbWebhookBasicAuth } from "../security";
+import { verifyPsbWebhookBasicAuth, diagnosePsbWebhookBasicAuth } from "../security";
 import { logSecurityEvent } from "../securityTelemetry";
 import type {
   InboundWebhookProvider,
@@ -195,7 +195,51 @@ export class PsbInboundWebhook implements InboundWebhookProvider {
 
   authenticate(ctx: InboundWebhookContext): boolean {
     const header = ctx.headers["authorization"];
-    return verifyPsbWebhookBasicAuth(Array.isArray(header) ? header[0] : header);
+    const raw = Array.isArray(header) ? header[0] : header;
+
+    /*
+     * The DECISION stays on `verifyPsbWebhookBasicAuth`, unchanged. That is what the existing
+     * webhook suites mock, and re-pointing the gate at a different function silently broke every
+     * one of them — the mock returned `undefined` for the new name and a valid delivery started
+     * 401-ing. The pass/fail contract must not move.
+     */
+    const ok = verifyPsbWebhookBasicAuth(raw);
+
+    /*
+     * On FAILURE only, record WHY — the one thing the production incident lacked.
+     *
+     * Every 9PSB inbound delivery has been rejected on auth, and the rejection said only
+     * "authentication failed". This logs the distinguishing facts and no secret: the presented
+     * username (the shared identifier, so "they send X, we expect Y" is visible at a glance), which
+     * half matched, the scheme (to catch a `Bearer`/custom-header caller a password rotation would
+     * never fix), and the LENGTHS of the secrets — never the password itself.
+     *
+     * It goes to the process log (readable via `railway logs`) rather than a security event, so a
+     * scanner spraying credentials cannot flood `security_events`; the generic pipeline still raises
+     * `webhook_signature_fail` for the alerting view.
+     *
+     * Wrapped and function-guarded because a test may mock `security` with only
+     * `verifyPsbWebhookBasicAuth` present — the diagnostic is best-effort and must never be able to
+     * turn a rejection into a thrown error.
+     */
+    if (!ok) {
+      try {
+        if (typeof diagnosePsbWebhookBasicAuth === "function") {
+          const d = diagnosePsbWebhookBasicAuth(raw);
+          console.warn(
+            `[9PSB Webhook AUTH FAIL] reason=${d.reason} ` +
+              `presentedUsername=${JSON.stringify(d.presentedUsername ?? null)} ` +
+              `scheme=${JSON.stringify(d.presentedScheme ?? null)} ` +
+              `usernameMatched=${d.usernameMatched ?? "n/a"} passwordMatched=${d.passwordMatched ?? "n/a"} ` +
+              `expectedUserLen=${d.expectedUsernameLength ?? "n/a"} presentedUserLen=${d.presentedUsernameLength ?? "n/a"} ` +
+              `expectedPassLen=${d.expectedPasswordLength ?? "n/a"} presentedPassLen=${d.presentedPasswordLength ?? "n/a"}`,
+          );
+        }
+      } catch {
+        /* diagnostics are best-effort — never let them fail an auth rejection */
+      }
+    }
+    return ok;
   }
 
   /**
