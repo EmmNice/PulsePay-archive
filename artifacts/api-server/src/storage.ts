@@ -1,5 +1,6 @@
 import { db } from "./db";
 import { isUniqueViolation } from "./idempotency";
+import { postTransferSettlement } from "./ledgerPost";
 import { runningBalance, toKobo, subKobo, koboToNumber } from "./money";
 import { isDuplicateRefund } from "./refundGuard";
 import { notifyUser } from "./notifications/notifyUser";
@@ -401,6 +402,34 @@ async function settleTransferLedgerRow(
           eq(transactions.status, "pending"),
         ),
       );
+
+    /*
+     * A confirmed payout has to be journalled, or `asset:payouts_in_flight` is encumbered at
+     * dispatch and never relieved — it grew by every transfer ever sent and never came down, so
+     * the account did not mean "money in flight", it meant "money ever sent". See
+     * `postTransferSettlement` for why the fee is recognised at this point rather than at
+     * dispatch.
+     *
+     * Read after the status update rather than passed in, because every caller of
+     * `updateBankTransferStatus` has only the id and the outcome, and the split between amount
+     * and fee lives on `bank_transfers` — this is the one place both are already in hand.
+     *
+     * Idempotent on a deterministic ref, so the redelivery path above (which calls this for an
+     * already-settled row, on purpose) and two replicas settling at once post exactly once.
+     */
+    if (status === "completed") {
+      const [row] = await db
+        .select({ amount: bankTransfers.amount, fee: bankTransfers.fee })
+        .from(bankTransfers)
+        .where(eq(bankTransfers.id, transferId));
+      if (row) {
+        await postTransferSettlement({
+          transferId,
+          amount: row.amount,
+          fee: row.fee ?? "0.00",
+        });
+      }
+    }
   } catch (e: any) {
     /*
      * Logged, not thrown. The caller has already settled `bank_transfers`, which is

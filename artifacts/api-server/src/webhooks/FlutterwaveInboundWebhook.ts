@@ -9,6 +9,8 @@
  * secret hash in the `verif-hash` header. See flutterwave.verifyWebhookSignature.
  */
 
+import { createHash } from "node:crypto";
+
 import * as flw from "../flutterwave";
 import type {
   InboundWebhookProvider,
@@ -55,8 +57,22 @@ export class FlutterwaveInboundWebhook implements InboundWebhookProvider {
     const d: any = (ctx.body as any)?.data ?? {};
     return {
       kind: "card_credit",
-      // Our tx_ref is the idempotency key and carries the userId in meta.
-      providerRef: evt.txRef ?? evt.providerTxId ?? "",
+      /*
+       * Our tx_ref is the idempotency key and carries the userId in meta.
+       *
+       * The fallback was `""`, and an empty string is FALSY — so a completed charge naming
+       * neither a tx_ref nor a provider transaction id was read by `handleInboundWebhook` as
+       * "nothing to key on, nothing to do": acked `200`, no wallet credited, no quarantine, no
+       * alert, and Flutterwave stop retrying. A content digest is stable across retries and
+       * distinct between charges, so the delivery is recorded and refused rather than dropped.
+       */
+      providerRef:
+        evt.txRef ??
+        evt.providerTxId ??
+        `unref:flw:${createHash("sha256")
+          .update(JSON.stringify(ctx.body ?? {}))
+          .digest("hex")
+          .slice(0, 32)}`,
       merchantRef: evt.txRef,
       amount: evt.amount,
       currency: evt.currency ?? "NGN",

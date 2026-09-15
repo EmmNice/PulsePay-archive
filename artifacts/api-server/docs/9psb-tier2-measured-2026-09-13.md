@@ -78,6 +78,48 @@ configured.
 Since no 9PSB webhook of any kind has been logged, our URL may simply not be registered on their
 side. That cannot be verified from here and has to be confirmed with them.
 
+> ### ⚠ CORRECTION, 2026-09-15 — this measurement was not sound evidence
+>
+> The conclusion above was drawn from a table that **could not have recorded the failure it was
+> being used to rule out.**
+>
+> `handleInboundWebhook` wrote its pre-authentication receipt row only when the payload carried
+> one of a fixed list of INFLOW reference fields (`nipsessionid`,
+> `transaction.externalreference`, `data.tx_ref`, `data.reference`, `orderref`). A §9b
+> account-upgrade body — `{accountNumber, status, message}` — carries none of them, so `earlyRef`
+> resolved to the literal `"none"`, the insert was skipped, and `markReceipt()` was a no-op for
+> the entire request.
+>
+> The consequence: an upgrade notification **rejected at the door** — wrong Basic credential, or
+> a body shape we could not classify — left **no row in `webhook_logs` at all**. Only a
+> `security_events` row of type `webhook_signature_fail` and a `console.warn`. So "zero
+> `account_upgrade` rows" was consistent with *both* "9PSB never called us" *and* "9PSB called us
+> and we rejected every attempt", and the measurement could not distinguish them. We nonetheless
+> reported the first to 9PSB as fact, here and in `9psb-reply-2026-09-14.md` §3 and
+> `9psb-tier2-wallet-numbers.md`.
+>
+> Three further defects on our side were found at the same time, each of which would also have
+> produced "notifications are failing" from 9PSB's side or a silent loss on ours:
+>
+> 1. `/api/webhooks/*` shared the **120 request/minute per-IP** `generalApiLimiter` with all other
+>    `/api/` traffic. 9PSB deliver from at most three egress addresses and retry each event up to
+>    ten times, so a batch of approvals is answered `429` — before the handler runs, so with no
+>    receipt row and no security event either.
+> 2. Any drift in their payload shape (a `data` envelope, `account_number`, `upgrade_status`) fell
+>    through classification, carried no amount, and was therefore acked `200` with our success
+>    envelope and dropped in silence.
+> 3. When the `?event=account-upgrade` hint was present — which is the URL they were given — an
+>    unreadable body became the idempotency key `upgrade:unknown:`, **the same string for every
+>    customer**, so the first one took the mutex and every later one was deduped away as a replay
+>    of it.
+>
+> All four are fixed and pinned by `src/__tests__/psb-upgrade-webhook-http.test.ts`, which drives
+> a real HTTP socket through the real middleware chain. A receipt row is now written for every
+> delivery whatever its shape, so this table can answer the question in future.
+>
+> **The original claim may well still be true.** It is simply no longer supported by this
+> measurement, and re-measuring needs a fresh window now that rejections are recorded.
+
 ## 5. approvalStatus
 
 Eleven values tested on 1 September (`APPROVED`, `Approved`, `approved`, `COMPLETED`, `SUCCESSFUL`,

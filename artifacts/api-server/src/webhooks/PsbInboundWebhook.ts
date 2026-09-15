@@ -33,6 +33,7 @@
 import { createHash } from "crypto";
 import * as psb from "../psb-waas";
 import { verifyPsbWebhookBasicAuth } from "../security";
+import { logSecurityEvent } from "../securityTelemetry";
 import type {
   InboundWebhookProvider,
   InboundWebhookContext,
@@ -44,6 +45,98 @@ function str(v: unknown): string | undefined {
   if (v === undefined || v === null) return undefined;
   const s = String(v).trim();
   return s === "" ? undefined : s;
+}
+
+/**
+ * The §9b upgrade fields, tolerant of an envelope and of naming drift.
+ * ─────────────────────────────────────────────────────────────────────────────
+ * 9PSB's confirmed body is flat camelCase:
+ *
+ *   { "accountNumber": "1100068645", "status": "Completed", "message": "Account upgraded to tierX" }
+ *
+ * and that is what this reads first. The tolerance exists because of what happens
+ * when it is WRONG: an upgrade we cannot classify carries no amount, so it fails the
+ * `mentionsMoney` test, is classified `ignored`, and is answered `200` with our
+ * success envelope. 9PSB record it delivered and never retry, the customer stays on
+ * Tier 1, and nothing anywhere is flagged. A one-word rename on their side is
+ * therefore a permanent, silent loss of every approval — the same failure mode that
+ * has already bitten this file twice, for LONG-format credits and for meter tokens.
+ *
+ * So a nested envelope (`data`/`Data`/`payload`/`body`) and the obvious spelling
+ * variants are accepted. This is not guessing at semantics: `accountNumber` and
+ * `account_number` mean the same thing, and refusing the second while acking it 200
+ * serves nobody.
+ *
+ * ── WHAT IT REFUSES TO DO ────────────────────────────────────────────────────
+ *
+ * Match anything carrying money. A transfer payload has lowercase `accountnumber`
+ * plus `amount`, and a reversal looks the same; misreading either as an upgrade
+ * would drop a real credit. So `amount` and `nipsessionid` anywhere in the candidate
+ * object disqualify it, and lowercase `accountnumber` is deliberately NOT accepted as
+ * an alias — that spelling is the transfer shape's, and the two must stay
+ * distinguishable.
+ */
+function resolveUpgradeFields(body: unknown): {
+  accountNumber?: string;
+  status?: string;
+  message?: string;
+  /** True when something upgrade-shaped was present but incomplete — worth alarming on. */
+  partial: boolean;
+} {
+  const root = (body ?? {}) as Record<string, any>;
+  const candidates: Record<string, any>[] = [root];
+  for (const key of ["data", "Data", "payload", "body"]) {
+    const nested = root[key];
+    if (nested && typeof nested === "object" && !Array.isArray(nested)) candidates.push(nested);
+  }
+
+  let sawAny = false;
+
+  for (const o of candidates) {
+    // Money markers disqualify this object outright — see the docblock.
+    if (str(o.amount) !== undefined || str(o.nipsessionid) !== undefined) continue;
+
+    const accountNumber =
+      str(o.accountNumber) ??
+      str(o.account_number) ??
+      str(o.accountNo) ??
+      str(o.walletAccountNumber);
+    const status =
+      str(o.status) ?? str(o.upgradeStatus) ?? str(o.upgrade_status) ?? str(o.requestStatus);
+    const message = str(o.message) ?? str(o.reason) ?? str(o.description);
+
+    if (accountNumber || status) sawAny = true;
+    if (accountNumber && status) {
+      return { accountNumber, status, message, partial: false };
+    }
+  }
+
+  return { partial: sawAny };
+}
+
+/**
+ * A stable idempotency key for a notification that names no reference at all.
+ * ─────────────────────────────────────────────────────────────────────────────
+ * Two wrong answers were in use here, and they fail in opposite directions:
+ *
+ *   · `""` — what the bank-credit branches used. An empty string is FALSY, so
+ *     `handleInboundWebhook` treated a real inflow as "nothing to key on" and acked it
+ *     `200` with no credit, no quarantine and no alert. Money silently dropped.
+ *
+ *   · `Date.now()` — unique per DELIVERY rather than per EVENT, which inverts the whole
+ *     purpose of the field: every retry of one notification becomes a brand-new one. This
+ *     was already fixed for reversals (see below) and is the pattern being avoided here.
+ *
+ * A digest of the payload is stable across retries and distinct between events, which is
+ * exactly what the `UNIQUE (provider, event_ref)` mutex needs. It cannot be correlated to a
+ * transaction — nothing can, the provider gave us no reference — so the event is recorded and
+ * alarmed rather than credited, which is the honest outcome.
+ */
+function unreferencedRef(kind: string, body: unknown): string {
+  return `unref:${kind}:${createHash("sha256")
+    .update(JSON.stringify(body ?? {}))
+    .digest("hex")
+    .slice(0, 32)}`;
 }
 
 /**
@@ -150,15 +243,22 @@ export class PsbInboundWebhook implements InboundWebhookProvider {
     const hasTokenShape = str(b.tokenDetails) !== undefined && str(b.reference) !== undefined;
     if (hint === "meter-token" || eventType === "metertoken" || hasTokenShape) return "meter-token";
 
-    // ── Account upgrade ──────────────────────────────────────────────────────
-    // Distinctive shape: camelCase `accountNumber` with a status, and no money
-    // fields at all. Transfer payloads use lower-case `accountnumber`.
-    const hasUpgradeShape =
-      str(b.accountNumber) !== undefined &&
-      str(b.status) !== undefined &&
-      str(b.amount) === undefined &&
-      str(b.nipsessionid) === undefined;
-    if (hint === "account-upgrade" || hasUpgradeShape) return "account-upgrade";
+    /*
+     * ── Account upgrade ──────────────────────────────────────────────────────
+     * Distinctive shape: camelCase `accountNumber` with a status, and no money fields at
+     * all. Transfer payloads use lower-case `accountnumber`, which `resolveUpgradeFields`
+     * deliberately does not accept as an alias.
+     *
+     * The money guard is applied to the ROOT body as well as inside the resolver, because
+     * an envelope carrying both an upgrade-looking `data` block and a top-level `amount` is
+     * ambiguous, and an ambiguous money payload must not be routed down a path that moves
+     * no money and acks 200.
+     */
+    const rootHasMoney = str(b.amount) !== undefined || str(b.nipsessionid) !== undefined;
+    const upgrade = resolveUpgradeFields(b);
+    if (!rootHasMoney && (hint === "account-upgrade" || upgrade.accountNumber !== undefined)) {
+      return "account-upgrade";
+    }
 
     // ── Reversal ─────────────────────────────────────────────────────────────
     // Checked BEFORE transfer: a reversal payload carries the same fields as a
@@ -222,14 +322,65 @@ export class PsbInboundWebhook implements InboundWebhookProvider {
 
     // ── §9b ACCOUNT UPGRADE ────────────────────────────────────────────────
     if (event === "account-upgrade") {
+      const u = resolveUpgradeFields(b);
+
+      /*
+       * ── CLASSIFIED AS AN UPGRADE, BUT UNREADABLE ─────────────────────────────────
+       *
+       * Reachable because `?event=account-upgrade` is a HINT that wins on its own — and
+       * 9PSB were handed exactly that URL (docs/9psb-reply-2026-08-29.md item 6). So any
+       * drift in their body shape lands here, not in the `ignored` tail, which makes this
+       * the most likely silent-loss path in production rather than a corner case.
+       *
+       * What used to happen: `providerRef` became the literal `upgrade:unknown:`, the event
+       * went down the money-less upgrade branch, `confirm()` refused it for having no
+       * account number, and the pipeline marked it `skipped` — terminal, acked 200, no
+       * alert, no tier, nothing to find afterwards.
+       *
+       * Two things were wrong with that and both are fixed here.
+       *
+       *   1. It was silent. It now raises a high-severity finding naming the keys received.
+       *
+       *   2. `upgrade:unknown:` was a COLLIDING key. Every unreadable upgrade, for every
+       *      customer, produced the same idempotency ref — so the first one took the mutex
+       *      and all the rest were deduped as replays of it and never even recorded. A
+       *      digest of the body keys each distinct notification separately, which is what
+       *      makes them individually visible.
+       */
+      if (!u.accountNumber || !u.status) {
+        const keys = Object.keys((b ?? {}) as Record<string, unknown>).join(", ");
+        console.error(
+          `[9PSB Webhook] Upgrade notification classified but UNREADABLE — no tier changed. ` +
+            `keys=[${keys}] account=${u.accountNumber ?? "?"} status=${u.status ?? "?"}`,
+        );
+        void logSecurityEvent("kyc_upgrade_webhook_unparsed", {
+          severity: "high",
+          endpoint: "webhook:9psb:account-upgrade",
+          details:
+            `9PSB delivered an account-upgrade notification we could not read: ` +
+            `${u.accountNumber ? "account " + u.accountNumber : "NO account number"}, ` +
+            `${u.status ? 'status "' + u.status + '"' : "NO status"}. Top-level keys were ` +
+            `[${keys}]. The confirmed §9b shape is {accountNumber, status, message} — see ` +
+            `docs/9psb-tier2-lifecycle.md. NO customer was promoted and no tier was inferred. ` +
+            `If this is firing, every approval in this shape is being lost: compare the payload ` +
+            `against the doc, widen resolveUpgradeFields, or ask 9PSB what changed.`,
+        }).catch(() => {});
+      }
+
       return {
         kind: "account_upgrade",
         // The doc gives no dedicated notification id for upgrades, so key
         // idempotency on account + status, which is stable across retries.
-        providerRef: `upgrade:${str(b.accountNumber) ?? "unknown"}:${str(b.status) ?? ""}`,
-        accountNumber: str(b.accountNumber),
-        upgradeStatus: str(b.status),
-        upgradeMessage: str(b.message),
+        providerRef:
+          u.accountNumber && u.status
+            ? `upgrade:${u.accountNumber}:${u.status}`
+            : `upgrade:unreadable:${createHash("sha256")
+                .update(JSON.stringify(b ?? {}))
+                .digest("hex")
+                .slice(0, 32)}`,
+        accountNumber: u.accountNumber,
+        upgradeStatus: u.status,
+        upgradeMessage: u.message,
         raw: b,
       };
     }
@@ -279,7 +430,14 @@ export class PsbInboundWebhook implements InboundWebhookProvider {
 
         return {
           kind: "bank_credit",
-          providerRef: externalRef ?? str(b.orderref) ?? "",
+          /*
+           * A digest rather than `""` when 9PSB name no reference.
+           *
+           * The empty string was falsy, so `handleInboundWebhook` read a REAL INinflow as
+           * "nothing to key on, nothing to do", acked it `200` and dropped it — no credit, no
+           * quarantine, no alert. See `unreferencedRef` for why a digest and not a timestamp.
+           */
+          providerRef: externalRef ?? str(b.orderref) ?? unreferencedRef("psb:long", b),
           merchantRef: externalRef,
           // LONG: destination is accountnumber (top level); sourceaccount is the debit account.
           accountNumber: str(b.accountnumber) ?? str(acct.number),
@@ -298,7 +456,11 @@ export class PsbInboundWebhook implements InboundWebhookProvider {
       return {
         kind: "bank_credit",
         // §15: sessionID comes from the notification payload → nipsessionid.
-        providerRef: str(b.nipsessionid) ?? str(b.transactionref) ?? str(b.orderref) ?? "",
+        providerRef:
+          str(b.nipsessionid) ??
+          str(b.transactionref) ??
+          str(b.orderref) ??
+          unreferencedRef("psb:short", b),
         merchantRef: str(b.transactionref),
         // NOTE: the doc spells this "accountnumbser" (their typo). Accept both.
         accountNumber: str(b.accountnumbser) ?? str(b.accountnumber),
@@ -359,6 +521,48 @@ export class PsbInboundWebhook implements InboundWebhookProvider {
         accountNumber: str(b.accountnumber) ?? str(b.accountnumbser) ?? str(b.accountNumber),
         raw: b,
       };
+    }
+
+    /*
+     * ── UPGRADE-SHAPED BUT INCOMPLETE — ALARM, DO NOT VANISH ────────────────────────
+     *
+     * We are about to return `ignored`, which the pipeline answers `200` with 9PSB's
+     * success envelope. For a genuine no-op that is right. For a payload that carried an
+     * account number OR a status but not both, it is the silent-loss path this file has
+     * already been bitten by twice: 9PSB mark it delivered, never retry, and the customer
+     * stays on Tier 1 with nothing recorded anywhere.
+     *
+     * It still returns `ignored` rather than `unrecognised`, deliberately. `unrecognised`
+     * answers `503` so the provider retries — correct when money is on the table, wrong
+     * here: an upgrade notification we cannot read will not become readable on the tenth
+     * attempt, and refusing it would only convert a silent failure into a retry storm that
+     * still loses the outcome. What is missing is not a retry, it is a HUMAN, so this
+     * raises a high-severity finding naming the keys we actually received.
+     *
+     * The receipt row in `webhook_logs` (see handleInboundWebhook's `earlyRef`) records the
+     * delivery itself, so the two together give the shape and the fact of arrival.
+     */
+    const partialUpgrade = resolveUpgradeFields(b);
+    if (partialUpgrade.partial) {
+      const keys = Object.keys((b ?? {}) as Record<string, unknown>).join(", ");
+      console.error(
+        `[9PSB Webhook] Upgrade-shaped payload could not be read — acking so 9PSB stop ` +
+          `retrying, but NO tier was changed. keys=[${keys}] ` +
+          `account=${partialUpgrade.accountNumber ?? "?"} status=${partialUpgrade.status ?? "?"}`,
+      );
+      void logSecurityEvent("kyc_upgrade_webhook_unparsed", {
+        severity: "high",
+        endpoint: "webhook:9psb:account-upgrade",
+        details:
+          `9PSB posted a payload that looks like a §9b account-upgrade notification but could ` +
+          `not be read: it carried ${partialUpgrade.accountNumber ? "an account number" : "no account number"} ` +
+          `and ${partialUpgrade.status ? "a status" : "no status"}. Top-level keys were [${keys}]. ` +
+          `Expected the confirmed shape {accountNumber, status, message}. NO tier was changed and ` +
+          `no customer was promoted. The delivery was acked 200 so 9PSB do not retry a shape that ` +
+          `will not parse on the tenth attempt either — this needs a person to compare the payload ` +
+          `against docs/9psb-tier2-lifecycle.md §9b and widen resolveUpgradeFields, or ask 9PSB what ` +
+          `changed. Until then every approval in this shape is being lost.`,
+      }).catch(() => {});
     }
 
     // Mentions no money — recognized request, genuinely nothing to do.

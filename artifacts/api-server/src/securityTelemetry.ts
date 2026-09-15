@@ -655,6 +655,113 @@ export type SecurityEventType =
   | "provider_float_low"
   | "reconciliation_mismatch"
   /*
+   * The double-entry journal failed one of its own invariants.
+   *
+   * Raised by `ledgerVerifySweep.ts`, which carries the reasoning for each kind. Severity is
+   * passed per finding rather than taken from the map below, because the six kinds are not
+   * equally serious: a corrupt trial balance, a one-legged internal transfer, a negative derived
+   * customer position or a wallet the journal cannot account for are `critical` — each means
+   * either money that moved with no record or a book that is not a book. A stale balance cache or
+   * a row the poster could not place is `high`: wrong and material, but no live route to loss.
+   *
+   * `critical` in the map is the safe default, so a future caller that omits the severity gets
+   * the loudest reading rather than the quietest.
+   *
+   * This type exists because verification previously ran once at boot and produced one
+   * `logger.error`. The ₦5,000 continuity break stayed open for five days for exactly that
+   * reason — the finding was never a work item anybody was holding.
+   */
+  | "ledger_verification_failed"
+  /*
+   * The VTpass prepaid float reconciliation found something.
+   *
+   * Raised by `vas/vtpassSweep.ts`. Severity is per finding: `critical` when a vend FAILED and we were
+   * charged anyway, or a customer was refunded while the provider cost still stands — both are real
+   * money gone with nothing delivered, and the two are not the same event. `high` for a missing or
+   * duplicated cost row, a journal disagreement, or no provider balance snapshot at all: wrong and
+   * material, with no live route to loss.
+   *
+   * Note what this event does NOT mean. It is never raised because the float's absolute level
+   * disagrees with VTpass's own balance — that difference contains every manual top-up ever made, and
+   * nothing records those, so it is reported as an unexplained delta rather than alarmed on.
+   */
+  | "vas_prepaid_reconciliation_failed"
+  /*
+   * A provider float's OPENING POSITION was pinned automatically from the provider's own reported
+   * balance — the sandbox-to-production cutover.
+   *
+   * Raised by `vas/openingPosition.ts`, once per float per environment for the life of the system. It
+   * is on the security trail rather than only in the top-up table because it is the single place where
+   * a figure becomes financial evidence with no human entering it: the amount is the provider's reply,
+   * captured behind four gates (the provider reports its own balance, the deployment is unambiguously
+   * production, the call succeeded, and no position is already pinned).
+   *
+   * `high`, not `critical`. Nothing is wrong — this is the intended transition, and the event exists so
+   * that the moment a float acquired its starting point is auditable after the fact rather than
+   * reconstructed from row timestamps. A REFUSED cutover is not this event; that shows up as the
+   * reconciliation continuing to report no anchor.
+   */
+  | "vas_float_cutover_captured"
+  /*
+   * A provider float's balance went UP between two authoritative snapshots by more than the top-ups
+   * attested for that window.
+   *
+   * Money arriving in the float that nobody recorded. Raised by `vas/vtpassSweep.ts`, and it is
+   * deliberately a FINDING rather than a correction: the increase is real and its amount is known, but
+   * its provenance is not, and creating a top-up row from the delta would manufacture the attestation
+   * this system exists to require. Somebody supplies the bank reference; the delta never becomes an
+   * entry on its own.
+   *
+   * `high` — the float is understated in our books, which misstates the asset, but no customer money is
+   * at risk and no path to loss is open.
+   */
+  | "vas_float_unattested_increase"
+  /*
+   * 9PSB posted something that looks like a §9b account-upgrade notification and we could
+   * not read it.
+   *
+   * Raised by `webhooks/PsbInboundWebhook.ts` when an upgrade-shaped payload carries an
+   * account number or a status but not both, after the documented shape and the obvious
+   * naming variants have all been tried.
+   *
+   * `high`, and it deserves the level: the delivery is acked `200` — a shape that will not
+   * parse now will not parse on the tenth retry either, and refusing it would trade a
+   * silent loss for a retry storm that still loses the outcome — so this event is the ONLY
+   * active signal that approvals are being dropped. Every customer approved in that shape
+   * is stranded on their old tier until somebody widens the parser or asks 9PSB what
+   * changed.
+   */
+  | "kyc_upgrade_webhook_unparsed"
+  /*
+   * A provider sent a CREDIT we understood, carrying an amount, with no reference we can key on.
+   *
+   * Raised by `webhooks/handleInboundWebhook.ts`. Distinct from `webhook_unrecognised_money`,
+   * which is a payload we could not classify at all — this one classified fine as a credit and
+   * simply has nothing durable to deduplicate or requery against.
+   *
+   * `critical`, because until this guard existed the outcome was the worst available: several
+   * provider parsers fell back to an empty-string reference, an empty string is falsy, and the
+   * pipeline therefore treated a real inflow as "nothing to do" — acked `200`, no credit, no
+   * quarantine, no alert. The provider counts it delivered and stops retrying, so a customer's
+   * deposit is gone with only a receipt row reading `ignored` to show for it. It is now refused
+   * with a `503` so the delivery stays in the provider's retry queue.
+   */
+  | "webhook_money_without_reference"
+  /*
+   * A provider sent a webhook that PASSED authentication and that we then could not act on.
+   *
+   * Raised by `webhooks/swervWebhook.ts` when the card issuer delivers an authenticated payload
+   * with no `event` field to dispatch on. Separate from the unauthenticated failures, and that
+   * distinction is the point: this caller holds a valid credential, so it is almost certainly the
+   * real provider having changed something rather than somebody probing.
+   *
+   * `high`. The delivery is acked — a retry will not add the missing field — so this event is the
+   * only signal that card settlements or state changes are being discarded. It would otherwise
+   * appear as those events quietly ceasing to arrive, which is indistinguishable from a quiet
+   * period.
+   */
+  | "webhook_authenticated_but_unhandled"
+  /*
    * A payment provider's verification response did not carry the metadata we
    * attached when we started the payment.
    *
@@ -1027,6 +1134,18 @@ export const SEVERITY_MAP: Record<SecurityEventType, Severity> = {
   transfer_refund_awaiting_approval: "critical",
   provider_float_low: "high",
   reconciliation_mismatch: "high",
+  // Default only. The sweep passes an explicit severity per finding; see the union member.
+  ledger_verification_failed: "critical",
+  vas_prepaid_reconciliation_failed: "high",
+  // The intended production transition, recorded so it is auditable — not a fault.
+  vas_float_cutover_captured: "high",
+  vas_float_unattested_increase: "high",
+  // Approvals are being silently dropped while this fires. See the union member.
+  kyc_upgrade_webhook_unparsed: "high",
+  // A real inflow that could not be keyed, and was therefore silently dropped. See the union member.
+  webhook_money_without_reference: "critical",
+  // An authenticated provider delivery we could not dispatch. See the union member.
+  webhook_authenticated_but_unhandled: "high",
   phone_verified_via_sandbox_code: "high",
   provider_metadata_missing: "medium",
   // A facial pass can restore access to a locked account, so it is as

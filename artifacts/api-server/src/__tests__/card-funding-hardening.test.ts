@@ -323,8 +323,16 @@ describe("the two card-funding entry points carry the same guards", () => {
       ROUTES.indexOf('app.post("/api/flutterwave/initialize"'),
       ROUTES.indexOf('app.get("/api/flutterwave/callback"'),
     );
-    expect(legacy).toMatch(/>\s*1_000_000/);
+    /*
+     * The ceiling is compared in KOBO now, because the amount reaches this point as
+     * `parseCustomerAmount(...).kobo` rather than a `parseFloat` of the raw body. Same ₦1,000,000
+     * limit, expressed in the unit the validated value carries — matching either form so the
+     * assertion is about the cap rather than about which unit happens to be in use.
+     */
+    expect(legacy).toMatch(/>\s*(1_000_000|100_000_000)/);
     expect(legacy).toMatch(/Maximum single card funding is ₦1,000,000/);
+    // And the cap is applied to a VALIDATED figure, not to a raw parse.
+    expect(legacy).toMatch(/parseCustomerAmount\(amount\)/);
   });
 
   it("the saved-card path is guarded like the others", () => {

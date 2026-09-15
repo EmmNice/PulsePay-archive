@@ -29,6 +29,15 @@ import { storage } from "./storage.js";
 
 export const BILL_PROVIDER_COST_TYPE = "bill_provider_cost";
 
+/**
+ * The only provider whose cost figure comes from the provider.
+ *
+ * VTpass returns `total_amount` — what it charged our prepaid wallet. 9PSB returns no price, so its
+ * caller supplies our own catalogue figure. Anything that treats a cost as EVIDENCE rather than as an
+ * estimate must check this first.
+ */
+export const PROVIDER_REPORTED_COST_PROVIDER = "vtpass";
+
 export interface ProviderCostFacts {
   provider: string;
   kind: string;
@@ -85,9 +94,72 @@ export async function recordProviderCost(facts: ProviderCostFacts): Promise<void
       // The provider's own figure as the wholesale cost — measured, not estimated.
       { wholesaleCost: facts.totalCharged, netMargin: margin },
     );
+    await journalVasMargin(facts, margin);
   } catch (err: any) {
     console.error(
       `[BillCost] could not record provider cost for tx ${facts.transactionId}: ${String(err?.message ?? err)}`,
     );
   }
+}
+
+/**
+ * Make `asset:vas_prepaid` mean what its name says: the position we hold with the VAS provider.
+ *
+ * ## The problem this fixes
+ *
+ * The posting rules credit `asset:vas_prepaid` with the CUSTOMER'S PRICE, because that is the only
+ * figure on the `transactions` row. But the customer's price is not what left our prepaid float — the
+ * float was drawn down by the provider's `total_amount`, and the difference is our margin. So the
+ * account was overstating the drawdown by the margin on every vend, which made it impossible to
+ * compare against the balance VTpass reports.
+ *
+ * A second balanced pair corrects it, exactly as the transfer fee is split at settlement: the main
+ * posting encumbers the full customer price, and this moves the margin out of the asset and into
+ * income. `asset:vas_prepaid` is then credited by the wholesale cost alone.
+ *
+ * ## Why only when the provider reported the figure
+ *
+ * This runs for VTpass and NOT for 9PSB, and the distinction is the whole point. VTpass's
+ * `total_amount` is what it actually charged our wallet. 9PSB reports no price at all, so its caller
+ * passes `opts.providerCost` — OUR OWN CATALOGUE FIGURE. Journalling an estimate as though it were a
+ * measured drawdown would put a number in the books that reads as fact and is not, which is worse
+ * than leaving the gap visible. 9PSB vends therefore keep the customer's price against
+ * `asset:vas_prepaid`, and the VAS reconciliation reports that portion as un-evidenced rather than
+ * quietly folding it in.
+ *
+ * A NEGATIVE margin — selling below cost, usually a fallback provider on a worse rate — posts the
+ * other way, into `expense:provider_fees`. It is a real loss and it belongs in an expense account
+ * rather than being clamped at zero.
+ */
+async function journalVasMargin(facts: ProviderCostFacts, margin: number): Promise<void> {
+  if (facts.provider !== PROVIDER_REPORTED_COST_PROVIDER) return;
+  if (!Number.isFinite(margin) || margin === 0) return;
+
+  const { postPlatformPair } = await import("./ledgerPost.js");
+  const minor = Math.round(Math.abs(margin) * 100);
+  if (minor <= 0) return;
+
+  await postPlatformPair(
+    margin > 0
+      ? {
+          ref: `vas:margin:${facts.transactionId}`,
+          kind: "vas_margin",
+          debitCode: "asset:vas_prepaid",
+          creditCode: "income:fees",
+          amountMinor: minor,
+          sourceTable: "platform_revenue",
+          sourceId: String(facts.transactionId),
+          metadata: { provider: facts.provider, kind: facts.kind, wholesale: facts.totalCharged },
+        }
+      : {
+          ref: `vas:loss:${facts.transactionId}`,
+          kind: "vas_negative_margin",
+          debitCode: "expense:provider_fees",
+          creditCode: "asset:vas_prepaid",
+          amountMinor: minor,
+          sourceTable: "platform_revenue",
+          sourceId: String(facts.transactionId),
+          metadata: { provider: facts.provider, kind: facts.kind, wholesale: facts.totalCharged },
+        },
+  );
 }

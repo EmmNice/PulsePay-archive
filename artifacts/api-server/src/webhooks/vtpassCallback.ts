@@ -45,6 +45,8 @@
 
 import type { Request, Response } from "express";
 import { and, eq } from "drizzle-orm";
+import { createHash } from "node:crypto";
+
 import { webhookLogs } from "@workspace/db";
 import { db } from "../db.js";
 import { getClientIp, logSecurityEvent } from "../securityTelemetry.js";
@@ -106,13 +108,32 @@ export function isVariationUpdate(type: string): boolean {
  * VTpass callback is visible in the same place as every other provider's, and so the forensic
  * trace can find it — `normaliseEventRef` already strips this prefix.
  */
-async function recordReceipt(ref: string | null, type: string): Promise<number | null> {
+/**
+ * A stable receipt key for a callback naming no request id.
+ *
+ * A digest, not a clock reading. This was `unref_${Date.now()}`, which is unique per DELIVERY
+ * rather than per EVENT — so VTpass's retries of one unreferenced callback wrote a new receipt row
+ * each time, nothing could correlate them, and the duplicate-insert `catch` in `recordReceipt`
+ * (whose whole purpose is to recognise a retry) could never fire.
+ *
+ * The payload is hashed, never inspected. This handler decides nothing from the body — the
+ * reference is the only thing taken from it, and the outcome always comes from an authenticated
+ * requery.
+ */
+function unreferencedReceiptKey(payload: unknown, type: string): string {
+  return `unref:${createHash("sha256")
+    .update(JSON.stringify({ type, payload: payload ?? null }))
+    .digest("hex")
+    .slice(0, 32)}`;
+}
+
+async function recordReceipt(ref: string, type: string): Promise<number | null> {
   try {
     const [row] = await db
       .insert(webhookLogs)
       .values({
         provider: VTPASS_WEBHOOK_PROVIDER,
-        eventRef: `receipt_${ref ?? `unref_${Date.now()}`}`,
+        eventRef: `receipt_${ref}`,
         eventType: type.slice(0, 120) || "unknown",
         status: "received",
       })
@@ -140,7 +161,8 @@ export async function handleVtpassCallback(req: Request, res: Response): Promise
       ` keys=[${Object.keys((req.body ?? {}) as object).join(",")}]`,
   );
 
-  const receiptId = await recordReceipt(ref, type);
+  const receiptRef = ref ?? unreferencedReceiptKey(req.body, type);
+  const receiptId = await recordReceipt(receiptRef, type);
 
   /*
    * Acknowledge FIRST, in the exact shape VTpass requires, before any requery. Their notes ask for

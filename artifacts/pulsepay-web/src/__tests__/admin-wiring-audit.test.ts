@@ -192,6 +192,51 @@ const OPS_ONLY: Record<string, string> = {
    */
   "/api/admin/diag/idempotency-keys/:id/release":
     "recovery action, run by hand after reading the provider record — a button invites a double debit",
+  /*
+   * The journal's live state and its open reconciliation findings.
+   *
+   * Recorded here rather than wired, and this entry is expected to be DELETED rather than to
+   * live here indefinitely — a reconciliation panel is the natural consumer and the staleness
+   * check below will demand it once one exists.
+   *
+   * Unwired is the right answer for now because the sweep is the thing an operator relies on:
+   * `sweepLedgerVerification` runs every thirty minutes and raises a `ledger_verification_failed`
+   * security event into the queue the console ALREADY renders, so a discrepancy reaches a person
+   * without anybody opening this. The endpoint is for the investigation that follows — the full
+   * verification payload, per-kind findings, and how long each incident has been outstanding.
+   *
+   * Read-only and super-admin, because the payload is a list of exactly the discrepancies
+   * somebody could exploit.
+   */
+  "/api/admin/diag/ledger":
+    "diagnostic, run by hand during a reconciliation investigation; the 30-minute sweep is what alerts",
+  /*
+   * The VTpass prepaid float reconciliation.
+   *
+   * Unwired for the same reason as the ledger diagnostic above: the hourly sweep raises a
+   * `vas_prepaid_reconciliation_failed` security event into the queue the console already renders, so
+   * a finding reaches a person without anybody opening this. The endpoint is for the investigation
+   * that follows — per-vend classification, provider references, and the unexplained delta against
+   * VTpass's own balance.
+   *
+   * `?refresh=1` calls VTpass, which is another reason not to put it behind a button an operator can
+   * hold down.
+   */
+  "/api/admin/diag/vas-prepaid":
+    "diagnostic, run by hand during a VAS float investigation; the hourly sweep is what alerts",
+  /*
+   * Recording money paid into the VTpass prepaid float, and reading back what is already recorded.
+   *
+   * Unwired for now and expected to be WIRED rather than to live here: an operator reconciling a bank
+   * statement against the float is a screen, not a curl command, and the staleness check below will
+   * demand this entry be deleted once it exists. It is listed rather than built because the float's
+   * own reconciliation had to exist first — there was no point in a data-entry screen for a figure
+   * nothing could check.
+   *
+   * Finance admin, idempotent on the provider's reference, and it cannot move customer money: the
+   * journal pair is two platform accounts.
+   */
+  "/api/admin/vas/topups": "finance data entry; reconciliation screen is the next admin build",
   "/api/admin/diag/performance": "diagnostic, run by hand",
   "/api/admin/diag/provider-errors": "diagnostic, run by hand",
   "/api/admin/diag/psb/config": "diagnostic, run by hand",

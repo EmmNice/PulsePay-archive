@@ -90,18 +90,38 @@ export const CORE_ACCOUNTS: Array<{
     type: "ASSET",
     currency: "NGN",
     allowNegative: true,
-    note: "Real naira held at 9PSB. The account customer liabilities are ultimately backed by.",
+    note:
+      "Real naira held at 9PSB in the pooled float. THE BACKING POSITION for customer liabilities: " +
+      "debited when a verified inbound settlement is recorded, credited when a payout leaves. It is " +
+      "NOT any customer's available balance and must never be treated as one — a customer's " +
+      "spendable figure is liability:wallet:N, and the float backs the sum of those.",
   },
   {
-    code: "cash:in_transit:psb",
-    name: "Cash in transit at 9PSB",
+    code: "cash:operating:bank",
+    name: "PulsePay operating bank account",
     type: "ASSET",
     currency: "NGN",
     allowNegative: true,
     note:
-      "Inbound money that has settled at a customer NUBAN but has not been swept to the float. " +
-      "9PSB confirmed inbound transits the float and settles into the customer's account, so " +
-      "until a sweep exists this is where funding lands.",
+      "PulsePay's OWN funds, as distinct from customer money. Credited when we fund a provider float " +
+      "— a VTpass top-up is our money leaving our bank. Nothing debits it yet because the operating " +
+      "account itself is not journalled, so it trends negative and is reported by " +
+      "unbackedAssetPositions. That is the truthful statement that we do not journal this account, " +
+      "rather than a figure pretending we do. NEVER a customer's available balance.",
+  },
+  {
+    code: "cash:in_transit:psb",
+    name: "Cash in transit at 9PSB (historical, unreconciled)",
+    type: "ASSET",
+    currency: "NGN",
+    allowNegative: true,
+    note:
+      "Inbound settlements recorded before the float model existed, when funding was posted here " +
+      "on the reading that money at a customer NUBAN awaited a sweep to the float. No sweep " +
+      "exists because there is none to wait for: the NUBAN is a virtual address onto the pooled " +
+      "float. Nothing posts here any more. The balance is PRESERVED rather than swept, because the " +
+      "underlying 9PSB cash movement for those deposits cannot be re-derived and moving it would " +
+      "be an invented entry. Classified and reported by psbFloatPosition in ledgerVerify.",
   },
   {
     code: "cash:swerv:float",
@@ -234,8 +254,33 @@ export const POSTING_RULES: Array<{
   note: string;
 }> = [
   // ── Money in ───────────────────────────────────────────────────────────────
-  { txnType: "funding", walletSide: "CREDIT", counterCode: "cash:in_transit:psb", note: "External bank inflow." },
-  { txnType: "topup", walletSide: "CREDIT", counterCode: "cash:in_transit:psb", note: "External inflow (legacy naming)." },
+  /*
+   * ── INBOUND SETTLEMENT LANDS IN THE FLOAT ─────────────────────────────────────
+   *
+   * These two pointed at `cash:in_transit:psb`, on the reading that money sitting at a customer
+   * NUBAN had "not been swept to the float" yet. Nothing swept it, so in-transit grew with every
+   * deposit forever and `cash:psb:float` — the account the chart itself calls the one customer
+   * liabilities are backed by — stayed at exactly zero.
+   *
+   * The business model is authoritative on this and says there is no sweep to wait for:
+   *
+   *   external transfer → 9PSB customer NUBAN / 9PSB float → 9PSB processes and SETTLES
+   *   → webhook → PulsePay re-queries and verifies server-to-server
+   *   → PulsePay records the VERIFIED inbound settlement → customer liability is credited
+   *
+   * The NUBAN is a virtual address onto the pooled float, not a separate pot. By the time this
+   * posting happens the money has been settled by 9PSB and confirmed by us against their own
+   * record — `handleInboundWebhook` re-queries `notification_requery` and uses the
+   * provider-confirmed gross, never the webhook's figure. There is no intermediate state left to
+   * model, so the debit belongs in the float.
+   *
+   * `cash:in_transit:psb` is NOT repointed or swept. Its existing balance is inbound recorded
+   * before this model existed, and the underlying 9PSB cash movement for those cannot be
+   * re-derived — so it is preserved and classified as an unreconciled historical position by
+   * `psbFloatPosition` in ledgerVerify, rather than moved with an invented entry.
+   */
+  { txnType: "funding", walletSide: "CREDIT", counterCode: "cash:psb:float", note: "Verified external bank inflow, settled into the 9PSB float." },
+  { txnType: "topup", walletSide: "CREDIT", counterCode: "cash:psb:float", note: "Verified external inflow (legacy naming)." },
   { txnType: "card_funding_reversal", walletSide: "CREDIT", counterCode: "asset:card_at_issuer", note: "Card funding that did not land." },
   {
     txnType: "credit",
@@ -454,26 +499,113 @@ export function doubleEntryLedgerCommands(): string[] {
      * cache is updated in the same transaction, so a guard here is exactly as binding and
      * does not turn every entry into a full-history scan.
      */
+    /*
+     * ── WHY THIS CONSULTS THE AUTHORITY MODE, AND NOT JUST allow_negative ─────────
+     *
+     * This trigger reproduced a real failure: `check_violation` raised INSIDE a customer's money
+     * transaction, so a legitimate payment failed because the accounting mirror had a gap in its own
+     * history. The immediate cause was that `ledgerBackfill` created `liability:wallet:N` with
+     * `allow_negative = false` while the poster passed `true`.
+     *
+     * Making those two agree fixed the instance and not the cause. There were two causes:
+     *
+     *   1. `ledger_account_id` RETURNS EARLY for a code that already exists (see line ~526) and
+     *      silently discards `p_allow_negative`. So the flag is decided by whichever caller creates
+     *      the account first, and every later caller's intent is ignored without any signal. Any
+     *      future caller passing a different value reintroduces the same defect, undetectably.
+     *
+     *   2. More fundamentally: while the journal is a MIRROR, no journal enforcement should be able
+     *      to fail a money path at all. Whether it can was a property of a per-account boolean set at
+     *      creation time — which is not a decision anybody was making deliberately.
+     *
+     * So for a CUSTOMER position, negativity is refused if and only if the journal is the AUTHORITY.
+     * `allow_negative` is no longer consulted for customer accounts, which makes cause (1) unable to
+     * affect a money path: creation order cannot matter for a flag nothing reads. In REPORT mode — the
+     * mirror phase — a negative derived position is recorded and reported as a CRITICAL finding by
+     * `ledgerVerify.negativeCustomerBalances`, exactly as before, and the customer's payment proceeds.
+     * The customer's real protection is the CHECK constraint on `wallets.balance`, which is
+     * independent of all of this and is proven separately.
+     *
+     * In ENFORCE mode refusing IS the correct behaviour: that is the overspend refusal, and it is
+     * what Phase 2 stage 3 switches on. One setting, the same one stage 1 uses, rather than a flag
+     * per account.
+     *
+     * PLATFORM accounts keep their declared flag. None is strict today, and a strict one would be a
+     * deliberate statement about an account that holds no customer's money.
+     *
+     * The mode lookup is wrapped because `ledger_authority_config` is created by a LATER migration
+     * (`migrate_ledger_authority.ts`). A missing table reads as REPORT — failing towards not blocking
+     * money, which is the only safe direction for a default here.
+     */
     `
     CREATE OR REPLACE FUNCTION ledger_assert_not_negative() RETURNS trigger AS $$
     DECLARE
       acct record;
+      v_mode text;
     BEGIN
-      IF NEW.balance_minor < 0 THEN
-        SELECT code, allow_negative INTO acct FROM ledger_accounts WHERE id = NEW.account_id;
-        IF NOT acct.allow_negative THEN
-          RAISE EXCEPTION
-            'ledger account % may not go negative (attempted %)', acct.code, NEW.balance_minor
-            USING ERRCODE = 'check_violation';
+      IF NEW.balance_minor >= 0 THEN RETURN NEW; END IF;
+
+      SELECT code, allow_negative, owner_kind INTO acct
+        FROM ledger_accounts WHERE id = NEW.account_id;
+
+      IF acct.owner_kind = 'CUSTOMER' THEN
+        BEGIN
+          SELECT mode INTO v_mode FROM ledger_authority_config WHERE only_row;
+        EXCEPTION WHEN undefined_table THEN
+          v_mode := 'REPORT';
+        END;
+
+        IF COALESCE(v_mode, 'REPORT') IS DISTINCT FROM 'ENFORCE' THEN
+          -- Mirror phase. Recorded by ledgerVerify, never raised: an additive mirror must not be
+          -- able to refuse a payment the authoritative ledger has already approved.
+          RETURN NEW;
         END IF;
+
+        RAISE EXCEPTION
+          'customer ledger account % may not go negative (attempted %) — the journal is authoritative',
+          acct.code, NEW.balance_minor
+          USING ERRCODE = 'check_violation';
       END IF;
+
+      IF NOT acct.allow_negative THEN
+        RAISE EXCEPTION
+          'ledger account % may not go negative (attempted %)', acct.code, NEW.balance_minor
+          USING ERRCODE = 'check_violation';
+      END IF;
+
       RETURN NEW;
     END;
     $$ LANGUAGE plpgsql`,
 
+  /*
+   * ── AFTER, NOT BEFORE, AND THIS IS A CORRECTNESS FIX ──────────────────────────
+   *
+   * This was `BEFORE INSERT OR UPDATE`, and against `ledger_post_pair` that reads the WRONG NUMBER.
+   *
+   * The primitive moves a balance with `INSERT ... ON CONFLICT (account_id) DO UPDATE SET
+   * balance_minor = existing + EXCLUDED.balance_minor`, so the row it PROPOSES carries the DELTA,
+   * not the resulting balance. A BEFORE INSERT trigger fires on that proposed row, before the
+   * conflict is resolved — so the guard was comparing a debit's delta against zero as though it were
+   * the final position.
+   *
+   * Measured: a wallet account holding ₦10,000 being debited ₦2,500 presented the guard with
+   * −250000, and it refused a payment that leaves the customer with ₦7,500. The account was
+   * ₦10,000 in credit at the time.
+   *
+   * It never fired in practice only because every customer account was created `allow_negative =
+   * true`, so the branch was unreachable. Making customer negativity depend on the authority mode
+   * made it reachable — which means that as written, switching Phase 2 stage 3 to ENFORCE would have
+   * refused essentially EVERY debit on any account that already had a balance row. That is the whole
+   * product, and it would have been discovered at the flip.
+   *
+   * `AFTER` sees the row as it will be: for a fresh account the inserted value, and for an existing
+   * one the merged result of the DO UPDATE. Raising in an AFTER trigger still aborts the statement
+   * and rolls the transaction back, so nothing is lost by moving it — the guard simply now reads the
+   * balance it is supposed to be guarding.
+   */
     `DROP TRIGGER IF EXISTS ledger_balances_not_negative ON ledger_account_balances`,
     `CREATE TRIGGER ledger_balances_not_negative
-       BEFORE INSERT OR UPDATE ON ledger_account_balances
+       AFTER INSERT OR UPDATE ON ledger_account_balances
        FOR EACH ROW EXECUTE FUNCTION ledger_assert_not_negative()`,
 
     // ── 7. The posting primitive ────────────────────────────────────────────
@@ -490,6 +622,20 @@ export function doubleEntryLedgerCommands(): string[] {
       v_id integer;
       v_side text;
     BEGIN
+      /*
+       * Create-only: an existing account is returned as it stands, and p_allow_negative,
+       * p_type and p_currency are NOT applied to it.
+       *
+       * That is deliberate — silently rewriting an account's type or normal_side would
+       * retroactively change what every historical entry on it MEANS — but it was also the
+       * mechanism behind a real defect: the backfill and the poster passed different
+       * p_allow_negative values for a customer wallet, so the flag was decided by whichever ran
+       * first and a legitimate payment could then be refused by the mirror.
+       *
+       * That flag is no longer read for CUSTOMER accounts. ledger_assert_not_negative decides
+       * customer negativity from the authority mode instead, so which caller created the account
+       * cannot affect whether money moves. See the long note on that function.
+       */
       SELECT id INTO v_id FROM ledger_accounts WHERE code = p_code;
       IF v_id IS NOT NULL THEN RETURN v_id; END IF;
 

@@ -21,6 +21,8 @@
  *     the redirect-callback path can never double-credit.
  */
 
+import { createHash } from "node:crypto";
+
 import type { Request, Response } from "express";
 import { and, eq, isNull, lt, or, sql } from "drizzle-orm";
 import { db } from "../db";
@@ -31,6 +33,7 @@ import { storage } from "../storage";
 // FlutterwaveError, so mixing them is safe — same conversion, same rounding.
 import { toKobo } from "../flutterwave";
 import { subKobo, koboToNumber } from "../money";
+import { postPlatformPair } from "../ledgerPost";
 import { computeInboundFee } from "../fees";
 import { logSecurityEvent, getClientIp } from "../securityTelemetry";
 import { balanceCapForWallet } from "../limits";
@@ -111,35 +114,83 @@ export async function handleInboundWebhook(
    * delegated to `provider.parse()`: parsing happens after authentication, and moving it earlier
    * would mean running provider code on an unauthenticated body.
    */
+  /*
+   * ── AND THE SAME BUG AGAIN, FOR ACCOUNT UPGRADES ────────────────────────────────
+   *
+   * The list above is every reference an INFLOW might carry. An account-upgrade body is
+   * `{accountNumber, status, message}` (9PSB §9b, quoted verbatim in
+   * docs/9psb-tier2-lifecycle.md) and carries NONE of them — so `earlyRef` resolved to
+   * "none", the `if (earlyRef !== "none")` guard skipped the insert, and no receipt row
+   * was ever written for an upgrade notification. `markReceipt` was a no-op for the whole
+   * request.
+   *
+   * The consequence is not a missing log line, it is a wrong conclusion. An upgrade
+   * delivery rejected at the door — bad Basic credential, or a shape we could not
+   * classify — left NOTHING in `webhook_logs`. And on the strength of that table we told
+   * 9PSB, in docs/9psb-tier2-measured-2026-09-13.md §4 and again in
+   * docs/9psb-reply-2026-09-14.md, "we have never received an account_upgrade webhook,
+   * not once, for any account". That claim was drawn from a table that COULD NOT RECORD
+   * ONE THAT FAILED. It may well be true; it was never evidence.
+   *
+   * So the fallback is now a digest of the body rather than the string "none", and a
+   * receipt is written for every delivery whatever shape it takes. The upgrade keys are
+   * also named explicitly, ahead of the digest, so the row is readable by a human
+   * looking for one account.
+   *
+   * `receipt_` prefix retained — `admin/transactionTrace.ts` strips it when correlating a
+   * reference, and changing the shape here would silently break that lookup.
+   */
   let receiptLogId: number | null = null;
-  const earlyRef = String(
+  const naturalRef =
     ctx.body?.nipsessionid ??
-      /* Both spellings, because `parse()` accepts both and 9PSB's docs use each in places. */
-      ctx.body?.transaction?.externalreference ??
-      ctx.body?.transaction?.externalReference ??
-      ctx.body?.data?.tx_ref ??
-      ctx.body?.data?.reference ??
-      ctx.body?.orderref ??
-      "none",
+    /* Both spellings, because `parse()` accepts both and 9PSB's docs use each in places. */
+    ctx.body?.transaction?.externalreference ??
+    ctx.body?.transaction?.externalReference ??
+    ctx.body?.data?.tx_ref ??
+    ctx.body?.data?.reference ??
+    ctx.body?.orderref ??
+    /*
+     * §9b account upgrade. Same key the idempotency mutex will later use, so the receipt
+     * and the mutex row for one notification are trivially greppable together.
+     */
+    (ctx.body?.accountNumber && ctx.body?.status
+      ? `upgrade:${ctx.body.accountNumber}:${ctx.body.status}`
+      : undefined);
+
+  const earlyRef = String(
+    naturalRef ??
+      /*
+       * Nothing recognisable. A content digest still gives a stable, dedupable key, so a
+       * shape we have never seen is recorded once rather than not at all — which is
+       * precisely the case where an operator most needs to see the delivery.
+       */
+      `nokey:${createHash("sha256")
+        .update(JSON.stringify(ctx.body ?? {}))
+        .digest("hex")
+        .slice(0, 32)}`,
   );
   console.log(
     `${tag} ⬇ Received — event=${ctx.query?.event ?? ctx.body?.event ?? "?"} ref=${earlyRef} ip=${getClientIp(req as any)}`,
   );
-  if (earlyRef !== "none") {
-    try {
-      const [row] = await db
-        .insert(webhookLogs)
-        .values({
-          provider: provider.name,
-          eventRef: `receipt_${earlyRef}`,
-          eventType: String(ctx.query?.event ?? ctx.body?.event ?? ""),
-          status: "received",
-        })
-        .returning({ id: webhookLogs.id });
-      receiptLogId = row?.id ?? null;
-    } catch {
-      /* duplicate receipt — already logged */
-    }
+  /*
+   * Unconditional. `earlyRef` can no longer be "none" — it falls back to a body digest —
+   * so the guard that used to stand here only had one effect left: skipping the insert for
+   * exactly the payload shapes we had not enumerated, which is the opposite of what a
+   * receipt is for.
+   */
+  try {
+    const [row] = await db
+      .insert(webhookLogs)
+      .values({
+        provider: provider.name,
+        eventRef: `receipt_${earlyRef}`,
+        eventType: String(ctx.query?.event ?? ctx.body?.event ?? ""),
+        status: "received",
+      })
+      .returning({ id: webhookLogs.id });
+    receiptLogId = row?.id ?? null;
+  } catch {
+    /* duplicate receipt — already logged */
   }
   const markReceipt = async (status: string) => {
     if (!receiptLogId) return;
@@ -201,6 +252,55 @@ export async function handleInboundWebhook(
       res.status(503).json({
         success: false,
         message: "Notification not understood — please retry.",
+      });
+      return;
+    }
+
+    /*
+     * ── A CLASSIFIED MONEY EVENT WITH NO USABLE REFERENCE ───────────────────────────────
+     *
+     * This guard is new, and the hole it closes is the same silent-loss shape as the
+     * `unrecognised` check above — but reached from the opposite direction, which is why it was
+     * missed. `unrecognised` catches a payload we could not CLASSIFY. This catches one we
+     * classified perfectly well, as a credit, that carries no reference we can key on.
+     *
+     * Several provider parsers fell back to the empty string for `providerRef`:
+     * `PsbInboundWebhook` for both LONG and SHORT bank credits, and
+     * `FlutterwaveInboundWebhook` for card credits. An empty string is falsy, so a REAL
+     * INFLOW landed in the branch below — acked `200` with the provider's success envelope,
+     * marked `ignored`, no wallet credited, no quarantine row, no alert. The provider records
+     * it delivered and never retries. A customer's deposit is gone with nothing to reconstruct
+     * it from, and the only trace is a receipt row saying `ignored`.
+     *
+     * The providers now derive a content digest instead of an empty string, so this should be
+     * unreachable for them. It stays because it is the CENTRAL invariant — money is never acked
+     * without a durable key — and it holds for a provider added later whose author does not
+     * know about this.
+     *
+     * Answered `503` rather than `200`, for the reason the `unrecognised` branch gives: refusing
+     * keeps the notification alive in the provider's retry queue while a human looks at it.
+     * Deliberately NOT quarantined: `quarantineInboundCredit` records a PROVIDER-CONFIRMED
+     * amount, and this figure is unconfirmed by definition.
+     */
+    const claimsMoney = Number.isFinite(Number(evt.amount)) && Number(evt.amount) > 0;
+    if (!evt.providerRef && claimsMoney && evt.kind !== "ignored") {
+      await markReceipt("money_without_reference");
+      console.error(
+        `${tag} MONEY-BEARING ${evt.kind} with NO reference — refusing to ack. ` +
+          `claimedAmount=${evt.amount} keys=${Object.keys(ctx.body ?? {}).join(",")}`,
+      );
+      logSecurityEvent("webhook_money_without_reference", {
+        ipAddress: getClientIp(req as any),
+        endpoint: `/api/webhooks/${provider.name}`,
+        details:
+          `${provider.name} sent a ${evt.kind} claiming ${evt.amount} with no reference we can key ` +
+          `on, so it cannot be deduplicated or requeried. NOT acked, so the provider will retry. ` +
+          `No wallet was credited and nothing was quarantined — the amount is unconfirmed. Keys: ` +
+          `${Object.keys(ctx.body ?? {}).join(", ")}.`,
+      });
+      res.status(503).json({
+        success: false,
+        message: "Notification carries no reference — please retry.",
       });
       return;
     }
@@ -1084,6 +1184,35 @@ export async function processInboundEvent(opts: {
      * credit an already-credited deposit.
      */
     if (inboundFee > 0) {
+      /*
+       * Journal the fee, so the double-entry books see the GROSS that arrived.
+       *
+       * The `transactions` row carries the NET credit, which is correct — it is what the customer
+       * received. But it means the trigger posts only `DR cash:in_transit:psb (net) / CR
+       * liability:wallet:N (net)`, and the fee was invisible to the journal entirely: `income:fees`
+       * had never received a naira of inbound revenue, and the cash account was understated by
+       * every fee ever charged. `platform_revenue` recorded it, but that table is not the journal.
+       *
+       * This pair completes the picture — `DR cash:in_transit:psb (fee) / CR income:fees (fee)` —
+       * so the two postings together say what actually happened: gross arrived, net is owed to the
+       * customer, the difference is ours.
+       *
+       * Keyed on the provider reference, which is already the idempotency key for the credit
+       * itself, so a webhook redelivery cannot book the fee twice. Posted before the revenue row
+       * on purpose: both are non-fatal and independent, and the failure branch below explains why
+       * neither can be allowed to affect the customer's credit.
+       */
+      await postPlatformPair({
+        ref: `inbound:fee:${evt.providerRef}`,
+        kind: "inbound_fee",
+        debitCode: "cash:psb:float",
+        creditCode: "income:fees",
+        amountMinor: toKobo(inboundFee),
+        sourceTable: "platform_revenue",
+        sourceId: String(evt.providerRef),
+        metadata: { provider_ref: evt.providerRef, gross: amount, net: netCredit },
+      });
+
       try {
         await storage.recordRevenue(
           "inbound_fee",

@@ -185,7 +185,14 @@ describe("the chart of accounts and rules are installed as declared", () => {
      */
     const w = await seedWallet("0.00");
     await moneyRow({ type: "funding", to: w, amount: "10.00", before: "0.00", after: "10.00" });
-    expect(await accountBalance("cash:in_transit:psb")).toBe(1000);
+    /*
+     * The cash lands in the FLOAT. This asserted `cash:in_transit:psb` while funding was posted
+     * there awaiting a sweep that does not exist — the NUBAN is a virtual address onto the pooled
+     * float, and by the time this posting happens 9PSB has settled and we have verified it
+     * server-to-server. See the note on the rule in migrate_double_entry_ledger.ts.
+     */
+    expect(await accountBalance("cash:psb:float")).toBe(1000);
+    expect(await accountBalance("cash:in_transit:psb")).toBe(0);
     expect(await accountBalance(`liability:wallet:${w}`)).toBe(1000);
     expect(await trialBalanceMinor(q)).toBe(0);
   });
@@ -208,7 +215,7 @@ describe("every money path posts a balanced pair to the right accounts", () => {
     counter: string;
     amount: string;
   }> = [
-    { label: "external inflow", type: "funding", side: "CREDIT", counter: "cash:in_transit:psb", amount: "5000.00" },
+    { label: "external inflow", type: "funding", side: "CREDIT", counter: "cash:psb:float", amount: "5000.00" },
     { label: "external payout", type: "bank_transfer", side: "DEBIT", counter: "asset:payouts_in_flight", amount: "1000.00" },
     { label: "airtime (VAS)", type: "airtime", side: "DEBIT", counter: "asset:vas_prepaid", amount: "190.00" },
     { label: "data (VAS)", type: "data", side: "DEBIT", counter: "asset:vas_prepaid", amount: "350.00" },
