@@ -213,10 +213,22 @@ describe("every limiter uses it", () => {
      *   statementVerifyLimiter ("statement-verify") — unauthenticated by necessity,
      *   since the person checking a statement is a landlord with no PulsePay
      *   account, and it returns a closing balance.
+     *
+     * Latest arrival:
+     *
+     *   webhookLimiter ("webhook") — inbound PROVIDER deliveries, 600 / min per IP, and the
+     *   reason it exists is a defect rather than a new endpoint. `/api/webhooks/*` sat under
+     *   the blanket `generalApiLimiter` at 120/min per IP, sharing one budget with ordinary
+     *   customer traffic from the same address. 9PSB deliver from at most three egress IPs and
+     *   retry each event up to ten times, so a batch of account upgrades was answered `429` —
+     *   which they record as a failed notification, and which leaves no trace on our side
+     *   because the limiter answers before the webhook handler runs. Its own bucket, sized for
+     *   a provider rather than a person, and `generalApiLimiter` now skips these paths.
      */
-    expect(prefixes.length).toBe(13);
-    expect(new Set(prefixes).size).toBe(13);
+    expect(prefixes.length).toBe(14);
+    expect(new Set(prefixes).size).toBe(14);
     expect(prefixes).toContain("client-error");
+    expect(prefixes).toContain("webhook");
   });
 });
 

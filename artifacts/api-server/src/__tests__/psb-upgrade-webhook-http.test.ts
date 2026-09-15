@@ -1,0 +1,666 @@
+/**
+ * THE 9PSB UPGRADE NOTIFICATION, OVER A REAL HTTP SOCKET.
+ * ═════════════════════════════════════════════════════════════════════════════
+ *
+ * 9PSB told us "upgrade notifications are failing. Please fix on your end." Answering that
+ * needs a test of the thing they actually do: an HTTP request from outside, through every
+ * piece of middleware, to a database row and a response body they will parse.
+ *
+ * ## Why the existing suite could not have caught this
+ *
+ * `tier2-lifecycle.integration.test.ts` is a good test of the promotion LOGIC — it uses a
+ * real database and pins every outcome branch — but it calls `handleInboundWebhook(req, res)`
+ * with hand-built `req`/`res` objects. That skips the entire HTTP layer: no rate limiter, no
+ * IP allowlist, no body parser, no real `Authorization` header parsing, no socket. Two of the
+ * three defects this file was written to prove are invisible from there, because they live
+ * in middleware that a fake `req` never passes through.
+ *
+ * So this mounts a real Express app in the SAME middleware order as `app.ts`, listens on a
+ * real port, and drives it with `fetch`. What is real: the socket, the JSON body parser, the
+ * rate limiters, the IP allowlist, Basic auth, event classification, the receipt and mutex
+ * rows, the queue row, the promotion write, and the exact ack bytes. What is stubbed: only
+ * 9PSB's own answer to `upgrade_status`, because we cannot call their API from here.
+ *
+ * ## The three defects pinned here
+ *
+ *  1. **Provider deliveries were sharing the customer rate budget.** `generalApiLimiter` is
+ *     mounted on all of `/api/` at 120/minute per IP. 9PSB deliver from at most three egress
+ *     addresses and retry each event up to ten times, so a batch of approvals is answered
+ *     `429` — which from their side is a failed notification, and which leaves NO trace on
+ *     our side because the limiter answers before the handler runs.
+ *
+ *  2. **An upgrade delivery left no receipt row.** `earlyRef` was built only from inflow
+ *     reference fields; an upgrade body has none, so the insert was skipped entirely and a
+ *     delivery rejected at the door was invisible in `webhook_logs`. We then told 9PSB "we
+ *     have never received one" on the strength of that table.
+ *
+ *  3. **Shape drift was acked 200 and dropped.** An upgrade payload we cannot classify
+ *     carries no amount, so it was classified `ignored` and answered with our success
+ *     envelope. 9PSB record it delivered and never retry.
+ */
+import { describe, it, expect, beforeAll, beforeEach, afterAll, vi } from "vitest";
+import express from "express";
+import type { Server } from "node:http";
+import { PGlite } from "@electric-sql/pglite";
+import { drizzle } from "drizzle-orm/pglite";
+
+process.env.DATABASE_URL ??= "postgres://unused:unused@127.0.0.1:5432/unused";
+
+/** The credential 9PSB are given. Set before any module reads it — `security.ts` caches at load. */
+process.env.PSB_WEBHOOK_USERNAME = "pulsepay-psb-webhook";
+process.env.PSB_WEBHOOK_PASSWORD = "correct-horse-battery-staple";
+
+const schema = await import("@workspace/db");
+const client = new PGlite();
+const testDb = drizzle(client, { schema });
+
+vi.mock("../db", () => ({
+  get db() {
+    return testDb;
+  },
+  pool: {},
+}));
+
+/*
+ * The rate-limit store is Postgres-backed in production. In-memory here, because what is
+ * under test is whether the WEBHOOK PATH IS EXEMPT from the general budget — not the store.
+ */
+vi.mock("../rateLimitStore.js", () => ({ sharedRateLimitStore: () => undefined }));
+
+/** Only 9PSB's `upgrade_status` answer is replaced; every other export stays real. */
+const stub = vi.hoisted(() => ({ statusResponse: null as unknown }));
+vi.mock("../psb-waas", async (importOriginal) => {
+  const actual = await importOriginal<Record<string, unknown>>();
+  return { ...actual, upgradeStatus: async () => stub.statusResponse };
+});
+
+/* Compliance re-rating and the card KYC sync make outbound calls; neither gates the upgrade. */
+vi.mock("../compliance/risk", () => ({ applyComplianceRisk: async () => {} }));
+vi.mock("../cards/kycSync", () => ({ enqueueCardKycSync: async () => {} }));
+
+const { handleInboundWebhook } = await import("../webhooks/handleInboundWebhook.js");
+const { PsbInboundWebhook } = await import("../webhooks/PsbInboundWebhook.js");
+const { generalApiLimiter, webhookLimiter, webhookIpAllowlist } = await import("../security.js");
+
+const ACCOUNT = "1100090121";
+const USER_ID = "tier2-user-0000-0000-0000-00000001";
+
+/** Captured verbatim from the 9PSB sandbox — see the docblocks in PsbInboundWebhook. */
+const STATUS_COMPLETED = {
+  status: "SUCCESS",
+  message: "Status request successful",
+  data: { message: "Completed", status: "Successful" },
+};
+const STATUS_PENDING = {
+  status: "SUCCESS",
+  message: "Status request successful",
+  data: { message: "Pending", status: "Successful" },
+};
+
+/**
+ * The tables the upgrade path touches, with the column names drizzle expects.
+ *
+ * Hand-written rather than run through the app's migrations because those need a real server
+ * and bring in the whole schema; these five are what `handleInboundWebhook` and
+ * `applyAccountUpgrade` actually read and write.
+ */
+const DDL = `
+  CREATE TABLE users (
+    id varchar PRIMARY KEY,
+    email text,
+    first_name text,
+    last_name text,
+    kyc_tier integer NOT NULL DEFAULT 0,
+    bvn_verified boolean NOT NULL DEFAULT false,
+    nin_verified boolean NOT NULL DEFAULT false,
+    identity_status text,
+    kyc_rejection_reason text,
+    identity_pending_since timestamp,
+    created_at timestamp DEFAULT now(),
+    updated_at timestamp DEFAULT now()
+  );
+  CREATE TABLE virtual_accounts (
+    id serial PRIMARY KEY,
+    user_id varchar NOT NULL,
+    account_reference text NOT NULL UNIQUE,
+    account_name text NOT NULL,
+    account_number text NOT NULL,
+    bank_name text NOT NULL,
+    bank_code text,
+    provider text NOT NULL DEFAULT 'legacy',
+    provider_tier text,
+    is_active boolean NOT NULL DEFAULT true,
+    created_at timestamp DEFAULT now()
+  );
+  CREATE TABLE webhook_logs (
+    id serial PRIMARY KEY,
+    provider text NOT NULL,
+    event_ref text NOT NULL,
+    event_type text,
+    status text NOT NULL DEFAULT 'processed',
+    processed_at timestamp NOT NULL DEFAULT now()
+  );
+  CREATE UNIQUE INDEX webhook_logs_provider_event_ref_idx ON webhook_logs (provider, event_ref);
+  CREATE TABLE webhook_queue (
+    id serial PRIMARY KEY,
+    provider text NOT NULL,
+    payload text NOT NULL,
+    headers text,
+    status text NOT NULL DEFAULT 'pending',
+    attempts integer NOT NULL DEFAULT 0,
+    last_error text,
+    processed_at timestamp,
+    created_at timestamp DEFAULT now()
+  );
+  CREATE TABLE security_events (
+    id serial PRIMARY KEY,
+    type text NOT NULL,
+    severity text NOT NULL DEFAULT 'low',
+    user_id varchar,
+    ip_address text,
+    endpoint text,
+    details text,
+    created_at timestamp DEFAULT now(),
+    acknowledged_at timestamp,
+    acknowledged_by varchar,
+    acknowledged_note text
+  );
+`;
+
+let server: Server;
+let base: string;
+
+/**
+ * A real Express app in `app.ts`'s middleware order.
+ *
+ * The order is the point. `webhookLimiter` then `generalApiLimiter` then the route with
+ * `webhookIpAllowlist` — matching app.ts:620 and routes.ts:11845 — because a request that
+ * dies in the limiter never reaches the handler, and that is precisely the failure being
+ * pinned.
+ */
+function buildApp() {
+  const app = express();
+  app.set("trust proxy", 1);
+  app.use(express.json({ limit: "512kb" }));
+  app.use("/api/webhooks/", webhookLimiter);
+  app.use("/api/", generalApiLimiter);
+
+  app.get("/api/webhooks/:provider/ping", (req, res) => {
+    res.json({ ok: true, provider: req.params.provider, server: "pulsepay" });
+  });
+
+  app.post("/api/webhooks/:provider", webhookIpAllowlist, async (req: any, res) => {
+    const provider = new PsbInboundWebhook();
+    if (!provider.enabled) {
+      res.status(503).json({ success: false, message: "Webhook provider not configured" });
+      return;
+    }
+    await handleInboundWebhook(provider, req, res);
+  });
+  return app;
+}
+
+/** POST an upgrade notification the way 9PSB would. */
+async function deliver(
+  body: unknown,
+  opts: { user?: string; pass?: string; auth?: boolean; event?: string | null } = {},
+) {
+  const user = opts.user ?? process.env.PSB_WEBHOOK_USERNAME!;
+  const pass = opts.pass ?? process.env.PSB_WEBHOOK_PASSWORD!;
+  const headers: Record<string, string> = { "content-type": "application/json" };
+  if (opts.auth !== false) {
+    headers.authorization = `Basic ${Buffer.from(`${user}:${pass}`).toString("base64")}`;
+  }
+  const query = opts.event === null ? "" : `?event=${opts.event ?? "account-upgrade"}`;
+  const res = await fetch(`${base}/api/webhooks/psb${query}`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify(body),
+  });
+  const text = await res.text();
+  let json: any = null;
+  try {
+    json = JSON.parse(text);
+  } catch {
+    /* non-JSON body is itself a finding */
+  }
+  return { status: res.status, text, json };
+}
+
+/** Let the post-ack `setImmediate` pipeline finish before asserting on the database. */
+const settle = () => new Promise((r) => setTimeout(r, 60));
+
+async function rows(table: string): Promise<any[]> {
+  const r = await client.query(`SELECT * FROM ${table} ORDER BY id`);
+  return r.rows as any[];
+}
+
+async function userRow(): Promise<any> {
+  const r = await client.query(`SELECT * FROM users WHERE id = $1`, [USER_ID]);
+  return (r.rows as any[])[0];
+}
+
+beforeAll(async () => {
+  await client.exec(DDL);
+  const app = buildApp();
+  await new Promise<void>((resolve) => {
+    server = app.listen(0, "127.0.0.1", () => resolve());
+  });
+  const addr = server.address();
+  base = `http://127.0.0.1:${typeof addr === "object" && addr ? addr.port : 0}`;
+});
+
+afterAll(async () => {
+  await new Promise<void>((resolve) => server.close(() => resolve()));
+});
+
+beforeEach(async () => {
+  delete process.env.WEBHOOK_IP_ALLOWLIST_ENABLED;
+  delete process.env.WEBHOOK_ALLOWED_IPS;
+  stub.statusResponse = STATUS_COMPLETED;
+  await client.exec(`
+    TRUNCATE webhook_logs RESTART IDENTITY;
+    TRUNCATE webhook_queue RESTART IDENTITY;
+    TRUNCATE security_events RESTART IDENTITY;
+    DELETE FROM virtual_accounts;
+    DELETE FROM users;
+  `);
+  await client.query(
+    `INSERT INTO users (id, email, first_name, last_name, kyc_tier, bvn_verified, identity_status,
+                        identity_pending_since)
+     VALUES ($1, 'tier2@example.com', 'Ada', 'Obi', 1, true, 'PENDING', now())`,
+    [USER_ID],
+  );
+  await client.query(
+    `INSERT INTO virtual_accounts (user_id, account_reference, account_name, account_number,
+                                   bank_name, provider, is_active)
+     VALUES ($1, $2, 'Ada Obi', $3, '9 Payment Service Bank', 'psb', true)`,
+    [USER_ID, `ref-${ACCOUNT}`, ACCOUNT],
+  );
+});
+
+// ═════════════════════════════════════════════════════════════════════════════
+// The happy path, proven end to end
+// ═════════════════════════════════════════════════════════════════════════════
+
+describe("the complete path: request → auth → processing → database → acknowledgement", () => {
+  it("accepts 9PSB's confirmed approval body and promotes the customer to Tier 2", async () => {
+    const res = await deliver({
+      accountNumber: ACCOUNT,
+      status: "Completed",
+      message: "Account upgraded to tierX",
+    });
+
+    // ── Acknowledgement, byte for byte ─────────────────────────────────────
+    //
+    // 9PSB stated "this is what we are expecting from you". A deviation — including
+    // upper-casing `status` — makes them treat the delivery as failed and retry ten times.
+    expect(res.status).toBe(200);
+    expect(res.json).toEqual({
+      success: true,
+      status: "success",
+      code: "00",
+      message: "Acknowledged",
+    });
+
+    await settle();
+
+    // ── The database actually changed ──────────────────────────────────────
+    const u = await userRow();
+    expect(u.kyc_tier).toBe(2);
+    expect(u.identity_status).toBe("VERIFIED");
+    expect(u.nin_verified).toBe(true);
+    expect(u.identity_pending_since).toBeNull();
+    expect(u.kyc_rejection_reason).toBeNull();
+
+    // ── And left the audit trail behind it ─────────────────────────────────
+    const logs = await rows("webhook_logs");
+    expect(logs.find((l) => l.event_ref === `receipt_upgrade:${ACCOUNT}:Completed`)?.status).toBe(
+      "auth_ok",
+    );
+    const mutex = logs.find((l) => l.event_ref === `upgrade:${ACCOUNT}:Completed`);
+    expect(mutex?.event_type).toBe("account_upgrade");
+    expect(mutex?.status).toBe("processed");
+
+    const queue = await rows("webhook_queue");
+    expect(queue).toHaveLength(1);
+    expect(queue[0]!.status).toBe("done");
+    // The Basic credential must never be persisted.
+    expect(queue[0]!.headers).not.toContain(process.env.PSB_WEBHOOK_PASSWORD);
+  });
+
+  it("records a decline without granting a tier", async () => {
+    stub.statusResponse = {
+      status: "SUCCESS",
+      message: "Status request successful",
+      data: { message: "Declined", status: "Successful" },
+    };
+    const res = await deliver({
+      accountNumber: ACCOUNT,
+      status: "Declined",
+      message: "Reason for the decline....",
+    });
+    expect(res.status).toBe(200);
+    await settle();
+
+    const u = await userRow();
+    expect(u.kyc_tier).toBe(1);
+    expect(u.identity_status).toBe("FAILED");
+    expect(u.kyc_rejection_reason).toBe("Reason for the decline....");
+  });
+
+  it("works when 9PSB post to the bare URL with no ?event hint", async () => {
+    /*
+     * Their integration guide asks for a SINGLE webhook URL and lists the payload types to
+     * listen for, with no event parameter in any sample. Classification is therefore
+     * shape-first; keying off the query param alone would drop every real delivery.
+     */
+    const res = await deliver(
+      { accountNumber: ACCOUNT, status: "Completed", message: "Account upgraded to tierX" },
+      { event: null },
+    );
+    expect(res.status).toBe(200);
+    await settle();
+    expect((await userRow()).kyc_tier).toBe(2);
+  });
+
+  it("is idempotent across the retries 9PSB send", async () => {
+    const body = {
+      accountNumber: ACCOUNT,
+      status: "Completed",
+      message: "Account upgraded to tierX",
+    };
+    for (let i = 0; i < 5; i += 1) {
+      const res = await deliver(body);
+      expect(res.status).toBe(200);
+      expect(res.json.code).toBe("00");
+    }
+    await settle();
+
+    expect((await userRow()).kyc_tier).toBe(2);
+    // One mutex row, so four of the five deliveries were recognised as replays.
+    const logs = await rows("webhook_logs");
+    expect(logs.filter((l) => l.event_ref === `upgrade:${ACCOUNT}:Completed`)).toHaveLength(1);
+    expect(await rows("webhook_queue")).toHaveLength(1);
+  });
+});
+
+// ═════════════════════════════════════════════════════════════════════════════
+// DEFECT 1 — provider deliveries were sharing the customer rate budget
+// ═════════════════════════════════════════════════════════════════════════════
+
+describe("the rate limiter no longer answers 9PSB with 429", () => {
+  it("accepts a burst far beyond the 120/min customer budget", async () => {
+    /*
+     * 200 deliveries from one IP. Under the old configuration — `generalApiLimiter` mounted
+     * on all of `/api/` with no webhook exemption — everything past the 120th is answered
+     * `429`, and 9PSB give up after ten attempts.
+     *
+     * Distinct account numbers so this measures the LIMITER and not the idempotency mutex.
+     */
+    const results = await Promise.all(
+      Array.from({ length: 200 }, (_, i) =>
+        deliver({ accountNumber: `11000${String(i).padStart(5, "0")}`, status: "Pending" }),
+      ),
+    );
+
+    const rateLimited = results.filter((r) => r.status === 429);
+    expect(rateLimited).toHaveLength(0);
+    expect(results.every((r) => r.status === 200)).toBe(true);
+  });
+
+  it("still rate-limits ordinary API traffic, so the exemption is scoped", async () => {
+    /*
+     * The exemption must not have removed the control. A non-webhook `/api/` path shares the
+     * 120/minute budget and must still be cut off — otherwise this "fix" would have disabled
+     * rate limiting for the whole API.
+     */
+    const app = express();
+    app.set("trust proxy", 1);
+    app.use("/api/", generalApiLimiter);
+    app.get("/api/ordinary", (_req, res) => res.json({ ok: true }));
+    const srv = await new Promise<Server>((resolve) => {
+      const s = app.listen(0, "127.0.0.1", () => resolve(s));
+    });
+    const addr = srv.address();
+    const url = `http://127.0.0.1:${typeof addr === "object" && addr ? addr.port : 0}/api/ordinary`;
+
+    let sawLimit = false;
+    for (let i = 0; i < 200; i += 1) {
+      const r = await fetch(url);
+      if (r.status === 429) {
+        sawLimit = true;
+        break;
+      }
+    }
+    await new Promise<void>((resolve) => srv.close(() => resolve()));
+    expect(sawLimit).toBe(true);
+  });
+});
+
+// ═════════════════════════════════════════════════════════════════════════════
+// DEFECT 2 — a rejected upgrade delivery left no trace
+// ═════════════════════════════════════════════════════════════════════════════
+
+describe("a rejected delivery is now visible in webhook_logs", () => {
+  it("returns 401 and RECORDS the rejection when the credential is wrong", async () => {
+    const res = await deliver(
+      { accountNumber: ACCOUNT, status: "Completed", message: "Account upgraded to tierX" },
+      { pass: "wrong-password" },
+    );
+
+    expect(res.status).toBe(401);
+    expect(res.json).toEqual({ success: false, message: "Unauthorized" });
+
+    /*
+     * The row that did not exist before. Without it, a credential mismatch left ONLY a
+     * security event, `webhook_logs` stayed empty of anything upgrade-shaped, and we
+     * concluded — and told 9PSB — that no upgrade notification had ever arrived. That
+     * conclusion was drawn from a table which could not have recorded one.
+     */
+    const logs = await rows("webhook_logs");
+    const receipt = logs.find((l) => l.event_ref === `receipt_upgrade:${ACCOUNT}:Completed`);
+    expect(receipt).toBeDefined();
+    expect(receipt!.status).toBe("rejected_bad_auth");
+
+    // Nothing was promoted, and the failure is on the security trail too.
+    expect((await userRow()).kyc_tier).toBe(1);
+    const events = await rows("security_events");
+    expect(events.some((e) => e.type === "webhook_signature_fail")).toBe(true);
+  });
+
+  it("returns 401 when no Authorization header is sent at all", async () => {
+    const res = await deliver({ accountNumber: ACCOUNT, status: "Completed" }, { auth: false });
+    expect(res.status).toBe(401);
+    expect((await rows("webhook_logs"))[0]!.status).toBe("rejected_bad_auth");
+  });
+
+  it("records a receipt even for a shape carrying no recognisable reference", async () => {
+    // The digest fallback: an unknown shape is recorded once rather than not at all.
+    const res = await deliver({ somethingNew: true, nested: { a: 1 } });
+    expect(res.status).toBe(200);
+    const logs = await rows("webhook_logs");
+    expect(logs[0]!.event_ref).toMatch(/^receipt_nokey:[0-9a-f]{32}$/);
+    expect(logs[0]!.status).toBe("auth_ok");
+  });
+});
+
+// ═════════════════════════════════════════════════════════════════════════════
+// DEFECT 3 — shape drift was acked 200 and silently dropped
+// ═════════════════════════════════════════════════════════════════════════════
+
+describe("payload shape tolerance", () => {
+  it("reads an upgrade wrapped in a data envelope", async () => {
+    const res = await deliver({
+      event: "account-upgrade",
+      data: { accountNumber: ACCOUNT, status: "Completed", message: "Account upgraded to tierX" },
+    });
+    expect(res.status).toBe(200);
+    await settle();
+    expect((await userRow()).kyc_tier).toBe(2);
+  });
+
+  it("reads snake_case account_number and upgrade_status", async () => {
+    const res = await deliver({
+      account_number: ACCOUNT,
+      upgrade_status: "Completed",
+      message: "Account upgraded to tierX",
+    });
+    expect(res.status).toBe(200);
+    await settle();
+    expect((await userRow()).kyc_tier).toBe(2);
+  });
+
+  it("accepts a numeric accountNumber", async () => {
+    // JSON permits it unquoted, and their samples quote it — so both must work.
+    const res = await deliver({
+      accountNumber: Number(ACCOUNT),
+      status: "Completed",
+      message: "Account upgraded to tierX",
+    });
+    expect(res.status).toBe(200);
+    await settle();
+    expect((await userRow()).kyc_tier).toBe(2);
+  });
+
+  it("ALARMS instead of silently dropping an upgrade-shaped body it cannot read", async () => {
+    /*
+     * An account number with no status. Before, this was `ignored` → 200 + our success
+     * envelope → 9PSB record it delivered and never retry → the customer is stranded and
+     * nothing anywhere says so.
+     *
+     * It is still acked 200, deliberately: a shape that will not parse now will not parse on
+     * the tenth retry either, so refusing would trade a silent loss for a retry storm that
+     * still loses the outcome. What changes is that it is now LOUD.
+     */
+    const res = await deliver({ accountNumber: ACCOUNT, tierGranted: 2 });
+    expect(res.status).toBe(200);
+    await settle();
+
+    const events = await rows("security_events");
+    const alarm = events.find((e) => e.type === "kyc_upgrade_webhook_unparsed");
+    expect(alarm).toBeDefined();
+    expect(alarm!.severity).toBe("high");
+    expect(alarm!.details).toMatch(/could not read/i);
+    // It names what was missing, so the reader can compare against the documented shape.
+    expect(alarm!.details).toMatch(/NO status/);
+    // And no tier was invented from a payload we did not understand.
+    expect((await userRow()).kyc_tier).toBe(1);
+  });
+
+  it("records two DIFFERENT unreadable upgrades separately, rather than colliding them", async () => {
+    /*
+     * The idempotency key used to be the literal `upgrade:unknown:` whenever the fields could
+     * not be resolved. That is the same string for every customer, so the first unreadable
+     * notification took the `(provider, event_ref)` mutex and every subsequent one — for a
+     * DIFFERENT account, from a different customer — was deduped as a replay of it and never
+     * recorded at all.
+     *
+     * So the failure compounded: one unreadable shape did not lose one approval, it lost every
+     * approval that followed, and left a single row suggesting a single event.
+     */
+    await deliver({ accountNumber: "1100090001", tierGranted: 2 });
+    await deliver({ accountNumber: "1100090002", tierGranted: 3 });
+    await settle();
+
+    const mutexRows = (await rows("webhook_logs")).filter(
+      (l) => l.event_type === "account_upgrade" || String(l.event_ref).startsWith("upgrade:"),
+    );
+    const distinct = new Set(mutexRows.map((l) => String(l.event_ref).replace(/^released:\d+:/, "")));
+    expect(distinct.size).toBe(2);
+
+    // Both were alarmed, not just the first.
+    const alarms = (await rows("security_events")).filter(
+      (e) => e.type === "kyc_upgrade_webhook_unparsed",
+    );
+    expect(alarms).toHaveLength(2);
+  });
+
+  it("does NOT mistake a money-bearing transfer payload for an upgrade", async () => {
+    /*
+     * The tolerance must not steal a credit. A transfer carries lowercase `accountnumber`
+     * plus an `amount`; routing that down the upgrade path would ack it 200, move no money,
+     * and lose a customer's deposit.
+     */
+    const res = await deliver(
+      {
+        accountnumber: ACCOUNT,
+        amount: "5000.00",
+        nipsessionid: "SESSION-12345",
+        status: "Completed",
+        narration: "Trf from someone",
+      },
+      { event: null },
+    );
+    await settle();
+
+    const logs = await rows("webhook_logs");
+    // Whatever happened, it was NOT classified as an account upgrade.
+    expect(logs.some((l) => l.event_type === "account_upgrade")).toBe(false);
+    expect((await userRow()).kyc_tier).toBe(1);
+  });
+});
+
+// ═════════════════════════════════════════════════════════════════════════════
+// The controls that must keep working
+// ═════════════════════════════════════════════════════════════════════════════
+
+describe("the controls around the endpoint", () => {
+  it("does not grant a tier when 9PSB's own status API still says Pending", async () => {
+    /*
+     * The disagreement guard, and it stays. A Basic credential proves the caller, not the
+     * content — so an approval claimed by a webhook body but not by 9PSB's status API must
+     * not raise a customer's transfer limits. The delivery is acked, the log row is released
+     * so a later retry can succeed, and the disagreement is alarmed.
+     */
+    stub.statusResponse = STATUS_PENDING;
+    const res = await deliver({
+      accountNumber: ACCOUNT,
+      status: "Completed",
+      message: "Account upgraded to tierX",
+    });
+    expect(res.status).toBe(200);
+    await settle();
+
+    expect((await userRow()).kyc_tier).toBe(1);
+    const events = await rows("security_events");
+    expect(events.some((e) => e.type === "kyc_upgrade_status_disagreement")).toBe(true);
+    // Released, so 9PSB's next attempt is not deduped against a delivery that did not finish.
+    const logs = await rows("webhook_logs");
+    expect(logs.some((l) => String(l.event_ref).startsWith("released:"))).toBe(true);
+  });
+
+  it("answers the unauthenticated ping so 9PSB can prove reachability", async () => {
+    const res = await fetch(`${base}/api/webhooks/psb/ping`);
+    expect(res.status).toBe(200);
+    expect(((await res.json()) as { ok?: boolean }).ok).toBe(true);
+  });
+
+  it("returns 403 when the IP allowlist is on and the caller is not on it", async () => {
+    process.env.WEBHOOK_IP_ALLOWLIST_ENABLED = "true";
+    process.env.WEBHOOK_ALLOWED_IPS = "203.0.113.7";
+    const res = await deliver({ accountNumber: ACCOUNT, status: "Completed" });
+    expect(res.status).toBe(403);
+  });
+
+  it("returns 503 when the allowlist is on with an empty list — fails closed and loudly", async () => {
+    process.env.WEBHOOK_IP_ALLOWLIST_ENABLED = "true";
+    process.env.WEBHOOK_ALLOWED_IPS = "";
+    const res = await deliver({ accountNumber: ACCOUNT, status: "Completed" });
+    expect(res.status).toBe(503);
+  });
+
+  it("allows the caller through when its IP IS on the allowlist", async () => {
+    // Proves the 403 above is the allowlist deciding, not the allowlist being broken.
+    process.env.WEBHOOK_IP_ALLOWLIST_ENABLED = "true";
+    process.env.WEBHOOK_ALLOWED_IPS = "127.0.0.1";
+    const res = await deliver({
+      accountNumber: ACCOUNT,
+      status: "Completed",
+      message: "Account upgraded to tierX",
+    });
+    expect(res.status).toBe(200);
+    await settle();
+    expect((await userRow()).kyc_tier).toBe(2);
+  });
+});

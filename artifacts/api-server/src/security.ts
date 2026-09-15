@@ -15,7 +15,53 @@ import { verifyAdminChallengeToken } from "./admin-token.js";
 
 // ── Rate Limiters ─────────────────────────────────────────────────────────────
 
-/** General API guard — 120 requests / minute per IP */
+/**
+ * Is this an inbound provider webhook? Used to keep provider deliveries out of the
+ * customer-facing rate budget.
+ *
+ * Reads `originalUrl`, not `path`. `generalApiLimiter` is mounted with
+ * `app.use("/api/", …)`, and inside a mounted handler Express rewrites `req.url` —
+ * and therefore `req.path` — relative to the mount point, so `req.path` there is
+ * `/webhooks/psb`, not `/api/webhooks/psb`. Testing `path` would silently never
+ * match and the exemption would do nothing. `originalUrl` is the untouched
+ * request target.
+ *
+ * The query string is stripped before comparing, because 9PSB's documented
+ * upgrade URL carries `?event=account-upgrade`.
+ */
+function isInboundWebhookPath(req: Request): boolean {
+  const target = String((req as any).originalUrl ?? req.url ?? "");
+  const pathOnly = target.split("?")[0] ?? "";
+  return pathOnly.startsWith("/api/webhooks/");
+}
+
+/**
+ * General API guard — 120 requests / minute per IP.
+ *
+ * ── WHY INBOUND WEBHOOKS ARE EXEMPT ──────────────────────────────────────────
+ *
+ * This is mounted on all of `/api/`, which included `/api/webhooks/*`. A provider
+ * is not a customer, and sharing one 120/minute per-IP budget between the two is
+ * wrong in both directions.
+ *
+ * The concrete failure: 9PSB deliver from a small set of egress addresses (they
+ * offered a maximum of three production IPs) and retry each undelivered event up
+ * to ten times — WaaS v3.1 §9 raised this from five. A batch of account upgrades
+ * approved together, or any retry storm, therefore arrives as a burst from ONE IP
+ * and is answered `429` once the shared budget is gone. From 9PSB's side that is
+ * indistinguishable from us being down: the notification failed, and after ten
+ * attempts they stop. Nothing in our own logs would explain it either, because the
+ * limiter answers before the webhook handler runs, so no receipt row is written and
+ * no security event is raised.
+ *
+ * Worse, the budget is shared with ordinary traffic from the same address, so the
+ * threshold that drops a customer's upgrade has nothing to do with webhooks at all.
+ *
+ * Webhooks are not left unlimited — see `webhookLimiter`, which gives them a
+ * separate and much larger allowance. They are also independently protected in ways
+ * customer routes are not: Basic auth that fails closed, an optional IP allowlist,
+ * and an idempotency mutex that makes a replayed delivery a no-op.
+ */
 export const generalApiLimiter = rateLimit({
   store: sharedRateLimitStore("general"),
   windowMs: 60_000,
@@ -23,6 +69,28 @@ export const generalApiLimiter = rateLimit({
   standardHeaders: true,
   legacyHeaders: false,
   message: { message: "Too many requests — please slow down." },
+  skip: isInboundWebhookPath,
+});
+
+/**
+ * Inbound provider webhook guard — 600 requests / minute per IP.
+ *
+ * Generous on purpose. The job here is only to stop an unbounded flood from
+ * exhausting the process; it is NOT to police a provider's delivery rate, because
+ * every request it rejects is a notification about real money or a real KYC outcome
+ * that we then have to chase.
+ *
+ * 600/minute comfortably clears the worst realistic burst (a batch of approvals,
+ * each retried ten times) while still bounding the damage from a runaway loop. Kept
+ * as its own store bucket so webhook volume and customer volume can be read apart.
+ */
+export const webhookLimiter = rateLimit({
+  store: sharedRateLimitStore("webhook"),
+  windowMs: 60_000,
+  max: 600,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { success: false, message: "Too many webhook deliveries — please retry." },
 });
 
 /**

@@ -33,6 +33,7 @@ import { serveStatic } from "./static";
 import { terminalErrorHandler } from "./http-errors";
 import {
   generalApiLimiter,
+  webhookLimiter,
   securityHeaders,
 } from "./security";
 import { runMigrations } from "./migrate_security";
@@ -616,7 +617,18 @@ app.get("/api/health", (_req, res) => {
   return res.status(bootState === "failed" ? 500 : 503).json(body);
 });
 
-// General API rate limit
+/*
+ * Inbound provider webhooks get their own, much larger budget, mounted BEFORE the
+ * general limiter so the ordering is obvious when reading top to bottom.
+ *
+ * `generalApiLimiter` also skips these paths itself (see `isInboundWebhookPath` in
+ * security.ts), so the exemption does not depend on mount order — but a provider
+ * delivery must never be answered `429` because a customer on the same NAT spent the
+ * budget, and 9PSB stop after ten attempts.
+ */
+app.use("/api/webhooks/", webhookLimiter);
+
+// General API rate limit — skips /api/webhooks/, which webhookLimiter covers.
 app.use("/api/", generalApiLimiter);
 
 // Boot: run migrations + register all routes + serve frontend in production

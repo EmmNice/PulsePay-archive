@@ -717,6 +717,22 @@ export type SecurityEventType =
    */
   | "vas_float_unattested_increase"
   /*
+   * 9PSB posted something that looks like a §9b account-upgrade notification and we could
+   * not read it.
+   *
+   * Raised by `webhooks/PsbInboundWebhook.ts` when an upgrade-shaped payload carries an
+   * account number or a status but not both, after the documented shape and the obvious
+   * naming variants have all been tried.
+   *
+   * `high`, and it deserves the level: the delivery is acked `200` — a shape that will not
+   * parse now will not parse on the tenth retry either, and refusing it would trade a
+   * silent loss for a retry storm that still loses the outcome — so this event is the ONLY
+   * active signal that approvals are being dropped. Every customer approved in that shape
+   * is stranded on their old tier until somebody widens the parser or asks 9PSB what
+   * changed.
+   */
+  | "kyc_upgrade_webhook_unparsed"
+  /*
    * A payment provider's verification response did not carry the metadata we
    * attached when we started the payment.
    *
@@ -1095,6 +1111,8 @@ export const SEVERITY_MAP: Record<SecurityEventType, Severity> = {
   // The intended production transition, recorded so it is auditable — not a fault.
   vas_float_cutover_captured: "high",
   vas_float_unattested_increase: "high",
+  // Approvals are being silently dropped while this fires. See the union member.
+  kyc_upgrade_webhook_unparsed: "high",
   phone_verified_via_sandbox_code: "high",
   provider_metadata_missing: "medium",
   // A facial pass can restore access to a locked account, so it is as

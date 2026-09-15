@@ -21,6 +21,8 @@
  *     the redirect-callback path can never double-credit.
  */
 
+import { createHash } from "node:crypto";
+
 import type { Request, Response } from "express";
 import { and, eq, isNull, lt, or, sql } from "drizzle-orm";
 import { db } from "../db";
@@ -112,35 +114,83 @@ export async function handleInboundWebhook(
    * delegated to `provider.parse()`: parsing happens after authentication, and moving it earlier
    * would mean running provider code on an unauthenticated body.
    */
+  /*
+   * ── AND THE SAME BUG AGAIN, FOR ACCOUNT UPGRADES ────────────────────────────────
+   *
+   * The list above is every reference an INFLOW might carry. An account-upgrade body is
+   * `{accountNumber, status, message}` (9PSB §9b, quoted verbatim in
+   * docs/9psb-tier2-lifecycle.md) and carries NONE of them — so `earlyRef` resolved to
+   * "none", the `if (earlyRef !== "none")` guard skipped the insert, and no receipt row
+   * was ever written for an upgrade notification. `markReceipt` was a no-op for the whole
+   * request.
+   *
+   * The consequence is not a missing log line, it is a wrong conclusion. An upgrade
+   * delivery rejected at the door — bad Basic credential, or a shape we could not
+   * classify — left NOTHING in `webhook_logs`. And on the strength of that table we told
+   * 9PSB, in docs/9psb-tier2-measured-2026-09-13.md §4 and again in
+   * docs/9psb-reply-2026-09-14.md, "we have never received an account_upgrade webhook,
+   * not once, for any account". That claim was drawn from a table that COULD NOT RECORD
+   * ONE THAT FAILED. It may well be true; it was never evidence.
+   *
+   * So the fallback is now a digest of the body rather than the string "none", and a
+   * receipt is written for every delivery whatever shape it takes. The upgrade keys are
+   * also named explicitly, ahead of the digest, so the row is readable by a human
+   * looking for one account.
+   *
+   * `receipt_` prefix retained — `admin/transactionTrace.ts` strips it when correlating a
+   * reference, and changing the shape here would silently break that lookup.
+   */
   let receiptLogId: number | null = null;
-  const earlyRef = String(
+  const naturalRef =
     ctx.body?.nipsessionid ??
-      /* Both spellings, because `parse()` accepts both and 9PSB's docs use each in places. */
-      ctx.body?.transaction?.externalreference ??
-      ctx.body?.transaction?.externalReference ??
-      ctx.body?.data?.tx_ref ??
-      ctx.body?.data?.reference ??
-      ctx.body?.orderref ??
-      "none",
+    /* Both spellings, because `parse()` accepts both and 9PSB's docs use each in places. */
+    ctx.body?.transaction?.externalreference ??
+    ctx.body?.transaction?.externalReference ??
+    ctx.body?.data?.tx_ref ??
+    ctx.body?.data?.reference ??
+    ctx.body?.orderref ??
+    /*
+     * §9b account upgrade. Same key the idempotency mutex will later use, so the receipt
+     * and the mutex row for one notification are trivially greppable together.
+     */
+    (ctx.body?.accountNumber && ctx.body?.status
+      ? `upgrade:${ctx.body.accountNumber}:${ctx.body.status}`
+      : undefined);
+
+  const earlyRef = String(
+    naturalRef ??
+      /*
+       * Nothing recognisable. A content digest still gives a stable, dedupable key, so a
+       * shape we have never seen is recorded once rather than not at all — which is
+       * precisely the case where an operator most needs to see the delivery.
+       */
+      `nokey:${createHash("sha256")
+        .update(JSON.stringify(ctx.body ?? {}))
+        .digest("hex")
+        .slice(0, 32)}`,
   );
   console.log(
     `${tag} ⬇ Received — event=${ctx.query?.event ?? ctx.body?.event ?? "?"} ref=${earlyRef} ip=${getClientIp(req as any)}`,
   );
-  if (earlyRef !== "none") {
-    try {
-      const [row] = await db
-        .insert(webhookLogs)
-        .values({
-          provider: provider.name,
-          eventRef: `receipt_${earlyRef}`,
-          eventType: String(ctx.query?.event ?? ctx.body?.event ?? ""),
-          status: "received",
-        })
-        .returning({ id: webhookLogs.id });
-      receiptLogId = row?.id ?? null;
-    } catch {
-      /* duplicate receipt — already logged */
-    }
+  /*
+   * Unconditional. `earlyRef` can no longer be "none" — it falls back to a body digest —
+   * so the guard that used to stand here only had one effect left: skipping the insert for
+   * exactly the payload shapes we had not enumerated, which is the opposite of what a
+   * receipt is for.
+   */
+  try {
+    const [row] = await db
+      .insert(webhookLogs)
+      .values({
+        provider: provider.name,
+        eventRef: `receipt_${earlyRef}`,
+        eventType: String(ctx.query?.event ?? ctx.body?.event ?? ""),
+        status: "received",
+      })
+      .returning({ id: webhookLogs.id });
+    receiptLogId = row?.id ?? null;
+  } catch {
+    /* duplicate receipt — already logged */
   }
   const markReceipt = async (status: string) => {
     if (!receiptLogId) return;

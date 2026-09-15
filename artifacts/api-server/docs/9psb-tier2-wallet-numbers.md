@@ -51,6 +51,15 @@ and are deliberately excluded — 9PSB correctly rejects them as invalid.
 We have never received a single `account_upgrade` webhook, for any wallet, at any point. Our
 webhook endpoint is live and is receiving other 9PSB event types normally, so the transport works.
 
+> **⚠ WITHDRAWN, 2026-09-15.** The first sentence was not supported by the evidence behind it. Our
+> pre-authentication receipt row was only written for payloads carrying an inflow reference field,
+> and an upgrade body carries none — so a rejected upgrade delivery left nothing in `webhook_logs`,
+> and "no rows" could not distinguish "never called" from "called and refused". The second sentence
+> still holds and is the more useful half: other 9PSB event types are logged normally, so the
+> transport and the credential work for those. Fixed, with the three other faults found alongside
+> it, in `src/webhooks/handleInboundWebhook.ts`, `src/webhooks/PsbInboundWebhook.ts` and
+> `src/security.ts`; see `docs/9psb-tier2-measured-2026-09-13.md` §4.
+
 ## What we are asking for
 
 1. On 9PSB's side, what is the actual state of the five requests above? Are they queued for review,

@@ -53,7 +53,46 @@ const ENABLED = !!URL && !LOOKS_MANAGED;
 
 process.env.DATABASE_URL ??= "postgres://unused:unused@127.0.0.1:5432/unused";
 
-const pool = ENABLED ? new Pool({ connectionString: URL, max: 30 }) : (null as unknown as Pool);
+/**
+ * A schema of its own, and this is load-bearing rather than tidiness.
+ *
+ * `vitest run` executes suites in PARALLEL workers, and `ledger-journal-concurrency.db.test.ts`
+ * points at the same `LEDGER_TEST_DATABASE_URL` and rebuilds the same ledger tables. Two
+ * concurrent `DROP TABLE ... CASCADE` statements over an overlapping set of tables take locks
+ * in opposite orders and PostgreSQL kills one of them: `error: deadlock detected`, in
+ * `beforeAll`, so the whole file fails to load and reports zero test failures — which is how
+ * this first showed up, as "1 test file failed, 10071 tests passed".
+ *
+ * Isolating this suite into its own namespace removes the shared resource entirely, which is a
+ * real fix rather than a retry. `public` is deliberately NOT on the search path: with it, an
+ * unqualified `DROP TABLE IF EXISTS ledger_entries` here could resolve to the OTHER suite's
+ * table and reintroduce exactly the collision this removes.
+ */
+const TEST_SCHEMA = "vas_cutover_test";
+
+const pool = ENABLED
+  ? new Pool({
+      connectionString: URL,
+      max: 30,
+      options: `-c search_path=${TEST_SCHEMA}`,
+    })
+  : (null as unknown as Pool);
+
+/**
+ * Create the schema on a connection that does NOT have it on its search path yet.
+ *
+ * The pooled connections above are configured with `search_path=vas_cutover_test`, and
+ * PostgreSQL resolves that lazily — but a pooled query issued before the schema exists would
+ * still fail, so this runs first on its own short-lived client.
+ */
+async function ensureSchema(): Promise<void> {
+  const bootstrap = new Pool({ connectionString: URL, max: 1 });
+  try {
+    await bootstrap.query(`CREATE SCHEMA IF NOT EXISTS ${TEST_SCHEMA}`);
+  } finally {
+    await bootstrap.end();
+  }
+}
 const schema = await import("@workspace/db");
 const realDb = ENABLED ? drizzle(pool, { schema }) : (null as any);
 
@@ -146,6 +185,7 @@ async function trialBalance(): Promise<number> {
 
 beforeAll(async () => {
   if (!ENABLED) return;
+  await ensureSchema();
   await pool.query(BASE_DDL);
   await applyAll();
 });
