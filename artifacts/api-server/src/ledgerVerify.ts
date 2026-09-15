@@ -61,6 +61,11 @@ export interface LedgerVerification {
    * that previously went unnoticed for five days because nothing recorded it.
    */
   skippedTransactions: Array<{ reason: string; count: number; totalMinor: number }>;
+  /**
+   * Platform asset accounts with a negative balance — the quantified size of "not yet tied to real
+   * cash". Deliberately excluded from `balanced`; see `unbackedAssetPositions` for why.
+   */
+  unbackedAssetPositions: Array<{ code: string; balanceMinor: number }>;
   /** True only when 1–5 all hold. 6 is informational. */
   balanced: boolean;
 }
@@ -138,6 +143,45 @@ async function negativeCustomerBalances(db: LedgerQueryable) {
   return rows.map((r) => ({ code: String(r.code), balanceMinor: Number(r.balance_minor) }));
 }
 
+/**
+ * Platform ASSET accounts holding a negative balance — money the journal says we have less than
+ * none of.
+ *
+ * ## Why this is measured but NOT part of `balanced`
+ *
+ * A negative asset is arithmetically impossible in reality, so it always means the account is
+ * being drawn down without its funding side being recorded. Today three accounts are in exactly
+ * that state, and all three for the same known reason rather than a defect in the journal:
+ *
+ *   · `cash:psb:float` — relieved when a payout settles, never credited when money arrives,
+ *     because nothing journals 9PSB's inbound settlement sweep. It therefore trends negative by
+ *     the total ever paid out.
+ *   · `asset:vas_prepaid` — customers draw it down on every airtime/data/bill purchase, but our
+ *     top-ups TO the VAS provider are not journalled. VTpass reports our prepaid balance
+ *     (`vtpass.walletBalance`) and the real wholesale cost per vend, so this one is closable in
+ *     code; 9PSB VAS reports neither.
+ *   · `asset:card_at_issuer` — same shape for card funding.
+ *
+ * These are the concrete, quantified statement of "the journal is not yet tied to real cash". They
+ * are reported prominently and left OUT of `balanced` deliberately: `balanced` is the regression
+ * signal for "did the journal break", and a permanently-false flag is one nobody reads. This is a
+ * standing measurement of a known, externally-blocked gap, not a new alarm every thirty minutes.
+ *
+ * The number is the useful part. `cash:psb:float` at −₦4.2m is not a bug report, it is the size of
+ * the reconciliation that has not been built.
+ */
+export async function unbackedAssetPositions(
+  db: LedgerQueryable,
+): Promise<Array<{ code: string; balanceMinor: number }>> {
+  const { rows } = await db.query(`
+    SELECT a.code, b.balance_minor::bigint AS balance_minor
+      FROM ledger_accounts a
+      JOIN ledger_account_balances b ON b.account_id = a.id
+     WHERE a.owner_kind = 'PLATFORM' AND a.type = 'ASSET' AND b.balance_minor < 0
+     ORDER BY b.balance_minor ASC`);
+  return rows.map((r: any) => ({ code: String(r.code), balanceMinor: Number(r.balance_minor) }));
+}
+
 async function balanceOf(db: LedgerQueryable, code: string): Promise<number> {
   const { rows } = await db.query(
     `SELECT COALESCE(b.balance_minor, 0)::bigint AS m
@@ -172,7 +216,7 @@ export async function skippedTransactions(
 }
 
 export async function verifyLedger(db: LedgerQueryable): Promise<LedgerVerification> {
-  const [trial, cache, wallets, negatives, clearing, opening, suspense, counted, skipped] =
+  const [trial, cache, wallets, negatives, clearing, opening, suspense, counted, skipped, unbacked] =
     await Promise.all([
       trialBalance(db),
       cacheDisagreements(db),
@@ -183,6 +227,7 @@ export async function verifyLedger(db: LedgerQueryable): Promise<LedgerVerificat
       balanceOf(db, "suspense:unmapped"),
       db.query(`SELECT count(*)::int AS n FROM ledger_entries`),
       skippedTransactions(db),
+      unbackedAssetPositions(db),
     ]);
 
   /*
@@ -202,6 +247,12 @@ export async function verifyLedger(db: LedgerQueryable): Promise<LedgerVerificat
     suspenseMinor: suspense,
     entryCount: Number(counted.rows[0]?.n ?? 0),
     skippedTransactions: skipped,
+    unbackedAssetPositions: unbacked,
+    /*
+     * `unbacked` is deliberately absent from this conjunction. It measures a known gap that is
+     * blocked on provider work, not a regression, and a flag that is permanently false is a flag
+     * nobody reads. It is reported in the verdict line and the admin payload instead.
+     */
     balanced:
       trial === 0 &&
       cache.length === 0 &&
@@ -227,6 +278,14 @@ export function describeVerification(v: LedgerVerification): string {
   if (v.suspenseMinor !== 0) parts.push(`suspense=${ngn(v.suspenseMinor)}`);
   for (const s of v.skippedTransactions) {
     parts.push(`skipped[${s.reason}]=${s.count} row(s) ${ngn(s.totalMinor)}`);
+  }
+  /*
+   * Appended even when everything else is clean, because this is the one line that stops
+   * "LEDGER OK" being read as "customer money is backed by cash". It is a measurement, not a
+   * failure, so it does not change the verdict word.
+   */
+  for (const u of v.unbackedAssetPositions) {
+    parts.push(`unbacked[${u.code}]=${ngn(u.balanceMinor)}`);
   }
   return `${v.balanced ? "LEDGER OK" : "LEDGER DISCREPANCY"} — ${parts.join(", ")}`;
 }

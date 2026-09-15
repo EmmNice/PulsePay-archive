@@ -43,6 +43,7 @@ import { enqueueEmail } from "../email/outbox";
 import { emailConfig } from "../email/config";
 import { validateKycId, listKycIdTypes, DEFAULT_KYC_ID_TYPE, NIN_ALWAYS_REQUIRED_MESSAGE } from "../kyc-id-types";
 import { adminNameChangeRequests, supportTickets } from "@workspace/db";
+import { ledgerVerificationIncident } from "@workspace/db";
 import { evaluateSla as evaluateSupportSla } from "../support/sla";
 import { alertSlaBreach as alertSupportSlaBreach } from "../support/notify";
 import { toSafeUser } from "../safeUser.js";
@@ -257,6 +258,8 @@ import {
 } from "../cards/transactionActivity";
 import { sweepCardBalanceDrift } from "../cards/driftSweep";
 import { sweepWalletBalanceDrift } from "../wallet/driftSweep";
+import { sweepLedgerVerification, findingsFrom } from "../ledgerVerifySweep";
+import { verifyLiveLedger, describeVerification } from "../ledgerVerify";
 import { replayDeferredCardEvents } from "../cards/deferredCardEvents";
 import * as cardLedgerReversal from "../cards/ledgerReversal";
 import { applyTransferFee, previewTransferFee, getPricingTiers, seedDefaultPricingTiers, auditPricingTiers, logPricingTierAudit, MINIMUM_TRANSFER_NGN, PRICING_BRACKETS, minimumFeeForAmountRange } from "../pricing";
@@ -20880,6 +20883,65 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
   );
 
   /*
+   * GET /api/admin/diag/ledger — the double-entry journal's current state and open findings.
+   *
+   * Read-only, and super-admin because the payload is a list of exactly the discrepancies
+   * somebody could exploit — the same reasoning as the bill-reconciliation endpoint above. It
+   * SELECTs and computes; it cannot correct anything. A screen that could also act would be the
+   * same mistake with a nicer interface, and remediation goes through the dual-controlled
+   * balance adjustment.
+   *
+   * Runs verification live rather than reading the last sweep's result, because the point of
+   * opening this is to know the state NOW. The open incidents are returned alongside so an
+   * operator can see how long a discrepancy has been outstanding and how many passes have seen
+   * it — a finding first detected four days ago reads very differently from one found a minute
+   * ago, and that distinction is what was missing when the ₦5,000 break went unnoticed.
+   */
+  app.get(
+    "/api/admin/diag/ledger",
+    isAdminMiddleware,
+    isSuperAdminMiddleware,
+    async (_req: any, res) => {
+      try {
+        const verification = await verifyLiveLedger();
+        const findings = findingsFrom(verification);
+        const incidents = await db
+          .select()
+          .from(ledgerVerificationIncident)
+          .orderBy(desc(ledgerVerificationIncident.lastCheckedAt))
+          .limit(100);
+
+        res.json({
+          verdict: describeVerification(verification),
+          balanced: verification.balanced,
+          verification,
+          findings,
+          incidents: {
+            open: incidents.filter((i) => i.status === "OPEN").length,
+            rows: incidents,
+          },
+          /*
+           * The limitation travels with the data, because `balanced: true` is the single most
+           * over-readable field here. The trial balance is zero by construction — every write goes
+           * through a primitive that only writes balanced pairs — so it says nothing whatsoever
+           * about whether customer money is actually backed by cash at a provider.
+           */
+          coverage: {
+            note:
+              "`balanced` means the journal is internally coherent and agrees with wallets.balance. " +
+              "It does NOT mean customer balances are backed by cash: cash:psb:float and " +
+              "cash:swerv:float have no posting rule and are permanently zero, because nothing " +
+              "journals provider settlements yet. Reconciliation to the underlying cash position " +
+              "is not achieved until those land.",
+          },
+        });
+      } catch (e: any) {
+        internalError(res, e, "Could not read ledger verification state");
+      }
+    },
+  );
+
+  /*
    * GET /api/admin/diag/webhook-failures — inbound credits that were never applied.
    *
    * Every inbound webhook that fails to credit does so silently by design: the
@@ -26920,9 +26982,32 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
     setTimeout(() => void runWalletDrift("Boot run"), 150_000);
     setInterval(() => void runWalletDrift("Scheduled run"), DRIFT_INTERVAL_MS);
 
+    /*
+     * The double-entry journal's own verification, on the same cadence and for the same reason.
+     *
+     * The wallet sweep above checks one wallet against its own snapshot trajectory; this checks
+     * the JOURNAL — trial balance, the balance cache, per-wallet agreement, negative derived
+     * positions, one-legged internal transfers, and rows the poster could not place. Until now it
+     * ran once at boot and produced a single log line, which is the same shape as the fault it
+     * exists to catch: the ₦5,000 break was findable for five days and nobody was holding it.
+     *
+     * A bare setInterval rather than `scheduleCronJob` deliberately, exactly as the two sweeps
+     * above: that helper abandons a job at 60 s without cancelling it, and this runs six
+     * aggregates over a table that grows with every transaction.
+     *
+     * Last of the four boot offsets, because it is the least urgent of them and reads the widest.
+     */
+    const runLedgerVerify = (label: string) =>
+      sweepLedgerVerification().catch((e: any) =>
+        console.error(`[LedgerVerify] ${label} failed:`, e?.message),
+      );
+    setTimeout(() => void runLedgerVerify("Boot run"), 180_000);
+    setInterval(() => void runLedgerVerify("Scheduled run"), DRIFT_INTERVAL_MS);
+
     console.log(
       "[CardRecon] funding reconciliation every 2 min; balance drift detection every 30 min; " +
-        "deferred webhook replay every 20 s; wallet drift detection every 30 min.",
+        "deferred webhook replay every 20 s; wallet drift detection every 30 min; " +
+        "ledger verification every 30 min.",
     );
   })();
 

@@ -31,6 +31,7 @@ import { storage } from "../storage";
 // FlutterwaveError, so mixing them is safe — same conversion, same rounding.
 import { toKobo } from "../flutterwave";
 import { subKobo, koboToNumber } from "../money";
+import { postPlatformPair } from "../ledgerPost";
 import { computeInboundFee } from "../fees";
 import { logSecurityEvent, getClientIp } from "../securityTelemetry";
 import { balanceCapForWallet } from "../limits";
@@ -1084,6 +1085,35 @@ export async function processInboundEvent(opts: {
      * credit an already-credited deposit.
      */
     if (inboundFee > 0) {
+      /*
+       * Journal the fee, so the double-entry books see the GROSS that arrived.
+       *
+       * The `transactions` row carries the NET credit, which is correct — it is what the customer
+       * received. But it means the trigger posts only `DR cash:in_transit:psb (net) / CR
+       * liability:wallet:N (net)`, and the fee was invisible to the journal entirely: `income:fees`
+       * had never received a naira of inbound revenue, and the cash account was understated by
+       * every fee ever charged. `platform_revenue` recorded it, but that table is not the journal.
+       *
+       * This pair completes the picture — `DR cash:in_transit:psb (fee) / CR income:fees (fee)` —
+       * so the two postings together say what actually happened: gross arrived, net is owed to the
+       * customer, the difference is ours.
+       *
+       * Keyed on the provider reference, which is already the idempotency key for the credit
+       * itself, so a webhook redelivery cannot book the fee twice. Posted before the revenue row
+       * on purpose: both are non-fatal and independent, and the failure branch below explains why
+       * neither can be allowed to affect the customer's credit.
+       */
+      await postPlatformPair({
+        ref: `inbound:fee:${evt.providerRef}`,
+        kind: "inbound_fee",
+        debitCode: "cash:in_transit:psb",
+        creditCode: "income:fees",
+        amountMinor: toKobo(inboundFee),
+        sourceTable: "platform_revenue",
+        sourceId: String(evt.providerRef),
+        metadata: { provider_ref: evt.providerRef, gross: amount, net: netCredit },
+      });
+
       try {
         await storage.recordRevenue(
           "inbound_fee",

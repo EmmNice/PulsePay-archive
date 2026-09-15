@@ -655,6 +655,24 @@ export type SecurityEventType =
   | "provider_float_low"
   | "reconciliation_mismatch"
   /*
+   * The double-entry journal failed one of its own invariants.
+   *
+   * Raised by `ledgerVerifySweep.ts`, which carries the reasoning for each kind. Severity is
+   * passed per finding rather than taken from the map below, because the six kinds are not
+   * equally serious: a corrupt trial balance, a one-legged internal transfer, a negative derived
+   * customer position or a wallet the journal cannot account for are `critical` — each means
+   * either money that moved with no record or a book that is not a book. A stale balance cache or
+   * a row the poster could not place is `high`: wrong and material, but no live route to loss.
+   *
+   * `critical` in the map is the safe default, so a future caller that omits the severity gets
+   * the loudest reading rather than the quietest.
+   *
+   * This type exists because verification previously ran once at boot and produced one
+   * `logger.error`. The ₦5,000 continuity break stayed open for five days for exactly that
+   * reason — the finding was never a work item anybody was holding.
+   */
+  | "ledger_verification_failed"
+  /*
    * A payment provider's verification response did not carry the metadata we
    * attached when we started the payment.
    *
@@ -1027,6 +1045,8 @@ export const SEVERITY_MAP: Record<SecurityEventType, Severity> = {
   transfer_refund_awaiting_approval: "critical",
   provider_float_low: "high",
   reconciliation_mismatch: "high",
+  // Default only. The sweep passes an explicit severity per finding; see the union member.
+  ledger_verification_failed: "critical",
   phone_verified_via_sandbox_code: "high",
   provider_metadata_missing: "medium",
   // A facial pass can restore access to a locked account, so it is as

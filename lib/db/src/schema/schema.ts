@@ -5414,6 +5414,63 @@ export const walletBalanceDrift = pgTable("wallet_balance_drift", {
 export type WalletBalanceDrift = typeof walletBalanceDrift.$inferSelect;
 
 /**
+ * A discrepancy found by the double-entry journal's own verification.
+ *
+ * `wallet_balance_drift` above compares one wallet's stored balance against its own snapshot
+ * trajectory. This is the other half: whether the JOURNAL is internally coherent and agrees
+ * with the wallets — trial balance, the balance cache, per-wallet agreement, negative derived
+ * customer positions, one-legged internal transfers, and rows the poster could not place.
+ *
+ * It exists because verification previously ran once at boot and produced a single
+ * `logger.error`. A discrepancy in a book of record is not a log line; it is a work item, and
+ * the ₦5,000 continuity break stayed open for five days precisely because nothing turned it
+ * into one. Same shape as the drift table for the same reasons: findings only, never a
+ * correction, and only a human closes one.
+ *
+ * One OPEN incident per `kind`, not per journal: a cache drift and a negative customer balance
+ * are different investigations, and resolving one must not hide the other.
+ */
+export const ledgerVerificationIncident = pgTable("ledger_verification_incident", {
+  id: serial("id").primaryKey(),
+  /**
+   * Which invariant failed. See `LEDGER_INCIDENT_KINDS` in `ledgerVerifySweep.ts`:
+   * TRIAL_BALANCE_CORRUPT | CACHE_DRIFT | WALLET_DISAGREEMENT |
+   * NEGATIVE_CUSTOMER_BALANCE | ONE_LEGGED_TRANSFER | UNPOSTABLE_ROWS
+   */
+  kind: text("kind").notNull(),
+  severity: text("severity").notNull(),
+  // ── The figures, as observed. Never adjusted to agree. ──────────────────────
+  /** How many accounts/wallets/rows are implicated on the latest observation. */
+  affectedCount: integer("affected_count").notNull().default(0),
+  /** The money implicated, in kobo, signed. Null when the finding is not an amount. */
+  amountMinor: numeric("amount_minor", { precision: 20, scale: 0 }),
+  /** Journal size when the finding was made, so an investigator knows the scale it sat in. */
+  entryCount: integer("entry_count"),
+  /** Plain-language statement of the disagreement, from `describeVerification`. */
+  detail: text("detail"),
+  /** Account codes or wallet ids implicated, capped. Never amounts. */
+  relatedRefs: text("related_refs"),
+  /** OPEN | RESOLVED. There is no automatic transition to RESOLVED. */
+  status: text("status").default("OPEN").notNull(),
+  checkCount: integer("check_count").default(1).notNull(),
+  firstDetectedAt: timestamp("first_detected_at").defaultNow().notNull(),
+  lastCheckedAt: timestamp("last_checked_at").defaultNow().notNull(),
+  resolvedAt: timestamp("resolved_at"),
+  resolvedBy: varchar("resolved_by"),
+  resolutionNote: text("resolution_note"),
+}, (t) => [
+  /*
+   * One OPEN incident per kind, enforced by the database. The sweep runs on a timer, can
+   * overlap itself, and runs on EVERY app instance — there is no leader election anywhere in
+   * this repository — so "check then insert" would produce one row per replica per pass.
+   */
+  uniqueIndex("ledger_verification_incident_open_idx").on(t.kind).where(sql`status = 'OPEN'`),
+  index("ledger_verification_incident_status_idx").on(t.status, t.severity),
+]);
+
+export type LedgerVerificationIncident = typeof ledgerVerificationIncident.$inferSelect;
+
+/**
  * A card funding whose outcome the issuer did not state at the time.
  *
  * Written only when the funding call leaves the outcome unresolved — this is a reconciliation

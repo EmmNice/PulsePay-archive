@@ -51,6 +51,7 @@ import { runCardFxMigrations } from "./migrate_card_fx";
 import { runSwervMigrations } from "./migrate_swerv";
 import { runCardReconciliationMigrations } from "./migrate_card_reconciliation";
 import { runWalletDriftMigrations } from "./migrate_wallet_drift";
+import { runLedgerIncidentMigrations } from "./migrate_ledger_incidents";
 import { runTransferReferenceMigration } from "./migrate_transfer_reference";
 import { runOnboardingMigrations } from "./migrate_onboarding";
 import { runRevenueMarginMigrations } from "./migrate_revenue_margin";
@@ -839,6 +840,8 @@ app.use("/api/", generalApiLimiter);
   try {
     await runCardReconciliationMigrations();
     await runWalletDriftMigrations();
+    // The journal's own findings table. Same reasoning as the two above: findings, not money.
+    await runLedgerIncidentMigrations();
     await runTransferReferenceMigration();
   } catch (e) {
     logger.error(
