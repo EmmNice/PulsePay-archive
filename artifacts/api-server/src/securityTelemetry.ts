@@ -673,6 +673,20 @@ export type SecurityEventType =
    */
   | "ledger_verification_failed"
   /*
+   * The VTpass prepaid float reconciliation found something.
+   *
+   * Raised by `vas/vtpassSweep.ts`. Severity is per finding: `critical` when a vend FAILED and we were
+   * charged anyway, or a customer was refunded while the provider cost still stands — both are real
+   * money gone with nothing delivered, and the two are not the same event. `high` for a missing or
+   * duplicated cost row, a journal disagreement, or no provider balance snapshot at all: wrong and
+   * material, with no live route to loss.
+   *
+   * Note what this event does NOT mean. It is never raised because the float's absolute level
+   * disagrees with VTpass's own balance — that difference contains every manual top-up ever made, and
+   * nothing records those, so it is reported as an unexplained delta rather than alarmed on.
+   */
+  | "vas_prepaid_reconciliation_failed"
+  /*
    * A payment provider's verification response did not carry the metadata we
    * attached when we started the payment.
    *
@@ -1047,6 +1061,7 @@ export const SEVERITY_MAP: Record<SecurityEventType, Severity> = {
   reconciliation_mismatch: "high",
   // Default only. The sweep passes an explicit severity per finding; see the union member.
   ledger_verification_failed: "critical",
+  vas_prepaid_reconciliation_failed: "high",
   phone_verified_via_sandbox_code: "high",
   provider_metadata_missing: "medium",
   // A facial pass can restore access to a locked account, so it is as

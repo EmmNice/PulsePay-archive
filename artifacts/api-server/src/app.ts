@@ -53,6 +53,7 @@ import { runCardReconciliationMigrations } from "./migrate_card_reconciliation";
 import { runWalletDriftMigrations } from "./migrate_wallet_drift";
 import { runLedgerIncidentMigrations } from "./migrate_ledger_incidents";
 import { runLedgerAuthorityMigration } from "./migrate_ledger_authority";
+import { runVasPrepaidMigration } from "./migrate_vas_prepaid";
 import { runTransferReferenceMigration } from "./migrate_transfer_reference";
 import { runOnboardingMigrations } from "./migrate_onboarding";
 import { runRevenueMarginMigrations } from "./migrate_revenue_margin";
@@ -849,6 +850,8 @@ app.use("/api/", generalApiLimiter);
      * see migrate_ledger_authority.ts for why that sequencing is required rather than cautious.
      */
     await runLedgerAuthorityMigration();
+    // VTpass prepaid balance snapshots — the only authoritative provider figure in the VAS pipeline.
+    await runVasPrepaidMigration();
     await runTransferReferenceMigration();
   } catch (e) {
     logger.error(

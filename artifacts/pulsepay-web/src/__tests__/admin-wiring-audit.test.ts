@@ -210,6 +210,20 @@ const OPS_ONLY: Record<string, string> = {
    */
   "/api/admin/diag/ledger":
     "diagnostic, run by hand during a reconciliation investigation; the 30-minute sweep is what alerts",
+  /*
+   * The VTpass prepaid float reconciliation.
+   *
+   * Unwired for the same reason as the ledger diagnostic above: the hourly sweep raises a
+   * `vas_prepaid_reconciliation_failed` security event into the queue the console already renders, so
+   * a finding reaches a person without anybody opening this. The endpoint is for the investigation
+   * that follows — per-vend classification, provider references, and the unexplained delta against
+   * VTpass's own balance.
+   *
+   * `?refresh=1` calls VTpass, which is another reason not to put it behind a button an operator can
+   * hold down.
+   */
+  "/api/admin/diag/vas-prepaid":
+    "diagnostic, run by hand during a VAS float investigation; the hourly sweep is what alerts",
   "/api/admin/diag/performance": "diagnostic, run by hand",
   "/api/admin/diag/provider-errors": "diagnostic, run by hand",
   "/api/admin/diag/psb/config": "diagnostic, run by hand",

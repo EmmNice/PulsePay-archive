@@ -259,6 +259,8 @@ import {
 import { sweepCardBalanceDrift } from "../cards/driftSweep";
 import { sweepWalletBalanceDrift } from "../wallet/driftSweep";
 import { sweepLedgerVerification, findingsFrom } from "../ledgerVerifySweep";
+import { sweepVasPrepaid } from "../vas/vtpassSweep";
+import { reconcileVtpassPrepaid } from "../vas/vtpassReconciliation";
 import { verifyLiveLedger, describeVerification } from "../ledgerVerify";
 import { replayDeferredCardEvents } from "../cards/deferredCardEvents";
 import * as cardLedgerReversal from "../cards/ledgerReversal";
@@ -20940,6 +20942,49 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
   );
 
   /*
+   * GET /api/admin/diag/vas-prepaid — the VTpass prepaid float reconciliation.
+   *
+   * Read-only and super-admin, like the other money-integrity diagnostics: the payload is a list of
+   * vends whose cost we cannot account for, which is exactly what somebody probing would want.
+   *
+   * `?refresh=1` takes a fresh authoritative balance from VTpass before reporting. Off by default,
+   * because the hourly sweep already snapshots and an admin refreshing a screen should not be able to
+   * hammer a provider endpoint.
+   */
+  app.get(
+    "/api/admin/diag/vas-prepaid",
+    isAdminMiddleware,
+    isSuperAdminMiddleware,
+    async (req: any, res) => {
+      try {
+        if (String(req.query?.refresh ?? "") === "1") {
+          await sweepVasPrepaid();
+        }
+        const report = await reconcileVtpassPrepaid();
+        res.json({
+          ...report,
+          /*
+           * Stated in the payload rather than only in a docblock, because `DRAWDOWN_RECONCILED` is the
+           * field most likely to be over-read. What is reconciled is every provider-reported drawdown
+           * against the journal. What is NOT reconciled is the float's absolute level.
+           */
+          coverage: {
+            note:
+              "Reconciled: every VTpass vend against its provider-reported cost, and the total " +
+              "drawdown against asset:vas_prepaid. NOT reconciled: the float's absolute level. " +
+              "`unexplainedDeltaMinor` is VTpass's balance less what our records account for, and it " +
+              "includes every manual top-up ever made because nothing records those. No top-up entry " +
+              "is inferred to close it. 9PSB VAS reports neither a balance nor a cost, so its volume " +
+              "is counted as UNEVIDENCED_PROVIDER and never folded into the reconciled figure.",
+          },
+        });
+      } catch (e: any) {
+        internalError(res, e, "Could not read the VAS prepaid reconciliation");
+      }
+    },
+  );
+
+  /*
    * GET /api/admin/diag/webhook-failures — inbound credits that were never applied.
    *
    * Every inbound webhook that fails to credit does so silently by design: the
@@ -27002,10 +27047,27 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
     setTimeout(() => void runLedgerVerify("Boot run"), 180_000);
     setInterval(() => void runLedgerVerify("Scheduled run"), DRIFT_INTERVAL_MS);
 
+    /*
+     * The VTpass prepaid float reconciliation, hourly rather than every thirty minutes because it
+     * makes a network call to VTpass and the figure it anchors on does not move faster than the vends
+     * that move it. Same bare-interval reasoning as the sweeps above.
+     *
+     * It takes an authoritative balance snapshot on every pass, which is the point: `walletBalance()`
+     * is the only call in the system that asks a provider what OUR balance is, and until now its
+     * answer was used for one readiness warning and discarded.
+     */
+    const VAS_PREPAID_INTERVAL_MS = 60 * 60 * 1000;
+    const runVasPrepaid = (label: string) =>
+      sweepVasPrepaid().catch((e: any) =>
+        console.error(`[VasPrepaid] ${label} failed:`, e?.message),
+      );
+    setTimeout(() => void runVasPrepaid("Boot run"), 210_000);
+    setInterval(() => void runVasPrepaid("Scheduled run"), VAS_PREPAID_INTERVAL_MS);
+
     console.log(
       "[CardRecon] funding reconciliation every 2 min; balance drift detection every 30 min; " +
         "deferred webhook replay every 20 s; wallet drift detection every 30 min; " +
-        "ledger verification every 30 min.",
+        "ledger verification every 30 min; VTpass prepaid reconciliation every 60 min.",
     );
   })();
 
