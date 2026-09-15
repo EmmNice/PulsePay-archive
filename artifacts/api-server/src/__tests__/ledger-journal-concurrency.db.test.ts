@@ -409,3 +409,133 @@ describe.skipIf(!ENABLED)("the journal under genuine concurrency", () => {
     expect((await verifyLedger(q)).trialBalanceMinor).toBe(0);
   });
 });
+
+/**
+ * PHASE 2, STAGE 1 UNDER CONCURRENCY — item 7 of the plan's required tests.
+ *
+ * `ledger-authority-stage1.test.ts` proves both modes on PGlite, which is a single connection. Two
+ * properties can only be established with real ones, and both are prerequisites for stage 3:
+ *
+ *   · The constraint does not become a bottleneck or a false-positive generator when many wallets
+ *     are moving at once. It is DEFERRABLE INITIALLY DEFERRED, so every one of N concurrent
+ *     transactions runs it at ITS OWN commit — a per-wallet check that accidentally read across
+ *     wallets would fail intermittently and only under load, which is the worst way to find out.
+ *   · In ENFORCE mode it refuses the offending transaction WITHOUT blocking unrelated wallets. A
+ *     constraint that serialises the whole product cannot be switched on.
+ */
+describe.skipIf(!ENABLED)("the balance-authority constraint under concurrency", () => {
+  async function installAuthority(mode: "REPORT" | "ENFORCE") {
+    const { LEDGER_AUTHORITY_DDL } = await import("../migrate_ledger_authority.js");
+    for (const cmd of LEDGER_AUTHORITY_DDL) await pool.query(cmd);
+    await pool.query(`UPDATE ledger_authority_config SET mode = $1 WHERE only_row`, [mode]);
+  }
+
+  /** A balance change with the poster suppressed — the fault being made impossible. */
+  async function spendWithoutJournalling(walletId: number, amount: string): Promise<boolean> {
+    const c = await pool.connect();
+    try {
+      await c.query("BEGIN");
+      const upd = await c.query(
+        `UPDATE wallets SET balance = balance - $2::numeric
+          WHERE id = $1 AND balance >= $2::numeric RETURNING balance`,
+        [walletId, amount],
+      );
+      if (upd.rowCount === 0) {
+        await c.query("ROLLBACK");
+        return false;
+      }
+      await c.query("COMMIT"); // the deferred constraint fires here
+      return true;
+    } catch {
+      await c.query("ROLLBACK").catch(() => {});
+      return false;
+    } finally {
+      c.release();
+    }
+  }
+
+  it("passes 40 concurrent legitimate spends across 8 wallets without a single false violation", async () => {
+    await resetAll();
+    await installAuthority("ENFORCE");
+    const wallets: number[] = [];
+    for (let i = 0; i < 8; i++) {
+      const w = await seedWallet("0.00");
+      await guardedCredit(w, "1000.00");
+      wallets.push(w);
+    }
+
+    const results = await Promise.all(
+      Array.from({ length: 40 }, (_, i) => guardedSpend(wallets[i % 8]!, "100.00")),
+    );
+    // Each wallet holds ₦1,000 and is asked for ₦100 five times, so all 40 are affordable.
+    expect(results.filter(Boolean)).toHaveLength(40);
+
+    const v = await verifyLedger(q);
+    expect(v.authorityViolations).toEqual([]);
+    expect(v.walletDisagreements).toEqual([]);
+    expect(v.trialBalanceMinor).toBe(0);
+    for (const w of wallets) expect(await walletBalance(w)).toBe("500.00");
+  });
+
+  it("refuses the unjournalled writer while its neighbours commit normally", async () => {
+    await resetAll();
+    await installAuthority("ENFORCE");
+    const victim = await seedWallet("0.00");
+    await guardedCredit(victim, "1000.00");
+    const bystanders: number[] = [];
+    for (let i = 0; i < 4; i++) {
+      const w = await seedWallet("0.00");
+      await guardedCredit(w, "1000.00");
+      bystanders.push(w);
+    }
+
+    /*
+     * One transaction moves a balance without journalling it, while eight legitimate spends run on
+     * other wallets at the same time. The offender must be refused and the bystanders must not be.
+     */
+    const [offender, ...rest] = await Promise.all([
+      spendWithoutJournalling(victim, "250.00"),
+      ...Array.from({ length: 8 }, (_, i) => guardedSpend(bystanders[i % 4]!, "50.00")),
+    ]);
+
+    expect(offender).toBe(false); // refused at COMMIT
+    expect(rest.filter(Boolean)).toHaveLength(8); // nobody else was blocked
+
+    expect(await walletBalance(victim)).toBe("1000.00"); // rolled back entirely
+    for (const w of bystanders) expect(await walletBalance(w)).toBe("900.00");
+
+    const v = await verifyLedger(q);
+    expect(v.authorityViolations).toEqual([]); // a refused write records nothing
+    expect(v.walletDisagreements).toEqual([]);
+    expect(v.trialBalanceMinor).toBe(0);
+  });
+
+  it("records every unjournalled wallet exactly once in REPORT mode, under concurrency", async () => {
+    await resetAll();
+    await installAuthority("REPORT");
+    const wallets: number[] = [];
+    for (let i = 0; i < 5; i++) {
+      const w = await seedWallet("0.00");
+      await guardedCredit(w, "1000.00");
+      wallets.push(w);
+    }
+
+    // Three unjournalled writes per wallet, all racing. REPORT mode must commit them all.
+    const outcomes = await Promise.all(
+      wallets.flatMap((w) => [
+        spendWithoutJournalling(w, "10.00"),
+        spendWithoutJournalling(w, "10.00"),
+        spendWithoutJournalling(w, "10.00"),
+      ]),
+    );
+    expect(outcomes.filter(Boolean)).toHaveLength(15);
+
+    const v = await verifyLedger(q);
+    // One row per wallet, not one per write: a persistent disagreement is one work item.
+    expect(v.authorityViolations).toHaveLength(5);
+    expect(v.balanced).toBe(false);
+    for (const violation of v.authorityViolations) {
+      expect(violation.differenceMinor).toBe(-3000); // ₦30 short of the journal, each
+    }
+  });
+});

@@ -188,6 +188,8 @@ describe("findingsFrom maps each broken invariant to one finding", () => {
     suspenseMinor: 0,
     entryCount: 10,
     skippedTransactions: [],
+    unbackedAssetPositions: [],
+    authorityViolations: [],
     balanced: true,
   } as any;
 
@@ -268,7 +270,11 @@ describe("findingsFrom maps each broken invariant to one finding", () => {
       walletDisagreements: [{ walletId: 7, storedMinor: 0, derivedMinor: 300, differenceMinor: -300 }],
       cacheDisagreements: [{ code: "x", cachedMinor: 0, rebuiltMinor: 1, differenceMinor: -1 }],
       skippedTransactions: [{ reason: "no_wallet_attribution", count: 1, totalMinor: 10 }],
+      authorityViolations: [
+        { walletId: 7, storedMinor: 0, derivedMinor: 300, differenceMinor: -300, occurrences: 1 },
+      ],
     });
+    // Every kind, each its own finding — so the set must be exactly LEDGER_INCIDENT_KINDS.
     expect(f.map((x) => x.kind).sort()).toEqual([...LEDGER_INCIDENT_KINDS].sort());
   });
 });

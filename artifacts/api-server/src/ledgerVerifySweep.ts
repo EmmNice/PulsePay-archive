@@ -69,6 +69,10 @@ import { describeVerification, verifyLiveLedger, type LedgerVerification } from 
  *   · CACHE_DRIFT — the balance cache disagrees with the entries that built it.
  *   · UNPOSTABLE_ROWS — rows the poster could not place, excluding those merely awaiting
  *     settlement. The journal is knowingly short by a nameable amount.
+ *   · BALANCE_WITHOUT_JOURNAL — the Phase 2 stage 1 constraint caught a transaction that moved a
+ *     customer balance without moving the journal with it. In REPORT mode that transaction
+ *     COMMITTED, which is why this is critical rather than informational: it is the one finding here
+ *     that names a specific write which should have been impossible.
  */
 export const LEDGER_INCIDENT_KINDS = [
   "TRIAL_BALANCE_CORRUPT",
@@ -77,6 +81,7 @@ export const LEDGER_INCIDENT_KINDS = [
   "WALLET_DISAGREEMENT",
   "CACHE_DRIFT",
   "UNPOSTABLE_ROWS",
+  "BALANCE_WITHOUT_JOURNAL",
 ] as const;
 
 export type LedgerIncidentKind = (typeof LEDGER_INCIDENT_KINDS)[number];
@@ -114,6 +119,22 @@ function refs(values: Array<string | number>): string {
  */
 export function findingsFrom(v: LedgerVerification): LedgerFinding[] {
   const found: LedgerFinding[] = [];
+
+  if (v.authorityViolations.length > 0) {
+    const total = v.authorityViolations.reduce((a, x) => a + x.differenceMinor, 0);
+    found.push({
+      kind: "BALANCE_WITHOUT_JOURNAL",
+      severity: "critical",
+      affectedCount: v.authorityViolations.length,
+      amountMinor: total,
+      detail:
+        `${v.authorityViolations.length} wallet(s) whose balance changed without a matching journal ` +
+        `entry, ${total} kobo net. The Phase 2 stage 1 constraint caught these; in REPORT mode the ` +
+        `offending transaction COMMITTED, so a specific write moved customer money without ` +
+        `journalling it. Each row in ledger_authority_violation names the wallet.`,
+      relatedRefs: refs(v.authorityViolations.map((x) => x.walletId)),
+    });
+  }
 
   if (v.trialBalanceMinor !== 0) {
     found.push({

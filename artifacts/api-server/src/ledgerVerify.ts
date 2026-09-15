@@ -66,6 +66,17 @@ export interface LedgerVerification {
    * cash". Deliberately excluded from `balanced`; see `unbackedAssetPositions` for why.
    */
   unbackedAssetPositions: Array<{ code: string; balanceMinor: number }>;
+  /**
+   * Writes caught by the Phase 2 stage 1 constraint: a balance that moved without the journal. In
+   * REPORT mode these committed, so they count against `balanced`.
+   */
+  authorityViolations: Array<{
+    walletId: number;
+    storedMinor: number;
+    derivedMinor: number;
+    differenceMinor: number;
+    occurrences: number;
+  }>;
   /** True only when 1–5 all hold. 6 is informational. */
   balanced: boolean;
 }
@@ -170,6 +181,38 @@ async function negativeCustomerBalances(db: LedgerQueryable) {
  * The number is the useful part. `cash:psb:float` at −₦4.2m is not a bug report, it is the size of
  * the reconciliation that has not been built.
  */
+/**
+ * Balances that changed without the journal changing with them.
+ *
+ * Written by the Phase 2 stage 1 constraint trigger (`migrate_ledger_authority.ts`). In REPORT mode
+ * the offending transaction COMMITS and lands here; in ENFORCE mode it is refused and this table
+ * stays empty. Either way a row means a specific write moved customer money without journalling it,
+ * which is the fault the whole journal exists to make impossible.
+ *
+ * Tolerated absent: the table is created by a non-fatal boot migration, so verification must still
+ * work on a database where that migration has not run rather than reporting a false discrepancy.
+ */
+export async function authorityViolations(
+  db: LedgerQueryable,
+): Promise<Array<{ walletId: number; storedMinor: number; derivedMinor: number; differenceMinor: number; occurrences: number }>> {
+  try {
+    const { rows } = await db.query(`
+      SELECT wallet_id, stored_minor::bigint AS stored_minor, derived_minor::bigint AS derived_minor,
+             difference_minor::bigint AS difference_minor, occurrences
+        FROM ledger_authority_violation
+       ORDER BY ABS(difference_minor) DESC`);
+    return rows.map((r: any) => ({
+      walletId: Number(r.wallet_id),
+      storedMinor: Number(r.stored_minor),
+      derivedMinor: Number(r.derived_minor),
+      differenceMinor: Number(r.difference_minor),
+      occurrences: Number(r.occurrences),
+    }));
+  } catch {
+    return [];
+  }
+}
+
 export async function unbackedAssetPositions(
   db: LedgerQueryable,
 ): Promise<Array<{ code: string; balanceMinor: number }>> {
@@ -216,8 +259,10 @@ export async function skippedTransactions(
 }
 
 export async function verifyLedger(db: LedgerQueryable): Promise<LedgerVerification> {
-  const [trial, cache, wallets, negatives, clearing, opening, suspense, counted, skipped, unbacked] =
-    await Promise.all([
+  const [
+    trial, cache, wallets, negatives, clearing, opening, suspense, counted, skipped, unbacked,
+    violations,
+  ] = await Promise.all([
       trialBalance(db),
       cacheDisagreements(db),
       walletDisagreements(db),
@@ -228,6 +273,7 @@ export async function verifyLedger(db: LedgerQueryable): Promise<LedgerVerificat
       db.query(`SELECT count(*)::int AS n FROM ledger_entries`),
       skippedTransactions(db),
       unbackedAssetPositions(db),
+      authorityViolations(db),
     ]);
 
   /*
@@ -248,6 +294,7 @@ export async function verifyLedger(db: LedgerQueryable): Promise<LedgerVerificat
     entryCount: Number(counted.rows[0]?.n ?? 0),
     skippedTransactions: skipped,
     unbackedAssetPositions: unbacked,
+    authorityViolations: violations,
     /*
      * `unbacked` is deliberately absent from this conjunction. It measures a known gap that is
      * blocked on provider work, not a regression, and a flag that is permanently false is a flag
@@ -259,7 +306,8 @@ export async function verifyLedger(db: LedgerQueryable): Promise<LedgerVerificat
       wallets.length === 0 &&
       negatives.length === 0 &&
       clearing === 0 &&
-      unresolvedSkips.length === 0,
+      unresolvedSkips.length === 0 &&
+      violations.length === 0,
   };
 }
 
@@ -286,6 +334,9 @@ export function describeVerification(v: LedgerVerification): string {
    */
   for (const u of v.unbackedAssetPositions) {
     parts.push(`unbacked[${u.code}]=${ngn(u.balanceMinor)}`);
+  }
+  if (v.authorityViolations.length) {
+    parts.push(`balanceWithoutJournal=${v.authorityViolations.length} wallet(s)`);
   }
   return `${v.balanced ? "LEDGER OK" : "LEDGER DISCREPANCY"} — ${parts.join(", ")}`;
 }

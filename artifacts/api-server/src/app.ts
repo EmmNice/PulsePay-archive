@@ -52,6 +52,7 @@ import { runSwervMigrations } from "./migrate_swerv";
 import { runCardReconciliationMigrations } from "./migrate_card_reconciliation";
 import { runWalletDriftMigrations } from "./migrate_wallet_drift";
 import { runLedgerIncidentMigrations } from "./migrate_ledger_incidents";
+import { runLedgerAuthorityMigration } from "./migrate_ledger_authority";
 import { runTransferReferenceMigration } from "./migrate_transfer_reference";
 import { runOnboardingMigrations } from "./migrate_onboarding";
 import { runRevenueMarginMigrations } from "./migrate_revenue_margin";
@@ -842,6 +843,12 @@ app.use("/api/", generalApiLimiter);
     await runWalletDriftMigrations();
     // The journal's own findings table. Same reasoning as the two above: findings, not money.
     await runLedgerIncidentMigrations();
+    /*
+     * Phase 2 stage 1: the constraint that a customer balance cannot change without a matching
+     * journal entry. Installed in REPORT mode, so it records and alarms rather than refusing —
+     * see migrate_ledger_authority.ts for why that sequencing is required rather than cautious.
+     */
+    await runLedgerAuthorityMigration();
     await runTransferReferenceMigration();
   } catch (e) {
     logger.error(
