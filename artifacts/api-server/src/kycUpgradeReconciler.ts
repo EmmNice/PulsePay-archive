@@ -124,6 +124,18 @@ export interface ReconcileDeps {
     upgradeStatus: string;
     upgradeMessage?: string;
   }) => Promise<void>;
+  /**
+   * How a settled TIER 3 outcome is applied. Separate from `applyOutcome` because tier 3 must
+   * NOT go through `applyAccountUpgrade`: that path writes `identity_status`, and a tier-3
+   * DECLINE would then flip a tier-2-verified customer to FAILED — corrupting a valid tier-2
+   * identity on the strength of an unrelated tier-3 refusal. Injected for testing.
+   */
+  applyTier3Outcome?: (args: {
+    userId: string;
+    accountNumber: string;
+    approved: boolean;
+    message?: string;
+  }) => Promise<void>;
   now?: () => number;
 }
 
@@ -138,6 +150,18 @@ export interface PendingUpgrade {
    * very old rather than excluding — see listCandidatesFromDb.
    */
   pendingSince: Date | null;
+  /**
+   * Which tier this candidate is waiting on: 2 or 3.
+   *
+   * The two are selected by DIFFERENT signals and settled by DIFFERENT code, so the loop has
+   * to tell them apart. A tier-2 review is keyed on `identity_status = 'PENDING'`; a tier-3
+   * request is keyed on `virtual_accounts.provider_upgrade_requested_tier = '3'` with our tier
+   * still below 3 — deliberately NOT on `identity_status`, because a tier-2-verified customer
+   * awaiting tier 3 has `identity_status = 'VERIFIED'`, and `clearConcludedMarkers` wipes any
+   * PENDING marker the instant `kyc_tier >= 2`. Reusing that column is exactly what would
+   * permanently exclude an already-promoted customer from the tier-3 poll.
+   */
+  requestedTier: 2 | 3;
 }
 
 /** Trim to a non-empty string, or undefined. Mirrors PsbInboundWebhook's `str`. */
@@ -221,17 +245,41 @@ async function listCandidatesFromDb(): Promise<PendingUpgrade[]> {
    *    consumed several of the 25 slots and were polled several times per pass.
    *    DISTINCT ON picks the active 9PSB account deterministically.
    */
+  /*
+   * TWO candidate kinds, in one query.
+   *
+   *   · TIER 2 — `identity_status = 'PENDING'`, the review-in-progress marker the tier-2 route
+   *     writes and the webhook clears.
+   *   · TIER 3 — `provider_upgrade_requested_tier = '3'` with `kyc_tier < 3`: a dedicated tier-3
+   *     request was sent (the proof-of-address upload stamps it) and we have not yet recorded the
+   *     grant. This is INDEPENDENT of `identity_status`, which is the whole point — a tier-3
+   *     candidate is a tier-2-VERIFIED customer, so keying on PENDING would never find them and
+   *     `clearConcludedMarkers` would wipe any PENDING we set. That combination is the
+   *     "permanently excludes an already-promoted customer" bug, fixed by not depending on the
+   *     shared column at all.
+   *
+   * The clock gains `provider_upgrade_requested_at` in its COALESCE chain so a tier-3 request has
+   * an accurate age even though `identity_pending_since` is (correctly) null for it.
+   */
   const { rows } = await db.execute(sql`
     SELECT DISTINCT ON (u.id)
            u.id                AS user_id,
            va.account_number   AS account_number,
-           COALESCE(u.identity_pending_since, u.updated_at) AS pending_since
+           COALESCE(u.identity_pending_since, va.provider_upgrade_requested_at, u.updated_at) AS pending_since,
+           CASE
+             WHEN va.provider_upgrade_requested_tier = '3' AND u.kyc_tier < 3 THEN 3
+             ELSE 2
+           END                 AS requested_tier
       FROM users u
       JOIN virtual_accounts va ON va.user_id = u.id
-     WHERE u.identity_status = 'PENDING'
-       AND va.account_number IS NOT NULL
+     WHERE va.account_number IS NOT NULL
        AND va.provider = 'psb'
-       AND COALESCE(u.identity_pending_since, u.updated_at, 'epoch'::timestamptz) < ${cutoffIso}::timestamptz
+       AND COALESCE(u.identity_pending_since, va.provider_upgrade_requested_at, u.updated_at, 'epoch'::timestamptz)
+             < ${cutoffIso}::timestamptz
+       AND (
+             u.identity_status = 'PENDING'
+             OR (va.provider_upgrade_requested_tier = '3' AND u.kyc_tier < 3)
+           )
      ORDER BY u.id,
               va.is_active DESC NULLS LAST,
               va.created_at DESC NULLS LAST
@@ -242,6 +290,7 @@ async function listCandidatesFromDb(): Promise<PendingUpgrade[]> {
       userId: String(r.user_id),
       accountNumber: String(r.account_number),
       pendingSince: r.pending_since ? new Date(r.pending_since) : null,
+      requestedTier: Number(r.requested_tier) === 3 ? (3 as const) : (2 as const),
     }))
     /*
      * Oldest first, applied after DISTINCT ON.
@@ -391,6 +440,43 @@ export async function reconcilePendingUpgrades(
       );
     });
 
+  /*
+   * Settle a tier-3 outcome WITHOUT touching identity_status.
+   *
+   *   · approved — raise the tier with GREATEST (never a demotion), then re-rate compliance and
+   *     sync the issuer at tier 3. `identity_status` stays VERIFIED and `nin_verified` is left
+   *     exactly as tier 2 set it: tier 3 verifies an ADDRESS, not a NIN, so asserting NIN here
+   *     would be false for a customer who reached tier 2 with a licence or passport.
+   *   · declined — clear the tier-3 request stamp so the poll stops (and the admin approve gate
+   *     correctly refuses again), and leave the tier-2 identity untouched. The decline is recorded
+   *     by the caller's security event; a re-upload re-stamps the request and resumes.
+   */
+  const applyTier3Outcome =
+    deps.applyTier3Outcome ??
+    (async ({ userId, accountNumber, approved }) => {
+      if (approved) {
+        await db.execute(
+          sql`UPDATE users SET kyc_tier = GREATEST(kyc_tier, 3), updated_at = now() WHERE id = ${userId}`,
+        );
+        try {
+          const { applyComplianceRisk } = await import("./compliance");
+          await applyComplianceRisk(userId);
+        } catch (e: any) {
+          console.error(`${TAG} applyComplianceRisk failed for ${userId}:`, e?.message);
+        }
+        try {
+          const { enqueueCardKycSync } = await import("./cards/kycSync");
+          await enqueueCardKycSync({ userId, tier: 3, reason: "psb_tier3_reconciled" });
+        } catch (e: any) {
+          console.error(`${TAG} card KYC sync enqueue failed for ${userId}:`, e?.message);
+        }
+      } else {
+        await db.execute(
+          sql`UPDATE virtual_accounts SET provider_upgrade_requested_tier = NULL WHERE account_number = ${accountNumber}`,
+        );
+      }
+    });
+
   const result: ReconcileResult = {
     examined: 0,
     resolved: 0,
@@ -453,15 +539,28 @@ export async function reconcilePendingUpgrades(
          * whole point of this module — and it is logged loudly, because a
          * reconciled upgrade means a lost webhook, which is a provider-integration
          * fact worth knowing rather than a routine success.
+         *
+         * Tier 3 takes its own path (`applyTier3Outcome`) so a decline cannot rewrite the
+         * customer's tier-2 identity_status; tier 2 keeps the shared `applyAccountUpgrade`,
+         * where FAILED is the correct decline state.
          */
-        await applyOutcome({
-          accountNumber: candidate.accountNumber,
-          upgradeStatus: reported ?? "",
-          upgradeMessage: str((res as any)?.data?.message),
-        });
+        if (candidate.requestedTier === 3) {
+          await applyTier3Outcome({
+            userId: candidate.userId,
+            accountNumber: candidate.accountNumber,
+            approved: outcome === "approved",
+            message: str((res as any)?.data?.message),
+          });
+        } else {
+          await applyOutcome({
+            accountNumber: candidate.accountNumber,
+            upgradeStatus: reported ?? "",
+            upgradeMessage: str((res as any)?.data?.message),
+          });
+        }
         result.resolved += 1;
         console.log(
-          `${TAG} Resolved a stuck upgrade for user ${candidate.userId} ` +
+          `${TAG} Resolved a stuck tier-${candidate.requestedTier} upgrade for user ${candidate.userId} ` +
             `(${candidate.accountNumber}): 9PSB reports "${reported}" — ` +
             `no webhook had been received.`,
         );
@@ -537,7 +636,7 @@ export async function reconcilePendingUpgrades(
             userId: candidate.userId,
             endpoint: "cron:kyc-upgrade-reconcile",
             details:
-              `Tier 2 upgrade for account ${candidate.accountNumber} has been PENDING ` +
+              `Tier ${candidate.requestedTier} upgrade for account ${candidate.accountNumber} has been PENDING ` +
               `for ${days} days and 9PSB still reports "${reported}". The customer sees ` +
               `"Under review", cannot retry, and is capped at Tier 1 limits with no ` +
               `virtual card. Chase 9PSB, or clear identityStatus via ` +

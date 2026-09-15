@@ -89,7 +89,10 @@ describe("tier 3 is honest about what it grants", () => {
   const tier3 = (() => {
     const at = ROUTES.indexOf('app.post("/api/admin/kyc/review"');
     expect(at, "the tier 3 review route moved").toBeGreaterThan(-1);
-    return ROUTES.slice(at, at + 9000);
+    // Window widened from 9000: the review route grew when the "a 9PSB tier-3 request must
+    // actually have been submitted" gate was added ahead of the grant. The assertions below are
+    // unchanged — they must still all fall inside the route body.
+    return ROUTES.slice(at, at + 12000);
   })();
 
   it("reads the provider's tier at the moment of approval", () => {

@@ -9133,6 +9133,79 @@ export async function registerRoutes(
       );
 
       /*
+       * ── SUBMIT THE REAL 9PSB TIER-3 UPGRADE ──────────────────────────────────────────────
+       *
+       * This is the piece that was missing, and its absence is why three customers hold tier 3
+       * here while 9PSB has them on tier 1: the tier-3 flow stored a document and queued an ADMIN
+       * review, and never asked the bank at all. Admin approval was standing in for the provider
+       * upgrade, which is precisely what must not happen — a tier is a claim the INSTITUTION
+       * verified, not one we grant ourselves.
+       *
+       * So the proof-of-address the customer just uploaded is now sent to 9PSB's dedicated
+       * `walletUpgrade-tier3-base64` endpoint. Tier 3 is NOT granted here on the response — the
+       * submit is only an acknowledgement (same as tier 2), and the tier is raised by the §9b
+       * webhook once `upgrade_status` confirms it. The admin review below remains as PulsePay's own
+       * compliance gate, but it can no longer be the thing that grants the tier.
+       *
+       * Wrapped so a provider hiccup never fails the upload: the document is stored and the review
+       * is queued regardless, and `recordUpgradeRequest` stamps that we asked so a stuck request is
+       * visible rather than invisible. `providerUpgradeRequestedTier='3'` is also the signal the
+       * reconciler keys the tier-3 poll off — deliberately NOT identity_status, which belongs to
+       * tier 2 and is wiped by clearConcludedMarkers the moment kyc_tier>=2.
+       */
+      const tier3Account = await storage.getVirtualAccount(userId);
+      if (tier3Account?.accountNumber) {
+        /*
+         * Sequential-tier pre-check from the stored mirror, matching /api/kyc/address (fails open
+         * when unread). 9PSB is the real authority and will refuse a premature tier 3 itself; this
+         * only avoids asking when we already know the bank has not finished tier 2.
+         */
+        const order = mayGrantTier3(
+          compareTiers({
+            ourTier: user.kycTier,
+            providerRaw: tier3Account.providerTier,
+            checkedAt: tier3Account.providerTierCheckedAt,
+          }),
+        );
+        if (!order.ok && order.code === "PROVIDER_BELOW_TIER_2") {
+          res.status(409).json({
+            code: "TIER_ORDER_NOT_MET",
+            message:
+              "Your Tier 2 upgrade is still being completed by our banking partner. Tier 3 becomes " +
+              "available once that finishes — your document is saved and we'll continue automatically.",
+          });
+          return;
+        }
+
+        const tier3Bvn = (user as any).bvnEncrypted ? decryptPii((user as any).bvnEncrypted) : "";
+        const tier3Nin = (user as any).ninEncrypted ? decryptPii((user as any).ninEncrypted) : "";
+        try {
+          const t3 = await PaymentService.upgradeWalletToTier3({
+            accountNumber: tier3Account.accountNumber,
+            bvn: tier3Bvn,
+            nin: tier3Nin,
+            // The document just stored, as the proof-of-address 9PSB requires.
+            proofOfAddressVerification: req.file.buffer.toString("base64"),
+          });
+          await recordUpgradeRequest({ accountNumber: tier3Account.accountNumber, tier: "3" }).catch(
+            (e) => console.error(`[KYC Tier3] could not record the upgrade request:`, e?.message),
+          );
+          if (t3.status === "FAILED") {
+            console.warn(`[KYC Tier3] 9PSB refused the tier-3 submission for ${userId}: ${t3.message}`);
+          } else {
+            console.log(`[KYC Tier3] 9PSB tier-3 request ${t3.status} for ${userId}`);
+          }
+        } catch (e: any) {
+          // A provider outage must not lose the upload or the review; the reconciler will retry
+          // the request off the recorded stamp.
+          console.error(`[KYC Tier3] 9PSB tier-3 submission errored for ${userId}: ${e?.message}`);
+          await recordUpgradeRequest({ accountNumber: tier3Account.accountNumber, tier: "3" }).catch(
+            () => {},
+          );
+        }
+      }
+
+      /*
        * Acknowledge the submission. `kycDocReceivedEmailHtml` was written for exactly this
        * and has been imported and never called since.
        *
@@ -9658,6 +9731,46 @@ export async function registerRoutes(
           });
         }
 
+        /*
+         * ── AND A 9PSB TIER-3 REQUEST MUST ACTUALLY HAVE BEEN SUBMITTED ─────────────────────
+         *
+         * The ordering gate above proves the bank finished tier 2. This proves we ASKED the bank
+         * for tier 3 — which is a different fact, and the one the whole incident turned on. Three
+         * customers were granted tier 3 here purely on an admin approving a proof of address, with
+         * no `wallet_upgrade` for tier 3 ever sent; admin approval was substituting for the
+         * provider upgrade. `providerUpgradeRequestedTier` is stamped when the proof-of-address
+         * upload fires the dedicated `walletUpgrade-tier3-base64` call, so its absence means the
+         * provider has not been asked and tier 3 must not be granted.
+         *
+         * Overridable, with a reason, for the same auditable-exception reason the ordering gate is
+         * — but by default a local tier 3 cannot exist without a provider request behind it.
+         */
+        const tier3Requested = (approvalVa as any)?.providerUpgradeRequestedTier === "3";
+        if (!tier3Requested && !orderOverridden) {
+          await auditLog(req, "KYC_TIER3_BLOCKED_NO_PROVIDER_REQUEST", "user", userId, {
+            reviewedBy: adminId,
+            providerTierState: providerComparison?.state ?? "unchecked",
+          });
+          res.status(409).json({
+            code: "TIER3_NOT_SUBMITTED_TO_PROVIDER",
+            message:
+              "No 9PSB tier-3 upgrade request has been submitted for this wallet, so tier 3 cannot " +
+              "be granted — admin approval does not replace the provider upgrade. The customer's " +
+              "proof-of-address upload submits it; re-check once that has happened, or override with " +
+              "a reason.",
+            canOverride: true,
+          });
+          return;
+        }
+        if (!tier3Requested && orderOverridden && !reason) {
+          res.status(400).json({
+            code: "OVERRIDE_NEEDS_REASON",
+            message:
+              "Overriding requires a reason: no 9PSB tier-3 request has been submitted for this wallet.",
+          });
+          return;
+        }
+
         await db.update(users).set({
           kycTier: 3,
           kycStatus: "APPROVED",
@@ -9667,6 +9780,7 @@ export async function registerRoutes(
           updatedAt: new Date(),
         }).where(eq(users.id, userId));
         await auditLog(req, "KYC_TIER3_APPROVE", "user", userId, {
+          providerRequestSubmitted: tier3Requested,
           reviewedBy: adminId,
           /*
            * Recorded on the approval itself, because "what did the bank hold when this was

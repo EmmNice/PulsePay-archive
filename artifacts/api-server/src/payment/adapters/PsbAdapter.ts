@@ -592,6 +592,85 @@ export class PsbAdapter implements IPaymentProvider {
     }
   }
 
+  /**
+   * §14/§15 — the DEDICATED tier-2 → tier-3 upgrade, `POST /walletUpgrade-tier3-base64`.
+   *
+   * 9PSB stated (15 Sep) that an already-tier-2 wallet moves up through a separate endpoint that
+   * takes only `{accountNumber, bvn, nin, proofOfAddressVerification}` — not the full §6a bundle.
+   * This is the standard path for a customer who completed tier 2 earlier; the combined
+   * `wallet_upgrade` with `tier:"3"` remains for a one-step tier-3 that also supplies the tier-2
+   * documents, and is left untouched.
+   *
+   * The same three guards `upgradeWalletTier` applies are applied here, and for the same reason —
+   * the provider answers a bad request with an opaque error that names no field:
+   *   · proof of address is mandatory and must be present;
+   *   · every base64 image is held to 9PSB's 100,000-character ceiling;
+   *   · a submit response is an ACKNOWLEDGEMENT, not a completed upgrade — SUCCESS is returned only
+   *     on an explicit completion signal, everything else is PENDING, and the tier is raised by the
+   *     §9b webhook once `upgrade_status` confirms it. Never grant tier 3 on the submit response.
+   */
+  async upgradeWalletToTier3(params: {
+    accountNumber: string;
+    bvn: string;
+    nin: string;
+    proofOfAddressVerification: string;
+  }): Promise<WalletTierUpgradeDTO> {
+    const proof = params.proofOfAddressVerification;
+    if (!proof) {
+      return {
+        status: "FAILED",
+        message: "proofOfAddressVerification is required for a tier 3 upgrade.",
+        meta: { missing: ["proofOfAddressVerification"] },
+      };
+    }
+    if (base64CharLength(proof) > PSB_IMAGE_MAX_BASE64_CHARS) {
+      return {
+        status: "FAILED",
+        message:
+          `proofOfAddressVerification exceeds 9PSB's ` +
+          `${PSB_IMAGE_MAX_BASE64_CHARS.toLocaleString("en-US")}-character base64 limit ` +
+          `(${base64CharLength(proof).toLocaleString("en-US")} chars). Re-compress it at a lower resolution.`,
+        meta: { field: "proofOfAddressVerification", limit: PSB_IMAGE_MAX_BASE64_CHARS },
+      };
+    }
+    if (!/^\d{11}$/.test(String(params.nin ?? ""))) {
+      return {
+        status: "FAILED",
+        message: "A valid 11-digit NIN is required for a tier 3 upgrade.",
+        meta: { field: "nin" },
+      };
+    }
+
+    try {
+      const res = await psb.walletUpgradeTier3Base64({
+        accountNumber: params.accountNumber,
+        bvn: params.bvn,
+        nin: params.nin,
+        proofOfAddressVerification: proof,
+      });
+
+      /*
+       * Identical mapping to `upgradeWalletTier`: acceptance is PENDING, only an explicit
+       * completion is SUCCESS. Erring toward PENDING is the safe direction — a tier granted late is
+       * an inconvenience; a tier granted on an unapproved upgrade is a compliance failure.
+       */
+      const status = String(res?.status ?? "").toUpperCase();
+      const detail = `${res?.data?.message ?? ""} ${res?.data?.status ?? ""}`.toLowerCase();
+      const completed = /\b(completed|approved|upgraded)\b/.test(detail);
+      const normalized: "SUCCESS" | "PENDING" | "FAILED" =
+        status === "FAILED" ? "FAILED" : completed ? "SUCCESS" : "PENDING";
+
+      return {
+        status: normalized,
+        message: res?.message ?? "Tier 3 upgrade request submitted",
+        tier: "3",
+        meta: { raw: res },
+      };
+    } catch (err) {
+      throw classifyProviderError(PROVIDER, err, "upgradeWalletToTier3");
+    }
+  }
+
   // ── Banks ─────────────────────────────────────────────────────────────────
   async getBanks(forceRefresh?: boolean): Promise<BankDTO[]> {
     try {
