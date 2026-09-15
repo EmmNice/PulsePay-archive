@@ -664,3 +664,204 @@ describe("the controls around the endpoint", () => {
     expect((await userRow()).kyc_tier).toBe(2);
   });
 });
+
+
+// ═════════════════════════════════════════════════════════════════════════════
+// THE SAME FAULTS, ACROSS EVERY PROVIDER
+// ═════════════════════════════════════════════════════════════════════════════
+//
+// The four faults above were found on the 9PSB upgrade path, but only two of the fixes were
+// 9PSB-specific. The other two are classes of defect, and the same classes were present on the
+// card-issuer, VTpass and Flutterwave paths — two of them on real money rather than on a KYC flag.
+//
+// This block pins the shared behaviour. The card issuer and VTpass have their OWN routes and do not
+// go through `handleInboundWebhook` at all, so nothing about the generic pipeline can be assumed to
+// reach them; only `psb` and `flutterwave` are in the registry.
+
+describe("the rate-limit exemption covers every provider, not just 9PSB", () => {
+  it("exempts /api/webhooks/ by ORIGINAL url, which is what mounting breaks", async () => {
+    /*
+     * `generalApiLimiter` is mounted with `app.use("/api/", …)`, and inside a mounted handler
+     * Express rewrites `req.url` — and therefore `req.path` — relative to the mount point. So
+     * `req.path` there is `/webhooks/psb`, NOT `/api/webhooks/psb`.
+     *
+     * A `skip` written against `req.path` would therefore never match and the exemption would
+     * silently do nothing, which is indistinguishable from not having written it. This asserts the
+     * exemption against the paths every provider actually uses, including the two that have their
+     * own routes and never touch the generic pipeline.
+     */
+    const app = express();
+    app.set("trust proxy", 1);
+    app.use("/api/", generalApiLimiter);
+    for (const p of ["psb", "swerv", "vtpass", "flutterwave", "email/resend"]) {
+      app.post(`/api/webhooks/${p}`, (_req, res) => res.json({ ok: true }));
+    }
+    const srv = await new Promise<Server>((resolve) => {
+      const s = app.listen(0, "127.0.0.1", () => resolve(s));
+    });
+    const addr = srv.address();
+    const root = `http://127.0.0.1:${typeof addr === "object" && addr ? addr.port : 0}`;
+
+    try {
+      for (const p of ["psb", "swerv", "vtpass", "flutterwave", "email/resend"]) {
+        // 150 is past the 120/min customer budget; every one must be served.
+        const results = await Promise.all(
+          Array.from({ length: 150 }, () =>
+            fetch(`${root}/api/webhooks/${p}`, { method: "POST" }).then((r) => r.status),
+          ),
+        );
+        expect(results.filter((s) => s === 429), `${p} was rate-limited`).toHaveLength(0);
+      }
+    } finally {
+      await new Promise<void>((resolve) => srv.close(() => resolve()));
+    }
+  });
+
+  it("does not exempt a path that merely mentions webhooks elsewhere", async () => {
+    // The exemption is a prefix test on the real target, so it must not be fooled by a query string
+    // or by the word appearing later in the path.
+    const app = express();
+    app.set("trust proxy", 1);
+    app.use("/api/", generalApiLimiter);
+    app.get("/api/admin/diag/webhook-failures", (_req, res) => res.json({ ok: true }));
+    const srv = await new Promise<Server>((resolve) => {
+      const s = app.listen(0, "127.0.0.1", () => resolve(s));
+    });
+    const addr = srv.address();
+    const url = `http://127.0.0.1:${typeof addr === "object" && addr ? addr.port : 0}/api/admin/diag/webhook-failures`;
+    let sawLimit = false;
+    for (let i = 0; i < 200; i += 1) {
+      if ((await fetch(url)).status === 429) {
+        sawLimit = true;
+        break;
+      }
+    }
+    await new Promise<void>((resolve) => srv.close(() => resolve()));
+    expect(sawLimit).toBe(true);
+  });
+});
+
+describe("a money event with no reference is never silently acked", () => {
+  /*
+   * The worst of the faults found while extending this, and it is on real customer deposits rather
+   * than on a KYC flag.
+   *
+   * `PsbInboundWebhook` fell back to `providerRef: ""` for BOTH bank-credit shapes, and
+   * `FlutterwaveInboundWebhook` did the same for card credits. An empty string is FALSY, so
+   * `handleInboundWebhook`'s `if (evt.kind === "ignored" || !evt.providerRef)` branch caught a REAL
+   * INFLOW and answered `200` with the provider's success envelope: no wallet credited, no
+   * quarantine row, no alert. The provider records it delivered and stops retrying, and the only
+   * trace is a receipt row reading `ignored`.
+   *
+   * Two independent fixes, and both are asserted: the providers now derive a content digest so a
+   * durable key always exists, and the pipeline refuses to ack a money-bearing event without one.
+   */
+  it("gives an unreferenced 9PSB credit a durable key instead of discarding it", async () => {
+    const res = await deliver(
+      {
+        // A credit: destination account and an amount, but no nipsessionid, transactionref or orderref.
+        accountnumber: ACCOUNT,
+        amount: "5000.00",
+        sendername: "Someone",
+      },
+      { event: null },
+    );
+    await settle();
+
+    /*
+     * The ack itself is not the interesting part and is unchanged: this pipeline acks fast and
+     * confirms afterwards, for every credit, so that a provider never waits on a wallet lock.
+     *
+     * What changed is everything after it. Before, `providerRef` was `""`, the pipeline read that as
+     * "nothing to key on, nothing to do", and the delivery was marked `ignored` and forgotten — a
+     * deposit gone with no alert and nothing to reconcile from. Now it has a content-derived key, so
+     * it is claimed, attempted, and — because an unreferenced credit cannot be requeried — recorded
+     * as FAILED in the dead-letter queue where somebody will see it.
+     */
+    expect(res.status).toBe(200);
+
+    const logs = await rows("webhook_logs");
+    // Never the old silent-drop verdict.
+    expect(logs.every((l) => l.status !== "ignored")).toBe(true);
+    // A durable, content-derived key exists — not an empty string, not a timestamp.
+    expect(logs.some((l) => String(l.event_ref).includes("unref:psb:short:"))).toBe(true);
+
+    // It is queued for reconciliation rather than lost, and no wallet was credited on an
+    // unconfirmable amount.
+    const queue = await rows("webhook_queue");
+    expect(queue).toHaveLength(1);
+    expect(queue[0]!.status).toBe("failed");
+  });
+
+  it("BACKSTOP: the pipeline refuses to ack a money event whose provider gives no reference", async () => {
+    /*
+     * The central invariant, tested directly: money is never acked without a durable key.
+     *
+     * Every shipped provider now derives a digest, so this should be unreachable for them — which
+     * is exactly why it is worth pinning separately. It is the guarantee that holds for a provider
+     * added later whose author does not know about any of this, and a test that only exercised the
+     * shipped parsers would not cover it at all.
+     *
+     * A minimal provider standing in for that future one: authenticates, and returns a credit with
+     * an empty reference.
+     */
+    const app = express();
+    app.set("trust proxy", 1);
+    app.use(express.json());
+    app.post("/api/webhooks/futureprovider", async (req: any, res) => {
+      const provider = {
+        name: "futureprovider",
+        enabled: true,
+        authenticate: () => true,
+        parse: () => ({
+          kind: "bank_credit" as const,
+          providerRef: "",
+          accountNumber: ACCOUNT,
+          amount: "7500.00",
+          currency: "NGN",
+          raw: req.body,
+        }),
+        confirm: async () => ({ confirmed: true, amount: "7500.00" }),
+        ack: () => ({ ok: true }),
+      };
+      await handleInboundWebhook(provider as any, req, res);
+    });
+    const srv = await new Promise<Server>((resolve) => {
+      const s = app.listen(0, "127.0.0.1", () => resolve(s));
+    });
+    const addr = srv.address();
+    const url = `http://127.0.0.1:${typeof addr === "object" && addr ? addr.port : 0}/api/webhooks/futureprovider`;
+
+    try {
+      const res = await fetch(url, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ deposit: true }),
+      });
+      // Refused, so the delivery stays in the provider's retry queue.
+      expect(res.status).toBe(503);
+
+      await settle();
+      const events = await rows("security_events");
+      const alarm = events.find((e) => e.type === "webhook_money_without_reference");
+      expect(alarm).toBeDefined();
+      expect(alarm!.severity).toBe("critical");
+      // Nothing was quarantined: the amount is unconfirmed, so it must not reach a column whose
+      // contract is that it has been verified.
+      expect(alarm!.details).toMatch(/nothing was quarantined/i);
+    } finally {
+      await new Promise<void>((resolve) => srv.close(() => resolve()));
+    }
+  });
+
+  it("still acks a genuine no-op that carries no money", async () => {
+    /*
+     * The guard must be scoped to MONEY. A payload with nothing to do and no amount is a real
+     * no-op and must still be acked, or we would 503 every harmless notification and provoke a
+     * retry storm.
+     */
+    const res = await deliver({ somethingHarmless: true }, { event: null });
+    expect(res.status).toBe(200);
+    expect(res.json.code).toBe("00");
+  });
+});

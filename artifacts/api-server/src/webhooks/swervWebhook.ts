@@ -48,10 +48,12 @@
  *     froze it.
  */
 
+import { createHash } from "node:crypto";
+
 import type { Request, Response } from "express";
 import { and, eq, isNull, lte, or, sql } from "drizzle-orm";
 import { db } from "../db.js";
-import { virtualCards, cardTransactions } from "@workspace/db";
+import { virtualCards, cardTransactions, webhookLogs } from "@workspace/db";
 import { paymentConfig } from "../payment/config/PaymentConfig.js";
 import {
   deriveSwervEventKey,
@@ -167,8 +169,53 @@ export async function handleSwervWebhook(req: Request, res: Response): Promise<v
     signingKey: paymentConfig.swerv.webhookSigningKey,
   });
 
+  /*
+   * ── RECEIPT, BEFORE AUTHENTICATION ──────────────────────────────────────────────────
+   *
+   * Written here for the same reason `handleInboundWebhook` writes one, and added because this
+   * handler did not: a delivery REJECTED at the door left only a `security_events` row, so
+   * `webhook_logs` — the table an operator queries, and the one the admin failure diagnostics and
+   * the forensic trace read — held nothing at all for it.
+   *
+   * That is exactly the blindness that made the 9PSB upgrade investigation impossible: "no rows
+   * in webhook_logs" was taken as "the provider never called", when it was equally consistent
+   * with "the provider called and we refused every attempt". The card issuer had the same gap,
+   * and its own `card_webhook_events` table is only written AFTER authentication, so it could not
+   * answer the question either.
+   *
+   * Keyed by digest rather than a timestamp so a retry is recognisably the same delivery — see
+   * `unreferencedRef` in PsbInboundWebhook.ts for why a clock reading is the wrong choice.
+   */
+  const receiptRef =
+    typeof (body as any)?.data?.reference === "string" && (body as any).data.reference
+      ? String((body as any).data.reference)
+      : `unref:swerv:${createHash("sha256")
+          .update(JSON.stringify(body ?? {}))
+          .digest("hex")
+          .slice(0, 32)}`;
+  let receiptId: number | null = null;
+  try {
+    const [row] = await db
+      .insert(webhookLogs)
+      .values({
+        provider: "swerv",
+        eventRef: `receipt_${receiptRef}`,
+        eventType: (eventName ?? "unknown").slice(0, 120),
+        status: "received",
+      })
+      .returning({ id: webhookLogs.id });
+    receiptId = row?.id ?? null;
+  } catch {
+    /* duplicate receipt — this delivery is a retry we already logged */
+  }
+  const markReceipt = async (status: string) => {
+    if (!receiptId) return;
+    await db.update(webhookLogs).set({ status }).where(eq(webhookLogs.id, receiptId)).catch(() => {});
+  };
+
   if (!auth.ok) {
     console.warn(`[Swerv Webhook] rejected: ${auth.reason}`);
+    await markReceipt(auth.code === "NOT_CONFIGURED" ? "rejected_no_secret" : "rejected_bad_auth");
     /*
      * Recorded as a security event for the same reason the other webhook handlers do it:
      * otherwise somebody probing the card provider's webhook endpoint is invisible to
@@ -196,8 +243,34 @@ export async function handleSwervWebhook(req: Request, res: Response): Promise<v
     return;
   }
 
+  await markReceipt("auth_ok");
+
   if (!eventName) {
-    // Authenticated but shapeless. Nothing to dedupe on and nothing to do.
+    /*
+     * Authenticated but shapeless. Nothing to dedupe on and nothing to do — but it is now
+     * RECORDED and alarmed rather than acked into silence.
+     *
+     * The `200` stands: Swerv retrying will not add an `event` field, so refusing would trade a
+     * silent loss for a retry storm that still loses the event. What was wrong is that an
+     * authenticated card notification could be discarded with no durable trace and no alert, so
+     * a rename or a shape change on the issuer's side would show up only as card settlements
+     * quietly ceasing to arrive.
+     */
+    await markReceipt("ignored_no_event");
+    console.error(
+      `[Swerv Webhook] authenticated delivery with NO event name — acked and dropped. ` +
+        `keys=[${Object.keys((body ?? {}) as object).join(",")}]`,
+    );
+    logSecurityEvent("webhook_authenticated_but_unhandled", {
+      ipAddress: getClientIp(req),
+      endpoint: "/api/webhooks/swerv",
+      details:
+        `The card issuer sent an AUTHENTICATED webhook carrying no \`event\` field, so there was ` +
+        `nothing to dispatch on and it was discarded. Top-level keys: ` +
+        `[${Object.keys((body ?? {}) as object).join(", ")}]. If this is firing, card events are ` +
+        `being lost — compare the payload against the issuer's documentation, since a renamed or ` +
+        `relocated event field would look exactly like this.`,
+    }).catch(() => {});
     res.status(200).json({ ok: true, ignored: "no event name" });
     return;
   }

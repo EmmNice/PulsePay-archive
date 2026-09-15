@@ -256,6 +256,55 @@ export async function handleInboundWebhook(
       return;
     }
 
+    /*
+     * ── A CLASSIFIED MONEY EVENT WITH NO USABLE REFERENCE ───────────────────────────────
+     *
+     * This guard is new, and the hole it closes is the same silent-loss shape as the
+     * `unrecognised` check above — but reached from the opposite direction, which is why it was
+     * missed. `unrecognised` catches a payload we could not CLASSIFY. This catches one we
+     * classified perfectly well, as a credit, that carries no reference we can key on.
+     *
+     * Several provider parsers fell back to the empty string for `providerRef`:
+     * `PsbInboundWebhook` for both LONG and SHORT bank credits, and
+     * `FlutterwaveInboundWebhook` for card credits. An empty string is falsy, so a REAL
+     * INFLOW landed in the branch below — acked `200` with the provider's success envelope,
+     * marked `ignored`, no wallet credited, no quarantine row, no alert. The provider records
+     * it delivered and never retries. A customer's deposit is gone with nothing to reconstruct
+     * it from, and the only trace is a receipt row saying `ignored`.
+     *
+     * The providers now derive a content digest instead of an empty string, so this should be
+     * unreachable for them. It stays because it is the CENTRAL invariant — money is never acked
+     * without a durable key — and it holds for a provider added later whose author does not
+     * know about this.
+     *
+     * Answered `503` rather than `200`, for the reason the `unrecognised` branch gives: refusing
+     * keeps the notification alive in the provider's retry queue while a human looks at it.
+     * Deliberately NOT quarantined: `quarantineInboundCredit` records a PROVIDER-CONFIRMED
+     * amount, and this figure is unconfirmed by definition.
+     */
+    const claimsMoney = Number.isFinite(Number(evt.amount)) && Number(evt.amount) > 0;
+    if (!evt.providerRef && claimsMoney && evt.kind !== "ignored") {
+      await markReceipt("money_without_reference");
+      console.error(
+        `${tag} MONEY-BEARING ${evt.kind} with NO reference — refusing to ack. ` +
+          `claimedAmount=${evt.amount} keys=${Object.keys(ctx.body ?? {}).join(",")}`,
+      );
+      logSecurityEvent("webhook_money_without_reference", {
+        ipAddress: getClientIp(req as any),
+        endpoint: `/api/webhooks/${provider.name}`,
+        details:
+          `${provider.name} sent a ${evt.kind} claiming ${evt.amount} with no reference we can key ` +
+          `on, so it cannot be deduplicated or requeried. NOT acked, so the provider will retry. ` +
+          `No wallet was credited and nothing was quarantined — the amount is unconfirmed. Keys: ` +
+          `${Object.keys(ctx.body ?? {}).join(", ")}.`,
+      });
+      res.status(503).json({
+        success: false,
+        message: "Notification carries no reference — please retry.",
+      });
+      return;
+    }
+
     if (evt.kind === "ignored" || !evt.providerRef) {
       await markReceipt("ignored");
       res.status(200).json(provider.ack(evt));

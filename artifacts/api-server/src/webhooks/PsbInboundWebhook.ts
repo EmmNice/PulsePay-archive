@@ -115,6 +115,31 @@ function resolveUpgradeFields(body: unknown): {
 }
 
 /**
+ * A stable idempotency key for a notification that names no reference at all.
+ * ─────────────────────────────────────────────────────────────────────────────
+ * Two wrong answers were in use here, and they fail in opposite directions:
+ *
+ *   · `""` — what the bank-credit branches used. An empty string is FALSY, so
+ *     `handleInboundWebhook` treated a real inflow as "nothing to key on" and acked it
+ *     `200` with no credit, no quarantine and no alert. Money silently dropped.
+ *
+ *   · `Date.now()` — unique per DELIVERY rather than per EVENT, which inverts the whole
+ *     purpose of the field: every retry of one notification becomes a brand-new one. This
+ *     was already fixed for reversals (see below) and is the pattern being avoided here.
+ *
+ * A digest of the payload is stable across retries and distinct between events, which is
+ * exactly what the `UNIQUE (provider, event_ref)` mutex needs. It cannot be correlated to a
+ * transaction — nothing can, the provider gave us no reference — so the event is recorded and
+ * alarmed rather than credited, which is the honest outcome.
+ */
+function unreferencedRef(kind: string, body: unknown): string {
+  return `unref:${kind}:${createHash("sha256")
+    .update(JSON.stringify(body ?? {}))
+    .digest("hex")
+    .slice(0, 32)}`;
+}
+
+/**
  * The idempotency key for a reversal that names no reference we recognise.
  *
  * ── WHY THE OLD ONE WAS DANGEROUS ────────────────────────────────────────────
@@ -405,7 +430,14 @@ export class PsbInboundWebhook implements InboundWebhookProvider {
 
         return {
           kind: "bank_credit",
-          providerRef: externalRef ?? str(b.orderref) ?? "",
+          /*
+           * A digest rather than `""` when 9PSB name no reference.
+           *
+           * The empty string was falsy, so `handleInboundWebhook` read a REAL INinflow as
+           * "nothing to key on, nothing to do", acked it `200` and dropped it — no credit, no
+           * quarantine, no alert. See `unreferencedRef` for why a digest and not a timestamp.
+           */
+          providerRef: externalRef ?? str(b.orderref) ?? unreferencedRef("psb:long", b),
           merchantRef: externalRef,
           // LONG: destination is accountnumber (top level); sourceaccount is the debit account.
           accountNumber: str(b.accountnumber) ?? str(acct.number),
@@ -424,7 +456,11 @@ export class PsbInboundWebhook implements InboundWebhookProvider {
       return {
         kind: "bank_credit",
         // §15: sessionID comes from the notification payload → nipsessionid.
-        providerRef: str(b.nipsessionid) ?? str(b.transactionref) ?? str(b.orderref) ?? "",
+        providerRef:
+          str(b.nipsessionid) ??
+          str(b.transactionref) ??
+          str(b.orderref) ??
+          unreferencedRef("psb:short", b),
         merchantRef: str(b.transactionref),
         // NOTE: the doc spells this "accountnumbser" (their typo). Accept both.
         accountNumber: str(b.accountnumbser) ?? str(b.accountnumber),

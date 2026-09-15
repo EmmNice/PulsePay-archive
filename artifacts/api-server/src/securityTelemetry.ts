@@ -733,6 +733,35 @@ export type SecurityEventType =
    */
   | "kyc_upgrade_webhook_unparsed"
   /*
+   * A provider sent a CREDIT we understood, carrying an amount, with no reference we can key on.
+   *
+   * Raised by `webhooks/handleInboundWebhook.ts`. Distinct from `webhook_unrecognised_money`,
+   * which is a payload we could not classify at all — this one classified fine as a credit and
+   * simply has nothing durable to deduplicate or requery against.
+   *
+   * `critical`, because until this guard existed the outcome was the worst available: several
+   * provider parsers fell back to an empty-string reference, an empty string is falsy, and the
+   * pipeline therefore treated a real inflow as "nothing to do" — acked `200`, no credit, no
+   * quarantine, no alert. The provider counts it delivered and stops retrying, so a customer's
+   * deposit is gone with only a receipt row reading `ignored` to show for it. It is now refused
+   * with a `503` so the delivery stays in the provider's retry queue.
+   */
+  | "webhook_money_without_reference"
+  /*
+   * A provider sent a webhook that PASSED authentication and that we then could not act on.
+   *
+   * Raised by `webhooks/swervWebhook.ts` when the card issuer delivers an authenticated payload
+   * with no `event` field to dispatch on. Separate from the unauthenticated failures, and that
+   * distinction is the point: this caller holds a valid credential, so it is almost certainly the
+   * real provider having changed something rather than somebody probing.
+   *
+   * `high`. The delivery is acked — a retry will not add the missing field — so this event is the
+   * only signal that card settlements or state changes are being discarded. It would otherwise
+   * appear as those events quietly ceasing to arrive, which is indistinguishable from a quiet
+   * period.
+   */
+  | "webhook_authenticated_but_unhandled"
+  /*
    * A payment provider's verification response did not carry the metadata we
    * attached when we started the payment.
    *
@@ -1113,6 +1142,10 @@ export const SEVERITY_MAP: Record<SecurityEventType, Severity> = {
   vas_float_unattested_increase: "high",
   // Approvals are being silently dropped while this fires. See the union member.
   kyc_upgrade_webhook_unparsed: "high",
+  // A real inflow that could not be keyed, and was therefore silently dropped. See the union member.
+  webhook_money_without_reference: "critical",
+  // An authenticated provider delivery we could not dispatch. See the union member.
+  webhook_authenticated_but_unhandled: "high",
   phone_verified_via_sandbox_code: "high",
   provider_metadata_missing: "medium",
   // A facial pass can restore access to a locked account, so it is as
