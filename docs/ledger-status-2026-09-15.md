@@ -1,5 +1,10 @@
 # Ledger status — 2026-09-15
 
+> **Updated later the same day.** Both DISPROVEN findings below have been fixed at their causes, and
+> the second one turned out to be hiding a worse defect that would have surfaced at the Stage 3 flip —
+> see "Update: the two findings, and what the second one was hiding" near the end. VTpass prepaid
+> reconciliation now exists. The verdict has not changed.
+
 **Verdict: NOT production-ready.** The ledger is not yet backend-authoritative, and it is not yet
 reconcilable to the 9PSB cash position. Both were named as preconditions and neither is met.
 
@@ -144,12 +149,122 @@ Cannot proceed without something outside the code.
 | 1 | GitHub Actions executing any gate | Actions billing — 1,893 runs, every one `startup_failure` before a job is scheduled | Owner |
 | 2 | **Stage 3 — flipping the balance authority** | The observation window: stage 1 in REPORT mode with zero `BALANCE_WITHOUT_JOURNAL` findings, 14 days and one debit per path. Elapsed production time; cannot be compressed by writing code | Time |
 | 3 | **Float ↔ 9PSB reconciliation** | No pooled-float balance endpoint is known to this codebase. `wallet_enquiry` returns a per-NUBAN `availableBalance` and the client is sandbox-verified, but that is not the pooled float | 9PSB / owner |
-| 4 | `asset:vas_prepaid` being balance-sheet-true for 9PSB VAS | 9PSB reports neither our balance nor the wholesale cost of a vend. The **VTpass half is closable in code** — it reports both | 9PSB |
+| 4 | `asset:vas_prepaid` being balance-sheet-true for 9PSB VAS | 9PSB reports neither our balance nor the wholesale cost of a vend. The VTpass half is **now done** — see the update below; the 9PSB half remains blocked | 9PSB |
+| 4b | The VTpass float's **absolute level** | Nothing records the manual bank top-ups that fund it. Recording top-ups would close this in-house; inferring them would not | Owner |
 | 5 | `cash:swerv:float` | No data source for a Swerv corporate/pooled balance | Swerv |
 | 6 | Clearing the historical `cash:in_transit:psb` position | The underlying 9PSB cash movement cannot be evidenced. **Preserved and classified rather than swept**, per instruction — moving it would assert a settlement nobody can prove | Unresolvable |
 | 7 | The ₦5,000 continuity break's cause | Explained in nature and quantified exactly by two independent methods. No record of where the money went exists to be found | Unresolvable |
 
 ---
+
+---
+
+## Update: the two findings, and what the second one was hiding
+
+### Finding 1 — the amount that was rounded against the customer
+
+Fixed at the cause rather than the site. The exponent-notation hole was patched earlier by teaching
+`decimalPlacesOf` to expand exponent form; that was the symptom. The cause was that each transfer route
+validated amounts itself — `parseFloat`, then `Number.isFinite`, then `decimalPlacesOf > 2` — three
+checks duplicated across two routes which between them still had **no upper bound at all**.
+`Number.isFinite(1e21)` is true, so a huge amount passed the gate and failed later inside the money
+transaction as a `MoneyError`: a 500 for a plainly bad request, raised after the handler had begun work.
+
+There is one validator now, `parseCustomerAmount`. It accepts a canonical decimal and nothing else, caps
+at ₦99,999,999.99 because every customer money column is `numeric(10,2)` and that is the widest storable
+value, and returns exact integer kobo plus a canonical 2dp string so no caller parses the value twice.
+The rule is not "callers should also bound the value" — it is that **a caller cannot obtain a value from
+it that is not a storable, exact, positive NGN amount.**
+
+PROVEN, mutation-verified: removing the upper bound fails 2 cases; permitting exponent form fails 3.
+
+### Finding 2 — and the defect underneath it
+
+Aligning the two `allow_negative` call sites fixed the reported instance. It was not the cause. There
+were two, and the second is materially worse than the original report.
+
+**Cause A.** `ledger_account_id` returns early for an existing code and **silently discards**
+`p_allow_negative`, so the flag was decided by whichever caller created the account first and every later
+caller's intent was ignored with no signal. Any future caller passing a different value would have
+reintroduced the defect undetectably. Fixed by removing the dependency rather than aligning callers:
+customer negativity is now decided by the authority mode, and the flag is **not read for customer
+accounts at all**. Creation order cannot affect whether money moves if nothing reads what it set.
+
+**Cause B, found only because fixing A made the branch reachable — the guard was reading the wrong
+number.** `ledger_post_pair` moves a balance with `INSERT ... ON CONFLICT DO UPDATE SET balance_minor =
+existing + EXCLUDED.balance_minor`, so the row it *proposes* carries the **delta**. The non-negativity
+guard was `BEFORE INSERT OR UPDATE`, firing on that proposed row before the conflict resolved — so it
+compared a debit's delta against zero as though it were the final position.
+
+Measured on real PostgreSQL: **a wallet account holding ₦10,000, debited ₦2,500, presented the guard
+with −250000, and the payment was refused.** The customer had ₦10,000.
+
+It was unreachable only because every customer account was created permissive. So as written, flipping
+Stage 3 to ENFORCE would have refused essentially **every debit on any account that already had a
+balance row** — the entire product — and it would have been discovered at the flip. The guard is `AFTER`
+now, which sees the merged result.
+
+PROVEN on real PostgreSQL, mutation-verified: reverting to `BEFORE` fails 3 cases, including two that
+were previously passing for the wrong reason.
+
+Also fixed: Stage 1's own trigger read `ledger_authority_config` with no protection, so dropping that
+table turned every balance change into an error — failing money paths because a settings row was absent.
+Both triggers now read a missing table as REPORT. **An absent setting must never mean "refuse".**
+
+### VTpass prepaid reconciliation — what is now PROVEN, and what is still not claimed
+
+| Claim | Status |
+|---|---|
+| Every VTpass vend against its provider-reported cost | PROVEN |
+| Every cost row against a vend (orphans surfaced) | PROVEN |
+| Every refunded/failed vend against a reversal of its cost | PROVEN |
+| Total provider-reported drawdown against `asset:vas_prepaid` | PROVEN |
+| The float's **absolute level** against VTpass's own balance | **NOT PROVEN** |
+
+`asset:vas_prepaid` now holds the real drawdown: the posting rules credited it with the *customer's
+price*, but the float was drawn down by the provider's `total_amount`, so a second balanced pair moves
+the margin out. **Only for VTpass** — 9PSB reports no price, so its caller passes our own catalogue
+figure, and journalling an estimate as a measured drawdown would put a number in the books that reads as
+fact and is not. 9PSB volume is counted as `UNEVIDENCED_PROVIDER` and never folded into the reconciled
+figure.
+
+The status is `DRAWDOWN_RECONCILED`, never `RECONCILED`. Topping up the VTpass float is a bank transfer
+somebody makes by hand and nothing records it, so `unexplainedDeltaMinor` contains every top-up ever
+made. **It is reported and not closed.** A test asserts the only DEBIT against the float is the evidenced
+margin correction, so no inferred top-up can appear later.
+
+---
+
+## Stage 3 observation window — NOT STARTED
+
+Stage 1 is installed and is in **REPORT** mode. Nothing in shipped code sets ENFORCE; the only
+occurrence outside tests is a docblock showing the manual `UPDATE`. Verified 2026-09-15.
+
+**The window has not begun, and no test result substitutes for it.** Everything proven above is
+laboratory evidence: it establishes that the mechanisms behave correctly, and it says nothing about
+whether the thirteen money paths behave as expected against real customer traffic. Those are different
+claims and only the second one gates the flip.
+
+Criteria, none yet observed in production:
+
+| # | Criterion | Status |
+|---|---|---|
+| 1 | All 13 money paths observed | NOT STARTED |
+| 2 | Zero reconciliation findings | NOT STARTED |
+| 3 | Zero unexpected journal/stored-balance divergence | NOT STARTED |
+| 4 | One debit/credit per intended financial event | NOT STARTED |
+| 5 | No duplicate financial mutations | NOT STARTED |
+| 6 | No unexpected enforcement failures | NOT STARTED |
+| 7 | Concurrency remains safe | NOT STARTED |
+| 8 | Journal and maintained balance remain consistent | NOT STARTED |
+| 9 | Alerts remain clean | NOT STARTED |
+
+The window is **14 real days**. It cannot be compressed, and a path that sees no traffic within it is to
+be reported NOT PROVEN rather than assumed — the machinery to observe all nine criteria is in place
+(`ledger_verification_incident`, `ledger_authority_violation`, the 30-minute ledger sweep and the hourly
+VAS sweep), so what remains is elapsed time and real volume.
+
+**No production ENFORCE switch without explicit owner approval, presented with the window's evidence.**
 
 ## What has to be true before "production-ready"
 
@@ -171,5 +286,9 @@ the posting model for (2) are done; what is missing is the provider-side figure 
 3. **Owner / 9PSB:** establish whether a pooled-float balance or a periodic statement feed is
    obtainable. This is the single blocker on reconciliation to cash.
 4. **Then:** flip stage 1 to ENFORCE, observe, and proceed to stage 3 per the plan.
-5. **Independently closable now:** feed `asset:vas_prepaid` for VTpass from `walletBalance()` and the
-   recorded wholesale cost.
+5. ~~**Independently closable now:** feed `asset:vas_prepaid` for VTpass from `walletBalance()` and the
+   recorded wholesale cost.~~ **Done** — see the VTpass section above. What remains for that account is
+   recording the manual top-ups, which is a process change rather than a code change.
+6. **Owner:** decide whether VTpass float top-ups should be recorded when they are made. That single
+   change would take the VTpass float from `DRAWDOWN_RECONCILED` to fully reconciled against the
+   provider's own balance, and it is the only remaining gap that does not depend on a provider.
