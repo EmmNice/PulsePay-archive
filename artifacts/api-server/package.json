@@ -26,6 +26,7 @@
     "accounts:report-missing": "tsx scripts/report-missing-virtual-accounts.ts",
     "accounts:audit": "tsx scripts/audit-virtual-accounts.ts",
     "accounts:verify-uniqueness": "tsx scripts/verify-account-uniqueness.ts",
+    "go-live:dry-run": "tsx scripts/go-live-dry-run.ts",
     "preview:statement": "tsx ./render-statement-preview.mjs",
     "preview:fin-prompt": "tsx ./render-fin-prompt.mjs"
   },

@@ -24,8 +24,13 @@ import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { PROVIDER_URL_FALLBACKS, looksLikeSandboxUrl, providerUrlWarnings } from "../env";
-import { PROVIDER_HOSTS } from "../payment/config/providerEnvironment";
+import {
+  PROVIDER_URL_FALLBACKS,
+  looksLikeSandboxUrl,
+  providerUrlWarnings,
+  resolveProviderBaseUrl,
+} from "../env";
+import { PROVIDER_HOSTS, assertProviderUsable } from "../payment/config/providerEnvironment";
 
 /** Source only, so a docblock quoting a URL cannot satisfy an assertion about the code. */
 const codeOnly = (text: string) =>
@@ -158,5 +163,137 @@ describe("an unset variable is reported when its fallback is a sandbox", () => {
     expect(warnings.some((w) => w.includes("SWERV_BASE_URL"))).toBe(true);
     // The third, which nothing was watching: bills.
     expect(warnings.some((w) => w.includes("VTPASS_BASE_URL"))).toBe(true);
+  });
+});
+
+
+/**
+ * The two go-live guards must not contradict each other about one configuration.
+ *
+ * ## How this was found
+ *
+ * `scripts/go-live-dry-run.ts` runs every guard against `{ ...process.env, PROVIDER_ENV: "live" }` so
+ * an operator can see what would refuse BEFORE flipping the declaration. Its first run put the two
+ * answers side by side and they disagreed:
+ *
+ *     ✓ swerv        https://api.swervpay.co/api/v1   (live default)      <- assertProviderUsable
+ *     ! SWERV_BASE_URL is NOT SET, so the code falls back to
+ *       https://sandbox.swervpay.co/api/v1 — a sandbox host.              <- providerUrlWarnings
+ *
+ * Both about the same environment. `providerUrlWarnings` judged the unset variable against
+ * `PROVIDER_URL_FALLBACKS`, which records what unset produces under the DEFAULT declaration — so under
+ * a declared `live`, where unset resolves to the live host, it described a deployment that did not
+ * exist.
+ *
+ * ## Why a false alarm here is worth a test
+ *
+ * The docblock at the top of this file records that this report was once used — by us — to conclude
+ * the card path was correctly configured, when it was pointing at a sandbox. The lesson taken then was
+ * "a check that cannot see a dangerous default is worse than no check, because it is trusted". The
+ * same trust makes the opposite error expensive: a report crying sandbox at a correctly configured
+ * live deployment is one an operator learns to discount, and then it protects nothing.
+ */
+describe("providerUrlWarnings and assertProviderUsable agree", () => {
+  const live = (extra: Record<string, string> = {}) =>
+    ({ NODE_ENV: "production", PROVIDER_ENV: "live", ...extra }) as unknown as NodeJS.ProcessEnv;
+
+  it("does not call an unset host a sandbox when the declaration makes it live", () => {
+    const warnings = providerUrlWarnings(live());
+    expect(warnings.some((w) => w.includes("SWERV_BASE_URL"))).toBe(false);
+    expect(warnings.some((w) => w.includes("VTPASS_BASE_URL"))).toBe(false);
+  });
+
+  it("agrees with assertProviderUsable for every declaration-governed provider", () => {
+    /*
+     * The invariant rather than the instance: whenever `assertProviderUsable` accepts a provider whose
+     * variable is unset, no warning may claim that provider is on a sandbox. Any future provider added
+     * to `PROVIDER_HOSTS` is covered by this without being named.
+     */
+    const env = live();
+    const warnings = providerUrlWarnings(env);
+
+    for (const [key, spec] of Object.entries(PROVIDER_HOSTS)) {
+      let accepted = true;
+      try {
+        assertProviderUsable(key as keyof typeof PROVIDER_HOSTS, env);
+      } catch {
+        accepted = false;
+      }
+      const claimedSandbox = warnings.some(
+        (w) => w.includes(spec.envVar) && /sandbox/i.test(w),
+      );
+      expect(
+        accepted && claimedSandbox,
+        `${key}: assertProviderUsable accepted it while providerUrlWarnings called it a sandbox`,
+      ).toBe(false);
+    }
+  });
+
+  it("still keeps the warning under the DEFAULT declaration, where unset really is sandbox", () => {
+    /*
+     * The direction that must not be lost. With `PROVIDER_ENV` unset — the default, and what production
+     * runs today — an unset SWERV_BASE_URL genuinely does resolve to the sandbox, and that is the
+     * original finding this whole file exists for.
+     */
+    const warnings = providerUrlWarnings({ NODE_ENV: "production" } as unknown as NodeJS.ProcessEnv);
+    expect(warnings.some((w) => w.includes("SWERV_BASE_URL") && /sandbox/i.test(w))).toBe(true);
+    expect(warnings.some((w) => w.includes("VTPASS_BASE_URL") && /sandbox/i.test(w))).toBe(true);
+  });
+
+  it("still refuses an EXPLICIT sandbox host under a live declaration", () => {
+    /*
+     * The fix must only silence the claim about an ABSENT variable. A variable deliberately set to a
+     * sandbox host under `live` is a contradiction, and both guards must still say so — this is the
+     * case where softening the check would let real money reach a test system.
+     */
+    const env = live({ SWERV_BASE_URL: "https://sandbox.swervpay.co/api/v1" });
+    const warnings = providerUrlWarnings(env);
+    const swerv = warnings.find((w) => w.includes("SWERV_BASE_URL"));
+
+    expect(swerv).toBeDefined();
+    expect(swerv).toMatch(/sandbox/i);
+    // And it must say that this is an outage rather than a note.
+    expect(swerv).toContain("REFUSED");
+    expect(() => assertProviderUsable("swerv", env)).toThrow(/sandbox host/i);
+  });
+
+  it("still says nothing reassuring about an unset PSB_BASE_URL", () => {
+    /*
+     * PSB has no fallback at all, so the skip added for declaration-governed variables must not extend
+     * to it: there is no live default that could make an absence safe, and an unset value resolves to
+     * "" and refuses.
+     *
+     * `process.env` is mutated rather than an env being passed, because unlike its neighbours
+     * `resolveProviderBaseUrl` reads `PROVIDER_ENV` from the real process environment — the note in
+     * env.ts explains why it is read there rather than threaded through the signature. Restored in a
+     * `finally` so the mutation cannot leak into another test in this file.
+     */
+    /*
+     * Honest note on the guard's shape. The skip reads `if (declaredLive && fallback) return`, and
+     * mutation-testing shows the `&& fallback` clause changes no behaviour: for a variable with a null
+     * fallback the two checks below it are both false, so this branch is silent either way. PSB's real
+     * protection is the throw asserted lower down, not anything in this function.
+     *
+     * The clause is kept because it states which variables the skip is FOR — the declaration-governed
+     * ones — and a future variable with a null fallback should not silently inherit it. Recorded rather
+     * than dressed up as coverage.
+     */
+    expect(PROVIDER_URL_FALLBACKS.PSB_BASE_URL).toBeNull();
+    expect(providerUrlWarnings(live()).some((w) => w.includes("PSB_BASE_URL"))).toBe(false);
+
+    const before = process.env.PROVIDER_ENV;
+    process.env.PROVIDER_ENV = "live";
+    try {
+      expect(() =>
+        resolveProviderBaseUrl("PSB_BASE_URL", undefined, "http://102.216.128.75:9090"),
+      ).toThrow(/is not set/i);
+      // And a plaintext value that IS set is refused under the same declaration.
+      expect(() =>
+        resolveProviderBaseUrl("PSB_BASE_URL", "http://102.216.128.75:9090", ""),
+      ).toThrow(/plaintext|sandbox/i);
+    } finally {
+      if (before === undefined) delete process.env.PROVIDER_ENV;
+      else process.env.PROVIDER_ENV = before;
+    }
   });
 });
