@@ -192,6 +192,24 @@ const OPS_ONLY: Record<string, string> = {
    */
   "/api/admin/diag/idempotency-keys/:id/release":
     "recovery action, run by hand after reading the provider record — a button invites a double debit",
+  /*
+   * The journal's live state and its open reconciliation findings.
+   *
+   * Recorded here rather than wired, and this entry is expected to be DELETED rather than to
+   * live here indefinitely — a reconciliation panel is the natural consumer and the staleness
+   * check below will demand it once one exists.
+   *
+   * Unwired is the right answer for now because the sweep is the thing an operator relies on:
+   * `sweepLedgerVerification` runs every thirty minutes and raises a `ledger_verification_failed`
+   * security event into the queue the console ALREADY renders, so a discrepancy reaches a person
+   * without anybody opening this. The endpoint is for the investigation that follows — the full
+   * verification payload, per-kind findings, and how long each incident has been outstanding.
+   *
+   * Read-only and super-admin, because the payload is a list of exactly the discrepancies
+   * somebody could exploit.
+   */
+  "/api/admin/diag/ledger":
+    "diagnostic, run by hand during a reconciliation investigation; the 30-minute sweep is what alerts",
   "/api/admin/diag/performance": "diagnostic, run by hand",
   "/api/admin/diag/provider-errors": "diagnostic, run by hand",
   "/api/admin/diag/psb/config": "diagnostic, run by hand",

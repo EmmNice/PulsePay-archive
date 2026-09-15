@@ -23,6 +23,10 @@
 #   1. lockfile    — that pnpm-lock.yaml still matches every package.json.
 #   2. typecheck   — the whole workspace, libraries built first.
 #   3. tests       — behaviour. A typecheck cannot tell you the logic is wrong.
+#   3b. ledger     — the overspend invariant against a REAL multi-connection PostgreSQL.
+#                    Gate 3 runs on PGlite, a single connection, which cannot express two
+#                    parallel transactions — so it cannot prove the one claim that matters
+#                    most. Skips loudly, never silently, when no throwaway database is set.
 #   4. builds      — a real Vite production build per target, and a real Metro+Hermes
 #                    compile. Neither of the above can see a missing module, a bad
 #                    dynamic require, or syntax Hermes rejects — the failures that
@@ -118,11 +122,81 @@ pnpm audit --prod --audit-level critical || fail "dependency audit: a CRITICAL a
 step "Tests (api-server, web, mobile)"
 pnpm -r --if-present run test || fail "tests"
 
+# ── 3b. The hard financial invariant, under REAL concurrency ─────────────────
+#
+# Gate 3 runs on PGlite, which is a single connection and therefore cannot express two
+# parallel transactions. "Two simultaneous requests must never spend the same balance" is
+# precisely the claim that needs real concurrent connections to mean anything, so the
+# checks that prove it are gated behind LEDGER_TEST_DATABASE_URL and are SKIPPED by gate 3.
+#
+# `.github/workflows/ci.yml` has a `ledger-invariant` job with a postgres:16 service for
+# them. That job has never run and cannot run, for the reason at the top of this file — so
+# without this step the only proofs of the invariant under concurrency execute nowhere at
+# all. That is the exact failure mode the repository has already been bitten by twice: a
+# suite gated behind an env var nothing sets (tier2-lifecycle rotted to 9 failures of 12
+# unnoticed), and a green pipeline that had never executed.
+#
+# What runs here:
+#   · scripts/ledger-adversarial.cjs      — 44 assertions. 30 parallel full-balance debits
+#     on ₦3,000 → exactly 1 wins; 40 parallel ₦200 debits → exactly 15 win, closing ₦0.00;
+#     ₦3,000.00 succeeds and ₦3,000.01 is refused; 10 identical webhook redeliveries →
+#     exactly 1 credit; a failed ledger insert rolls the debit back entirely.
+#   · ledger-journal-concurrency.db.test.ts — 8 cases. The deferred balance constraint under
+#     concurrency, concurrent backfills, mid-transaction rollback.
+#
+# It SKIPS LOUDLY rather than passing when no throwaway PostgreSQL is reachable. A gate that
+# reports success for work it did not do is worse than no gate: it is the thing that made the
+# original problem invisible. Set LEDGER_TEST_DATABASE_URL to a disposable database, or run
+# `artifacts/api-server/scripts/run-ledger-adversarial.sh`, which starts its own container.
+step "Ledger invariant under real concurrency (44 assertions + 8 cases)"
+if [ -n "${LEDGER_TEST_DATABASE_URL:-}" ]; then
+  ( cd artifacts/api-server && node scripts/ledger-adversarial.cjs ) \
+    || fail "ledger adversarial harness: the overspend invariant does NOT hold under concurrency"
+  ( cd artifacts/api-server \
+      && pnpm exec vitest run src/__tests__/ledger-journal-concurrency.db.test.ts ) \
+    || fail "ledger journal concurrency suite"
+else
+  printf '\033[1;33m  ⚠ SKIPPED — no LEDGER_TEST_DATABASE_URL set.\033[0m\n' >&2
+  printf '  The overspend invariant is therefore NOT proven under concurrency by this run.\n' >&2
+  printf '  Gate 3 covered it on PGlite, which is a single connection and cannot race.\n' >&2
+  printf '  To prove it:  LEDGER_TEST_DATABASE_URL=postgres://user@host:5432/throwaway pnpm run verify\n' >&2
+  printf '  or:           artifacts/api-server/scripts/run-ledger-adversarial.sh\n\n' >&2
+  LEDGER_SKIPPED=1
+fi
+
+# The closing summary, in one place.
+#
+# It was in two: the `--fast` early exit printed its own success line and never consulted the
+# ledger skip, so `pnpm run verify --fast` with no throwaway database ended on a clean green
+# "typecheck + tests passed" — having warned about the unproven invariant 140 seconds earlier,
+# where it had scrolled away. A summary that omits the caveat is the same defect as a gate that
+# skips silently, just moved to the last line.
+summarise() {
+  local elapsed=$(( $(date +%s) - START ))
+  local caveats=0
+
+  if [ "$FAST" -eq 1 ]; then
+    printf '\n\033[1;33m⚠ --fast: skipped the production builds and the mobile bundle.\033[0m\n'
+    printf '  Those are the only gates that catch a missing module or syntax Hermes rejects.\n'
+    printf '  Run without --fast before pushing.\n'
+    caveats=1
+  fi
+
+  if [ "${LEDGER_SKIPPED:-0}" -eq 1 ]; then
+    printf '\n\033[1;33m⚠ The ledger concurrency proof was SKIPPED.\033[0m\n'
+    printf '  This run does NOT establish that two simultaneous requests cannot spend the same balance.\n'
+    caveats=1
+  fi
+
+  if [ "$caveats" -eq 1 ]; then
+    printf '\n\033[1;33m✓ The gates that ran passed in %ds — with the caveats above.\033[0m\n' "$elapsed"
+  else
+    printf '\n\033[1;32m✓ All gates passed in %ds\033[0m\n' "$elapsed"
+  fi
+}
+
 if [ "$FAST" -eq 1 ]; then
-  printf '\n\033[1;33m⚠ --fast: skipped the production builds and the mobile bundle.\033[0m\n'
-  printf '  Those are the only gates that catch a missing module or syntax Hermes rejects.\n'
-  printf '  Run without --fast before pushing.\n'
-  printf '\n\033[1;32m✓ typecheck + tests passed in %ds\033[0m\n' "$(( $(date +%s) - START ))"
+  summarise
   exit 0
 fi
 
@@ -158,4 +232,4 @@ step "Mobile bundle compiles (Metro + Hermes)"
   rm -rf .bundle-check
 ) || fail "mobile bundle"
 
-printf '\n\033[1;32m✓ All gates passed in %ds\033[0m\n' "$(( $(date +%s) - START ))"
+summarise

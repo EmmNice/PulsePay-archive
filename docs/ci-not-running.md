@@ -108,15 +108,73 @@ security control's exact shape. None of that is a secret in the cryptographic se
 and all of it is a map for anyone probing the live service. Recommendation: **do not**
 trade the audit surface of a fintech codebase for CI minutes. Fix the billing.
 
+## Re-verified 2026-09-15
+
+The diagnosis above still holds, and two things were added to it.
+
+**The workflows are valid, including the job added since.** `actionlint 1.7.7` reports zero
+findings on all three files — `ci.yml`, `mobile-build.yml`, `ota-update.yml`. This matters
+because "the YAML is fine" was previously established by reading it; it is now established by
+a linter that knows the schema, the expression syntax and the action inputs. So when the
+billing block clears, these files will run. Nothing is waiting on a fix in the repository.
+
+**The failure is pre-execution, and that is now measured rather than inferred.** The run count
+has gone from 70 to **1,893**, and the pattern is uniform across every one of them:
+
+```
+$ gh api "repos/EmmNice/PulsePay/actions/runs?per_page=100" \
+    --jq '[.workflow_runs[].path] | group_by(.) | map({path:.[0], n:length})'
+[{"n":100,"path":"BuildFailed"}]
+```
+
+Sampled across the whole history — pages 1, 5, 10, 15 and 19, spanning 2026-08-28 to
+2026-09-15, on both `push` and `pull_request` — every run is `name:""`, `path:"BuildFailed"`,
+`conclusion:"startup_failure"`. Requesting logs for any of them returns **404**: no job was
+ever scheduled, so there is no output to fetch. A workflow defect would fail *some* runs, on
+*some* events, and would produce a log. This fails all of them, on all events, silently.
+
+## The gap that mattered more than the diagnosis
+
+`ci.yml` grew a `ledger-invariant` job with a `postgres:16` service. It is the only place the
+overspend invariant is proven under **real concurrency** — PGlite is a single connection and
+cannot express two parallel transactions, so the suites in gate 3 prove the non-concurrent half
+only.
+
+That job cannot run, for the reason above. And it had no counterpart in `scripts/verify.sh` —
+which this document correctly calls the only gate that actually executes. So the 44-assertion
+adversarial harness and the 8 concurrency cases were running **nowhere at all**: skipped by
+`pnpm -r run test` because they are gated behind `LEDGER_TEST_DATABASE_URL`, and skipped by CI
+because CI does not start.
+
+This is the repository's own recurring failure, for the third time: a suite gated behind an
+environment variable nothing sets. `tier2-lifecycle` rotted to nine failures out of twelve
+unnoticed for exactly this reason, and its own CI job comment says so.
+
+`verify.sh` now has that gate, as step 5. It **skips loudly** when no throwaway database is
+reachable — a warning at the step, and a caveat in the closing summary that changes the verdict
+line from "All gates passed" to "The gates that ran passed, with the caveats above". A gate that
+reports success for work it did not do is worse than no gate, because it is the thing that made
+the original problem invisible.
+
 ## Until then
 
 `pnpm run verify` runs the same gates locally, in the same order, and is what has been
 used to check every change so far:
 
 ```
-pnpm run verify          # typecheck + tests + both web builds + api bundle + Hermes
-pnpm run verify --fast   # typecheck + tests only
+pnpm run verify          # 9 gates: lockfile, typecheck, audit, tests, ledger concurrency,
+                         #          both web builds, api bundle, Hermes
+pnpm run verify --fast   # the first five only
+
+# Step 5 needs a throwaway PostgreSQL. Either point it at one:
+LEDGER_TEST_DATABASE_URL=postgres://user@host:5432/throwaway pnpm run verify
+# or let the harness start its own container:
+artifacts/api-server/scripts/run-ledger-adversarial.sh
 ```
+
+Full run measured on 2026-09-15: **9 gates, all passing, 190s**, including 9,911 api-server
+tests, 1,369 web tests, 44/44 adversarial assertions and 8/8 journal concurrency cases against
+a real PostgreSQL 15.18, both Vite production builds, and a 7.3M Hermes bundle.
 
 State this honestly in reviews: it is one machine and one person's discipline, not an
 independent check. Nothing prevents a push that was never verified.
