@@ -153,6 +153,21 @@ export interface IPaymentProvider {
     documents?: WalletTierUpgradeDocuments;
   }): Promise<WalletTierUpgradeDTO>;
 
+  /**
+   * The DEDICATED tier-2 → tier-3 upgrade.
+   *
+   * 9PSB confirmed (15 Sep) that a customer already at tier 2 uses a SEPARATE endpoint —
+   * `walletUpgrade-tier3-base64` — which needs only the wallet, BVN, NIN and a proof of address,
+   * not the full tier-2 document bundle. Optional because it is 9PSB-specific: no other provider
+   * implements a tier ladder, and the interface must not force them to stub it.
+   */
+  upgradeWalletToTier3?(params: {
+    accountNumber: string;
+    bvn: string;
+    nin: string;
+    proofOfAddressVerification: string;
+  }): Promise<WalletTierUpgradeDTO>;
+
   // ── Banks ──────────────────────────────────────────────────────────────────
   getBanks(forceRefresh?: boolean): Promise<BankDTO[]>;
 

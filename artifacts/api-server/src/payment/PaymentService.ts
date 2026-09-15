@@ -292,6 +292,29 @@ export const PaymentService = Object.freeze({
     );
   },
 
+  /**
+   * The dedicated tier-2 → tier-3 upgrade (9PSB `walletUpgrade-tier3-base64`).
+   *
+   * Routed to 9PSB explicitly, like every other WaaS call here. The method is optional on the
+   * provider interface — only 9PSB has a tier ladder — so its absence is turned into a clear
+   * error rather than a `TypeError`, which is what a caller on a mis-selected provider would
+   * otherwise get.
+   */
+  upgradeWalletToTier3(params: {
+    accountNumber: string;
+    bvn: string;
+    nin: string;
+    proofOfAddressVerification: string;
+  }): Promise<WalletTierUpgradeDTO> {
+    return callWithRetry("psb", "upgradeWalletToTier3", () => {
+      const provider = PaymentProviderFactory.getProvider("psb");
+      if (typeof provider.upgradeWalletToTier3 !== "function") {
+        throw new Error("The active provider does not support a dedicated tier 3 upgrade.");
+      }
+      return provider.upgradeWalletToTier3(params);
+    });
+  },
+
   // ── Banks (→ 9PSB WAAS) ───────────────────────────────────────────────────
 
   getBanks(forceRefresh?: boolean): Promise<BankDTO[]> {

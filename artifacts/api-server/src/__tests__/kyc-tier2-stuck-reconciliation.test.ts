@@ -65,6 +65,7 @@ function candidate(over: Partial<PendingUpgrade> = {}): PendingUpgrade {
     userId: "u1",
     accountNumber: "1100090101",
     pendingSince: new Date("2026-08-01T00:00:00Z"),
+    requestedTier: 2,
     ...over,
   };
 }
