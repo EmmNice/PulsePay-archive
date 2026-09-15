@@ -77,6 +77,12 @@ export interface LedgerVerification {
     differenceMinor: number;
     occurrences: number;
   }>;
+  /**
+   * The 9PSB backing position against customer liabilities. Reported, never part of `balanced`: the
+   * provider-side figure is unavailable, so this is a measurement of a known gap rather than a
+   * regression signal. See `psbFloatPosition`.
+   */
+  psbFloat: PsbFloatPosition;
   /** True only when 1–5 all hold. 6 is informational. */
   balanced: boolean;
 }
@@ -213,6 +219,97 @@ export async function authorityViolations(
   }
 }
 
+/**
+ * THE 9PSB CASH POSITION, against what we owe customers.
+ * ─────────────────────────────────────────────────────────────────────────────
+ *
+ * The chain that has to be provable is:
+ *
+ *     9PSB cash / float  ↔  PulsePay customer liabilities  ↔  immutable journal  ↔  provider refs
+ *
+ * Three of those four links exist here. The middle two are exact: the journal IS where both figures
+ * come from, and every inbound entry carries the provider reference it was verified against, so any
+ * line in the float is traceable to a 9PSB transaction. The outer link — our figure against 9PSB's
+ * own — cannot be closed in code today, and this function says so in a field rather than by omission.
+ *
+ * ## What each component means
+ *
+ * · `floatMinor` — the journal's view of real naira at 9PSB. Debited on verified inbound settlement,
+ *   credited when a payout leaves. This is the BACKING position, never a spendable balance.
+ * · `customerLiabilitiesMinor` — the sum of every `liability:wallet:N`. What we owe customers.
+ * · `payoutsInFlightMinor` — money debited from customers and not yet confirmed gone.
+ * · `historicalInTransitMinor` — inbound recorded before the float model existed. NOT swept into the
+ *   float, because the underlying 9PSB movement cannot be re-derived and moving it would be an
+ *   invented entry. It is a known, quantified hole in the backing figure, and it is reported rather
+ *   than absorbed.
+ * · `providerBalanceMinor` — 9PSB's own number. Always null, with a status saying why.
+ *
+ * ## Why the provider figure is unavailable rather than merely unimplemented
+ *
+ * Nothing in this codebase asks 9PSB for our pooled float balance, and no endpoint for it is known.
+ * `wallet_enquiry` returns an `availableBalance` per customer NUBAN — the client exists and is
+ * sandbox-verified — but it is used only to resolve an account NAME and the balance is discarded;
+ * summing per-NUBAN balances is also not the same figure as the pooled float. The one balance call in
+ * the whole system is `vtpass.walletBalance()`, which is a different provider.
+ *
+ * So `reconciled` is false, and it is false for a stated reason. It must not be read as a discrepancy
+ * in the journal: `backingShortfallMinor` is computed from journal figures only and is meaningful on
+ * its own, but "the float agrees with 9PSB" is NOT PROVEN and cannot be until a provider balance
+ * endpoint is available.
+ */
+export interface PsbFloatPosition {
+  floatMinor: number;
+  customerLiabilitiesMinor: number;
+  payoutsInFlightMinor: number;
+  historicalInTransitMinor: number;
+  /** Float plus the historical position that was never swept — the whole recorded 9PSB asset. */
+  recordedCashMinor: number;
+  /**
+   * What we owe customers, less what has already left for them. Positive means the recorded cash
+   * does not cover customer liabilities.
+   */
+  backingShortfallMinor: number;
+  providerBalanceMinor: number | null;
+  providerBalanceStatus: "UNAVAILABLE_NO_PROVIDER_ENDPOINT";
+  /** Never true while the provider figure is unavailable. Stated, not implied. */
+  reconciled: false;
+  reason: string;
+}
+
+export async function psbFloatPosition(db: LedgerQueryable): Promise<PsbFloatPosition> {
+  const { rows } = await db.query(`
+    SELECT
+      COALESCE(SUM(CASE WHEN a.code = 'cash:psb:float' THEN b.balance_minor END), 0)::bigint AS float_minor,
+      COALESCE(SUM(CASE WHEN a.code = 'cash:in_transit:psb' THEN b.balance_minor END), 0)::bigint AS in_transit_minor,
+      COALESCE(SUM(CASE WHEN a.code = 'asset:payouts_in_flight' THEN b.balance_minor END), 0)::bigint AS in_flight_minor,
+      COALESCE(SUM(CASE WHEN a.owner_kind = 'CUSTOMER' AND a.type = 'LIABILITY' THEN b.balance_minor END), 0)::bigint AS liabilities_minor
+      FROM ledger_accounts a
+      LEFT JOIN ledger_account_balances b ON b.account_id = a.id`);
+
+  const r = rows[0] ?? {};
+  const floatMinor = Number(r.float_minor ?? 0);
+  const historicalInTransitMinor = Number(r.in_transit_minor ?? 0);
+  const payoutsInFlightMinor = Number(r.in_flight_minor ?? 0);
+  const customerLiabilitiesMinor = Number(r.liabilities_minor ?? 0);
+  const recordedCashMinor = floatMinor + historicalInTransitMinor;
+
+  return {
+    floatMinor,
+    customerLiabilitiesMinor,
+    payoutsInFlightMinor,
+    historicalInTransitMinor,
+    recordedCashMinor,
+    backingShortfallMinor: customerLiabilitiesMinor - recordedCashMinor,
+    providerBalanceMinor: null,
+    providerBalanceStatus: "UNAVAILABLE_NO_PROVIDER_ENDPOINT",
+    reconciled: false,
+    reason:
+      "No 9PSB pooled-float balance endpoint is available to this codebase, so the recorded cash " +
+      "position cannot be compared against the provider's own figure. The journal-internal links " +
+      "(liabilities ↔ journal ↔ provider references) are exact; the float ↔ 9PSB link is NOT PROVEN.",
+  };
+}
+
 export async function unbackedAssetPositions(
   db: LedgerQueryable,
 ): Promise<Array<{ code: string; balanceMinor: number }>> {
@@ -261,7 +358,7 @@ export async function skippedTransactions(
 export async function verifyLedger(db: LedgerQueryable): Promise<LedgerVerification> {
   const [
     trial, cache, wallets, negatives, clearing, opening, suspense, counted, skipped, unbacked,
-    violations,
+    violations, psbFloat,
   ] = await Promise.all([
       trialBalance(db),
       cacheDisagreements(db),
@@ -274,6 +371,7 @@ export async function verifyLedger(db: LedgerQueryable): Promise<LedgerVerificat
       skippedTransactions(db),
       unbackedAssetPositions(db),
       authorityViolations(db),
+      psbFloatPosition(db),
     ]);
 
   /*
@@ -295,6 +393,7 @@ export async function verifyLedger(db: LedgerQueryable): Promise<LedgerVerificat
     skippedTransactions: skipped,
     unbackedAssetPositions: unbacked,
     authorityViolations: violations,
+    psbFloat,
     /*
      * `unbacked` is deliberately absent from this conjunction. It measures a known gap that is
      * blocked on provider work, not a regression, and a flag that is permanently false is a flag
@@ -337,6 +436,18 @@ export function describeVerification(v: LedgerVerification): string {
   }
   if (v.authorityViolations.length) {
     parts.push(`balanceWithoutJournal=${v.authorityViolations.length} wallet(s)`);
+  }
+  /*
+   * Always printed. This is the line that stops the verdict being read as "customer money is
+   * backed": it states the recorded 9PSB position, what we owe, and that the provider's own figure
+   * is not available to compare against.
+   */
+  parts.push(
+    `psbRecordedCash=${ngn(v.psbFloat.recordedCashMinor)} vs customerLiabilities=` +
+      `${ngn(v.psbFloat.customerLiabilitiesMinor)} (provider figure ${v.psbFloat.providerBalanceStatus})`,
+  );
+  if (v.psbFloat.historicalInTransitMinor !== 0) {
+    parts.push(`unsweptHistoricalInTransit=${ngn(v.psbFloat.historicalInTransitMinor)}`);
   }
   return `${v.balanced ? "LEDGER OK" : "LEDGER DISCREPANCY"} — ${parts.join(", ")}`;
 }

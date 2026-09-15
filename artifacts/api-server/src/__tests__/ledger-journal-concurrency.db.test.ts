@@ -41,8 +41,18 @@ const q = {
 };
 
 const BASE_DDL = `
+  /*
+   * The authority tables are dropped here too, and that is not tidiness.
+   *
+   * ledger_authority_violation rows survive a wallets/ledger rebuild, and verifyLedger().balanced
+   * counts them — so a violation written by the stage 1 concurrency block at the bottom of this file
+   * made an UNRELATED test at the top fail on the NEXT run of the suite, once the database had state.
+   * A leak that only appears on the second run is the worst kind of flake.
+   */
   DROP TABLE IF EXISTS ledger_entries, ledger_transactions, ledger_account_balances,
-                       ledger_accounts, ledger_posting_rules, transactions, wallets CASCADE;
+                       ledger_accounts, ledger_posting_rules, transactions, wallets,
+                       ledger_authority_violation, ledger_authority_config,
+                       ledger_skipped_transactions CASCADE;
   CREATE TABLE wallets (
     id       serial PRIMARY KEY,
     user_id  text NOT NULL,

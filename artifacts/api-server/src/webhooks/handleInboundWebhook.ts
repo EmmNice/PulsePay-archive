@@ -1106,7 +1106,7 @@ export async function processInboundEvent(opts: {
       await postPlatformPair({
         ref: `inbound:fee:${evt.providerRef}`,
         kind: "inbound_fee",
-        debitCode: "cash:in_transit:psb",
+        debitCode: "cash:psb:float",
         creditCode: "income:fees",
         amountMinor: toKobo(inboundFee),
         sourceTable: "platform_revenue",

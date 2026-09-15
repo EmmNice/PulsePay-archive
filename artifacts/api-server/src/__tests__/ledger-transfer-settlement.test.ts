@@ -289,7 +289,9 @@ describe("a failed payout conserves money exactly, and earns no fee", () => {
 
     expect(await balanceOf(IN_FLIGHT)).toBe(0);
     expect(await balanceOf("income:fees")).toBe(0);
-    expect(await balanceOf("cash:psb:float")).toBe(0); // no money ever left the float
+    // The float still holds exactly what `openWallet` funded in: the payout failed, so no money
+    // left it. This asserted 0 while funding posted to the in-transit account instead.
+    expect(await balanceOf("cash:psb:float")).toBe(1000000);
     expect(await trialBalance()).toBe(0);
 
     // The customer is whole and the journal agrees with the wallet.
@@ -352,21 +354,21 @@ describe("an inbound funding fee reaches the journal, so the cash leg is gross",
     const w = await seedWallet("0.00");
     // ₦1,000 arrived, ₦25 fee, ₦975 credited.
     await creditNet(w, 975, 0);
-    expect(await balanceOf("cash:in_transit:psb")).toBe(97500);
+    expect(await balanceOf("cash:psb:float")).toBe(97500);
     expect(await balanceOf("income:fees")).toBe(0);
 
     await postPlatformPair({
       ref: "inbound:fee:REF-1",
       kind: "inbound_fee",
-      debitCode: "cash:in_transit:psb",
+      debitCode: "cash:psb:float",
       creditCode: "income:fees",
       amountMinor: 2500,
       sourceTable: "platform_revenue",
       sourceId: "REF-1",
     });
 
-    // The cash account now holds the GROSS that actually arrived at the provider.
-    expect(await balanceOf("cash:in_transit:psb")).toBe(100000);
+    // The float now holds the GROSS that actually arrived at the provider.
+    expect(await balanceOf("cash:psb:float")).toBe(100000);
     expect(await balanceOf("income:fees")).toBe(2500);
     // And the customer is owed only the net.
     expect(await balanceOf(`liability:wallet:${w}`)).toBe(97500);
@@ -379,7 +381,7 @@ describe("an inbound funding fee reaches the journal, so the cash leg is gross",
     const fee = {
       ref: "inbound:fee:REF-2",
       kind: "inbound_fee",
-      debitCode: "cash:in_transit:psb",
+      debitCode: "cash:psb:float",
       creditCode: "income:fees",
       amountMinor: 2500,
       sourceTable: "platform_revenue",
@@ -389,14 +391,23 @@ describe("an inbound funding fee reaches the journal, so the cash leg is gross",
     await postPlatformPair(fee);
 
     expect(await balanceOf("income:fees")).toBe(2500);
-    expect(await balanceOf("cash:in_transit:psb")).toBe(100000);
+    expect(await balanceOf("cash:psb:float")).toBe(100000);
     expect(await trialBalance()).toBe(0);
   });
 });
 
 describe("the unbacked-cash gap is measured rather than hidden", () => {
   it("reports a negative platform asset without calling the journal unbalanced", async () => {
-    const w = await openWallet(10000);
+    /*
+     * A payout settling out of a float that was never funded — which is exactly the historical
+     * position: money paid out against deposits recorded before inbound settlement was journalled
+     * to the float. `seedWallet` rather than `openWallet` on purpose, so the wallet's balance exists
+     * without a journalled inbound behind it, and the float goes below zero.
+     *
+     * A negative asset is arithmetically impossible in reality, so it always means a funding side
+     * that is not recorded. It must be measured, and it must NOT be silently absorbed.
+     */
+    const w = await seedWallet("10000.00");
     await dispatchPayout({ wallet: w, transferId: 30, amount: 900, fee: 50, openingBalance: 10000 });
     await postTransferSettlement({ transferId: 30, amount: "900.00", fee: "50.00" });
 
@@ -406,14 +417,39 @@ describe("the unbacked-cash gap is measured rather than hidden", () => {
     const v = await verifyLedger(q);
     expect(v.unbackedAssetPositions).toEqual([{ code: "cash:psb:float", balanceMinor: -90000 }]);
     /*
-     * Still balanced. The journal is internally coherent and agrees with every wallet; what it is
-     * NOT is tied to real cash, because nothing journals 9PSB's inbound settlement. Making
-     * `balanced` false for a known, externally-blocked gap would produce a flag that is permanently
-     * false, and a flag nobody reads catches no regressions.
+     * `balanced` is about whether the JOURNAL broke, and it did not — the trial balance is intact
+     * and every posting is a balanced pair. What is not established is that customer money is backed
+     * by real cash, which is a different claim reported separately by `psbFloat`. Making `balanced`
+     * false for a known, externally-blocked gap would produce a flag that is permanently false, and
+     * a flag nobody reads catches no regressions.
+     *
+     * Note this wallet DOES disagree with the journal, because its balance was seeded without a
+     * journalled inbound — so `balanced` is false here for that reason, which is the correct
+     * reading: an unjournalled balance is a real discrepancy.
      */
-    expect(v.balanced).toBe(true);
-    // But it must be impossible to read the verdict line and not see it.
+    expect(v.walletDisagreements).toHaveLength(1);
+    expect(v.balanced).toBe(false);
+    // But the unbacked position must be visible in the verdict line either way.
     expect(describeVerification(v)).toMatch(/unbacked\[cash:psb:float\]/);
+  });
+
+  it("shows the float fully backing customer liabilities once inbound is journalled", async () => {
+    /*
+     * The contrast to the case above, and the state the model is meant to produce: money in through
+     * the float, money out of the float, and what remains covers what is owed.
+     */
+    const w = await openWallet(10000);
+    await dispatchPayout({ wallet: w, transferId: 31, amount: 900, fee: 50, openingBalance: 10000 });
+    await postTransferSettlement({ transferId: 31, amount: "900.00", fee: "50.00" });
+
+    const v = await verifyLedger(q);
+    expect(v.unbackedAssetPositions).toEqual([]); // nothing impossible anywhere
+    expect(v.walletDisagreements).toEqual([]);
+    expect(v.balanced).toBe(true);
+    // ₦10,000 in, ₦900 out → ₦9,100 held; ₦9,050 owed; the ₦50 difference is the fee we earned.
+    expect(v.psbFloat.recordedCashMinor).toBe(910000);
+    expect(v.psbFloat.customerLiabilitiesMinor).toBe(905000);
+    expect(v.psbFloat.backingShortfallMinor).toBe(-5000);
   });
 });
 

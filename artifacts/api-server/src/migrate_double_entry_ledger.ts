@@ -90,18 +90,25 @@ export const CORE_ACCOUNTS: Array<{
     type: "ASSET",
     currency: "NGN",
     allowNegative: true,
-    note: "Real naira held at 9PSB. The account customer liabilities are ultimately backed by.",
+    note:
+      "Real naira held at 9PSB in the pooled float. THE BACKING POSITION for customer liabilities: " +
+      "debited when a verified inbound settlement is recorded, credited when a payout leaves. It is " +
+      "NOT any customer's available balance and must never be treated as one — a customer's " +
+      "spendable figure is liability:wallet:N, and the float backs the sum of those.",
   },
   {
     code: "cash:in_transit:psb",
-    name: "Cash in transit at 9PSB",
+    name: "Cash in transit at 9PSB (historical, unreconciled)",
     type: "ASSET",
     currency: "NGN",
     allowNegative: true,
     note:
-      "Inbound money that has settled at a customer NUBAN but has not been swept to the float. " +
-      "9PSB confirmed inbound transits the float and settles into the customer's account, so " +
-      "until a sweep exists this is where funding lands.",
+      "Inbound settlements recorded before the float model existed, when funding was posted here " +
+      "on the reading that money at a customer NUBAN awaited a sweep to the float. No sweep " +
+      "exists because there is none to wait for: the NUBAN is a virtual address onto the pooled " +
+      "float. Nothing posts here any more. The balance is PRESERVED rather than swept, because the " +
+      "underlying 9PSB cash movement for those deposits cannot be re-derived and moving it would " +
+      "be an invented entry. Classified and reported by psbFloatPosition in ledgerVerify.",
   },
   {
     code: "cash:swerv:float",
@@ -234,8 +241,33 @@ export const POSTING_RULES: Array<{
   note: string;
 }> = [
   // ── Money in ───────────────────────────────────────────────────────────────
-  { txnType: "funding", walletSide: "CREDIT", counterCode: "cash:in_transit:psb", note: "External bank inflow." },
-  { txnType: "topup", walletSide: "CREDIT", counterCode: "cash:in_transit:psb", note: "External inflow (legacy naming)." },
+  /*
+   * ── INBOUND SETTLEMENT LANDS IN THE FLOAT ─────────────────────────────────────
+   *
+   * These two pointed at `cash:in_transit:psb`, on the reading that money sitting at a customer
+   * NUBAN had "not been swept to the float" yet. Nothing swept it, so in-transit grew with every
+   * deposit forever and `cash:psb:float` — the account the chart itself calls the one customer
+   * liabilities are backed by — stayed at exactly zero.
+   *
+   * The business model is authoritative on this and says there is no sweep to wait for:
+   *
+   *   external transfer → 9PSB customer NUBAN / 9PSB float → 9PSB processes and SETTLES
+   *   → webhook → PulsePay re-queries and verifies server-to-server
+   *   → PulsePay records the VERIFIED inbound settlement → customer liability is credited
+   *
+   * The NUBAN is a virtual address onto the pooled float, not a separate pot. By the time this
+   * posting happens the money has been settled by 9PSB and confirmed by us against their own
+   * record — `handleInboundWebhook` re-queries `notification_requery` and uses the
+   * provider-confirmed gross, never the webhook's figure. There is no intermediate state left to
+   * model, so the debit belongs in the float.
+   *
+   * `cash:in_transit:psb` is NOT repointed or swept. Its existing balance is inbound recorded
+   * before this model existed, and the underlying 9PSB cash movement for those cannot be
+   * re-derived — so it is preserved and classified as an unreconciled historical position by
+   * `psbFloatPosition` in ledgerVerify, rather than moved with an invented entry.
+   */
+  { txnType: "funding", walletSide: "CREDIT", counterCode: "cash:psb:float", note: "Verified external bank inflow, settled into the 9PSB float." },
+  { txnType: "topup", walletSide: "CREDIT", counterCode: "cash:psb:float", note: "Verified external inflow (legacy naming)." },
   { txnType: "card_funding_reversal", walletSide: "CREDIT", counterCode: "asset:card_at_issuer", note: "Card funding that did not land." },
   {
     txnType: "credit",
