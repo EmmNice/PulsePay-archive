@@ -97,6 +97,19 @@ export const CORE_ACCOUNTS: Array<{
       "spendable figure is liability:wallet:N, and the float backs the sum of those.",
   },
   {
+    code: "cash:operating:bank",
+    name: "PulsePay operating bank account",
+    type: "ASSET",
+    currency: "NGN",
+    allowNegative: true,
+    note:
+      "PulsePay's OWN funds, as distinct from customer money. Credited when we fund a provider float " +
+      "— a VTpass top-up is our money leaving our bank. Nothing debits it yet because the operating " +
+      "account itself is not journalled, so it trends negative and is reported by " +
+      "unbackedAssetPositions. That is the truthful statement that we do not journal this account, " +
+      "rather than a figure pretending we do. NEVER a customer's available balance.",
+  },
+  {
     code: "cash:in_transit:psb",
     name: "Cash in transit at 9PSB (historical, unreconciled)",
     type: "ASSET",

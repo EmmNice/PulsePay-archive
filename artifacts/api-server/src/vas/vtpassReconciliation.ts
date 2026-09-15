@@ -92,14 +92,25 @@ export interface VasReconciliation {
   recordedDrawdownMinor: number;
   /** Vend volume through providers that do not report a cost. Never part of the reconciled figure. */
   unevidencedDrawdownMinor: number;
+  /** Money INTO the float that an operator has attested to, excluding the opening position. */
+  recordedTopupMinor: number;
+  /** The opening position an operator declared, kept separate from real top-ups for its whole life. */
+  openingPositionMinor: number;
+  /** How many top-up rows back those figures, so the attestation trail is visible in the report. */
+  topupCount: number;
   counts: Record<VasVendClass, number>;
   /** Vends needing a person, capped. Never the whole table. */
   exceptions: VasVendRow[];
   /** Cost rows with no vend behind them. */
   unmatchedCostRows: Array<{ referenceId: string | null; wholesaleMinor: number }>;
   /**
-   * VTpass-reported balance minus what our records can account for. Includes every manual top-up
-   * ever made, because nothing records those. Null when there is no snapshot to compare against.
+   * VTpass-reported balance minus the journal's position for the float. Zero means the movement is
+   * fully accounted for. Null when no snapshot exists to compare against.
+   *
+   * Before top-ups were recordable this could never be zero, because it contained every bank transfer
+   * ever made into the float. It is now a real reconciliation figure — and it is still never CLOSED by
+   * us: a non-zero value means a top-up is unrecorded or a drawdown is unexplained, and the answer is
+   * for somebody to record the missing evidence, not for this function to invent it.
    */
   unexplainedDeltaMinor: number | null;
   status: VasReconciliationStatus;
@@ -107,7 +118,17 @@ export interface VasReconciliation {
 }
 
 export type VasReconciliationStatus =
-  /** Every vend matched, and the journal agrees with the recorded drawdown. */
+  /**
+   * The whole movement is accounted for: every vend matched, the journal agrees, and what the journal
+   * says we hold equals what VTpass says we hold. This is only reachable once top-ups are recorded —
+   * before that the float's level could never be checked, only its drawdown.
+   */
+  | "RECONCILED"
+  /**
+   * Drawdown proven, level not. Every vend matched and the journal agrees, but the float's absolute
+   * position still disagrees with VTpass's own figure — normally because a top-up (or the opening
+   * position) has not been recorded.
+   */
   | "DRAWDOWN_RECONCILED"
   /** Vends need a person: missing, duplicated, or a refund whose cost was never reversed. */
   | "EXCEPTIONS_FOUND"
@@ -263,6 +284,24 @@ export async function reconcileVtpassPrepaid(dbq?: Queryable): Promise<VasReconc
   );
   const journalPrepaidMinor = Number(journal.rows[0]?.m ?? 0);
 
+  /*
+   * Money INTO the float, from operator attestations. The opening position is summed separately and
+   * stays separate for the life of the account: one is a bank transfer somebody made, the other is a
+   * declaration of what the float already held, and reporting them as one figure would misstate both.
+   */
+  const topups = await q
+    .query(
+      `SELECT COALESCE(SUM(CASE WHEN source <> 'OPENING_POSITION' THEN amount_minor END), 0)::bigint AS topup_minor,
+              COALESCE(SUM(CASE WHEN source =  'OPENING_POSITION' THEN amount_minor END), 0)::bigint AS opening_minor,
+              count(*)::int AS n
+         FROM vas_provider_topup
+        WHERE provider = '${PROVIDER_REPORTED_COST_PROVIDER}'`,
+    )
+    .catch(() => ({ rows: [] as any[] }));
+  const recordedTopupMinor = Number(topups.rows[0]?.topup_minor ?? 0);
+  const openingPositionMinor = Number(topups.rows[0]?.opening_minor ?? 0);
+  const topupCount = Number(topups.rows[0]?.n ?? 0);
+
   // The authoritative anchor, if one has been taken.
   const snap = await q.query(
     /*
@@ -281,12 +320,17 @@ export async function reconcileVtpassPrepaid(dbq?: Queryable): Promise<VasReconc
     : null;
 
   /*
-   * The journal credits `asset:vas_prepaid` for every drawdown, so its balance is NEGATIVE by the
-   * amount drawn down (nothing debits it, because top-ups are not recorded). It should therefore equal
-   * -(recorded drawdown) once the margin correction has moved the margin out — plus whatever the
-   * un-evidenced 9PSB volume contributed at the customer's price.
+   * What the journal SHOULD hold, from our own records: everything attested in, less everything drawn
+   * out. Before top-ups were recordable this was a one-sided figure and the account could only ever be
+   * negative; it is now the full movement.
+   *
+   * The un-evidenced 9PSB portion is included at the CUSTOMER'S price because that is what the poster
+   * credited for those vends — the journal genuinely holds that figure, and excluding it here would
+   * report a disagreement that is really a provider data gap. It is reported separately so the
+   * distinction is never lost.
    */
-  const expectedJournalMinor = -(recordedDrawdownMinor + unevidencedDrawdownMinor);
+  const expectedJournalMinor =
+    openingPositionMinor + recordedTopupMinor - (recordedDrawdownMinor + unevidencedDrawdownMinor);
   const journalDisagreesBy = journalPrepaidMinor - expectedJournalMinor;
 
   const exceptionCount =
@@ -313,15 +357,38 @@ export async function reconcileVtpassPrepaid(dbq?: Queryable): Promise<VasReconc
   } else if (journalDisagreesBy !== 0) {
     status = "JOURNAL_DISAGREES";
     reason =
-      `asset:vas_prepaid is ${journalPrepaidMinor} kobo but the recorded drawdown implies ` +
-      `${expectedJournalMinor} kobo — a difference of ${journalDisagreesBy}. Every vend matched, so ` +
-      "the journal and the cost rows disagree about the same events.";
-  } else {
+      `asset:vas_prepaid is ${journalPrepaidMinor} kobo but our own records imply ` +
+      `${expectedJournalMinor} kobo (opening ${openingPositionMinor} + top-ups ${recordedTopupMinor} ` +
+      `− drawdown ${recordedDrawdownMinor + unevidencedDrawdownMinor}) — a difference of ` +
+      `${journalDisagreesBy}. Every vend matched, so the journal and the records disagree about the ` +
+      "same events.";
+  } else if (providerBalanceMinor - journalPrepaidMinor !== 0) {
+    /*
+     * The journal is internally consistent with our records, and still does not match VTpass. That is
+     * the honest "something is not recorded" state, and it is a DIFFERENT finding from a vend exception
+     * or a journal disagreement: nothing we hold is wrong, something we hold is missing.
+     */
     status = "DRAWDOWN_RECONCILED";
+    const delta = providerBalanceMinor - journalPrepaidMinor;
     reason =
-      "Every vend matches a provider-reported cost, and the journal agrees with the total drawdown. " +
-      "This does NOT reconcile the float's absolute level: the difference against VTpass's own balance " +
-      "includes every manual top-up, and nothing records those.";
+      `Every vend matches a provider-reported cost and the journal agrees with our records, but VTpass ` +
+      `reports ${providerBalanceMinor} kobo while the journal holds ${journalPrepaidMinor} — a ` +
+      `difference of ${delta} kobo. ` +
+      (topupCount === 0
+        ? "No top-ups have been recorded at all, so this is the entire history of money paid into the " +
+          "float, including its opening position. Record them to close it."
+        : "A top-up or an opening position is unrecorded. Record the missing evidence — this figure is " +
+          "never closed by inference.");
+  } else {
+    status = "RECONCILED";
+    reason =
+      `The full movement is accounted for: opening ${openingPositionMinor} + top-ups ` +
+      `${recordedTopupMinor} − drawdown ${recordedDrawdownMinor + unevidencedDrawdownMinor} equals the ` +
+      `journal's ${journalPrepaidMinor} kobo, and that equals the balance VTpass reports. ` +
+      (unevidencedDrawdownMinor !== 0
+        ? `Note ${unevidencedDrawdownMinor} kobo of that drawdown is 9PSB volume priced from our own ` +
+          "catalogue rather than a provider-reported cost, so that portion is accounted for but not evidenced."
+        : "");
   }
 
   return {
@@ -331,11 +398,19 @@ export async function reconcileVtpassPrepaid(dbq?: Queryable): Promise<VasReconc
     journalPrepaidMinor,
     recordedDrawdownMinor,
     unevidencedDrawdownMinor,
+    recordedTopupMinor,
+    openingPositionMinor,
+    topupCount,
     counts,
     exceptions,
     unmatchedCostRows,
+    /*
+     * The provider's figure less the journal's. Was `+ journalPrepaidMinor` while the account could
+     * only be negative; now that top-ups can bring it positive the comparison has to be a genuine
+     * subtraction, or a fully funded float would report double its balance as "unexplained".
+     */
     unexplainedDeltaMinor:
-      providerBalanceMinor === null ? null : providerBalanceMinor + journalPrepaidMinor,
+      providerBalanceMinor === null ? null : providerBalanceMinor - journalPrepaidMinor,
     status,
     reason,
   };

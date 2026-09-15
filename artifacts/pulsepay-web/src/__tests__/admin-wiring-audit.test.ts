@@ -224,6 +224,19 @@ const OPS_ONLY: Record<string, string> = {
    */
   "/api/admin/diag/vas-prepaid":
     "diagnostic, run by hand during a VAS float investigation; the hourly sweep is what alerts",
+  /*
+   * Recording money paid into the VTpass prepaid float, and reading back what is already recorded.
+   *
+   * Unwired for now and expected to be WIRED rather than to live here: an operator reconciling a bank
+   * statement against the float is a screen, not a curl command, and the staleness check below will
+   * demand this entry be deleted once it exists. It is listed rather than built because the float's
+   * own reconciliation had to exist first — there was no point in a data-entry screen for a figure
+   * nothing could check.
+   *
+   * Finance admin, idempotent on the provider's reference, and it cannot move customer money: the
+   * journal pair is two platform accounts.
+   */
+  "/api/admin/vas/topups": "finance data entry; reconciliation screen is the next admin build",
   "/api/admin/diag/performance": "diagnostic, run by hand",
   "/api/admin/diag/provider-errors": "diagnostic, run by hand",
   "/api/admin/diag/psb/config": "diagnostic, run by hand",

@@ -179,7 +179,75 @@ describe("what an accepted amount guarantees to its caller", () => {
   });
 });
 
-describe("the routes do not validate amounts themselves any more", () => {
+describe("the validator is the single authority, and cannot be bypassed", () => {
+  /*
+   * THE GUARD THAT MATTERS MOST IN THIS FILE.
+   *
+   * Every behavioural rule above is worth nothing if a new route can parse an amount itself — which is
+   * exactly how the exponent hole and the missing upper bound arrived: two routes each doing their own
+   * three checks, and disagreeing. This asserts that no route in the file parses a client-supplied
+   * amount, so the precision, range and database-representability rules cannot be reintroduced
+   * piecemeal.
+   *
+   * If this fails on a new route, the fix is to call `parseCustomerAmount` — not to widen the pattern.
+   */
+  it("no route parses a client-supplied amount itself", async () => {
+    const fs = await import("node:fs/promises");
+    const src = await fs.readFile(new URL("../routes/routes.ts", import.meta.url), "utf8");
+
+    const forbidden = [
+      "parseFloat(amount)",
+      "parseFloat(req.body.amount)",
+      "parseFloat(String(amount",
+      "parseFloat(String(amountNgn",
+      "Number(req.body.amount)",
+    ];
+    for (const pattern of forbidden) {
+      expect(
+        src.includes(pattern),
+        `routes.ts parses a client amount with \`${pattern}\`. Use parseCustomerAmount instead — it is ` +
+          "the single authority for precision, range and storability.",
+      ).toBe(false);
+    }
+  });
+
+  it("is used by every money-input route, not just the transfers", async () => {
+    /*
+     * Counted rather than named, so adding a route that uses it does not require editing this test —
+     * but REMOVING one, or adding a route that skips it, moves the number and is noticed. Nine call
+     * sites today: two transfers, two card-funding entry points, vault deposit, the admin balance
+     * adjustment, the VAS top-up (amount and observed balance), and the card funding by amountNgn.
+     */
+    const fs = await import("node:fs/promises");
+    const src = await fs.readFile(new URL("../routes/routes.ts", import.meta.url), "utf8");
+    const uses = src.split("parseCustomerAmount(").length - 1;
+    expect(uses).toBeGreaterThanOrEqual(9);
+  });
+
+  it("holds the admin balance adjustment to the same rules, in signed mode", () => {
+    /*
+     * The one caller that legitimately takes a sign. It previously permitted ₦999,999,999 — ten times
+     * what a numeric(10,2) column can store — so its largest "valid" adjustments would have failed at
+     * the database as a 500 after the handler had begun work.
+     */
+    const signed = parseCustomerAmount("-500.50", { allowNegative: true });
+    expect(signed.ok).toBe(true);
+    if (signed.ok) expect(signed.kobo).toBe(-50050);
+
+    // Same precision, format and range rules as an unsigned amount.
+    expect(parseCustomerAmount("-10.999", { allowNegative: true }).ok).toBe(false);
+    expect(parseCustomerAmount("-1e5", { allowNegative: true }).ok).toBe(false);
+    expect(parseCustomerAmount("-999999999.00", { allowNegative: true }).ok).toBe(false);
+    // Zero is not a correction, in either mode.
+    for (const zero of ["0", "-0.00", "0.00"]) {
+      const r = parseCustomerAmount(zero, { allowNegative: true });
+      expect(r.ok).toBe(false);
+      if (!r.ok) expect(r.reason).toBe("NOT_POSITIVE");
+    }
+    // And a sign is still refused by default, so no route gets it by accident.
+    expect(parseCustomerAmount("-500.50").ok).toBe(false);
+  });
+
   it("both transfer routes call the shared validator", async () => {
     /*
      * The defect was two routes each doing their own three checks and disagreeing. Pinning that

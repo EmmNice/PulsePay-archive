@@ -116,7 +116,14 @@ describe("the NaN-accepting guards are gone", () => {
 
     // The exact guard that accepted "abc": NaN <= 0 is false.
     expect(handler).not.toContain("if (!amountNgn || parseFloat(amountNgn) <= 0)");
-    expect(handler).toContain("Number.isFinite(requestedFundNgn)");
+    /*
+     * `Number.isFinite(requestedFundNgn)` is now `parseCustomerAmount(amountNgn)` — a strengthening,
+     * not a removal. The shared validator refuses everything the finiteness check refused, plus
+     * exponent notation, plus sub-kobo precision, plus anything a money column cannot store. Its
+     * behaviour is pinned in customer-amount-validation.test.ts, including a guard that no route
+     * parses an amount itself.
+     */
+    expect(handler).toContain("parseCustomerAmount(amountNgn)");
 
     /*
      * And the validated value is what is USED. Re-parsing the raw body after

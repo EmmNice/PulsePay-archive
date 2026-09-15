@@ -263,8 +263,16 @@ jobs:
   #     ₦3,000 → exactly 1 wins; 40 parallel ₦200 debits → exactly 15 win, closing
   #     ₦0.00; ₦3,000.00 succeeds and ₦3,000.01 is refused; 10 identical webhook
   #     redeliveries → exactly 1 credit; a failed ledger insert rolls the debit back.
-  #   • ledger-journal-concurrency.db.test.ts — 8 cases: the deferred balance
-  #     constraint under concurrency, concurrent backfills, mid-transaction rollback.
+  #   • ledger-journal-concurrency.db.test.ts — 13 cases: the deferred balance
+  #     constraint under concurrency, concurrent backfills, mid-transaction rollback,
+  #     and the Phase 2 stage 1 balance-authority constraint — including the case that
+  #     proves a legitimate debit is NOT refused on an account that already has a
+  #     balance row, which is what a BEFORE-trigger version of the guard did.
+  #
+  # A suite gated behind an environment variable that nothing supplies runs NOWHERE, and
+  # this repository has been bitten by that three times. `ci-runs-every-gated-suite.test.ts`
+  # now fails if a gated suite is not named here (and in scripts/verify.sh), so a new one
+  # cannot be added and quietly never run.
   #
   # The harness DROPs and recreates its tables, so it is pointed at a throwaway
   # database on the service container and nothing else.

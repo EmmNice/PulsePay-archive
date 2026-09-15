@@ -217,7 +217,19 @@ export type AmountParse =
  * `1e-7` and `1e21` are refused: `String()` renders both in exponent form, and neither is a naira
  * amount anybody can be charged.
  */
-export function parseCustomerAmount(value: unknown): AmountParse {
+export interface AmountParseOptions {
+  /**
+   * Permit a negative amount, for the one case that legitimately has a sign: an admin balance
+   * ADJUSTMENT, which may be a correction in either direction. Everything else — precision, the
+   * canonical format, and the storable range — is applied identically, so a signed amount is held to
+   * exactly the same rules as an unsigned one and there is still only one authority.
+   *
+   * Zero remains invalid in both modes. An adjustment of nothing is not a correction.
+   */
+  allowNegative?: boolean;
+}
+
+export function parseCustomerAmount(value: unknown, options?: AmountParseOptions): AmountParse {
   if (value === null || value === undefined || value === "") {
     return { ok: false, reason: "MISSING", message: "An amount is required." };
   }
@@ -255,12 +267,20 @@ export function parseCustomerAmount(value: unknown): AmountParse {
     };
   }
 
-  const kobo = Number(whole) * 100 + Number(fraction.padEnd(2, "0") || "0");
+  const magnitude = Number(whole) * 100 + Number(fraction.padEnd(2, "0") || "0");
+  const negative = sign === "-";
 
-  if (sign === "-" || kobo <= 0) {
-    return { ok: false, reason: "NOT_POSITIVE", message: "Enter an amount greater than zero." };
+  if (magnitude === 0 || (negative && !options?.allowNegative)) {
+    return {
+      ok: false,
+      reason: "NOT_POSITIVE",
+      message: options?.allowNegative
+        ? "Enter a non-zero amount."
+        : "Enter an amount greater than zero.",
+    };
   }
-  if (kobo > MAX_CUSTOMER_AMOUNT_KOBO) {
+  const kobo = negative ? -magnitude : magnitude;
+  if (magnitude > MAX_CUSTOMER_AMOUNT_KOBO) {
     return {
       ok: false,
       reason: "ABOVE_MAXIMUM",

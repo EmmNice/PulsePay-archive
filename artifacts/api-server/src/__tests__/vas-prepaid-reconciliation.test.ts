@@ -40,7 +40,7 @@ vi.mock("../db", () => ({
 const { doubleEntryLedgerCommands, ledgerSeedCommands } = await import(
   "../migrate_double_entry_ledger.js"
 );
-const { VAS_PREPAID_DDL } = await import("../migrate_vas_prepaid.js");
+const { VAS_PREPAID_DDL, recordVasTopup } = await import("../migrate_vas_prepaid.js");
 const { classifyVend, reconcileVtpassPrepaid, VAS_VEND_TYPES } = await import(
   "../vas/vtpassReconciliation.js"
 );
@@ -96,6 +96,7 @@ beforeEach(async () => {
     TRUNCATE ledger_entries, ledger_transactions, ledger_account_balances RESTART IDENTITY;
     TRUNCATE ledger_skipped_transactions;
     TRUNCATE vas_provider_balance_snapshot RESTART IDENTITY;
+    TRUNCATE vas_provider_topup RESTART IDENTITY;
     DELETE FROM ledger_accounts;
     DELETE FROM platform_revenue;
     DELETE FROM transactions;
@@ -147,6 +148,23 @@ async function costRow(txId: number, wholesale: number, customerPaid: number) {
      VALUES ($1, $2::numeric, $3::numeric, $4::numeric, $5, 'test')`,
     [BILL_PROVIDER_COST_TYPE, margin.toFixed(2), wholesale.toFixed(2), margin.toFixed(2), String(txId)],
   );
+}
+
+async function balanceOf(code: string): Promise<number> {
+  const r = await client.query<{ m: string }>(
+    `SELECT COALESCE(b.balance_minor, 0)::bigint AS m
+       FROM ledger_accounts a LEFT JOIN ledger_account_balances b ON b.account_id = a.id
+      WHERE a.code = $1`,
+    [code],
+  );
+  return Number(r.rows[0]?.m ?? 0);
+}
+
+async function trialBalance(): Promise<number> {
+  const r = await client.query<{ d: string }>(`
+    SELECT COALESCE(SUM(CASE WHEN direction = 'DEBIT' THEN amount_minor ELSE -amount_minor END), 0)::bigint AS d
+      FROM ledger_entries`);
+  return Number(r.rows[0]?.d ?? 0);
 }
 
 async function snapshot(balanceNgn: number) {
@@ -202,6 +220,136 @@ describe("classifying one vend", () => {
   });
 });
 
+describe("recording money INTO the float", () => {
+  async function topupRows() {
+    const r = await client.query(
+      `SELECT provider, amount_minor, provider_reference, source, recorded_by, note, journal_ref,
+              occurred_at, recorded_at
+         FROM vas_provider_topup ORDER BY id`,
+    );
+    return r.rows as any[];
+  }
+
+  it("records the full provenance of a top-up", async () => {
+    /*
+     * Every field here is what makes the row defensible: without the reference it cannot be checked
+     * against the bank's own record, and without `recorded_by` it is indistinguishable from the
+     * invented entry this table exists to avoid.
+     */
+    const when = new Date("2026-09-10T09:30:00.000Z");
+    const r = await recordVasTopup({
+      provider: "vtpass",
+      amountMinor: 5000000,
+      providerReference: "BANK-REF-001",
+      source: "MANUAL_BANK_TRANSFER",
+      occurredAt: when,
+      recordedBy: "staff-42",
+      note: "GTB transfer",
+    });
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.duplicate).toBe(false);
+    expect(r.journalRef).toBe("vas:topup:vtpass:BANK-REF-001");
+
+    const rows = await topupRows();
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      provider: "vtpass",
+      provider_reference: "BANK-REF-001",
+      source: "MANUAL_BANK_TRANSFER",
+      recorded_by: "staff-42",
+      note: "GTB transfer",
+      journal_ref: "vas:topup:vtpass:BANK-REF-001",
+    });
+    expect(Number(rows[0].amount_minor)).toBe(5000000);
+    // The money's own date, not the entry's — a top-up entered later belongs to the day it moved.
+    expect(new Date(rows[0].occurred_at).toISOString()).toBe(when.toISOString());
+  });
+
+  it("journals a real top-up out of PulsePay's own bank, never out of customer money", async () => {
+    await recordVasTopup({
+      provider: "vtpass",
+      amountMinor: 5000000,
+      providerReference: "BANK-REF-002",
+      source: "MANUAL_BANK_TRANSFER",
+      occurredAt: new Date(),
+      recordedBy: "staff-42",
+    });
+    // The float goes UP, which it could never do before.
+    expect(await balanceOf("asset:vas_prepaid")).toBe(5000000);
+    // And the money came out of our own operating account, not a customer position.
+    expect(await balanceOf("cash:operating:bank")).toBe(-5000000);
+    expect(await balanceOf("cash:psb:float")).toBe(0);
+    expect(await trialBalance()).toBe(0);
+  });
+
+  it("credits an attested opening position to equity, not to the operating account", async () => {
+    /*
+     * An opening position is a DECLARATION of what the float already held, not a movement of money.
+     * Booking it as a bank transfer would assert a payment nobody made — the same class of error as
+     * inferring the figure in the first place.
+     */
+    await recordVasTopup({
+      provider: "vtpass",
+      amountMinor: 12000000,
+      providerReference: "OPENING-2026-09",
+      source: "OPENING_POSITION",
+      occurredAt: new Date(),
+      recordedBy: "staff-1",
+      note: "float held ₦120,000 when recording began",
+    });
+    expect(await balanceOf("asset:vas_prepaid")).toBe(12000000);
+    expect(await balanceOf("equity:opening_balance")).toBe(12000000);
+    expect(await balanceOf("cash:operating:bank")).toBe(0);
+    expect(await trialBalance()).toBe(0);
+  });
+
+  it("is idempotent on the provider reference, so re-entering a statement cannot double-count", async () => {
+    const input = {
+      provider: "vtpass",
+      amountMinor: 5000000,
+      providerReference: "BANK-REF-DUP",
+      source: "MANUAL_BANK_TRANSFER" as const,
+      occurredAt: new Date(),
+      recordedBy: "staff-42",
+    };
+    const first = await recordVasTopup(input);
+    const second = await recordVasTopup(input);
+    const third = await recordVasTopup({ ...input, amountMinor: 9999999 }); // different amount, same ref
+
+    expect(first.ok && first.duplicate).toBe(false);
+    expect(second.ok && second.duplicate).toBe(true);
+    expect(third.ok && third.duplicate).toBe(true);
+    expect(await topupRows()).toHaveLength(1);
+    // Counted once, at the amount first attested.
+    expect(await balanceOf("asset:vas_prepaid")).toBe(5000000);
+    expect(await trialBalance()).toBe(0);
+  });
+
+  it("refuses a row that could not be defended", async () => {
+    const base = {
+      provider: "vtpass",
+      amountMinor: 5000,
+      providerReference: "R",
+      source: "MANUAL_BANK_TRANSFER" as const,
+      occurredAt: new Date(),
+      recordedBy: "staff-1",
+    };
+    // No attestor.
+    expect((await recordVasTopup({ ...base, recordedBy: "  " })).ok).toBe(false);
+    // No provider reference to check it against.
+    expect((await recordVasTopup({ ...base, providerReference: " " })).ok).toBe(false);
+    // Not a positive whole number of kobo.
+    expect((await recordVasTopup({ ...base, amountMinor: 0 })).ok).toBe(false);
+    expect((await recordVasTopup({ ...base, amountMinor: -100 })).ok).toBe(false);
+    expect((await recordVasTopup({ ...base, amountMinor: 10.5 })).ok).toBe(false);
+    // Not a real date.
+    expect((await recordVasTopup({ ...base, occurredAt: new Date("nope") })).ok).toBe(false);
+    expect(await topupRows()).toHaveLength(0);
+    expect(await trialBalance()).toBe(0);
+  });
+});
+
 describe("the reconciled case", () => {
   it("matches every vend and agrees with the journal", async () => {
     const w = await wallet();
@@ -251,11 +399,15 @@ describe("the reconciled case", () => {
     await snapshot(50000);
 
     const r = await reconcileVtpassPrepaid(q);
+    /*
+     * Drawdown proven, level not — and with NO top-ups recorded the delta is the entire history of
+     * money paid into the float. The status must not read as a full reconciliation.
+     */
     expect(r.status).toBe("DRAWDOWN_RECONCILED");
-    expect(r.reason).toMatch(/does NOT reconcile the float's absolute level/i);
-    expect(r.reason).toMatch(/manual top-up/i);
-    // The delta is reported, not closed: ₦50,000 reported less ₦970 drawn down.
-    expect(r.unexplainedDeltaMinor).toBe(5000000 - 97000);
+    expect(r.topupCount).toBe(0);
+    expect(r.reason).toMatch(/No top-ups have been recorded at all/i);
+    // Reported, not closed: VTpass says ₦50,000, the journal holds −₦970.
+    expect(r.unexplainedDeltaMinor).toBe(5000000 - -97000);
     // And no top-up entry was invented anywhere to make it balance.
     /*
      * No top-up was invented to close the delta. The only DEBIT against the float is the margin
@@ -268,6 +420,108 @@ describe("the reconciled case", () => {
         WHERE a.code = 'asset:vas_prepaid' AND e.direction = 'DEBIT' GROUP BY lt.kind`,
     );
     expect(debits.rows).toEqual([{ kind: "vas_margin", n: 1 }]);
+  });
+});
+
+describe("the float fully reconciled — money in, money out, level agreed", () => {
+  it("reaches RECONCILED when the whole movement is accounted for", async () => {
+    /*
+     * The state this task exists to make reachable. Before top-ups could be recorded, `RECONCILED` was
+     * impossible by construction: the float only ever went down, so its level could never agree with
+     * anything and the best available status was "the drawdown is proven".
+     *
+     *   opening ₦120,000  (attested, credited to equity)
+     * + top-up  ₦50,000   (attested, credited out of our own bank)
+     * − drawdown  ₦970    (provider-reported)
+     * = ₦169,030          which is exactly what VTpass reports.
+     */
+    const w = await wallet();
+    await recordVasTopup({
+      provider: "vtpass",
+      amountMinor: 12000000,
+      providerReference: "OPENING-1",
+      source: "OPENING_POSITION",
+      occurredAt: new Date("2026-09-01T00:00:00.000Z"),
+      recordedBy: "staff-1",
+    });
+    await recordVasTopup({
+      provider: "vtpass",
+      amountMinor: 5000000,
+      providerReference: "BANK-9001",
+      source: "MANUAL_BANK_TRANSFER",
+      occurredAt: new Date("2026-09-05T10:00:00.000Z"),
+      recordedBy: "staff-2",
+    });
+
+    const id = await vend({ w, customer: 1000 });
+    await costRow(id, 970, 1000);
+    // The margin correction, as the real path posts it.
+    await client.query(
+      `SELECT ledger_post_pair('vas:margin:' || $1, 'vas_margin', now(), 'platform_revenue', $1::text,
+         ledger_account_id('asset:vas_prepaid','ASSET','NGN','PLATFORM',NULL,true),
+         ledger_account_id('income:fees','INCOME','NGN','PLATFORM',NULL,true),
+         3000::bigint, 'NGN', '{}'::jsonb)`,
+      [String(id)],
+    );
+
+    await snapshot(169030);
+
+    const r = await reconcileVtpassPrepaid(q);
+    expect(r.openingPositionMinor).toBe(12000000);
+    expect(r.recordedTopupMinor).toBe(5000000);
+    expect(r.topupCount).toBe(2);
+    expect(r.recordedDrawdownMinor).toBe(97000);
+    expect(r.journalPrepaidMinor).toBe(16903000);
+    expect(r.providerBalanceMinor).toBe(16903000);
+    expect(r.unexplainedDeltaMinor).toBe(0);
+    expect(r.status).toBe("RECONCILED");
+    expect(r.reason).toMatch(/full movement is accounted for/i);
+  });
+
+  it("keeps the opening position separate from real top-ups for the account's whole life", async () => {
+    /*
+     * They must never be summed into one figure. One is money somebody transferred; the other is a
+     * declaration of what was already there. A reader who cannot tell them apart cannot tell how much
+     * of the float is evidenced by a bank record.
+     */
+    await recordVasTopup({
+      provider: "vtpass", amountMinor: 12000000, providerReference: "OPEN-X",
+      source: "OPENING_POSITION", occurredAt: new Date(), recordedBy: "s1",
+    });
+    await recordVasTopup({
+      provider: "vtpass", amountMinor: 300000, providerReference: "BANK-X",
+      source: "MANUAL_BANK_TRANSFER", occurredAt: new Date(), recordedBy: "s1",
+    });
+    await recordVasTopup({
+      provider: "vtpass", amountMinor: 200000, providerReference: "BANK-Y",
+      source: "PROVIDER_CREDIT", occurredAt: new Date(), recordedBy: "s1",
+    });
+
+    const r = await reconcileVtpassPrepaid(q);
+    expect(r.openingPositionMinor).toBe(12000000);
+    expect(r.recordedTopupMinor).toBe(500000); // the two real ones only
+    expect(r.topupCount).toBe(3);
+  });
+
+  it("falls back to DRAWDOWN_RECONCILED when a top-up is missing, rather than closing the gap", async () => {
+    /*
+     * The negative case for the whole design. A recorded opening position but a MISSING bank transfer
+     * leaves a real difference, and the reconciliation reports it as unrecorded evidence instead of
+     * inventing the transfer.
+     */
+    await recordVasTopup({
+      provider: "vtpass", amountMinor: 12000000, providerReference: "OPEN-Z",
+      source: "OPENING_POSITION", occurredAt: new Date(), recordedBy: "s1",
+    });
+    await snapshot(170000); // VTpass holds more than we can account for
+
+    const r = await reconcileVtpassPrepaid(q);
+    expect(r.status).toBe("DRAWDOWN_RECONCILED");
+    expect(r.unexplainedDeltaMinor).toBe(17000000 - 12000000);
+    expect(r.reason).toMatch(/unrecorded/i);
+    expect(r.reason).toMatch(/never closed by inference/i);
+    // Nothing was posted to make it agree.
+    expect(await balanceOf("asset:vas_prepaid")).toBe(12000000);
   });
 });
 

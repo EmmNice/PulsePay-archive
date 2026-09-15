@@ -184,9 +184,10 @@ export async function sweepVasPrepaid(
   if (!kind) {
     console.log(
       `[VasPrepaid] ${report.status} — ${report.counts.MATCHED} vend(s) matched, drawdown ` +
-        `${(report.recordedDrawdownMinor / 100).toFixed(2)} NGN, unexplained delta ` +
-        `${report.unexplainedDeltaMinor === null ? "n/a" : (report.unexplainedDeltaMinor / 100).toFixed(2)} NGN ` +
-        "(includes every unrecorded manual top-up).",
+        `${(report.recordedDrawdownMinor / 100).toFixed(2)} NGN, top-ups ` +
+        `${(report.recordedTopupMinor / 100).toFixed(2)} NGN across ${report.topupCount} row(s), ` +
+        `delta vs VTpass ` +
+        `${report.unexplainedDeltaMinor === null ? "n/a" : (report.unexplainedDeltaMinor / 100).toFixed(2)} NGN.`,
     );
     return summary;
   }

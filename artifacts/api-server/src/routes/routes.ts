@@ -261,6 +261,7 @@ import { sweepWalletBalanceDrift } from "../wallet/driftSweep";
 import { sweepLedgerVerification, findingsFrom } from "../ledgerVerifySweep";
 import { sweepVasPrepaid } from "../vas/vtpassSweep";
 import { reconcileVtpassPrepaid } from "../vas/vtpassReconciliation";
+import { recordVasTopup } from "../migrate_vas_prepaid";
 import { verifyLiveLedger, describeVerification } from "../ledgerVerify";
 import { replayDeferredCardEvents } from "../cards/deferredCardEvents";
 import * as cardLedgerReversal from "../cards/ledgerReversal";
@@ -5424,11 +5425,27 @@ export async function registerRoutes(
       const { userId } = req.params;
       const { amount, note, sourceTransactionId } = req.body;
       const adminId = getUserId(req);
-      const parsed = parseFloat(amount);
-      
-      // Validate: amount must be number, not zero
-      if (isNaN(parsed) || parsed === 0) { res.status(400).json({ message: "Invalid amount: must be a non-zero number" }); return; }
-      if (Math.abs(parsed) > 999999999) { res.status(400).json({ message: "Amount exceeds maximum allowed" }); return; }
+      /*
+       * The shared validator, in signed mode — an adjustment is a correction and may go either way.
+       *
+       * This was `parseFloat` plus `isNaN` plus `Math.abs(parsed) > 999999999`, which admitted
+       * exponent notation and permitted ₦999,999,999 — ten times what a `numeric(10,2)` column can
+       * store, so the largest "valid" adjustments would have failed at the database with a 500 after
+       * the handler had begun work. Same rules as a customer transfer now: canonical format, at most
+       * two decimal places, and storable.
+       */
+      const adjCheck = parseCustomerAmount(amount, { allowNegative: true });
+      if (!adjCheck.ok) {
+        res.status(400).json({
+          code: adjCheck.reason === "TOO_PRECISE" ? "AMOUNT_PRECISION" : "INVALID_AMOUNT",
+          message:
+            adjCheck.reason === "NOT_POSITIVE"
+              ? "Invalid amount: must be a non-zero number"
+              : adjCheck.message,
+        });
+        return;
+      }
+      const parsed = Number(adjCheck.naira);
 
       /*
        * ── REFUND ONCE ──────────────────────────────────────────────────────────
@@ -14661,11 +14678,16 @@ export async function registerRoutes(
        * this is the same check, applied before the value is trusted rather than
        * after. A finite positive number is the only thing that may proceed.
        */
-      const requestedFundNgn = typeof amountNgn === "number" ? amountNgn : parseFloat(String(amountNgn ?? ""));
-      if (!Number.isFinite(requestedFundNgn) || requestedFundNgn <= 0) {
-        res.status(400).json({ message: "Valid amount required" });
+      const cardFundCheck = parseCustomerAmount(amountNgn);
+      if (!cardFundCheck.ok) {
+        res.status(400).json({
+          code: cardFundCheck.reason === "TOO_PRECISE" ? "AMOUNT_PRECISION" : "INVALID_AMOUNT",
+          message:
+            cardFundCheck.reason === "MISSING" ? "Valid amount required" : cardFundCheck.message,
+        });
         return;
       }
+      const requestedFundNgn = Number(cardFundCheck.naira);
 
       const [card] = await db.select().from(virtualCards).where(and(eq(virtualCards.cardId, cardId), eq(virtualCards.userId, userId)));
       if (!card) { res.status(404).json({ message: "Card not found" }); return; }
@@ -15588,14 +15610,27 @@ export async function registerRoutes(
     try {
       const userId = getUserId(req);
       const { amount } = req.body;
-      if (!amount || parseFloat(amount) < 100) { res.status(400).json({ message: "Minimum amount is ₦100" }); return; }
+      /*
+       * The shared validator first, so this route has no private notion of a valid amount. It was
+       * `parseFloat` twice with no precision check at all, which let a sub-kobo figure through to a
+       * gateway charge.
+       */
+      const fundCheck = parseCustomerAmount(amount);
+      if (!fundCheck.ok) {
+        res.status(400).json({
+          code: fundCheck.reason === "TOO_PRECISE" ? "AMOUNT_PRECISION" : "INVALID_AMOUNT",
+          message: fundCheck.message,
+        });
+        return;
+      }
+      if (fundCheck.kobo < 10_000) { res.status(400).json({ message: "Minimum amount is ₦100" }); return; }
       /*
        * The ₦1,000,000 ceiling the newer route always had and this one never did. Without it a
        * single request could initialise an arbitrarily large charge, and the KYC balance cap is
        * applied at CREDIT time — so the money would be taken at the gateway and then refused by
        * `creditWallet`, leaving a customer paid-out-of-pocket and a manual reconciliation.
        */
-      if (parseFloat(amount) > 1_000_000) { res.status(400).json({ message: "Maximum single card funding is ₦1,000,000" }); return; }
+      if (fundCheck.kobo > 100_000_000) { res.status(400).json({ message: "Maximum single card funding is ₦1,000,000" }); return; }
 
       const [user] = await db.select().from(users).where(eq(users.id, userId));
       if (!user?.email) { res.status(400).json({ message: "Email required for card payment" }); return; }
@@ -15607,7 +15642,8 @@ export async function registerRoutes(
 
       const init = await PaymentService.initializeCardPayment({
         email: user.email,
-        amountNgn: parseFloat(amount),
+        // The validated figure, not a second parse of the raw body value.
+        amountNgn: Number(fundCheck.naira),
         reference,
         callbackUrl,
         metadata: { userId, source: "pulsepay_wallet_funding" },
@@ -16913,8 +16949,20 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
       const userId = getUserId(req);
       const vaultId = parseInt(req.params.id);
       const { amount } = req.body;
-      const parsed = parseFloat(amount);
-      if (!parsed || parsed <= 0) { res.status(400).json({ message: "Valid amount required" }); return; }
+      /*
+       * The shared validator. This was `parseFloat` with a truthiness check, so it had no precision
+       * rule and no upper bound — a vault deposit could be submitted with sub-kobo precision and be
+       * silently rounded into the debit.
+       */
+      const depositCheck = parseCustomerAmount(amount);
+      if (!depositCheck.ok) {
+        res.status(400).json({
+          code: depositCheck.reason === "TOO_PRECISE" ? "AMOUNT_PRECISION" : "INVALID_AMOUNT",
+          message: depositCheck.reason === "MISSING" ? "Valid amount required" : depositCheck.message,
+        });
+        return;
+      }
+      const parsed = Number(depositCheck.naira);
 
       // Atomic: wallet debit + vault credit in ONE transaction — prevents partial failures
       const updated = await db.transaction(async (tx) => {
@@ -20980,6 +21028,175 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
         });
       } catch (e: any) {
         internalError(res, e, "Could not read the VAS prepaid reconciliation");
+      }
+    },
+  );
+
+  /*
+   * POST /api/admin/vas/topups — record money paid into the VTpass prepaid float.
+   *
+   * This is the other half of the float's movement. Without it `asset:vas_prepaid` only ever went
+   * DOWN — customers draw it down on every vend and the bank transfers that fund it were invisible —
+   * so the account trended monotonically negative and the reconciliation could only ever report an
+   * unexplained delta rather than checking the float's level.
+   *
+   * ## Why this is a WRITE endpoint on a money account, and what stops it being a back door
+   *
+   * It writes a journal entry, so it deserves the suspicion. Four things constrain it:
+   *
+   *   · **Finance admin**, not any admin. The same gate as the other money-affecting controls.
+   *   · **It cannot move customer money.** The pair is `DR asset:vas_prepaid / CR cash:operating:bank`
+   *     — two platform accounts. No customer wallet, no liability, and no path to one from here.
+   *   · **The amount goes through `parseCustomerAmount`.** This route gets no private notion of a
+   *     valid amount; it is held to exactly the same precision, range and representability rules as a
+   *     customer transfer.
+   *   · **Idempotent on the provider's reference**, in the database. Two operators reconciling the
+   *     same bank statement is the normal case, and a repeat must not double-count the float.
+   *
+   * Every row records who attested to it, when the money actually moved, and where it came from, and
+   * the action is written to the admin audit trail. `occurredAt` is separate from the recording time
+   * on purpose: a top-up entered days later belongs to the day the money moved, which is exactly when
+   * somebody is trying to explain a gap between two balance snapshots.
+   *
+   * `OPENING_POSITION` is for the figure the float already held when recording began. It is credited
+   * to `equity:opening_balance` rather than the operating account, because it is a declaration rather
+   * than a movement — the same treatment the historical ledger backfill gives a balance it cannot
+   * source.
+   */
+  app.post(
+    "/api/admin/vas/topups",
+    isAdminMiddleware,
+    isFinanceAdminMiddleware,
+    async (req: any, res) => {
+      try {
+        const { amount, providerReference, source, occurredAt, note, observedBalance } = req.body ?? {};
+
+        const amountCheck = parseCustomerAmount(amount);
+        if (!amountCheck.ok) {
+          res.status(400).json({
+            code: amountCheck.reason === "TOO_PRECISE" ? "AMOUNT_PRECISION" : "INVALID_AMOUNT",
+            message: amountCheck.message,
+          });
+          return;
+        }
+
+        const allowedSources = [
+          "MANUAL_BANK_TRANSFER",
+          "PROVIDER_CREDIT",
+          "OPENING_POSITION",
+          "ADJUSTMENT",
+        ];
+        if (!allowedSources.includes(String(source))) {
+          res.status(400).json({
+            code: "INVALID_SOURCE",
+            message: `source must be one of ${allowedSources.join(", ")}.`,
+          });
+          return;
+        }
+
+        const reference = String(providerReference ?? "").trim();
+        if (!reference) {
+          res.status(400).json({
+            code: "REFERENCE_REQUIRED",
+            message:
+              "A provider or bank reference is required — it is what makes this row checkable against " +
+              "the provider's own record, and what makes recording it twice harmless.",
+          });
+          return;
+        }
+
+        /*
+         * A future `occurredAt` is refused rather than clamped. It would attribute money to a day it
+         * had not moved on, which silently corrupts any period comparison built on these rows.
+         */
+        const when = occurredAt ? new Date(String(occurredAt)) : new Date();
+        if (Number.isNaN(when.getTime())) {
+          res.status(400).json({ code: "INVALID_DATE", message: "occurredAt is not a valid date." });
+          return;
+        }
+        if (when.getTime() > Date.now() + 60_000) {
+          res.status(400).json({
+            code: "OCCURRED_IN_FUTURE",
+            message: "occurredAt cannot be in the future.",
+          });
+          return;
+        }
+
+        const observed = observedBalance === undefined || observedBalance === null
+          ? null
+          : parseCustomerAmount(observedBalance);
+        if (observed && !observed.ok) {
+          res.status(400).json({ code: "INVALID_OBSERVED_BALANCE", message: observed.message });
+          return;
+        }
+
+        const result = await recordVasTopup({
+          provider: "vtpass",
+          amountMinor: amountCheck.kobo,
+          providerReference: reference,
+          source: source as any,
+          occurredAt: when,
+          recordedBy: String(req.staff?.id ?? getUserId(req)),
+          note: note ? String(note).slice(0, 500) : null,
+          observedBalanceMinor: observed && observed.ok ? observed.kobo : null,
+        });
+
+        if (!result.ok) {
+          res.status(400).json({ code: "TOPUP_REJECTED", message: result.reason });
+          return;
+        }
+
+        await auditLog(req, "VAS_TOPUP_RECORDED", "vas_provider_topup", String(result.id), {
+          provider: "vtpass",
+          amount: amountCheck.naira,
+          providerReference: reference,
+          source,
+          occurredAt: when.toISOString(),
+          duplicate: result.duplicate,
+        });
+
+        res.status(result.duplicate ? 200 : 201).json({
+          id: result.id,
+          journalRef: result.journalRef,
+          duplicate: result.duplicate,
+          amount: amountCheck.naira,
+          message: result.duplicate
+            ? "This reference was already recorded. Nothing was double-counted."
+            : "Top-up recorded and journalled.",
+        });
+      } catch (e: any) {
+        internalError(res, e, "Could not record the VAS top-up");
+      }
+    },
+  );
+
+  /*
+   * GET /api/admin/vas/topups — the attestation trail for the float.
+   *
+   * Read-only and finance admin. Exists so an operator reconciling a bank statement can see what is
+   * already recorded before entering anything, which is the practical way the idempotency guarantee
+   * gets used.
+   */
+  app.get(
+    "/api/admin/vas/topups",
+    isAdminMiddleware,
+    isFinanceAdminMiddleware,
+    async (req: any, res) => {
+      try {
+        const raw = Number.parseInt(String(req.query?.limit ?? ""), 10);
+        const limit = Number.isFinite(raw) && raw > 0 ? Math.min(raw, 500) : 100;
+        const result: any = await db.execute(sql`
+          SELECT id, provider, amount_minor, provider_reference, source, occurred_at,
+                 recorded_at, recorded_by, note, observed_balance_minor, journal_ref
+            FROM vas_provider_topup
+           WHERE provider = 'vtpass'
+           ORDER BY occurred_at DESC, id DESC
+           LIMIT ${limit}
+        `);
+        const rows = (result?.rows ?? result) as any[];
+        res.json({ count: rows.length, rows });
+      } catch (e: any) {
+        internalError(res, e, "Could not read the VAS top-up trail");
       }
     },
   );
@@ -27430,9 +27647,21 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
   app.post("/api/wallet/fund-card/initialize", isAuthenticated, checkSuspension, financialLimiter, enforceKycLimits, enforceComplianceLimits, enforceFraudControls("wallet.fundCard"), async (req: any, res) => {
     try {
       const userId = getUserId(req);
-      const numAmount = parseFloat(req.body.amount);
-      if (!numAmount || isNaN(numAmount) || numAmount < 100) { res.status(400).json({ message: "Minimum card funding is ₦100" }); return; }
-      if (numAmount > 1_000_000) { res.status(400).json({ message: "Maximum single card funding is ₦1,000,000" }); return; }
+      /*
+       * The shared validator. `parseFloat` plus `isNaN` admitted exponent notation and had no
+       * precision rule, on a route that initialises a real card charge.
+       */
+      const cardCheck = parseCustomerAmount(req.body?.amount);
+      if (!cardCheck.ok) {
+        res.status(400).json({
+          code: cardCheck.reason === "TOO_PRECISE" ? "AMOUNT_PRECISION" : "INVALID_AMOUNT",
+          message: cardCheck.message,
+        });
+        return;
+      }
+      const numAmount = Number(cardCheck.naira);
+      if (cardCheck.kobo < 10_000) { res.status(400).json({ message: "Minimum card funding is ₦100" }); return; }
+      if (cardCheck.kobo > 100_000_000) { res.status(400).json({ message: "Maximum single card funding is ₦1,000,000" }); return; }
 
       const reference = `PP-CARD-${Date.now()}-${userId.slice(0, 8)}-${randomBytes(4).toString("hex")}`;
 

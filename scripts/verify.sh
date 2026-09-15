@@ -23,7 +23,8 @@
 #   1. lockfile    — that pnpm-lock.yaml still matches every package.json.
 #   2. typecheck   — the whole workspace, libraries built first.
 #   3. tests       — behaviour. A typecheck cannot tell you the logic is wrong.
-#   3b. ledger     — the overspend invariant against a REAL multi-connection PostgreSQL.
+#   3b. ledger     — the overspend invariant and the balance-authority constraint against a
+#                    REAL multi-connection PostgreSQL.
 #                    Gate 3 runs on PGlite, a single connection, which cannot express two
 #                    parallel transactions — so it cannot prove the one claim that matters
 #                    most. Skips loudly, never silently, when no throwaway database is set.
@@ -148,7 +149,7 @@ pnpm -r --if-present run test || fail "tests"
 # reports success for work it did not do is worse than no gate: it is the thing that made the
 # original problem invisible. Set LEDGER_TEST_DATABASE_URL to a disposable database, or run
 # `artifacts/api-server/scripts/run-ledger-adversarial.sh`, which starts its own container.
-step "Ledger invariant under real concurrency (44 assertions + 8 cases)"
+step "Ledger invariant under real concurrency (44 assertions + 13 cases)"
 if [ -n "${LEDGER_TEST_DATABASE_URL:-}" ]; then
   ( cd artifacts/api-server && node scripts/ledger-adversarial.cjs ) \
     || fail "ledger adversarial harness: the overspend invariant does NOT hold under concurrency"
