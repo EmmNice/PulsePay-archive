@@ -301,6 +301,117 @@ export async function retryCardKycNow(userId: string, reason?: string): Promise<
         `${err instanceof Error ? err.message : String(err)}`,
     );
   }
+  /*
+   * A `skipped` row is not reached by the UPDATE above, and every caller of this function means
+   * "this customer's situation has changed, reconsider anything waiting on them" — which includes the
+   * rows that stopped because of the situation that just changed. See `reviveSkippedCardKycSync`.
+   */
+  await reviveSkippedCardKycSync(userId, reason);
+}
+
+/**
+ * Refusals that can stop being true.
+ *
+ * `syncOne` records a profile refusal verbatim as `${refusal}: ${detail}`, so the prefix identifies
+ * the cause without parsing prose. Every one of these describes something PulsePay had not verified
+ * YET, and all of them are cleared by an ordinary customer or operator action: a tier granted, an
+ * identity verified, a document uploaded, a postcode typed in.
+ *
+ * Deliberately excludes `user_not_found` (nothing to revive) and — by omission — every issuer-side
+ * refusal: "BVN has been used by another customer" and Swerv's Tier-2 document validation are matched
+ * on the provider's wording and recorded WITHOUT a refusal prefix, so they can never be revived here.
+ * Those two need an operator, and reviving them would loop a row through skip → revive → skip on
+ * every profile save while re-hitting the provider each time.
+ */
+const REVIVABLE_REFUSALS: readonly ProfileRefusal[] = [
+  "tier_not_reached",
+  "identity_not_verified",
+  "identity_simulated",
+  "missing_name",
+  "missing_document",
+  "missing_address",
+];
+
+/**
+ * Put a `skipped` row back in the queue once the thing it was waiting for has arrived.
+ *
+ * ## The gap this closes
+ *
+ * `skipped` was terminal. Nothing revived it: `retryCardKycNow` only touched `pending` and `failed`,
+ * and `enqueueCardKycSync` is `ON CONFLICT DO NOTHING`, so a second enqueue for the same
+ * (user, provider, tier) silently changed nothing. A refusal was treated as permanent because at the
+ * moment it was recorded it *was* — "nothing the provider does will change whether PulsePay verified
+ * the data" is true, and it is also not the whole story, because PulsePay's own verification changes.
+ *
+ * Found on two real customers:
+ *
+ *   - a tier-2 row skipped `identity_simulated: identityStatus is SIMULATED` — a sandbox-granted
+ *     identity. The customer was later reconciled against 9PSB and is now genuinely `VERIFIED`, and
+ *     the row stayed skipped, so she was never registered with the card issuer at all. No provider
+ *     customer, no card, and nothing in the system was ever going to try again.
+ *   - the sibling case in `syncOne`'s own documentation, which promises "the document has to be
+ *     verified first, and only then will this tier be re-queued". Nothing re-queued it. This is the
+ *     code that makes that sentence true.
+ *
+ * ## Why it re-asks rather than trusts the reason
+ *
+ * Two independent conditions have to hold: the recorded cause is one that CAN clear
+ * (`REVIVABLE_REFUSALS`), and it demonstrably HAS cleared — judged by re-running
+ * `buildVerifiedProfile`, the same function that refused in the first place. So a row is only revived
+ * when the very check that stopped it now passes. A stale reason string cannot resurrect a row on its
+ * own, and no new source of truth is introduced for what "verified" means.
+ *
+ * `attempts` is reset because this row never spent its budget on attempts: it was refused before the
+ * provider was called. Leaving a count from an unrelated earlier failure would shorten the retry
+ * budget for what is effectively a first submission.
+ *
+ * Never throws, for the same reason as its neighbours: it runs on paths whose real job is something
+ * else, and a failure to reschedule must not fail a profile save. Returns how many rows moved, which
+ * is what the tests assert on.
+ */
+export async function reviveSkippedCardKycSync(userId: string, reason?: string): Promise<number> {
+  let revived = 0;
+  try {
+    const rows = await db.execute(sql`
+      SELECT id, tier, last_error
+        FROM card_kyc_sync
+       WHERE user_id = ${userId}
+         AND status = 'skipped'
+    `);
+    const candidates = (rows as unknown as { rows?: Array<Record<string, unknown>> }).rows ?? [];
+
+    for (const row of candidates) {
+      const lastError = String(row.last_error ?? "");
+      const refusal = REVIVABLE_REFUSALS.find((r) => lastError.startsWith(`${r}:`));
+      if (!refusal) continue;
+
+      const tier = Number(row.tier);
+      const built = await buildVerifiedProfile(userId, tier);
+      if (!built.ok) continue;
+
+      await db.execute(sql`
+        UPDATE card_kyc_sync
+           SET status = 'pending',
+               attempts = 0,
+               next_attempt_at = now(),
+               last_error = NULL,
+               updated_at = now()
+         WHERE id = ${Number(row.id)}
+           AND status = 'skipped'
+      `);
+      revived += 1;
+      console.log(
+        `[CardKycSync] revived tier ${tier} for user ${userId} — "${refusal}" no longer holds` +
+          `${reason ? ` (${reason})` : ""}`,
+      );
+    }
+  } catch (err) {
+    console.error(
+      `[CardKycSync] could not revive skipped syncs for user ${userId}: ` +
+        `${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+  return revived;
 }
 
 // ── Profile construction ─────────────────────────────────────────────────────
