@@ -58,10 +58,229 @@ function nextAttemptDelay(attempts: number): number {
   return BACKOFF_MINUTES[Math.min(attempts, BACKOFF_MINUTES.length - 1)]!;
 }
 
+/**
+ * Is the automatic return of a deterministically-failed funding enabled?
+ *
+ * Defaults to ON. The failure it prevents — a customer left out of pocket while a
+ * `REFUND_REQUIRED` row waits for an approval nobody is watching — is a real incident that
+ * already happened, and it is strictly worse than the risk of returning money the issuer has
+ * positively told us it did not take.
+ *
+ * The switch exists so it can be turned OFF without a deploy if the issuer's FAILED verdicts are
+ * ever found to be unreliable. `false` restores the previous behaviour exactly: flag, alert, wait
+ * for a human.
+ */
+function autoRefundEnabled(): boolean {
+  return (process.env.CARD_FUNDING_AUTO_REFUND ?? "true").trim().toLowerCase() !== "false";
+}
+
+/**
+ * Put a deterministically-failed funding back in the customer's wallet.
+ *
+ * ## Idempotency is the whole design
+ *
+ * The row is CLAIMED before any money moves, with a conditional update guarded on the exact
+ * status it expects (`REFUND_REQUIRED` → `REFUNDING`). A second worker, a re-run, or an
+ * overlapping sweep loses that update and returns without crediting — so this cannot pay twice,
+ * which is the only failure mode worse than paying late.
+ *
+ * On any failure the claim is RELEASED back to `REFUND_REQUIRED` with the error recorded, so the
+ * obligation survives and the next pass retries it. The money is never left in a state where
+ * nothing owns it.
+ *
+ * ## Why `storage.creditWallet` and not an UPDATE
+ *
+ * It takes the wallet row lock, moves the balance atomically, derives the before/after snapshots
+ * in integer kobo, and writes the `transactions` row that the ledger trigger posts into the
+ * double-entry journal. A hand-written balance update would move the money and none of that,
+ * leaving the journal and the wallet disagreeing — which is precisely what the ledger work exists
+ * to make impossible.
+ *
+ * Imported lazily to keep this module free of a cycle through `storage`.
+ */
+async function executeAutoRefund(
+  row: {
+    id: number;
+    userId: string;
+    cardId: string;
+    amountNgn: string | number | null;
+    amount: string | number;
+    currency: string;
+  },
+  evidence: string,
+  summary: FundingReconcileSummary,
+): Promise<void> {
+  const amountNgn = Number(row.amountNgn);
+  if (!Number.isFinite(amountNgn) || amountNgn <= 0) {
+    console.error(`[CardFundRecon] ${row.id} auto-refund skipped: unusable naira amount ${row.amountNgn}`);
+    return;
+  }
+
+  // CLAIM FIRST — nothing below runs twice for the same row.
+  const [claimed] = await db
+    .update(cardFundingReconciliation)
+    .set({ status: "REFUNDING", updatedAt: new Date() })
+    .where(
+      and(
+        eq(cardFundingReconciliation.id, row.id),
+        eq(cardFundingReconciliation.status, "REFUND_REQUIRED"),
+      ),
+    )
+    .returning({ id: cardFundingReconciliation.id });
+  if (!claimed) return; // someone else owns it
+
+  /*
+   * Tracked OUTSIDE the try, because what happens on failure depends entirely on whether the money
+   * has already moved. Releasing the claim after a successful credit would leave a row reading
+   * REFUND_REQUIRED for money that HAS been returned — and the next person to read that queue would
+   * refund it a second time. A stranded row is recoverable; a double refund invited by our own
+   * bookkeeping is not.
+   */
+  let creditedTransactionId: number | null = null;
+
+  try {
+    const { storage } = await import("../storage");
+    const wallet = await storage.getWallet(row.userId);
+    if (!wallet) throw new Error(`no wallet for user ${row.userId}`);
+
+    const credited = await storage.creditWallet(
+      wallet.id,
+      amountNgn,
+      `Refund — card funding failed at issuer (${row.currency} ${row.amount}, card ···${String(row.cardId).slice(-4)})`,
+      "reversal",
+    );
+    creditedTransactionId = Number(credited.transaction.id);
+
+    await db
+      .update(cardFundingReconciliation)
+      .set({
+        status: "REFUNDED",
+        resolvedAt: new Date(),
+        resolvedBy: "SYSTEM_AUTO_REFUND",
+        resolutionNote:
+          `${evidence}. Wallet credited back ₦${amountNgn.toFixed(2)} automatically ` +
+          `via transaction ${credited.transaction.id}.`,
+        updatedAt: new Date(),
+      })
+      .where(eq(cardFundingReconciliation.id, row.id));
+
+    summary.autoRefunded += 1;
+    console.log(
+      `[CardFundRecon] ${row.id} AUTO-REFUNDED ₦${amountNgn.toFixed(2)} to wallet ${wallet.id} ` +
+        `(tx ${credited.transaction.id}) — ${evidence}`,
+    );
+
+    /*
+     * Told, not left to be discovered. The customer saw the debit leave; they must see it come
+     * back, and in NAIRA — the card-side figure means nothing against the wallet line they saw.
+     */
+    void notifyUser({
+      userId: row.userId,
+      title: "Card funding refunded",
+      body:
+        `${formatMoney(amountNgn, "NGN")} has been returned to your wallet — the card issuer ` +
+        `could not complete the funding.`,
+      type: "info",
+      channelId: "transactions",
+      data: { url: "/wallet" },
+      dedupeKey: `card-funding-auto-refunded:${row.id}`,
+    });
+
+    /*
+     * Recorded as an event in its own right. Money moving automatically deserves a trail, and it
+     * also downgrades the earlier `critical` alert from "someone must act" to "already handled" —
+     * without which the two would look like an unresolved obligation for ever.
+     */
+    logSecurityEvent("card_funding_auto_refunded", {
+      userId: row.userId,
+      severity: "high",
+      endpoint: "cards/fundingReconciler",
+      details:
+        `Card ${row.cardId}: ₦${amountNgn.toFixed(2)} returned to the customer's wallet ` +
+        `automatically. ${evidence}. Reconciliation row ${row.id}, wallet transaction ` +
+        `${credited.transaction.id}. No approval was required because the issuer positively ` +
+        `identified the transaction and stated it FAILED.`,
+    }).catch(() => {});
+  } catch (err: any) {
+    const detail = String(err?.message ?? err).slice(0, 300);
+    summary.errors += 1;
+
+    if (creditedTransactionId !== null) {
+      /*
+       * ── THE MONEY IS ALREADY BACK, and only the bookkeeping failed ────────────────────────
+       *
+       * This must NOT be released to REFUND_REQUIRED. That status means "a customer is owed money",
+       * and the customer has just been paid — an operator reading it would refund a second time,
+       * which is the one outcome worse than the original defect.
+       *
+       * So the row is forced to REFUNDED (best effort, and the note says the update was retried),
+       * and the alert states plainly that the money HAS been returned. If even this write fails the
+       * row is stranded in REFUNDING — which is not sweepable, so it cannot re-credit either; the
+       * event below is then the only record, which is why it carries the transaction id.
+       */
+      await db
+        .update(cardFundingReconciliation)
+        .set({
+          status: "REFUNDED",
+          resolvedAt: new Date(),
+          resolvedBy: "SYSTEM_AUTO_REFUND",
+          resolutionNote:
+            `${evidence}. Wallet credited back ₦${amountNgn.toFixed(2)} via transaction ` +
+            `${creditedTransactionId}. NOTE: the bookkeeping update failed on the first attempt ` +
+            `(${detail}) and was retried — the money was returned exactly once.`,
+          lastError: detail,
+          updatedAt: new Date(),
+        })
+        .where(eq(cardFundingReconciliation.id, row.id))
+        .catch(() => {});
+
+      console.error(
+        `[CardFundRecon] ${row.id} AUTO-REFUND credited (tx ${creditedTransactionId}) but bookkeeping failed: ${detail}`,
+      );
+      logSecurityEvent("card_funding_auto_refund_bookkeeping_failed", {
+        userId: row.userId,
+        severity: "critical",
+        endpoint: "cards/fundingReconciler",
+        details:
+          `Card ${row.cardId}: ₦${amountNgn.toFixed(2)} HAS BEEN RETURNED to the customer via wallet ` +
+          `transaction ${creditedTransactionId}, but recording that on reconciliation row ${row.id} ` +
+          `failed (${detail}). DO NOT REFUND THIS AGAIN — verify the wallet transaction and correct ` +
+          `the row's status by hand if it is not already REFUNDED.`,
+      }).catch(() => {});
+      return;
+    }
+
+    // No money moved. RELEASE the claim so the obligation survives and a later pass retries it.
+    await db
+      .update(cardFundingReconciliation)
+      .set({
+        status: "REFUND_REQUIRED",
+        lastError: detail,
+        updatedAt: new Date(),
+      })
+      .where(eq(cardFundingReconciliation.id, row.id))
+      .catch(() => {});
+    console.error(
+      `[CardFundRecon] ${row.id} AUTO-REFUND FAILED, released back to REFUND_REQUIRED: ${detail}`,
+    );
+    logSecurityEvent("card_funding_auto_refund_failed", {
+      userId: row.userId,
+      severity: "critical",
+      endpoint: "cards/fundingReconciler",
+      details:
+        `Card ${row.cardId}: the automatic refund of ₦${amountNgn.toFixed(2)} FAILED ` +
+        `(${detail}) and NO money moved. The row is back at REFUND_REQUIRED and ` +
+        `the customer is still out of pocket — this needs a person.`,
+    }).catch(() => {});
+  }
+}
+
 export interface FundingReconcileSummary {
   examined: number;
   settled: number;
   refundRequired: number;
+  /** Of those, how many were returned to the wallet automatically on deterministic evidence. */
+  autoRefunded: number;
   retried: number;
   escalated: number;
   errors: number;
@@ -144,6 +363,7 @@ export async function reconcileIndeterminateFundings(
     examined: 0,
     settled: 0,
     refundRequired: 0,
+    autoRefunded: 0,
     retried: 0,
     escalated: 0,
     errors: 0,
@@ -318,6 +538,24 @@ export async function reconcileIndeterminateFundings(
             `Reconciliation row ${row.id}; wallet transaction ${row.walletTransactionId ?? "unknown"}.`,
         }).catch(() => {});
         console.error(`[CardFundRecon] ${row.id} REFUND REQUIRED: ${decision.reason}`);
+
+        /*
+         * ── AND RETURN THE MONEY, when the evidence is a STATEMENT rather than an absence ──
+         *
+         * Everything above is unchanged: the row is flagged and the critical alert is raised. What
+         * follows is the step whose absence cost a real customer ₦2,500 for two hours — two
+         * fundings failed at the issuer, were flagged exactly like this, and then waited for an
+         * approval nobody gave. The control was working; nobody was watching it. A refund that
+         * requires an unmonitored human action is not a safeguard, it is a silent loss.
+         *
+         * `decision.autoRefundable` is true for ONE case only — the issuer explicitly answered
+         * FAILED for a record matched on its own identifier. See the field's docblock in
+         * fundingVerdict.ts: `NOT_FOUND` deliberately still waits for a person, because absence
+         * can mean we asked with the wrong key rather than that the money stayed put.
+         */
+        if (decision.autoRefundable && autoRefundEnabled()) {
+          await executeAutoRefund(row, decision.reason, summary);
+        }
         continue;
       }
 
@@ -362,7 +600,7 @@ export async function reconcileIndeterminateFundings(
   if (summary.examined > 0) {
     console.log(
       `[CardFundRecon] examined ${summary.examined}: settled ${summary.settled}, ` +
-        `refund required ${summary.refundRequired}, retried ${summary.retried}, ` +
+        `refund required ${summary.refundRequired} (auto-refunded ${summary.autoRefunded}), retried ${summary.retried}, ` +
         `escalated ${summary.escalated}, errors ${summary.errors}.`,
     );
   }

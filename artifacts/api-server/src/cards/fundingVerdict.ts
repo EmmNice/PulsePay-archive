@@ -74,6 +74,34 @@ export interface FundingDecision {
    * `PROCESSING`, `NETWORK_ERROR` or `UNKNOWN` may ever carry `true`.
    */
   financial: boolean;
+  /**
+   * May the refund be returned to the wallet WITHOUT waiting for a human to approve it?
+   *
+   * ── WHY THIS IS NARROWER THAN `FLAG_FOR_REFUND` ─────────────────────────────────────────
+   *
+   * A production incident is the reason this field exists. Two fundings failed at the issuer,
+   * were correctly flagged `REFUND_REQUIRED`, raised critical alerts — and then sat there,
+   * because returning the money required an approval nobody gave. The customer was ₦2,500 out
+   * of pocket with the system behaving exactly as designed. A control that no one actions is
+   * indistinguishable from losing the money.
+   *
+   * So the approval gate is kept, but only where it is doing real work: where the evidence is
+   * an ABSENCE rather than a statement. `true` is returned for exactly one case —
+   *
+   *   the issuer explicitly answered FAILED, for a record matched on its OWN identifier.
+   *
+   * That is the provider stating, about a transaction it has positively identified, that it did
+   * not happen. There is nothing a human adds to that judgement; they can only be slower.
+   *
+   * `NOT_FOUND` stays manual even after the grace period, and the distinction is deliberate.
+   * "I have no record" is weaker than "I tried and failed": it can also mean the lookup key was
+   * wrong, or that the funding landed under an identifier we never learned. Refunding on absence
+   * risks paying money back that was, in fact, delivered — so a person still looks at those.
+   *
+   * Everything non-financial is `false` by construction, and the tests assert that no decision
+   * carrying `financial: false` may ever carry `autoRefundable: true`.
+   */
+  autoRefundable: boolean;
 }
 
 export interface FundingDecisionInput {
@@ -122,12 +150,14 @@ export function decideFundingAction(input: FundingDecisionInput): FundingDecisio
             "the issuer reports a matching funding, but it was matched on amount and time " +
             "rather than on its own identifier, which is not specific enough to settle a debit",
           financial: false,
+          autoRefundable: false,
         };
       }
       return {
         action: "SETTLE_SUCCESS",
         reason: "the issuer confirms this funding COMPLETED, matched on its own identifier",
         financial: false,
+        autoRefundable: false,
       };
     }
 
@@ -139,12 +169,16 @@ export function decideFundingAction(input: FundingDecisionInput): FundingDecisio
             "a failed funding was matched on amount and time rather than on its own " +
             "identifier — too weak to return money on",
           financial: false,
+          autoRefundable: false,
         };
       }
       return {
         action: "FLAG_FOR_REFUND",
         reason: "the issuer states this funding FAILED, matched on its own identifier",
         financial: true,
+        // The provider positively identified the transaction and said it did not happen.
+        // Nothing a human reviews changes that, so the money goes back automatically.
+        autoRefundable: true,
       };
     }
 
@@ -160,6 +194,7 @@ export function decideFundingAction(input: FundingDecisionInput): FundingDecisio
             `the issuer has no record of this funding, but it is only ${Math.floor(ageMinutes)} ` +
             `minutes old — absence is not yet evidence`,
           financial: false,
+          autoRefundable: false,
         };
       }
       return {
@@ -168,6 +203,12 @@ export function decideFundingAction(input: FundingDecisionInput): FundingDecisio
           `the issuer has no record of this funding after ${Math.floor(ageMinutes)} minutes, ` +
           `so it never reached them`,
         financial: true,
+        /*
+         * Deliberately NOT auto-refundable. Absence can also mean we asked with the wrong key,
+         * or that the funding landed under an identifier we never learned — so returning the
+         * money on it risks refunding a delivery that actually happened. A person looks.
+         */
+        autoRefundable: false,
       };
     }
 
@@ -185,6 +226,7 @@ export function decideFundingAction(input: FundingDecisionInput): FundingDecisio
           ? `the issuer still reports PROCESSING after ${Math.floor(ageMinutes)} minutes — a human must decide`
           : "the issuer still reports PROCESSING; asking again",
         financial: false,
+        autoRefundable: false,
       };
 
     case "NETWORK_ERROR":
@@ -194,6 +236,7 @@ export function decideFundingAction(input: FundingDecisionInput): FundingDecisio
           ? `the issuer could not be reached for ${Math.floor(ageMinutes)} minutes — a human must decide`
           : "the issuer could not be reached; asking again",
         financial: false,
+        autoRefundable: false,
       };
 
     case "UNKNOWN":
@@ -204,6 +247,7 @@ export function decideFundingAction(input: FundingDecisionInput): FundingDecisio
           ? `the issuer's answer could not be classified after ${Math.floor(ageMinutes)} minutes — a human must decide`
           : "the issuer's answer could not be classified; asking again",
         financial: false,
+        autoRefundable: false,
       };
   }
 }

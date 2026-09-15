@@ -130,6 +130,42 @@ export type SecurityEventType =
    * every other refund in this codebase does.
    */
   | "card_funding_refund_required"
+  /*
+   * A failed card funding was returned to the customer's wallet AUTOMATICALLY.
+   *
+   * Raised by `cards/fundingReconciler.ts` when the issuer positively identified the transaction
+   * and stated it FAILED — the one case where no human judgement can improve on the evidence.
+   *
+   * It exists because the alternative was measured and worse: two fundings were correctly flagged
+   * `REFUND_REQUIRED` with critical alerts and then sat for hours, because returning the money
+   * needed an approval nobody was watching for. The customer was ₦2,500 down while the system
+   * behaved exactly as designed.
+   *
+   * `high`, not `critical`: money moved, which is always worth a trail, but the outcome is the
+   * correct one. It is also what tells a reader that the earlier `card_funding_refund_required`
+   * on the same row has been discharged rather than ignored.
+   */
+  | "card_funding_auto_refunded"
+  /*
+   * The automatic refund itself failed, and the customer is still out of pocket.
+   *
+   * `critical`. The reconciliation row has been released back to `REFUND_REQUIRED` so a later pass
+   * retries it, but if this is firing repeatedly the automation is not working and a person has to
+   * return the money by hand.
+   */
+  | "card_funding_auto_refund_failed"
+  /*
+   * The refund WAS paid, and only recording it failed.
+   *
+   * `critical`, and the severity is about a human hazard rather than a lost naira: the money is
+   * already back in the customer's wallet, so the danger is that a reconciliation row still reading
+   * `REFUND_REQUIRED` invites somebody to refund it a second time. The event carries the wallet
+   * transaction id precisely so that can be verified before anyone acts.
+   *
+   * Distinct from `card_funding_auto_refund_failed`, which is the opposite case — no money moved.
+   * Collapsing the two would make "is the customer owed anything?" unanswerable from the alert.
+   */
+  | "card_funding_auto_refund_bookkeeping_failed"
   /**
    * A ledger-derived reversal has been PROPOSED. No money has moved.
    *
@@ -974,6 +1010,11 @@ export const SEVERITY_MAP: Record<SecurityEventType, Severity> = {
   profile_change_approved: "low",
   card_funding_indeterminate: "critical",
   card_funding_refund_required: "critical",
+  // Money returned automatically on the issuer's own FAILED verdict. See the union members.
+  card_funding_auto_refunded: "high",
+  card_funding_auto_refund_failed: "critical",
+  // The money IS back; only the row update failed. Never refund again. See the union member.
+  card_funding_auto_refund_bookkeeping_failed: "critical",
   card_fx_unconfigured: "critical",
   card_ledger_reversal_proposed: "high",
   card_ledger_reversal_executed: "critical",
