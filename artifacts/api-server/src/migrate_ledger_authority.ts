@@ -137,7 +137,17 @@ export const LEDGER_AUTHORITY_DDL: readonly string[] = [
       RETURN NULL;
     END IF;
 
-    SELECT mode INTO v_mode FROM ledger_authority_config WHERE only_row;
+    /*
+     * Wrapped for the same reason ledger_assert_not_negative wraps its lookup: a missing config
+     * table must read as REPORT rather than propagate. Without this, dropping the table turns every
+     * balance change into an error — failing money paths because a SETTINGS row is absent, which is
+     * the opposite of what a safety default should do.
+     */
+    BEGIN
+      SELECT mode INTO v_mode FROM ledger_authority_config WHERE only_row;
+    EXCEPTION WHEN undefined_table THEN
+      v_mode := 'REPORT';
+    END;
     v_mode := COALESCE(v_mode, 'REPORT');
 
     IF v_mode = 'ENFORCE' THEN

@@ -132,6 +132,20 @@ async function openWallet(balance: number, currency = "NGN"): Promise<number> {
   return w;
 }
 
+/**
+ * A wallet with a stored balance the journal knows nothing about.
+ *
+ * This is the pre-stage-1 world: a balance that exists without journalled history behind it. Only
+ * creatable under REPORT, which is itself the point of stage 1.
+ */
+async function seedWallet(balance: string): Promise<number> {
+  const r = await client.query<{ id: number }>(
+    `INSERT INTO wallets (user_id, balance) VALUES ('u1', $1::numeric) RETURNING id`,
+    [balance],
+  );
+  return r.rows[0]!.id;
+}
+
 /** Move a balance with the poster disabled — i.e. exactly the fault being made impossible. */
 async function moveBalanceWithoutJournal(wallet: number, newBalance: number) {
   await client.exec(`DROP TRIGGER IF EXISTS transactions_post_to_ledger ON transactions`);
@@ -474,6 +488,165 @@ describe("the journal-derived balance", () => {
     const storage = await src.readFile(new URL("../storage.ts", import.meta.url), "utf8");
     expect(storage).not.toMatch(/ledger_wallet_balance_minor/);
     expect(storage).not.toMatch(/journalWalletBalance/);
+  });
+});
+
+// ═════════════════════════════════════════════════════════════════════════════════════
+// THE ROOT CAUSE OF THE REPRODUCED check_violation.
+//
+// A legitimate payment failed because `check_violation` was raised INSIDE the customer's money
+// transaction: the backfill had created `liability:wallet:N` with allow_negative = false while the
+// poster passed true, and `ledger_account_id` returns early for an existing code and silently
+// discards the flag — so it was decided by whichever ran first.
+//
+// Making the two callers agree fixed that instance. These prove the CAUSE is gone: the flag is no
+// longer read for customer accounts at all, so creation order cannot affect whether money moves.
+// ═════════════════════════════════════════════════════════════════════════════════════
+
+describe("the mirror cannot fail a money path, whatever the account flag says", () => {
+  /** Create the customer account the way the backfill used to: strict. */
+  async function seedStrictCustomerAccount(walletId: number) {
+    await client.query(
+      `INSERT INTO ledger_accounts (code, name, type, currency, normal_side, allow_negative, owner_kind, owner_ref)
+       VALUES ($1, $1, 'LIABILITY', 'NGN', 'CREDIT', false, 'CUSTOMER', $2)`,
+      [`liability:wallet:${walletId}`, String(walletId)],
+    );
+  }
+
+  async function accountFlag(walletId: number): Promise<boolean> {
+    const r = await client.query<{ allow_negative: boolean }>(
+      `SELECT allow_negative FROM ledger_accounts WHERE code = $1`,
+      [`liability:wallet:${walletId}`],
+    );
+    return r.rows[0]!.allow_negative;
+  }
+
+  it("does not refuse a debit on a STRICT customer account in REPORT mode", async () => {
+    /*
+     * The exact reproduction, with the flag left in the state that used to break it. The wallet has
+     * ₦150 the journal cannot account for — an unjournalled credit — and then spends ₦150. The
+     * derived position goes to −₦150. Before the fix this raised and the payment failed.
+     */
+    await setMode("REPORT");
+    const w = await seedWallet("150.00");
+    await seedStrictCustomerAccount(w);
+    expect(await accountFlag(w)).toBe(false); // strict, as the backfill used to create it
+
+    await expect(
+      client.query(
+        `INSERT INTO transactions
+           (from_wallet_id, amount, type, status, available_balance_before, available_balance_after, direction)
+         VALUES ($1, 150.00, 'airtime', 'completed', 150.00, 0.00, 'DEBIT')`,
+        [w],
+      ),
+    ).resolves.toBeDefined();
+
+    await client.query(`UPDATE wallets SET balance = 0.00 WHERE id = $1`, [w]);
+
+    // The movement was recorded, the book still balances, and the negative position is REPORTED.
+    const v = await verifyLedger(q);
+    expect(v.trialBalanceMinor).toBe(0);
+    expect(v.negativeCustomerBalances).toEqual([
+      { code: `liability:wallet:${w}`, balanceMinor: -15000 },
+    ]);
+    // Reported as a discrepancy — which is the correct outcome, rather than a failed payment.
+    expect(v.balanced).toBe(false);
+  });
+
+  it("refuses the same debit in ENFORCE mode, because then the journal IS the authority", async () => {
+    /*
+     * Stage 3 behaviour: the same account, the same movement, the opposite and correct answer.
+     *
+     * The divergent state is created under REPORT and the switch is flipped afterwards, which is
+     * also the only order that is possible — under ENFORCE, stage 1's own constraint refuses to
+     * create a balance the journal cannot account for, which is exactly what it is for.
+     */
+    await setMode("REPORT");
+    const w = await seedWallet("150.00");
+    await seedStrictCustomerAccount(w);
+    await setMode("ENFORCE");
+
+    await expect(
+      client.query(
+        `INSERT INTO transactions
+           (from_wallet_id, amount, type, status, available_balance_before, available_balance_after, direction)
+         VALUES ($1, 150.00, 'airtime', 'completed', 150.00, 0.00, 'DEBIT')`,
+        [w],
+      ),
+    ).rejects.toThrow(/may not go negative/i);
+  });
+
+  it("gives the same answer for a PERMISSIVE customer account, so creation order cannot matter", async () => {
+    /*
+     * The heart of it. Two wallets, identical movements, opposite `allow_negative` flags — which is
+     * exactly the divergence the two callers used to produce. The outcome must be identical, because
+     * the flag is no longer consulted for customer accounts.
+     */
+    await setMode("REPORT");
+    const strict = await seedWallet("150.00");
+    await seedStrictCustomerAccount(strict);
+    const permissive = await seedWallet("150.00");
+    await client.query(
+      `INSERT INTO ledger_accounts (code, name, type, currency, normal_side, allow_negative, owner_kind, owner_ref)
+       VALUES ($1, $1, 'LIABILITY', 'NGN', 'CREDIT', true, 'CUSTOMER', $2)`,
+      [`liability:wallet:${permissive}`, String(permissive)],
+    );
+
+    expect(await accountFlag(strict)).toBe(false);
+    expect(await accountFlag(permissive)).toBe(true);
+
+    for (const w of [strict, permissive]) {
+      await client.query(
+        `INSERT INTO transactions
+           (from_wallet_id, amount, type, status, available_balance_before, available_balance_after, direction)
+         VALUES ($1, 150.00, 'airtime', 'completed', 150.00, 0.00, 'DEBIT')`,
+        [w],
+      );
+      await client.query(`UPDATE wallets SET balance = 0.00 WHERE id = $1`, [w]);
+    }
+
+    // Both posted, both negative, neither refused.
+    const v = await verifyLedger(q);
+    expect(v.negativeCustomerBalances.map((n) => n.balanceMinor)).toEqual([-15000, -15000]);
+    expect(v.trialBalanceMinor).toBe(0);
+  });
+
+  it("still refuses a negative PLATFORM account marked strict, in either mode", async () => {
+    /*
+     * Unchanged, and it should be: a strict platform account holds no customer's money, so refusing
+     * is a deliberate statement about that account rather than a payment failure. None of the seeded
+     * platform accounts is strict today.
+     */
+    for (const mode of ["REPORT", "ENFORCE"] as const) {
+      await setMode(mode);
+      await client.query(
+        `INSERT INTO ledger_accounts (code, name, type, currency, normal_side, allow_negative, owner_kind)
+         VALUES ($1, 'strict platform', 'LIABILITY', 'NGN', 'CREDIT', false, 'PLATFORM')`,
+        [`test:strict:${mode}`],
+      );
+      await expect(
+        client.query(
+          `INSERT INTO ledger_account_balances (account_id, balance_minor)
+           SELECT id, -1 FROM ledger_accounts WHERE code = $1`,
+          [`test:strict:${mode}`],
+        ),
+      ).rejects.toThrow(/may not go negative/i);
+    }
+  });
+
+  it("reads a missing authority config as REPORT, so money is never blocked by an absent setting", async () => {
+    await client.exec(`DROP TABLE IF EXISTS ledger_authority_config`);
+    const w = await seedWallet("150.00");
+    await seedStrictCustomerAccount(w);
+    await expect(
+      client.query(
+        `INSERT INTO transactions
+           (from_wallet_id, amount, type, status, available_balance_before, available_balance_after, direction)
+         VALUES ($1, 150.00, 'airtime', 'completed', 150.00, 0.00, 'DEBIT')`,
+        [w],
+      ),
+    ).resolves.toBeDefined();
+    for (const cmd of LEDGER_AUTHORITY_DDL) await client.exec(cmd);
   });
 });
 

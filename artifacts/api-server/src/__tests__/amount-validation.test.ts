@@ -131,16 +131,26 @@ describe("the NaN-accepting guards are gone", () => {
       routes.indexOf('app.post("/api/transfers/internal"'),
       routes.indexOf('app.post("/api/transfers/internal"') + 4000,
     );
-    // `isNaN(parsed) || parsed <= 0` was correct for NaN but the file now uses the
-    // stricter form consistently.
-    expect(handler).toContain("Number.isFinite(parsed)");
-    expect(handler).toContain("decimalPlacesOf(amount) > 2");
-    expect(handler).toContain('code: "AMOUNT_PRECISION"');
+    /*
+     * The three hand-written checks (`Number.isFinite`, `parsed <= 0`, `decimalPlacesOf > 2`) are
+     * one call to `parseCustomerAmount` now. That is a strengthening, not a removal: the validator
+     * refuses everything they refused, plus exponent notation — which slipped past
+     * `decimalPlacesOf` and became a ₦1005.00 debit from a ₦1004.999 request — plus an upper bound
+     * the route never had. Behaviour is pinned properly in customer-amount-validation.test.ts;
+     * what is pinned HERE is that the route delegates rather than reimplementing.
+     */
+    expect(handler).toContain("parseCustomerAmount(amount)");
+    // The precision refusal keeps its own code, mapped from the validator's reason rather than
+    // written as a literal, so a client that special-cases AMOUNT_PRECISION still works.
+    expect(handler).toContain('"TOO_PRECISE"');
+    expect(handler).toContain('"AMOUNT_PRECISION"');
+    // And it must not have gone back to the float path that admitted the exponent form.
+    expect(handler).not.toContain("parseFloat(amount)");
 
-    // The precision check must come BEFORE the amount is used.
-    const precisionAt = handler.indexOf("decimalPlacesOf(amount) > 2");
+    // The validation must come BEFORE the amount is used.
+    const validatedAt = handler.indexOf("parseCustomerAmount(amount)");
     const usedAt = handler.indexOf("parsed.toFixed(2)");
-    expect(precisionAt).toBeGreaterThan(0);
-    expect(usedAt).toBeGreaterThan(precisionAt);
+    expect(validatedAt).toBeGreaterThan(0);
+    expect(usedAt).toBeGreaterThan(validatedAt);
   });
 });

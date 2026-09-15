@@ -145,6 +145,132 @@ export function decimalPlacesOf(value: unknown): number {
   return fraction.length;
 }
 
+/**
+ * The largest naira amount a money column can hold.
+ *
+ * Every customer money column in the schema is `numeric(10, 2)` — `wallets.balance`,
+ * `transactions.amount`, `bank_transfers.amount` — so ₦99,999,999.99 is not a policy limit, it is
+ * the widest value that can be stored at all. A request above it cannot succeed however it is
+ * handled, so the only question is WHERE it is refused.
+ */
+export const MAX_CUSTOMER_AMOUNT_KOBO = 9_999_999_999;
+export const MAX_CUSTOMER_AMOUNT_NGN = "99999999.99";
+
+/** Why a submitted amount was refused. One code per distinguishable cause. */
+export type AmountRejection =
+  | "MISSING"
+  | "MALFORMED"
+  | "NOT_POSITIVE"
+  | "TOO_PRECISE"
+  | "ABOVE_MAXIMUM";
+
+export type AmountParse =
+  | {
+      ok: true;
+      /** Exact integer kobo. Use this for arithmetic. */
+      kobo: number;
+      /** The canonical 2dp naira string. Safe to write straight to a numeric column. */
+      naira: string;
+    }
+  | { ok: false; reason: AmountRejection; message: string };
+
+/**
+ * THE ONE GATE FOR A CUSTOMER-SUBMITTED MONEY AMOUNT.
+ * ─────────────────────────────────────────────────────────────────────────────
+ *
+ * Every route that accepts an amount from a client should call this and refuse on `ok: false`.
+ * It returns exact kobo and a canonical 2dp string, so a caller never has to parse the value a
+ * second time and never holds a float it might round.
+ *
+ * ## Why this exists rather than a checklist per route
+ *
+ * The transfer routes did the validation themselves, as `parseFloat(amount)` plus
+ * `Number.isFinite` plus `decimalPlacesOf(amount) > 2`. Three separate checks, duplicated across
+ * two routes, and between them they still let two things through:
+ *
+ *   · **Exponent notation.** `decimalPlacesOf` returned 0 for anything containing `e`, deferring
+ *     to "the caller's range checks" — and the callers' only range check was a LOWER bound. So
+ *     `"1004.999e0"` passed every gate and was written as `.toFixed(2)` = ₦1005.00. The customer
+ *     was debited MORE than the figure they submitted, through a form no UI produces, with nothing
+ *     recording that a different number was asked for.
+ *   · **No upper bound.** `Number.isFinite(1e21)` is true, so a huge amount passed the gate and
+ *     failed later inside the money transaction, where `toKobo` throws `MoneyError` — answering
+ *     500 for what is plainly a bad request, and doing it after the handler had already started
+ *     doing work.
+ *
+ * Both were fixed at their own sites, and both would have been prevented by there being one
+ * validator instead of three checks per route. That is what this is. The rule is not "callers
+ * should also bound the value"; the rule is that a caller cannot get a value out of here that is
+ * not a storable, exact, positive NGN amount.
+ *
+ * ## What is accepted
+ *
+ * A canonical decimal: digits, optionally a single `.` and one or two more digits. Nothing else.
+ * No exponent, no sign, no thousands separators, no internal whitespace, no hex, no `Infinity`.
+ * Surrounding whitespace is trimmed because that is a transport artefact rather than a claim about
+ * the amount.
+ *
+ * Trailing zeros beyond two places are accepted and ignored — `"10.500"` is ₦10.50, which is a
+ * statement of the same amount rather than sub-kobo precision. `"10.999"` is refused.
+ *
+ * A JS `number` is stringified first and then held to exactly the same rule, which is why
+ * `1e-7` and `1e21` are refused: `String()` renders both in exponent form, and neither is a naira
+ * amount anybody can be charged.
+ */
+export function parseCustomerAmount(value: unknown): AmountParse {
+  if (value === null || value === undefined || value === "") {
+    return { ok: false, reason: "MISSING", message: "An amount is required." };
+  }
+  if (typeof value !== "string" && typeof value !== "number") {
+    return { ok: false, reason: "MALFORMED", message: "Enter an amount in naira and kobo." };
+  }
+  if (typeof value === "number" && !Number.isFinite(value)) {
+    return { ok: false, reason: "MALFORMED", message: "Enter an amount in naira and kobo." };
+  }
+
+  const raw = String(value).trim();
+
+  /*
+   * The sign is matched so that a negative amount can be reported as NOT_POSITIVE rather than as
+   * MALFORMED. The distinction is for the person reading the error, not for the guard: both are
+   * refused.
+   */
+  const shape = /^(-?)(\d+)(?:\.(\d+))?$/.exec(raw);
+  if (!shape) {
+    return {
+      ok: false,
+      reason: "MALFORMED",
+      message: "Enter an amount in naira and kobo — digits only, with at most two decimal places.",
+    };
+  }
+  const [, sign, whole, fractionRaw = ""] = shape;
+
+  // Trailing zeros carry no precision: "10.500" is ₦10.50, not three places of intent.
+  const fraction = fractionRaw.replace(/0+$/, "");
+  if (fraction.length > 2) {
+    return {
+      ok: false,
+      reason: "TOO_PRECISE",
+      message: "Enter an amount in naira and kobo — at most two decimal places.",
+    };
+  }
+
+  const kobo = Number(whole) * 100 + Number(fraction.padEnd(2, "0") || "0");
+
+  if (sign === "-" || kobo <= 0) {
+    return { ok: false, reason: "NOT_POSITIVE", message: "Enter an amount greater than zero." };
+  }
+  if (kobo > MAX_CUSTOMER_AMOUNT_KOBO) {
+    return {
+      ok: false,
+      reason: "ABOVE_MAXIMUM",
+      message: `The maximum amount is ₦${Number(MAX_CUSTOMER_AMOUNT_NGN).toLocaleString("en-NG", { minimumFractionDigits: 2 })}.`,
+    };
+  }
+
+  return { ok: true, kobo, naira: fromKobo(kobo) };
+}
+
 /** Same as toKobo but returns null instead of throwing, for untrusted input. */
 export function tryToKobo(value: unknown): number | null {
   if (value === null || value === undefined || value === "") return null;

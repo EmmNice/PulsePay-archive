@@ -287,7 +287,7 @@ import {
   STATUS_LEGACY_SETTLED,
 } from "../referral";
 import { computeReadiness, computeSecurityConfig, setBillsRoutingProvider } from "../readiness";
-import { toKobo, tryToKobo, koboToNumber, addKobo, subKobo, sumKobo, percentOfKobo, runningBalance, decimalPlacesOf } from "../money";
+import { toKobo, tryToKobo, koboToNumber, addKobo, subKobo, sumKobo, percentOfKobo, runningBalance, decimalPlacesOf, parseCustomerAmount } from "../money";
 import { formatMoney, currencySymbolFor } from "../moneyFormat";
 import { issueAdminToken, verifyAdminToken, verifyAdminChallengeToken } from "../admin-token";
 import { rateLimitCounterSnapshot } from "../rateLimitStore.js";
@@ -11989,30 +11989,29 @@ export async function registerRoutes(
       if (!toUserId || !amount) { res.status(400).json({ message: "Recipient and amount required" }); return; }
       if (senderId === toUserId) { res.status(400).json({ message: "Cannot transfer to yourself" }); return; }
 
-      const parsed = parseFloat(amount);
-      if (!Number.isFinite(parsed) || parsed <= 0) { res.status(400).json({ message: "Invalid amount" }); return; }
-      if (parsed < 10) { res.status(400).json({ message: "Minimum transfer is ₦10" }); return; }
       /*
-       * Reject sub-kobo precision instead of silently rounding it.
+       * ONE validator for the submitted amount — see `parseCustomerAmount` in money.ts.
        *
-       * The amount is written with `.toFixed(2)` further down, so ₦10.999 was
-       * accepted and became a ₦11.00 debit — the customer is charged more than the
-       * number they submitted, with nothing anywhere recording that a different
-       * figure was requested. ₦10.994 rounds the other way and the recipient is
-       * short. Neither direction is defensible in a ledger, and the discrepancy is
-       * invisible to both parties and to reconciliation.
+       * This was three separate checks (`parseFloat`, `Number.isFinite`, `decimalPlacesOf > 2`),
+       * duplicated here and on the external route, and between them they still admitted an
+       * exponent-form amount and had no upper bound at all. The validator returns exact kobo and a
+       * canonical 2dp string, so nothing below re-parses the value or holds a float it might round.
        *
-       * Naira has two decimal places. An amount with more of them is not a
-       * roundable approximation of an intent, it is a malformed request, and
-       * refusing it is the only answer that cannot quietly move the wrong sum.
+       * Sub-kobo precision is REFUSED, not rounded: the amount is written with `.toFixed(2)` further
+       * down, so ₦10.999 became an ₦11.00 debit — the customer charged more than the number they
+       * submitted, with nothing recording that a different figure was requested — and ₦10.994 left
+       * the recipient short. There is no correct direction to round somebody else's money.
        */
-      if (decimalPlacesOf(amount) > 2) {
+      const amountCheck = parseCustomerAmount(amount);
+      if (!amountCheck.ok) {
         res.status(400).json({
-          code: "AMOUNT_PRECISION",
-          message: "Enter an amount in naira and kobo — at most two decimal places.",
+          code: amountCheck.reason === "TOO_PRECISE" ? "AMOUNT_PRECISION" : "INVALID_AMOUNT",
+          message: amountCheck.reason === "MISSING" ? "Invalid amount" : amountCheck.message,
         });
         return;
       }
+      const parsed = Number(amountCheck.naira);
+      if (parsed < 10) { res.status(400).json({ message: "Minimum transfer is ₦10" }); return; }
 
       // Transfer PIN verification & lockout check — see pinGate.ts. This block
       // used to treat `noPinSet` as permission to proceed, so a wallet with no
@@ -12481,37 +12480,36 @@ export async function registerRoutes(
         return;
       }
 
-      const parsed = parseFloat(amount);
+      /*
+       * ONE validator for the submitted amount, identical to `POST /api/transfers/internal` — see
+       * `parseCustomerAmount` in money.ts. The two routes must not be able to disagree about what a
+       * valid naira amount is, and they did: this one had no precision check at all until it was
+       * added separately, and neither had an upper bound.
+       *
+       * Three things it refuses that the hand-written checks here did not:
+       *   · `Infinity` — `isNaN(Infinity)` is false, so it passed the old gate, survived
+       *     `parsed < MINIMUM_TRANSFER_NGN`, and reached the debit as the string "Infinity", which
+       *     Postgres 15 accepts as a legal `numeric`. It failed closed there only because
+       *     `balance >= 'Infinity'` is false — by luck, and while reporting the wrong reason.
+       *   · exponent form — `"1004.999e0"` was written as `.toFixed(2)` = ₦1005.00.
+       *   · anything above ₦99,999,999.99, which no money column can store, and which used to
+       *     surface as a 500 from `toKobo` inside the transaction instead of a 400 at the door.
+       */
+      const amountCheck = parseCustomerAmount(amount);
+      if (!amountCheck.ok) {
+        res.status(400).json({
+          code: amountCheck.reason === "TOO_PRECISE" ? "AMOUNT_PRECISION" : "INVALID_AMOUNT",
+          message: amountCheck.message,
+        });
+        return;
+      }
+      const parsed = Number(amountCheck.naira);
       /*
        * The same constant the fee preview reports, so the screen cannot state one floor while the
        * server enforces another. This was a bare `100` here and nowhere else — see
        * `MINIMUM_TRANSFER_NGN`.
        */
-      /*
-       * `Number.isFinite` rather than `!isNaN`: `isNaN(Infinity)` is false, so an amount of
-       * `Infinity` passed this gate, survived `parsed < MINIMUM_TRANSFER_NGN`, and reached the
-       * debit as the string "Infinity" — which Postgres 15 accepts as a legal `numeric`. It
-       * failed closed there only because `balance >= 'Infinity'` is false. Refused here instead,
-       * where the reason can be stated accurately.
-       */
-      if (!Number.isFinite(parsed) || parsed < MINIMUM_TRANSFER_NGN) { res.status(400).json({ code: "BELOW_MINIMUM_TRANSFER", minimumTransferNgn: MINIMUM_TRANSFER_NGN, message: `Minimum transfer amount is ₦${MINIMUM_TRANSFER_NGN}` }); return; }
-      /*
-       * Sub-kobo precision is refused, not rounded — the same rule and the same wording as
-       * `POST /api/transfers/internal`.
-       *
-       * This route did not have the check. The amount is written with `.toFixed(2)` and the fee
-       * is added in kobo, so ₦100.999 was accepted here and became a ₦101.00 debit: the customer
-       * is charged more than the figure they submitted, and nothing records that a different one
-       * was requested. Naira has two decimal places; more than that is a malformed request, and
-       * the two transfer routes must not disagree about it.
-       */
-      if (decimalPlacesOf(amount) > 2) {
-        res.status(400).json({
-          code: "AMOUNT_PRECISION",
-          message: "Enter an amount in naira and kobo — at most two decimal places.",
-        });
-        return;
-      }
+      if (parsed < MINIMUM_TRANSFER_NGN) { res.status(400).json({ code: "BELOW_MINIMUM_TRANSFER", minimumTransferNgn: MINIMUM_TRANSFER_NGN, message: `Minimum transfer amount is ₦${MINIMUM_TRANSFER_NGN}` }); return; }
 
       // Transfer PIN verification & lockout check.
       //

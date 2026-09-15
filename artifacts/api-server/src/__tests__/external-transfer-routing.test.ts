@@ -49,7 +49,10 @@ describe("POST /api/transfers/external", () => {
     // Every one of these must come AFTER the ownership check, because each of
     // them either trusts a client-supplied field the check exists to
     // second-guess, or moves towards actually debiting the wallet.
-    for (const laterStep of ["checkPinForDebit", "parseFloat(amount)", "getOrCreateWallet"]) {
+    // `parseFloat(amount)` was replaced by `parseCustomerAmount(amount)` — the shared strict
+    // validator. Same position in the sequence, same reason for pinning it: it consumes a
+    // client-supplied field, so it must not run before the ownership check.
+    for (const laterStep of ["checkPinForDebit", "parseCustomerAmount(amount)", "getOrCreateWallet"]) {
       const stepIdx = block.indexOf(laterStep);
       expect(stepIdx, `${laterStep} not found in the external transfer handler`).toBeGreaterThan(-1);
       expect(

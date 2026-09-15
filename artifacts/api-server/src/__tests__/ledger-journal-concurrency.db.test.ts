@@ -538,6 +538,82 @@ describe.skipIf(!ENABLED)("the balance-authority constraint under concurrency", 
     expect(v.trialBalanceMinor).toBe(0);
   });
 
+  it("does not refuse a legitimate debit in ENFORCE mode on an account that already has a balance", async () => {
+    /*
+     * THE DEFECT THIS PINS, on real PostgreSQL because that is where it was measured.
+     *
+     * `ledger_post_pair` moves a balance with `INSERT ... ON CONFLICT DO UPDATE SET balance_minor =
+     * existing + EXCLUDED.balance_minor`, so the row it PROPOSES carries the DELTA. The
+     * non-negativity guard was `BEFORE INSERT OR UPDATE`, which fires on that proposed row before the
+     * conflict resolves — so it compared a debit's delta against zero as though it were the final
+     * position. A wallet holding ₦10,000 debited ₦2,500 presented the guard with −250000 and the
+     * payment was refused.
+     *
+     * It was unreachable while every customer account was created permissive. Making customer
+     * negativity depend on the authority mode made it reachable, which means that as written,
+     * flipping stage 3 to ENFORCE would have refused essentially every debit on any account with an
+     * existing balance row — the whole product, discovered at the flip.
+     *
+     * The guard is `AFTER` now, so it reads the merged result. This test would fail against the
+     * BEFORE version.
+     */
+    await resetAll();
+    await installAuthority("ENFORCE");
+    const w = await seedWallet("0.00");
+    await guardedCredit(w, "10000.00");
+    expect(await derived(`liability:wallet:${w}`)).toBe(1000000);
+
+    // Five ordinary debits, each well within the balance, on an account that already has a row.
+    for (let i = 0; i < 5; i++) {
+      expect(await guardedSpend(w, "2500.00".replace("2500", String(500 * (i + 1))))).toBe(true);
+    }
+
+    expect(await walletBalance(w)).toBe("2500.00");
+    expect(await derived(`liability:wallet:${w}`)).toBe(250000);
+    const v = await verifyLedger(q);
+    expect(v.negativeCustomerBalances).toEqual([]);
+    expect(v.authorityViolations).toEqual([]);
+    expect(v.trialBalanceMinor).toBe(0);
+  });
+
+  it("still refuses a debit that would drive the derived position negative in ENFORCE mode", async () => {
+    /*
+     * The other half: the guard must not have been defanged by moving it to AFTER. A wallet whose
+     * journal history cannot account for its stored balance — created under REPORT, because stage 1
+     * refuses to create that state under ENFORCE — then spent under ENFORCE.
+     */
+    await resetAll();
+    await installAuthority("REPORT");
+    const w = await seedWallet("5000.00"); // stored, with no journalled history behind it
+    await pool.query(`UPDATE ledger_authority_config SET mode = 'ENFORCE' WHERE only_row`);
+
+    const c = await pool.connect();
+    let refused = false;
+    try {
+      await c.query("BEGIN");
+      await c.query(
+        `UPDATE wallets SET balance = balance - 1000.00 WHERE id = $1 AND balance >= 1000.00`,
+        [w],
+      );
+      await c.query(
+        `INSERT INTO transactions (from_wallet_id, amount, type, status, direction,
+                                   available_balance_before, available_balance_after)
+         VALUES ($1, 1000.00, 'airtime', 'completed', 'DEBIT', 5000.00, 4000.00)`,
+        [w],
+      );
+      await c.query("COMMIT");
+    } catch {
+      await c.query("ROLLBACK").catch(() => {});
+      refused = true;
+    } finally {
+      c.release();
+    }
+
+    expect(refused).toBe(true);
+    expect(await walletBalance(w)).toBe("5000.00"); // untouched
+    expect((await verifyLedger(q)).trialBalanceMinor).toBe(0);
+  });
+
   it("records every unjournalled wallet exactly once in REPORT mode, under concurrency", async () => {
     await resetAll();
     await installAuthority("REPORT");
