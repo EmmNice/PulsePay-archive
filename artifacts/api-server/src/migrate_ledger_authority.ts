@@ -175,12 +175,90 @@ export const LEDGER_AUTHORITY_DDL: readonly string[] = [
    * their ledger row — `storage.debitWallet` does. An immediate check would see the balance moved
    * and the journal not yet moved, and refuse every debit in the system.
    */
+  /*
+   * ── THE AUTHORITATIVE BALANCE CALCULATION ─────────────────────────────────────
+   *
+   * The middle box of the target state:
+   *
+   *     immutable journal → authoritative balance calculation/verification → spend authorization
+   *
+   * Two functions, deliberately, because they answer different questions and one of them must not
+   * be used for the other's purpose.
+   *
+   * `ledger_wallet_balance_minor` is the MAINTAINED position: one indexed row from
+   * ledger_account_balances, written by ledger_post_pair inside the same transaction as the entries.
+   * O(1). This is what stage 3 will authorize against, and it has to be O(1) — an authorization that
+   * scanned a customer's whole history would get slower for every transaction they ever made.
+   *
+   * `ledger_wallet_balance_recomputed_minor` is GROUND TRUTH: rebuilt by summing the immutable
+   * entries. O(history), never on a money path. It exists so the maintained position can be checked
+   * against the entries that produced it, per wallet, on demand — which is the only way to know the
+   * fast path is telling the truth.
+   *
+   * Both are STABLE and read-only. Neither authorises anything yet; nothing calls them on a money
+   * path. They are the calculation the flip switches TO, built and provable now so that stage 3 is a
+   * change of authority rather than a change of authority plus new arithmetic.
+   *
+   * Sign convention: liability:wallet:N is a LIABILITY, so a CREDIT increases what we owe the
+   * customer and therefore increases their balance. That matches ledger_post_pair's own handling via
+   * normal_side, and the two are asserted to agree.
+   */
+  `
+  CREATE OR REPLACE FUNCTION ledger_wallet_balance_minor(p_wallet_id integer)
+  RETURNS bigint AS $$
+    SELECT COALESCE((
+      SELECT b.balance_minor
+        FROM ledger_accounts a
+        JOIN ledger_account_balances b ON b.account_id = a.id
+       WHERE a.code = 'liability:wallet:' || p_wallet_id::text
+    ), 0)::bigint
+  $$ LANGUAGE sql STABLE`,
+
+  `
+  CREATE OR REPLACE FUNCTION ledger_wallet_balance_recomputed_minor(p_wallet_id integer)
+  RETURNS bigint AS $$
+    SELECT COALESCE(SUM(
+             CASE WHEN e.direction = 'CREDIT' THEN e.amount_minor ELSE -e.amount_minor END
+           ), 0)::bigint
+      FROM ledger_entries e
+      JOIN ledger_accounts a ON a.id = e.account_id
+     WHERE a.code = 'liability:wallet:' || p_wallet_id::text
+  $$ LANGUAGE sql STABLE`,
+
   `DROP TRIGGER IF EXISTS wallets_match_journal ON wallets`,
   `CREATE CONSTRAINT TRIGGER wallets_match_journal
      AFTER INSERT OR UPDATE ON wallets
      DEFERRABLE INITIALLY DEFERRED
      FOR EACH ROW EXECUTE FUNCTION ledger_assert_wallet_projection()`,
 ];
+
+/**
+ * The journal's balance for one wallet, both ways, plus whether they agree.
+ *
+ * `cachedMinor` is the O(1) maintained position — what stage 3 will authorise against.
+ * `recomputedMinor` is rebuilt from the immutable entries and is ground truth.
+ *
+ * A disagreement means the maintained position drifted from the entries that produced it. That is a
+ * `CACHE_DRIFT` finding at the fleet level (`cacheDisagreements` in ledgerVerify checks every
+ * account); this is the per-wallet form, for investigating one customer.
+ *
+ * Read-only, and not called on any money path.
+ */
+export async function journalWalletBalance(walletId: number): Promise<{
+  walletId: number;
+  cachedMinor: number;
+  recomputedMinor: number;
+  agrees: boolean;
+}> {
+  const result: any = await db.execute(sql`
+    SELECT ledger_wallet_balance_minor(${walletId}) AS cached,
+           ledger_wallet_balance_recomputed_minor(${walletId}) AS recomputed
+  `);
+  const rows = (result?.rows ?? result) as Array<{ cached: string; recomputed: string }>;
+  const cachedMinor = Number(rows?.[0]?.cached ?? 0);
+  const recomputedMinor = Number(rows?.[0]?.recomputed ?? 0);
+  return { walletId, cachedMinor, recomputedMinor, agrees: cachedMinor === recomputedMinor };
+}
 
 /** The current mode, for diagnostics and for the sweep's reporting. */
 export async function ledgerAuthorityMode(): Promise<"REPORT" | "ENFORCE" | "UNKNOWN"> {

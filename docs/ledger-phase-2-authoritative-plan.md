@@ -121,12 +121,32 @@ move a balance without a journal entry fails in a test.
 
 ### Stage 2 — shadow authorization
 
-The journal computes the authorization decision alongside the existing one, on every debit, in the
-same transaction. Both decisions are recorded. Neither is binding except the current one.
+**Revised after stage 1 shipped, and deliberately smaller than first drafted.**
 
-A disagreement is a `critical` reconciliation finding through the machinery that already exists
-(`ledger_verification_incident`, `ledger_verification_failed`, the 30-minute sweep). Any disagreement
-stops the migration.
+The original plan was: compute the journal's authorization decision alongside the existing one on
+every debit, record both, and alarm on a disagreement.
+
+That machinery is not being built, because stage 1 already subsumes it. Stage 1 enforces, at every
+COMMIT that moves a balance, that the journal's derived position **equals** the stored balance. Given
+that equality, "would the journal have refused this spend?" and "did `wallets.balance` refuse this
+spend?" are the same question with the same inputs — a parallel decision log would restate a
+guarantee the constraint already provides, and its agreement rate would be 100% by construction
+rather than by evidence.
+
+What stage 2 actually consists of, then:
+
+1. **The balance calculation itself**, which is the middle box of the target state and is now built:
+   `ledger_wallet_balance_minor` (the O(1) maintained position, what stage 3 authorises against) and
+   `ledger_wallet_balance_recomputed_minor` (ground truth, rebuilt from the immutable entries, never
+   on a money path). Two functions rather than one because a maintained number that has drifted from
+   the entries would have an authorization reading fiction, and it must be possible to say so per
+   wallet. Neither is called by any money path yet, and there is a test asserting that.
+
+2. **The observation window**, unchanged: stage 1 running in REPORT mode against real traffic with
+   zero `BALANCE_WITHOUT_JOURNAL` findings. 14 days and at least one debit through each of the 13
+   paths, whichever is later, with untraversed paths reported NOT PROVEN rather than assumed.
+
+Only (2) remains, and it cannot be compressed by writing code — it is elapsed production time.
 
 Exit criterion: **zero disagreements across a defined window** — a minimum count of real debits and
 a minimum elapsed period, both stated before the window opens so the bar cannot be moved afterwards.

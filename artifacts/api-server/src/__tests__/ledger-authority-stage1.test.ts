@@ -360,6 +360,123 @@ describe("a balance moved without the journal", () => {
 // Scope
 // ═════════════════════════════════════════════════════════════════════════════════════
 
+// ═════════════════════════════════════════════════════════════════════════════════════
+// The authoritative balance calculation — the middle box of the target state.
+//   immutable journal → authoritative balance calculation/verification → spend authorization
+// Nothing authorises against it yet. These prove the arithmetic is right BEFORE stage 3 makes it
+// binding, so the flip is a change of authority and not a change of authority plus new maths.
+// ═════════════════════════════════════════════════════════════════════════════════════
+
+describe("the journal-derived balance", () => {
+  async function journalBalance(w: number) {
+    const r = await client.query<{ cached: string; recomputed: string }>(
+      `SELECT ledger_wallet_balance_minor($1) AS cached,
+              ledger_wallet_balance_recomputed_minor($1) AS recomputed`,
+      [w],
+    );
+    return {
+      cached: Number(r.rows[0]!.cached),
+      recomputed: Number(r.rows[0]!.recomputed),
+    };
+  }
+
+  it("is zero for a wallet the journal has never seen", async () => {
+    const r = await client.query<{ id: number }>(
+      `INSERT INTO wallets (user_id, balance) VALUES ('nobody', 0.00) RETURNING id`,
+    );
+    const b = await journalBalance(r.rows[0]!.id);
+    // Not null, not an error — an absent account is a zero position.
+    expect(b).toEqual({ cached: 0, recomputed: 0 });
+  });
+
+  it("equals the stored balance after a funding", async () => {
+    const w = await openWallet(2500);
+    const b = await journalBalance(w);
+    expect(b.cached).toBe(250000);
+    expect(b.recomputed).toBe(250000);
+  });
+
+  it("tracks a long series of credits and debits exactly", async () => {
+    /*
+     * The arithmetic that stage 3 will authorise against, checked over enough movements that a sign
+     * error or an off-by-one in the direction handling could not survive.
+     */
+    const w = await openWallet(0);
+    let balance = 0;
+    const deltas = [5000, -1200, -800, 10000, -50, -9999, 3333, -1, -2, 400];
+    for (const delta of deltas) {
+      const before = balance;
+      balance += delta;
+      await client.query(
+        `INSERT INTO transactions
+           (from_wallet_id, to_wallet_id, amount, type, status,
+            available_balance_before, available_balance_after, direction)
+         VALUES ($1, $2, $3::numeric, $4, 'completed', $5::numeric, $6::numeric, $7)`,
+        [
+          delta < 0 ? w : null,
+          delta > 0 ? w : null,
+          Math.abs(delta).toFixed(2),
+          delta > 0 ? "funding" : "airtime",
+          before.toFixed(2),
+          balance.toFixed(2),
+          delta < 0 ? "DEBIT" : "CREDIT",
+        ],
+      );
+      await client.query(`UPDATE wallets SET balance = $1::numeric WHERE id = $2`, [
+        balance.toFixed(2),
+        w,
+      ]);
+    }
+
+    const b = await journalBalance(w);
+    expect(b.cached).toBe(Math.round(balance * 100));
+    expect(b.recomputed).toBe(Math.round(balance * 100));
+    // And the projection still agrees, which is stage 1's whole claim.
+    expect((await verifyLedger(q)).walletDisagreements).toEqual([]);
+  });
+
+  it("agrees with the maintained position via the exported helper", async () => {
+    const { journalWalletBalance } = await import("../migrate_ledger_authority.js");
+    const w = await openWallet(777);
+    const b = await journalWalletBalance(w);
+    expect(b).toEqual({ walletId: w, cachedMinor: 77700, recomputedMinor: 77700, agrees: true });
+  });
+
+  it("detects a tampered maintained position by rebuilding from the entries", async () => {
+    /*
+     * The reason two functions exist. The fast path is a maintained number; if it drifts from the
+     * immutable entries, an authorization reading it would be authorising against fiction. Ground
+     * truth is the entries, and it must be possible to say so per wallet.
+     */
+    const w = await openWallet(1000);
+    await client.query(
+      `UPDATE ledger_account_balances SET balance_minor = 999999
+         WHERE account_id = (SELECT id FROM ledger_accounts WHERE code = $1)`,
+      [`liability:wallet:${w}`],
+    );
+
+    const b = await journalBalance(w);
+    expect(b.cached).toBe(999999); // the lie
+    expect(b.recomputed).toBe(100000); // the truth, from the append-only entries
+
+    const { journalWalletBalance } = await import("../migrate_ledger_authority.js");
+    expect((await journalWalletBalance(w)).agrees).toBe(false);
+    // And the fleet-level check catches it too.
+    expect((await verifyLedger(q)).cacheDisagreements.length).toBeGreaterThan(0);
+  });
+
+  it("is not consulted by any money path yet", async () => {
+    /*
+     * Stage 1 does not move authority, and that is worth pinning rather than trusting: if a debit
+     * started depending on this function, the flip would already have happened by accident.
+     */
+    const src = await import("node:fs/promises");
+    const storage = await src.readFile(new URL("../storage.ts", import.meta.url), "utf8");
+    expect(storage).not.toMatch(/ledger_wallet_balance_minor/);
+    expect(storage).not.toMatch(/journalWalletBalance/);
+  });
+});
+
 describe("scope of the constraint", () => {
   it("ignores a non-NGN wallet, which has no NGN journal position", async () => {
     /*

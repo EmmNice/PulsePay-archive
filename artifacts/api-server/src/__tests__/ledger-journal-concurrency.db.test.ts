@@ -484,7 +484,25 @@ describe.skipIf(!ENABLED)("the balance-authority constraint under concurrency", 
     expect(v.authorityViolations).toEqual([]);
     expect(v.walletDisagreements).toEqual([]);
     expect(v.trialBalanceMinor).toBe(0);
+    // The maintained position drifting from the entries under load is the failure that would make
+    // an O(1) authorization read fiction, so it is checked here rather than only per-account.
+    expect(v.cacheDisagreements).toEqual([]);
     for (const w of wallets) expect(await walletBalance(w)).toBe("500.00");
+
+    /*
+     * The authoritative balance calculation — the middle box of the target state — must agree with
+     * ground truth for every wallet after 40 racing spends. This is the arithmetic stage 3 will
+     * authorise against, so it has to be right under contention and not merely in the quiet case.
+     */
+    for (const w of wallets) {
+      const r = await pool.query(
+        `SELECT ledger_wallet_balance_minor($1) AS cached,
+                ledger_wallet_balance_recomputed_minor($1) AS recomputed`,
+        [w],
+      );
+      expect(Number(r.rows[0].cached)).toBe(50000);
+      expect(Number(r.rows[0].recomputed)).toBe(50000);
+    }
   });
 
   it("refuses the unjournalled writer while its neighbours commit normally", async () => {
