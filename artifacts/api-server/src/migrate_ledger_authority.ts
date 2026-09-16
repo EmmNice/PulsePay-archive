@@ -44,9 +44,10 @@
  *
  * ## REPORT before ENFORCE
  *
- * Installed in REPORT mode. A violation is recorded and alarmed; the transaction commits.
+ * Installed in REPORT mode, and the DDL above still DEFAULTS to it, which is correct for any fresh
+ * deployment: a violation is recorded and alarmed, and the transaction commits.
  *
- * This is not timidity, it is the sequencing the plan requires. In ENFORCE mode this constraint
+ * That was never timidity, it was the sequencing the plan requires. In ENFORCE mode this constraint
  * converts "the journal is behind" from a reporting gap into a REFUSED CUSTOMER PAYMENT. That is the
  * point of it, and it is also exactly why it must not be switched on against live traffic that has
  * never been observed under it. Every path was read and every one writes snapshots, so no skip
@@ -55,7 +56,43 @@
  * Flip with:
  *   UPDATE ledger_authority_config SET mode = 'ENFORCE';
  *
- * and back the same way. Both modes are tested.
+ * and back the same way — one statement, no deploy, visible to every instance at once. Both modes
+ * are tested. If a legitimate payment is ever refused by this constraint, reverting to REPORT is the
+ * immediate mitigation and the violation row is the diagnosis.
+ *
+ * ## The window so far, and one thing now proven that was not
+ *
+ * Production is in REPORT mode. It was briefly switched to ENFORCE on 2026-09-16 and switched back
+ * within two minutes, and the reason is worth recording because the temptation will recur.
+ *
+ * The evidence looked good. Between 2026-09-15 10:03 UTC and that moment, 17 real wallet movements
+ * passed under the constraint across 7 transaction types in both directions — 9 debits and 8 credits,
+ * covering bill debits, their refunds, card funding, a card withdrawal and three reversals — with
+ * `ledger_authority_violation` recording nothing and no wallet's stored balance disagreeing with its
+ * journal.
+ *
+ * It is not the bar. `docs/ledger-phase-2-authoritative-plan.md` sets the exit criterion as "14 days
+ * and at least one debit through each of the 13 paths, whichever is later", and states that both
+ * numbers were fixed in advance "so the bar cannot be moved afterwards". 28 hours and 7 of the 19
+ * transaction types this system has ever written is not that, and the 12 untraversed types — the vault
+ * paths, bank transfers, cable, the card fee and its refund, subscriptions, plain credits — are
+ * recorded here as NOT PROVEN, which is what the plan asks for instead of an assumption.
+ *
+ * There is also a reason the instrument has to stay in REPORT: the observation window measures WITH
+ * this constraint. Under ENFORCE a path that skips the journal is refused rather than recorded, which
+ * is safer for the money and is no longer the measurement the plan specified.
+ *
+ * What the excursion did establish, and the plan did not previously have, is that enforcement WORKS on
+ * the production database rather than only in tests. A balance moved with no matching journal entry is
+ * refused, with both figures named:
+ *
+ *     ERROR: wallet 9 balance 776250 kobo does not match its journal position 776150 kobo
+ *            — a balance cannot change without a matching journal entry
+ *
+ * Checked by behaviour rather than by reading the config table, because a config row is not a
+ * constraint. The probe forced the deferred check to statement time deliberately: left to fire at
+ * COMMIT, a non-working enforcement would have committed ₦1 of fabricated money instead of failing
+ * safely. Nothing was committed, no wallet changed, and the book still nets to zero.
  */
 import { sql } from "drizzle-orm";
 

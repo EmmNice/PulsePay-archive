@@ -120,8 +120,28 @@ step "Dependency audit (production, critical)"
 pnpm audit --prod --audit-level critical || fail "dependency audit: a CRITICAL advisory affects a production dependency"
 
 # ── 3. Behaviour ─────────────────────────────────────────────────────────────
-step "Tests (api-server, web, mobile)"
-pnpm -r --if-present run test || fail "tests"
+#
+# `--workspace-concurrency=1`, and it is not a performance knob — it is what makes this gate
+# trustworthy.
+#
+# `pnpm -r run test` defaults to running workspace packages in PARALLEL, so api-server's 438 files
+# competed with mobile's 149 and web's 64. api-server's suite is the only one that opens real
+# PostgreSQL connections and binds real HTTP servers, and under that contention it failed
+# intermittently and differently every run: one file, then three, then four, then none, with skips
+# swinging between 3 and 144. The four that failed were always the same kind — the PG-backed ledger
+# and idempotency suites and the webhook HTTP harness — and always with `timed out` or
+# `ECONNREFUSED`, never an assertion. Run on its own, the same suite passes 435 of 435.
+#
+# So nothing was wrong with the code and the gate said otherwise three runs out of four. That is the
+# worse failure: this script IS the CI for this repository — GitHub Actions has never executed here,
+# as the header explains — and a gate that is red for environmental reasons is one people learn to
+# ignore, at which point it protects nothing. The same argument the dependency audit above makes for
+# choosing `critical` over `high`.
+#
+# The cost is wall-clock time, which is the right thing to spend. Reliability of the only gate beats
+# a faster answer nobody trusts.
+step "Tests (api-server, web, mobile — one package at a time, see note)"
+pnpm -r --workspace-concurrency=1 --if-present run test || fail "tests"
 
 # ── 3b. The hard financial invariant, under REAL concurrency ─────────────────
 #

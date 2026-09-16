@@ -146,6 +146,26 @@ What stage 2 actually consists of, then:
    zero `BALANCE_WITHOUT_JOURNAL` findings. 14 days and at least one debit through each of the 13
    paths, whichever is later, with untraversed paths reported NOT PROVEN rather than assumed.
 
+   **Window status, 2026-09-16.** Opened 2026-09-15 10:03 UTC. Elapsed: ~28 hours of the 14 days.
+   Findings: **zero**, and no wallet's stored balance disagrees with its journal.
+
+   Traffic observed so far — 17 movements, 9 as debits and 8 as credits:
+
+   | exercised under the constraint | NOT PROVEN |
+   |---|---|
+   | electricity, data, airtime, bill_refund, reversal, card_funding, card_withdrawal | bank_transfer, cable, subscription, credit, transfer_in, transfer_out, card_issuance_fee, card_issuance_refund, card_maintenance_fee, vault_deposit, vault_withdrawal, vault_break_penalty |
+
+   The right-hand column is the reason the window is not over, and it is listed rather than assumed
+   because that is what this criterion demands. The vault types matter most: `vault/settle.ts` credits
+   and debits the same wallet in one transaction, which is the shape stage 1's final-state check exists
+   to tolerate.
+
+   Mode was switched to ENFORCE on 2026-09-16 14:26 UTC and back to REPORT at 14:28, before any
+   customer traffic met it. That excursion moved a bar this document fixed in advance, which is the
+   thing the wording was written to prevent; it is recorded here rather than quietly reverted. It did
+   establish one fact the plan lacked: enforcement demonstrably refuses on the production database and
+   not only in tests. See the docblock in `migrate_ledger_authority.ts` for the exact refusal.
+
 Only (2) remains, and it cannot be compressed by writing code — it is elapsed production time.
 
 Exit criterion: **zero disagreements across a defined window** — a minimum count of real debits and
