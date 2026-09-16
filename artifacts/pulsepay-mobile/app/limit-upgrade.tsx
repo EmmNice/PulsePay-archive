@@ -38,6 +38,8 @@ import {
 import { router } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as ImagePicker from 'expo-image-picker';
+// The one place the grant's customer-facing name lives, so this screen cannot drift from the others.
+import { ULTIMATE_LABEL } from '@/lib/accountStanding';
 import * as Haptics from 'expo-haptics';
 import { Feather } from '@expo/vector-icons';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -54,6 +56,12 @@ interface Option {
 
 interface Eligibility {
   eligible: boolean;
+  /**
+   * An approved grant that is not currently in effect, because the account is below the tier a grant
+   * may be held at. Distinct from `granted` (in effect) and from never having applied — the three
+   * need different words. Optional so an older payload without it behaves as before.
+   */
+  grantDormant?: boolean;
   kycTier: number;
   minTier: number;
   ineligibleReason: string | null;
@@ -279,7 +287,18 @@ function LimitUpgradeScreen() {
             one source — and a blocked customer is given the next step rather than only the
             refusal, which is the difference between a dead end and a route forward.
           */}
-          <Notice tone="warning" title="Tier 3 verification required" testID="limit-upgrade-blocked">
+          {/*
+            The title follows the state, because these are two different customers.
+            "Tier 3 verification required" reads as "you have never had this" — which is wrong, and
+            confusing, for somebody whose upgrade IS approved and is dormant only because their tier
+            was reduced. They would reasonably wonder why they are being told to apply for something
+            they already hold. The body sentence comes from the server either way.
+          */}
+          <Notice
+            tone="warning"
+            title={data.grantDormant ? `Your ${ULTIMATE_LABEL} limits are paused` : 'Tier 3 verification required'}
+            testID="limit-upgrade-blocked"
+          >
             {data.ineligibleReason ??
               'You must complete Tier 3 verification before requesting a high-volume limit upgrade.'}
           </Notice>
