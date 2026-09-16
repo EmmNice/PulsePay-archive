@@ -237,35 +237,65 @@ describe("the override is applied in BOTH places a limit is checked", () => {
    */
   const read = (p: string) => readFileSync(join(__dirname, "..", p), "utf8");
 
-  it("the binding in-transaction check selects and applies the grant", () => {
-    const src = read("limits.ts");
-    const at = src.indexOf("export async function assertSpendWithinLimits");
-    expect(at).toBeGreaterThan(-1);
-    // Sliced to the next top-level export rather than a fixed byte count: the first version used
-    // `at + 3500` and the line it needed sat at offset 3494, so the assertion passed on six
-    // characters of luck and would have broken on any comment edit above it.
+  /*
+   * Slice a top-level export's body by STRUCTURE, never by a byte budget.
+   *
+   * Every fixed-count version of this in the file has already rotted once. `assertSpendWithinLimits`
+   * used `at + 3500` against a line at offset 3494 and survived on six characters. `balanceCapForWallet`
+   * used `at + 1200` and broke the day the tier-system SELECT grew one column, pushing
+   * `premiumVipGrantFrom(row)` to offset 1204 — a red test reporting that the grant was no longer
+   * resolved when it was resolved four bytes out of frame. A false failure here is not harmless: it
+   * trains whoever sees it to treat this file's alarms as noise, and these alarms guard the one
+   * defect no unit test can see (pre-flight and the binding check disagreeing about the grant).
+   *
+   * `undefined` on no-match is deliberate — `balanceCapForWallet` is the last export in limits.ts,
+   * and slicing to a not-found -1 would silently yield the empty string, passing nothing and
+   * failing everything.
+   */
+  const exportBody = (src: string, marker: string): string => {
+    const at = src.indexOf(marker);
+    expect(at, `${marker} not found — renamed or removed`).toBeGreaterThan(-1);
     const end = src.indexOf("\nexport ", at + 1);
-    const body = src.slice(at, end > at ? end : undefined);
+    return src.slice(at, end > at ? end : undefined);
+  };
+
+  it("the binding in-transaction check selects and applies the grant", () => {
+    const body = exportBody(read("limits.ts"), "export async function assertSpendWithinLimits");
     expect(body).toContain("premiumVipDailyNgn: users.premiumVipDailyNgn");
     expect(body).toContain("premiumVipBalanceUncapped: users.premiumVipBalanceUncapped");
     expect(body).toContain("premiumVip: userRow ? premiumVipGrantFrom(userRow) : null");
   });
 
   it("the pre-flight middleware selects and applies the same grant", () => {
-    const src = read("kyc.ts");
-    const at = src.indexOf("export const enforceKycLimits");
-    expect(at).toBeGreaterThan(-1);
-    const body = src.slice(at, at + 6000);
+    const body = exportBody(read("kyc.ts"), "export const enforceKycLimits");
     expect(body).toContain("premiumVipDailyNgn: users.premiumVipDailyNgn");
     expect(body).toContain("premiumVip: userRow ? premiumVipGrantFrom(userRow) : null");
   });
 
   it("the credit path resolves the grant too, so an uncapped balance is real", () => {
-    const src = read("limits.ts");
-    const at = src.indexOf("export async function balanceCapForWallet");
-    const body = src.slice(at, at + 1200);
+    const body = exportBody(read("limits.ts"), "export async function balanceCapForWallet");
     expect(body).toContain("premiumVipBalanceUncapped: users.premiumVipBalanceUncapped");
     expect(body).toContain("premiumVipGrantFrom(row)");
+  });
+
+  it("both enforcement points also read the effective tier, or a downgrade is cosmetic", () => {
+    /*
+     * The tier-system counterpart of the grant-parity trap above. The admin-set effective tier is
+     * the column that makes "Tier 3 -> Tier 2 takes effect now" true. If only the pre-flight reads
+     * it, a downgraded customer is told they are Tier 2 and still spends at Tier 3 under the lock,
+     * which is the failure that actually costs money. If only the binding check reads it, they are
+     * refused at the door with no explanation. Both must select it.
+     */
+    const limits = read("limits.ts");
+    expect(exportBody(limits, "export async function assertSpendWithinLimits")).toContain(
+      "effectiveTier: users.effectiveTier",
+    );
+    expect(exportBody(limits, "export async function balanceCapForWallet")).toContain(
+      "effectiveTier: users.effectiveTier",
+    );
+    expect(exportBody(read("kyc.ts"), "export const enforceKycLimits")).toContain(
+      "effectiveTier: users.effectiveTier",
+    );
   });
 
   it("does NOT write the global bank_controls velocity keys", () => {

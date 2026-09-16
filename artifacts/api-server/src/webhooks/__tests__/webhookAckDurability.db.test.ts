@@ -110,6 +110,7 @@ beforeAll(async () => {
     CREATE TABLE users (
       id varchar PRIMARY KEY, email text, first_name text, last_name text,
       kyc_tier integer DEFAULT 2, account_type text DEFAULT 'individual',
+      effective_tier text,
       premium_vip_daily_ngn numeric(14,2), premium_vip_per_txn_ngn numeric(14,2),
       premium_vip_balance_uncapped boolean NOT NULL DEFAULT false,
       onboarding_step text DEFAULT 'COMPLETE', pnd_restricted_at timestamp,

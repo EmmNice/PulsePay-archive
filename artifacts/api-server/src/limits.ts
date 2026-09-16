@@ -463,8 +463,37 @@ export function normalizeAccountType(raw: string | null | undefined): AccountTyp
  * *claiming* to be a business would lift every ceiling, which is precisely the
  * self-service escalation the brief rules out.
  */
+/**
+ * The tier a customer is actually on.
+ *
+ * `effective_tier` when PulsePay has set one, otherwise the provider tier. This is the ONE resolution
+ * of "what tier is this customer", and every limit decision goes through it — which is what stops the
+ * two facts the system holds from being compared in two different ways in two different places.
+ *
+ * A row that does not carry `effectiveTier` at all resolves to the provider tier, so a caller that has
+ * not yet added the column to its SELECT keeps behaving exactly as it did. That is deliberate: it
+ * makes the switchover incremental and makes a forgotten SELECT fail SAFE — towards the provider tier,
+ * never towards a higher one.
+ */
+export interface TieredRow {
+  kycTier?: number | null;
+  /** One of the tier codes. NULL/absent/unrecognised ⇒ follow `kycTier`. */
+  effectiveTier?: string | null;
+}
+
+export function effectiveTierOf(row: TieredRow | null | undefined): TierCode {
+  return parseTierCode(row?.effectiveTier) ?? tierCodeFromLevel(row?.kycTier);
+}
+
 export function limitsFor(input: {
   tier: number | null | undefined;
+  /**
+   * The internal tier, when the caller has read it. Takes precedence over `tier`.
+   *
+   * Optional so every existing caller compiles and behaves unchanged; supplying it is what switches a
+   * path onto the tier system. See `effectiveTierOf`.
+   */
+  effectiveTier?: string | null;
   accountType?: string | null;
   /**
    * The configured table from `effectiveTierLimits`. Omitted falls back to the
@@ -480,8 +509,47 @@ export function limitsFor(input: {
 }): TierLimits {
   if (normalizeAccountType(input.accountType) === "BUSINESS") return BUSINESS_LIMITS;
 
-  const tier = normalizeTier(input.tier);
+  const code = effectiveTierOf({ kycTier: input.tier, effectiveTier: input.effectiveTier });
+
+  /*
+   * ── TIER 3 PREMIUM IS A TIER, SO IT ANSWERS HERE AND NOT THROUGH THE GRANT ───
+   *
+   * Clamped to the regulatory ceiling on the way out, exactly as the grant was. The clamp is on READ
+   * for the same reason it always was: a stored or configured value is data, and data can be wrong in
+   * a direction that puts an unlicensed ceiling on the money path. `TIER_3_PREMIUM` is defined AT the
+   * ceiling, so this clamp is a no-op today and is kept because a future edit to the table must not be
+   * able to quietly exceed the licence.
+   *
+   * The legacy grant is not consulted for this tier. It cannot add anything — Premium already sits at
+   * the licensed maximum — and consulting it would reintroduce the two-answers problem this replaces.
+   *
+   * Operator-configured limits (`configured`) are per NUMERIC tier and so have no row for Premium.
+   * That is a real limitation and it is stated rather than hidden: Premium's limits are not
+   * operator-tunable yet. When they need to be, the settings keys grow a Premium member — the tier
+   * table is already keyed by code, which is the half that would have been hard.
+   */
+  if (code === "TIER_3_PREMIUM") {
+    const premium = TIER_LIMITS_BY_CODE.TIER_3_PREMIUM;
+    const ceiling = REGULATORY_TIER_CEILINGS[3];
+    return {
+      label: premium.label,
+      perTransaction: Math.min(premium.perTransaction, ceiling.perTransaction),
+      daily: Math.min(premium.daily, ceiling.daily),
+      balanceCap: premium.balanceCap,
+    };
+  }
+
+  const tier = tierLevelOf(code);
   const base = (input.configured ?? TIER_LIMITS)[tier];
+  /*
+   * The legacy grant, still honoured for accounts that hold one and have no internal tier set.
+   *
+   * Transitional, and the end state is named so this does not become permanent: once every enforcement
+   * path reads `effective_tier` and the migration has promoted the in-effect grants, this call has no
+   * remaining subject and `applyPremiumVip` can go. Until then removing it would silently drop the
+   * ₦5,000,000 limit of anybody the migration has not reached, which is the wrong direction to be
+   * wrong in.
+   */
   return applyPremiumVip(base, tier, input.premiumVip);
 }
 
@@ -629,6 +697,15 @@ export function premiumVipGrantFrom(row: {
  */
 export function effectiveLimitsPayload(row: {
   kycTier?: number | null;
+  /**
+   * The internal tier, when the caller has read it.
+   *
+   * This is what makes every screen show the tier that is actually ENFORCED. The whole reason this
+   * function exists is that three endpoints disagreed about a customer's label and ceilings; a screen
+   * reading the provider tier while the money path reads the internal one would be the same defect in
+   * a new place.
+   */
+  effectiveTier?: string | null;
   accountType?: string | null;
   premiumVipDailyNgn?: string | number | null;
   premiumVipPerTxnNgn?: string | number | null;
@@ -636,6 +713,7 @@ export function effectiveLimitsPayload(row: {
 }): { label: string; perTransaction: number; daily: number; balanceCap: number | null } {
   const effective = limitsFor({
     tier: row.kycTier,
+    effectiveTier: row.effectiveTier,
     accountType: row.accountType,
     premiumVip: premiumVipGrantFrom(row),
   });
@@ -680,8 +758,10 @@ export function balanceCapFor(
   raw: number | null | undefined,
   accountType?: string | null,
   premiumVip?: PremiumVipGrant | null,
+  /** The internal tier, when the caller has read it. Takes precedence over `raw`. */
+  effectiveTier?: string | null,
 ): number | undefined {
-  const cap = limitsFor({ tier: raw, accountType, premiumVip }).balanceCap;
+  const cap = limitsFor({ tier: raw, effectiveTier, accountType, premiumVip }).balanceCap;
   /*
    * `undefined` is how every caller spells "no ceiling" — `creditWallet({capLimit})` skips
    * the check when it is absent. So an uncapped Premium VIP grant returns undefined here
@@ -812,6 +892,15 @@ export interface SpendRejection {
 
 export interface SpendContext {
   tier: KycTier;
+  /**
+   * The internal tier, when the caller has read it. Takes precedence over `tier`.
+   *
+   * Part of the pure context for the same reason `premiumVip` and `configured` are: the pre-flight
+   * middleware and the binding in-transaction check must not be able to disagree about which tier
+   * applies. Supplying it from only one of them is the failure that matters — the middleware would
+   * allow a transfer the lock then refuses, or worse, allow one it should not.
+   */
+  effectiveTier?: string | null;
   /** Absent or INDIVIDUAL means tier limits apply. */
   accountType?: string | null;
   /**
@@ -949,16 +1038,53 @@ export function premiumVipVelocity(base: VelocityLimits, grant: PremiumVipGrant 
 }
 
 export function velocityFor(input: {
-  tier: KycTier;
+  tier: number | null | undefined;
+  /**
+   * The internal tier, when the caller has read it. Takes precedence over `tier`, exactly as in
+   * `limitsFor` — velocity has to resolve the tier through the SAME function the ceilings do.
+   *
+   * Resolving it any other way is not a stylistic point. The ceiling and the rate are two halves of
+   * one answer, and when they disagree the customer is told a number they cannot spend.
+   */
+  effectiveTier?: string | null;
   accountType?: string | null;
   premiumVip?: PremiumVipGrant | null;
 }): VelocityLimits {
   if (normalizeAccountType(input.accountType) === "BUSINESS") return BUSINESS_VELOCITY;
+
+  const code = effectiveTierOf({ kycTier: input.tier, effectiveTier: input.effectiveTier });
+
+  /*
+   * ── PREMIUM'S RATE RISES WITH ITS CEILING ────────────────────────────────────
+   *
+   * Promoting Premium from a grant to a tier reintroduced, through this function, the precise defect
+   * `premiumVipVelocity` was written to remove. `limitsFor` learned to read `effective_tier`; this did
+   * not. A customer on Tier 3 Premium therefore got a ₦5,000,000 daily ceiling and kept the hourly
+   * rate of whatever their PROVIDER tier was — ₦1,000,000 at provider Tier 3, and ₦100,000 at provider
+   * Tier 2, which is the common case because Premium is granted without the provider tier moving. They
+   * would have been shown ₦5,000,000, and declined on a ₦200,000 transfer citing an hourly limit no
+   * screen mentions.
+   *
+   * Caught by the tier-transition test asserting Premium may move ₦2,500,000, not by review.
+   *
+   * Reusing `premiumVipVelocity` rather than writing the arithmetic again keeps ONE place that decides
+   * "the hourly amount rises to the day's allowance", so the tier and the legacy grant cannot drift
+   * apart on the rate the way they had already drifted apart on the ceiling. The COUNTS deliberately
+   * stay at Tier 3's for the reason given above: they bound an automated drain, and a customer trusted
+   * with more money is not thereby trusted with more transactions.
+   */
+  if (code === "TIER_3_PREMIUM") {
+    return premiumVipVelocity(TIER_VELOCITY[3], {
+      dailyNgn: tierLimitsFor("TIER_3_PREMIUM").daily,
+    });
+  }
+
+  const tier = tierLevelOf(code);
   // Tier 3 only, mirroring `applyPremiumVip` — a grant must not survive a demotion here either.
-  if (input.tier === 3 && input.premiumVip) {
+  if (tier === 3 && input.premiumVip) {
     return premiumVipVelocity(TIER_VELOCITY[3], input.premiumVip);
   }
-  return TIER_VELOCITY[input.tier];
+  return TIER_VELOCITY[tier];
 }
 
 /** Start of the rolling one-hour velocity window. */
@@ -998,6 +1124,7 @@ export function evaluateSpend(ctx: SpendContext): SpendRejection | null {
   const now = ctx.now ?? new Date();
   const limits = limitsFor({
     tier: ctx.tier,
+    effectiveTier: ctx.effectiveTier,
     accountType: ctx.accountType,
     configured: ctx.configured,
     premiumVip: ctx.premiumVip,
@@ -1074,6 +1201,9 @@ export function evaluateSpend(ctx: SpendContext): SpendRejection | null {
   // ── 3. Velocity ─────────────────────────────────────────────────────────────
   const velocity = velocityFor({
     tier: ctx.tier,
+    // The same resolution the ceilings above used. Omitting it here is what made a Premium tier
+    // unspendable: limit ₦5,000,000, rate ₦100,000/hour.
+    effectiveTier: ctx.effectiveTier,
     accountType: ctx.accountType,
     // Without this a granted VIP passes the daily ceiling and is then refused by the hourly rate.
     premiumVip: ctx.premiumVip,
@@ -1221,6 +1351,16 @@ export async function assertSpendWithinLimits(
   const [userRow] = await tx
     .select({
       kycTier: users.kycTier,
+      /*
+       * The internal tier, read HERE, inside the transaction that moves the money and under the
+       * advisory lock — which is the whole of what "immediately before execution" means.
+       *
+       * An admin downgrade takes effect on the very next payment with no cache to invalidate and no
+       * session to refresh, exactly as every restriction above does. Reading it in the middleware
+       * alone would let a request already past pre-flight settle against the tier the customer used to
+       * have.
+       */
+      effectiveTier: users.effectiveTier,
       accountType: users.accountType,
       reactivationLimitUntil: users.reactivationLimitUntil,
       // Every restriction is re-read HERE, inside the transaction that moves the
@@ -1269,6 +1409,7 @@ export async function assertSpendWithinLimits(
 
   const rejection = evaluateSpend({
     tier: normalizeTier(userRow?.kycTier),
+    effectiveTier: userRow?.effectiveTier ?? null,
     // Read inside the transaction, like the tier: a business downgrade must take
     // effect on the very next payment, not whenever a cache happens to expire.
     accountType: userRow?.accountType ?? null,
@@ -1302,10 +1443,17 @@ export async function balanceCapForWallet(
   const [row] = await exec
     .select({
       kycTier: users.kycTier,
+      /*
+       * The internal tier, so the credit-side ceiling follows the same tier as the debit side.
+       *
+       * Receiving money continues to work according to the customer's current status — and "current"
+       * has to mean the same thing on both sides of the wallet, or a Tier 3 Premium customer would be
+       * uncapped on what they may send and capped on what they may receive.
+       */
+      effectiveTier: users.effectiveTier,
       accountType: users.accountType,
-      // The grant, so an approved Premium VIP is genuinely uncapped on the credit path and
-      // not merely told they are. Selected here rather than resolved by the caller because
-      // every credit path already funnels through this one function.
+      // The legacy grant, still read for accounts the migration has not promoted. See the note in
+      // `limitsFor` on why this stays until every path reads the tier.
       premiumVipDailyNgn: users.premiumVipDailyNgn,
       premiumVipPerTxnNgn: users.premiumVipPerTxnNgn,
       premiumVipBalanceUncapped: users.premiumVipBalanceUncapped,
@@ -1317,5 +1465,6 @@ export async function balanceCapForWallet(
     row?.kycTier,
     row?.accountType,
     row ? premiumVipGrantFrom(row) : null,
+    row?.effectiveTier ?? null,
   );
 }

@@ -185,6 +185,7 @@ beforeAll(async () => {
       id varchar PRIMARY KEY,
       email text, first_name text, last_name text,
       kyc_tier integer DEFAULT 2,
+      effective_tier text,
       account_type text DEFAULT 'individual',
       premium_vip_daily_ngn numeric(14,2),
       premium_vip_per_txn_ngn numeric(14,2),

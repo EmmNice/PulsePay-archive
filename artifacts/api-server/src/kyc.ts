@@ -98,6 +98,13 @@ export const enforceKycLimits = async (req: any, res: any, next: any): Promise<v
     const [userRow] = await db
       .select({
         kycTier: users.kycTier,
+        /*
+         * The internal tier, so the pre-flight is measured against the same tier the binding check
+         * will use. Reading it in only one of the two is the failure that matters, and it is worse in
+         * this direction than the grant was: a pre-flight still on the provider tier would tell a
+         * downgraded customer a payment was fine and let them enter a PIN before the lock refused it.
+         */
+        effectiveTier: users.effectiveTier,
         bvnVerified: users.bvnVerified,
         accountType: users.accountType,
         reactivationLimitUntil: users.reactivationLimitUntil,
@@ -144,6 +151,7 @@ export const enforceKycLimits = async (req: any, res: any, next: any): Promise<v
      */
     const restriction = evaluateSpend({
       tier: normalizeTier(userRow?.kycTier),
+      effectiveTier: userRow?.effectiveTier ?? null,
       accountType: userRow?.accountType ?? null,
       // Zero amount: exercises only the categorical branches, never a ceiling.
       amount: 0,
@@ -204,6 +212,7 @@ export const enforceKycLimits = async (req: any, res: any, next: any): Promise<v
 
     const rejection = evaluateSpend({
       tier: normalizeTier(userRow?.kycTier),
+      effectiveTier: userRow?.effectiveTier ?? null,
       accountType: userRow?.accountType ?? null,
       amount,
       spent,
