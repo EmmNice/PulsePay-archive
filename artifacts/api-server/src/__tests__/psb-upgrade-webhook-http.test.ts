@@ -75,15 +75,27 @@ vi.mock("../psb-waas", async (importOriginal) => {
 });
 
 /*
- * Compliance re-rating and the card KYC sync make outbound calls; neither gates the upgrade.
+ * ── COMPLIANCE IS DELIBERATELY NOT MOCKED ────────────────────────────────────
  *
- * Both kycSync entry points are stubbed, not just the enqueue. The approval path also calls
- * `retryCardKycNow` — an enqueue alone does nothing for a customer who already has a row for this
- * tier, including one that stopped because the tier had not been reached — and a partial mock would
- * make that call `undefined(...)`, which `applyAccountUpgrade` catches and logs. The upgrade would
- * still pass every assertion here while the card sync silently stopped happening.
+ * There used to be `vi.mock("../compliance/risk", …)` here. That path does not exist —
+ * `applyComplianceRisk` lives in `../compliance` — so the mock was inert, the real function ran
+ * against a `users` table with no `risk_rating` column, and every run of this file logged
+ *
+ *     [Compliance] applyComplianceRisk error: DrizzleQueryError: Failed query: select "kyc_tier", …
+ *
+ * once per upgrade. `applyComplianceRisk` swallows its own errors, so nothing failed and the noise
+ * looked like part of the scenery. The cost was real though: the risk re-rating on the upgrade path
+ * had no coverage at all, on a file whose whole purpose is proving that path end to end.
+ *
+ * So the column is in the DDL and the function is left real. It is a pure database read-and-write with
+ * no provider call, which is exactly the kind of thing this harness exists to exercise rather than
+ * stub. See "the upgrade re-rates the customer's risk" below.
+ *
+ * The card KYC sync IS stubbed, because it calls an issuer. Both of its entry points are, not just the
+ * enqueue: the approval path also calls `retryCardKycNow`, and a partial mock would make that
+ * `undefined(...)`, which `applyAccountUpgrade` catches and logs. The upgrade would still pass every
+ * assertion here while the card sync silently stopped happening.
  */
-vi.mock("../compliance/risk", () => ({ applyComplianceRisk: async () => {} }));
 vi.mock("../cards/kycSync", () => ({
   enqueueCardKycSync: async () => {},
   retryCardKycNow: async () => {},
@@ -128,6 +140,9 @@ const DDL = `
     identity_status text,
     kyc_rejection_reason text,
     identity_pending_since timestamp,
+    -- Read and written by applyComplianceRisk, which is deliberately left unmocked. Its absence was
+    -- what turned that call into a logged error on every upgrade.
+    risk_rating text,
     created_at timestamp DEFAULT now(),
     updated_at timestamp DEFAULT now()
   );
@@ -304,10 +319,15 @@ beforeEach(async () => {
     DELETE FROM virtual_accounts;
     DELETE FROM users;
   `);
+  /*
+   * `MEDIUM` is the rating this customer genuinely carries before the upgrade: BVN verified, no NIN,
+   * below tier 2. Seeding the real starting value is what lets the assertion below mean something —
+   * seeding `LOW` would make a no-op indistinguishable from a correct re-rating.
+   */
   await client.query(
     `INSERT INTO users (id, email, first_name, last_name, kyc_tier, bvn_verified, identity_status,
-                        identity_pending_since)
-     VALUES ($1, 'tier2@example.com', 'Ada', 'Obi', 1, true, 'PENDING', now())`,
+                        identity_pending_since, risk_rating)
+     VALUES ($1, 'tier2@example.com', 'Ada', 'Obi', 1, true, 'PENDING', now(), 'MEDIUM')`,
     [USER_ID],
   );
   await client.query(
@@ -421,6 +441,74 @@ describe("the complete path: request → auth → processing → database → ac
     const logs = await rows("webhook_logs");
     expect(logs.filter((l) => l.event_ref === `upgrade:${ACCOUNT}:Completed`)).toHaveLength(1);
     expect(await rows("webhook_queue")).toHaveLength(1);
+  });
+});
+
+// ═════════════════════════════════════════════════════════════════════════════
+// The compliance re-rating, which had no coverage because its mock was inert
+// ═════════════════════════════════════════════════════════════════════════════
+
+/**
+ * An approved upgrade must re-derive the customer's risk rating.
+ *
+ * `applyAccountUpgrade` explains why in its own comment: "without this a freshly upgraded customer
+ * keeps the MEDIUM rating that 'no NIN and below Tier 2' gave them, which feeds the fraud engine's
+ * RISK_RATING_HIGH signal." So a customer 9PSB has just verified would go on being treated as elevated
+ * risk by the fraud engine, on the strength of a fact that stopped being true.
+ *
+ * Untested until now, because the mock meant to stub this named a module that does not exist. The
+ * function therefore ran for real against a table with no `risk_rating` column, failed, swallowed its
+ * own error, and logged once per upgrade. Nothing asserted the outcome either way.
+ */
+describe("the upgrade re-rates the customer's risk", () => {
+  it("moves an approved customer from MEDIUM to LOW", async () => {
+    expect((await userRow()).risk_rating).toBe("MEDIUM");
+
+    await deliver({ accountNumber: ACCOUNT, status: "Completed", message: "Account upgraded to tierX" });
+    await settle();
+
+    /*
+     * LOW because the upgrade set BOTH inputs the calculator cares about: `nin_verified` true and
+     * `kyc_tier` 2. Either one alone would leave it at MEDIUM, so this also pins that the upgrade
+     * writes both before re-rating rather than after.
+     */
+    const u = await userRow();
+    expect(u.nin_verified).toBe(true);
+    expect(u.kyc_tier).toBe(2);
+    expect(u.risk_rating).toBe("LOW");
+  });
+
+  it("leaves a declined customer's rating alone", async () => {
+    /*
+     * The re-rating sits inside `if (approved)`. A decline changes none of the calculator's inputs, so
+     * running it would be harmless — but not running it is the honest shape, and a decline that
+     * silently improved somebody's risk rating would be worse than harmless.
+     */
+    stub.statusResponse = {
+      status: "SUCCESS",
+      message: "Status request successful",
+      data: { message: "Declined", status: "Successful" },
+    };
+    await deliver({ accountNumber: ACCOUNT, status: "Declined", message: "Blurred document" });
+    await settle();
+
+    expect((await userRow()).risk_rating).toBe("MEDIUM");
+  });
+
+  it("never lifts a BLOCKED customer, however good their new tier is", async () => {
+    /*
+     * The one rule in `applyComplianceRisk` that protects the platform rather than the customer:
+     * "never auto-downgrade a blocked user". A blocked account passing tier 2 must stay blocked, or a
+     * fraudster's route back in is to complete their KYC.
+     */
+    await client.query(`UPDATE users SET risk_rating = 'BLOCKED' WHERE id = $1`, [USER_ID]);
+
+    await deliver({ accountNumber: ACCOUNT, status: "Completed", message: "Account upgraded to tierX" });
+    await settle();
+
+    const u = await userRow();
+    expect(u.kyc_tier).toBe(2); // the tier is still granted — they earned it
+    expect(u.risk_rating).toBe("BLOCKED"); // but the block is not lifted by it
   });
 });
 
