@@ -231,10 +231,12 @@ describe("categorise agrees with the inline predicates it replaced", () => {
      * list — they no longer classify as the inline predicates did, and that divergence is
      * asserted on purpose in "diverges from the inline predicates for refunds" below.
      *
-     * `reversal` remains, because it is still `in`.
+     * `reversal` has now JOINED them. It used to classify as `in`, matching the inline predicate,
+     * and that was recorded as a known inaccuracy: a card-funding reversal reverses an `internal`
+     * movement and a 9PSB payout reversal reverses a debit that never settled, so in neither case is
+     * the credit income. It is now `refund`, so it diverges from `inlineIsCredit` exactly as the
+     * other two do.
      */
-    { type: "reversal", direction: "CREDIT" },
-
     { type: "card_funding", direction: "DEBIT" },
     { type: "card_withdrawal", direction: "CREDIT" },
     { type: "vault_deposit", direction: "DEBIT" },
@@ -267,7 +269,7 @@ describe("categorise agrees with the inline predicates it replaced", () => {
      * check entirely would have been the easy way to make this test pass and would have left a
      * hole exactly where the last mapping bug lived.
      */
-    const DIVERGENT_BY_DESIGN = ["bill_refund", "card_issuance_refund"];
+    const DIVERGENT_BY_DESIGN = ["bill_refund", "card_issuance_refund", "reversal"];
     const covered = new Set([...rows.map((r) => r.type), ...DIVERGENT_BY_DESIGN]);
     expect(mapped.filter((t) => !covered.has(t))).toEqual([]);
   });
@@ -310,6 +312,18 @@ describe("categorise agrees with the inline predicates it replaced", () => {
     expect(categorise(billRefund).flow).toBe("refund");
     // Nothing to subtract from: the failed bill's debit is already excluded as `refunded`.
     expect(categorise(billRefund).offsets).toBeFalsy();
+
+    /*
+     * `reversal` is the third, and the most recent to move. It classified as `in` for as long as it
+     * was impossible to say from the code whether the debit it reverses stays settled. That is now
+     * settled for both writers — a card-funding reversal reverses an `internal` movement, and a
+     * 9PSB payout reversal reverses a debit that is `failed` or `pending` — so in neither case is
+     * there income, and in neither case is there a category to subtract from.
+     */
+    const reversal = { type: "reversal", direction: "CREDIT", amount: "2000.00" };
+    expect(inlineIsCredit(reversal)).toBe(true);
+    expect(categorise(reversal).flow).toBe("refund");
+    expect(categorise(reversal).offsets).toBeFalsy();
   });
 });
 

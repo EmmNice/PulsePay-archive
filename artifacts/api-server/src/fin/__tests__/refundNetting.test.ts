@@ -49,16 +49,45 @@ describe("refund classification", () => {
     expect(cat.offsets).toBeFalsy();
   });
 
-  it("leaves a generic reversal as income, which is a known and deliberate gap", () => {
+  it("no longer counts a generic reversal as income", () => {
     /*
-     * Two different paths write `reversal` and I could not establish from the code whether the
-     * original wallet debit survives as `completed` in either. Guessing would make Net change
-     * wrong by the reversal amount, which is worse than the present overstatement of Money in.
+     * This test used to pin the opposite, and said so: "leaves a generic reversal as income, which
+     * is a known and deliberate gap … pinned so that moving it is a deliberate act with this test
+     * as the prompt". This is that deliberate act.
      *
-     * Pinned so that moving it is a deliberate act with this test as the prompt, rather than
-     * something that drifts.
+     * The blocker was that two paths write `reversal` and it could not be established FROM THE CODE
+     * whether the original debit survives as `completed`. It has now been established for both, and
+     * they agree:
+     *
+     *   · a card-funding reversal reverses `card_funding`, which is `flow: "internal"` — so it was
+     *     never in either total and there is nothing for the reversal to be
+     *   · a 9PSB payout reversal happens because the payout did not, and those debits are `failed`
+     *     or `pending`, which `isSettled` already excludes
+     *
+     * Live examples of each, from the wallet this was found on: "Refund — card funding failed at
+     * issuer" and "Refund — bank transfer not processed by 9PSB (wallet_requery: responseCode 43,
+     * transaction not found)". Neither is income by any reading.
+     *
+     * It was costing ₦8,608 of one customer's ₦38,708 reported September income — 22% of it was
+     * their own money coming back from payments that failed.
      */
-    expect(categorise(tx("reversal")).flow).toBe("in");
+    const cat = categorise(tx("reversal"));
+    expect(cat.flow).toBe("refund");
+    // Nothing to subtract from: the charge it reverses was never counted. Same shape as bill_refund.
+    expect(cat.offsets).toBeFalsy();
+  });
+
+  it("keeps a reversal out of BOTH totals, not just out of income", () => {
+    /*
+     * The failure mode worth guarding against is a half-fix: moving it off income but letting it
+     * subtract from spending, which would understate what the customer spent by the same amount it
+     * used to overstate what they received.
+     */
+    const totals = netMoneyFlow([tx("reversal"), tx("credit")]);
+    // The helper's rows are ₦2,000 each, so the genuine credit and only that.
+    expect(totals.moneyIn).toBe(2000);
+    expect(totals.moneyOut).toBe(0);
+    expect(totals.excluded.refunds).toBe(1);
   });
 
   it("still treats real income as income", () => {
