@@ -492,6 +492,7 @@ import {
   balanceCapForWallet,
   premiumVipGrantFrom,
   effectiveLimitsPayload,
+  ACCOUNT_UPGRADE_LABEL,
   formatLimit,
   limitsFor,
   normalizeAccountType,
@@ -9972,8 +9973,11 @@ export async function registerRoutes(
       const [user] = await db
         .select({
           kycTier: users.kycTier,
+          accountType: users.accountType,
           premiumVipGrantedAt: users.premiumVipGrantedAt,
           premiumVipDailyNgn: users.premiumVipDailyNgn,
+          premiumVipPerTxnNgn: users.premiumVipPerTxnNgn,
+          premiumVipBalanceUncapped: users.premiumVipBalanceUncapped,
         })
         .from(users)
         .where(eq(users.id, userId));
@@ -9982,21 +9986,74 @@ export async function registerRoutes(
       const tier = user.kycTier ?? 0;
       const latest = await latestRequestFor(userId);
 
+      /*
+       * ── "GRANTED" MEANS IN EFFECT, NOT STAMPED ───────────────────────────────
+       *
+       * This answered `granted: !!user.premiumVipGrantedAt` — the stamp alone, with no tier gate —
+       * and reported the STORED `premium_vip_daily_ngn` as the customer's limit.
+       *
+       * `applyPremiumVip` refuses a grant unless the account is Tier 3, deliberately and with its
+       * reasoning written down: "it must not survive the customer's tier being reduced … gating on
+       * the tier at read time means a demotion is effective immediately and needs no second write to
+       * clean up."
+       *
+       * So a customer demoted from Tier 3 to Tier 2 while holding a grant had their limits correctly
+       * reduced on the money path, and this screen went on telling them "Your account is Ultimate.
+       * Your daily transfer limit is ₦5,000,000.00 and there is no maximum balance on your wallet."
+       * Reported by exactly that customer. The screen promised a ceiling the next transfer would
+       * refuse — the worst direction for a limits figure, because they would find out by being
+       * blocked mid-payment.
+       *
+       * The endpoint's own docblock above anticipated the tier moving. It then answered the grant
+       * question without consulting it.
+       *
+       * Asked through `effectiveLimitsPayload` now, which is `limitsFor`, which is what the money
+       * path uses — so this cannot disagree with enforcement again by construction rather than by
+       * both sides remembering the same rule. `label === ACCOUNT_UPGRADE_LABEL` is the single honest
+       * test of "is the grant in effect", because that label is produced only when it is.
+       */
+      const effective = effectiveLimitsPayload(user);
+      const grantStamped = !!user.premiumVipGrantedAt;
+      const grantInEffect = grantStamped && effective.label === ACCOUNT_UPGRADE_LABEL;
+      const grantDormant = grantStamped && !grantInEffect;
+
       res.json({
-        eligible: tier >= MIN_TIER_FOR_UPGRADE,
+        eligible: tier >= MIN_TIER_FOR_UPGRADE && !grantInEffect,
         kycTier: tier,
         minTier: MIN_TIER_FOR_UPGRADE,
         /*
-         * The exact sentence the brief specifies, served from the server so the app and the
-         * API cannot drift on the one message a blocked customer reads.
+         * The sentence a blocked customer reads, served from the server so the app and the API cannot
+         * drift on it.
+         *
+         * A dormant grant gets its own wording rather than the generic tier message. "You must
+         * complete Tier 3 verification" is true but reads as though they never had the upgrade, when
+         * in fact it is approved and waiting — and they would reasonably ask why they are being told
+         * to apply for something they already hold.
          */
         ineligibleReason:
-          tier >= MIN_TIER_FOR_UPGRADE
-            ? null
-            : "You must complete Tier 3 verification before requesting a high-volume limit upgrade.",
-        granted: !!user.premiumVipGrantedAt,
+          grantDormant
+            ? `Your ${ACCOUNT_UPGRADE_LABEL} limits are paused because this account is currently Tier ${tier}.` +
+              ` They resume automatically once Tier 3 verification is complete — you do not need to apply again.`
+            : tier >= MIN_TIER_FOR_UPGRADE
+              ? null
+              : "You must complete Tier 3 verification before requesting a high-volume limit upgrade.",
+        granted: grantInEffect,
+        /*
+         * Stamped but not in effect, reported separately so an operator reading this response can
+         * tell "never approved" from "approved and dormant". The two need different actions.
+         */
+        grantDormant,
         grantedAt: user.premiumVipGrantedAt,
-        grantedDailyNgn: user.premiumVipDailyNgn ? Number(user.premiumVipDailyNgn) : null,
+        /*
+         * The EFFECTIVE daily limit, never the stored grant column. This is the figure the screen
+         * prints, so it has to be the figure the money path will honour.
+         */
+        grantedDailyNgn: grantInEffect ? effective.daily : null,
+        /*
+         * The whole effective block, so a screen showing limits at all shows the enforced ones. Same
+         * payload `GET /api/auth/user` returns, from the same function.
+         */
+        effectiveLimits: effective,
         request: latest
           ? {
               id: latest.id,

@@ -32,10 +32,12 @@ import { join } from "node:path";
 process.env.DATABASE_URL ??= "postgres://unused:unused@127.0.0.1:5432/unused";
 
 const {
+  ACCOUNT_UPGRADE_LABEL,
   BUSINESS_LIMITS,
   MIN_TIER_FOR_UPGRADE,
   PREMIUM_VIP_GRANT,
   PREMIUM_VIP_LABEL,
+  effectiveLimitsPayload,
   REGULATORY_TIER_CEILINGS,
   TIER_LIMITS,
   TIER_VELOCITY,
@@ -303,5 +305,109 @@ describe("the override is applied in BOTH places a limit is checked", () => {
     );
     expect(premiumVipVelocity(TIER_VELOCITY[3], { dailyNgn: 10 })).toBe(TIER_VELOCITY[3]);
     expect(premiumVipVelocity(TIER_VELOCITY[3], null)).toBe(TIER_VELOCITY[3]);
+  });
+});
+
+
+/**
+ * The limit-upgrade screen must not promise a ceiling the money path will refuse.
+ *
+ * ## What was reported
+ *
+ * A customer reconciled from Tier 3 down to Tier 2 — to match what 9PSB actually holds — opened
+ * Services → Request limit upgrade and read:
+ *
+ *     Your account is Ultimate
+ *     Your daily transfer limit is ₦5,000,000.00 and there is no maximum balance on your wallet.
+ *
+ * Their enforced limit was Tier 2. `applyPremiumVip` had done exactly what it says it does — refused
+ * the grant because the account is no longer Tier 3, so that "a demotion is effective immediately" —
+ * while `GET /api/limit-upgrade/eligibility` answered `granted: !!premium_vip_granted_at` and reported
+ * the STORED grant column as the customer's limit. Two answers to one question, and the customer was
+ * shown the wrong one.
+ *
+ * The direction is what makes it serious. A screen understating a limit is an annoyance; a screen
+ * OVERstating it means the customer finds out by being blocked partway through a payment they had
+ * every reason to believe would go through.
+ *
+ * ## What is asserted
+ *
+ * That the endpoint asks the money path's own question rather than keeping a second rule. The grant
+ * arithmetic itself is covered above; these are about the two never disagreeing again.
+ */
+describe("the limit-upgrade screen agrees with the money path", () => {
+  /*
+   * Comments stripped, the same way `bill-purchase-truthful-status.test.ts` does it. The docblock at
+   * the fix QUOTES the expression that shipped the bug — which is the point of it — so a negative
+   * assertion against the raw file matches the explanation of the defect rather than the defect.
+   * Caught by this test failing on its own comment.
+   */
+  const routes = readFileSync(join(__dirname, "..", "routes", "routes.ts"), "utf8")
+    .replace(/\/\*[\s\S]*?\*\//g, " ")
+    .replace(/^[ \t]*\/\/.*$/gm, " ");
+
+  /** The reported customer exactly: a full grant on a Tier 2 account. */
+  const demotedWithGrant = {
+    kycTier: 2,
+    accountType: "INDIVIDUAL",
+    premiumVipDailyNgn: "5000000.00",
+    premiumVipPerTxnNgn: "5000000.00",
+    premiumVipBalanceUncapped: true,
+  };
+
+  it("does not call a demoted customer Ultimate", () => {
+    const effective = effectiveLimitsPayload(demotedWithGrant);
+    expect(effective.label).not.toBe(ACCOUNT_UPGRADE_LABEL);
+    expect(effective.daily).toBe(TIER_LIMITS[2].daily);
+    // And the uncapped balance goes with it — that was the other half of the sentence on screen.
+    expect(effective.balanceCap).not.toBeNull();
+  });
+
+  it("still calls the same customer Ultimate once they are Tier 3 again", () => {
+    /*
+     * The grant is dormant, not destroyed. Nothing is rewritten on demotion — the gate is on read —
+     * so restoring the tier restores the entitlement with no second write, which is the property the
+     * read-time gate exists to give.
+     */
+    const effective = effectiveLimitsPayload({ ...demotedWithGrant, kycTier: 3 });
+    expect(effective.label).toBe(ACCOUNT_UPGRADE_LABEL);
+    expect(effective.daily).toBe(5_000_000);
+    expect(effective.balanceCap).toBeNull();
+  });
+
+  it("derives `granted` from the effective label, not from the stored stamp", () => {
+    /*
+     * A source assertion, because the derivation is inline in the route handler. The exact expression
+     * that shipped the wrong figure is named so it cannot come back unnoticed.
+     */
+    expect(routes).toMatch(
+      /grantInEffect\s*=\s*grantStamped\s*&&\s*effective\.label\s*===\s*ACCOUNT_UPGRADE_LABEL/,
+    );
+    expect(routes).not.toMatch(/granted:\s*!!user\.premiumVipGrantedAt/);
+  });
+
+  it("reports the EFFECTIVE daily limit, never the stored grant column", () => {
+    // `grantedDailyNgn` is the number printed on the screen, so it has to be the enforced one.
+    expect(routes).toMatch(/grantedDailyNgn:\s*grantInEffect\s*\?\s*effective\.daily\s*:\s*null/);
+    expect(routes).not.toMatch(
+      /grantedDailyNgn:\s*user\.premiumVipDailyNgn\s*\?\s*Number\(user\.premiumVipDailyNgn\)/,
+    );
+  });
+
+  it("tells a dormant-grant customer that it is paused, not that they must apply", () => {
+    /*
+     * "You must complete Tier 3 verification before requesting a high-volume limit upgrade" is true
+     * and reads as though they never had the upgrade. Theirs is approved and waiting, and being told
+     * to apply for something already held is its own kind of wrong answer.
+     */
+    expect(routes).toContain("grantDormant");
+    expect(routes).toMatch(/limits are paused because this account is currently Tier/);
+    expect(routes).toMatch(/resume automatically once Tier 3 verification is complete/);
+  });
+
+  it("does not offer the application form to somebody whose grant is already in effect", () => {
+    // `eligible` gained the `!grantInEffect` term; without it a granted customer is shown a form
+    // that `submitLimitUpgradeRequest` would refuse with ALREADY_GRANTED.
+    expect(routes).toMatch(/eligible:\s*tier\s*>=\s*MIN_TIER_FOR_UPGRADE\s*&&\s*!grantInEffect/);
   });
 });
