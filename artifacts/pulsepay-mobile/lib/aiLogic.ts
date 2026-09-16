@@ -123,6 +123,14 @@ export interface MoneySummaryData {
     direction: 'up' | 'down' | 'same' | string;
     /** True only when a prior period with spending existed to compare against. */
     hasPrevious?: boolean;
+    /**
+     * Whether a percentage is worth rendering at all.
+     *
+     * Distinct from `hasPrevious`: a baseline can exist and still be far too small to carry a ratio,
+     * which is how "↑ 3333%" reached a customer's home screen. Optional so an older payload without
+     * it behaves exactly as before.
+     */
+    comparable?: boolean;
   };
 }
 
@@ -336,6 +344,21 @@ export function trendPresentation(comparison: MoneySummaryData['periodComparison
    * is the safe, non-alarming reading.
    */
   if (!comparison || comparison.hasPrevious === false) {
+    return { label: 'New', tone: 'muted' };
+  }
+  /*
+   * A prior period existed but is too small to carry a percentage.
+   *
+   * This card showed "↑ 3333%" to a real customer: ₦1,000 spent last month against ₦34,328.50 this
+   * month. Arithmetically right, and useless — nobody reads 3333% and learns anything except that
+   * the screen looks broken, directly above their balance. The server now declares the comparison
+   * incomparable rather than rendering the ratio, and both absolute figures are in the payload for a
+   * screen that wants to say "₦1,000 then, ₦34,328.50 now".
+   *
+   * Muted rather than a warning tone: there is nothing here to alarm anyone about, which was the
+   * other half of what that 3333% got wrong.
+   */
+  if (comparison.comparable === false || comparison.direction === 'incomparable') {
     return { label: 'New', tone: 'muted' };
   }
   if (comparison.direction === 'same' || comparison.changePercent === 0) {
