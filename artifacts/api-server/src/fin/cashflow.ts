@@ -26,7 +26,12 @@
  * underneath it, which is the failure mode that matters most in this file.
  */
 
-import { categorise, type CategorisableTransaction } from "./categorise.js";
+import {
+  categorise,
+  isSettled,
+  netMoneyFlow,
+  type CategorisableTransaction,
+} from "./categorise.js";
 import { type Commitment, committedTotal } from "./recurring.js";
 
 const DAY_MS = 86_400_000;
@@ -104,15 +109,43 @@ export function dailyRunRate(
   const from = new Date(now.getTime() - windowDays * DAY_MS);
   const spends: Array<{ at: Date; amount: number }> = [];
 
+  /*
+   * ── A REFUNDED CHARGE IS NOT A DAY'S SPENDING ────────────────────────────────
+   *
+   * This loop selected on `cat.flow === "out"` alone, with no status filter, so every declined
+   * bill counted at full value towards the rate — and the rate is what the month-end projection
+   * shown to the customer is built from.
+   *
+   * On the real customer this was found on, September carried ₦81,703 of `refunded` debits
+   * against ₦34,328.50 of spending that actually stayed out. Their projected month-end balance
+   * was therefore built on roughly three times the money they had spent.
+   *
+   * The direction is the merciful one — an over-stated rate under-states the projection, and
+   * cashflow.ts's own docblock says an over-optimistic projection is the dangerous direction. It
+   * is still wrong, and wrong in a way the customer cannot see or argue with.
+   *
+   * `refundsInWindow` handles the other half: a refund whose original debit STAYS settled
+   * (`card_issuance_refund` against a `card_issuance_fee`) has to come back off the total, or the
+   * fee is counted as spending it never was. Subtracted from the total rather than from a
+   * particular day, because a refund lands whenever the provider gets round to it and attributing
+   * it to its charge's date would be a guess.
+   */
+  let refundsInWindow = 0;
   for (const tx of txs) {
+    if (!isSettled(tx)) continue;
     const cat = categorise(tx);
-    if (cat.flow !== "out") continue;
     const raw = tx.createdAt;
     const at = raw instanceof Date ? raw : new Date(String(raw ?? ""));
     if (Number.isNaN(at.getTime())) continue;
     if (at < from || at > now) continue;
     const amount = Math.abs(Number(tx.amount) || 0);
     if (amount === 0) continue;
+
+    if (cat.flow === "refund" && cat.offsets) {
+      refundsInWindow += amount;
+      continue;
+    }
+    if (cat.flow !== "out") continue;
     spends.push({ at, amount });
   }
 
@@ -132,7 +165,12 @@ export function dailyRunRate(
     1,
     Math.round((now.getTime() - earliest.getTime()) / DAY_MS),
   );
-  const total = spends.reduce((s, x) => s + x.amount, 0);
+  /*
+   * Never below zero. A window can legitimately hold more refund than charge — a fee levied on
+   * the 28th and refunded on the 2nd — and a negative run rate would project a balance that grows
+   * because the customer is spending.
+   */
+  const total = Math.max(0, spends.reduce((s, x) => s + x.amount, 0) - refundsInWindow);
 
   if (daysObserved < MIN_RUN_RATE_DAYS) {
     return {
@@ -152,8 +190,31 @@ export function dailyRunRate(
   const outlierAbove = medianAmount * 4;
 
   const everyday = spends.filter((s) => s.amount < outlierAbove);
-  const everydayTotal = everyday.reduce((sum, s) => sum + s.amount, 0);
-  const oneOffTotal = total - everydayTotal;
+  /*
+   * Both trimmed figures are capped at the net total, and that is not cosmetic.
+   *
+   * `total` is now net of offsetting refunds while these two are sums over gross rows, so without
+   * the cap a customer whose fees were refunded could see an "ordinary day" larger than everything
+   * they spent, and a negative one-off total. Capping keeps the parts inside the whole.
+   */
+  const everydayTotal = Math.min(total, everyday.reduce((sum, s) => sum + s.amount, 0));
+  const oneOffTotal = Math.max(0, total - everydayTotal);
+
+  /*
+   * Nothing left once refunds are taken off. Every charge in the window came back, so there is no
+   * rate to report and certainly none to project a balance from. `no-spending` is the honest
+   * reason: the customer did not, on net, spend anything.
+   */
+  if (total === 0) {
+    return {
+      perDay: null,
+      everydayPerDay: null,
+      daysObserved,
+      basis: 0,
+      oneOffTotal: 0,
+      unavailableReason: "no-spending",
+    };
+  }
 
   return {
     perDay: total / daysObserved,
@@ -209,15 +270,37 @@ export function buildCashFlow(params: {
   const now = params.now ?? new Date();
   const balance = Number(params.balance) || 0;
 
-  let moneyIn = 0;
-  let moneyOut = 0;
-  for (const tx of params.transactions) {
-    const cat = categorise(tx);
-    const amount = Math.abs(Number(tx.amount) || 0);
-    if (amount === 0) continue;
-    if (cat.flow === "in") moneyIn += amount;
-    else if (cat.flow === "out") moneyOut += amount;
-  }
+  /*
+   * ── THE SHARED RULE, NOT A LOCAL COPY OF IT ──────────────────────────────────
+   *
+   * This was its own loop:
+   *
+   *     if (cat.flow === "in")  moneyIn  += amount;
+   *     else if (cat.flow === "out") moneyOut += amount;
+   *
+   * which is the arithmetic every other total in this codebase was deliberately migrated OFF.
+   * `netMoneyFlow` is documented as "the one function both a route and Fin call", and
+   * `buildPeriodTotals` records that its own copy of this loop "had its own copy of the totals
+   * arithmetic — including the same refund defect". This loop was the last copy, and it was
+   * missed.
+   *
+   * Two things it got wrong, both proven against a real customer's September:
+   *
+   *   · NO STATUS FILTER. A declined bill keeps its debit row at full value, flipped to
+   *     `refunded`. Feeding 186 real rows through the old loop reported ₦123,031.50 of spending
+   *     where the netted rule reports ₦34,328.50 — ₦81,703 of it charges that were refunded and
+   *     ₦2,960 that outright failed. It survived only because every caller happened to pre-filter;
+   *     one that forgot would have reported nearly four times the customer's real spending.
+   *   · NO REFUND OFFSETTING. `card_issuance_refund` cancels a fee whose debit stays `completed`,
+   *     so the pair has to net to zero. The old loop ignored `refund` flows entirely and left the
+   *     fee standing.
+   *
+   * Fixing it here rather than at the callers is the point: the defect was that this arithmetic
+   * existed twice, so a second correct copy would be the same mistake again.
+   */
+  const totals = netMoneyFlow(params.transactions);
+  const moneyIn = totals.moneyIn;
+  const moneyOut = totals.moneyOut;
 
   const daysLeft = daysLeftInMonth(now);
   const runRate = dailyRunRate(params.transactions, now);

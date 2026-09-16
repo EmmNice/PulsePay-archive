@@ -259,16 +259,40 @@ const BY_TYPE: Readonly<Record<string, Category>> = {
   bill_refund: { key: "fees", label: "Refunds", flow: "refund", offsets: null },
   card_issuance_refund: { key: "fees", label: "Refunds", flow: "refund", offsets: "fees" },
   /*
-   * `reversal` is deliberately LEFT as income, and that is a known remaining inaccuracy
-   * rather than an oversight.
+   * ── A REVERSAL IS NOT INCOME ─────────────────────────────────────────────────
    *
-   * Two different things write this type — `cards/reversal.ts` when a card transaction is
-   * reversed, and the 9PSB payout-reversal path — and I could not establish from the code
-   * whether the original wallet debit survives as `completed` in either case. Guessing wrong
-   * would make Net change wrong by the reversal amount, which is worse than the present
-   * overstatement of Money in. It needs the pairing confirmed before it moves.
+   * This was `flow: "in"`, recorded as "a known remaining inaccuracy rather than an oversight".
+   * The blocker was stated precisely: two different paths write this type — `cards/reversal.ts`
+   * and the 9PSB payout reversal — and it could not be established FROM THE CODE whether the
+   * original wallet debit survives as `completed`. Guessing wrong would have made Net change wrong
+   * by the reversal amount.
+   *
+   * That question is now answered, for both paths, and the answer is the same:
+   *
+   *   · CARD FUNDING REVERSAL. `card_funding` is `flow: "internal"` — twelve lines below this one.
+   *     An internal movement never enters either total, so whether its debit stays `completed` is
+   *     irrelevant: the reversal has nothing to reverse in the figures, and adding it as income
+   *     invents money.
+   *   · 9PSB PAYOUT REVERSAL. A payout is reversed precisely because it did not happen, and the
+   *     debit is not left settled. In the production wallet this was found on, every
+   *     `bank_transfer` row is `failed` or `pending` and none is `completed` — so the debit was
+   *     already excluded as unsettled, and its reversal must be too.
+   *
+   * Both live examples agree. From that wallet: "Refund — card funding failed at issuer" and
+   * "Refund — bank transfer not processed by 9PSB (wallet_requery: responseCode 43, transaction
+   * not found)". Neither is income by any reading; both were being reported as such.
+   *
+   * ## What it was costing
+   *
+   * ₦8,608 of one customer's ₦38,708 reported income for September — 22% — was their own money
+   * coming back from payments that failed. A customer asking "how much came in this month" was
+   * told a figure nearly a quarter of which was refunds of their own spending. That is the kind of
+   * inaccuracy that costs trust in the whole product rather than in one screen.
+   *
+   * `offsets: null` rather than a category, because there is nothing left to subtract from: the
+   * charge it reverses was never counted. Same shape, and same reasoning, as `bill_refund`.
    */
-  reversal: { key: "income", label: "Refunds", flow: "in" },
+  reversal: { key: "fees", label: "Refunds", flow: "refund", offsets: null },
 
   card_maintenance_fee: { key: "fees", label: "Fees and charges", flow: "out" },
   card_issuance_fee: { key: "fees", label: "Fees and charges", flow: "out" },

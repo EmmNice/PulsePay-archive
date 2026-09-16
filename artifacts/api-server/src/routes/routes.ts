@@ -909,6 +909,39 @@ const KYC_MAY_BE_SIMULATED = testModeAllowed;
  * delivery. They answer different questions and collapsing them would lose the
  * distinction the client needs to decide what to show.
  */
+/**
+ * The status a refunded bill answers with.
+ *
+ * ## Why not 502, which is what this was
+ *
+ * 502 is the semantically correct code — an upstream provider failed — and it was unusable, for a
+ * reason that has nothing to do with semantics: the CDN in front of this service replaces an origin
+ * 5xx body with its own error page. Driving a real refund through the deployed system returns
+ *
+ *     error code: 502
+ *
+ * to the client, in place of `{"message":"Electricity payment could not be completed. You have been
+ * refunded.","refunded":true}`. So on the one outcome where the customer most needs a sentence
+ * explaining that their money is back, they got a raw gateway error and every reason to think the
+ * platform had eaten ₦900.
+ *
+ * ## Why 409
+ *
+ * Any 4xx reaches the client intact, and the clients already render `body.message` for any non-2xx —
+ * `errorFrom(status, body)` in the mobile api layer — so the message arrives with no client change.
+ * It stays non-2xx deliberately: a 2xx here would let a client that reads only the status line
+ * celebrate a payment that did not happen, which is the defect `bill-purchase-truthful-status`
+ * exists to prevent.
+ *
+ * 4xx also carries the right retry semantics for this outcome. A 5xx invites a client or proxy to
+ * retry, and this request must never be retried: the money has already been returned.
+ *
+ * 409 rather than 424 for compatibility. `424 Failed Dependency` describes the situation more
+ * exactly, and it is obscure enough that intermediaries and HTTP clients handle it inconsistently.
+ * The choice here is driven by what survives the network, which is the same lesson as the 502.
+ */
+const REFUNDED_BILL_STATUS = 409;
+
 async function billPurchaseResponse(
   transactionId: number,
   providerStatus: "delivered" | "pending",
@@ -2007,7 +2040,7 @@ export async function registerRoutes(
         userId,
       });
       if (delivery.status === "refunded") {
-        { res.status(502).json({ message: delivery.message || "We could not complete this airtime purchase. Your wallet has been refunded.", refunded: true }); return; }
+        { res.status(REFUNDED_BILL_STATUS).json({ message: delivery.message || "We could not complete this airtime purchase. Your wallet has been refunded.", refunded: true }); return; }
       }
       // Not refunded → money committed. Record commission (the discount margin) + notify.
       const airtimeCommission = koboToNumber(airtimeCommissionKobo);
@@ -2364,7 +2397,7 @@ export async function registerRoutes(
         userId,
       });
       if (delivery.status === "refunded") {
-        { res.status(502).json({ message: delivery.message || "We could not complete this data purchase. Your wallet has been refunded.", refunded: true }); return; }
+        { res.status(REFUNDED_BILL_STATUS).json({ message: delivery.message || "We could not complete this data purchase. Your wallet has been refunded.", refunded: true }); return; }
       }
       // Not refunded → money committed. Record commission margin if configured.
       const dataCommission = koboToNumber(dataCommissionKobo);
@@ -2455,7 +2488,7 @@ export async function registerRoutes(
         userId,
       });
       if (delivery.status === "refunded") {
-        { res.status(502).json({ message: delivery.message || "Electricity payment could not be completed. You have been refunded.", refunded: true }); return; }
+        { res.status(REFUNDED_BILL_STATUS).json({ message: delivery.message || "Electricity payment could not be completed. You have been refunded.", refunded: true }); return; }
       }
       if (elecConvFee > 0) {
         await storage.recordRevenue("vas_convenience_fee", elecConvFee, String(transaction.id), `Electricity convenience fee (₦${elecConvFee}) included; base ₦${amount} for user ${userId}`);
@@ -4623,7 +4656,7 @@ export async function registerRoutes(
         userId,
       });
       if (delivery.status === "refunded") {
-        { res.status(502).json({ message: delivery.message || "Cable TV payment could not be completed. You have been refunded.", refunded: true }); return; }
+        { res.status(REFUNDED_BILL_STATUS).json({ message: delivery.message || "Cable TV payment could not be completed. You have been refunded.", refunded: true }); return; }
       }
       if (cableConvFee > 0) {
         await storage.recordRevenue("vas_convenience_fee", cableConvFee, String(transaction.id), `Cable convenience fee (₦${cableConvFee}) included; base ₦${amount} for user ${userId}`);
@@ -23603,10 +23636,39 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
        */
       const previousPeriodOut = netMoneyFlow(prevTxs).moneyOut;
 
-      const changePercent = previousPeriodOut > 0
+      /*
+       * ── A PERCENTAGE NEEDS A BASELINE THAT MEANS SOMETHING ───────────────────
+       *
+       * A customer's card read "VS LAST MO. ↑ 3333%". The arithmetic was right: they spent ₦1,000
+       * in August and ₦34,328.50 in September. It is also not information. Nobody reads 3333% and
+       * learns anything except that something looks broken, and on a financial product a figure
+       * that looks broken is worse than no figure — this one sat directly above the balance.
+       *
+       * The instability is in the denominator, not the data. Once the previous period is a small
+       * fraction of this one, the ratio is dominated by how small it was, and the informative
+       * sentence is the absolute one: "₦1,000 last month, ₦34,328.50 this month". So a percentage is
+       * reported only while the baseline is at least a tenth of the current figure — a rise of up to
+       * ten times — and beyond that the comparison is declared incomparable rather than dressed up.
+       *
+       * `incomparable` is a new direction rather than a reuse of `hasPrevious: false`, because there
+       * WAS a previous period and saying otherwise would be a different inaccuracy. Older clients
+       * fall through their direction checks to the muted "New" fallback, which is the safe reading;
+       * `previousMoneyOut` is exposed so any client can state the two figures instead.
+       */
+      const MIN_BASELINE_SHARE = 0.1;
+      const comparable =
+        previousPeriodOut > 0 && previousPeriodOut >= moneyOut * MIN_BASELINE_SHARE;
+
+      const changePercent = comparable
         ? Math.round(((moneyOut - previousPeriodOut) / previousPeriodOut) * 100)
         : 0;
-      const direction = changePercent > 0 ? "up" : changePercent < 0 ? "down" : "same";
+      const direction = !comparable && previousPeriodOut > 0
+        ? "incomparable"
+        : changePercent > 0
+          ? "up"
+          : changePercent < 0
+            ? "down"
+            : "same";
 
       /*
        * Daily average, over the days ELAPSED in the window rather than the days in it.
@@ -23672,6 +23734,13 @@ const adminOtpStore = new Map<string, { code: string; expiresAt: Date; attempts:
           // "spent exactly the same as last period" — both otherwise collapse to
           // changePercent 0 / direction "same", which rendered as a bare "—".
           hasPrevious: previousPeriodOut > 0,
+          /*
+           * Whether a PERCENTAGE is worth showing, which is a different question from whether a
+           * previous period existed. False when the baseline is under a tenth of this period, where
+           * the ratio measures the smallness of last month rather than the size of this one. The
+           * absolute figures are both here, and they are what to render instead.
+           */
+          comparable,
         },
       });
     } catch (e: any) {
