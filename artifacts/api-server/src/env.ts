@@ -417,6 +417,14 @@ export const PROVIDER_URL_FALLBACKS: Record<string, string | null> = {
  */
 export function providerUrlWarnings(env: NodeJS.ProcessEnv = process.env): string[] {
   const warnings: string[] = [];
+  /*
+   * Read once, at the top, because BOTH branches below need it now.
+   *
+   * It used to be computed after the unset branch had already returned, which is what let that branch
+   * answer a question about the wrong deployment. See the note inside it.
+   */
+  const declaredLive = (env.PROVIDER_ENV ?? "").trim().toLowerCase() === "live";
+
   const check = (name: string) => {
     const v = (env[name] ?? "").trim();
 
@@ -427,6 +435,34 @@ export function providerUrlWarnings(env: NodeJS.ProcessEnv = process.env): strin
        * configured", which is precisely how it goes unnoticed.
        */
       const fallback = PROVIDER_URL_FALLBACKS[name];
+
+      /*
+       * ── THE TABLE DESCRIBES THE DEFAULT DECLARATION, AND ONLY THAT ────────────
+       *
+       * `PROVIDER_URL_FALLBACKS` records what an unset variable produces with `PROVIDER_ENV` unset —
+       * its own docblock and `providerUrlDefaults.test.ts` both say so, because that is the question
+       * readiness usually asks. For the variables governed by `PROVIDER_HOSTS` (a non-null entry here)
+       * the effective URL is chosen by the DECLARATION, so under a declared `live` an unset variable
+       * resolves to the LIVE host and this table does not describe the deployment at all.
+       *
+       * Left unfixed, this reported "SWERV_BASE_URL is NOT SET, so the code falls back to
+       * sandbox.swervpay.co — production is talking to a test system" for a live deployment where
+       * unset means `api.swervpay.co`. Two guards then contradicted each other about one question:
+       * `assertProviderUsable` passed the same configuration that this called a sandbox. Found by
+       * `scripts/go-live-dry-run.ts`, which runs both against the same hypothetical environment and so
+       * puts their answers side by side.
+       *
+       * A false alarm in a go-live report is not a small thing. This report was once used — by us — to
+       * conclude the card path was correctly configured; a check that is trusted and wrong is worse
+       * than no check, in whichever direction it is wrong.
+       *
+       * Expressed as "the table does not apply here" rather than by copying the live URLs into this
+       * module, which would be a second copy of the very knowledge the cross-check test exists to stop
+       * drifting — and `env.ts` cannot import `providerEnvironment.ts` to read them, because that
+       * module imports `looksLikeSandboxUrl` from here.
+       */
+      if (declaredLive && fallback) return;
+
       if (fallback && looksLikeSandboxUrl(fallback)) {
         warnings.push(
           `${name} is NOT SET, so the code falls back to ${fallback} — a sandbox host. ` +
@@ -446,7 +482,6 @@ export function providerUrlWarnings(env: NodeJS.ProcessEnv = process.env): strin
      * an operator reading the readiness report is entitled to know which one they have
      * BEFORE they flip the declaration.
      */
-    const declaredLive = (env.PROVIDER_ENV ?? "").trim().toLowerCase() === "live";
     const willRefuse = declaredLive ? " — PROVIDER_ENV=live, so calls are REFUSED" : "";
 
     if (looksLikeSandboxUrl(v)) {

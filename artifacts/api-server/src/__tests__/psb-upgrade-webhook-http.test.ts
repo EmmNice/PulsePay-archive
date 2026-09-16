@@ -74,9 +74,21 @@ vi.mock("../psb-waas", async (importOriginal) => {
   return { ...actual, upgradeStatus: async () => stub.statusResponse };
 });
 
-/* Compliance re-rating and the card KYC sync make outbound calls; neither gates the upgrade. */
+/*
+ * Compliance re-rating and the card KYC sync make outbound calls; neither gates the upgrade.
+ *
+ * Both kycSync entry points are stubbed, not just the enqueue. The approval path also calls
+ * `retryCardKycNow` — an enqueue alone does nothing for a customer who already has a row for this
+ * tier, including one that stopped because the tier had not been reached — and a partial mock would
+ * make that call `undefined(...)`, which `applyAccountUpgrade` catches and logs. The upgrade would
+ * still pass every assertion here while the card sync silently stopped happening.
+ */
 vi.mock("../compliance/risk", () => ({ applyComplianceRisk: async () => {} }));
-vi.mock("../cards/kycSync", () => ({ enqueueCardKycSync: async () => {} }));
+vi.mock("../cards/kycSync", () => ({
+  enqueueCardKycSync: async () => {},
+  retryCardKycNow: async () => {},
+  reviveSkippedCardKycSync: async () => 0,
+}));
 
 const { handleInboundWebhook } = await import("../webhooks/handleInboundWebhook.js");
 const { PsbInboundWebhook } = await import("../webhooks/PsbInboundWebhook.js");
@@ -164,6 +176,32 @@ const DDL = `
     acknowledged_at timestamp,
     acknowledged_by varchar,
     acknowledged_note text
+  );
+  -- The email queue, so the customer notice is asserted against a real row.
+  --
+  -- queueEmail logs and swallows its own INSERT failures by design, so omitting this table would not
+  -- fail anything -- it would just make the approval email quietly not happen, which is the exact
+  -- defect being pinned. campaign_send_id is nullable and must be present for the same reason.
+  CREATE TABLE email_outbox (
+    id serial PRIMARY KEY,
+    dedupe_key text NOT NULL UNIQUE,
+    user_id varchar,
+    to_address text NOT NULL,
+    subject text NOT NULL,
+    html text NOT NULL,
+    text_body text,
+    from_address text,
+    reply_to text,
+    category varchar(48) NOT NULL,
+    status varchar(16) NOT NULL DEFAULT 'pending',
+    attempts integer NOT NULL DEFAULT 0,
+    next_attempt_at timestamp NOT NULL DEFAULT now(),
+    last_error text,
+    provider_message_id text,
+    sent_at timestamp,
+    claimed_at timestamp,
+    campaign_send_id integer,
+    created_at timestamp NOT NULL DEFAULT now()
   );
 `;
 
@@ -262,6 +300,7 @@ beforeEach(async () => {
     TRUNCATE webhook_logs RESTART IDENTITY;
     TRUNCATE webhook_queue RESTART IDENTITY;
     TRUNCATE security_events RESTART IDENTITY;
+    TRUNCATE email_outbox RESTART IDENTITY;
     DELETE FROM virtual_accounts;
     DELETE FROM users;
   `);
@@ -382,6 +421,164 @@ describe("the complete path: request → auth → processing → database → ac
     const logs = await rows("webhook_logs");
     expect(logs.filter((l) => l.event_ref === `upgrade:${ACCOUNT}:Completed`)).toHaveLength(1);
     expect(await rows("webhook_queue")).toHaveLength(1);
+  });
+});
+
+// ═════════════════════════════════════════════════════════════════════════════
+// DEFECT 4 — the customer was never told
+// ═════════════════════════════════════════════════════════════════════════════
+
+/**
+ * "I was upgraded, why didn't I receive an email?" — reported by a customer, and correct.
+ *
+ * The tier-upgrade emails have existed all along and were wired ONLY to the synchronous KYC routes,
+ * the ones where 9PSB decide inside the request. Every upgrade that came back `PENDING` and was later
+ * approved by THIS webhook — or by the hourly reconciler, which applies its outcomes through the same
+ * `applyAccountUpgrade` — therefore completed in silence. The customer's last word on their own
+ * verification was "under review", indefinitely, while their limits had already gone up.
+ *
+ * Production `email_outbox` proved it rather than suggested it: `kyc_submitted` rows existed and there
+ * was no approval category at all.
+ *
+ * Asserted here rather than at the two callers because that is where the fix lives. Hooking the
+ * webhook and the reconciler separately is what let them drift in the first place.
+ */
+describe("the customer is told when an asynchronous upgrade is approved", () => {
+  const outbox = () =>
+    client
+      .query<{ dedupe_key: string; category: string; subject: string; to_address: string; user_id: string; html: string }>(
+        "SELECT dedupe_key, category, subject, to_address, user_id, html FROM email_outbox ORDER BY id",
+      )
+      .then((r) => r.rows);
+
+  it("queues the Tier 2 notice on approval", async () => {
+    await deliver({ accountNumber: ACCOUNT, status: "Completed", message: "Account upgraded to tierX" });
+    await settle();
+
+    const mail = await outbox();
+    expect(mail).toHaveLength(1);
+    expect(mail[0]!.category).toBe("kyc_upgrade_approved");
+    expect(mail[0]!.to_address).toBe("tier2@example.com");
+    expect(mail[0]!.user_id).toBe(USER_ID);
+    expect(mail[0]!.subject).toContain("Tier 2");
+    // Addressed to the customer by name, from the same row the tier was granted on.
+    expect(mail[0]!.html).toContain("Ada");
+  });
+
+  it("sends ONE email across the retries 9PSB send", async () => {
+    /*
+     * The dedupe key is user + granted tier, not a timestamp. 9PSB retry an event up to ten times and
+     * the reconciler can pass over the same customer while a delivery is in flight; the tier
+     * promotion is idempotent through `GREATEST`, and this has to be too, or a customer is
+     * congratulated five times for one upgrade.
+     */
+    const body = { accountNumber: ACCOUNT, status: "Completed", message: "Account upgraded to tierX" };
+    for (let i = 0; i < 5; i += 1) await deliver(body);
+    await settle();
+
+    const mail = await outbox();
+    expect(mail).toHaveLength(1);
+    expect(mail[0]!.dedupe_key).toBe(`kyc-upgrade-approved:${USER_ID}:2`);
+  });
+
+  it("says nothing when the upgrade was declined", async () => {
+    /*
+     * A decline is not a milestone to announce here. The customer is told through the KYC screen and
+     * `kyc_rejection_reason`; queueing a congratulation — or any mail keyed on this event — would be
+     * either wrong or duplicated.
+     */
+    stub.statusResponse = {
+      status: "SUCCESS",
+      message: "Status request successful",
+      data: { message: "Declined", status: "Successful" },
+    };
+    await deliver({ accountNumber: ACCOUNT, status: "Declined", message: "Blurred document" });
+    await settle();
+
+    expect(await outbox()).toHaveLength(0);
+  });
+
+  it("says nothing while 9PSB's own status API still says Pending", async () => {
+    // No tier was granted, so there is nothing to announce. The email must follow the grant, not the delivery.
+    stub.statusResponse = STATUS_PENDING;
+    await deliver({ accountNumber: ACCOUNT, status: "Completed", message: "Account upgraded to tierX" });
+    await settle();
+
+    expect((await userRow()).kyc_tier).toBe(1);
+    expect(await outbox()).toHaveLength(0);
+  });
+
+  it("names Tier 3 when 9PSB grant Tier 3", async () => {
+    /*
+     * `grantedTier` is read from the message rather than assumed to be 2 — 9PSB state the tier they
+     * granted and can grant 3 — so the subject and the dedupe key follow it. A tier-3 customer told
+     * "Tier 2 unlocked" would be a smaller version of the same silence.
+     */
+    await client.query(`UPDATE users SET kyc_tier = 2 WHERE id = $1`, [USER_ID]);
+    await deliver({ accountNumber: ACCOUNT, status: "Completed", message: "Account upgraded to tier3" });
+    await settle();
+
+    const mail = await outbox();
+    expect(mail).toHaveLength(1);
+    expect(mail[0]!.dedupe_key).toBe(`kyc-upgrade-approved:${USER_ID}:3`);
+    expect(mail[0]!.subject).toContain("Tier 3");
+  });
+
+  it("queues nothing, and complains about nothing, for a customer with no email address", async () => {
+    /*
+     * A customer with no address on file is a normal state, not a fault, and the upgrade must proceed
+     * in silence rather than log an error on every one of them.
+     *
+     * ## Honest note on what this does and does not pin
+     *
+     * There are TWO guards on this path — `if (recipient?.email)` at the call site and `queueEmail`'s
+     * own "a missing recipient is refused rather than queued" — and this test cannot distinguish them.
+     * Removing the call-site one is not detectable from here, because the outbox already declines a
+     * recipientless row quietly and returns `{ error: "no recipient" }` without logging.
+     *
+     * Recorded rather than papered over. The call-site guard stays because it also avoids rendering an
+     * email nobody can receive, and because "do not mail a customer we have no address for" belongs
+     * where the decision is, not only inside the queue. What this test pins is the OUTCOME the customer
+     * experiences — tier granted, no mail, no error noise — which is the part that must not change
+     * whichever guard is doing the work.
+     */
+    const errors: string[] = [];
+    const spy = vi.spyOn(console, "error").mockImplementation((...args: unknown[]) => {
+      errors.push(args.map(String).join(" "));
+    });
+    try {
+      await client.query(`UPDATE users SET email = NULL WHERE id = $1`, [USER_ID]);
+      await deliver({ accountNumber: ACCOUNT, status: "Completed", message: "Account upgraded to tierX" });
+      await settle();
+
+      expect((await userRow()).kyc_tier).toBe(2);
+      expect(await outbox()).toHaveLength(0);
+      expect(errors.filter((e) => e.includes("[email:outbox]"))).toEqual([]);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("still grants the tier when the email cannot be queued", async () => {
+    /*
+     * The ordering rule for this whole function: a notification must never be able to fail an upgrade
+     * the customer has earned. Simulated by removing the table the queue writes to, which is as
+     * total a failure as the outbox can have.
+     */
+    await client.exec("ALTER TABLE email_outbox RENAME TO email_outbox_hidden;");
+    try {
+      const res = await deliver({
+        accountNumber: ACCOUNT,
+        status: "Completed",
+        message: "Account upgraded to tierX",
+      });
+      expect(res.status).toBe(200);
+      await settle();
+      expect((await userRow()).kyc_tier).toBe(2);
+      expect((await userRow()).identity_status).toBe("VERIFIED");
+    } finally {
+      await client.exec("ALTER TABLE email_outbox_hidden RENAME TO email_outbox;");
+    }
   });
 });
 

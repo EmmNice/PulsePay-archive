@@ -37,6 +37,7 @@ import { CustomerVerifyBar } from '@/components/CustomerVerifyBar';
 import { ProviderMark } from '@/components/ProviderMark';
 import { DISCO_BRANDS } from '@/lib/providerBrands';
 import { isIndeterminateOutcome, pinErrorText } from '@/lib/errors';
+import { displayableMeterToken, isPlaceholderMeterToken } from '@/lib/meterToken';
 import { UnconfirmedDebit } from '@/components/UnconfirmedDebit';
 import { PurchaseResult } from '@/components/PurchaseResult';
 import { ScheduleResult } from '@/components/ScheduleResult';
@@ -227,6 +228,11 @@ function ElectricityScreen() {
     staleTime: 30_000,
   });
   const [token, setToken] = useState('');
+  /*
+   * "The disco sent zeros" rather than "the disco sent nothing yet" — a distinction the server draws
+   * and this screen needs, because only the first is worth explaining on a completed vend.
+   */
+  const [tokenPending, setTokenPending] = useState(false);
 
   /** Validate, then hand over to the PIN step. Nothing is sent from here. */
   const handlePay = () => {
@@ -359,7 +365,7 @@ function ElectricityScreen() {
     setLoading(true);
     try {
       // Backend: { disco, meterNumber (min 10), type ('prepaid'|'postpaid'), amount (string) }
-      const res = await api.post<PurchaseResponse & { token?: string }>('/api/electricity/pay', {
+      const res = await api.post<PurchaseResponse & { token?: string; tokenPending?: boolean }>('/api/electricity/pay', {
         disco,
         meterNumber: meterNumber.trim(),
         type: meterType,
@@ -380,7 +386,20 @@ function ElectricityScreen() {
       if (shouldCelebrate(purchaseOutcome)) {
         void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       }
-      setToken(res?.token ?? '');
+      /*
+       * Nor does a placeholder count as a token. The provider answers some vends with all zeros;
+       * the server now filters that, and this filters it again so the token box stays hidden rather
+       * than offering the customer a number that fails at the meter.
+       */
+      const usableToken = displayableMeterToken(res?.token) ?? '';
+      setToken(usableToken);
+      /*
+       * Trusted from the server when it says so, and inferred locally otherwise: an older server
+       * build sends the raw placeholder in `token` with no `tokenPending` field, and this screen ships
+       * over the air ahead of — or behind — any given backend deploy. Either way the zeros are
+       * filtered above and the explanation appears.
+       */
+      setTokenPending(res?.tokenPending === true || (!usableToken && isPlaceholderMeterToken(res?.token) && !!String(res?.token ?? '').trim()));
       /*
        * Set up the repeat, now that this purchase has actually gone through. Creating it
        * first would leave a monthly commitment for a payment that never happened.
@@ -501,6 +520,20 @@ function ElectricityScreen() {
           <View style={[styles.tokenBox, { backgroundColor: colors.card, borderColor: colors.border, borderRadius: colors.radius }]}>
             <Text style={[styles.tokenLabel, { color: colors.mutedForeground }]}>Your token</Text>
             <Text style={[styles.token, { color: colors.primary }]}>{token}</Text>
+          </View>
+        ) : tokenPending ? (
+          /*
+           * The disco answered with a placeholder instead of a token. Saying so is the only honest
+           * option: the zeros used to be printed here, and typing them into a meter fails with no
+           * explanation — but showing nothing at all leaves the customer wondering whether a token
+           * was ever coming, on a payment that did go through. Same wording as the receipt email.
+           */
+          <View style={[styles.tokenBox, { backgroundColor: colors.card, borderColor: colors.border, borderRadius: colors.radius }]}>
+            <Text style={[styles.tokenLabel, { color: colors.mutedForeground }]}>Your token</Text>
+            <Text style={[styles.tokenPendingText, { color: colors.mutedForeground }]}>
+              Your disco has not issued it yet. It usually follows within a few minutes — we will
+              email it as soon as it arrives.
+            </Text>
           </View>
         ) : null}
       </PurchaseResult>
@@ -910,6 +943,11 @@ const styles = StyleSheet.create({
   },
   tokenLabel: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13, marginBottom: 4 },
   token: { fontFamily: 'Outfit_700Bold', fontSize: 20, letterSpacing: 2 },
+  /*
+   * Prose, so it is not mistaken for a value to transcribe: no monospace, no letter spacing, and
+   * centred to match the box it shares with the real token.
+   */
+  tokenPendingText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13, lineHeight: 19, textAlign: 'center' },
 });
 
 /*

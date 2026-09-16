@@ -465,8 +465,14 @@ export async function reconcilePendingUpgrades(
           console.error(`${TAG} applyComplianceRisk failed for ${userId}:`, e?.message);
         }
         try {
-          const { enqueueCardKycSync } = await import("./cards/kycSync");
+          const { enqueueCardKycSync, retryCardKycNow } = await import("./cards/kycSync");
           await enqueueCardKycSync({ userId, tier: 3, reason: "psb_tier3_reconciled" });
+          /*
+           * And reconsider anything already waiting. The enqueue does nothing when a row for this
+           * tier exists, and an existing row may have stopped precisely because the tier had not
+           * been reached — which is what just changed.
+           */
+          await retryCardKycNow(userId, "psb_tier3_reconciled");
         } catch (e: any) {
           console.error(`${TAG} card KYC sync enqueue failed for ${userId}:`, e?.message);
         }

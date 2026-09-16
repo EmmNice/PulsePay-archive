@@ -18,6 +18,12 @@ import { sanitizeProductTitle } from './subscriptionsLogic';
  * `maskTail` reduces a number to its last four; `maskDigitRuns` does the same inside free text.
  */
 import { maskDigitRuns, maskTail } from './customerFacing';
+/*
+ * A placeholder token is not a token. Applied to both sources this file reads — the `meter_token`
+ * column and the legacy note — because a receipt row reading `Token  0000-0000-0000-0000-0000` is a
+ * number the customer will try to type into a meter.
+ */
+import { displayableMeterToken } from './meterToken';
 
 /**
  * ─────────────────────────────────────────────────────────────────────────────
@@ -100,7 +106,7 @@ export function receiptFieldsFromNote(
   opts?: { meterToken?: string | null },
 ): ReceiptRow[] {
   const text = String(note ?? '').trim();
-  const columnToken = String(opts?.meterToken ?? '').trim();
+  const columnToken = displayableMeterToken(opts?.meterToken) ?? '';
   if (!text) {
     // A token with no note is still worth a row: it is the one value the customer needs.
     return columnToken ? [{ label: 'Token', value: columnToken }] : [];
@@ -153,8 +159,12 @@ export function receiptFieldsFromNote(
   if (power) {
     push('Provider', power[1]);
     push('Meter number', power[2]);
-    // The column wins; the note is the fallback for rows written before the column was populated.
-    push('Token', columnToken || power[3]);
+    /*
+     * The column wins; the note is the fallback for rows written before the column was populated.
+     * Both are filtered — an old note can carry the same all-zero placeholder the column now rejects,
+     * and `push` drops the row entirely when nothing usable is left.
+     */
+    push('Token', columnToken || displayableMeterToken(power[3]));
     return rows;
   }
 

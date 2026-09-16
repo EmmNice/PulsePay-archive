@@ -1954,14 +1954,69 @@ export async function applyAccountUpgrade(evt: NormalizedInboundEvent, tag: stri
      * provider must not be able to fail a KYC upgrade the customer has earned.
      */
     try {
-      const { enqueueCardKycSync } = await import("../cards/kycSync");
+      const { enqueueCardKycSync, retryCardKycNow } = await import("../cards/kycSync");
       await enqueueCardKycSync({
         userId: va.userId,
         tier: grantedTier,
         reason: "psb_account_upgrade_approved",
       });
+      /*
+       * An enqueue alone is not enough for a customer who has been here before.
+       *
+       * `enqueueCardKycSync` is `ON CONFLICT DO NOTHING`, so if a row for this tier already exists
+       * it changes nothing — and the row that exists may be one that stopped BECAUSE the tier had
+       * not been reached, or because the identity was not verified. Both of those are exactly what
+       * this upgrade just changed. `retryCardKycNow` brings a waiting row forward and revives a
+       * skipped one whose reason no longer holds.
+       */
+      await retryCardKycNow(va.userId, "psb_account_upgrade_approved");
     } catch (e: any) {
       console.error(`${tag} card KYC sync enqueue failed for ${va.userId}:`, e?.message);
+    }
+
+    /*
+     * ── AND TELL THE CUSTOMER, which nothing did ────────────────────────────────────────────
+     *
+     * The tier-upgrade emails have existed all along and were wired ONLY to the synchronous
+     * paths — the ones where 9PSB decides inside the request. Every upgrade that came back
+     * PENDING and was later approved by this webhook (or by the reconciler, which applies its
+     * outcomes through this same function) therefore completed in silence: the customer's last
+     * word on their own verification was "under review", for ever, while their limits had
+     * already gone up.
+     *
+     * `email_outbox` proves it rather than suggests it — there are `kyc_submitted` rows and no
+     * approval category at all.
+     *
+     * Keyed on user + tier so a redelivered webhook, an overlapping reconciler pass and a retry
+     * cannot send three copies. The `GREATEST` promotion above is idempotent; this has to be too,
+     * and `dedupeKey` is what makes that explicit rather than incidental.
+     *
+     * Never allowed to throw: an email queue must not be able to fail a KYC upgrade the customer
+     * has earned.
+     */
+    try {
+      const [recipient] = await db
+        .select({ email: users.email, firstName: users.firstName })
+        .from(users)
+        .where(eq(users.id, va.userId));
+      if (recipient?.email) {
+        const { enqueueEmail } = await import("../email/outbox");
+        const { ninVerifiedEmailHtml, kycApprovedEmailHtml } = await import("../email");
+        const name = recipient.firstName || "there";
+        const isTier3 = grantedTier >= 3;
+        enqueueEmail({
+          dedupeKey: `kyc-upgrade-approved:${va.userId}:${grantedTier}`,
+          to: recipient.email,
+          userId: va.userId,
+          category: "kyc_upgrade_approved",
+          subject: isTier3
+            ? "Account Upgraded to Premium (Tier 3)"
+            : "Identity Verified — Tier 2 Unlocked",
+          html: isTier3 ? kycApprovedEmailHtml(name) : ninVerifiedEmailHtml(name),
+        });
+      }
+    } catch (e: any) {
+      console.error(`${tag} upgrade email enqueue failed for ${va.userId}:`, e?.message);
     }
   }
 }

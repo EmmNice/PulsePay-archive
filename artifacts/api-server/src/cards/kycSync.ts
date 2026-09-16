@@ -301,6 +301,117 @@ export async function retryCardKycNow(userId: string, reason?: string): Promise<
         `${err instanceof Error ? err.message : String(err)}`,
     );
   }
+  /*
+   * A `skipped` row is not reached by the UPDATE above, and every caller of this function means
+   * "this customer's situation has changed, reconsider anything waiting on them" — which includes the
+   * rows that stopped because of the situation that just changed. See `reviveSkippedCardKycSync`.
+   */
+  await reviveSkippedCardKycSync(userId, reason);
+}
+
+/**
+ * Refusals that can stop being true.
+ *
+ * `syncOne` records a profile refusal verbatim as `${refusal}: ${detail}`, so the prefix identifies
+ * the cause without parsing prose. Every one of these describes something PulsePay had not verified
+ * YET, and all of them are cleared by an ordinary customer or operator action: a tier granted, an
+ * identity verified, a document uploaded, a postcode typed in.
+ *
+ * Deliberately excludes `user_not_found` (nothing to revive) and — by omission — every issuer-side
+ * refusal: "BVN has been used by another customer" and Swerv's Tier-2 document validation are matched
+ * on the provider's wording and recorded WITHOUT a refusal prefix, so they can never be revived here.
+ * Those two need an operator, and reviving them would loop a row through skip → revive → skip on
+ * every profile save while re-hitting the provider each time.
+ */
+const REVIVABLE_REFUSALS: readonly ProfileRefusal[] = [
+  "tier_not_reached",
+  "identity_not_verified",
+  "identity_simulated",
+  "missing_name",
+  "missing_document",
+  "missing_address",
+];
+
+/**
+ * Put a `skipped` row back in the queue once the thing it was waiting for has arrived.
+ *
+ * ## The gap this closes
+ *
+ * `skipped` was terminal. Nothing revived it: `retryCardKycNow` only touched `pending` and `failed`,
+ * and `enqueueCardKycSync` is `ON CONFLICT DO NOTHING`, so a second enqueue for the same
+ * (user, provider, tier) silently changed nothing. A refusal was treated as permanent because at the
+ * moment it was recorded it *was* — "nothing the provider does will change whether PulsePay verified
+ * the data" is true, and it is also not the whole story, because PulsePay's own verification changes.
+ *
+ * Found on two real customers:
+ *
+ *   - a tier-2 row skipped `identity_simulated: identityStatus is SIMULATED` — a sandbox-granted
+ *     identity. The customer was later reconciled against 9PSB and is now genuinely `VERIFIED`, and
+ *     the row stayed skipped, so she was never registered with the card issuer at all. No provider
+ *     customer, no card, and nothing in the system was ever going to try again.
+ *   - the sibling case in `syncOne`'s own documentation, which promises "the document has to be
+ *     verified first, and only then will this tier be re-queued". Nothing re-queued it. This is the
+ *     code that makes that sentence true.
+ *
+ * ## Why it re-asks rather than trusts the reason
+ *
+ * Two independent conditions have to hold: the recorded cause is one that CAN clear
+ * (`REVIVABLE_REFUSALS`), and it demonstrably HAS cleared — judged by re-running
+ * `buildVerifiedProfile`, the same function that refused in the first place. So a row is only revived
+ * when the very check that stopped it now passes. A stale reason string cannot resurrect a row on its
+ * own, and no new source of truth is introduced for what "verified" means.
+ *
+ * `attempts` is reset because this row never spent its budget on attempts: it was refused before the
+ * provider was called. Leaving a count from an unrelated earlier failure would shorten the retry
+ * budget for what is effectively a first submission.
+ *
+ * Never throws, for the same reason as its neighbours: it runs on paths whose real job is something
+ * else, and a failure to reschedule must not fail a profile save. Returns how many rows moved, which
+ * is what the tests assert on.
+ */
+export async function reviveSkippedCardKycSync(userId: string, reason?: string): Promise<number> {
+  let revived = 0;
+  try {
+    const rows = await db.execute(sql`
+      SELECT id, tier, last_error
+        FROM card_kyc_sync
+       WHERE user_id = ${userId}
+         AND status = 'skipped'
+    `);
+    const candidates = (rows as unknown as { rows?: Array<Record<string, unknown>> }).rows ?? [];
+
+    for (const row of candidates) {
+      const lastError = String(row.last_error ?? "");
+      const refusal = REVIVABLE_REFUSALS.find((r) => lastError.startsWith(`${r}:`));
+      if (!refusal) continue;
+
+      const tier = Number(row.tier);
+      const built = await buildVerifiedProfile(userId, tier);
+      if (!built.ok) continue;
+
+      await db.execute(sql`
+        UPDATE card_kyc_sync
+           SET status = 'pending',
+               attempts = 0,
+               next_attempt_at = now(),
+               last_error = NULL,
+               updated_at = now()
+         WHERE id = ${Number(row.id)}
+           AND status = 'skipped'
+      `);
+      revived += 1;
+      console.log(
+        `[CardKycSync] revived tier ${tier} for user ${userId} — "${refusal}" no longer holds` +
+          `${reason ? ` (${reason})` : ""}`,
+      );
+    }
+  } catch (err) {
+    console.error(
+      `[CardKycSync] could not revive skipped syncs for user ${userId}: ` +
+        `${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+  return revived;
 }
 
 // ── Profile construction ─────────────────────────────────────────────────────
@@ -589,6 +700,14 @@ export interface SyncStats {
   retried: number;
   abandoned: number;
   skipped: number;
+  /**
+   * Rows that made real progress at the provider without delivering their own tier.
+   *
+   * Counted separately from `synced` because it is not one, and separately from `retried` because
+   * nothing failed. Folding it into either would make the log line say something untrue about a
+   * customer's KYC.
+   */
+  advanced: number;
 }
 
 /**
@@ -600,7 +719,14 @@ export interface SyncStats {
  * down with it.
  */
 export async function drainCardKycSync(): Promise<SyncStats> {
-  const stats: SyncStats = { considered: 0, synced: 0, retried: 0, abandoned: 0, skipped: 0 };
+  const stats: SyncStats = {
+    considered: 0,
+    synced: 0,
+    retried: 0,
+    abandoned: 0,
+    skipped: 0,
+    advanced: 0,
+  };
 
   let due: Array<Record<string, unknown>>;
   try {
@@ -633,6 +759,10 @@ export async function drainCardKycSync(): Promise<SyncStats> {
       if (outcome.kind === "synced") {
         await markSynced(id, outcome.operation);
         stats.synced += 1;
+      } else if (outcome.kind === "advanced") {
+        const abandoned = await markAdvanced(id, attempts, outcome.operation, outcome.detail);
+        if (abandoned) stats.abandoned += 1;
+        else stats.advanced += 1;
       } else if (outcome.kind === "skipped") {
         await markSkipped(id, outcome.detail);
         stats.skipped += 1;
@@ -655,7 +785,8 @@ export async function drainCardKycSync(): Promise<SyncStats> {
   if (stats.considered > 0) {
     console.log(
       `[CardKycSync] considered=${stats.considered} synced=${stats.synced} ` +
-        `retried=${stats.retried} abandoned=${stats.abandoned} skipped=${stats.skipped}`,
+        `advanced=${stats.advanced} retried=${stats.retried} ` +
+        `abandoned=${stats.abandoned} skipped=${stats.skipped}`,
     );
   }
   return stats;
@@ -663,6 +794,13 @@ export async function drainCardKycSync(): Promise<SyncStats> {
 
 type SyncOutcome =
   | { kind: "synced"; operation: string }
+  /**
+   * Real progress at the provider, but NOT the tier this row is for.
+   *
+   * Distinct from `synced` because `synced` is a claim about what was delivered, and creating a
+   * customer delivers a tier-1 identity and nothing else. See the note in `syncOne`.
+   */
+  | { kind: "advanced"; operation: string; detail: string }
   | { kind: "skipped"; detail: string }
   | { kind: "failed"; detail: string };
 
@@ -698,6 +836,34 @@ async function syncOne(args: {
 
   let customer: CustomerDTO;
   let operation: string;
+  /*
+   * True when all that happened was creating the customer, on a row for a tier above 1.
+   *
+   * ## The false record this prevents
+   *
+   * `createCustomer` is handed six fields — first name, last name, email, BVN, date of birth, phone.
+   * That is the tier-1 identity. It carries NO identity document and NO address, because those are
+   * arguments to `submitCustomerKyc`, which is the other branch.
+   *
+   * This function then ran one unconditional `saveProviderCustomer({ syncedKycTier: tier })` for both
+   * branches, so a tier-2 row that took the CREATE path recorded "tier 2 has been delivered to the
+   * issuer" — and the queue row was marked `synced`, which is terminal. The tier-2 document and
+   * address were never sent and never would be.
+   *
+   * Observed on a live customer within a minute of her row being re-queued:
+   *
+   *     card_kyc_sync:      status = synced   operation = create_customer   tier = 2
+   *     provider_customers: synced_kyc_tier = 2   status = PENDING (the issuer's own view)
+   *
+   * A false statement to ourselves about what a licensed issuer has been told, and card eligibility
+   * keys on exactly that number. It is the same class of defect as the placeholder token: the value
+   * recorded was the value INTENDED, not the value that actually moved.
+   *
+   * So a creation now records the tier it really delivered — 1 — and returns `advanced`, which leaves
+   * the row due. The next pass finds `existing.customerId` set, takes the `submitCustomerKyc` branch,
+   * and sends the tier this row is actually for.
+   */
+  let createdOnly = false;
 
   try {
     if (!existing?.customerId) {
@@ -712,6 +878,7 @@ async function syncOne(args: {
         phone: built.profile.phone,
       });
       operation = "create_customer";
+      createdOnly = tier > 1;
     } else {
       customer = await issuer.submitCustomerKyc({
         customerId: existing.customerId,
@@ -791,10 +958,26 @@ async function syncOne(args: {
     userId,
     provider,
     customerId: customer.customerId,
+    // The tier actually DELIVERED, not the tier this row is for. `GREATEST` in the upsert means a 1
+    // written here can never lower a genuine 2 recorded by an earlier successful submission.
+    syncedKycTier: createdOnly ? 1 : tier,
     status: customer.status,
-    syncedKycTier: tier,
     cardEligible: customer.cardEligible ?? null,
   });
+
+  if (createdOnly) {
+    console.log(
+      `[CardKycSync] created the ${provider} customer for user ${userId} ` +
+        `(${customer.customerId}); tier ${tier} KYC still to submit`,
+    );
+    return {
+      kind: "advanced",
+      operation,
+      detail:
+        `Customer created at ${provider}; only the tier-1 identity has been delivered. ` +
+        `The tier ${tier} submission needs a second pass, now that a customer id exists.`,
+    };
+  }
 
   console.log(
     `[CardKycSync] ${operation} for user ${userId} at ${provider} ` +
@@ -818,6 +1001,52 @@ async function markSkipped(id: number, detail: string): Promise<void> {
     SET status = 'skipped', last_error = ${detail.slice(0, 500)}, updated_at = now()
     WHERE id = ${id}
   `);
+}
+
+/**
+ * Keep a row due, because the provider call succeeded but did not deliver this row's tier.
+ *
+ * Left `pending` rather than marked `synced`, so the next pass performs the submission that is
+ * actually outstanding. `next_attempt_at` is now, not a backoff interval: nothing failed, and the
+ * only reason a second pass is needed at all is that the customer id did not exist until a moment ago.
+ *
+ * `attempts` still increments, and abandonment still applies at `MAX_ATTEMPTS`.
+ *
+ * That is the part worth explaining, because it is the safety property rather than the feature. A row
+ * that returns `advanced` forever — a provider that mints a new customer id on every call, a mapping
+ * write that lands somewhere the next read does not see it — would otherwise re-queue itself with no
+ * bound and call the issuer once per pass indefinitely. Progress is credited by NOT applying backoff;
+ * termination is guaranteed by spending the attempt anyway.
+ *
+ * Returns true when the row was abandoned instead.
+ */
+async function markAdvanced(
+  id: number,
+  attemptsBefore: number,
+  operation: string,
+  detail: string,
+): Promise<boolean> {
+  const attempts = attemptsBefore + 1;
+  const abandon = attempts >= MAX_ATTEMPTS;
+
+  await db.execute(sql`
+    UPDATE card_kyc_sync
+    SET status = ${abandon ? "abandoned" : "pending"},
+        attempts = ${attempts},
+        operation = ${operation},
+        next_attempt_at = ${abandon ? new Date(Date.now() + 24 * 3600_000) : sql`now()`},
+        last_error = ${detail.slice(0, 500)},
+        updated_at = now()
+    WHERE id = ${id}
+  `);
+
+  if (abandon) {
+    console.error(
+      `[CardKycSync] row ${id} abandoned after ${attempts} passes that each created a customer ` +
+        `without ever delivering the tier — needs review: ${detail.slice(0, 200)}`,
+    );
+  }
+  return abandon;
 }
 
 /** Returns true when the row was abandoned rather than rescheduled. */

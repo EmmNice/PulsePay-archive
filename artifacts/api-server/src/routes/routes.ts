@@ -154,7 +154,7 @@ import {
   refreshProviderTier,
 } from "../kyc/providerTier";
 import { derivedKycTier } from "../kyc/derivedTier";
-import { meterTokenToStore } from "../electricityToken";
+import { meterTokenToStore, parseMeterToken } from "../electricityToken";
 import {
   checkProviderHoldsName,
   describeProviderNameCheck,
@@ -2489,6 +2489,27 @@ export async function registerRoutes(
        * column. `meterTokenToStore` also normalises the provider's labels away and keeps a genuine
        * bonus token alongside the real one.
        */
+      /*
+       * ── THE FILTER HAS THREE READERS AND ONLY COVERED ONE ────────────────────
+       *
+       * `meterTokenToStore` was applied to the column and nowhere else. The receipt email and the
+       * API response both still passed `delivery.token` — the raw provider string. So the column
+       * stayed correctly empty, the admin trace and the in-app receipt (which read the column) were
+       * clean, and the app's success screen rendered
+       * "Token : 0000-0000-0000-0000-0000 | BONUS : 0000-0000-0000-0000-0000" anyway. A customer
+       * reported it with a screenshot. A correct pure function is worth nothing at a call site that
+       * does not use it.
+       *
+       * Two derived values rather than one, because the readers ask different questions:
+       *
+       *   `tokenToStore`  — the usable token, or null. What the column keeps and what the app is
+       *                     allowed to print. Null for a placeholder AND for a pending vend.
+       *   `tokenParts`    — WHICH kind of absence it is. "The disco sent nothing yet" and "the disco
+       *                     sent zeros" are different facts, and only the second is worth telling the
+       *                     customer about, so the email and the app can explain rather than go
+       *                     silent. Collapsing them to null would throw that away.
+       */
+      const tokenParts = parseMeterToken(delivery.token);
       const tokenToStore = meterTokenToStore(delivery.token);
       if (tokenToStore) {
         await db.update(transactions)
@@ -2501,11 +2522,27 @@ export async function registerRoutes(
         sendEmail({
           to: u.email,
           subject: `Electricity Payment of ${formatAmount(amount)} Successful`,
+          /*
+           * The RAW value, deliberately — this is the one reader that must not be pre-filtered.
+           * `billPaidEmailHtml` parses it itself and has three branches: a real token, nothing at
+           * all (silence), and a placeholder ("your payment went through, but the disco has not
+           * issued your token yet"). Handing it a pre-nulled value would erase the third branch and
+           * turn an explanation into silence — a worse email than the one before this fix.
+           */
           html: billPaidEmailHtml({ firstName: u.firstName || "there", type: "Electricity", amount, description: desc, token: delivery.token ?? null, newBalance: parseFloat(updatedWallet.balance) }),
         }).catch(() => {});
       }
-      // `token` is only ever the provider's. Absent when the vend is still pending.
-      res.status(201).json(await billPurchaseResponse(transaction.id, providerStatus, { token: delivery.token ?? null }));
+      /*
+       * `token` is only ever the provider's, and only ever a usable one — null for a pending vend and
+       * null for a placeholder, because this field is rendered verbatim by the app and does no
+       * parsing of its own.
+       *
+       * `tokenPending` carries the distinction the email already draws, so the success screen can say
+       * the same honest thing instead of showing an empty space where the token belongs. It is true
+       * only for the placeholder case: nothing-yet on a still-pending vend is already explained by
+       * `providerStatus`.
+       */
+      res.status(201).json(await billPurchaseResponse(transaction.id, providerStatus, { token: tokenToStore, tokenPending: tokenParts.placeholder }));
     } catch (err: any) {
       respondToDebitFailure(res, err, "Failed to process electricity payment");
     }
@@ -8075,6 +8112,15 @@ export async function registerRoutes(
         tier: 1,
         reason: "tier1_identity_verified_otp",
       }).catch(() => {});
+      /*
+       * And reconsider any tier already queued. This write is the moment `identity_status` stops
+       * being `SIMULATED` or `PENDING` and becomes `VERIFIED`, and a sync row skipped for
+       * `identity_simulated` or `identity_not_verified` is stranded until something looks at it
+       * again — the enqueue above will not, because it does nothing when the row already exists.
+       * Observed on a real customer whose tier-2 row skipped as `identity_simulated` and was never
+       * retried, so she reached the card issuer not at all.
+       */
+      cardKycSync.retryCardKycNow(userId, "tier1_identity_verified_otp").catch(() => {});
 
       /*
        * Confirm the BVN verification in writing.
@@ -8585,6 +8631,9 @@ export async function registerRoutes(
         tier: 1,
         reason: "tier1_identity_verified",
       }).catch(() => {});
+      // Same reason as the OTP path above: this is where a `SIMULATED` identity becomes a verified
+      // one, so any row that stopped for want of that has to be reconsidered here.
+      cardKycSync.retryCardKycNow(userId, "tier1_identity_verified").catch(() => {});
 
       res.json({ success: true, message: "Identity verified. Tier 1 unlocked.", kycTier: 1 });
     } catch (e: any) {
