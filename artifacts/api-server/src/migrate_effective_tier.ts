@@ -22,15 +22,21 @@
  * hand out ₦5,000,000 daily limits to accounts the money path is currently refusing. A data migration
  * must not be the thing that raises somebody's limits.
  *
- * ## What that costs, stated plainly
+ * ## What that costs, stated plainly: nothing
  *
- * The old model had a third state this one does not: a dormant grant that would resume automatically
- * if the customer returned to Tier 3. Under a tier system there is no such thing — a tier is a tier —
- * so an account whose grant is dormant will come back to `TIER_3` rather than to Premium.
+ * I first believed the narrowness cost dormant grant holders their automatic resume at Tier 3, and
+ * said so. It does not, and the correction matters enough to record here rather than to quietly drop:
+ * `limitsFor` still consults the legacy grant for any row with no internal tier, so the day the
+ * provider verifies a dormant holder to Tier 3 the grant applies exactly as it would have before this
+ * migration ran. Skipping them changes nothing about their limits in either direction, now or later.
  *
- * In production that is exactly one customer, and the remedy is an admin setting their tier, which is
- * now a first-class operation rather than a reviewed grant. The grant columns are left in place as the
- * record of the original decision; they are simply no longer the authority.
+ * That is the whole point — this migration REFUSES to change anybody's limits, which is not the same
+ * as taking something away. Pinned by a test in `tierSystem.test.ts`, which is also the test that must
+ * fail loudly when `applyPremiumVip` is eventually deleted: at that moment the remaining grant holders
+ * genuinely do need real `effective_tier` values, and their limits would otherwise drop silently.
+ *
+ * The grant columns are left in place as the record of the original decision; they are simply no
+ * longer the only way to express the entitlement.
  *
  * ## No CHECK constraint on the values
  *
@@ -82,10 +88,14 @@ export async function runEffectiveTierMigration(): Promise<void> {
   /*
    * Report the dormant grants once, with a count.
    *
-   * These are the accounts that lose the "would resume at Tier 3" behaviour, and an operator cannot
-   * discover them by reading code — the grant is in one column and the tier that suppresses it is in
-   * another. Stated at boot so the decision is visible to whoever has to make it, rather than
-   * surfacing the day a customer asks why their Ultimate limits did not come back.
+   * Not a warning about breakage — nothing about these accounts changed. They are reported because an
+   * operator cannot discover them by reading either column alone: the grant is in one and the tier that
+   * suppresses it is in another, so "who is holding an entitlement they are not getting" is invisible
+   * without this join. Naming them at boot is what lets somebody decide whether Premium was intended,
+   * instead of finding out when a customer asks why their Ultimate limits are not showing.
+   *
+   * The message must not claim their limits dropped. An operator who reads that will go and "restore"
+   * a ceiling that was never removed, which is a real ₦5,000,000 change made on a false premise.
    */
   const { rows } = await pool.query<{ id: string; kyc_tier: number }>(`
     SELECT id, kyc_tier
@@ -96,12 +106,13 @@ export async function runEffectiveTierMigration(): Promise<void> {
      ORDER BY kyc_tier DESC
   `);
   if (rows.length > 0) {
-    console.warn(
+    console.info(
       `[Migration] ${rows.length} account(s) hold a Premium grant that is NOT in effect ` +
         `(below Tier 3), so they were left at their provider tier rather than promoted: ` +
         rows.map((r) => `${r.id} (tier ${r.kyc_tier})`).join(", ") +
-        `. Their limits are unchanged. Under the tier system a dormant grant no longer resumes on ` +
-        `its own — set effective_tier explicitly if Premium is intended.`,
+        `. Their limits are UNCHANGED by this migration, and the grant still applies on its own if ` +
+        `the provider later verifies them to Tier 3 — no action is required. Set effective_tier ` +
+        `explicitly only if Premium is intended for them NOW, at their current tier.`,
     );
   }
 }
