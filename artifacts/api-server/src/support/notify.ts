@@ -41,7 +41,7 @@ import {
 } from "../email/components.js";
 import { emailConfig } from "../email/config";
 import { lastOutboundMessageId } from "./threading";
-import { slaFor, customerSlaMessage } from "./sla";
+import { slaFor, customerCaseAgeMessage } from "./sla";
 import type { TicketStatus } from "./status";
 
 export interface NotifiableTicket {
@@ -391,34 +391,53 @@ export async function notifyRejected(ticket: NotifiableTicket, reason: string): 
  */
 export async function notifyEscalated(ticket: NotifiableTicket): Promise<void> {
   const title = "Your case has been prioritised";
-  const line = customerSlaMessage({ ...ticket, status: "ESCALATED" });
+  const line = customerCaseAgeMessage({ ...ticket, status: "ESCALATED" });
   await inApp(ticket, title, `${ticket.reference}: ${line}`);
 }
 
 
 /**
- * Alert the support leads that a case has missed its target.
+ * Note that a case has passed its response target, for whoever works the queue.
  *
- * Deliberately internal. Telling the customer "we have breached our SLA" invites a
- * complaint about the complaint; what they get instead is the honest
- * customer-facing wording from `customerSlaMessage`, and someone senior gets told
- * to pick the case up.
+ * Deliberately internal. Telling the customer "we have missed our target" invites a complaint
+ * about the complaint; what they get instead is the honest customer-facing wording from
+ * `customerCaseAgeMessage`, and someone senior picks the case up.
+ *
+ * ## The admin panel is the channel. Email is opt-in.
+ *
+ * The caller stamps `sla_breached_at` BEFORE calling this, and the support queue reads that
+ * column — so an overdue case is visible to an operator whether or not this function sends
+ * anything. That ordering is what makes email optional here rather than load-bearing.
+ *
+ * It is opt-in because it was not, and the result was measurable: four of these landed in the
+ * founder's support mailbox — the inbox customers write to — from an address that was only ever
+ * configured as a login identity. An operator has a console and a queue. A customer has nothing
+ * but their inbox, and every operational message sent competes with theirs for the same daily
+ * quota. So this emails only when somebody has explicitly named a destination for robot mail,
+ * via `INTERNAL_ALERT_EMAIL`, and is silent otherwise.
+ *
+ * The word "SLA" appears in nothing this sends. It is internal jargon that had leaked into a
+ * subject line, and a subject is a message.
  */
-export async function alertSlaBreach(ticket: NotifiableTicket, kind: "first_response" | "resolution"): Promise<void> {
-  const to = emailConfig.escalationEmail;
+export async function alertCaseOverdue(
+  ticket: NotifiableTicket,
+  kind: "first_response" | "resolution",
+): Promise<void> {
+  const to = emailConfig.internalAlertEmail;
   if (!to) return;
+  const missed = kind === "first_response" ? "first reply" : "resolution";
   try {
     await sendEmail({
       to,
-      subject: `[SLA BREACH] ${ticket.reference} — ${kind === "first_response" ? "no first response" : "not resolved"} in target`,
-      html: `<p>Case <strong>${ticket.reference}</strong> (${ticket.priority ?? "normal"}) has missed its ${
-        kind === "first_response" ? "first-response" : "resolution"
-      } target.</p>
-      <p>Subject: ${ticket.subject}</p>
+      subject: `[Overdue case] ${ticket.reference} — past its ${missed} target`,
+      html: `<p>Case <strong>${escapeHtml(ticket.reference)}</strong> (${escapeHtml(
+        ticket.priority ?? "normal",
+      )}) is past its ${missed} target.</p>
+      <p>Subject: ${escapeHtml(ticket.subject ?? "")}</p>
       <p>Opened: ${new Date(ticket.createdAt).toISOString()}</p>
       <p><a href="https://pulsepay.com.ng/admin">Open the support queue</a></p>`,
     });
   } catch (e: any) {
-    console.error(`[SupportNotify] SLA breach alert failed for ${ticket.reference}:`, e?.message);
+    console.error(`[SupportNotify] overdue-case alert failed for ${ticket.reference}:`, e?.message);
   }
 }

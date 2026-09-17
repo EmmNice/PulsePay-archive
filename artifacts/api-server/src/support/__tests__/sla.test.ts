@@ -25,7 +25,7 @@ import {
   slaFor,
   deadlinesFor,
   evaluateSla,
-  customerSlaMessage,
+  customerCaseAgeMessage,
   isTicketPriority,
 } from "../sla";
 
@@ -172,31 +172,31 @@ describe("what the customer is told", () => {
    */
   it("never quotes a reply time, because the queue is not always ours", () => {
     for (const priority of ["urgent", "high", "normal", "low"] as const) {
-      const msg = customerSlaMessage({ status: "RECEIVED", priority, createdAt: ago(1 * HOUR) }, now);
+      const msg = customerCaseAgeMessage({ status: "RECEIVED", priority, createdAt: ago(1 * HOUR) }, now);
       expect(msg, priority).not.toMatch(/\b\d+\s*(hour|hours|minute|minutes)\b/i);
       expect(msg, priority).not.toMatch(/we aim to reply|within \d/i);
     }
   });
 
   it("promises only what it can keep — that every update appears in the app", () => {
-    const msg = customerSlaMessage({ status: "RECEIVED", priority: "normal", createdAt: ago(1 * HOUR) }, now);
+    const msg = customerCaseAgeMessage({ status: "RECEIVED", priority: "normal", createdAt: ago(1 * HOUR) }, now);
     expect(msg).toMatch(/update/i);
   });
 
   it("does not count down in minutes as a deadline approaches", () => {
-    const msg = customerSlaMessage({ status: "RECEIVED", priority: "urgent", createdAt: ago(35 * MIN) }, now);
+    const msg = customerCaseAgeMessage({ status: "RECEIVED", priority: "urgent", createdAt: ago(35 * MIN) }, now);
     expect(msg).not.toMatch(/minutes/);
   });
 
   it("says it is waiting on the customer when it is", () => {
-    const msg = customerSlaMessage({ status: "ACTION_REQUIRED", priority: "normal", createdAt: ago(2 * HOUR) }, now);
+    const msg = customerCaseAgeMessage({ status: "ACTION_REQUIRED", priority: "normal", createdAt: ago(2 * HOUR) }, now);
     expect(msg).toMatch(/waiting for your reply/i);
   });
 
   it("does not tell the customer about the breach in SLA language", () => {
     // Internal terminology in a customer message invites a complaint about the
     // complaint.
-    const msg = customerSlaMessage({ status: "UNDER_REVIEW", priority: "high", createdAt: ago(99 * HOUR) }, now);
+    const msg = customerCaseAgeMessage({ status: "UNDER_REVIEW", priority: "high", createdAt: ago(99 * HOUR) }, now);
     expect(msg.toLowerCase()).not.toContain("sla");
     expect(msg.toLowerCase()).not.toContain("breach");
   });
@@ -204,7 +204,7 @@ describe("what the customer is told", () => {
   it("acknowledges a slow case rather than pretending it is fine", () => {
     // Still acknowledged — dropping the target does not mean dropping the honesty. It just
     // no longer implies we had a deadline of our own that we missed.
-    const msg = customerSlaMessage(
+    const msg = customerCaseAgeMessage(
       { status: "UNDER_REVIEW", priority: "normal", createdAt: ago(200 * HOUR), firstRespondedAt: ago(199 * HOUR) },
       now,
     );

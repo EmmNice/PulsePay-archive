@@ -1538,8 +1538,25 @@ async function sendCriticalAlert(type: SecurityEventType, severity: Severity, op
    */
   if (!emailWorthy(severity)) return;
 
-  const adminEmail = process.env.ADMIN_EMAIL;
-  if (!adminEmail) return;
+  /*
+   * Third: is there anywhere to send it?
+   *
+   * Resolved through `emailConfig.internalAlertEmail`, NOT `process.env.ADMIN_EMAIL`. Reading the
+   * environment directly here was the reason this channel could not be re-pointed: the getter that
+   * every other email destination goes through was bypassed, so fixing the routing centrally had no
+   * effect on security alerts. And ADMIN_EMAIL is an identity — the founder's login — so naming it
+   * as a recipient delivered machine alerts into the mailbox customers write to.
+   *
+   * `undefined` is the default and is correct. See the getter: the event is already in
+   * `security_events` and the panel renders it.
+   *
+   * Imported dynamically, matching how this function already reaches `./email/send` and
+   * `./email` below — this module is imported by request-path code, and pulling the email
+   * layer in at load time would widen that graph for a branch most calls never take.
+   */
+  const { emailConfig } = await import("./email/config");
+  const alertTo = emailConfig.internalAlertEmail;
+  if (!alertTo) return;
 
   /*
    * Coalesce BEFORE any provider work. Checked here rather than in `logSecurityEvent` so
@@ -1556,7 +1573,7 @@ async function sendCriticalAlert(type: SecurityEventType, severity: Severity, op
   try {
     const { sendEmail } = await import("./email");
     await sendEmail({
-      to: adminEmail,
+      to: alertTo,
       subject: `[PulsePay ${severity.toUpperCase()}] Security event: ${type}`,
       html: `
         <div style="font-family:sans-serif;max-width:560px;margin:0 auto">
