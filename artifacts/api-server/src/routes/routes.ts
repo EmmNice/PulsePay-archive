@@ -9973,6 +9973,9 @@ export async function registerRoutes(
       const [user] = await db
         .select({
           kycTier: users.kycTier,
+          // The internal tier, so this screen's figures are the enforced ones. See #640: the whole
+          // defect there was this endpoint answering from a different source than the money path.
+          effectiveTier: users.effectiveTier,
           accountType: users.accountType,
           premiumVipGrantedAt: users.premiumVipGrantedAt,
           premiumVipDailyNgn: users.premiumVipDailyNgn,

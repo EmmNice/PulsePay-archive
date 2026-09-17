@@ -43,7 +43,39 @@ export const users = pgTable("users", {
   canUseWallet: boolean("can_use_wallet").default(true).notNull(),
   restrictionReason: text("restriction_reason"),
   // KYC / identity verification
-  kycTier: integer("kyc_tier").default(0).notNull(), // 0=Basic 1=BVN 2=NIN 3=Address verified
+  /**
+   * What the PROVIDER verified. 0=Basic 1=BVN 2=NIN 3=Address verified.
+   *
+   * An input to the customer's tier, not the tier itself — see `effectiveTier` below and
+   * docs/tier-system.md. This column is what 9PSB payloads and `compareTiers` are shown, so it only
+   * ever holds 0–3 and never carries Tier 3 Premium.
+   */
+  kycTier: integer("kyc_tier").default(0).notNull(),
+  /**
+   * What PulsePay currently allows. The authority for every limit and permission decision.
+   *
+   * One of the tier codes in `limits.ts` — `TIER_0`, `TIER_1`, `TIER_2`, `TIER_3`,
+   * `TIER_3_PREMIUM`. NULL means "follow `kycTier`", which is what every account that has never had
+   * an internal tier change reads as, so adding this column changed nobody's limits.
+   *
+   * ## Why it is separate from `kycTier`
+   *
+   * Two different facts, set by different parties. 9PSB decide what they have verified; PulsePay
+   * decide what a customer may move. Conflating them is what let a Tier 2 account be shown a
+   * ₦5,000,000 limit.
+   *
+   * It also has to be separate for a mechanical reason: `GET /api/auth/user` and
+   * `GET /api/kyc/status` recompute `derivedKycTier` and WRITE THE CORRECTION BACK to `kycTier`. An
+   * admin downgrade held in that column would be silently undone by the customer's next page load.
+   *
+   * ## Why `text` and not an enum type
+   *
+   * The catalogue of tiers is the thing most likely to grow, and a Postgres enum needs a migration
+   * to add a member. `parseTierCode` is the gate, and it reads anything unrecognised as NULL —
+   * "follow the provider" — rather than as the strictest tier, so a bad value cannot freeze
+   * somebody's money.
+   */
+  effectiveTier: text("effective_tier"),
   bvnVerified: boolean("bvn_verified").default(false).notNull(),
   ninVerified: boolean("nin_verified").default(false).notNull(),
   /**

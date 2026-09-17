@@ -69,6 +69,7 @@ beforeAll(async () => {
     CREATE TABLE users (
       id text PRIMARY KEY,
       kyc_tier integer NOT NULL DEFAULT 1,
+      effective_tier text,
       account_type text NOT NULL DEFAULT 'INDIVIDUAL',
       reactivation_limit_until timestamp,
       account_locked_until timestamp,

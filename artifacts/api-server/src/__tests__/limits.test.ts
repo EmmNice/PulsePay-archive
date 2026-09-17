@@ -77,6 +77,7 @@ beforeAll(async () => {
     CREATE TABLE users (
       id text PRIMARY KEY,
       kyc_tier integer NOT NULL DEFAULT 0,
+      effective_tier text,
       -- assertSpendWithinLimits reads this to decide whether business (unlimited)
       -- limits apply. Defaults to INDIVIDUAL, so every case here is tier-limited.
       account_type text NOT NULL DEFAULT 'INDIVIDUAL',
@@ -431,6 +432,92 @@ describe("concurrent spends cannot exceed the daily limit", () => {
     expect(await attemptSpend(200_000)).toBe("ok");
     await client.exec(`UPDATE users SET kyc_tier = 1 WHERE id = '${USER}'`);
     expect(await attemptSpend(10_000)).toBe("limit");
+  });
+
+  it("enforces an ADMIN tier downgrade on the very next debit", async () => {
+    /*
+     * The tier system's central promise, tested where it has to be true: the binding check inside the
+     * debit transaction, not the pre-flight middleware that commits nothing.
+     *
+     * `kyc_tier` stays 3 throughout — no provider was called and the provider's fact did not change.
+     * Only `effective_tier` moves. A ₦200,000 transfer that was allowed one statement earlier is
+     * refused, because Tier 2 permits ₦100,000 per transaction. If this passes at Tier 2 while the
+     * screens say Tier 2, the downgrade is decoration.
+     */
+    await client.exec(
+      `UPDATE users SET kyc_tier = 3, effective_tier = NULL WHERE id = '${USER}'`,
+    );
+    expect(await attemptSpend(200_000)).toBe("ok");
+
+    await client.exec(`UPDATE users SET effective_tier = 'TIER_2' WHERE id = '${USER}'`);
+    expect(await attemptSpend(200_000)).toBe("limit");
+
+    /*
+     * And the tier below the ceiling still works — a downgrade restricts, it does not freeze.
+     *
+     * The window is cleared first because the ₦200,000 above committed and Tier 2's DAILY limit is
+     * also ₦200,000, so a second spend of any size would be refused for having already spent the
+     * day — a true refusal, but not the one under test. Without this the assertion would have passed
+     * for the wrong reason in the downgrade direction and failed for the wrong reason here.
+     */
+    await client.exec(`DELETE FROM transactions WHERE from_wallet_id = ${W}`);
+    expect(await attemptSpend(90_000)).toBe("ok");
+  });
+
+  it("enforces an ADMIN promotion to Premium on the very next debit", async () => {
+    /*
+     * The other direction, and the one a customer notices instantly. ₦2,500,000 is above Tier 3's
+     * ₦2,000,000 per-transaction ceiling and inside Premium's ₦5,000,000. The provider column still
+     * reads 2, which is the proof that no 9PSB call was needed to make this true.
+     */
+    await client.exec(
+      `UPDATE users SET kyc_tier = 2, effective_tier = NULL WHERE id = '${USER}'`,
+    );
+    expect(await attemptSpend(2_500_000)).toBe("limit");
+
+    await client.exec(`UPDATE users SET effective_tier = 'TIER_3_PREMIUM' WHERE id = '${USER}'`);
+    expect(await attemptSpend(2_500_000)).toBe("ok");
+    const stillTwo: any = await client.query(
+      `SELECT kyc_tier FROM users WHERE id = '${USER}'`,
+    );
+    expect(stillTwo.rows[0].kyc_tier).toBe(2);
+  });
+
+  it("survives repeated tier changes without any state accumulating", async () => {
+    /*
+     * A tier change writes one column and reads it fresh every time, so up-and-down-and-up must leave
+     * no residue. This is the shape of bug a design with a separate add-on produces: something is
+     * created on the way up and not cleaned on the way down, and the third transition behaves unlike
+     * the first. Asserted at the ceiling, where an off-by-one tier would show.
+     */
+    for (const [code, allowed, refused] of [
+      ["TIER_3_PREMIUM", 2_500_000, 5_000_001],
+      ["TIER_2", 90_000, 200_000],
+      ["TIER_3_PREMIUM", 2_500_000, 5_000_001],
+      ["TIER_1", 40_000, 60_000],
+      ["TIER_3_PREMIUM", 2_500_000, 5_000_001],
+    ] as const) {
+      await client.exec(
+        `UPDATE users SET effective_tier = '${code}' WHERE id = '${USER}';
+         DELETE FROM transactions WHERE from_wallet_id = ${W};`,
+      );
+      expect(await attemptSpend(refused), `${code} must refuse ${refused}`).toBe("limit");
+      await client.exec(`DELETE FROM transactions WHERE from_wallet_id = ${W}`);
+      expect(await attemptSpend(allowed), `${code} must allow ${allowed}`).toBe("ok");
+    }
+  });
+
+  it("does not let a Premium tier walk through a PND restriction", async () => {
+    /*
+     * Tiers decide HOW MUCH. Restrictions decide WHETHER. Premium is the highest tier in the system,
+     * so it is the one most likely to be handed an accidental bypass — and a compliance freeze that the
+     * top tier ignores is the worst possible version of that mistake.
+     */
+    await client.exec(
+      `UPDATE users SET effective_tier = 'TIER_3_PREMIUM', pnd_restricted_at = now() WHERE id = '${USER}'`,
+    );
+    expect(await attemptSpend(1_000)).toBe("limit");
+    await client.exec(`UPDATE users SET pnd_restricted_at = NULL WHERE id = '${USER}'`);
   });
 
   it("enforces the per-transaction ceiling inside the transaction too", async () => {

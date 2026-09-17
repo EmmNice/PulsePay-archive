@@ -164,6 +164,7 @@ beforeAll(async () => {
       first_name text,
       last_name text,
       kyc_tier integer DEFAULT 2,
+      effective_tier text,
       account_type text DEFAULT 'individual',
       -- The Premium VIP (Ultimate) grant. The inbound-credit path resolves the balance cap via
       -- balanceCapForWallet, which selects these, so their absence fails the query rather than the

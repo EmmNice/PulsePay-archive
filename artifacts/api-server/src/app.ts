@@ -42,6 +42,7 @@ import { runDobEncryptionMigration } from "./migrate_dob_encryption";
 import { runProviderRenameMigrations } from "./migrate_provider_rename";
 import { runVirtualAccountProviderMigration } from "./migrate_virtual_account_provider";
 import { runProviderTierMigration } from "./migrate_provider_tier";
+import { runEffectiveTierMigration } from "./migrate_effective_tier";
 import { runAccountUniquenessMigration } from "./migrate_account_uniqueness";
 import { ensureCreditQuarantineTable } from "./migrate_credit_quarantine";
 import { ensureDoubleEntryLedger } from "./migrate_double_entry_ledger";
@@ -674,6 +675,23 @@ app.use("/api/", generalApiLimiter);
     logger.error(
       { err: e },
       "Provider-tier migration FAILED — our KYC tier cannot be reconciled against the bank's",
+    );
+  }
+
+  /*
+   * `users.effective_tier` — the tier PulsePay allows, as against the tier the provider verified.
+   *
+   * Non-fatal for the same reason as its neighbour, and with a stronger guarantee: the column is
+   * nullable and NULL means "follow kyc_tier", so a deployment where this fails enforces exactly the
+   * limits it enforced before. `parseTierCode` reads a missing column the same way it reads an
+   * unrecognised value — as absent — so no money path changes behaviour on its absence.
+   */
+  try {
+    await runEffectiveTierMigration();
+  } catch (e) {
+    logger.error(
+      { err: e },
+      "Effective-tier migration FAILED — internal tier changes are unavailable, limits fall back to the provider tier",
     );
   }
   /*
