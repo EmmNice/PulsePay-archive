@@ -275,8 +275,15 @@ describe("the threshold cannot affect the event record", () => {
     const fn = TELEMETRY.slice(TELEMETRY.indexOf("async function sendCriticalAlert("));
     const neverAt = fn.indexOf("if (NEVER_EMAIL.has(type)) return;");
     const worthyAt = fn.indexOf("if (!emailWorthy(severity)) return;");
-    const emailAt = fn.indexOf("const adminEmail");
+    /*
+     * Anchored on the recipient GUARD, not on the name of the variable holding it. The marker was
+     * `"const adminEmail"`; moving the recipient off `process.env.ADMIN_EMAIL` renamed it, `indexOf`
+     * returned -1, and `expect(-1).toBeGreaterThan(worthyAt)` failed for a reason that had nothing
+     * to do with the ordering this test is about.
+     */
+    const emailAt = fn.indexOf("internalAlertEmail;");
     expect(neverAt).toBeGreaterThan(-1);
+    expect(emailAt, "the recipient guard was renamed — update this marker").toBeGreaterThan(-1);
     expect(worthyAt).toBeGreaterThan(neverAt);
     expect(emailAt).toBeGreaterThan(worthyAt);
   });

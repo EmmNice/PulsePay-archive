@@ -45,7 +45,7 @@ import { validateKycId, listKycIdTypes, DEFAULT_KYC_ID_TYPE, NIN_ALWAYS_REQUIRED
 import { adminNameChangeRequests, supportTickets } from "@workspace/db";
 import { ledgerVerificationIncident } from "@workspace/db";
 import { evaluateSla as evaluateSupportSla } from "../support/sla";
-import { alertSlaBreach as alertSupportSlaBreach } from "../support/notify";
+import { alertCaseOverdue as alertSupportCaseOverdue } from "../support/notify";
 import { toSafeUser } from "../safeUser.js";
 import { api } from "../shared-routes";
 import { z } from "zod/v4";
@@ -20113,11 +20113,11 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
   })();
 
   /*
-   * ── Support SLA breach watcher ────────────────────────────────────────────
+   * ── Overdue support case watcher ──────────────────────────────────────────
    *
    * A target nobody is told about when it is missed is not a target. This stamps
-   * `sla_breached_at` the moment a deadline passes unmet, and alerts the support
-   * leads once per case.
+   * `sla_breached_at` the moment a deadline passes unmet, which is what puts the
+   * case in front of whoever works the queue.
    *
    * Stamping matters beyond the alert: once a case reaches RESOLVED the SLA
    * evaluates as MET, so without a persisted stamp a late case that was eventually
@@ -20127,8 +20127,24 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
    * Every 10 minutes. The tightest target is one hour (urgent), so this is fine
    * enough to catch a breach well inside the window in which it still matters.
    */
-  (function startSupportSlaWatcher() {
+  (function startOverdueCaseWatcher() {
     const INTERVAL_MS = 10 * 60 * 1000;
+    /*
+     * How many overdue cases one pass may EMAIL about.
+     *
+     * The per-ticket guard (`sla_breached_at IS NULL` plus the stamp) already means one alert per
+     * case for its lifetime, which sounds sufficient and is not: it bounds repetition of a single
+     * case, not the number of cases. A backlog that ages past its target together — a quiet
+     * weekend, a queue nobody worked, a batch of cases opened by one incident — becomes N emails
+     * inside one ten-minute pass, and the query is capped at 500. On a 100-a-day sending plan a
+     * single sweep could therefore spend five days of quota, and the mail it displaces is the
+     * password reset and the debit alert a customer has no other way to receive.
+     *
+     * Past the cap the STAMP still happens and the queue still shows every case — only the
+     * interruption is rationed, and the console line below says how many were not emailed so the
+     * number is never invisible.
+     */
+    const MAX_ALERTS_PER_SWEEP = 10;
     let running = false;
 
     async function sweep() {
@@ -20147,29 +20163,47 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
           .limit(500);
 
         const now = new Date();
+        let alerted = 0;
+        let notAlerted = 0;
         for (const ticket of open) {
-          const sla = evaluateSupportSla(ticket as any, now);
-          if (!sla.firstResponseBreached && !sla.resolutionBreached) continue;
+          const targets = evaluateSupportSla(ticket as any, now);
+          if (!targets.firstResponseBreached && !targets.resolutionBreached) continue;
 
           await db
             .update(supportTickets)
             .set({ slaBreachedAt: now })
             .where(eq(supportTickets.id, ticket.id));
 
-          // Internal only. Telling the customer "we have breached our SLA" invites
-          // a complaint about the complaint; they get the honest wording from
-          // customerSlaMessage instead, and someone senior gets told to pick it up.
-          void alertSupportSlaBreach(
-            ticket as any,
-            sla.firstResponseBreached ? "first_response" : "resolution",
-          ).catch(() => {});
+          /*
+           * Internal only. Telling the customer "we have missed our target" invites a complaint
+           * about the complaint; they get the honest wording from customerCaseAgeMessage instead,
+           * and someone senior picks it up.
+           *
+           * The stamp above is unconditional and happens FIRST, so a case suppressed by the cap is
+           * still marked overdue and still appears in the queue. The cap only withholds mail.
+           */
+          if (alerted < MAX_ALERTS_PER_SWEEP) {
+            alerted++;
+            void alertSupportCaseOverdue(
+              ticket as any,
+              targets.firstResponseBreached ? "first_response" : "resolution",
+            ).catch(() => {});
+          } else {
+            notAlerted++;
+          }
 
           console.warn(
-            `[SupportSLA] ${ticket.reference} breached ${sla.firstResponseBreached ? "first-response" : "resolution"} target (priority ${ticket.priority})`,
+            `[SupportTargets] ${ticket.reference} passed its ${targets.firstResponseBreached ? "first-reply" : "resolution"} target (priority ${ticket.priority})`,
+          );
+        }
+        if (notAlerted > 0) {
+          console.warn(
+            `[SupportTargets] ${notAlerted} further overdue case(s) were stamped and are in the queue, ` +
+              `but not emailed — capped at ${MAX_ALERTS_PER_SWEEP} per sweep to protect the sending quota.`,
           );
         }
       } catch (e: any) {
-        console.error("[SupportSLA] sweep failed:", e?.message);
+        console.error("[SupportTargets] sweep failed:", e?.message);
       } finally {
         running = false;
       }
@@ -20179,7 +20213,7 @@ app.get("/api/cards/:cardId/merchant-tokens", isAuthenticated, checkSuspension, 
       sweep();
       setInterval(sweep, INTERVAL_MS);
     }, 90_000);
-    console.log(`[SupportSLA] Breach watcher scheduled — every ${INTERVAL_MS / 60000} minutes`);
+    console.log(`[SupportTargets] Overdue-case watcher scheduled — every ${INTERVAL_MS / 60000} minutes`);
   })();
 
   /*
@@ -24903,12 +24937,17 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
        * guest sending three follow-ups gets three rows and three alerts, which is right —
        * each is something new somebody has not read.
        *
-       * Only when there is somewhere to send it. `escalationEmail` falls back to ADMIN_EMAIL;
-       * with neither configured this is skipped rather than queued to nobody, and the row is
-       * still in the table.
+       * Sent to the CUSTOMER inbox, not the alert destination. This is the one message in this
+       * family that is a person writing to PulsePay, so it belongs in the mailbox staff read and
+       * must not be re-routed with the operational alerts.
+       *
+       * It used to resolve `supportEmail ?? escalationEmail`, which had two faults: with
+       * SUPPORT_EMAIL unset it fell through to the alert address, and with both unset a real
+       * enquiry was silently dropped — a visitor writing in and nobody ever seeing it.
+       * `customerInboxEmail` always resolves, so that outcome is no longer reachable.
        */
-      const alertTo = emailConfig.supportEmail ?? emailConfig.escalationEmail;
-      if (alertTo) {
+      const alertTo = emailConfig.customerInboxEmail;
+      {
         enqueueEmail({
           dedupeKey: `guest-ticket:${row.id}`,
           to: alertTo,
@@ -31689,12 +31728,23 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
    */
 
 
-  // ── Uptime Monitor ────────────────────────────────────────────────────────
-  // Checks /health every 5 minutes internally. If it fails 3x in a row,
-  // sends an alert email to ALERT_EMAIL (set in Railway env vars).
+  /*
+   * ── Uptime Monitor ────────────────────────────────────────────────────────
+   *
+   * Checks the database every 5 minutes. Three consecutive failures sends one email.
+   *
+   * This is the one operational alert that SHOULD stay on email even though every other one
+   * has moved to the admin panel, and the reason is worth stating: the condition it reports is
+   * "the database is unreachable". A panel that reads from that database cannot show it. Email
+   * is the only channel that survives the outage it exists to report.
+   *
+   * Recipient resolved through `emailConfig.internalAlertEmail` rather than
+   * `ALERT_EMAIL || ADMIN_EMAIL`: reading ADMIN_EMAIL here put outage mail in the founder's
+   * customer-facing support mailbox, and reading process.env directly meant the getter could
+   * never re-point it. ALERT_EMAIL is still honoured — it is a purpose-built alert variable.
+   */
   (() => {
     let failCount = 0;
-    const ALERT_EMAIL = process.env.ALERT_EMAIL || process.env.ADMIN_EMAIL || "";
     const CHECK_INTERVAL = 5 * 60 * 1000; // 5 minutes
 
     setInterval(async () => {
@@ -31703,9 +31753,10 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
         if (failCount > 0) {
           failCount = 0;
           // Recovery alert
-          if (ALERT_EMAIL) {
+          const alertEmail = emailConfig.internalAlertEmail;
+          if (alertEmail) {
             sendEmail({
-              to: ALERT_EMAIL,
+              to: alertEmail,
               subject: "PulsePay is back online",
               html: `<p>PulsePay recovered at ${new Date().toISOString()}. Database is responding normally.</p>`,
             }).catch(() => {});
@@ -31714,9 +31765,10 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
       } catch (err: any) {
         failCount++;
         console.error(`[Monitor] Health check failed (${failCount}/3):`, err.message);
-        if (failCount >= 3 && ALERT_EMAIL) {
+        const alertEmail = emailConfig.internalAlertEmail;
+        if (failCount >= 3 && alertEmail) {
           sendEmail({
-            to: ALERT_EMAIL,
+            to: alertEmail,
             subject: "PulsePay is DOWN — database unreachable",
             html: `
               <h2 style="color:#dc2626">🚨 PulsePay Alert</h2>

@@ -581,7 +581,7 @@ export async function reconcileIndeterminateFundings(
               `unresolved for ${Math.floor(ageMinutes)} minutes. Issuer verdict: ${verdict}. ` +
               `${decision.reason}. No money has been moved.`,
           }).catch(() => {});
-          console.error(`[CardFundRecon] ${row.id} SLA breached: ${decision.reason}`);
+          console.error(`[CardFundRecon] ${row.id} passed its verdict target: ${decision.reason}`);
         }
         continue;
       }

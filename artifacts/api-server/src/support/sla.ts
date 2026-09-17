@@ -182,7 +182,7 @@ export function evaluateSla(ticket: {
  * is true regardless of whose queue the case is sitting in, and it is the only promise we can
  * actually keep.
  */
-export function customerSlaMessage(ticket: Parameters<typeof evaluateSla>[0], now: Date = new Date()): string {
+export function customerCaseAgeMessage(ticket: Parameters<typeof evaluateSla>[0], now: Date = new Date()): string {
   const sla = evaluateSla(ticket, now);
 
   if (ticket.status === "RESOLVED") return "This case has been resolved.";

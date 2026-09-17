@@ -30,7 +30,7 @@ import {
   type TicketStatus,
 } from "./status.js";
 import { findCategory, findIssue, SUPPORT_CATEGORIES } from "./taxonomy.js";
-import { customerSlaMessage, evaluateSla, isTicketPriority, slaFor, TICKET_PRIORITIES } from "./sla.js";
+import { customerCaseAgeMessage, evaluateSla, isTicketPriority, slaFor, TICKET_PRIORITIES } from "./sla.js";
 import { findResolutionOutcome, listResolutionOutcomes } from "./resolution.js";
 import { premiumVipGrantFrom } from "../limits.js";
 import { publicSupportLimiter, supportChatLimiter } from "../security";
@@ -155,11 +155,11 @@ async function toCustomerTicket(ticket: any) {
      *
      * Deliberately NOT exposing the raw deadline, the breach flag or the internal
      * priority: a customer seeing "SLA breached" tends to complain about the
-     * complaint, and the honest wording in `customerSlaMessage` is more useful to
+     * complaint, and the honest wording in `customerCaseAgeMessage` is more useful to
      * them than a red badge.
      */
     responseTarget: slaFor(ticket.priority).label,
-    timingMessage: customerSlaMessage(ticket),
+    timingMessage: customerCaseAgeMessage(ticket),
     /*
      * The outcome, in structured form. Only exposed once resolved, and only the
      * customer-meaningful parts — whether they were refunded and how much. The

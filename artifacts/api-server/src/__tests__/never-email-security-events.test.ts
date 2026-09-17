@@ -42,13 +42,64 @@ describe("the never-email list", () => {
 
   it("is checked FIRST in sendCriticalAlert, before any other condition", () => {
     /*
-     * Ordering is the whole guarantee. Checked after the ADMIN_EMAIL read or the
-     * deliverability probe it would still work today, but it would be one refactor away
-     * from being skipped — and this is the third attempt at silencing this event.
+     * Ordering is the whole guarantee. Checked after the recipient read or the deliverability
+     * probe it would still work today, but it would be one refactor away from being skipped —
+     * and this is the third attempt at silencing this event.
+     *
+     * The marker was `"const adminEmail"`, naming the variable that held the recipient. Moving
+     * that recipient off `process.env.ADMIN_EMAIL` renamed it, and `indexOf` then returned -1 —
+     * so `slice(start, -1)` silently handed the assertion almost the ENTIRE file, which of course
+     * contains the line it looks for. The test would have passed no matter where the NEVER_EMAIL
+     * check had moved to, including after the send. A guard that cannot fail is not a guard, and
+     * this one is the third attempt at silencing an event that had already escaped twice.
+     *
+     * Anchored on the recipient GUARD instead — the `if (!…) return;` that follows whatever the
+     * variable is called — and the offsets are asserted to be real before being compared, so a
+     * marker that stops matching fails loudly rather than quietly widening the window.
      */
-    const fn = TELEMETRY.slice(TELEMETRY.indexOf("async function sendCriticalAlert("));
-    const body = fn.slice(fn.indexOf("{"), fn.indexOf("const adminEmail"));
-    expect(body).toContain("if (NEVER_EMAIL.has(type)) return;");
+    const fnAt = TELEMETRY.indexOf("async function sendCriticalAlert(");
+    expect(fnAt, "sendCriticalAlert was renamed").toBeGreaterThan(-1);
+    const fn = TELEMETRY.slice(fnAt);
+
+    const neverAt = fn.indexOf("if (NEVER_EMAIL.has(type)) return;");
+    expect(neverAt, "the NEVER_EMAIL check is gone from sendCriticalAlert").toBeGreaterThan(-1);
+
+    const recipientAt = fn.indexOf("internalAlertEmail");
+    expect(recipientAt, "the recipient is no longer read via internalAlertEmail").toBeGreaterThan(-1);
+
+    const sendAt = fn.indexOf("sendEmail(");
+    expect(sendAt, "sendCriticalAlert no longer sends").toBeGreaterThan(-1);
+
+    expect(neverAt, "NEVER_EMAIL must be checked before the recipient is resolved").toBeLessThan(
+      recipientAt,
+    );
+    expect(neverAt, "NEVER_EMAIL must be checked before anything is sent").toBeLessThan(sendAt);
+  });
+
+  it("resolves its recipient through emailConfig, never straight from ADMIN_EMAIL", () => {
+    /*
+     * ADMIN_EMAIL is an identity — `localAuth.ts` compares it to decide who the founder is. It is
+     * not an alert destination, and using it as one delivered machine-generated security alerts
+     * into the mailbox customers write to. Reading `process.env` here also meant this channel
+     * bypassed the getter every other recipient goes through, so re-pointing alerts centrally had
+     * no effect on it.
+     *
+     * Comments are STRIPPED before matching, and the reason is that the first version of this
+     * assertion failed against correct code: the docblock at the recipient explains why
+     * `process.env.ADMIN_EMAIL` is not used, so the test found the forbidden string in the prose
+     * describing its absence. A test that cannot distinguish a thing from an explanation of the
+     * thing gets "fixed" by deleting the explanation.
+     *
+     * Sliced on `"\n}\n"` rather than `"\n}"`, because this function's parameter list ends with
+     * `\n}) {` — so `"\n}"` matched 184 characters in and the body under test was the signature.
+     */
+    const stripped = TELEMETRY.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+    const fn = stripped.slice(stripped.indexOf("async function sendCriticalAlert("));
+    const end = fn.indexOf("\n}\n");
+    expect(end, "could not find the end of sendCriticalAlert").toBeGreaterThan(0);
+    const body = fn.slice(0, end);
+    expect(body).not.toContain("process.env.ADMIN_EMAIL");
+    expect(body).toContain("emailConfig.internalAlertEmail");
   });
 
   it("does not suppress the DATABASE record — only the email", () => {

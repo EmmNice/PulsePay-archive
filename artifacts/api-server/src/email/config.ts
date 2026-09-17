@@ -91,8 +91,16 @@ interface EmailConfigShape {
   readonly sandboxRecipient: string | undefined;
   /** Address customers are invited to reply to, and the inbound mailbox. */
   readonly supportEmail: string | undefined;
-  /** Where SLA-breach alerts go. */
-  readonly escalationEmail: string | undefined;
+  /**
+   * Where mail FROM CUSTOMERS goes — enquiries, complaints, ticket correspondence.
+   * Always resolves, so a customer's message can never have nowhere to land.
+   */
+  readonly customerInboxEmail: string;
+  /**
+   * Where machine-generated operational alerts go. `undefined` means "do not email at
+   * all — the console and the admin panel are the channel". See the getter.
+   */
+  readonly internalAlertEmail: string | undefined;
   /** Public origin used in email links. */
   readonly appOrigin: string;
   readonly ses: {
@@ -237,8 +245,58 @@ export const emailConfig: EmailConfigShape = {
     return env("SUPPORT_EMAIL");
   },
 
-  get escalationEmail(): string | undefined {
-    return env("SUPPORT_ESCALATION_EMAIL") ?? env("ADMIN_EMAIL");
+  /**
+   * The mailbox a customer's own words arrive in.
+   *
+   * Separated from `internalAlertEmail` below because they are opposites, and collapsing them
+   * is what caused the incident this pair exists to prevent. Falls back to a real literal
+   * rather than resolving to `undefined`: a guest enquiry with no recipient is a customer
+   * writing to us and nobody reading it, which is worse than a misfiled email.
+   */
+  get customerInboxEmail(): string {
+    return env("SUPPORT_EMAIL") ?? DEFAULT_SUPPORT_ADDRESS;
+  },
+
+  /**
+   * Where machine-generated operational alerts go.
+   *
+   * ## Why this deliberately does NOT fall back to `ADMIN_EMAIL`
+   *
+   * It used to, as `escalationEmail = SUPPORT_ESCALATION_EMAIL ?? ADMIN_EMAIL`, and that single
+   * `??` is the whole defect. `ADMIN_EMAIL` is an IDENTITY: `localAuth.ts` compares it to decide
+   * who the founder is, and `routes.ts` uses it to find the break-glass account. It is the
+   * address a human works out of. Chaining an alert destination onto it means "who is the
+   * superadmin" silently answers "where do the robots write", and the founder's support mailbox
+   * becomes a log file.
+   *
+   * Measured, not assumed: of the last 100 messages this deployment sent, 30 were operational
+   * mail delivered to `info@pulsepay.com.ng` — 24 of them repetitions of ONE stuck transfer, plus
+   * four overdue-case alerts and a security event. Zero were from a customer. On a 100-a-day plan
+   * that is a third of the quota spent telling one person things a console already told them,
+   * and it displaces the password reset or debit alert a customer has no other way to receive.
+   *
+   * The trap that made this inevitable, and the reason breaking the chain matters more than
+   * clearing the variable: `audit-suite.ts` raises a HIGH severity finding when `ADMIN_EMAIL` is
+   * unset, and `startup-validation.ts` warns about it. So an operator following PulsePay's own
+   * advice would set it — and silently re-point every operational alert at whatever address they
+   * chose. The variable is currently unset in production, which is the only reason the flood
+   * stopped; that is luck, not design. This getter removes the coupling instead.
+   *
+   * `ALERT_EMAIL` and `SUPPORT_ESCALATION_EMAIL` are both kept, because unlike `ADMIN_EMAIL`
+   * they are purpose-built alert destinations — naming one says "send robot mail here" and
+   * nothing else.
+   *
+   * ## `undefined` is a valid, and the DEFAULT, configuration
+   *
+   * Not a misconfiguration to be warned about. The owner's instruction, recorded twice in this
+   * codebase already: *"this notification should only be in admin panel not our email"* and
+   * *"email should be reserved for messages customers actually send to support"*. Every
+   * operational condition is written to `security_events` and to the support queue, both of
+   * which the admin panel renders, before email is ever considered. The audit trail does not
+   * depend on this being set — only the interruption does.
+   */
+  get internalAlertEmail(): string | undefined {
+    return env("INTERNAL_ALERT_EMAIL") ?? env("ALERT_EMAIL") ?? env("SUPPORT_ESCALATION_EMAIL");
   },
 
   get appOrigin(): string {
