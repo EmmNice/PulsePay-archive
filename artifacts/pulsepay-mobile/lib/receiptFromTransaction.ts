@@ -138,12 +138,24 @@ export function buildTransactionReceipt(
        */
       ...(tx.counterpartyBank ? [{ label: 'Destination bank', value: tx.counterpartyBank }] : []),
       /*
-       * The destination account, masked to its last four digits. The beneficiary's full number is
-       * not needed to prove who was paid — the name above does that — and a shared receipt should
-       * not publish it. The full number remains on the admin side for support and disputes.
+       * The destination account, IN FULL on the receipt.
+       *
+       * It was masked to its last four, on the reasoning that a shared receipt should not publish
+       * the beneficiary's number. But consider who a transfer receipt is shared WITH: the
+       * beneficiary. This document's job is to be sent to the person who was paid, as proof the
+       * money went to them — and `•••• 6789` cannot prove that. They already know their own
+       * account number; what they need is confirmation that it is the one the money reached.
+       *
+       * A masked receipt fails the single task it exists for, and the customer's workaround is to
+       * screenshot something else or read the number out, which is worse for everyone.
+       *
+       * Deliberately scoped to the FULL RECEIPT. The transaction detail ROW stays masked
+       * (`transaction-detail.tsx`): that screen is glanced at, scrolled past and screenshotted
+       * incidentally, whereas opening the full receipt is a deliberate act by the account holder
+       * to produce a shareable document. Same number, two contexts, two rules.
        */
-      ...(maskTail(tx.counterpartyAccountNumber)
-        ? [{ label: 'Destination account', value: maskTail(tx.counterpartyAccountNumber)! }]
+      ...(tx.counterpartyAccountNumber?.trim()
+        ? [{ label: 'Destination account', value: tx.counterpartyAccountNumber.trim() }]
         : []),
       /*
        * The note, broken into real fields. A data receipt used to carry one row reading

@@ -123,11 +123,22 @@ export function receiptFieldsFromNote(
   if (airtime) {
     push('Network', networkLabel(airtime[1]));
     /*
-     * Masked to the last four. A receipt is built to be forwarded, and the number topped up is
-     * personal data about whoever holds that line — often not the person the receipt is sent to. The
-     * tail is what the customer checks it against, and it is enough for that.
+     * IN FULL, not masked to the last four.
+     *
+     * It was masked, on the reasoning that a forwarded receipt should not publish the line's
+     * owner. That reasoning inverts what this receipt is FOR. Proving which number was topped up
+     * is the entire content of an airtime receipt, and `•••• 5678` cannot do it: every Nigerian
+     * network shares the same tail space, so 0803…5678 and 0805…5678 mask identically. A customer
+     * who fat-fingered one digit of an eleven-digit number gets a receipt that looks correct.
+     *
+     * It is also not somebody else's secret in the way an account number is. The customer typed
+     * this number a moment ago, on purpose, and it is already unmasked on the web receipt — so the
+     * two platforms disagreed about the same document.
+     *
+     * Same treatment as the meter and smartcard numbers below, which were never masked for exactly
+     * this reason: a number the customer must check against the real world has to be complete.
      */
-    push('Phone number', maskTail(text.match(FOR_TAIL)?.[1]));
+    push('Phone number', text.match(FOR_TAIL)?.[1]);
     return rows;
   }
 
@@ -149,8 +160,8 @@ export function receiptFieldsFromNote(
     } else {
       push('Network', networkLabel(inner));
     }
-    // Masked for the same reason as airtime above.
-    push('Phone number', maskTail(text.match(FOR_TAIL)?.[1]));
+    // In full, for the same reason as airtime above.
+    push('Phone number', text.match(FOR_TAIL)?.[1]);
     return rows;
   }
 
@@ -190,10 +201,16 @@ export function receiptFieldsFromNote(
 
   /*
    * Nothing matched. Hand the note back rather than dropping it — an unparsed note is still the
-   * only record of what this payment was for — but with any embedded account-length number masked
-   * first. A bank-transfer description is written as `Bank transfer to NAME (0123456789) — rent`, so
-   * the raw note carries the full destination account; this receipt is made to be forwarded, and the
-   * structured "Destination account" row is already masked, so the copy in the note must be too.
+   * only record of what this payment was for.
+   *
+   * Returned unmasked. This used to run `maskDigitRuns` over it, and the comment justified that by
+   * pointing at the structured "Destination account" row being masked too — so the note had to
+   * match. That row now prints in full (see `receiptFromTransaction.ts`, which explains why a
+   * receipt sent to the beneficiary has to show the account it reached), which removes the reason
+   * and leaves masking here as the inconsistency: one number, printed two ways, on one page.
+   *
+   * `maskAccountsInTransferNote` still exists and still masks the note on the transaction detail
+   * ROW, which is the glanceable surface. This is the full receipt.
    */
-  return [{ label: 'Details', value: maskDigitRuns(text) }];
+  return [{ label: 'Details', value: text }];
 }

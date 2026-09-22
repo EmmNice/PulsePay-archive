@@ -19,22 +19,39 @@ const fields = (note: string | null | undefined, opts?: { meterToken?: string | 
   Object.fromEntries(receiptFieldsFromNote(note, opts).map((r) => [r.label, r.value]));
 
 /*
- * ── WHY THE PHONE NUMBER IS MASKED HERE ──────────────────────────────────────
+ * ── WHAT IS MASKED ON A RECEIPT, AND WHAT IS NOT ─────────────────────────────
  *
- * These rows go on the RECEIPT, which is built to be shared — that is the whole point of the share
- * button. The number topped up is personal data about whoever holds that line, often not the person
- * the receipt is forwarded to, so only the last four digits are printed. The tail is what the customer
- * checks the receipt against, and it is enough for that.
+ * Nothing here is masked, and that is the deliberate rule: a number the customer has to check
+ * against the real world is printed in full.
  *
- * The in-app transaction detail is a different surface, behind the app's own authentication, and is not
- * masked in the same way for a bill: a customer confirming which line they credited needs the number.
- * Account numbers ARE masked on both, because the beneficiary's name already identifies the payee.
+ * The phone number used to be masked to `•••• 5678`, argued as "the receipt is built to be shared,
+ * and the line's owner is personal data". Two things were wrong with it.
+ *
+ * It broke the one job the document has. An airtime receipt exists to prove which number was
+ * credited, and a masked tail cannot: every Nigerian network shares the same tail space, so
+ * 0803…5678 and 0805…5678 print identically. A customer who mistyped one digit of eleven received a
+ * receipt that looked correct. The meter and smartcard numbers below were never masked for exactly
+ * this reason, so the policy was already inconsistent with itself.
+ *
+ * And the audience argument had it backwards. The person a receipt is shared with is the other party
+ * to the payment — the beneficiary of a transfer, or the customer themselves for a top-up. They are
+ * not a stranger the number needs hiding from; they are the one who needs it to agree.
+ *
+ * The distinction that IS kept is by SURFACE, not by field: the transaction detail row stays masked
+ * (`maskAccountsInTransferNote`), because that screen is glanced at and screenshotted incidentally,
+ * while opening the full receipt is a deliberate act to produce a shareable document. Same number,
+ * two contexts, two rules.
  */
 describe('airtime', () => {
-  it('breaks out the network and the number, masked to its last four', () => {
+  it('breaks out the network and the number, in full', () => {
+    /*
+     * IN FULL. Masking this to `•••• 5678` defeated the receipt's only purpose: every network
+     * shares the same tail space, so 0803…5678 and 0805…5678 masked identically and a customer who
+     * mistyped one digit got a receipt that looked right.
+     */
     expect(fields('Airtime top-up (MTN) for 08012345678')).toEqual({
       Network: 'MTN',
-      'Phone number': '\u2022\u2022\u2022\u2022 5678',
+      'Phone number': '08012345678',
     });
   });
 
@@ -46,7 +63,7 @@ describe('airtime', () => {
      */
     expect(fields('Airtime top-up (9mobile) for 08091234567')).toEqual({
       Network: 'T2',
-      'Phone number': '\u2022\u2022\u2022\u2022 4567',
+      'Phone number': '08091234567',
     });
   });
 
@@ -60,7 +77,7 @@ describe('data', () => {
     expect(fields('Data bundle (GLO 1.5GB · 30 days) for 08012345678')).toEqual({
       Network: 'Glo',
       'Data plan': '1.5GB · 30 days',
-      'Phone number': '\u2022\u2022\u2022\u2022 5678',
+      'Phone number': '08012345678',
     });
   });
 
@@ -77,7 +94,7 @@ describe('data', () => {
   it('survives a note with only a network in the brackets', () => {
     expect(fields('Data bundle (Airtel) for 08021234567')).toEqual({
       Network: 'Airtel',
-      'Phone number': '\u2022\u2022\u2022\u2022 4567',
+      'Phone number': '08021234567',
     });
   });
 });
@@ -165,13 +182,20 @@ describe('electricity and cable', () => {
     expect(fields('DSTV (Compact Plus) for IUC: 2222222222').Package).toBe('Compact Plus');
   });
 
-  it('masks an account-length number embedded in an unparsed note, but leaves short numbers and amounts', () => {
-    // 7+ digits mask; a short reference and a comma/decimal amount are left alone.
+  it('hands an unparsed note back verbatim, digits and all', () => {
+    /*
+     * No longer masked. This ran `maskDigitRuns` over the note, justified by the structured
+     * "Destination account" row being masked too — so the note had to match it. That row now prints
+     * in full, which removes the reason and would leave one number printed two ways on one page.
+     *
+     * `maskAccountsInTransferNote` still masks the note on the transaction detail ROW. This is the
+     * full receipt.
+     */
     expect(fields('Reversal ref 12345 for ₦1,500.00')).toEqual({
       Details: 'Reversal ref 12345 for ₦1,500.00',
     });
     expect(fields('Settlement to 9988776655')).toEqual({
-      Details: 'Settlement to \u2022\u2022\u2022\u2022 6655',
+      Details: 'Settlement to 9988776655',
     });
   });
 
@@ -182,9 +206,9 @@ describe('electricity and cable', () => {
      * — the same trap recorded in fin/categorise.ts. This is the assertion that holds it.
      */
     expect(fields('Bank transfer to ADAEZE OKONKWO (0123456789) — rent')).toEqual({
-      // Still handed back as Details (the cable pattern must not claim it), but with the embedded
-      // account number masked — a forwarded receipt should not carry a full destination account.
-      Details: 'Bank transfer to ADAEZE OKONKWO (\u2022\u2022\u2022\u2022 6789) — rent',
+      // Still handed back as Details — the cable pattern must not claim it — and now verbatim: the
+      // receipt is the document sent to ADAEZE, who needs to see the account the money reached.
+      Details: 'Bank transfer to ADAEZE OKONKWO (0123456789) — rent',
     });
   });
 });

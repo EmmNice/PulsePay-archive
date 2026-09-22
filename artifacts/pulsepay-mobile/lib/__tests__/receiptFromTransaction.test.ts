@@ -52,19 +52,29 @@ describe('a receipt built from a ledger row', () => {
     expect(receipt.createdAt).toBe('2026-09-05T14:30:00.000Z');
   });
 
-  it('carries the destination bank and the destination account, masked to its last four digits', () => {
+  it('carries the destination bank and the destination account IN FULL', () => {
+    /*
+     * This asserted the opposite until now — that `0123456789` appeared NOWHERE on the receipt,
+     * structured field or note. The reasoning was that a shared receipt should not publish the
+     * beneficiary's account and that their name already proves who was paid.
+     *
+     * It gets the audience backwards. The person a transfer receipt is shared WITH is the
+     * beneficiary, and the document's whole job is to prove the money reached THEIR account.
+     * `•••• 6789` cannot prove it, and they already know their own number. A name proves who was
+     * INTENDED; only the number proves where it went — which is exactly what is in dispute when
+     * somebody says they were not paid.
+     *
+     * The masking that remains is by SURFACE: the transaction detail row still masks (see
+     * `maskAccountsInTransferNote`), because that screen is glanced at and screenshotted
+     * incidentally. Opening the full receipt is a deliberate act by the account holder.
+     */
     const rows = buildTransactionReceipt(bankTransfer, owner).rows;
     expect(rows).toEqual(
       expect.arrayContaining([
         { label: 'Destination bank', value: 'OPay' },
-        // Masked: the beneficiary name already proves who was paid, and a shared receipt should not
-        // publish the whole account number.
-        { label: 'Destination account', value: '\u2022\u2022\u2022\u2022 6789' },
+        { label: 'Destination account', value: '0123456789' },
       ]),
     );
-    // The full number must not appear anywhere on the receipt — not in the structured field, and
-    // not in the raw note, which embeds it as "Bank transfer to NAME (0123456789) — rent".
-    expect(JSON.stringify(buildTransactionReceipt(bankTransfer, owner))).not.toContain('0123456789');
   });
 
   it('states the customer as the sender, with their own account masked', () => {
