@@ -139,7 +139,7 @@ const when = (v: string | null | undefined): string =>
 const Pill = ({ tone, children }: { tone: "bad" | "warn" | "ok" | "mute"; children: React.ReactNode }) => (
   <span
     className={
-      "inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-semibold " +
+      "inline-flex items-center rounded-full px-2 py-0.5 text-caption font-semibold " +
       (tone === "bad"
         ? "bg-destructive/10 text-destructive"
         : tone === "warn"
@@ -292,7 +292,7 @@ export function CardReconciliationPanel({ active }: { active: boolean }) {
           },
         ].map((c) => (
           <div key={c.label} className="rounded-xl border border-border/60 p-3">
-            <div className="text-[11px] text-muted-foreground">{c.label}</div>
+            <div className="text-caption text-muted-foreground">{c.label}</div>
             <div className={`text-xl font-bold tabular-nums ${c.bad ? "text-destructive" : ""}`}>
               {c.value}
             </div>
@@ -324,19 +324,19 @@ export function CardReconciliationPanel({ active }: { active: boolean }) {
                       <span className="font-mono text-xs truncate">{r.card_id}</span>
                     </div>
                     <div className="text-xs text-muted-foreground mt-1">{r.reason}</div>
-                    <div className="text-[11px] text-muted-foreground mt-1 font-mono">
+                    <div className="text-caption text-muted-foreground mt-1 font-mono">
                       incident {r.incident_ref}
                     </div>
                   </div>
                   <div className="text-right shrink-0">
                     <div className="text-lg font-bold tabular-nums">{money(r.amount, r.currency)}</div>
-                    <div className="text-[11px] text-muted-foreground">
+                    <div className="text-caption text-muted-foreground">
                       ceiling {money(r.refundable_amount, r.currency)}
                     </div>
                   </div>
                 </div>
 
-                <div className="grid grid-cols-2 gap-2 text-[11px]">
+                <div className="grid grid-cols-2 gap-2 text-caption">
                   <div className="rounded-lg bg-muted/40 p-2">
                     <div className="text-muted-foreground">From the card ledger</div>
                     <div className="font-semibold tabular-nums">{money(r.from_card_ledger, r.currency)}</div>
@@ -347,7 +347,7 @@ export function CardReconciliationPanel({ active }: { active: boolean }) {
                   </div>
                 </div>
 
-                <details className="text-[11px]">
+                <details className="text-caption">
                   <summary className="cursor-pointer text-muted-foreground">Evidence</summary>
                   <div className="mt-1 space-y-1">
                     <div>{r.derivation}</div>
@@ -414,7 +414,7 @@ export function CardReconciliationPanel({ active }: { active: boolean }) {
           <p className="text-xs text-muted-foreground">No drift recorded.</p>
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full text-[11px]">
+            <table className="w-full text-caption">
               <thead className="text-muted-foreground">
                 <tr className="text-left">
                   <th className="py-1 pr-3">Card</th>
@@ -455,7 +455,7 @@ export function CardReconciliationPanel({ active }: { active: boolean }) {
                         <Button
                           size="sm"
                           variant="outline"
-                          className="h-7 text-[11px]"
+                          className="h-7 text-caption"
                           disabled={propose.isPending}
                           onClick={() => propose.mutate(d)}
                           data-testid={`propose-reversal-${d.id}`}
@@ -481,7 +481,7 @@ export function CardReconciliationPanel({ active }: { active: boolean }) {
           <p className="text-xs text-muted-foreground">No indeterminate fundings recorded.</p>
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full text-[11px]">
+            <table className="w-full text-caption">
               <thead className="text-muted-foreground">
                 <tr className="text-left">
                   <th className="py-1 pr-3">Card</th>
@@ -531,7 +531,7 @@ export function CardReconciliationPanel({ active }: { active: boolean }) {
           <p className="text-xs text-muted-foreground">Nothing unmatched.</p>
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full text-[11px]">
+            <table className="w-full text-caption">
               <thead className="text-muted-foreground">
                 <tr className="text-left">
                   <th className="py-1 pr-3">Event</th>
@@ -580,7 +580,7 @@ export function CardReconciliationPanel({ active }: { active: boolean }) {
         ) : (
           <div className="space-y-1.5">
             {(data?.alerts ?? []).map((a) => (
-              <div key={a.id} className="rounded-lg border border-border/50 p-2 text-[11px]" data-testid={`alert-${a.id}`}>
+              <div key={a.id} className="rounded-lg border border-border/50 p-2 text-caption" data-testid={`alert-${a.id}`}>
                 <div className="flex items-center gap-2">
                   <Pill tone={a.severity === "critical" ? "bad" : a.severity === "high" ? "warn" : "mute"}>
                     {a.severity}

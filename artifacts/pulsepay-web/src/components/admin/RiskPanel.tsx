@@ -179,7 +179,7 @@ export function RiskPanel({ active }: { active: boolean }) {
       {summary?.thresholds && (
         <Card>
           <CardContent className="p-4 text-xs text-muted-foreground space-y-1">
-            <p className="font-semibold text-foreground uppercase tracking-wide text-[11px]">Active thresholds</p>
+            <p className="font-semibold text-foreground text-overline">Active thresholds</p>
             <p>
               Naira — single {formatAmount("NGN", String(summary.thresholds.nairaSingleTxn))}, 24h{" "}
               {formatAmount("NGN", String(summary.thresholds.nairaDailyCum))}, 30d{" "}
@@ -189,7 +189,7 @@ export function RiskPanel({ active }: { active: boolean }) {
               USD cards — single {formatAmount("USD", String(summary.thresholds.usdSingleTxn))}, 30d{" "}
               {formatAmount("USD", String(summary.thresholds.usdMonthlyCum))}
             </p>
-            <p className="text-[11px] pt-1">
+            <p className="text-caption pt-1">
               Change these in <strong>Controls → Settings</strong> (<code>naira_high_value_single_txn</code> and
               friends). The naira defaults match Tier 2's own limits, so compliant Tier 2 customers appear in
               "all open flags" — use "Needs review" for genuinely unusual activity.
@@ -274,13 +274,13 @@ export function RiskPanel({ active }: { active: boolean }) {
               </div>
               <div className="text-right shrink-0">
                 <p className="font-bold text-sm">{formatAmount(flag.currency, flag.observedAmount)}</p>
-                <p className="text-[11px] text-muted-foreground">
+                <p className="text-caption text-muted-foreground">
                   {TRIGGER_LABELS[flag.trigger] ?? flag.trigger}
                 </p>
               </div>
             </div>
 
-            <div className="flex flex-wrap gap-1.5 text-[11px]">
+            <div className="flex flex-wrap gap-1.5 text-caption">
               <span className="px-2 py-0.5 rounded-full bg-muted">Tier {flag.kycTier ?? "?"}</span>
               <span className="px-2 py-0.5 rounded-full bg-muted">
                 threshold {formatAmount(flag.currency, flag.thresholdAmount)}
@@ -315,7 +315,7 @@ export function RiskPanel({ active }: { active: boolean }) {
               )}
             </div>
 
-            <p className="text-[11px] text-muted-foreground">
+            <p className="text-caption text-muted-foreground">
               {new Date(flag.createdAt).toLocaleString()}
               {flag.status === "reviewed" && flag.reviewedBy
                 ? ` · reviewed by ${flag.reviewedBy}${flag.reviewNote ? ` — ${flag.reviewNote}` : ""}`
@@ -356,7 +356,7 @@ export function RiskPanel({ active }: { active: boolean }) {
             >
               {reviewMutation.isPending ? "Saving…" : "Mark reviewed"}
             </Button>
-            <p className="text-[11px] text-muted-foreground">
+            <p className="text-caption text-muted-foreground">
               Closing a flag lets a new one be raised if the behaviour continues — that second flag
               is the signal worth acting on.
             </p>

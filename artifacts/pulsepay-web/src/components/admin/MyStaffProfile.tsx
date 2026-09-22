@@ -92,7 +92,7 @@ export function MyStaffProfile({ active }: { active: boolean }) {
                 <span className="text-muted-foreground text-xs">No roles</span>
               ) : (
                 roles.map((r) => (
-                  <span key={r} className="text-[11px] font-semibold px-2 py-0.5 rounded bg-primary/10 text-primary">
+                  <span key={r} className="text-micro font-semibold px-2 py-0.5 rounded bg-primary/10 text-primary">
                     {titleCase(r)}
                   </span>
                 ))

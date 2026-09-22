@@ -161,7 +161,7 @@ export function StepCard({
     >
       <header className="mb-3 flex items-start gap-3">
         <span
-          className={`mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[11px] font-semibold ${
+          className={`mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-micro font-semibold ${
             complete
               ? "bg-success/15 text-success"
               : "bg-admin-muted text-admin-muted-foreground"
@@ -221,7 +221,7 @@ export function StatBlock({
 
   return (
     <div className="rounded-xl border border-border/60 bg-admin-muted/40 p-4">
-      <p className="text-[11px] uppercase tracking-wide text-admin-muted-foreground">{label}</p>
+      <p className="text-overline text-admin-muted-foreground">{label}</p>
       <p className={`mt-1 text-2xl font-semibold tabular-nums ${toneClass}`}>{value}</p>
       {hint && <p className="mt-1 text-xs text-admin-muted-foreground">{hint}</p>}
     </div>

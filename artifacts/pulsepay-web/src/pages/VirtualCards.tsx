@@ -408,7 +408,7 @@ function MerchantLogo({
       className="w-8 h-8 rounded-xl flex items-center justify-center shrink-0 relative overflow-hidden"
       style={{ backgroundColor: bg }}
     >
-      <span className="text-[10px] font-bold" style={{ color: fg }}>
+      <span className="text-micro font-bold" style={{ color: fg }}>
         {mark}
       </span>
       {url && !failed && (

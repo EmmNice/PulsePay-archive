@@ -225,7 +225,7 @@ export function EmailInboundLog() {
                             <span className="text-admin-muted-foreground">(no subject)</span>
                           )}
                         </p>
-                        <p className="truncate text-[11px] text-admin-muted-foreground">
+                        <p className="truncate text-caption text-admin-muted-foreground">
                           {row.fromAddress} · {formatWhen(row.createdAt)}
                         </p>
                         {/*
@@ -234,19 +234,19 @@ export function EmailInboundLog() {
                           * row saves a step in the one workflow this screen exists for.
                           */}
                         {row.messageId && (
-                          <p className="truncate font-mono text-[10px] text-admin-muted-foreground/70">
+                          <p className="truncate font-mono text-micro text-admin-muted-foreground/70">
                             # {row.messageId}
                           </p>
                         )}
                         <div className="mt-1 flex flex-wrap items-center gap-2">
                           {row.hasAttachments && (
-                            <span className="inline-flex items-center gap-1 text-[11px] text-admin-muted-foreground">
+                            <span className="inline-flex items-center gap-1 text-caption text-admin-muted-foreground">
                               <Paperclip className="h-3 w-3" aria-hidden />
                               attachments
                             </span>
                           )}
                           {row.bodyIsEmpty && (
-                            <span className="text-[11px] italic text-admin-muted-foreground">
+                            <span className="text-caption italic text-admin-muted-foreground">
                               no body
                             </span>
                           )}
@@ -258,7 +258,7 @@ export function EmailInboundLog() {
                             <p className="text-xs font-medium text-success">
                               {row.ticketId ? `Case #${row.ticketId}` : "Threaded"}
                             </p>
-                            <p className="text-[11px] text-admin-muted-foreground">
+                            <p className="text-caption text-admin-muted-foreground">
                               via {THREADED_BY_LABEL[row.threadedBy ?? "none"] ?? row.threadedBy}
                             </p>
                           </>
@@ -291,7 +291,7 @@ export function EmailInboundLog() {
                           </div>
                           <div>
                             <dt className="text-admin-muted-foreground">In-Reply-To</dt>
-                            <dd className="break-all font-mono text-[11px] text-admin-content-foreground">
+                            <dd className="break-all font-mono text-caption text-admin-content-foreground">
                               {row.inReplyTo ?? "—"}
                             </dd>
                           </div>
@@ -303,7 +303,7 @@ export function EmailInboundLog() {
                           </div>
                           <div className="sm:col-span-2">
                             <dt className="text-admin-muted-foreground">References</dt>
-                            <dd className="break-all font-mono text-[11px] text-admin-content-foreground">
+                            <dd className="break-all font-mono text-caption text-admin-content-foreground">
                               {row.references ?? "—"}
                             </dd>
                           </div>
@@ -316,12 +316,12 @@ export function EmailInboundLog() {
                               This message arrived with no body.
                             </p>
                           ) : (
-                            <pre className="max-h-64 overflow-auto whitespace-pre-wrap rounded-lg bg-admin-muted/40 p-3 font-sans text-[12px] text-admin-content-foreground">
+                            <pre className="max-h-64 overflow-auto whitespace-pre-wrap rounded-lg bg-admin-muted/40 p-3 font-sans text-caption text-admin-content-foreground">
                               {row.textBody ?? ""}
                             </pre>
                           )}
                           {row.htmlBody && (
-                            <p className="mt-1 text-[11px] text-admin-muted-foreground">
+                            <p className="mt-1 text-caption text-admin-muted-foreground">
                               An HTML version was also received. It is stored but not rendered here —
                               inbound mail is attacker-controlled, and rendering it in an admin session
                               would be stored cross-site scripting.

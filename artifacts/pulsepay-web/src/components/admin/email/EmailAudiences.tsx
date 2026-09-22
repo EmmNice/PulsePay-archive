@@ -67,7 +67,7 @@ function ExclusionChips({ breakdown }: { breakdown: Breakdown }) {
 
   if (chips.length === 0) {
     return (
-      <p className="text-[11px] text-admin-muted-foreground">
+      <p className="text-caption text-admin-muted-foreground">
         Nobody is excluded — every account can receive this.
       </p>
     );
@@ -78,7 +78,7 @@ function ExclusionChips({ breakdown }: { breakdown: Breakdown }) {
       {chips.map((c) => (
         <span
           key={c.label}
-          className={`inline-flex rounded-full px-2 py-0.5 text-[11px] font-medium ${c.tone}`}
+          className={`inline-flex rounded-full px-2 py-0.5 text-caption font-medium ${c.tone}`}
         >
           {c.value.toLocaleString("en-NG")} {c.label}
         </span>
@@ -161,11 +161,11 @@ export function EmailAudiences({
                 <div className="mb-3 flex flex-wrap items-center gap-2">
                   <h2 className="text-sm font-semibold text-admin-content-foreground">{row.label}</h2>
                   {row.optional ? (
-                    <span className="inline-flex rounded-full bg-info/15 px-2 py-0.5 text-[11px] font-medium text-info">
+                    <span className="inline-flex rounded-full bg-info/15 px-2 py-0.5 text-micro font-medium text-info">
                       Optional
                     </span>
                   ) : (
-                    <span className="inline-flex items-center gap-1 rounded-full bg-warning/15 px-2 py-0.5 text-[11px] font-medium text-warning">
+                    <span className="inline-flex items-center gap-1 rounded-full bg-warning/15 px-2 py-0.5 text-micro font-medium text-warning">
                       <Lock className="h-3 w-3" aria-hidden />
                       Always sent
                     </span>
@@ -233,14 +233,14 @@ export function EmailAudiences({
                         {(sampleQuery.data?.recipients ?? []).map((r) => (
                           <li
                             key={r.userId}
-                            className="break-all text-[11px] text-admin-content-foreground"
+                            className="break-all text-caption text-admin-content-foreground"
                           >
                             {r.firstName ? `${r.firstName} · ` : ""}
                             {r.email}
                           </li>
                         ))}
                       </ul>
-                      <p className="mt-2 text-[11px] text-admin-muted-foreground">
+                      <p className="mt-2 text-caption text-admin-muted-foreground">
                         A stable sample of people this campaign would actually reach — resolved by the
                         same query the sender uses, so nobody here is somebody it would skip.
                       </p>
@@ -291,7 +291,7 @@ export function EmailAudiences({
                           </div>
 
                           <div>
-                            <p className="mb-2 text-[11px] uppercase tracking-wide text-admin-muted-foreground">
+                            <p className="mb-2 text-overline text-admin-muted-foreground">
                               Suppressed —{" "}
                               {detailQuery.data.breakdown.suppressed.total.toLocaleString("en-NG")}
                             </p>

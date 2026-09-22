@@ -150,12 +150,12 @@ export function AdminStaffRoll({ active }: { active: boolean }) {
                     <span className="font-mono text-xs font-bold" data-testid="staff-id">{row.staffId}</span>
                     <span className="text-sm font-semibold truncate">{row.fullName}</span>
                     {row.status === "SUSPENDED" && (
-                      <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-destructive-surface text-destructive">
+                      <span className="text-micro font-bold px-1.5 py-0.5 rounded bg-destructive-surface text-destructive">
                         SUSPENDED
                       </span>
                     )}
                     {row.status === "INVITED" && (
-                      <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-warning-surface text-warning">
+                      <span className="text-micro font-bold px-1.5 py-0.5 rounded bg-warning-surface text-warning">
                         INVITED
                       </span>
                     )}
@@ -163,16 +163,16 @@ export function AdminStaffRoll({ active }: { active: boolean }) {
                   <p className="text-xs text-muted-foreground mt-0.5 truncate">{row.email}</p>
                   <div className="flex items-center gap-1.5 flex-wrap mt-1.5">
                     {row.roles.length === 0 ? (
-                      <span className="text-[11px] text-muted-foreground">No roles</span>
+                      <span className="text-caption text-muted-foreground">No roles</span>
                     ) : (
                       row.roles.map((r) => (
-                        <span key={r} className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-primary/10 text-primary">
+                        <span key={r} className="text-micro font-semibold px-1.5 py-0.5 rounded bg-primary/10 text-primary">
                           {titleCase(r)}
                         </span>
                       ))
                     )}
                   </div>
-                  <p className="text-[11px] text-muted-foreground mt-1">
+                  <p className="text-caption text-muted-foreground mt-1">
                     {departmentLabel(row.department)}
                     {row.createdAt ? ` · joined ${formatDate(row.createdAt, "d MMM yyyy")}` : ""}
                     {row.lastLoginAt ? ` · last in ${formatDate(row.lastLoginAt, "d MMM yyyy")}` : ""}
@@ -271,7 +271,7 @@ export function AdminStaffRoll({ active }: { active: boolean }) {
                                 roles: on ? d.roles.filter((x) => x !== r) : [...d.roles, r],
                               }))
                             }
-                            className={`text-[11px] font-semibold px-2 py-1 rounded-lg border transition-colors ${
+                            className={`text-micro font-semibold px-2 py-1 rounded-lg border transition-colors ${
                               on
                                 ? "bg-primary/10 text-primary border-primary/40"
                                 : "bg-background text-muted-foreground border-border hover:bg-muted"

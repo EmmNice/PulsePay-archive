@@ -531,7 +531,7 @@ export function BillCatalogue() {
                         {b.isFeatured && <Star className="mr-1 inline h-3 w-3 text-warning" aria-hidden />}
                         {b.displayName}
                       </p>
-                      <p className="text-[11px] text-admin-muted-foreground">
+                      <p className="text-caption text-admin-muted-foreground">
                         {b.publicId}
                         {b.amountIsUserEntered
                           ? " · customer enters the amount"
@@ -542,13 +542,13 @@ export function BillCatalogue() {
                         with a third of its packages mapped puts unbuyable rows in front of customers.
                       */}
                       {!b.amountIsUserEntered && b.productCount > 0 && b.mappedCount < b.activeProductCount && (
-                        <p className="mt-1 text-[11px] text-warning">
+                        <p className="mt-1 text-caption text-warning">
                           {b.activeProductCount - b.mappedCount} live package(s) have no provider mapping
                         </p>
                       )}
                     </button>
                     <div className="mt-2 flex items-center gap-3">
-                      <label className="flex items-center gap-1.5 text-[11px] text-admin-muted-foreground">
+                      <label className="flex items-center gap-1.5 text-caption text-admin-muted-foreground">
                         <Switch
                           checked={b.isActive}
                           onCheckedChange={(v) =>
@@ -562,7 +562,7 @@ export function BillCatalogue() {
                         />
                         Active
                       </label>
-                      <label className="flex items-center gap-1.5 text-[11px] text-admin-muted-foreground">
+                      <label className="flex items-center gap-1.5 text-caption text-admin-muted-foreground">
                         <Switch
                           checked={b.isFeatured}
                           onCheckedChange={(v) =>
@@ -577,7 +577,7 @@ export function BillCatalogue() {
                       </label>
                       {b.productCount === 0 && (
                         <button
-                          className="ml-auto text-[11px] text-destructive"
+                          className="ml-auto text-caption text-destructive"
                           onClick={() => archiveBiller.mutate({ id: b.id, name: b.displayName })}
                         >
                           <ArchiveIcon className="mr-1 inline h-3 w-3" aria-hidden />
@@ -680,7 +680,7 @@ function BillerLevelMapping({
       </ul>
 
       <div className="flex flex-wrap items-end gap-2">
-        <label className="text-[11px] text-admin-muted-foreground">
+        <label className="text-caption text-admin-muted-foreground">
           Provider
           <select
             value={provider}
@@ -742,7 +742,7 @@ function RetailPriceEditor({
   if (!open) {
     return (
       <button
-        className="text-[11px] font-medium text-primary underline"
+        className="text-caption font-medium text-primary underline"
         onClick={() => { setValue(current === null ? "" : String(current)); setOpen(true); }}
         data-testid={`set-retail-${publicId}`}
       >
@@ -785,7 +785,7 @@ function RetailPriceEditor({
       <button className="text-xs text-admin-muted-foreground" onClick={() => setOpen(false)}>
         Cancel
       </button>
-      {!valid && <span className="text-[11px] text-destructive">Must be greater than zero.</span>}
+      {!valid && <span className="text-caption text-destructive">Must be greater than zero.</span>}
     </div>
   );
 }
@@ -874,7 +874,7 @@ function ProductPanel({
                         {p.isFeatured && <Star className="mr-1 inline h-3 w-3 text-warning" aria-hidden />}
                         {p.displayName}
                       </p>
-                      <p className="text-[11px] text-admin-muted-foreground">
+                      <p className="text-caption text-admin-muted-foreground">
                         <span className="font-mono">{p.publicId}</span>
                         {p.withdrawn && <span className="ml-1 text-destructive">· withdrawn by the provider</span>}
                       </p>
@@ -889,7 +889,7 @@ function ProductPanel({
                       */}
                       <div className="mt-2 space-y-1">
                         <div className="flex items-center gap-2">
-                          <span className="text-[11px] text-admin-muted-foreground">Customer pays</span>
+                          <span className="text-caption text-admin-muted-foreground">Customer pays</span>
                           <span className={retailOf(p) === null ? "text-sm font-semibold text-destructive" : "text-sm font-semibold text-admin-content-foreground"}>
                             {retailOf(p) === null ? "no price yet" : naira(retailOf(p))}
                           </span>
@@ -902,7 +902,7 @@ function ProductPanel({
                         </div>
 
                         {!p.purchasable && (
-                          <p className="text-[11px] font-medium text-destructive" data-testid={`product-unpriced-${p.publicId}`}>
+                          <p className="text-caption font-medium text-destructive" data-testid={`product-unpriced-${p.publicId}`}>
                             Not on sale. Give it a price and customers can buy it.
                           </p>
                         )}
@@ -919,7 +919,7 @@ function ProductPanel({
                                 ? retailOf(p)! - id.providerCost
                                 : null;
                               return (
-                                <li key={`${id.provider}-${id.providerProductCode}`} className="text-[11px]">
+                                <li key={`${id.provider}-${id.providerProductCode}`} className="text-caption">
                                   <span className="font-semibold uppercase text-admin-content-foreground">
                                     {PROVIDER_NAMES[id.provider] ?? id.provider}
                                   </span>
@@ -949,19 +949,19 @@ function ProductPanel({
                             })}
                           </ul>
                         ) : (
-                          <p className="text-[11px] font-medium text-warning">
+                          <p className="text-caption font-medium text-warning">
                             No provider linked yet — nobody can fulfil this. Link it below.
                           </p>
                         )}
 
                         {/* Both providers are needed: one to sell it, one to cover the first. */}
                         {p.providerIdentities.length > 0 && !p.mappedProviders.includes("vtpass") && (
-                          <p className="text-[11px] text-warning">
+                          <p className="text-caption text-warning">
                             No VTpass backup — if 9PSB cannot sell it, the purchase fails.
                           </p>
                         )}
                         {p.providerIdentities.length > 0 && !p.mappedProviders.includes("psb") && (
-                          <p className="text-[11px] text-warning">
+                          <p className="text-caption text-warning">
                             No 9PSB link — your main provider cannot sell this.
                           </p>
                         )}
@@ -974,9 +974,9 @@ function ProductPanel({
                         overlapping things about the same product is what made this screen confusing.
                       */}
                       {active.length === 0 ? (
-                        <p className="mt-1 text-[11px] text-warning">No provider mapping</p>
+                        <p className="mt-1 text-caption text-warning">No provider mapping</p>
                       ) : (
-                        <p className="mt-1 text-[11px] text-admin-muted-foreground">
+                        <p className="mt-1 text-caption text-admin-muted-foreground">
                           {active.map((m) => `${m.provider}:${m.providerProductCode ?? "—"}`).join(", ")}{" "}
                           <button className="text-destructive" onClick={() => onUnmap(active[0]!.id)}>
                             remove
@@ -995,7 +995,7 @@ function ProductPanel({
                   </div>
 
                   <div className="mt-2 flex flex-wrap items-center gap-3">
-                    <label className="flex items-center gap-1.5 text-[11px] text-admin-muted-foreground">
+                    <label className="flex items-center gap-1.5 text-caption text-admin-muted-foreground">
                       <Switch
                         checked={p.isActive}
                         onCheckedChange={(v) =>
@@ -1005,7 +1005,7 @@ function ProductPanel({
                       />
                       Active
                     </label>
-                    <label className="flex items-center gap-1.5 text-[11px] text-admin-muted-foreground">
+                    <label className="flex items-center gap-1.5 text-caption text-admin-muted-foreground">
                       <Switch
                         checked={p.isFeatured}
                         onCheckedChange={(v) =>
@@ -1014,10 +1014,10 @@ function ProductPanel({
                       />
                       Featured
                     </label>
-                    <button className="text-[11px] text-admin-content-foreground underline" onClick={() => setMapFor(mapFor === p.id ? null : p.id)}>
+                    <button className="text-caption text-admin-content-foreground underline" onClick={() => setMapFor(mapFor === p.id ? null : p.id)}>
                       Map to provider
                     </button>
-                    <button className="text-[11px] text-destructive" onClick={() => onArchive(p.id, p.displayName)}>
+                    <button className="text-caption text-destructive" onClick={() => onArchive(p.id, p.displayName)}>
                       Archive
                     </button>
                   </div>
@@ -1066,7 +1066,7 @@ function ProductPanel({
           */}
           <div className="mb-5 rounded-xl border border-border/60 p-3">
             <p className="text-xs font-medium text-admin-content-foreground">Provider biller id</p>
-            <p className="mb-2 text-[11px] text-admin-muted-foreground">
+            <p className="mb-2 text-caption text-admin-muted-foreground">
               Set once for this biller. Every package inherits it.
             </p>
             <BillerIdRow biller={biller} mappings={billerMappings} onSave={onMap} onRemove={onUnmap} pending={mapping} />
@@ -1142,7 +1142,7 @@ function BillerIdRow({
       {active.length > 0 && (
         <ul className="mb-2 space-y-1">
           {active.map((m) => (
-            <li key={m.id} className="flex items-center justify-between text-[11px]">
+            <li key={m.id} className="flex items-center justify-between text-caption">
               <span className="text-admin-content-foreground">
                 {m.provider} → <span className="font-mono">{m.providerBillerId ?? "—"}</span>
               </span>

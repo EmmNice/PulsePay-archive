@@ -648,7 +648,7 @@ function TicketWorkspace({
                           {linkedTransaction.providerAttribution.row.rail}
                         </span>
                         <span
-                          className={`text-[10px] px-1.5 py-0.5 rounded ${
+                          className={`text-micro px-1.5 py-0.5 rounded ${
                             linkedTransaction.providerAttribution.row.confidence === "proven"
                               ? "bg-success/15 text-success"
                               : linkedTransaction.providerAttribution.row.confidence === "declared"
@@ -843,7 +843,7 @@ function TicketWorkspace({
                   <StickyNote className="mr-1.5 h-3.5 w-3.5" />
                   Internal note
                 </Button>
-                <span className="text-[11px] text-muted-foreground">
+                <span className="text-caption text-muted-foreground">
                   A reply reaches them in-app and by email, as PulsePay Support. A note is staff
                   only.
                 </span>

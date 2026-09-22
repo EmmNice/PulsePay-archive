@@ -364,7 +364,7 @@ export function EmailCompose({ initialCategory }: { initialCategory?: string } =
             <Label htmlFor="email-subject" className="text-xs">
               Subject
             </Label>
-            <span className="text-[11px] tabular-nums text-admin-muted-foreground">
+            <span className="text-caption tabular-nums text-admin-muted-foreground">
               {subject.length}/{SUBJECT_MAX}
             </span>
           </div>
@@ -383,7 +383,7 @@ export function EmailCompose({ initialCategory }: { initialCategory?: string } =
             <Label htmlFor="email-preheader" className="text-xs">
               Preview line (optional)
             </Label>
-            <span className="text-[11px] tabular-nums text-admin-muted-foreground">
+            <span className="text-caption tabular-nums text-admin-muted-foreground">
               {preheader.length}/{preheaderMax}
             </span>
           </div>
@@ -395,7 +395,7 @@ export function EmailCompose({ initialCategory }: { initialCategory?: string } =
             placeholder="The grey text shown after the subject in an inbox list"
             data-testid="email-preheader-input"
           />
-          <p className="text-[11px] text-admin-muted-foreground">
+          <p className="text-caption text-admin-muted-foreground">
             Leave it blank and the mail client shows the start of your message instead — which, if your
             message opens with a greeting, means the preview reads “Hi Ada,”.
           </p>
@@ -413,7 +413,7 @@ export function EmailCompose({ initialCategory }: { initialCategory?: string } =
           <Label htmlFor="email-body" className="text-xs">
             Body
           </Label>
-          <span className="text-[11px] tabular-nums text-admin-muted-foreground">
+          <span className="text-caption tabular-nums text-admin-muted-foreground">
             {body.length}/{BODY_MAX}
           </span>
         </div>
@@ -424,13 +424,13 @@ export function EmailCompose({ initialCategory }: { initialCategory?: string } =
           maxLength={BODY_MAX}
           onChange={(e) => setBody(e.target.value)}
           rows={12}
-          className="font-mono text-[13px]"
+          className="font-mono text-label"
           data-testid="email-body-input"
         />
 
         {mergeTags.length > 0 && (
           <div className="space-y-2">
-            <p className="text-[11px] text-admin-muted-foreground">
+            <p className="text-caption text-admin-muted-foreground">
               Insert a recipient's details — click to append:
             </p>
             <div className="flex flex-wrap gap-2">
@@ -439,7 +439,7 @@ export function EmailCompose({ initialCategory }: { initialCategory?: string } =
                   key={t.tag}
                   type="button"
                   onClick={() => insertTag(t.tag)}
-                  className="rounded-lg border border-border/60 bg-admin-muted/50 px-2.5 py-1 font-mono text-[11px] text-admin-content-foreground transition-colors hover:bg-admin-muted"
+                  className="rounded-lg border border-border/60 bg-admin-muted/50 px-2.5 py-1 font-mono text-caption text-admin-content-foreground transition-colors hover:bg-admin-muted"
                   data-testid={`email-merge-tag-${t.tag.replace(/[^a-z_]/g, "")}`}
                 >
                   {t.tag}
@@ -450,7 +450,7 @@ export function EmailCompose({ initialCategory }: { initialCategory?: string } =
               * The fallback, stated. It is the difference between "Hi there," and "Hi ," — and the
               * second is the most visible way a mail merge fails.
               */}
-            <p className="text-[11px] text-admin-muted-foreground">
+            <p className="text-caption text-admin-muted-foreground">
               If a recipient has no name, <code className="font-mono">{"{{first_name}}"}</code> becomes
               “there”, so the greeting still reads properly.
             </p>
@@ -463,7 +463,7 @@ export function EmailCompose({ initialCategory }: { initialCategory?: string } =
           </p>
         )}
 
-        <p className="text-[11px] text-admin-muted-foreground">
+        <p className="text-caption text-admin-muted-foreground">
           Write any web address as plain text rather than a link — PulsePay emails carry no links into
           the product, because a customer trained to click one is a customer trained to click a forged
           one.
@@ -505,7 +505,7 @@ export function EmailCompose({ initialCategory }: { initialCategory?: string } =
             </Button>
           </div>
         </div>
-        <p className="text-[11px] text-admin-muted-foreground">
+        <p className="text-caption text-admin-muted-foreground">
           A test goes through the identical pipeline — same queue, same worker, same provider — so it
           proves the template, the sending domain and the From address all work.
         </p>
@@ -608,7 +608,7 @@ export function EmailCompose({ initialCategory }: { initialCategory?: string } =
               </div>
 
               <div className="rounded-lg bg-admin-muted/40 px-3 py-2">
-                <p className="text-[11px] uppercase tracking-wide text-admin-muted-foreground">
+                <p className="text-overline text-admin-muted-foreground">
                   Subject as sent
                 </p>
                 <p className="mt-0.5 text-sm text-admin-content-foreground">{preview.subject}</p>
@@ -619,7 +619,7 @@ export function EmailCompose({ initialCategory }: { initialCategory?: string } =
                  * Said explicitly. Without it an operator sees "Hi Ada," and reasonably wonders who Ada
                  * is — or worse, assumes the preview was addressed to a real customer.
                  */
-                <p className="rounded-lg bg-admin-muted/40 px-3 py-2 text-[11px] text-admin-muted-foreground">
+                <p className="rounded-lg bg-admin-muted/40 px-3 py-2 text-caption text-admin-muted-foreground">
                   Rendered with stand-in details ({preview.sampleValues.firstName}{" "}
                   {preview.sampleValues.lastName}, {preview.sampleValues.email}) — not a real customer.
                   Each recipient sees their own.

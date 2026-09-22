@@ -251,7 +251,7 @@ function ProviderAttributionPanel({
     <div className="pt-3 border-t border-border/60 space-y-3" data-testid="panel-provider-attribution">
       <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
         <div>
-          <p className="text-[11px] uppercase tracking-wide text-muted-foreground mb-1">
+          <p className="text-overline text-muted-foreground mb-1">
             Provider holding this movement
           </p>
           <div className="flex items-center gap-2 flex-wrap">
@@ -261,25 +261,25 @@ function ProviderAttributionPanel({
             >
               {row.rail}
             </span>
-            <span className={`text-[10px] px-1.5 py-0.5 rounded ${rowBadge.cls}`}>
+            <span className={`text-micro px-1.5 py-0.5 rounded ${rowBadge.cls}`}>
               {rowBadge.label}
             </span>
           </div>
-          <p className="text-[11px] text-muted-foreground mt-1 leading-relaxed">{row.basis}</p>
+          <p className="text-caption text-muted-foreground mt-1 leading-relaxed">{row.basis}</p>
         </div>
         <div>
-          <p className="text-[11px] uppercase tracking-wide text-muted-foreground mb-1">
+          <p className="text-overline text-muted-foreground mb-1">
             What the reference's format suggests
           </p>
           <div className="flex items-center gap-2 flex-wrap">
             <span className={`text-sm font-semibold ${tone(reference.confidence)}`}>
               {reference.rail}
             </span>
-            <span className={`text-[10px] px-1.5 py-0.5 rounded ${refBadge.cls}`}>
+            <span className={`text-micro px-1.5 py-0.5 rounded ${refBadge.cls}`}>
               {refBadge.label}
             </span>
           </div>
-          <p className="text-[11px] text-muted-foreground mt-1 leading-relaxed">{reference.basis}</p>
+          <p className="text-caption text-muted-foreground mt-1 leading-relaxed">{reference.basis}</p>
         </div>
       </div>
 
@@ -311,7 +311,7 @@ function Field({ label, value }: { label: string; value: unknown }) {
         : String(value);
   return (
     <div className="min-w-0">
-      <p className="text-[11px] uppercase tracking-wide text-muted-foreground">{label}</p>
+      <p className="text-overline text-muted-foreground">{label}</p>
       <p className="text-sm font-medium break-words">{text}</p>
     </div>
   );
@@ -490,19 +490,19 @@ export default function TransactionTrace({
                 </div>
                 <div className="min-w-0">
                   <p className="text-xs font-semibold">{STAGE_LABELS[step.stage] ?? step.label}</p>
-                  <p className={`text-[11px] font-medium ${className}`}>{word}</p>
-                  <p className="text-[11px] text-muted-foreground break-words">
+                  <p className={`text-caption font-medium ${className}`}>{word}</p>
+                  <p className="text-caption text-muted-foreground break-words">
                     {step.at ? new Date(step.at).toLocaleString("en-NG", { timeZone: "Africa/Lagos" }) : "—"}
                   </p>
                   {step.detail && (
-                    <p className="text-[11px] text-muted-foreground break-words mt-0.5">{step.detail}</p>
+                    <p className="text-caption text-muted-foreground break-words mt-0.5">{step.detail}</p>
                   )}
                 </div>
               </li>
             );
           })}
         </ol>
-        <p className="text-[11px] text-muted-foreground">
+        <p className="text-caption text-muted-foreground">
           Timestamps are West Africa Time. The ledger stores UTC; both are shown on the ledger card
           below so a customer's screenshot and this page can be compared without arithmetic.
         </p>
@@ -519,7 +519,7 @@ export default function TransactionTrace({
         <ProviderAttributionPanel attribution={trace.providerAttribution} />
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-3 border-t border-border/60">
           <div>
-            <p className="text-[11px] uppercase tracking-wide text-muted-foreground mb-1">Source wallet</p>
+            <p className="text-overline text-muted-foreground mb-1">Source wallet</p>
             {trace.counterparties.fromWallet ? (
               <p className="text-sm break-words">
                 #{trace.counterparties.fromWallet.id} ·{" "}
@@ -532,7 +532,7 @@ export default function TransactionTrace({
             )}
           </div>
           <div>
-            <p className="text-[11px] uppercase tracking-wide text-muted-foreground mb-1">Destination</p>
+            <p className="text-overline text-muted-foreground mb-1">Destination</p>
             {trace.counterparties.toWallet ? (
               <p className="text-sm break-words">
                 #{trace.counterparties.toWallet.id} ·{" "}
@@ -551,7 +551,7 @@ export default function TransactionTrace({
           </div>
         </div>
         <div className="pt-3 border-t border-border/60">
-          <p className="text-[11px] uppercase tracking-wide text-muted-foreground mb-1">
+          <p className="text-overline text-muted-foreground mb-1">
             Idempotency keys (probable)
           </p>
           {trace.idempotency.length === 0 ? (
@@ -565,7 +565,7 @@ export default function TransactionTrace({
               ))}
             </ul>
           )}
-          <p className="text-[11px] text-muted-foreground mt-1">
+          <p className="text-caption text-muted-foreground mt-1">
             Matched by customer and a text search of the stored response, because there is no foreign
             key from an idempotency key to a transaction. Corroborating evidence, not proof of link.
           </p>
@@ -608,7 +608,7 @@ export default function TransactionTrace({
               className="rounded-lg border border-warning/40 bg-warning/10 p-3"
               data-testid="trace-bill-note"
             >
-              <p className="text-[11px] uppercase tracking-wide text-warning mb-1">
+              <p className="text-overline text-warning mb-1">
                 Awaiting reconciliation
               </p>
               <p className="text-sm break-words">{trace.billReconciliation.reconciliationNote}</p>
@@ -617,7 +617,7 @@ export default function TransactionTrace({
                 row is not stuck by accident — it is held BECAUSE the outcome is unknown, and a vend
                 that may have been delivered must not be refunded on a guess.
               */}
-              <p className="text-[11px] text-muted-foreground mt-1.5">
+              <p className="text-caption text-muted-foreground mt-1.5">
                 Confirm with the provider before refunding. This transaction was not settled
                 automatically because the provider never gave a definitive result, so the service may
                 still have been delivered.
@@ -638,13 +638,13 @@ export default function TransactionTrace({
                 className="rounded-lg border border-success/40 bg-success/5 p-3"
                 data-testid="trace-bill-token"
               >
-                <p className="text-[11px] uppercase tracking-wide text-muted-foreground mb-1">
+                <p className="text-overline text-muted-foreground mb-1">
                   Meter token delivered
                 </p>
                 <p className="text-sm font-mono font-semibold break-all">
                   {trace.billReconciliation.meterToken}
                 </p>
-                <p className="text-[11px] text-muted-foreground mt-1">
+                <p className="text-caption text-muted-foreground mt-1">
                   Received{" "}
                   {trace.billReconciliation.meterTokenAt
                     ? new Date(trace.billReconciliation.meterTokenAt).toLocaleString("en-NG", {
@@ -659,7 +659,7 @@ export default function TransactionTrace({
                   className="rounded-lg border border-border/60 bg-muted/40 p-3"
                   data-testid="trace-bill-no-token"
                 >
-                  <p className="text-[11px] uppercase tracking-wide text-muted-foreground mb-1">
+                  <p className="text-overline text-muted-foreground mb-1">
                     No meter token recorded
                   </p>
                   {/*
@@ -680,7 +680,7 @@ export default function TransactionTrace({
           {/* The two numbers a bill dispute turns on, side by side. */}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-3 border-t border-border/60">
             <div>
-              <p className="text-[11px] uppercase tracking-wide text-muted-foreground mb-1.5">
+              <p className="text-overline text-muted-foreground mb-1.5">
                 Customer was debited
               </p>
               <div className="grid grid-cols-2 gap-3">
@@ -692,7 +692,7 @@ export default function TransactionTrace({
               </div>
             </div>
             <div>
-              <p className="text-[11px] uppercase tracking-wide text-muted-foreground mb-1.5">
+              <p className="text-overline text-muted-foreground mb-1.5">
                 Provider charged our float
               </p>
               {trace.billReconciliation.providerCost ? (
@@ -714,7 +714,7 @@ export default function TransactionTrace({
           </div>
 
           <div className="pt-3 border-t border-border/60">
-            <p className="text-[11px] uppercase tracking-wide text-muted-foreground mb-1.5">Refund</p>
+            <p className="text-overline text-muted-foreground mb-1.5">Refund</p>
             {trace.billReconciliation.refundLeg ? (
               <p className="text-sm break-words">
                 ₦{trace.billReconciliation.refundLeg.amount} ·{" "}
@@ -735,7 +735,7 @@ export default function TransactionTrace({
 
           {trace.billReconciliation.exceptions.length > 0 && (
             <div className="pt-3 border-t border-border/60" data-testid="trace-bill-exceptions">
-              <p className="text-[11px] uppercase tracking-wide text-destructive mb-1.5">
+              <p className="text-overline text-destructive mb-1.5">
                 Our records and the provider's disagree
               </p>
               <ul className="space-y-2">
@@ -754,7 +754,7 @@ export default function TransactionTrace({
                 remediation goes through the dual-controlled balance adjustment below; nothing on
                 this page moves money.
               */}
-              <p className="text-[11px] text-muted-foreground mt-2">
+              <p className="text-caption text-muted-foreground mt-2">
                 This page reports only. Correcting a discrepancy goes through the dual-controlled
                 balance adjustment, which needs a second approver.
               </p>
@@ -786,7 +786,7 @@ export default function TransactionTrace({
         )}
 
         <div className="pt-3 border-t border-border/60">
-          <p className="text-[11px] uppercase tracking-wide text-muted-foreground mb-1.5">
+          <p className="text-overline text-muted-foreground mb-1.5">
             Webhook receipts
           </p>
           {trace.webhooks.length === 0 ? (
@@ -815,7 +815,7 @@ export default function TransactionTrace({
 
         {trace.cardWebhookEvents.length > 0 && (
           <div className="pt-3 border-t border-border/60">
-            <p className="text-[11px] uppercase tracking-wide text-muted-foreground mb-1.5">
+            <p className="text-overline text-muted-foreground mb-1.5">
               Card webhook events — raw payload
             </p>
             <div className="space-y-2">
@@ -828,7 +828,7 @@ export default function TransactionTrace({
                       ? new Date(e.received_at).toLocaleString("en-NG", { timeZone: "Africa/Lagos" })
                       : "—"}
                   </summary>
-                  <pre className="mt-1.5 p-2 rounded-lg bg-muted overflow-x-auto text-[11px]">
+                  <pre className="mt-1.5 p-2 rounded-lg bg-muted overflow-x-auto text-caption">
                     {JSON.stringify(e.raw_payload, null, 2)}
                   </pre>
                 </details>
@@ -839,7 +839,7 @@ export default function TransactionTrace({
 
         {trace.quarantine.length > 0 && (
           <div className="pt-3 border-t border-border/60">
-            <p className="text-[11px] uppercase tracking-wide text-warning mb-1.5">
+            <p className="text-overline text-warning mb-1.5">
               Held in suspense — not credited to anyone
             </p>
             <ul className="space-y-1">
@@ -925,7 +925,7 @@ export default function TransactionTrace({
           the reason shown, rather than hidden: a missing button looks like a broken page.
         */}
         {!requery && (
-          <p className="text-[11px] text-muted-foreground">
+          <p className="text-caption text-muted-foreground">
             Requery is unavailable — it applies only to a bank transfer still marked pending.
           </p>
         )}
@@ -999,7 +999,7 @@ export default function TransactionTrace({
               customer's statement, and "System Adjustment" on a disputed correction is how a
               second investigation starts from nothing.
             */}
-            <p className="text-[11px] text-warning/80">
+            <p className="text-caption text-warning/80">
               A reason of at least four characters is required — it becomes the narration the
               customer sees.
             </p>
@@ -1008,7 +1008,7 @@ export default function TransactionTrace({
 
         <ul className="space-y-1 pt-2 border-t border-border/60">
           {trace.availableActions.map((a) => (
-            <li key={a.action} className="text-[11px] text-muted-foreground break-all">
+            <li key={a.action} className="text-caption text-muted-foreground break-all">
               <span className="font-mono">
                 {a.method} {a.endpoint}
               </span>{" "}

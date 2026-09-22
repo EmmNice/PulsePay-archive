@@ -111,7 +111,7 @@ export function DataBundlePicker({
         <span className="flex-1 min-w-0">
           {chosen ? (
             <>
-              <span className="block text-[15px] font-bold text-foreground truncate">
+              <span className="block text-body font-bold text-foreground truncate">
                 {describePlan(chosen)}
               </span>
               <span className="block text-micro text-muted-foreground mt-0.5">
@@ -120,7 +120,7 @@ export function DataBundlePicker({
               </span>
             </>
           ) : (
-            <span className="block text-[15px] font-medium text-muted-foreground">
+            <span className="block text-body font-medium text-muted-foreground">
               Select data bundle
             </span>
           )}
@@ -192,7 +192,7 @@ export function DataBundlePicker({
                   }`}
                 >
                   <span className="min-w-0 flex-1">
-                    <span className="block text-[15px] font-bold text-foreground truncate">
+                    <span className="block text-body font-bold text-foreground truncate">
                       {p.headline}
                       <span className="ml-2 text-micro font-normal text-muted-foreground">
                         {p.validity}
