@@ -211,6 +211,12 @@ export type SignatureVerification =
       reason:
         | "not_enrolled"
         | "device_mismatch"
+        /**
+         * No `x-device-id` header at all. Split out from `device_mismatch` because it is almost
+         * always our own client failing to attach one — `apiFetch` swallows a secure-storage failure
+         * and sends the request bare — and triaging that as an intrusion wastes an incident.
+         */
+        | "missing_device_id"
         | "stale_timestamp"
         | "invalid_signature"
         /**
@@ -260,16 +266,78 @@ export async function verifySignedRequest(input: {
    */
   if (!row?.secretEncrypted) return { ok: false, reason: "not_enrolled" };
 
-  if (!input.deviceId || row.deviceId !== input.deviceId) {
-    return { ok: false, reason: "device_mismatch" };
-  }
+  /*
+   * Two different problems, reported separately — and the separation was learned the hard way.
+   *
+   * This was one branch returning `device_mismatch` for both "the caller sent no device id" and
+   * "the caller sent a different one". They are not the same event:
+   *
+   *   · no device id  — almost always OUR client failing to attach the header. `getOrCreateDeviceId`
+   *     reads secure storage, and `apiFetch` swallows a failure there and sends the request without
+   *     the header. That is a bug on our side, not an attack, and logging it at `high` next to real
+   *     device mismatches is how a customer-facing outage gets triaged as an intrusion.
+   *   · a different device id — the secret belongs to another device. Worth `high`.
+   *
+   * Diagnosing a real report of this cost far more than it should have, because the one line in the
+   * log said `device_mismatch` and could not say which. It turned out to be the second, from a
+   * diagnostic login run against production with `deviceId: kiro-diagnostic-1` — that login rebound
+   * the account and re-issued the signing secret to a device that does not exist, so the customer's
+   * real handset failed every signed route from that moment on.
+   *
+   * The HTTP response is unchanged and still identical for every failure: the client learns nothing
+   * new. This is telemetry only.
+   */
+  if (!input.deviceId) return { ok: false, reason: "missing_device_id" };
+  if (row.deviceId !== input.deviceId) return { ok: false, reason: "device_mismatch" };
 
   const ts = Number(input.timestamp);
   if (!Number.isFinite(ts) || Math.abs(now.getTime() - ts) > SIGNATURE_TIMESTAMP_WINDOW_MS) {
     return { ok: false, reason: "stale_timestamp" };
   }
 
-  const secret = decryptPii(row.secretEncrypted);
+  /*
+   * `decryptPii` THROWS. It does not return a garbage string.
+   *
+   * Both of its failure modes raise: a value that is not `iv:authTag:ciphertext` throws
+   * "Invalid PII ciphertext format", and a wrong key fails the GCM auth tag in
+   * `decipher.final()`. This call was unguarded, and nothing up the stack catches it —
+   * `requireSignedRequestIfEnrolled` awaits this function with no try/catch — so a row that
+   * cannot be decrypted answered every money-moving request with a 500 from the generic error
+   * handler.
+   *
+   * Three things were wrong with that, in increasing order of importance:
+   *
+   *  1. It is not a 500. The request is well-formed and the caller did nothing wrong; the
+   *     problem is a value in OUR database. 500 tells the customer to try again, which cannot
+   *     help, and tells the client's error classifier to show the generic "something went wrong
+   *     on our side" rather than the signature copy.
+   *
+   *  2. `malformed_secret` was unreachable. It is declared in `SignatureVerification`, logged at
+   *     `medium`, and documented as "the cause is ours, not the caller's" — and the one condition
+   *     that produces it in the wild threw before it could be returned. The reason code existed
+   *     and could never appear in telemetry, so the telemetry said this failure never happened.
+   *
+   *  3. It made a whole class of outage undiagnosable. If the PII key is ever rotated without
+   *     re-issuing these secrets, every enrolled account starts 500-ing on transfers and card
+   *     withdrawals, and nothing in `security_events` says why.
+   *
+   * Now it degrades to the reason that was written for it: 401 with the signature copy, one
+   * `medium` security event naming the cause, and a loud server log. The customer's next login
+   * re-issues a usable secret, which is the same recovery as the other client-side causes.
+   */
+  let secret: string;
+  try {
+    secret = decryptPii(row.secretEncrypted);
+  } catch (err: any) {
+    console.error(
+      `[RequestSigning] the stored signing secret for user ${input.userId} could not be ` +
+        `decrypted (${err?.message ?? "unknown error"}). The account cannot sign requests until ` +
+        `its next login re-issues one. If this is happening to more than one account, the PII ` +
+        `encryption key has changed without these secrets being re-issued.`,
+    );
+    return { ok: false, reason: "malformed_secret" };
+  }
+
   const canonical = canonicalSigningString({
     method: input.method,
     path: input.path,
@@ -415,8 +483,20 @@ function logRequestSigningFailure(req: any, userId: string, reason: string): voi
        * ordinary mismatch gets, and less than the `high` reserved for a request arriving
        * from a device the secret was not issued to.
        */
+      /*
+       * `missing_device_id` is deliberately NOT `high`.
+       *
+       * It sits with `malformed_secret` at `medium`: both mean something on our side is broken
+       * rather than something hostile arriving. `high` is reserved for a signature presented from a
+       * device the secret was not issued to, which is the only one of these that describes an
+       * attacker's shape.
+       */
       severity:
-        reason === "device_mismatch" ? "high" : reason === "malformed_secret" ? "medium" : "low",
+        reason === "device_mismatch"
+          ? "high"
+          : reason === "malformed_secret" || reason === "missing_device_id"
+            ? "medium"
+            : "low",
       details: `Signed request rejected (${reason})`,
     }).catch(() => {});
   });
