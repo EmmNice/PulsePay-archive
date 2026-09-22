@@ -126,6 +126,21 @@ export const voucherOrders = pgTable(
      */
     amountPaid: numeric("amount_paid", { precision: 12, scale: 2 }).notNull(),
 
+    /**
+     * What the PROVIDER charged US — their `amountDue`, "after discounts and fees".
+     *
+     * A third money column, and it is not redundant with the other two. `faceValue` is what the
+     * customer's voucher is worth, `amountPaid` is what the customer gave us, and this is what left
+     * our float. All three can differ on the same row: the provider may bill a corporate discount off
+     * face value, and we may price with a margin on top.
+     *
+     * Without it, the gross margin on gift cards is not recoverable from the database — it has to be
+     * recomputed from whatever discount agreement was in force at the time, which is exactly the
+     * "recompute from rules that may since have changed" trap `amountPaid` exists to avoid. Nullable
+     * because it is only known once the order is placed, and only from an order-history read.
+     */
+    providerAmountDue: numeric("provider_amount_due", { precision: 12, scale: 2 }),
+
     currency: varchar("currency", { length: 3 }).notNull().default("NGN"),
 
     /** See `VOUCHER_ORDER_STATUSES`. */
@@ -153,6 +168,24 @@ export const voucherOrders = pgTable(
      * plaintext codes end up in support tickets.
      */
     voucherSerial: text("voucher_serial"),
+
+    /**
+     * What is LEFT on the voucher, and when we last heard.
+     *
+     * A gift card is not spend-once. The provider supports partial redemption, split and merge, and
+     * pushes a `VOUCHER_UPDATED` webhook each time a balance moves — so `faceValue` answers "what did
+     * they buy" and only this answers "what can they still spend". A customer looking at a card they
+     * half-used last month needs the second number, and showing them the first is a wrong figure
+     * presented as a right one.
+     *
+     * Deliberately a STORED SNAPSHOT of a value the provider owns, never a figure we decrement
+     * ourselves. Redemption happens at a merchant till with no involvement from us, so any local
+     * arithmetic would drift the moment a redemption we never saw went through. `balanceUpdatedAt`
+     * exists so the UI can say how stale the number is instead of implying it is live, and so a null
+     * balance is distinguishable from a zero one.
+     */
+    balance: numeric("balance", { precision: 12, scale: 2 }),
+    balanceUpdatedAt: timestamp("balance_updated_at"),
 
     /** The provider's stated expiry. Informational: they extend rather than expire in practice. */
     expiresAt: timestamp("expires_at"),

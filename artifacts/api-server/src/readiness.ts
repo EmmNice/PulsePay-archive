@@ -90,6 +90,16 @@ export type ReadinessCheck =
   | "vtpass"
   /** The gift-card fulfilment house behind PulseGifts. Non-blocking: the product ships disabled. */
   | "suregifts"
+  /**
+   * Whether inbound gift-card webhooks can be VERIFIED — a separate secret from the API keys above.
+   *
+   * Its own check rather than folded into `suregifts` because the two fail differently: without the
+   * API keys nothing can be bought at all, whereas without this secret purchases work and only the
+   * push notification of completion is unusable. Orders then resolve on the polling sweep instead,
+   * which is slower but correct — so this is a degradation, not an outage, and reporting it as one
+   * check would overstate it.
+   */
+  | "suregiftsWebhook"
   | "psbInboundWebhook"
   | "swerv"
   /**
@@ -206,6 +216,20 @@ export const READINESS_IMPACT: Record<ReadinessCheck, CheckImpact> = {
     breaks:
       "Gift-card vouchers cannot be bought. Nothing else is affected — the product is behind " +
       "vouchers_enabled, which ships false.",
+    blocking: false,
+  },
+  /*
+   * A fourth credential, and not derivable from the API secret: the provider mints one signing secret
+   * per webhook URL. Without it an inbound `ORDER_UPDATED` cannot be authenticated, and an
+   * unauthenticated one must be refused rather than trusted — it carries voucher codes and a terminal
+   * status, so a forged one could mark an order issued or trigger a refund on a live voucher.
+   */
+  suregiftsWebhook: {
+    envVars: ["SUREGIFTS_WEBHOOK_SECRET"],
+    breaks:
+      "Gift-card completion notifications are refused as unverifiable. Purchases still work and " +
+      "still resolve, but only on the slower reconciliation sweep rather than the moment the " +
+      "provider finishes.",
     blocking: false,
   },
   psbInboundWebhook: {
@@ -670,6 +694,7 @@ export function computeReadiness(env: NodeJS.ProcessEnv, flags: ProviderFlags): 
      * of the platform cares whether it is configured. It does not.
      */
     suregifts: !!(env.SUREGIFTS_PUBLIC_KEY && env.SUREGIFTS_SECRET_KEY),
+    suregiftsWebhook: !!env.SUREGIFTS_WEBHOOK_SECRET,
     psbInboundWebhook: !!(env.PSB_WEBHOOK_USERNAME && env.PSB_WEBHOOK_PASSWORD),
     swerv: flags.swervEnabled,
     /*

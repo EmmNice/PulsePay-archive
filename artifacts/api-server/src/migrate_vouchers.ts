@@ -49,12 +49,15 @@ const VOUCHER_ORDERS_SQL = [
     product_name text,
     face_value numeric(12,2) NOT NULL,
     amount_paid numeric(12,2) NOT NULL,
+    provider_amount_due numeric(12,2),
     currency varchar(3) NOT NULL DEFAULT 'NGN',
     status varchar(20) NOT NULL DEFAULT 'pending',
     provider_status text,
     voucher_code_encrypted text,
     voucher_pin_encrypted text,
     voucher_serial text,
+    balance numeric(12,2),
+    balance_updated_at timestamp,
     expires_at timestamp,
     revealed_at timestamp,
     reveal_count integer NOT NULL DEFAULT 0,
@@ -80,6 +83,25 @@ const VOUCHER_ORDERS_SQL = [
   `COMMENT ON COLUMN voucher_orders.voucher_serial IS 'Plaintext on purpose: identifies a voucher for support without being able to spend it, like a card''s last four.'`,
   `COMMENT ON COLUMN voucher_orders.face_value IS 'What the voucher is worth.'`,
   `COMMENT ON COLUMN voucher_orders.amount_paid IS 'What the customer was debited. Differs from face_value under a discount, fee or promotional price.'`,
+
+  /*
+   * ── COLUMNS ADDED AFTER THE TABLE SHIPPED ─────────────────────────────────
+   *
+   * `CREATE TABLE IF NOT EXISTS` above is a no-op against the already-deployed table, so new columns
+   * have to be added explicitly or they would exist only on databases created after this change —
+   * the schema would then differ between production and every fresh environment, and the difference
+   * would first show up as an insert failing in production only.
+   *
+   * `ADD COLUMN IF NOT EXISTS` is safe to re-run, and all three are nullable with no default, so
+   * this does not rewrite the table or take a long lock.
+   */
+  `ALTER TABLE voucher_orders ADD COLUMN IF NOT EXISTS provider_amount_due numeric(12,2)`,
+  `ALTER TABLE voucher_orders ADD COLUMN IF NOT EXISTS balance numeric(12,2)`,
+  `ALTER TABLE voucher_orders ADD COLUMN IF NOT EXISTS balance_updated_at timestamp`,
+
+  `COMMENT ON COLUMN voucher_orders.provider_amount_due IS 'What the PROVIDER charged US (their amountDue, after discounts and fees). Distinct from amount_paid, which is what the customer paid us. Both are needed to know the margin.'`,
+  `COMMENT ON COLUMN voucher_orders.balance IS 'What is LEFT on the voucher. A provider-owned snapshot from the VOUCHER_UPDATED webhook or a status read — NEVER decremented locally, because redemption happens at a merchant till we do not see.'`,
+  `COMMENT ON COLUMN voucher_orders.balance_updated_at IS 'When balance was last refreshed, so the UI can show staleness instead of implying the figure is live.'`,
   `COMMENT ON COLUMN voucher_orders.status IS 'PulsePay lifecycle: pending | issued | failed | refunded. NOT the provider''s vocabulary — see provider_status.'`,
   `COMMENT ON COLUMN voucher_orders.provider_status IS 'The provider''s last raw status string, kept for forensics. PARTIALLY_COMPLETED has no equivalent in status and must not be stored there.'`,
 
@@ -143,6 +165,29 @@ const VOUCHER_ORDERS_CONSTRAINTS_SQL = [
       ALTER TABLE voucher_orders
         ADD CONSTRAINT voucher_orders_issued_has_code_chk
         CHECK (status <> 'issued' OR voucher_code_encrypted IS NOT NULL);
+    END IF;
+  END $$;
+  `,
+  /*
+   * The later money columns, which have different rules from `face_value` and `amount_paid`.
+   *
+   * `balance` may be ZERO — that is a fully-redeemed voucher, the normal end of a gift card's life —
+   * but it may never be negative, which would mean more was spent than the card ever held. It is
+   * excluded from `voucher_orders_amounts_chk` for exactly that reason rather than folded in.
+   *
+   * `provider_amount_due` must be positive when present: a zero cost to us would mean the provider
+   * gave us a voucher for free, which is a reconciliation bug wearing a plausible number.
+   */
+  `
+  DO $$
+  BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'voucher_orders_balance_chk') THEN
+      ALTER TABLE voucher_orders
+        ADD CONSTRAINT voucher_orders_balance_chk
+        CHECK (
+          (balance IS NULL OR balance >= 0)
+          AND (provider_amount_due IS NULL OR provider_amount_due > 0)
+        );
     END IF;
   END $$;
   `,
