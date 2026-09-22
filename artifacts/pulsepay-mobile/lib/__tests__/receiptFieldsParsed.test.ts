@@ -55,6 +55,31 @@ describe('the four vault narrations keep the vault name', () => {
   });
 });
 
+describe('airtime parses in every form this product actually produces', () => {
+  /*
+   * Reported as "airtime no phone number yet", after the same change worked everywhere else.
+   *
+   * The route writes `Airtime top-up (MTN) for …`. The server ALSO derives a tidied `displayTitle`
+   * with `sanitizeProductTitle`, which re-spaces it to `Airtime Top Up (MTN) for …` — and the
+   * detail screen was reading that tidied string. `top-up` had become `Top Up`, the pattern stopped
+   * matching the words in front of the number, and the whole note fell through to "not a bill", so
+   * the screen printed nothing at all. The phone number was never missing from the data.
+   *
+   * Two fixes, and both are asserted: the caller reads `note` (below, in the screen block), and the
+   * pattern no longer cares how the words are spaced.
+   */
+  it.each([
+    ['the raw note the route writes', 'Airtime top-up (MTN) for 08012345678'],
+    ['the tidied title the server derives', 'Airtime Top Up (MTN) for 08012345678'],
+    ['the unhyphenated spelling', 'Airtime topup (MTN) for 08012345678'],
+  ])('%s', (_kind, note) => {
+    expect(asObject(parsedBillFields(note))).toEqual({
+      Network: 'MTN',
+      'Phone number': '08012345678',
+    });
+  });
+});
+
 describe('parsedBillFields says null rather than guessing', () => {
   it.each([
     ['a transfer', 'Bank transfer to ADAEZE OKONKWO (0123456789) — rent'],
@@ -117,6 +142,20 @@ describe('the transaction detail screen prints no generated note', () => {
   it('reads the shared parser instead', () => {
     expect(code).toContain('parsedBillFields');
     expect(code).toMatch(/billFields\?\.map/);
+  });
+
+  it('feeds it tx.note, not the lossy displayTitle', () => {
+    /*
+     * THE airtime bug. `displayTitle` is the server's tidied TITLE — `counterparty.ts` records that
+     * it "is lossy by design (it deletes the identifier clause)" — and `sanitizeProductTitle` also
+     * re-spaces `top-up` into `Top Up`. Either is enough to stop the parser matching, and the
+     * symptom is a silent empty section rather than an error.
+     *
+     * `receiptFromTransaction` always passed `tx.note`, which is why the full receipt was correct
+     * while this screen was not. Asserted so the two cannot drift apart again.
+     */
+    expect(code).toMatch(/parsedBillFields\(\s*sanitizeCustomerNote\(tx\.note\)/);
+    expect(code).not.toMatch(/parsedBillFields\([^)]*displayTitle/);
   });
 
   it("still shows the customer's OWN note, which we did not generate", () => {
