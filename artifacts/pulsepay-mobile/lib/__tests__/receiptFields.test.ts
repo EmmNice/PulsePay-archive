@@ -182,21 +182,17 @@ describe('electricity and cable', () => {
     expect(fields('DSTV (Compact Plus) for IUC: 2222222222').Package).toBe('Compact Plus');
   });
 
-  it('hands an unparsed note back verbatim, digits and all', () => {
+  it('prints nothing for a note it cannot parse', () => {
     /*
-     * No longer masked. This ran `maskDigitRuns` over the note, justified by the structured
-     * "Destination account" row being masked too — so the note had to match it. That row now prints
-     * in full, which removes the reason and would leave one number printed two ways on one page.
+     * These used to come back as a `Details` row carrying the note verbatim. No generated narration
+     * reaches the customer now: everything such a sentence restates is already a field on the
+     * receipt — the title, the counterparty rows, the amount, the date, the status.
      *
-     * `maskAccountsInTransferNote` still masks the note on the transaction detail ROW. This is the
-     * full receipt.
+     * The masking question this test used to be about is therefore gone with it. There is no free
+     * text left on the receipt to mask.
      */
-    expect(fields('Reversal ref 12345 for ₦1,500.00')).toEqual({
-      Details: 'Reversal ref 12345 for ₦1,500.00',
-    });
-    expect(fields('Settlement to 9988776655')).toEqual({
-      Details: 'Settlement to 9988776655',
-    });
+    expect(fields('Reversal ref 12345 for ₦1,500.00')).toEqual({});
+    expect(fields('Settlement to 9988776655')).toEqual({});
   });
 
   it('does not let the cable pattern swallow other notes', () => {
@@ -205,24 +201,34 @@ describe('electricity and cable', () => {
      * the trailing ` for IUC:`. Without that anchor it matches the opening of almost any note
      * — the same trap recorded in fin/categorise.ts. This is the assertion that holds it.
      */
-    expect(fields('Bank transfer to ADAEZE OKONKWO (0123456789) — rent')).toEqual({
-      // Still handed back as Details — the cable pattern must not claim it — and now verbatim: the
-      // receipt is the document sent to ADAEZE, who needs to see the account the money reached.
-      Details: 'Bank transfer to ADAEZE OKONKWO (0123456789) — rent',
-    });
+    /*
+     * The assertion is that the CABLE pattern does not claim this note. It is checked as "no cable
+     * fields" rather than "handed back as Details", because an unparsed note now yields nothing at
+     * all — so a regression where cable swallowed it would show up as Provider/Package/Smartcard
+     * rows appearing, which is exactly what this guards.
+     */
+    expect(fields('Bank transfer to ADAEZE OKONKWO (0123456789) — rent')).toEqual({});
   });
 });
 
-describe('nothing is ever silently dropped', () => {
-  it('hands an unrecognised note back under Details', () => {
+describe('no generated narration reaches the customer', () => {
+  it('prints nothing for a note that matches no pattern', () => {
     /*
-     * The most important behaviour here. An unparsed note is still the only record of what a
-     * payment was for; a parser that dropped what it could not read would make the receipt
-     * worse than the single row it replaced, and would do it invisibly.
+     * This asserted the opposite — that an unrecognised note was handed back under `Details`, under
+     * a rule of "nothing is ever silently dropped", on the reasoning that the note is the only
+     * record of what a payment was for.
+     *
+     * It is not the only record. The receipt states the title, the counterparty, the amount, the
+     * date, the time and the status as their own fields; the note was a machine sentence repeating
+     * those less legibly, and on a document the customer keeps and forwards, our internal phrasing
+     * is not something they should have to read around.
+     *
+     * What the old rule was really protecting is a real risk, and it moved rather than vanished: a
+     * note carrying something genuinely unique must get a PATTERN, not a dump. `VAULT` was added
+     * with this change for exactly that reason — without it, dropping the note would have taken the
+     * vault name with it. `parsedBillFields` is where the next one goes.
      */
-    expect(fields('Something the routes have never produced')).toEqual({
-      Details: 'Something the routes have never produced',
-    });
+    expect(fields('Something the routes have never produced')).toEqual({});
   });
 
   it('returns nothing at all for an empty note, rather than an empty row', () => {

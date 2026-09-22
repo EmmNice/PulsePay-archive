@@ -33,8 +33,13 @@ import {
   customerGatewayReference,
   sanitizeCustomerNote,
   maskTail,
-  maskAccountsInTransferNote,
 } from '@/lib/customerFacing';
+/*
+ * The same parser the full receipt uses, so one transaction cannot describe itself two ways on two
+ * screens. Returns `null` when the note is not a bill or vault narration, and nothing is rendered
+ * in that case — no generated sentence reaches the customer.
+ */
+import { parsedBillFields } from '@/lib/receiptFields';
 import { fullName } from '@/lib/profileLogic';
 import { useAuth } from '@/context/AuthContext';
 import { useAccountNumber } from '@/hooks/useAccountNumber';
@@ -168,10 +173,21 @@ function TransactionDetailScreen() {
    * transfers so an electricity meter or a cable smartcard — which the customer needs in full — is
    * left alone.
    */
-  const displayNote = maskAccountsInTransferNote(
-    sanitizeCustomerNote(tx.displayTitle ?? tx.note),
-    tx.type,
-  );
+  /*
+   * The note, as LABELLED FIELDS — or not at all.
+   *
+   * `displayNote` used to live here, masked by `maskAccountsInTransferNote` and rendered as a
+   * single "Note" row carrying the server's narration. It is gone: we do not print our own
+   * generated sentence at the customer. See the comment at the render site.
+   *
+   * `null` for a note with no pattern, which renders nothing. The masking helper is therefore no
+   * longer needed on this screen either — there is no free text left to mask, because the only
+   * numbers that now reach the row are the ones a customer must be able to read in full (phone,
+   * meter, smartcard) and the account number, which has its own row and its own masking above.
+   */
+  const billFields = parsedBillFields(sanitizeCustomerNote(tx.displayTitle ?? tx.note), {
+    meterToken: tx.meterToken,
+  });
   const publicGatewayRef = customerGatewayReference(tx.gatewayTransactionReference);
   /*
    * The reference to put under "Reference".
@@ -384,7 +400,28 @@ function TransactionDetailScreen() {
               onCopy={() => copy(tx.counterpartyAccountNumber!)}
             />
           )}
-          {!!displayNote && <DetailRow label="Note" value={displayNote} colors={colors} />}
+          {/*
+            ── LABELLED FIELDS, NOT OUR SENTENCE ───────────────────────────────
+            This was `<DetailRow label="Note" value={displayNote} />`, which printed the narration
+            the server writes: `Note  Airtime top-up (MTN) for 08012345678`, or on a vault movement
+            `Note  Auto-fund to vault: rent`.
+
+            Every fact was in there and none of it was findable. Nobody scans a sentence for a phone
+            number — they look down a column of labels. And the number topped up is the entire reason
+            an airtime receipt exists, so it was the one thing the screen buried.
+
+            `parsedBillFields` returns the same rows the full receipt uses — Network, Phone number,
+            Meter number, Smartcard number, Package, Token, Vault — so the two surfaces cannot
+            disagree about one transaction. It returns `null` when the note is not one of those
+            narrations, and in that case NOTHING is shown: no auto-generated note reaches the
+            customer. Type, the counterparty rows above, the amount, date, time and status already
+            say what this was.
+
+            `transferNote` stays. That one the customer typed.
+          */}
+          {billFields?.map((f) => (
+            <DetailRow key={f.label} label={f.label} value={f.value} colors={colors} />
+          ))}
           {!!tx.transferNote && <DetailRow label="Transfer note" value={tx.transferNote} colors={colors} />}
           {/*
             ── ONE "REFERENCE", AND IT MATCHES THE RECEIPT ────────────────────────

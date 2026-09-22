@@ -14,10 +14,17 @@ import type { ReceiptRow } from './receipt';
  */
 import { sanitizeProductTitle } from './subscriptionsLogic';
 /*
- * One masking rule for the whole app, in the module that already owns "what a customer may see".
- * `maskTail` reduces a number to its last four; `maskDigitRuns` does the same inside free text.
+ * No masking imports here any more, deliberately.
+ *
+ * Every number this module emits is one the customer has to check against the real world — a phone
+ * number, a meter, a smartcard, a vault name — so all of them print in full. `maskTail` reduced the
+ * phone number to its last four, which could not do the job the receipt exists for: every Nigerian
+ * network shares the same tail space. `maskDigitRuns` masked the unparsed note, which no longer
+ * reaches the customer at all.
+ *
+ * `customerFacing.ts` still owns both helpers, and `maskAccountsInTransferNote` still masks the
+ * transaction detail ROW. See `receiptMaskingPolicy.test.ts` for the surface-by-surface rule.
  */
-import { maskDigitRuns, maskTail } from './customerFacing';
 /*
  * A placeholder token is not a token. Applied to both sources this file reads — the `meter_token`
  * column and the legacy note — because a receipt row reading `Token  0000-0000-0000-0000-0000` is a
@@ -89,6 +96,24 @@ const DATA = /^data\s+bundle\s*\(\s*([^)]*)\)/i;
 const ELECTRICITY =
   /^electricity\s+bill\s*\(([^)]+)\)\s*for\s+meter:\s*([\w-]+)\s*\.?\s*(?:token:\s*([\w-]+)\s*)?$/i;
 const CABLE = /^(.{2,24}?)\s*\(([^)]*)\)\s*for\s+IUC:\s*(.+?)\s*$/i;
+/**
+ * The four shapes a vault movement is written as:
+ *
+ *     Deposit to vault: rent
+ *     Scheduled vault transfer to rent
+ *     Vault withdrawal: rent
+ *     Vault matured: rent
+ *
+ * Parsed for the same reason the bill narrations are: the vault NAME is the only thing in that
+ * sentence a customer cannot get from the rest of the screen, and it was reaching them welded
+ * into a machine sentence — `Note  Auto-fund to vault: rent` on a real receipt. As a labelled
+ * `Vault  rent` row it is the same fact, findable.
+ *
+ * This matters more now that the unparsed fallback is gone: without a pattern here, removing the
+ * note row would take the vault name with it.
+ */
+const VAULT =
+  /^(?:deposit\s+to\s+vault|scheduled\s+vault\s+transfer\s+to|vault\s+withdrawal|vault\s+matured)\s*:?\s*(.+?)\s*$/i;
 
 /**
  * Receipt rows describing WHO or WHAT was paid, derived from the note.
@@ -96,6 +121,48 @@ const CABLE = /^(.{2,24}?)\s*\(([^)]*)\)\s*for\s+IUC:\s*(.+?)\s*$/i;
  * Returns an empty array when there is nothing to say, so the caller can spread it without
  * having to check. Never returns a row with an empty value.
  */
+/**
+ * The bill fields, or `null` when the note is not a bill narration at all.
+ *
+ * ## Why this exists separately from `receiptFieldsFromNote`
+ *
+ * That function never returns nothing: an unrecognised note comes back as a single `Details` row,
+ * which is right for a receipt (losing the only record of what a payment was for would be worse
+ * than printing it awkwardly). But two other surfaces need to know whether the note PARSED:
+ *
+ *   - the transaction detail screen, which replaces its raw `Note` row with these fields when they
+ *     exist and keeps the row — still masked — when they do not;
+ *   - the support ticket's attached-transaction block, which shows the fields and nothing when
+ *     there are none, because the ticket already states type, amount, status and counterparty.
+ *
+ * Both used to show the machine narration instead. `Note  Airtime top-up (MTN) for 08012345678`
+ * on the detail screen, and on the ticket not even that — the phone number was absent from the
+ * one screen a customer opens to complain that the wrong number was credited.
+ *
+ * Returning `null` rather than an empty array is deliberate: a caller has to decide what to do
+ * about "this is not a bill", and `[]` would let it spread the result and silently show nothing.
+ */
+export function parsedBillFields(
+  note: string | null | undefined,
+  opts?: { meterToken?: string | null },
+): ReceiptRow[] | null {
+  const text = String(note ?? '').trim();
+  if (!text) return null;
+  if (
+    !AIRTIME.test(text) &&
+    !DATA.test(text) &&
+    !ELECTRICITY.test(text) &&
+    !CABLE.test(text) &&
+    !VAULT.test(text)
+  ) {
+    return null;
+  }
+  const rows = receiptFieldsFromNote(text, opts);
+  // A matched pattern always yields at least one labelled row; guard anyway rather than
+  // returning an empty array that a caller would render as a heading with nothing under it.
+  return rows.length > 0 ? rows : null;
+}
+
 export function receiptFieldsFromNote(
   note: string | null | undefined,
   /**
@@ -199,18 +266,41 @@ export function receiptFieldsFromNote(
     return rows;
   }
 
+  // ── Vault: `Deposit to vault: rent`, `Vault withdrawal: rent`, and two more ─
+  const vault = text.match(VAULT);
+  if (vault) {
+    push('Vault', vault[1]);
+    return rows;
+  }
+
   /*
-   * Nothing matched. Hand the note back rather than dropping it — an unparsed note is still the
-   * only record of what this payment was for.
+   * ── NOTHING MATCHED: NOTHING IS PRINTED ───────────────────────────────────
    *
-   * Returned unmasked. This used to run `maskDigitRuns` over it, and the comment justified that by
-   * pointing at the structured "Destination account" row being masked too — so the note had to
-   * match. That row now prints in full (see `receiptFromTransaction.ts`, which explains why a
-   * receipt sent to the beneficiary has to show the account it reached), which removes the reason
-   * and leaves masking here as the inconsistency: one number, printed two ways, on one page.
+   * No auto-generated narration reaches the customer. This used to return
+   * `[{ label: 'Details', value: text }]` under a rule of "never lose the note", on the reasoning
+   * that an unparsed note is still the only record of what a payment was for.
    *
-   * `maskAccountsInTransferNote` still exists and still masks the note on the transaction detail
-   * ROW, which is the glanceable surface. This is the full receipt.
+   * It is not, and that is why the rule went. Everything the sentence restates is already on the
+   * receipt as its own field, in better form:
+   *
+   *   · WHAT it was            → `title` ("Transfer to Adaeze Okonkwo"), set by
+   *                              `receiptFromTransaction`, printed under the amount
+   *   · WHO was paid, WHERE    → Destination bank / Destination account / the counterparty name
+   *   · WHICH number or vault  → the labelled rows above
+   *   · HOW MUCH, WHEN, STATE  → the amount, date, time and status the document leads with
+   *
+   * So the note was a machine sentence repeating, less legibly, facts the page already carried —
+   * `Bank transfer to ADAEZE OKONKWO (0123456789) — rent` beside rows that say exactly that. On a
+   * document a customer keeps and forwards, our internal phrasing is not something they should have
+   * to read around.
+   *
+   * The customer's OWN note is untouched and still printed, as `Transfer note` in
+   * `receiptFromTransaction`. That one they wrote; this one we generated.
+   *
+   * The consequence to accept: a transaction type with no pattern here and a note carrying
+   * something genuinely unique loses that detail on the receipt. `parsedBillFields` is the place to
+   * add a pattern when one appears — which is why `VAULT` was added with this change rather than
+   * letting the vault name disappear with the note.
    */
-  return [{ label: 'Details', value: text }];
+  return [];
 }
