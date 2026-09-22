@@ -828,6 +828,20 @@ export type SecurityEventType =
   | "device_step_up_required"
   /* A recognised device was added to the account's known set after a step-up. */
   | "device_recognised"
+  /**
+   * A caller tried to bind a device id no client could have produced, and it was refused.
+   *
+   * Added after one of these bound a live account to `kiro-diagnostic-1` — a hand-written id from a
+   * diagnostic run against production. Binding accepted it, overwrote the customer's real
+   * `bound_device_id`, issued the request-signing secret to a device that does not exist and evicted
+   * their sessions, so every transfer and card withdrawal failed for six days.
+   *
+   * `medium`, and its own type rather than folded into `device_step_up_required`: this is not a
+   * customer's device behaving unusually, it is a CALLER sending something impossible. One of these
+   * means a script is pointed at production; a run of them from one ip means somebody is trying to
+   * pin accounts to a device id they chose. Neither reading is visible if it is logged as a step-up.
+   */
+  | "suspicious_device_binding"
   /*
    * ── Biometric quick sign-in (see biometricAuth.ts) ────────────────────────
    *
@@ -1236,6 +1250,8 @@ export const SEVERITY_MAP: Record<SecurityEventType, Severity> = {
   webauthn_revoked: "medium",
   device_step_up_required: "medium",
   device_recognised: "low",
+  // A caller sending a device id no client can emit. Our bug or somebody's script, not a customer.
+  suspicious_device_binding: "medium",
   transfer_hold_applied: "medium",
   transfer_hold_enforced: "medium",
   // An investigator's decision about a specific account, and the refusals that follow.
