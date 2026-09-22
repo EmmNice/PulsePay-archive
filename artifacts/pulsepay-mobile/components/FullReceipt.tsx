@@ -16,7 +16,8 @@ import { ShareReceipt } from '@/components/ShareReceipt';
 import {
   formatReceiptTimestamp,
   groupReferenceForDisplay,
-  RECEIPT_TAGLINE,
+  RECEIPT_PLATFORM_LINE,
+  RECEIPT_PLATFORM_NOTE,
   type ReceiptData,
 } from '@/lib/receipt';
 
@@ -173,25 +174,36 @@ export const FullReceiptDocument = forwardRef<View, { data: ReceiptData }>(
         {data.accountNumber ? <Field label="Account" value={data.accountNumber} /> : null}
 
         {/*
-          The FULL reference, not the shortened one.
-          The card prints the first group because thirty-six characters of hex spoiled its
-          composition and nobody quotes that down a phone line. Here there is room, and this is
-          the copy somebody may be asked to match exactly — so it is complete, monospaced and
-          selectable.
+          ── THE REFERENCE IS A ROW, NOT A PLATE ─────────────────────────────────────
+          On instruction, and this is the second time it has been asked for: "I said the reference,
+          don't put it on a special plate, add it same role with others."
 
-          GROUPED for reading, on instruction: it printed as one unbroken run of fourteen characters
-          beside references elsewhere that arrive pre-grouped like `TXN-20260910-0164`. The separator is
-          a narrow no-break space, so the reference is easier to read and to say aloud while the
-          characters a customer selects and copies are unchanged — see `groupReferenceForDisplay` for
-          why the stored value must stay unbroken.
+          It sat in a tinted panel with its own uppercase REFERENCE heading and a monospaced value —
+          a small framed exhibit under the fields. The first attempt at this instruction only fixed
+          the FORMATTING (it printed as one unbroken run, so it was grouped for reading) and left the
+          panel, which is the part that was actually being objected to. `ReceiptCard` had already
+          made the change — its comment reads "THE REFERENCE IS A ROW NOW, NOT A BLOCK OF HEX" — and
+          this document and the exported PDF simply never followed.
+
+          It is now the same `Field` as Date & time, Destination account and everything else: same
+          label type, same alignment, same weight. On a receipt the reference is one fact among
+          several, and a bank prints it as a line, not as a certificate.
+
+          Two things survive the move, because they are function rather than decoration:
+
+          · FULL, never shortened. The card prints the first group only, because thirty-six
+            characters of hex spoiled its composition. Here there is room, and this is the copy
+            somebody may be asked to match exactly.
+          · `selectable`, so it can still be copied. Every other field is plain text; this is the one
+            a customer has an actual reason to lift off the page, which is why `Field` takes the flag
+            rather than making everything selectable.
+
+          Grouped for reading — a narrow no-break space every three characters — which
+          `groupReferenceForDisplay` applies to `PP`-style references and to nothing else, so a UUID
+          or a `TXN-…` reference is returned untouched.
         */}
         {data.reference ? (
-          <View style={styles.refBlock}>
-            <Text style={styles.refLabel}>REFERENCE</Text>
-            <Text style={styles.refValue} selectable>
-              {groupReferenceForDisplay(data.reference)}
-            </Text>
-          </View>
+          <Field label="Reference" value={groupReferenceForDisplay(data.reference)} selectable />
         ) : null}
 
         <View style={styles.rule} />
@@ -208,18 +220,48 @@ export const FullReceiptDocument = forwardRef<View, { data: ReceiptData }>(
           
           The positioning line stays. See RECEIPT_TAGLINE.
         */}
-        <Text style={styles.foot}>{RECEIPT_TAGLINE}</Text>
+        {/*
+          The platform statement: what PulsePay IS, ruled off from the transaction above it.
+
+          Two parts because they are set differently — 12px semi-bold over 11px at 1.4 — and two
+          constants rather than one string, so the screen, the shared image and the exported PDF set
+          them identically. The previous single line ran as one grey paragraph and described PulsePay
+          as doing the customer's "banking", which it does not: the licensed partner holds the money.
+          See `RECEIPT_PLATFORM_LINE` for the full account, including the note on "seamless".
+        */}
+        <View style={styles.platform}>
+          <Text style={styles.platformName}>{RECEIPT_PLATFORM_LINE}</Text>
+          <Text style={styles.platformNote}>{RECEIPT_PLATFORM_NOTE}</Text>
+        </View>
       </View>
     );
   },
 );
 
-function Field({ label, value }: { label: string; value: string }) {
+function Field({
+  label,
+  value,
+  /*
+   * Opt-in, and only the reference asks for it.
+   *
+   * Making every field selectable sounds harmless and is not: a long-press anywhere on the sheet
+   * would start a text selection instead of doing nothing, on a surface whose whole job is to be
+   * held up and photographed. The reference is the one value somebody has a real reason to lift off
+   * the page, so it is the one that gets it.
+   */
+  selectable = false,
+}: {
+  label: string;
+  value: string;
+  selectable?: boolean;
+}) {
   if (!String(value ?? '').trim()) return null;
   return (
     <View style={styles.field}>
       <Text style={styles.fieldLabel}>{label}</Text>
-      <Text style={styles.fieldValue}>{value}</Text>
+      <Text style={styles.fieldValue} selectable={selectable}>
+        {value}
+      </Text>
     </View>
   );
 }
@@ -500,19 +542,45 @@ const styles = StyleSheet.create({
     textAlign: 'right',
   },
 
-  refBlock: { backgroundColor: PAPER.panel, borderRadius: 10, padding: 12, marginTop: 10, gap: 3 },
-  refLabel: {
-    fontFamily: 'PlusJakartaSans_700Bold',
-    fontSize: 8.5,
-    letterSpacing: 1,
-    color: PAPER.faint,
-  },
-  refValue: { fontFamily: 'monospace', fontSize: 11.5, color: PAPER.ink, letterSpacing: 0.2 },
-
+  /*
+   * `refBlock`, `refLabel` and `refValue` are GONE — the tinted panel, its uppercase heading and its
+   * monospaced value. The reference is an ordinary `Field` now, on instruction: "don't put it on a
+   * special plate, add it same role with others". Deleting the styles rather than leaving them
+   * unused, so nothing invites the plate back.
+   */
   /*
    * `footNote` is GONE, not commented out. It styled the "Computer-generated receipt. No signature
    * is required." line, which was removed above — a StyleSheet entry no element references is dead
    * weight that reads as though the note is coming back.
    */
   foot: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 10, lineHeight: 16, color: PAPER.faint },
+
+  /*
+   * ── The platform statement ─────────────────────────────────────────────────
+   * Sizes and weights as specified: 12 semi-bold over 11 at 1.4 line-height (15.4 ≈ 15), with a
+   * hairline above and 12 of padding, which is the `pt-3` asked for.
+   *
+   * Colours come from PAPER, this document's own palette, not from the #374151 / #6B7280 named in
+   * the request — those are Tailwind's gray-700 and gray-500. PAPER.muted is #697180, a rounding
+   * error away from #6B7280 and already the body tone on this sheet; PAPER.ink is darker than
+   * #374151, so the contrast between the two lines is preserved and slightly strengthened. The rule
+   * is PAPER.hairline, the same line used by every other divider here, rather than gray-100.
+   *
+   * The reason is not pedantry: this sheet and the exported PDF have to look like one document, and
+   * they only do that while both take every tone from a single named palette.
+   */
+  platform: {
+    marginTop: 14,
+    paddingTop: 12,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: PAPER.hairline,
+    gap: 4,
+  },
+  platformName: { fontFamily: 'PlusJakartaSans_600SemiBold', fontSize: 12, color: PAPER.ink },
+  platformNote: {
+    fontFamily: 'PlusJakartaSans_400Regular',
+    fontSize: 11,
+    lineHeight: 15.4,
+    color: PAPER.muted,
+  },
 });

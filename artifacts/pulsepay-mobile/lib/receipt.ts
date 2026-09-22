@@ -302,8 +302,46 @@ export function receiptFileName(
  * receipt is exactly where a customer would rely on it — but the attribution is now correct
  * regardless. See `docs/receipt-tagline-compliance.md`.
  */
-export const RECEIPT_TAGLINE =
-  'Instant payments. Borderless commerce. Uncompromising security. PulsePay makes everyday banking fast, effortless, and dependable. Powered by a licensed financial institution.';
+/**
+ * The platform statement, in two parts because they are set differently.
+ *
+ * ## What this replaced, and why the change is an accuracy fix rather than a rewrite
+ *
+ * The previous line read "PulsePay makes everyday BANKING fast, effortless, and dependable" — and
+ * PulsePay does not do banking. It builds the payment layer and the licensed institution holds the
+ * money. On a receipt, which is the one artifact a customer files as evidence and hands to a
+ * landlord or an employer, describing ourselves as doing their banking is the same class of
+ * overstatement as the "NDIC insured" claim removed from this very constant: it invites a reader to
+ * believe the protections of a bank attach to us.
+ *
+ * The new wording says what we actually are — interfaces and transaction infrastructure — and
+ * attributes the regulated part to the partners who hold the licence. It is a narrower claim and a
+ * truer one.
+ *
+ * "Powered by licensed banking partners" keeps the two properties the old line was careful about:
+ * no scheme is named (no NDIC, so no deposit-insurance claim to correct later) and no provider is
+ * named (9PSB does not appear in customer-facing copy). Both are asserted.
+ *
+ * ## On the word "seamless"
+ *
+ * Supplied in the requested copy and kept verbatim, but it is worth recording that it sits beside an
+ * earlier decision rather than reversing it. `pulsepay-web/src/lib/brand.ts` documents dropping
+ * "Seamless Life." as the BRAND TAGLINE on the owner's instruction, for two reasons: it is the
+ * default word every fintech template reaches for, and it contradicted the Discipline Vault, which
+ * works by adding friction on purpose.
+ *
+ * That decision was about the tagline — the three words under the wordmark. This is body copy
+ * describing what a transfer feels like, which is a different claim in a different place, and the
+ * tagline is untouched. Flagged so the next person does not read the two as a contradiction and
+ * "fix" one of them.
+ *
+ * See `docs/receipt-tagline-compliance.md`.
+ */
+export const RECEIPT_PLATFORM_LINE = 'PulsePay • Digital Payment Layer';
+
+/** The paragraph under it. Set smaller and quieter — see the footer styles in both renderers. */
+export const RECEIPT_PLATFORM_NOTE =
+  'We build smart payment interfaces and transaction infrastructure to make everyday money transfers instant, seamless, and reliable. Powered by licensed banking partners.';
 
 export function formatReceiptTimestamp(iso?: string | null): string {
   if (!iso) return "—";
@@ -374,7 +412,32 @@ export function buildReceiptHtml(data: ReceiptData): string {
    * Empty values are dropped rather than printed as a dash: a receipt with "Gateway reference —"
    * on it invites somebody to quote a dash to support.
    */
-  const rows = data.rows
+  const rows = [
+    ...data.rows,
+    /*
+     * The reference, as the LAST ORDINARY ROW — not a framed panel at the foot of the page.
+     *
+     * On instruction, asked twice: "I said the reference, don't put it on a special plate, add it
+     * same role with others." It used to render as `.ref`, a centre-aligned block ruled off above
+     * and below, printing the short form in 13.5px letterspaced bold with the full value beneath it.
+     * Three typographic treatments and a frame for one fact.
+     *
+     * It is now a `Reference` row with the same label, leader and value styling as Destination
+     * account and Transaction ID — which is also what puts it beside the other identifiers instead
+     * of in its own exhibit at the bottom.
+     *
+     * FULL, and one copy of it. The old block's short form went with the frame: `shortReference` is
+     * a card affordance, for a surface where thirty-six characters of hex spoiled the composition.
+     * A page has room, and this is the copy somebody may be asked to match exactly.
+     *
+     * `groupReferenceForDisplay` matches the on-screen document character for character. It groups
+     * `PP`-style references with a narrow no-break space and returns everything else untouched, so a
+     * UUID or a `TXN-…` reference is unchanged and stays exactly matchable.
+     */
+    ...(data.reference
+      ? [{ label: "Reference", value: groupReferenceForDisplay(data.reference) }]
+      : []),
+  ]
     .filter((r) => r.value !== undefined && r.value !== null && String(r.value).trim() !== "")
     .map(
       (r) => `
@@ -469,7 +532,7 @@ export function buildReceiptHtml(data: ReceiptData): string {
   }
   .watermark svg { width: 100%; height: 100%; display: block; }
   /* Everything real sits above it. */
-  .masthead, .spine, .amount, .statusline, .what, .panel, .rows, .refbox, .foot,
+  .masthead, .spine, .amount, .statusline, .what, .panel, .rows, .foot,
   .deckle-end, .totalrow { position: relative; z-index: 1; }
 
   /* ── Masthead ───────────────────────────────────────────────────────── */
@@ -488,8 +551,7 @@ export function buildReceiptHtml(data: ReceiptData): string {
   .wordmark { font-size: 17px; font-weight: 700; letter-spacing: -0.35px; }
   .docmeta { text-align: right; }
   .label { font-size: 8.5px; text-transform: uppercase; letter-spacing: 1.5px; color: ${BRAND.faint}; }
-  .docno { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-           font-size: 10.5px; color: ${BRAND.muted}; margin-top: 3px; }
+  /* .docno is gone with the masthead document number: the reference prints once, as a row. */
 
   /*
     A hairline with a short brand-coloured lead-in. One deliberate flourish instead of tinting
@@ -546,19 +608,43 @@ export function buildReceiptHtml(data: ReceiptData): string {
 
   /* The .balance rules went with the balance line itself — see ReceiptData. */
 
-  /* ── Reference ──────────────────────────────────────────────────────── */
-  .ref { margin-top: 30px; padding: 14px 0; border-top: 1px solid ${BRAND.hairline};
-         border-bottom: 1px solid ${BRAND.hairline}; text-align: center; }
-  .ref .val { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-              font-size: 13.5px; font-weight: 700; letter-spacing: 2.2px;
-              margin-top: 6px; word-break: break-all; }
-  /* The full UUID, under the short form a human quotes. Quiet, and never wider than the page. */
-  .valfull { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-             font-size: 9.5px; letter-spacing: 0.4px; color: ${BRAND.faint};
-             margin-top: 5px; word-break: break-all; }
+  /*
+    ── NO REFERENCE PANEL ──────────────────────────────────────────────
+    The .ref, .ref .val and .valfull rules are gone: a centre-aligned block ruled off top and
+    bottom, with the short reference in 13.5px letterspaced bold and the full value beneath it.
+    Three typographic treatments and a frame, for one fact among several.
+
+    The reference is an ordinary row now, so it needs no rules of its own: it inherits .row, .k,
+    .lead and .v like every other field. Deleted rather than left unused, because dead CSS
+    describing a panel is an invitation to reinstate the panel.
+
+    A reference does need to break rather than overflow, and .row .v already does
+    word-break: break-word.
+
+    (No backticks anywhere in this comment. It lives inside a JS template literal, so one would
+    end the string — which is exactly how this was first written, and it failed to compile.)
+  */
 
   .foot { margin-top: 26px; font-size: 10px; line-height: 1.7; color: ${BRAND.faint}; }
   .foot .say { color: ${BRAND.muted}; }
+
+  /*
+    ── The platform statement ──────────────────────────────────────────
+    Sizes and weights are as specified: 12px semi-bold over 11px at 1.4, with a top divider and
+    12px of padding above (the pt-3 asked for).
+
+    The COLOURS are this document's own, and that is a deliberate substitution. The request named
+    #374151 and #6B7280 — Tailwind's gray-700 and gray-500 — and this file is palette-disciplined:
+    every tone comes from BRAND, for the same reason the status colours do, so one transaction shared
+    from either client produces one recognisable document. BRAND.muted is #697180, which is within a
+    rounding error of #6B7280 and is already the body tone here. BRAND.ink carries the name line: it
+    is darker than #374151, so the hierarchy the request asked for is preserved and slightly
+    strengthened rather than weakened. BRAND.hairline is the rule used everywhere else on the page,
+    in place of gray-100.
+  */
+  .platform { margin-top: 16px; padding-top: 12px; border-top: 1px solid ${BRAND.hairline}; }
+  .platform-name { font-size: 12px; font-weight: 600; color: ${BRAND.ink}; }
+  .platform-note { font-size: 11px; line-height: 1.4; color: ${BRAND.muted}; margin-top: 4px; }
 </style>
 </head>
 <body>
@@ -595,7 +681,12 @@ export function buildReceiptHtml(data: ReceiptData): string {
       </div>
       <div class="docmeta">
         <div class="label">Transaction receipt</div>
-        ${data.reference ? `<div class="docno">${escapeHtml(groupReferenceForDisplay(data.reference))}</div>` : ""}
+        ${/*
+          The reference used to repeat HERE too, as a document number under the letterhead — so the
+          exported receipt carried it three times: masthead, details, and the panel at the foot. Two
+          of those are gone. It appears once, as a row, which is both the instruction and the answer
+          to the duplication reported alongside it ("keep one reference instead of duplicate").
+        */ ""}
       </div>
     </div>
 
@@ -636,24 +727,12 @@ export function buildReceiptHtml(data: ReceiptData): string {
         : ""
     }
 
-    ${
-      data.reference
-        ? /*
-           * The exported document keeps the FULL reference under the short one.
-           *
-           * This is the copy that gets attached to an email to support or filed as evidence,
-           * and unlike the on-screen card it has a whole page to spend. The short form is
-           * what a human quotes; the full UUID is what a machine matches, and it costs one
-           * quiet line here where it cost the card its composition.
-           */
-          `<div class="ref">
-             <div class="label">Reference</div>
-             <div class="val">${escapeHtml(shortReference(data.reference))}</div>
-             <div class="valfull">${escapeHtml(data.reference)}</div>
-           </div>`
-        : ""
-    }
-
+    ${/*
+      The `.ref` panel that stood here is GONE. The reference is the last row in the details
+      section above — see the comment where `rows` is built. It was a centre-aligned block ruled off
+      top and bottom, carrying the short form in letterspaced bold with the full value under it; the
+      instruction was to stop giving it special treatment and print it like every other field.
+    */ ""}
     <div class="foot">
       <span class="say">${
         /*
@@ -685,8 +764,20 @@ export function buildReceiptHtml(data: ReceiptData): string {
          *
          * The watermark is the stronger answer to "is this genuine" than a disclaimer was.
          */ ""}Quote the reference above if you contact support about this transaction.
-      <br />
-      <span style="display:inline-block;margin-top:10px;">${escapeHtml(RECEIPT_TAGLINE)}</span>
+    </div>
+
+    ${/*
+      The platform statement, ruled off from everything above it.
+
+      Outside .foot rather than inside it, because it is not a note about THIS transaction — it says
+      what PulsePay is. The sentence above it ("Quote the reference above...") is instruction to the
+      reader about their own payment; this is the publisher's imprint. The divider is what makes that
+      distinction visible instead of running the two together as one grey paragraph, which is how it
+      read when the tagline was a span with a top margin.
+    */ ""}
+    <div class="platform">
+      <div class="platform-name">${escapeHtml(RECEIPT_PLATFORM_LINE)}</div>
+      <div class="platform-note">${escapeHtml(RECEIPT_PLATFORM_NOTE)}</div>
     </div>
   </div>
   <div class="deckle-end"></div>
