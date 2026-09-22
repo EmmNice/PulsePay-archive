@@ -175,7 +175,7 @@ export function SupportAiCentre({ adminUserId }: { adminUserId: string }) {
               {p.label}
               {p.count !== undefined && (
                 <span
-                  className={`px-1.5 py-0.5 rounded-md text-[10px] ${
+                  className={`px-1.5 py-0.5 rounded-md text-micro ${
                     active ? "bg-black/20" : "bg-warning-surface text-warning"
                   }`}
                 >
@@ -440,7 +440,7 @@ function HandoffQueue({ adminUserId }: { adminUserId: string }) {
 
                       {h.transcript && (
                         <div>
-                          <p className="text-[11px] uppercase tracking-wide text-muted-foreground font-semibold mb-1.5">
+                          <p className="text-overline text-muted-foreground font-semibold mb-1.5">
                             Conversation before the handoff
                           </p>
                           <pre className="text-xs bg-card border border-border/60 rounded-lg p-3 max-h-64 overflow-auto whitespace-pre-wrap font-sans leading-relaxed">
@@ -464,7 +464,7 @@ function HandoffQueue({ adminUserId }: { adminUserId: string }) {
                             without giving them anything to contact them WITH.
                           */}
                           <div className="space-y-2">
-                            <p className="text-[11px] uppercase tracking-wide text-muted-foreground font-semibold">
+                            <p className="text-overline text-muted-foreground font-semibold">
                               Reply to the customer
                             </p>
                             <Textarea
@@ -496,7 +496,7 @@ function HandoffQueue({ adminUserId }: { adminUserId: string }) {
                                 )}
                               </Button>
                               {h.ticket_reference ? (
-                                <span className="text-[11px] text-muted-foreground">
+                                <span className="text-caption text-muted-foreground">
                                   Sent as PulsePay Support on case{" "}
                                   <span className="font-mono">{h.ticket_reference}</span> — the
                                   customer is notified in-app and by email.
@@ -508,7 +508,7 @@ function HandoffQueue({ adminUserId }: { adminUserId: string }) {
                                  * which is what this whole change is about.
                                  */
                                 <span
-                                  className="text-[11px] text-warning"
+                                  className="text-caption text-warning"
                                   data-testid={`handoff-reply-blocked-${h.reference}`}
                                 >
                                   No case is linked to this handoff, so there is no thread to reply
@@ -584,7 +584,7 @@ function Field({
 }) {
   return (
     <div>
-      <p className="text-[11px] uppercase tracking-wide text-muted-foreground font-semibold">
+      <p className="text-overline text-muted-foreground font-semibold">
         {label}
       </p>
       <p className={`text-sm mt-0.5 ${mono ? "font-mono" : ""}`}>
@@ -742,7 +742,7 @@ function KbTraining() {
               entry; the question above is only what a human reads in the list. An answer saved
               without them is never served, and nothing about the list would show that.
             */}
-            <p className="text-[11px] text-muted-foreground mt-1.5 flex items-start gap-1.5">
+            <p className="text-caption text-muted-foreground mt-1.5 flex items-start gap-1.5">
               <AlertTriangle className="w-3 h-3 mt-0.5 shrink-0 text-warning" />
               Required. Keywords are what match a customer's wording — write how customers
               phrase it, not how the question reads above. Multi-word phrases score highest.
@@ -817,10 +817,10 @@ function KbTraining() {
                     {e.priority !== 0 && <Badge variant="info">priority {e.priority}</Badge>}
                   </div>
                   <p className="text-xs text-muted-foreground mt-1 line-clamp-2">{e.answer}</p>
-                  <p className="text-[11px] text-muted-foreground mt-1.5 font-mono">
+                  <p className="text-caption text-muted-foreground mt-1.5 font-mono">
                     {e.keywords}
                   </p>
-                  <p className="text-[11px] text-muted-foreground mt-1">
+                  <p className="text-caption text-muted-foreground mt-1">
                     {/*
                       times_served is the most useful number here, and mostly for being zero:
                       a curated answer that has never matched is written in language no
@@ -940,7 +940,7 @@ function MatchPreview() {
 
       {data && (
         <div className="space-y-2 pt-1">
-          <p className="text-[11px] text-muted-foreground">
+          <p className="text-caption text-muted-foreground">
             Threshold {data.threshold} · at most {data.maxUsed} answers are sent to the assistant
           </p>
           {data.results.length === 0 ? (
@@ -959,7 +959,7 @@ function MatchPreview() {
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-xs font-medium truncate">{r.question}</span>
                     <div className="flex items-center gap-2 shrink-0">
-                      <span className="text-[11px] font-mono text-muted-foreground">
+                      <span className="text-caption font-mono text-muted-foreground">
                         {r.score}
                       </span>
                       {r.wouldBeUsed ? (
@@ -972,7 +972,7 @@ function MatchPreview() {
                     </div>
                   </div>
                   {r.matched.length > 0 && (
-                    <p className="text-[11px] text-muted-foreground mt-1">
+                    <p className="text-caption text-muted-foreground mt-1">
                       matched: <span className="font-mono">{r.matched.join(", ")}</span>
                     </p>
                   )}
@@ -1050,7 +1050,7 @@ function AccountLookup() {
             <Search className="w-3.5 h-3.5" />
           </Button>
         </div>
-        <p className="text-[11px] text-muted-foreground">
+        <p className="text-caption text-muted-foreground">
           Contact details are masked here. To see them in full, use Reveal contact on the
           customer's record — it asks for your password and is recorded.
         </p>
@@ -1100,7 +1100,7 @@ function AccountLookup() {
 
           {data.wallets?.length > 0 && (
             <div>
-              <p className="text-[11px] uppercase tracking-wide text-muted-foreground font-semibold mb-1.5">
+              <p className="text-overline text-muted-foreground font-semibold mb-1.5">
                 Wallets
               </p>
               <div className="flex flex-wrap gap-2">
@@ -1121,7 +1121,7 @@ function AccountLookup() {
           */}
           <div className="grid sm:grid-cols-2 gap-4">
             <div>
-              <p className="text-[11px] uppercase tracking-wide text-muted-foreground font-semibold mb-1.5">
+              <p className="text-overline text-muted-foreground font-semibold mb-1.5">
                 Recent handoffs
               </p>
               {data.recentHandoffs?.length ? (
@@ -1141,7 +1141,7 @@ function AccountLookup() {
               )}
             </div>
             <div>
-              <p className="text-[11px] uppercase tracking-wide text-muted-foreground font-semibold mb-1.5">
+              <p className="text-overline text-muted-foreground font-semibold mb-1.5">
                 Recent cases
               </p>
               {data.recentCases?.length ? (

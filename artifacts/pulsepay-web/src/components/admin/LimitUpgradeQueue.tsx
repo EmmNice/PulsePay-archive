@@ -249,7 +249,7 @@ export function LimitUpgradeQueue({ active }: { active: boolean }) {
                   <p className="truncate text-sm font-semibold">
                     {[r.firstName, r.lastName].filter(Boolean).join(" ") || r.userId}
                   </p>
-                  <span className="rounded-full bg-primary/10 px-2 py-0.5 text-[11px] font-semibold text-primary">
+                  <span className="rounded-full bg-primary/10 px-2 py-0.5 text-micro font-semibold text-primary">
                     Tier {r.kycTier ?? 0}
                   </span>
                 </div>
@@ -265,7 +265,7 @@ export function LimitUpgradeQueue({ active }: { active: boolean }) {
             {/* The declaration, and the account it is being claimed for, side by side. */}
             <div className="mt-4 grid gap-3 sm:grid-cols-2">
               <div className="rounded-lg bg-muted/40 p-3">
-                <p className="text-[11px] uppercase tracking-wide text-muted-foreground">Declared</p>
+                <p className="text-overline text-muted-foreground">Declared</p>
                 <dl className="mt-2 space-y-1.5 text-xs">
                   <div className="flex justify-between gap-3">
                     <dt className="text-muted-foreground">Income source</dt>
@@ -285,7 +285,7 @@ export function LimitUpgradeQueue({ active }: { active: boolean }) {
               </div>
 
               <div className="rounded-lg bg-muted/40 p-3">
-                <p className="text-[11px] uppercase tracking-wide text-muted-foreground">
+                <p className="text-overline text-muted-foreground">
                   Account health
                 </p>
                 <dl className="mt-2 space-y-1.5 text-xs">
@@ -374,7 +374,7 @@ export function LimitUpgradeQueue({ active }: { active: boolean }) {
                   Refuse
                 </Button>
               </div>
-              <p className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+              <p className="flex items-center gap-1.5 text-caption text-muted-foreground">
                 <ShieldCheck className="h-3 w-3" />
                 Approving sets this customer's daily limit to ₦5,000,000 and removes their maximum
                 balance. Recorded against you in the audit trail.

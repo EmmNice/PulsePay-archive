@@ -123,7 +123,7 @@ function GlobalCommissionSettings() {
                 >
                   {k.label}
                 </label>
-                <p className="mt-0.5 text-[11px] text-muted-foreground">{k.hint}</p>
+                <p className="mt-0.5 text-caption text-muted-foreground">{k.hint}</p>
               </div>
               <div className="flex items-center gap-2">
                 <input

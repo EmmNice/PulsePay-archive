@@ -87,7 +87,7 @@ function StatusBadge({ status }: { status: string }) {
     status === "completed" ? CheckCircle2 : status === "failed" ? XCircle : Clock;
   return (
     <span
-      className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium ${
+      className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-micro font-medium ${
         STATUS_TONE[status] ?? "bg-admin-muted text-admin-muted-foreground"
       }`}
     >
@@ -219,7 +219,7 @@ export function EmailCampaigns({ onCompose }: { onCompose?: () => void } = {}) {
                 <header className="border-b border-border/60 px-4 py-3 sm:px-5">
                   <h2 className="text-sm font-semibold text-admin-content-foreground">Message</h2>
                   {detail.campaign.preheader && (
-                    <p className="mt-1 text-[11px] text-admin-muted-foreground">
+                    <p className="mt-1 text-caption text-admin-muted-foreground">
                       Preview line: {detail.campaign.preheader}
                     </p>
                   )}
@@ -229,7 +229,7 @@ export function EmailCampaigns({ onCompose }: { onCompose?: () => void } = {}) {
                    * The TEMPLATE as written, merge tags and all — rendered as text in a <pre>, never as
                    * HTML. This is the archive of what the operator wrote, not one recipient's copy.
                    */}
-                  <pre className="whitespace-pre-wrap font-sans text-[13px] leading-relaxed text-admin-content-foreground">
+                  <pre className="whitespace-pre-wrap font-sans text-label leading-relaxed text-admin-content-foreground">
                     {detail.campaign.body}
                   </pre>
                 </div>
@@ -240,7 +240,7 @@ export function EmailCampaigns({ onCompose }: { onCompose?: () => void } = {}) {
                   <h2 className="text-sm font-semibold text-admin-content-foreground">
                     Delivery records
                   </h2>
-                  <p className="mt-1 text-[11px] text-admin-muted-foreground">
+                  <p className="mt-1 text-caption text-admin-muted-foreground">
                     Straight from the send log — the provider's own status per recipient, not derived
                     from the totals above.
                     {detail.recordCount > detail.records.length &&
@@ -258,7 +258,7 @@ export function EmailCampaigns({ onCompose }: { onCompose?: () => void } = {}) {
                     <div className="overflow-x-auto">
                       <table className="w-full text-sm">
                         <thead>
-                          <tr className="border-b border-border/60 text-left text-[11px] uppercase tracking-wide text-admin-muted-foreground">
+                          <tr className="border-b border-border/60 text-left text-overline text-admin-muted-foreground">
                             <th className="px-2 py-2 font-medium">Recipient</th>
                             <th className="px-2 py-2 font-medium">Status</th>
                             <th className="px-2 py-2 font-medium">Provider id</th>
@@ -272,18 +272,18 @@ export function EmailCampaigns({ onCompose }: { onCompose?: () => void } = {}) {
                               data-testid={`email-delivery-record-${i}`}
                             >
                               <td className="px-2 py-2.5">
-                                <p className="break-all text-[13px] text-admin-content-foreground">
+                                <p className="break-all text-label text-admin-content-foreground">
                                   {r.email}
                                 </p>
                                 {r.sentAt && (
-                                  <p className="text-[11px] text-admin-muted-foreground">
+                                  <p className="text-caption text-admin-muted-foreground">
                                     {formatWhen(r.sentAt)}
                                   </p>
                                 )}
                               </td>
                               <td className="px-2 py-2.5">
                                 <span
-                                  className={`inline-flex rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                                  className={`inline-flex rounded-full px-2 py-0.5 text-micro font-medium ${
                                     RECORD_TONE[r.status] ??
                                     "bg-admin-muted text-admin-muted-foreground"
                                   }`}
@@ -291,13 +291,13 @@ export function EmailCampaigns({ onCompose }: { onCompose?: () => void } = {}) {
                                   {r.status}
                                 </span>
                                 {r.skipReason && (
-                                  <p className="mt-1 max-w-[16rem] text-[11px] text-admin-muted-foreground">
+                                  <p className="mt-1 max-w-[16rem] text-caption text-admin-muted-foreground">
                                     {r.skipReason}
                                   </p>
                                 )}
                               </td>
                               <td className="px-2 py-2.5">
-                                <span className="break-all font-mono text-[11px] text-admin-muted-foreground">
+                                <span className="break-all font-mono text-caption text-admin-muted-foreground">
                                   {r.providerMessageId ?? "—"}
                                 </span>
                               </td>
@@ -362,7 +362,7 @@ export function EmailCampaigns({ onCompose }: { onCompose?: () => void } = {}) {
                     </p>
                     <StatusBadge status={row.status} />
                   </div>
-                  <p className="mt-1 text-[11px] text-admin-muted-foreground">
+                  <p className="mt-1 text-caption text-admin-muted-foreground">
                     {row.category.replace(/_/g, " ")} · {formatWhen(row.createdAt)}
                     {row.scope === "tenant" && row.workspaceId && ` · workspace ${row.workspaceId}`}
                   </p>
@@ -388,7 +388,7 @@ export function EmailCampaigns({ onCompose }: { onCompose?: () => void } = {}) {
                     )}
                   </p>
                   {(row.events.bounce > 0 || row.events.open > 0) && (
-                    <p className="mt-1 text-[11px] text-admin-muted-foreground">
+                    <p className="mt-1 text-caption text-admin-muted-foreground">
                       {row.events.delivered.toLocaleString("en-NG")} delivered ·{" "}
                       {row.events.open.toLocaleString("en-NG")} opened
                       {row.events.bounce > 0 && (

@@ -201,7 +201,7 @@ export function BillReconciliationQueue({ active }: { active: boolean }) {
                 {r.reconciliationNote && (
                   <p className="text-xs break-words mt-1">{r.reconciliationNote}</p>
                 )}
-                <p className="text-[11px] text-muted-foreground mt-1 break-all">
+                <p className="text-caption text-muted-foreground mt-1 break-all">
                   Provider reference {r.providerReference ?? "—"} · provider says{" "}
                   {r.providerStatus ?? "nothing yet"} · our status {r.status}
                 </p>
@@ -210,7 +210,7 @@ export function BillReconciliationQueue({ active }: { active: boolean }) {
                   times and the provider still will not say" — different situations needing different
                   responses, and previously indistinguishable.
                 */}
-                <p className="text-[11px] text-muted-foreground">
+                <p className="text-caption text-muted-foreground">
                   Started {wat(r.createdAt)} · {r.requeryAttempts} requer
                   {r.requeryAttempts === 1 ? "y" : "ies"} · last asked {wat(r.lastRequeryAt)}
                 </p>
@@ -264,7 +264,7 @@ export function BillReconciliationQueue({ active }: { active: boolean }) {
                   </div>
                   <p className="text-xs font-medium mt-1">{who}</p>
                   <p className="text-xs text-muted-foreground break-words mt-1">{e.detail}</p>
-                  <p className="text-[11px] text-muted-foreground mt-1 break-all">
+                  <p className="text-caption text-muted-foreground mt-1 break-all">
                     {e.provider ?? "unknown provider"} · reference {e.providerReference ?? "—"} ·{" "}
                     {wat(e.createdAt)}
                   </p>
@@ -281,11 +281,11 @@ export function BillReconciliationQueue({ active }: { active: boolean }) {
         */}
         <div className="pt-3 border-t border-border/60 flex items-start gap-2">
           <AlertTriangle className="w-3.5 h-3.5 mt-0.5 shrink-0 text-muted-foreground" />
-          <p className="text-[11px] text-muted-foreground">{data.coverage.note}</p>
+          <p className="text-caption text-muted-foreground">{data.coverage.note}</p>
         </div>
       </section>
 
-      <p className="text-[11px] text-muted-foreground">
+      <p className="text-caption text-muted-foreground">
         This screen reports only — nothing here moves money, changes a status or calls a provider.
         Correcting a discrepancy goes through the dual-controlled balance adjustment, which needs a
         second approver.

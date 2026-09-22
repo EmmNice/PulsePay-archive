@@ -4655,7 +4655,7 @@ export default function Admin() {
                                       Stated up front rather than discovered on click. Lifting needs a
                                       second approver; applying does not, because applying protects.
                                     */}
-                                    <p className="text-[11px] text-muted-foreground">
+                                    <p className="text-caption text-muted-foreground">
                                       Lifting requires approval from a second compliance admin.
                                     </p>
                                   </>
@@ -4793,7 +4793,7 @@ export default function Admin() {
                                     <p className="text-xs text-muted-foreground">
                                       {total} card{total === 1 ? "" : "s"} · {freezable} active · {frozen} frozen{adminFrozen ? ` (${adminFrozen} by an admin)` : ""}.
                                     </p>
-                                    <p className="text-[11px] text-muted-foreground leading-relaxed">
+                                    <p className="text-caption text-muted-foreground leading-relaxed">
                                       Freezing blocks every active card at the issuer. Unfreeze lifts <strong className="text-foreground">only</strong> cards an admin froze — a fraud, PND or device hold stays in place.
                                     </p>
                                     <Input
@@ -5250,7 +5250,7 @@ export default function Admin() {
                   {staffIdentity.fullName ?? "Admin"}
                 </span>
                 <span
-                  className="text-[10px] font-mono font-semibold text-admin-muted-foreground tracking-wide"
+                  className="text-micro font-mono font-semibold text-admin-muted-foreground tracking-wide"
                   data-testid="admin-staff-id"
                 >
                   {staffIdentity.staffId}
@@ -6709,7 +6709,7 @@ export default function Admin() {
                     broadcast lands under Account, since the clients derive the tab from `type`
                     and every broadcast is `info`.
                   */}
-                  <p className="text-[11px] text-muted-foreground mt-1">Which tab this appears under in the app.</p>
+                  <p className="text-caption text-muted-foreground mt-1">Which tab this appears under in the app.</p>
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-muted-foreground uppercase tracking-wide mb-2">Icon badge</label>
@@ -6735,7 +6735,7 @@ export default function Admin() {
                   maxLength={160}
                   data-testid="notif-summary"
                 />
-                <p className="text-[11px] text-muted-foreground mt-1">Falls back to the message body when empty.</p>
+                <p className="text-caption text-muted-foreground mt-1">Falls back to the message body when empty.</p>
               </div>
 
               {/* ── Call to action ──────────────────────────────────────── */}
@@ -6767,7 +6767,7 @@ export default function Admin() {
                       maxLength={48}
                       data-testid="notif-action-label"
                     />
-                    <p className="text-[11px] text-muted-foreground">
+                    <p className="text-caption text-muted-foreground">
                       {notifActionType === "INTERNAL_ROUTE"
                         ? "App screens are resolved against an allowlist — an unrecognised path falls back to the home tab rather than opening it."
                         : "Must be https. An http link is not opened."}
@@ -6787,7 +6787,7 @@ export default function Admin() {
                   Push notification
                 </label>
                 {!notifInApp && (
-                  <p className="text-[11px] text-warning w-full">
+                  <p className="text-caption text-warning w-full">
                     Push only — this will not be saved to the customer's notification list. Use for
                     time-bound messages that would be stale clutter later.
                   </p>

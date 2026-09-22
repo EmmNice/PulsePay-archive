@@ -131,7 +131,7 @@ function SourceBadge({ source, score }: { source: string | null; score: string |
   };
 
   return (
-    <span className={`px-2 py-0.5 rounded text-[11px] font-medium ${tone}`} title={explain[source ?? ""] ?? ""}>
+    <span className={`px-2 py-0.5 rounded text-caption font-medium ${tone}`} title={explain[source ?? ""] ?? ""}>
       {source ?? "new"}
       {score ? ` · ${Number(score).toFixed(0)}` : ""}
     </span>
@@ -351,7 +351,7 @@ export function BrandsPanel() {
                       <span className="font-medium text-foreground text-sm">{m.label}</span>
                       <SourceBadge source={m.resolutionSource} score={m.resolutionScore} />
                       {m.reviewNeeded && (
-                        <span className="px-2 py-0.5 rounded text-[11px] font-medium bg-warning/10 text-warning">
+                        <span className="px-2 py-0.5 rounded text-micro font-medium bg-warning/10 text-warning">
                           review
                         </span>
                       )}
@@ -447,12 +447,12 @@ export function BrandsPanel() {
                     <div className="min-w-[160px] flex-1">
                       <div className="flex items-center gap-2 flex-wrap">
                         <span className="font-medium text-foreground text-sm">{b.label}</span>
-                        <span className="px-2 py-0.5 rounded text-[11px] bg-muted text-muted-foreground">
+                        <span className="px-2 py-0.5 rounded text-caption bg-muted text-muted-foreground">
                           {b.kind}
                         </span>
                         {hasCustom && (
                           <span
-                            className="px-2 py-0.5 rounded text-[11px] font-medium bg-success/10 text-success"
+                            className="px-2 py-0.5 rounded text-micro font-medium bg-success/10 text-success"
                             title="A hosted logo is set. It overrides Brandfetch and the refresh job never touches it."
                           >
                             custom
@@ -460,7 +460,7 @@ export function BrandsPanel() {
                         )}
                         {b.logoOk === true && !hasCustom && (
                           <span
-                            className="text-success flex items-center gap-1 text-[11px]"
+                            className="text-success flex items-center gap-1 text-caption"
                             title="A human vouched for this URL. The refresh job will not overwrite it."
                           >
                             <CheckCircle2 className="h-3 w-3" />
@@ -479,7 +479,7 @@ export function BrandsPanel() {
 
                   {/* Brandfetch path: the brand domain the composed logo is built from. */}
                   <div className="flex flex-wrap items-center gap-2">
-                    <label className="text-[11px] text-muted-foreground w-full sm:w-32 shrink-0">
+                    <label className="text-caption text-muted-foreground w-full sm:w-32 shrink-0">
                       Brand domain
                     </label>
                     <Input
@@ -507,7 +507,7 @@ export function BrandsPanel() {
                     fall back to Brandfetch. https-only is enforced server-side.
                   */}
                   <div className="flex flex-wrap items-center gap-2">
-                    <label className="text-[11px] text-muted-foreground w-full sm:w-32 shrink-0">
+                    <label className="text-caption text-muted-foreground w-full sm:w-32 shrink-0">
                       Custom logo URL
                     </label>
                     <Input

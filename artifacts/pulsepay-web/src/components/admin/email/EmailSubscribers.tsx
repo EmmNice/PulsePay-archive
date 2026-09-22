@@ -301,23 +301,23 @@ export function EmailSubscribers() {
                             <span className="text-admin-muted-foreground">(no address)</span>
                           )}
                         </p>
-                        <p className="text-[11px] text-admin-muted-foreground">
+                        <p className="text-caption text-admin-muted-foreground">
                           {person.firstName ?? "—"} · {person.userId}
                         </p>
                       </div>
                       <div className="flex flex-wrap gap-1.5">
                         {!person.deliverable && (
-                          <span className="inline-flex rounded-full bg-destructive/15 px-2 py-0.5 text-[11px] font-medium text-destructive">
+                          <span className="inline-flex rounded-full bg-destructive/15 px-2 py-0.5 text-micro font-medium text-destructive">
                             undeliverable
                           </span>
                         )}
                         {person.suppression && (
-                          <span className="inline-flex rounded-full bg-destructive/15 px-2 py-0.5 text-[11px] font-medium text-destructive">
+                          <span className="inline-flex rounded-full bg-destructive/15 px-2 py-0.5 text-micro font-medium text-destructive">
                             suppressed · {person.suppression.reason}
                           </span>
                         )}
                         {person.legacyGlobalOptOut && (
-                          <span className="inline-flex rounded-full bg-warning/15 px-2 py-0.5 text-[11px] font-medium text-warning">
+                          <span className="inline-flex rounded-full bg-warning/15 px-2 py-0.5 text-micro font-medium text-warning">
                             global opt-out
                           </span>
                         )}
@@ -376,7 +376,7 @@ export function EmailSubscribers() {
                           <span className="flex-1 truncate text-xs text-admin-content-foreground">
                             {c.category.replace(/_/g, " ")}
                           </span>
-                          <span className="text-[11px] text-admin-muted-foreground">
+                          <span className="text-caption text-admin-muted-foreground">
                             {c.receives
                               ? c.explicit
                                 ? "opted in"
@@ -387,7 +387,7 @@ export function EmailSubscribers() {
                       ))}
                     </div>
 
-                    <p className="mt-3 text-[11px] text-admin-muted-foreground">
+                    <p className="mt-3 text-caption text-admin-muted-foreground">
                       “default” means this customer has never made a choice about that category, and no
                       choice means subscribed. It is not the same as having opted in, and both are shown
                       so a decision can be told apart from an absence of one.
@@ -432,7 +432,7 @@ export function EmailSubscribers() {
             <div className="flex-1 space-y-1">
               <label
                 htmlFor="manual-suppress"
-                className="text-[11px] uppercase tracking-wide text-admin-muted-foreground"
+                className="text-overline text-admin-muted-foreground"
               >
                 Suppress an address by hand
               </label>
@@ -469,7 +469,7 @@ export function EmailSubscribers() {
             <div className="overflow-x-auto">
               <table className="w-full text-sm">
                 <thead>
-                  <tr className="border-b border-border/60 text-left text-[11px] uppercase tracking-wide text-admin-muted-foreground">
+                  <tr className="border-b border-border/60 text-left text-overline text-admin-muted-foreground">
                     <th className="px-3 py-2 font-medium">Address</th>
                     <th className="px-3 py-2 font-medium">Reason</th>
                     <th className="px-3 py-2 font-medium">Since</th>
@@ -486,24 +486,24 @@ export function EmailSubscribers() {
                       <td className="px-3 py-3 font-medium text-admin-content-foreground">{row.email}</td>
                       <td className="px-3 py-3">
                         <span
-                          className={`inline-flex rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                          className={`inline-flex rounded-full px-2 py-0.5 text-micro font-medium ${
                             REASON_TONE[row.reason] ?? "bg-admin-muted text-admin-muted-foreground"
                           }`}
                         >
                           {row.reason}
                         </span>
-                        <p className="mt-1 max-w-sm text-[11px] text-admin-muted-foreground">
+                        <p className="mt-1 max-w-sm text-caption text-admin-muted-foreground">
                           {REASON_MEANING[row.reason] ?? ""}
                           {row.detail && ` ${row.detail}`}
                         </p>
                       </td>
-                      <td className="px-3 py-3 text-[11px] text-admin-muted-foreground">
+                      <td className="px-3 py-3 text-caption text-admin-muted-foreground">
                         {formatWhen(row.createdAt)}
                       </td>
                       <td className="px-3 py-3 text-right">
                         {confirmRemove === row.email ? (
                           <div className="inline-flex flex-col items-end gap-2">
-                            <p className="max-w-xs text-[11px] text-warning">
+                            <p className="max-w-xs text-caption text-warning">
                               Mailing an address that rejects us degrades the sending reputation, which
                               delays OTPs and alerts for every other customer. Only do this if the
                               address is known to work again.

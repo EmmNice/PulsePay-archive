@@ -107,7 +107,7 @@ export function SupportLiveChat({ adminUserId }: { adminUserId: string }) {
       <div className="rounded-xl border border-border/60 bg-card overflow-hidden">
         <div className="border-b border-border/60 px-4 py-3">
           <p className="text-sm font-semibold">Live conversations</p>
-          <p className="mt-0.5 text-[11px] text-muted-foreground">
+          <p className="mt-0.5 text-caption text-muted-foreground">
             Longest wait first. Claiming one takes it off everybody else's list.
           </p>
         </div>
@@ -127,7 +127,7 @@ export function SupportLiveChat({ adminUserId }: { adminUserId: string }) {
             data-testid="live-chat-waiting-banner"
           >
             <Circle className="h-2 w-2 shrink-0 animate-pulse fill-warning text-warning" />
-            <p className="text-[11px] font-semibold text-foreground">
+            <p className="text-caption font-semibold text-foreground">
               {waitingCount === 1
                 ? "1 customer is waiting to be picked up"
                 : `${waitingCount} customers are waiting to be picked up`}
@@ -164,7 +164,7 @@ export function SupportLiveChat({ adminUserId }: { adminUserId: string }) {
                       <Badge variant={STATUS_TONE[s.status]}>{STATUS_LABEL[s.status]}</Badge>
                       {mine && <Badge variant="muted">Mine</Badge>}
                       {!!s.unreadFromCustomer && (
-                        <span className="ml-auto flex items-center gap-1 text-[10px] font-semibold text-warning">
+                        <span className="ml-auto flex items-center gap-1 text-micro font-semibold text-warning">
                           <Circle className="h-2 w-2 fill-current" />
                           {s.unreadFromCustomer}
                         </span>
@@ -174,7 +174,7 @@ export function SupportLiveChat({ adminUserId }: { adminUserId: string }) {
                       {s.title || <span className="text-muted-foreground">No subject yet</span>}
                     </p>
                     <p className="mt-0.5 truncate text-xs text-muted-foreground">{s.preview}</p>
-                    <p className="mt-1 text-[11px] text-muted-foreground">
+                    <p className="mt-1 text-caption text-muted-foreground">
                       {s.waitingSince
                         ? `Waiting since ${formatDate(s.waitingSince, "h:mm a")}`
                         : formatDate(s.updatedAt, "d MMM, h:mm a")}
@@ -518,7 +518,7 @@ function Conversation({
       <div className="flex flex-wrap items-center gap-2 border-b border-border/60 px-4 py-3">
         <div className="min-w-0">
           <p className="truncate text-sm font-semibold">{header}</p>
-          <p className="text-[11px] text-muted-foreground">
+          <p className="text-caption text-muted-foreground">
             {session ? STATUS_LABEL[session.status] : "…"}
             {session?.agentRealName ? ` · ${session.agentRealName}` : ""}
           </p>
@@ -526,7 +526,7 @@ function Conversation({
         <div className="ml-auto flex items-center gap-2">
           {/* Whether the customer's typing arrives instantly, stated rather than implied. */}
           <span
-            className={`flex items-center gap-1 text-[11px] ${live ? "text-success" : "text-muted-foreground"}`}
+            className={`flex items-center gap-1 text-caption ${live ? "text-success" : "text-muted-foreground"}`}
             data-testid="live-chat-connection"
           >
             <Circle className={`h-2 w-2 ${live ? "fill-current" : ""}`} />
@@ -601,7 +601,7 @@ function Conversation({
                 </>
               )}
             </Button>
-            <span className="text-[11px] text-muted-foreground">
+            <span className="text-caption text-muted-foreground">
               {mine
                 ? "Sent as PulsePay Support, in this chat. No email."
                 : "Replying takes this conversation — it will show as yours."}
@@ -616,7 +616,7 @@ function Conversation({
 function Bubble({ message: m }: { message: LiveMessage }) {
   if (m.author === "system") {
     return (
-      <p className="text-center text-[11px] text-muted-foreground" data-testid="live-chat-system">
+      <p className="text-center text-caption text-muted-foreground" data-testid="live-chat-system">
         {m.text}
       </p>
     );
@@ -633,7 +633,7 @@ function Bubble({ message: m }: { message: LiveMessage }) {
           The assistant is labelled. An agent taking over needs to know which words were theirs and
           which the model's, because the customer will hold us to both.
         */}
-        <p className="mb-0.5 text-[10px] uppercase tracking-wide opacity-70">
+        <p className="mb-0.5 text-micro uppercase tracking-wide opacity-70">
           {m.author === "agent" ? "You" : m.author === "assistant" ? "Assistant" : "Customer"}
         </p>
         <p className="whitespace-pre-wrap">{m.text}</p>
