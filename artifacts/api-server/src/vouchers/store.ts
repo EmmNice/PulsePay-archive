@@ -247,19 +247,53 @@ export async function bumpVoucherRequery(input: {
     .where(eq(voucherOrders.id, input.orderId));
 }
 
-/** A provider-owned balance snapshot. Never computed locally — see the column's docblock. */
+/**
+ * A provider-owned balance snapshot, matched by SERIAL.
+ *
+ * The serial is the identifier because it is stored in plaintext for exactly this purpose — a voucher
+ * can be found without decrypting its code. Returns whether a row matched, so a caller can tell an
+ * applied balance from an event about a voucher that is not ours.
+ *
+ * Never computed locally. Redemption happens at a merchant till we have no part in, so any local
+ * arithmetic drifts the moment a redemption we never saw goes through — see the column's docblock.
+ */
 export async function recordVoucherBalance(input: {
-  orderId: number;
+  serial?: string;
+  orderId?: number;
   balance: number;
-}): Promise<void> {
-  await db
+}): Promise<boolean> {
+  const where =
+    input.orderId !== undefined
+      ? eq(voucherOrders.id, input.orderId)
+      : eq(voucherOrders.voucherSerial, String(input.serial ?? ""));
+
+  const updated = await db
     .update(voucherOrders)
     .set({
       balance: input.balance.toFixed(2),
       balanceUpdatedAt: new Date(),
       updatedAt: new Date(),
     })
-    .where(eq(voucherOrders.id, input.orderId));
+    .where(where)
+    .returning({ id: voucherOrders.id });
+
+  return updated.length > 0;
+}
+
+/**
+ * The wallet a voucher transaction was debited from.
+ *
+ * Read rather than passed, because the webhook and the sweep arrive with no request context. It is the
+ * transaction's OWN source wallet — the customer's main processing wallet — so a refund can only ever
+ * go back where the money came from, never to a wallet id supplied by a caller.
+ */
+export async function walletIdForTransaction(transactionId: number): Promise<number | null> {
+  const [row] = await db
+    .select({ walletId: transactions.fromWalletId })
+    .from(transactions)
+    .where(eq(transactions.id, transactionId))
+    .limit(1);
+  return row?.walletId ?? null;
 }
 
 // ── Reads ───────────────────────────────────────────────────────────────────
@@ -288,9 +322,18 @@ export async function getVoucherOrder(
 }
 
 /** Look a row up by the reference we sent the provider. Used by the webhook and by support. */
-export async function findVoucherOrderByReference(
-  reference: string,
-): Promise<{ id: number; transactionId: number; userId: string; status: string; amountPaid: string } | null> {
+export async function findVoucherOrderByReference(reference: string): Promise<{
+  id: number;
+  transactionId: number;
+  userId: string;
+  status: string;
+  amountPaid: string;
+  /**
+   * OUR stored reference, returned so a requery uses the PERSISTED string rather than the one the
+   * caller was handed. A webhook's `reference` is attacker-influenced input; this one is ours.
+   */
+  providerReference: string;
+} | null> {
   const [row] = await db
     .select({
       id: voucherOrders.id,
@@ -298,6 +341,7 @@ export async function findVoucherOrderByReference(
       userId: voucherOrders.userId,
       status: voucherOrders.status,
       amountPaid: voucherOrders.amountPaid,
+      providerReference: voucherOrders.providerReference,
     })
     .from(voucherOrders)
     .where(eq(voucherOrders.providerReference, reference))

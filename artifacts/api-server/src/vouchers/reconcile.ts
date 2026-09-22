@@ -28,6 +28,7 @@ import { logSecurityEvent } from "../securityTelemetry";
 import { getOrder, isSuregiftsTimeout } from "../suregifts";
 import { PULSEGIFTS_NAME } from "./brand";
 import { applyVoucherVerdict, markVoucherTxException } from "./settle";
+import { refreshVoucherBalancesFromEvents } from "./webhookRoute";
 import { bumpVoucherRequery, pendingVoucherOrdersForSweep, voucherTableReady } from "./store";
 
 /**
@@ -147,9 +148,22 @@ async function escalateIfStuck(
  */
 export function startVoucherReconciliation(): void {
   const pass = () =>
-    reconcilePendingVouchers().catch((e: any) =>
-      console.error("[VoucherRecon] pass failed:", e?.message ?? e),
-    );
+    Promise.all([
+      reconcilePendingVouchers().catch((e: any) =>
+        console.error("[VoucherRecon] pass failed:", e?.message ?? e),
+      ),
+      /*
+       * Balance refresh rides along on the same pass, and it is safe to do so because the two cannot
+       * interfere: settlement writes `status`/`voucher_code_encrypted` on pending rows, this writes
+       * `balance` on issued ones, and a stale balance is a display problem rather than a money one.
+       *
+       * It is also why a failure here is swallowed separately — a provider hiccup while reading
+       * balances must never stop the sweep that resolves customers' pending purchases.
+       */
+      refreshVoucherBalancesFromEvents().catch((e: any) =>
+        console.error("[VoucherRecon] balance refresh failed:", e?.message ?? e),
+      ),
+    ]).then(() => undefined);
   void pass();
   setInterval(pass, 10 * 60_000);
   console.log("[VoucherRecon] scheduled every 600s");

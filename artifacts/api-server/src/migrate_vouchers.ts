@@ -102,6 +102,41 @@ const VOUCHER_ORDERS_SQL = [
   `COMMENT ON COLUMN voucher_orders.provider_amount_due IS 'What the PROVIDER charged US (their amountDue, after discounts and fees). Distinct from amount_paid, which is what the customer paid us. Both are needed to know the margin.'`,
   `COMMENT ON COLUMN voucher_orders.balance IS 'What is LEFT on the voucher. A provider-owned snapshot from the VOUCHER_UPDATED webhook or a status read — NEVER decremented locally, because redemption happens at a merchant till we do not see.'`,
   `COMMENT ON COLUMN voucher_orders.balance_updated_at IS 'When balance was last refreshed, so the UI can show staleness instead of implying the figure is live.'`,
+
+  /*
+   * ── THE WEBHOOK LEDGER ────────────────────────────────────────────────────
+   *
+   * Every inbound provider notification, stored before it is acted on.
+   *
+   * Two jobs in one table. The UNIQUE index on `idempotency_key` is the deduplication: the provider
+   * retries up to five times and counts a timeout as a failure, so the same event WILL arrive twice,
+   * including after we processed it successfully but answered too slowly. Making the insert the claim
+   * means the database decides who processes it — an in-process cache would let two workers both win.
+   *
+   * The rest is the audit trail. `payload` is REDACTED before it is written: a voucher code in a
+   * webhook log is the same leak as a voucher code in an application log, and this table is exactly
+   * the sort of thing that gets exported wholesale during an investigation.
+   */
+  `
+  CREATE TABLE IF NOT EXISTS voucher_webhook_events (
+    id serial PRIMARY KEY,
+    idempotency_key text NOT NULL,
+    event_type text NOT NULL,
+    provider_reference text,
+    provider_order_number text,
+    order_status text,
+    voucher_order_id integer,
+    payload jsonb,
+    outcome text,
+    received_at timestamp NOT NULL DEFAULT now(),
+    processed_at timestamp
+  )
+  `,
+  `COMMENT ON TABLE voucher_webhook_events IS 'Every inbound gift-card webhook. The unique idempotency_key is what makes a redelivery a no-op; payload is redacted and never contains a voucher code or PIN.'`,
+  `COMMENT ON COLUMN voucher_webhook_events.idempotency_key IS 'Derived from the event contents (their documented recipe). UNIQUE — the insert IS the claim, so exactly one worker processes a redelivered event.'`,
+  `COMMENT ON COLUMN voucher_webhook_events.payload IS 'REDACTED provider payload for forensics. Never contains code or pin — see redactOrder in suregifts.ts.'`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS voucher_webhook_events_key_idx ON voucher_webhook_events (idempotency_key)`,
+  `CREATE INDEX IF NOT EXISTS voucher_webhook_events_reference_idx ON voucher_webhook_events (provider_reference)`,
   `COMMENT ON COLUMN voucher_orders.status IS 'PulsePay lifecycle: pending | issued | failed | refunded. NOT the provider''s vocabulary — see provider_status.'`,
   `COMMENT ON COLUMN voucher_orders.provider_status IS 'The provider''s last raw status string, kept for forensics. PARTIALLY_COMPLETED has no equivalent in status and must not be stored there.'`,
 
