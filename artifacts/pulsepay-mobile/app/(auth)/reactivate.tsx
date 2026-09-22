@@ -8,6 +8,10 @@ import { useAuth } from '@/context/AuthContext';
 import { Button } from '@/components/Button';
 import { OtpInput } from '@/components/OtpInput';
 import { useSuppressAppLock } from '@/hooks/useSuppressAppLock';
+import {
+  CBN_REACTIVATION_DAILY_LIMIT_LABEL,
+  CBN_REACTIVATION_HOURS,
+} from '@workspace/nigeria';
 
 const OTP_LENGTH = 6;
 
@@ -153,8 +157,9 @@ export default function ReactivateScreen() {
           >
             <Text style={[styles.noticeTitle, { color: colors.warning }]}>CBN regulatory notice</Text>
             <Text style={[styles.noticeBody, { color: colors.warning }]}>
-              Because this changes the device registered to your account, a ₦20,000 daily
-              transaction limit will apply for 24 hours as required by CBN anti-fraud regulations.
+              Because this changes the device registered to your account, a{' '}
+              {CBN_REACTIVATION_DAILY_LIMIT_LABEL} daily transaction limit will apply for{' '}
+              {CBN_REACTIVATION_HOURS} hours as required by CBN anti-fraud regulations.
             </Text>
           </View>
         ) : (

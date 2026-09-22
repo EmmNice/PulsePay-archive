@@ -39,7 +39,7 @@ export default function Privacy() {
             <section className="px-6 py-5">
               <h3 className="text-sm font-semibold text-foreground mb-3">1. Information We Collect</h3>
               <p className="text-sm text-muted-foreground mb-4 leading-relaxed">
-                To provide seamless wallet funding, virtual accounts, utility bill payments, and airtime/data services, we collect the following categories of data:
+                To provide wallet funding, virtual accounts, utility bill payments, and airtime/data services, we collect the following categories of data:
               </p>
               <div className="space-y-3">
                 <div className="flex gap-3">

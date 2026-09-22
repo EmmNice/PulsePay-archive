@@ -179,3 +179,19 @@ export {
   type BankBrand,
   type BankTile,
 } from "./banks";
+
+
+/*
+ * Regulatory constants the server enforces and both clients explain.
+ *
+ * Same reason as everything above: the CBN device-change ceiling was one constant on the
+ * server and three hand-typed copies on the clients, which is the copy-per-page arrangement
+ * this package exists to replace.
+ *
+ * Extensionless for Metro, as with `./lga-data` — do not add `.js`.
+ */
+export {
+  CBN_REACTIVATION_DAILY_LIMIT,
+  CBN_REACTIVATION_DAILY_LIMIT_LABEL,
+  CBN_REACTIVATION_HOURS,
+} from "./regulation";

@@ -12,6 +12,8 @@ import { useToast } from "@/hooks/use-toast";
 import { Eye, EyeOff, ShieldCheck, ArrowLeft, Clock, Lock, ScanFace } from "lucide-react";
 import { Logo } from "@/components/Logo";
 import { TrustBadges } from "@/components/TrustBadges";
+import { BRAND_TAGLINE, BRAND_TAGLINE_LEAD, BRAND_TAGLINE_TAIL } from "@/lib/brand";
+import { CBN_REACTIVATION_DAILY_LIMIT_LABEL, CBN_REACTIVATION_HOURS } from "@workspace/nigeria";
 import { SelfieCapture } from "@/components/SelfieCapture";
 import { motion } from "framer-motion";
 
@@ -128,7 +130,7 @@ function BrandPanel() {
           transition={{ duration: 0.6, delay: 0.2 }}
         >
           <h2 className="text-3xl font-display font-bold text-primary-foreground leading-tight">
-            Smart Payments.<br />Seamless Life.
+            {BRAND_TAGLINE_LEAD}<br />{BRAND_TAGLINE_TAIL}
           </h2>
           <p className="text-primary-foreground/70 mt-4 text-base leading-relaxed max-w-sm">
             Instant transfers, bill payments, airtime and data — and a vault that keeps money
@@ -162,7 +164,7 @@ function BrandPanel() {
 
       <div className="relative z-10">
         <p className="text-xs text-primary-foreground/40">
-          Smart Payments. Seamless Life.
+          {BRAND_TAGLINE}
         </p>
       </div>
     </div>
@@ -445,7 +447,7 @@ export default function Login() {
           JSON.stringify({
             title: "Device verified",
             description: capped
-              ? "Logged in. A ₦20,000 daily limit applies for 24 hours (CBN regulation)."
+              ? `Logged in. A ${CBN_REACTIVATION_DAILY_LIMIT_LABEL} daily limit applies for ${CBN_REACTIVATION_HOURS} hours (CBN regulation).`
               : "Logged in. Your usual transaction limits still apply.",
           }),
         );
@@ -594,7 +596,7 @@ export default function Login() {
                   <div className="bg-warning-surface border border-warning/20 rounded-lg p-4">
                     <p className="text-xs font-semibold text-warning mb-1">CBN Regulatory Notice</p>
                     <p className="text-xs text-warning/80 leading-relaxed">
-                      Because this changes the device registered to your account, a <strong>₦20,000 daily transaction limit</strong> will apply for 24 hours as required by CBN anti-fraud regulations.
+                      Because this changes the device registered to your account, a <strong>{CBN_REACTIVATION_DAILY_LIMIT_LABEL} daily transaction limit</strong> will apply for {CBN_REACTIVATION_HOURS} hours as required by CBN anti-fraud regulations.
                     </p>
                   </div>
                 ) : (

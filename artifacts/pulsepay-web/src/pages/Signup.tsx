@@ -12,6 +12,7 @@ import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from "
 import { Eye, EyeOff, CheckCircle2, ArrowRight, Zap, Smartphone, MailCheck, RefreshCw, Lock, CreditCard, ArrowLeftRight } from "lucide-react";
 import { Logo } from "@/components/Logo";
 import { TrustBadges } from "@/components/TrustBadges";
+import { BRAND_TAGLINE } from "@/lib/brand";
 import { StepRail } from "@/features/onboarding/StepRail";
 import { motion, AnimatePresence } from "framer-motion";
 import { useToast } from "@/hooks/use-toast";
@@ -127,7 +128,7 @@ function SignupBrandPanel() {
 
       <div className="relative z-10">
         <p className="text-xs text-primary-foreground/40">
-          Smart Payments. Seamless Life.
+          {BRAND_TAGLINE}
         </p>
       </div>
     </div>

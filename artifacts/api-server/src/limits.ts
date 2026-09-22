@@ -512,8 +512,15 @@ export function effectiveLimitsPayload(row: {
 /**
  * CBN device-change rule: for 24 hours after switching devices a flat
  * ₦20,000 ceiling applies, overriding the tier limits when it is stricter.
+ *
+ * Re-exported from `@workspace/nigeria` rather than declared here. It stays exported from
+ * this module because `limits.ts` is where the rule is ENFORCED and every existing importer
+ * reads it from here — but the number itself now has one definition shared with both
+ * clients, which were each rendering their own hand-typed `₦20,000` at the customer.
+ * See `lib/nigeria/src/regulation.ts`.
  */
-export const CBN_REACTIVATION_DAILY_LIMIT = 20_000;
+export { CBN_REACTIVATION_DAILY_LIMIT } from "@workspace/nigeria";
+import { CBN_REACTIVATION_DAILY_LIMIT } from "@workspace/nigeria";
 
 /** Clamp any stored tier value into the valid range. Defends against bad/legacy data. */
 export function normalizeTier(raw: number | null | undefined): KycTier {
