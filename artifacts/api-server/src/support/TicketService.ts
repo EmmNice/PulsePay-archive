@@ -25,6 +25,7 @@ import {
 import { defaultSubject, initialPriority, isSensitiveIssue } from "./taxonomy.js";
 import { deadlinesFor, evaluateSla, isTicketPriority } from "./sla.js";
 import {
+  alertPublicEnquiryReceived,
   notifyAgentReply,
   notifyEscalated,
   notifyInformationRequested,
@@ -511,6 +512,28 @@ export const TicketService = {
          * complaint becomes three.
          */
         if (created) void notifyTicketCreated(created as any).catch(() => {});
+
+        /*
+         * A public enquiry has nobody watching a case view, so somebody has to be told.
+         *
+         * `notifyTicketCreated` above is in-app only by deliberate design, and its in-app write
+         * returns immediately when there is no `userId`. For a landing-page submission that means
+         * the acknowledgement goes precisely nowhere: the sender has no inbox in the app to write
+         * to, and no email is sent to us either. The case existed and was correct, and the only
+         * way to discover it was to open the admin queue and notice a new row.
+         *
+         * Keyed on `source` rather than on `userId == null` on purpose. Inbound email also creates
+         * cases without a user, and those already arrive in a mailbox somebody is reading — mailing
+         * the support inbox about a message that came from the support inbox is a loop. `public`
+         * means the website form specifically.
+         *
+         * Best-effort, like everything else here: the customer's case must not fail because a
+         * mailbox is unreachable. `alertPublicEnquiryReceived` queues rather than sends, so a
+         * transient outage retries instead of losing the enquiry.
+         */
+        if (created && input.source === "public") {
+          void alertPublicEnquiryReceived(created as any).catch(() => {});
+        }
 
         /*
          * A fraud or unauthorised-transaction report is not an ordinary support ticket.

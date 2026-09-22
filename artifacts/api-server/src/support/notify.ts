@@ -40,6 +40,7 @@ import {
   shell as emailShell,
 } from "../email/components.js";
 import { emailConfig } from "../email/config";
+import { enqueueEmail } from "../email/outbox";
 import { lastOutboundMessageId } from "./threading";
 import { slaFor, customerCaseAgeMessage } from "./sla";
 import type { TicketStatus } from "./status";
@@ -54,6 +55,18 @@ export interface NotifiableTicket {
   createdAt: Date | string;
   contactEmail?: string | null;
   contactName?: string | null;
+  /*
+   * Read only by `alertPublicEnquiryReceived`, which forwards a landing-page enquiry to the
+   * mailbox staff work from. They are optional because every other notifier here addresses the
+   * CUSTOMER and needs none of them — but that alert has to reproduce the enquiry itself, and a
+   * "somebody wrote in, go and look" email that does not say what they wrote is a second click,
+   * not a notification.
+   */
+  contactPhone?: string | null;
+  description?: string | null;
+  category?: string | null;
+  issueType?: string | null;
+  source?: string | null;
   firstResponseDueAt?: Date | string | null;
   resolutionDueAt?: Date | string | null;
   firstRespondedAt?: Date | string | null;
@@ -440,4 +453,109 @@ export async function alertCaseOverdue(
   } catch (e: any) {
     console.error(`[SupportNotify] overdue-case alert failed for ${ticket.reference}:`, e?.message);
   }
+}
+
+
+/**
+ * Forward a landing-page enquiry to the mailbox staff actually read.
+ *
+ * ## The gap this closes, which was a migration leaving half of itself behind
+ *
+ * The "Get in touch" form used to post to `/api/support/guest`, and that endpoint emails the
+ * support inbox with the visitor's own address as `Reply-To` — see the comment on the
+ * `guest-ticket:` alert in `routes/routes.ts`, which records that the template for it "was
+ * written for this and never invoked", so enquiries sat in a table nobody polled.
+ *
+ * The form was then moved to `/api/support/contact`, which is strictly better: it creates a real
+ * case with a reference the sender can quote, in the same queue as every other case, instead of a
+ * row in `guest_support_messages` with no reply path. But the notification did not come with it.
+ * `notifyTicketCreated` is in-app only by deliberate design, and `inApp()` returns immediately
+ * when there is no `userId` — which is exactly the public case. So the better endpoint told
+ * nobody, and the regression is invisible from the code: both endpoints look like they notify.
+ *
+ * The result is the reported symptom. A visitor submits the form, gets a reference, and the
+ * route's own 201 says "our support team will respond by email" — while the only way anyone
+ * learns the message exists is by opening the admin queue and noticing a new row.
+ *
+ * ## Why the CUSTOMER inbox, and not the alert address
+ *
+ * This is a person writing to PulsePay, which is the one thing `customerInboxEmail` exists for —
+ * its docblock in `email/config.ts` says so, and `operational-alert-routing.test.ts` pins the
+ * reason: with `SUPPORT_EMAIL` unset the old resolution fell through to the alert destination,
+ * and with both unset a real enquiry was dropped silently. `customerInboxEmail` always resolves,
+ * so this cannot address mail to nobody.
+ *
+ * It must NOT use `internalAlertEmail`. That is where robot mail goes, it is undefined by default,
+ * and routing a customer's words there would mean an unconfigured deployment silently discards
+ * them — the precise failure this replaces. `ADMIN_EMAIL` is an identity, never a destination.
+ *
+ * ## Why `Reply-To` is the sender
+ *
+ * So an agent can answer by pressing reply. The sender has no account and therefore no in-app
+ * case view to be answered in, which is what makes this different from every other message in
+ * this module. The same reasoning, and the same `replyTo`, as the guest alert it restores.
+ *
+ * Queued rather than sent, keyed on the case reference: the outbox retries, and the dedupe key
+ * means a retried request or a double-submitted form cannot mail the team twice about one case.
+ */
+export async function alertPublicEnquiryReceived(ticket: NotifiableTicket): Promise<void> {
+  /*
+   * Whitespace collapsed, not just trimmed, because this one goes in the SUBJECT.
+   *
+   * A subject is a single header line. `escapeHtml` is the wrong tool for it — it would put
+   * `&amp;` in front of an agent reading their inbox — so the protection it needs is different:
+   * any newline the sender typed must not survive into a header. Every other value below is HTML
+   * and is escaped instead.
+   */
+  const name = ((ticket.contactName ?? "").replace(/\s+/g, " ").trim() || "a visitor").slice(0, 80);
+  const from = (ticket.contactEmail ?? "").trim();
+  const phone = (ticket.contactPhone ?? "").trim();
+  const subject = (ticket.subject ?? "").trim();
+
+  enqueueEmail({
+    dedupeKey: `public-enquiry:${ticket.reference}`,
+    to: emailConfig.customerInboxEmail,
+    // Not a user of the product — this is why `email_outbox.user_id` is nullable.
+    userId: null,
+    category: "public_enquiry_alert",
+    subject: `New enquiry from ${name} — ${ticket.reference}`,
+    ...(from ? { replyTo: from } : {}),
+    /*
+     * Deliberately plain, and every interpolation escaped.
+     *
+     * Internal mail, like `alertCaseOverdue` above: nobody needs the marketing shell to read a
+     * message a stranger sent. Escaping matters more here than anywhere else in this file,
+     * because every value below is text an UNAUTHENTICATED caller typed.
+     */
+    html:
+      `<p><strong>${escapeHtml(name)}</strong> sent a message from the website.</p>` +
+      `<p>Case <strong>${escapeHtml(ticket.reference)}</strong>` +
+      (subject ? ` — ${escapeHtml(subject)}` : "") +
+      `</p>` +
+      `<p>Reply to this email to answer them directly.<br />` +
+      `Email: ${escapeHtml(from || "no address supplied")}` +
+      (phone ? `<br />Phone: ${escapeHtml(phone)}` : "") +
+      (ticket.category || ticket.issueType
+        ? `<br />Filed as: ${escapeHtml(`${ticket.category ?? "other"} / ${ticket.issueType ?? "question"}`)}`
+        : "") +
+      `</p>` +
+      `<blockquote style="margin:16px 0;padding:12px 16px;border-left:3px solid ${EMAIL_BRAND.line};white-space:pre-wrap">` +
+      `${escapeHtml((ticket.description ?? "").trim() || "(no message)")}` +
+      `</blockquote>` +
+      /*
+       * The console link, written as a LITERAL and not built from `emailConfig.appOrigin`.
+       *
+       * `emailLinkPolicy.test.ts` pins `https://pulsepay.com.ng/admin` as the one permitted product
+       * link in this file and separately forbids `appOrigin` anywhere in the email layer — because a
+       * URL assembled at runtime is invisible to a grep for the literal, so the policy's own test
+       * would report success while a new product link shipped. Interpolating the origin here failed
+       * both assertions, which is the test doing precisely its job.
+       *
+       * The exemption applies because this mail goes to OUR mailbox: the rule exists to stop
+       * customers being trained to click links in mail claiming to be from PulsePay, and an operator
+       * opening their own console from an internal alert is not that. Same reasoning, and the same
+       * literal, as `alertCaseOverdue` above.
+       */
+      `<p><a href="https://pulsepay.com.ng/admin">Open the support queue</a></p>`,
+  });
 }
