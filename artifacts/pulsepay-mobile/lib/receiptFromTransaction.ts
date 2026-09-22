@@ -89,6 +89,24 @@ export function buildTransactionReceipt(
   const meta = classifyTransaction(tx as Parameters<typeof classifyTransaction>[0]);
   const status = statusPresentation(tx.status);
 
+  /*
+   * The three identifiers a transaction can have, resolved ONCE.
+   *
+   * They were resolved in two places — `reference` below and the rows further down — and that is
+   * how the same string came to be printed twice under two labels. Naming them here is what lets
+   * the rows compare themselves against what the document already shows.
+   *
+   *   mainReference  what the receipt prints as REFERENCE. The server-derived customer reference
+   *                  when there is one (`TXN-20260910-0164`), otherwise the transaction's own id.
+   *   walletRef      the transaction's own id. Becomes `mainReference` when there is no customer
+   *                  reference, which is exactly when it must NOT also print as "Transaction ID".
+   *
+   * Trimmed before comparing: a trailing space is not a different identifier, and an untrimmed
+   * mismatch would print the duplicate this is meant to suppress.
+   */
+  const walletRef = tx.walletTransactionReference?.trim() || null;
+  const mainReference = tx.customerReference?.trim() || walletRef;
+
   return {
     /*
      * The counterparty, matching the list row and the detail header.
@@ -101,7 +119,7 @@ export function buildTransactionReceipt(
     incoming: meta.direction === 'in',
     statusLabel: status.label,
     statusTone: status.tone,
-    reference: tx.customerReference ?? tx.walletTransactionReference ?? null,
+    reference: mainReference,
     createdAt: tx.createdAt ?? null,
     /*
      * The sender's name, on a bank transfer only — see `sendersNameBelongsOnReceipt`.
@@ -165,14 +183,44 @@ export function buildTransactionReceipt(
       ...receiptFieldsFromNote(sanitizeCustomerNote(tx.note), { meterToken: tx.meterToken }),
       ...(tx.transferNote ? [{ label: 'Transfer note', value: tx.transferNote }] : []),
       /*
-       * The gateway reference, but only when it is one the customer can use. A reversal's
-       * gateway reference is `XFER-REFUND-<id>` — an internal reconciliation key — and printing
-       * it as "Gateway reference" put PulsePay's refund plumbing on a receipt. `customerGatewayReference`
-       * returns null for the internal schemes, so the row simply disappears and the receipt's main
-       * `reference` (the transaction's own id, set above) stands as the one reference on the page.
+       * The transaction's own id, which the full receipt did not carry.
+       *
+       * Reported as "the full receipt doesn't have transaction ID, please add them, don't
+       * fabricate". It is not fabricated and it is not new data: `walletTransactionReference` is
+       * the id this transaction is stored under, and the transaction detail screen has always
+       * shown it under exactly this label. The receipt simply never printed it, so a customer
+       * quoting a receipt to support could give the customer-facing reference and nothing that
+       * points at the row itself.
+       *
+       * Omitted when it IS the main reference — which happens on any transaction with no
+       * server-derived `customerReference`, because `mainReference` falls back to this very value.
+       * Printing it twice under two labels is the duplication this change exists to remove, not a
+       * different flavour of it.
        */
-      ...(customerGatewayReference(tx.gatewayTransactionReference)
-        ? [{ label: 'Gateway reference', value: tx.gatewayTransactionReference! }]
+      ...(walletRef && walletRef !== mainReference
+        ? [{ label: 'Transaction ID', value: walletRef }]
+        : []),
+      /*
+       * The gateway reference, on two conditions.
+       *
+       * FIRST, only when it is one the customer can use. A reversal's gateway reference is
+       * `XFER-REFUND-<id>` — an internal reconciliation key — and printing it as "Gateway
+       * reference" put PulsePay's refund plumbing on a receipt. `customerGatewayReference` returns
+       * null for the internal schemes, so the row disappears.
+       *
+       * SECOND, only when it is not the reference already on the document. Reported as "I am
+       * seeing gateway reference and reference as same number, can you just keep one reference
+       * instead of duplicate" — and it is genuinely the same string on the rails where the
+       * provider echoes the reference we sent it, which is most of the bill and airtime traffic.
+       * Two labels over one value reads as two identifiers, so somebody quoting "the gateway
+       * reference" to support is quoting something that does not independently exist.
+       *
+       * Compared against `mainReference` rather than against the raw field, because that is what
+       * the receipt actually prints.
+       */
+      ...(customerGatewayReference(tx.gatewayTransactionReference) &&
+      tx.gatewayTransactionReference!.trim() !== mainReference
+        ? [{ label: 'Gateway reference', value: tx.gatewayTransactionReference!.trim() }]
         : []),
     ],
   };

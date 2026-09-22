@@ -283,3 +283,112 @@ describe("a receipt built from the transfer route's own receipt block", () => {
     expect(buildTransferReceipt(external, owner).incoming).toBe(false);
   });
 });
+
+
+describe('one identifier per identifier', () => {
+  /*
+   * Reported twice, in one message: "I am seeing gateway reference and reference as same number,
+   * can you just keep one reference instead of duplicate" and "the full receipt doesn't have
+   * transaction ID, please add them, don't fabricate".
+   *
+   * A transaction can carry three identifiers and the receipt was resolving them in two places —
+   * `reference` and the row list — with no comparison between the two. So the same string printed
+   * under two labels on the rails where the provider echoes the reference we sent it, which is most
+   * bill and airtime traffic. Two labels over one value reads as two identifiers, and somebody then
+   * quotes "the gateway reference" to support for something that does not independently exist.
+   *
+   * Nothing here is invented, which was the explicit instruction. Every value asserted is a field
+   * already on the transaction; the change is which of them print, and under what name.
+   */
+  const base = {
+    amount: '1000.00',
+    status: 'completed',
+    type: 'airtime',
+    direction: 'DEBIT',
+    createdAt: '2026-09-05T14:30:00.000Z',
+    note: 'Airtime top-up (MTN) for 08012345678',
+  };
+
+  const labels = (rows: { label: string }[]) => rows.map((r) => r.label);
+  const find = (rows: { label: string; value: string }[], label: string) =>
+    rows.find((r) => r.label === label)?.value;
+
+  it('prints the transaction id the full receipt never carried', () => {
+    const receipt = buildTransactionReceipt({
+      ...base,
+      customerReference: 'TXN-20260905-0164',
+      walletTransactionReference: 'a1b2c3d4-e5f6',
+    });
+    expect(receipt.reference).toBe('TXN-20260905-0164');
+    expect(find(receipt.rows, 'Transaction ID')).toBe('a1b2c3d4-e5f6');
+  });
+
+  it('does NOT repeat the transaction id when it is already the reference', () => {
+    /*
+     * The fallback case: with no server-derived customer reference, `reference` IS the wallet
+     * reference. Printing it again as "Transaction ID" would be the same duplication in a new
+     * costume.
+     */
+    const receipt = buildTransactionReceipt({
+      ...base,
+      walletTransactionReference: 'a1b2c3d4-e5f6',
+    });
+    expect(receipt.reference).toBe('a1b2c3d4-e5f6');
+    expect(labels(receipt.rows)).not.toContain('Transaction ID');
+  });
+
+  it('drops the gateway reference when it is the same number as the reference', () => {
+    // The reported duplicate, exactly: one value, two labels.
+    const receipt = buildTransactionReceipt({
+      ...base,
+      customerReference: 'TXN-20260905-0164',
+      walletTransactionReference: 'TXN-20260905-0164',
+      gatewayTransactionReference: 'TXN-20260905-0164',
+    });
+    expect(receipt.reference).toBe('TXN-20260905-0164');
+    expect(labels(receipt.rows)).not.toContain('Gateway reference');
+    expect(labels(receipt.rows)).not.toContain('Transaction ID');
+  });
+
+  it('keeps the gateway reference when it is genuinely the provider’s own', () => {
+    // The whole point of the row. A distinct provider reference is the one thing a customer can
+    // quote to the network, and dropping it wholesale would have been the lazy fix.
+    const receipt = buildTransactionReceipt({
+      ...base,
+      customerReference: 'TXN-20260905-0164',
+      walletTransactionReference: 'a1b2c3d4-e5f6',
+      gatewayTransactionReference: 'PP0BJDQ7JYRDRX',
+    });
+    expect(find(receipt.rows, 'Gateway reference')).toBe('PP0BJDQ7JYRDRX');
+    expect(find(receipt.rows, 'Transaction ID')).toBe('a1b2c3d4-e5f6');
+  });
+
+  it('still hides an internal reconciliation key', () => {
+    // Unchanged and re-pinned: `XFER-REFUND-<id>` is PulsePay's refund plumbing, not a reference.
+    const receipt = buildTransactionReceipt({
+      ...base,
+      type: 'reversal',
+      customerReference: 'TXN-20260905-0164',
+      gatewayTransactionReference: 'XFER-REFUND-8891',
+    });
+    expect(labels(receipt.rows)).not.toContain('Gateway reference');
+    expect(JSON.stringify(receipt)).not.toContain('XFER-REFUND');
+  });
+
+  it('treats a trailing space as the same identifier, not a different one', () => {
+    // An untrimmed comparison would print the duplicate this exists to suppress.
+    const receipt = buildTransactionReceipt({
+      ...base,
+      customerReference: 'TXN-20260905-0164',
+      gatewayTransactionReference: ' TXN-20260905-0164 ',
+    });
+    expect(labels(receipt.rows)).not.toContain('Gateway reference');
+  });
+
+  it('invents nothing when the transaction has no identifiers at all', () => {
+    const receipt = buildTransactionReceipt(base);
+    expect(receipt.reference).toBeNull();
+    expect(labels(receipt.rows)).not.toContain('Transaction ID');
+    expect(labels(receipt.rows)).not.toContain('Gateway reference');
+  });
+});
