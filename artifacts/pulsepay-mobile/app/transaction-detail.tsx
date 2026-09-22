@@ -81,13 +81,22 @@ function TransactionDetailScreen() {
   const { user } = useAuth();
   const { accountNumber } = useAccountNumber();
   /*
-   * The view captured for the PNG receipt.
+   * There is no capture ref on this screen any more, and that is the fix for a reported bug:
+   * "why is the image download not looking like the view receipt and the pdf format — the one
+   * with our logo on it".
    *
-   * Deliberately the summary card the customer is already looking at, rather than a second
-   * hidden rendering: an image built from a separate template can drift from the screen, and
-   * the whole appeal of the image is that it shows exactly what they just saw.
+   * It used to photograph the summary card below, on the reasoning that an image of the real view
+   * cannot drift from the screen. True, and beside the point: the card is an APP SURFACE. It is
+   * themed (dark in dark mode), it has no letterhead, no watermark and no document type, and it
+   * omits fields the receipt carries. So "Download → Image" handed over a screenshot of a phone UI
+   * while "Download → PDF" produced the branded document — two different artifacts from one button.
+   *
+   * `FullReceiptDocument` is the document, in both senses: it is a white sheet with the mark
+   * watermarked through it and the same layout as the exported PDF, and `ViewFullReceipt` (rendered
+   * further down) already owns the export from it. So the image comes from there, exactly as it
+   * does on the success screens — see `PurchaseResult.tsx`, which made this same change and is the
+   * pattern this screen was simply missed out of.
    */
-  const receiptCardRef = useRef<View>(null);
 
   const { data: tx, isLoading, isError } = useQuery({
     queryKey: ['transaction', id],
@@ -246,12 +255,13 @@ function TransactionDetailScreen() {
         showsVerticalScrollIndicator={false}
       >
         {/*
-          Summary card — also the view captured for the PNG receipt.
-          `collapsable={false}` is required for react-native-view-shot on Android: without
-          it the platform may flatten this view out of the native hierarchy as an
-          optimisation, and captureRef then has nothing to capture.
+          Summary card and the detail rows, grouped for spacing only.
+
+          This wrapper used to carry the capture ref and `collapsable={false}` with it. Both are
+          gone: the image is taken from the full receipt document now, not from this card. The
+          view stays because the `gap` is what separates the two cards on screen.
         */}
-        <View ref={receiptCardRef} collapsable={false} style={styles.receiptCapture}>
+        <View style={styles.summaryGroup}>
         <View
           style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}
         >
@@ -512,9 +522,14 @@ function TransactionDetailScreen() {
             cancelled-versus-failed distinction are now shared with every other receipt surface;
             see components/ShareReceipt.tsx.
           */}
+          {/*
+            No `captureRef`, so this sheet offers the PDF alone — and `ShareReceipt` reduces to one
+            option by itself when there is nothing to photograph. The image lives on "View full
+            receipt" above, which is where the document is, and where the picture is of the same
+            sheet the PDF prints.
+          */}
           <ShareReceipt
             receipt={receiptData()}
-            captureRef={receiptCardRef}
             label="Download receipt"
             /* Half of the action row, alongside "Copy reference" — matching styles.actionBtn. */
             containerStyle={styles.shareAction}
@@ -599,12 +614,13 @@ function DetailRow({
 
 const styles = StyleSheet.create({
   /*
-   * The area photographed for the PNG receipt: the summary card AND the detail rows.
-   * `gap` keeps the two cards visually separate in the export the same way they are on
-   * screen. No background colour is set here — the screen's own background shows
-   * through, which is what makes the capture look like the screen rather than a crop.
+   * Spacing only: the summary card and the detail rows below it, held 12 apart.
+   *
+   * This was `receiptCapture`, the area photographed for the PNG receipt, and the rename is the
+   * point — nothing is photographed here any more, so a name implying a capture region would
+   * invite somebody to point a ref at it again.
    */
-  receiptCapture: { gap: 12 },
+  summaryGroup: { gap: 12 },
 
   flex: { flex: 1 },
   loader: { marginTop: 60 },

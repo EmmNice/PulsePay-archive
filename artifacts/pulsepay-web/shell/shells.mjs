@@ -127,6 +127,32 @@ const customerShellStyle = `
       }
       html.dark #pre-loader { background: ${LAUNCH_SURFACE.dark}; }
 
+      /*
+       * ── NO REVEAL ON THE MARKETING SITE ──────────────────────────────
+       *
+       * The reveal is a LAUNCH moment: it belongs to opening the app, which is what it does on
+       * mobile and what it does here on /login and every authenticated route. On the public
+       * marketing pages it is something else entirely — a full-screen branded interstitial in
+       * front of the content somebody clicked a link to read. The owner's instruction was exact:
+       * "that ad or marketing intro that shows when you launch the app... that's supposed to be
+       * mainly on the app, not landing page".
+       *
+       * It is also the one place it costs something measurable. A visitor arriving from a search
+       * result or an ad is the least patient audience the product has, and they are the audience
+       * who were being shown a second of animation before the first word of the page.
+       *
+       * Hidden with display:none rather than by not rendering the markup: the shell HTML is a
+       * single static string shared by every route and inlined at build time, so the route cannot
+       * be known when it is written. theme-init.js runs as a blocking classic script in the head,
+       * BEFORE the body is parsed, so the class is on the html element before this one would ever
+       * paint. Nothing flashes; it is never drawn at all. That script is also the only pre-paint
+       * JavaScript available, since production CSP is script-src 'self' with no 'unsafe-inline'.
+       *
+       * (No backticks in this comment, and that is not a style choice — this whole block is inside
+       * a JS template literal, so one would end the string and break the build.)
+       */
+      html.pp-no-reveal #pre-loader { display: none; }
+
       /* ── The field: two drifting veils and a soft bloom ──────────────── */
       #pre-loader .pp-veil {
         position: absolute;
@@ -446,6 +472,27 @@ const customerThemeInit = `(function() {
     '/faq', '/contact', '/demo',
   ];
   var isLightOnly = LIGHT_ONLY_PATHS.indexOf(window.location.pathname) !== -1;
+
+  /*
+   * The public marketing pages, which get no launch reveal.
+   *
+   * A SUBSET of the list above, and the difference is the point. The auth routes are light-only
+   * for the same styling reason as the marketing pages, but they are not marketing: /login is
+   * where opening the app begins, and the reveal is a launch animation, so it belongs there. What
+   * it does not belong in front of is a page somebody followed a link to read.
+   *
+   * Written as its own literal rather than derived by subtracting the auth paths, because the two
+   * lists answer different questions and will drift for different reasons — a new marketing page
+   * is light-only AND unrevealed, a new auth screen is light-only and NOT. Deriving one from the
+   * other would make adding either one silently change the other.
+   */
+  var NO_REVEAL_PATHS = [
+    '/', '/privacy', '/terms', '/features', '/how-it-works', '/security',
+    '/faq', '/contact', '/demo',
+  ];
+  if (NO_REVEAL_PATHS.indexOf(window.location.pathname) !== -1) {
+    root.classList.add('pp-no-reveal');
+  }
 
   var effective = saved;
   if (effective === 'system') {

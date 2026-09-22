@@ -39,22 +39,71 @@ export default function Contact() {
     setSubmitting(true);
     try {
       const selected = TICKET_TYPES.find((t) => t.value === form.type) ?? TICKET_TYPES[0]!;
-      const res = await fetch(`${API_BASE}/api/support/contact`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          name: form.name,
-          email: form.email,
-          category: selected.category,
-          issueType: selected.issueType,
-          subject: form.title,
-          message: form.message,
-        }),
-      });
+
+      /*
+       * The fetch is wrapped on its own, because a rejected `fetch` and a failed response are
+       * different problems and were being reported as the same one.
+       *
+       * `fetch` rejects ONLY for a transport failure — no connection, DNS, or a cross-origin
+       * request the browser refused. It does not reject for 4xx or 5xx. The rejection is a
+       * `TypeError: Failed to fetch`, which `toUserMessage` correctly classifies as internal and
+       * replaces with a generic fallback — so "the form is failing" looked identical whether the
+       * server had rejected the submission, rate-limited it, or never been reached at all. That is
+       * the reason this was hard to diagnose from the outside, and it is fixed by not funnelling
+       * the two through one catch.
+       */
+      let res: Response;
+      try {
+        res = await fetch(`${API_BASE}/api/support/contact`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            name: form.name,
+            email: form.email,
+            category: selected.category,
+            issueType: selected.issueType,
+            subject: form.title,
+            message: form.message,
+          }),
+        });
+      } catch (transport) {
+        console.error("[Contact] could not reach the API", transport);
+        toast({
+          title: "We could not reach PulsePay",
+          description:
+            "Your message has not been sent. Check your connection and try again — nothing you typed has been lost.",
+          variant: "destructive",
+        });
+        return;
+      }
+
       if (!res.ok) {
         const data = await res.json().catch(() => ({}));
-        throw new Error(data.message || "Submission failed");
+        console.error(`[Contact] submission rejected with ${res.status}`, data);
+        /*
+         * The server's own sentence, when it wrote one for a person to read.
+         *
+         * A 429 from `publicSupportLimiter` explains that several messages have already been
+         * received and asks the sender to wait — genuinely useful, and it was being thrown away
+         * and replaced with "something went wrong on our side", which is both wrong (nothing went
+         * wrong) and unactionable. A 400 carries the specific validation failure: which field is
+         * too long, or that the email address was not accepted.
+         *
+         * A 5xx is the one case with no useful server sentence, so it keeps the `support` context
+         * fallback — which is worded to make clear the enquiry was not half-created.
+         */
+        const serverSaid = typeof data?.message === "string" ? data.message.trim() : "";
+        toast({
+          title: res.status === 429 ? "Please wait a moment" : "Message not sent",
+          description:
+            res.status < 500 && serverSaid
+              ? serverSaid
+              : toUserMessage(serverSaid ? new Error(serverSaid) : null, "support"),
+          variant: "destructive",
+        });
+        return;
       }
+
       const data = await res.json().catch(() => ({}));
       setReference(data.reference ?? null);
       toast({
@@ -66,7 +115,14 @@ export default function Contact() {
       });
       setForm({ name: "", email: "", type: "question", title: "", message: "" });
     } catch (err: any) {
-      toast({ title: "Submission failed", description: toUserMessage(err, "generic"), variant: "destructive" });
+      /*
+       * Now only the unexpected reaches here — the transport failure and the rejected response are
+       * both reported above, with the reason. `support` rather than `generic` because the fallback
+       * is written for exactly this: it must not imply the enquiry was half-filed, or the sender
+       * submits it again and the queue fills with duplicates of one question.
+       */
+      console.error("[Contact] unexpected failure", err);
+      toast({ title: "Message not sent", description: toUserMessage(err, "support"), variant: "destructive" });
     } finally {
       setSubmitting(false);
     }

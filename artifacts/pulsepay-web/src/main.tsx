@@ -73,6 +73,21 @@ function handOffPreLoader() {
     return;
   }
 
+  /*
+   * The marketing pages have the reveal markup but never showed it: `theme-init.js` puts
+   * `pp-no-reveal` on <html> for those routes and the shell CSS hides `#pre-loader` outright, so
+   * there is no animation in progress and nothing to hand over. Waiting out the timeline here
+   * would leave an invisible fixed layer in the tree for over a second on exactly the pages that
+   * are measured on how fast they appear.
+   *
+   * Read from the class rather than from a path list, so the routes are decided in ONE place —
+   * `NO_REVEAL_PATHS` in `shell/shells.mjs` — and this cannot fall out of step with it.
+   */
+  if (document.documentElement.classList.contains("pp-no-reveal")) {
+    removePreLoader();
+    return;
+  }
+
   const reduceMotion =
     typeof window.matchMedia === "function" &&
     window.matchMedia("(prefers-reduced-motion: reduce)").matches;

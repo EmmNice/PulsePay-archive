@@ -275,6 +275,156 @@ describe("the launch surface matches everywhere it appears", () => {
   });
 });
 
+describe("the reveal is a launch moment, so the marketing pages do not get one", () => {
+  /*
+   * Reported as: "remove that ad or marketing intro, the one that shows when you launch the app —
+   * that's supposed to be mainly on the app, not landing page."
+   *
+   * The reveal belongs to opening the app. In front of a page somebody followed a link to read it
+   * is an interstitial, shown to the least patient audience the product has.
+   *
+   * The whole mechanism is pre-paint, which is what these assertions are really protecting: a
+   * decision made in React would let the reveal paint first and then vanish, which is a flash —
+   * strictly worse than the animation it was meant to remove.
+   */
+  const MARKETING = [
+    "'/'",
+    "'/privacy'",
+    "'/terms'",
+    "'/features'",
+    "'/how-it-works'",
+    "'/security'",
+    "'/faq'",
+    "'/contact'",
+    "'/demo'",
+  ];
+
+  function noRevealList(): string {
+    const at = customer.themeInit.indexOf("NO_REVEAL_PATHS");
+    expect(at, "NO_REVEAL_PATHS is gone from the theme bootstrap").toBeGreaterThan(-1);
+    return customer.themeInit.slice(at, customer.themeInit.indexOf("]", at));
+  }
+
+  it("decides in theme-init.js, the only script that runs before first paint", () => {
+    /*
+     * Production CSP is `script-src 'self'` with no `'unsafe-inline'`, so an inline script is not
+     * available; and `main.tsx` is a module, which defers. This file is a blocking classic script
+     * in <head>, so the class lands on <html> before the body is parsed.
+     */
+    expect(customer.themeInit).toContain("classList.add('pp-no-reveal')");
+  });
+
+  it("hides the overlay in the shell CSS, so it is never drawn rather than removed", () => {
+    expect(customer.style).toMatch(/html\.pp-no-reveal #pre-loader\s*\{\s*display:\s*none/);
+  });
+
+  it("covers every public marketing route", () => {
+    const list = noRevealList();
+    for (const path of MARKETING) expect(list, path).toContain(path);
+  });
+
+  it("does NOT suppress it on the auth routes, where opening the app begins", () => {
+    /*
+     * The distinction that makes this a fix rather than a deletion. These are light-only for the
+     * same styling reason as the marketing pages, so a change that conflated the two lists would
+     * silently take the brand moment off the sign-in screen as well.
+     */
+    const list = noRevealList();
+    for (const path of ["'/login'", "'/signup'", "'/forgot-password'", "'/reset-password'"]) {
+      expect(list, path).not.toContain(path);
+    }
+  });
+
+  it("is a strict subset of the light-only paths", () => {
+    // Every marketing page is also light-only. If one were listed here and not there it would be
+    // unrevealed AND dark-capable, which no public page is.
+    const lightOnly = customer.themeInit.slice(
+      customer.themeInit.indexOf("LIGHT_ONLY_PATHS = ["),
+      customer.themeInit.indexOf("]", customer.themeInit.indexOf("LIGHT_ONLY_PATHS = [")),
+    );
+    for (const path of MARKETING) expect(lightOnly, path).toContain(path);
+  });
+
+  /**
+   * RUN the bootstrap, rather than reading it.
+   *
+   * Every other assertion in this file matches strings, which is the right tool for generated CSS
+   * but a weak one here: the decision is a branch, and a branch can be present and wrong. A typo in
+   * one path, or the class added before something clears it, passes a `toContain` and ships a
+   * landing page that still flashes.
+   *
+   * So the script is executed against a minimal stand-in for the two globals it touches, once per
+   * route, and the resulting class list is asserted. `remove` deletes only what it is given, as the
+   * real `classList` does — which is what proves `pp-no-reveal` survives the `remove('light',
+   * 'dark')` call that follows it.
+   */
+  function classesFor(pathname: string): string[] {
+    const classes = new Set<string>();
+    const root = {
+      classList: {
+        add: (c: string) => classes.add(c),
+        remove: (...c: string[]) => c.forEach((x) => classes.delete(x)),
+        contains: (c: string) => classes.has(c),
+      },
+    };
+    const store: Record<string, string> = {};
+    const fn = new Function("document", "localStorage", "window", customer.themeInit);
+    fn(
+      { documentElement: root },
+      { getItem: (k: string) => store[k] ?? null, setItem: (k: string, v: string) => void (store[k] = v) },
+      { location: { pathname }, matchMedia: () => ({ matches: false }) },
+    );
+    return [...classes];
+  }
+
+  it.each(["/", "/features", "/how-it-works", "/security", "/faq", "/contact", "/demo", "/privacy", "/terms"])(
+    "actually suppresses the reveal on %s when the script runs",
+    (path) => {
+      expect(classesFor(path)).toContain("pp-no-reveal");
+    },
+  );
+
+  it.each(["/login", "/signup", "/forgot-password", "/reset-password", "/dashboard", "/transfer"])(
+    "actually keeps the reveal on %s when the script runs",
+    (path) => {
+      expect(classesFor(path)).not.toContain("pp-no-reveal");
+    },
+  );
+
+  it("still sets the theme class alongside it", () => {
+    // The suppression is added in the middle of the theme bootstrap, before it clears and re-adds
+    // light/dark. If it were added after, or if the clear were widened, one of the two would be
+    // lost — and losing the theme class would repaint the whole marketing site.
+    expect(classesFor("/").sort()).toEqual(["light", "pp-no-reveal"]);
+  });
+
+  it("main.tsx dismisses it at once instead of waiting out a sequence that never played", () => {
+    /*
+     * Otherwise an invisible `position: fixed` layer sits over the page for the length of the
+     * timeline. It is `pointer-events: none`, so nothing breaks — but leaving it is the kind of
+     * detail that turns into "why is the landing page slow".
+     */
+    const main = readFileSync(join(WEB, "src/main.tsx"), "utf8");
+    const at = main.indexOf('classList.contains("pp-no-reveal")');
+    expect(at, "main.tsx no longer checks for the suppressed case").toBeGreaterThan(-1);
+    expect(main.slice(at, at + 120)).toContain("removePreLoader()");
+  });
+
+  it("reads the class rather than repeating the path list", () => {
+    /*
+     * One source for which routes are affected. A second copy in the bundle is a second thing to
+     * forget when a marketing page is added.
+     *
+     * The absence checked is a path LITERAL, not the words "NO_REVEAL_PATHS" — `main.tsx` names
+     * that list in a comment, on purpose, to say where the routes are decided. Pointing at the
+     * single source is the opposite of duplicating it.
+     */
+    const main = readFileSync(join(WEB, "src/main.tsx"), "utf8");
+    expect(main).not.toContain("NO_REVEAL_PATHS = [");
+    expect(main).not.toContain("/how-it-works");
+  });
+});
+
 describe("the admin console keeps its own, unbranded loader", () => {
   /*
    * Deliberate, and already documented in `shells.mjs`: a loading screen on an internal
