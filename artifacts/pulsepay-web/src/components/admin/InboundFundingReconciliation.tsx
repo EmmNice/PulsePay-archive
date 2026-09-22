@@ -69,7 +69,7 @@ export function InboundFundingReconciliation({ active }: { active: boolean }) {
   if (error || !data) {
     return (
       <div
-        className="rounded-xl border border-red-500/40 bg-red-500/5 p-4"
+        className="rounded-xl border border-destructive/40 bg-destructive/5 p-4"
         data-testid="inbound-recon-error"
       >
         <p className="text-sm font-semibold">Could not compare 9PSB's ledger with ours.</p>
@@ -90,13 +90,13 @@ export function InboundFundingReconciliation({ active }: { active: boolean }) {
         <div>
           <h3 className="text-sm font-semibold flex items-center gap-2">
             {data.unaccounted.length > 0 ? (
-              <AlertTriangle className="h-4 w-4 text-amber-500" />
+              <AlertTriangle className="h-4 w-4 text-warning" />
             ) : (
-              <CheckCircle2 className="h-4 w-4 text-emerald-500" />
+              <CheckCircle2 className="h-4 w-4 text-success" />
             )}
             Inbound funding 9PSB reports and we cannot account for
             <span
-              className="rounded-full bg-amber-500/15 px-2 py-0.5 text-xs font-semibold text-amber-600"
+              className="rounded-full bg-warning/15 px-2 py-0.5 text-xs font-semibold text-warning"
               data-testid="inbound-recon-count"
             >
               {data.unaccounted.length}
@@ -140,7 +140,7 @@ export function InboundFundingReconciliation({ active }: { active: boolean }) {
           {data.unaccounted.map((u, i) => (
             <div
               key={`${u.accountNumber}-${u.providerRef ?? i}`}
-              className="rounded-lg border border-amber-500/40 p-3 text-xs space-y-1"
+              className="rounded-lg border border-warning/40 p-3 text-xs space-y-1"
               data-testid={`inbound-recon-row-${i}`}
             >
               <div className="flex flex-wrap items-baseline justify-between gap-2">
@@ -201,7 +201,7 @@ function Counter({
   value: number;
   tone?: "good" | "warn";
 }) {
-  const colour = tone === "good" ? "text-emerald-600" : tone === "warn" ? "text-amber-600" : "";
+  const colour = tone === "good" ? "text-success" : tone === "warn" ? "text-warning" : "";
   return (
     <div className="rounded-md border p-2">
       <p className="text-muted-foreground">{label}</p>

@@ -114,13 +114,13 @@ export function AdminStaffRoll({ active }: { active: boolean }) {
   if (isError) {
     return (
       <div
-        className="rounded-2xl border border-red-200 dark:border-red-900 bg-red-50 dark:bg-red-950/30 p-5 space-y-1"
+        className="rounded-2xl border border-destructive bg-destructive-surface p-5 space-y-1"
         data-testid="admin-staff-error"
       >
-        <p className="text-sm font-semibold text-red-700 dark:text-red-300 flex items-center gap-2">
+        <p className="text-sm font-semibold text-destructive flex items-center gap-2">
           <AlertTriangle className="w-4 h-4" /> Could not load the staff roll.
         </p>
-        <p className="text-xs text-red-600 dark:text-red-400">{toUserMessage(error)}</p>
+        <p className="text-xs text-destructive">{toUserMessage(error)}</p>
       </div>
     );
   }
@@ -150,12 +150,12 @@ export function AdminStaffRoll({ active }: { active: boolean }) {
                     <span className="font-mono text-xs font-bold" data-testid="staff-id">{row.staffId}</span>
                     <span className="text-sm font-semibold truncate">{row.fullName}</span>
                     {row.status === "SUSPENDED" && (
-                      <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-red-100 dark:bg-red-900/40 text-red-700 dark:text-red-300">
+                      <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-destructive-surface text-destructive">
                         SUSPENDED
                       </span>
                     )}
                     {row.status === "INVITED" && (
-                      <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-900/40 text-amber-700 dark:text-amber-300">
+                      <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-warning-surface text-warning">
                         INVITED
                       </span>
                     )}
@@ -200,7 +200,7 @@ export function AdminStaffRoll({ active }: { active: boolean }) {
                     <button
                       onClick={() => setStatus.mutate({ id: row.id, status: "SUSPENDED" })}
                       disabled={setStatus.isPending}
-                      className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-red-200 dark:border-red-800 text-red-600 dark:text-red-400 text-xs font-semibold hover:bg-red-50 dark:hover:bg-red-900/20 transition-colors disabled:opacity-50"
+                      className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-destructive text-destructive text-xs font-semibold hover:bg-destructive-surface dark:hover:bg-destructive/20 transition-colors disabled:opacity-50"
                       data-testid={`staff-suspend-${row.staffId}`}
                       title="Revokes the console only. A staff account owns no wallet."
                     >
@@ -210,7 +210,7 @@ export function AdminStaffRoll({ active }: { active: boolean }) {
                     <button
                       onClick={() => setStatus.mutate({ id: row.id, status: "ACTIVE" })}
                       disabled={setStatus.isPending}
-                      className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-400 text-xs font-semibold hover:bg-emerald-50 dark:hover:bg-emerald-900/20 transition-colors disabled:opacity-50"
+                      className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-success text-success text-xs font-semibold hover:bg-success-surface dark:hover:bg-success/20 transition-colors disabled:opacity-50"
                       data-testid={`staff-restore-${row.staffId}`}
                     >
                       <ShieldCheck className="w-3.5 h-3.5" /> Restore

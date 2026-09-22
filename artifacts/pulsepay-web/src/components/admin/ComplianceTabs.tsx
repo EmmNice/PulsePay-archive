@@ -26,10 +26,17 @@ import { Button } from "@/components/ui/button";
 
 function RiskBadge({ rating }: { rating: string }) {
   const styles: Record<string, string> = {
-    LOW: "bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400",
-    MEDIUM: "bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-400",
-    HIGH: "bg-orange-100 text-orange-700 dark:bg-orange-900/30 dark:text-orange-400",
-    BLOCKED: "bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-400",
+    /*
+     * Four ratings, four distinct badges. The ramp was emerald / amber / orange / red; in
+     * tokens that is success / pending / warning / destructive, because `--pending` is hue 40
+     * (amber) and `--warning` is hue 28 (orange). Mapping both MEDIUM and HIGH onto `warning`
+     * makes a medium-risk customer indistinguishable from a high-risk one on the screen
+     * somebody uses to decide which to look at.
+     */
+    LOW: "bg-success-surface text-success",
+    MEDIUM: "bg-pending-surface text-pending",
+    HIGH: "bg-warning-surface text-warning",
+    BLOCKED: "bg-destructive-surface text-destructive",
   };
   return (
     <span className={`text-micro px-2 py-0.5 rounded-full font-bold uppercase ${styles[rating] ?? "bg-muted text-muted-foreground"}`}>
@@ -40,9 +47,9 @@ function RiskBadge({ rating }: { rating: string }) {
 
 function SeverityBadge({ severity }: { severity: string }) {
   const styles: Record<string, string> = {
-    INFO: "bg-blue-100 text-blue-700",
-    WARNING: "bg-amber-100 text-amber-700",
-    CRITICAL: "bg-red-100 text-red-700 animate-pulse",
+    INFO: "bg-info-surface text-info",
+    WARNING: "bg-warning-surface text-warning",
+    CRITICAL: "bg-destructive-surface text-destructive animate-pulse",
   };
   return (
     <span className={`text-micro px-2 py-0.5 rounded-full font-bold uppercase ${styles[severity] ?? "bg-muted text-muted-foreground"}`}>
@@ -54,12 +61,12 @@ function SeverityBadge({ severity }: { severity: string }) {
 function KycStatusBadge({ status }: { status: string | null }) {
   if (!status) return <span className="text-micro text-muted-foreground">—</span>;
   const styles: Record<string, string> = {
-    VERIFIED: "text-emerald-600",
-    APPROVED: "text-emerald-600",
-    PASSED: "text-emerald-600",
-    PENDING: "text-amber-600",
-    PENDING_REVIEW: "text-amber-600",
-    FAILED: "text-red-600",
+    VERIFIED: "text-success",
+    APPROVED: "text-success",
+    PASSED: "text-success",
+    PENDING: "text-warning",
+    PENDING_REVIEW: "text-warning",
+    FAILED: "text-destructive",
     /*
      * The card issuer reports a refusal as REJECTED, not FAILED.
      *
@@ -68,8 +75,8 @@ function KycStatusBadge({ status }: { status: string | null }) {
      * green APPROVED. On a compliance screen the one row that needs attention must not be the
      * quietest thing on it.
      */
-    REJECTED: "text-red-600",
-    BLOCKED: "text-red-600",
+    REJECTED: "text-destructive",
+    BLOCKED: "text-destructive",
   };
   return (
     <span className={`text-micro font-semibold ${styles[status.toUpperCase()] ?? "text-muted-foreground"}`}>
@@ -143,9 +150,9 @@ export function ComplianceTab({ isSuperAdmin }: { isSuperAdmin: boolean }) {
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
           {[
             { label: "Total Users", value: total, color: "text-foreground", bg: "bg-card" },
-            { label: "HIGH Risk", value: data.summary.high ?? 0, color: "text-orange-600", bg: "bg-orange-50 dark:bg-orange-900/10" },
-            { label: "BLOCKED", value: data.summary.blocked ?? 0, color: "text-red-600", bg: "bg-red-50 dark:bg-red-900/10" },
-            { label: "Avg Failed Checks", value: (data.summary.avgFailed ?? 0).toFixed(1), color: "text-amber-600", bg: "bg-amber-50 dark:bg-amber-900/10" },
+            { label: "HIGH Risk", value: data.summary.high ?? 0, color: "text-warning", bg: "bg-warning-surface" },
+            { label: "BLOCKED", value: data.summary.blocked ?? 0, color: "text-destructive", bg: "bg-destructive-surface" },
+            { label: "Avg Failed Checks", value: (data.summary.avgFailed ?? 0).toFixed(1), color: "text-warning", bg: "bg-warning-surface" },
           ].map(({ label, value, color, bg }) => (
             <div key={label} className={`${bg} border border-border/60 rounded-2xl p-4`}>
               <p className={`text-2xl font-bold ${color}`}>{value}</p>
@@ -157,10 +164,10 @@ export function ComplianceTab({ isSuperAdmin }: { isSuperAdmin: boolean }) {
 
       {/* Manual Override Sheet */}
       {overrideUserId && (
-        <div className="bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 rounded-2xl p-5 space-y-3">
+        <div className="bg-warning-surface border border-warning rounded-2xl p-5 space-y-3">
           <div className="flex items-center gap-2">
-            <ShieldAlert className="w-4 h-4 text-amber-600" />
-            <p className="font-semibold text-sm text-amber-800 dark:text-amber-200">Manual Risk Override</p>
+            <ShieldAlert className="w-4 h-4 text-warning" />
+            <p className="font-semibold text-sm text-warning">Manual Risk Override</p>
             <button onClick={() => setOverrideUserId(null)} className="ml-auto text-xs text-muted-foreground hover:text-foreground">Cancel</button>
           </div>
           <p className="text-xs text-muted-foreground">User ID: <span className="font-mono">{overrideUserId}</span></p>
@@ -245,12 +252,12 @@ export function ComplianceTab({ isSuperAdmin }: { isSuperAdmin: boolean }) {
                     <td className="px-4 py-3">
                       <div className="flex gap-1">
                         {u.bvnVerified ? (
-                          <span className="text-micro font-mono text-emerald-600">BVN ✓</span>
+                          <span className="text-micro font-mono text-success">BVN ✓</span>
                         ) : (
                           <span className="text-micro font-mono text-muted-foreground">BVN —</span>
                         )}
                         {u.ninVerified ? (
-                          <span className="text-micro font-mono text-emerald-600">NIN ✓</span>
+                          <span className="text-micro font-mono text-success">NIN ✓</span>
                         ) : (
                           <span className="text-micro font-mono text-muted-foreground">NIN —</span>
                         )}
@@ -264,7 +271,7 @@ export function ComplianceTab({ isSuperAdmin }: { isSuperAdmin: boolean }) {
                     </td>
                     <td className="px-4 py-3"><RiskBadge rating={u.riskRating ?? "LOW"} /></td>
                     <td className="px-4 py-3">
-                      <span className={`text-xs font-bold ${(u.failedVerificationCount ?? 0) >= 2 ? "text-red-600" : "text-foreground"}`}>
+                      <span className={`text-xs font-bold ${(u.failedVerificationCount ?? 0) >= 2 ? "text-destructive" : "text-foreground"}`}>
                         {u.failedVerificationCount ?? 0}
                       </span>
                     </td>
@@ -332,9 +339,9 @@ export function TxMonitorTab() {
         </div>
         <div className="flex items-center gap-3">
           {recentAlerts.length > 0 && (
-            <div className="flex items-center gap-1.5 px-3 py-1.5 bg-amber-100 dark:bg-amber-900/30 border border-amber-200 dark:border-amber-800 rounded-xl">
-              <Activity className="w-3.5 h-3.5 text-amber-600 animate-pulse" />
-              <span className="text-xs font-bold text-amber-700 dark:text-amber-400">{recentAlerts.length} webhook alerts (1h)</span>
+            <div className="flex items-center gap-1.5 px-3 py-1.5 bg-warning-surface border border-warning rounded-xl">
+              <Activity className="w-3.5 h-3.5 text-warning animate-pulse" />
+              <span className="text-xs font-bold text-warning">{recentAlerts.length} webhook alerts (1h)</span>
             </div>
           )}
           {dataUpdatedAt > 0 && (
@@ -353,9 +360,9 @@ export function TxMonitorTab() {
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
           {[
             { label: "Total Transactions", value: data.summary.total ?? 0, color: "text-foreground" },
-            { label: "HIGH Risk", value: data.summary.highRisk ?? 0, color: "text-orange-600" },
-            { label: "BLOCKED Users", value: data.summary.blocked ?? 0, color: "text-red-600" },
-            { label: "Volume (₦)", value: `₦${((data.summary.volumeNgn ?? 0) / 1000).toFixed(1)}k`, color: "text-blue-600" },
+            { label: "HIGH Risk", value: data.summary.highRisk ?? 0, color: "text-warning" },
+            { label: "BLOCKED Users", value: data.summary.blocked ?? 0, color: "text-destructive" },
+            { label: "Volume (₦)", value: `₦${((data.summary.volumeNgn ?? 0) / 1000).toFixed(1)}k`, color: "text-info" },
           ].map(({ label, value, color }) => (
             <div key={label} className="bg-card border border-border/60 rounded-2xl p-4">
               <p className={`text-xl font-bold ${color}`}>{value}</p>
@@ -368,9 +375,9 @@ export function TxMonitorTab() {
       {/* Transaction table */}
       <div className="bg-card border border-border/60 rounded-2xl overflow-hidden">
         <div className="px-5 py-4 border-b border-border/50 flex items-center gap-2">
-          <Activity className="w-4 h-4 text-blue-500" />
+          <Activity className="w-4 h-4 text-info" />
           <h3 className="font-bold text-sm">Recent Transactions</h3>
-          <span className="text-micro px-2 py-0.5 rounded-full bg-blue-100 text-blue-700 font-semibold ml-auto">30s auto-refresh</span>
+          <span className="text-micro px-2 py-0.5 rounded-full bg-info-surface text-info font-semibold ml-auto">30s auto-refresh</span>
         </div>
         <div className="overflow-x-auto">
           <table className="w-full text-sm">
@@ -398,7 +405,7 @@ export function TxMonitorTab() {
                 </tr>
               ) : (
                 txs.map((tx: any) => (
-                  <tr key={tx.id} className={`hover:bg-muted/20 transition-colors ${tx.riskRating === "BLOCKED" ? "bg-red-50/50 dark:bg-red-900/5" : tx.riskRating === "HIGH" ? "bg-orange-50/50 dark:bg-orange-900/5" : ""}`}>
+                  <tr key={tx.id} className={`hover:bg-muted/20 transition-colors ${tx.riskRating === "BLOCKED" ? "bg-destructive/50" : tx.riskRating === "HIGH" ? "bg-warning/50" : ""}`}>
                     <td className="px-4 py-3 font-mono text-xs text-muted-foreground">#{tx.id}</td>
                     <td className="px-4 py-3">
                       <p className="text-xs font-medium truncate max-w-[120px]">{tx.userEmail || tx.userId}</p>
@@ -410,7 +417,7 @@ export function TxMonitorTab() {
                       <span className="text-xs font-bold">₦{parseFloat(tx.amount || "0").toLocaleString("en-NG")}</span>
                     </td>
                     <td className="px-4 py-3">
-                      <span className={`text-micro font-semibold ${tx.status === "completed" ? "text-emerald-600" : tx.status === "failed" ? "text-red-600" : "text-amber-600"}`}>
+                      <span className={`text-micro font-semibold ${tx.status === "completed" ? "text-success" : tx.status === "failed" ? "text-destructive" : "text-warning"}`}>
                         {tx.status}
                       </span>
                     </td>
@@ -536,14 +543,14 @@ export function DocVaultTab({ isSuperAdmin }: { isSuperAdmin: boolean }) {
           <div className="divide-y divide-border/40">
             {docs.map((doc: any) => (
               <div key={doc.id} className="flex items-start gap-4 px-5 py-4 hover:bg-muted/20 transition-colors">
-                <div className="w-9 h-9 rounded-xl bg-blue-100 dark:bg-blue-900/30 flex items-center justify-center shrink-0">
-                  <FileText className="w-4 h-4 text-blue-600" />
+                <div className="w-9 h-9 rounded-xl bg-info-surface flex items-center justify-center shrink-0">
+                  <FileText className="w-4 h-4 text-info" />
                 </div>
                 <div className="flex-1 min-w-0">
                   <div className="flex items-center gap-2 flex-wrap">
                     <p className="font-semibold text-sm">{doc.title}</p>
                     <span className="text-micro px-2 py-0.5 rounded-full bg-muted text-muted-foreground font-medium">v{doc.version}</span>
-                    <span className="text-micro px-2 py-0.5 rounded-full bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-400 font-semibold">
+                    <span className="text-micro px-2 py-0.5 rounded-full bg-info-surface text-info font-semibold">
                       {categoryLabel[doc.category] ?? doc.category}
                     </span>
                     {!doc.isActive && (
@@ -644,8 +651,8 @@ export function StrReportTab() {
       {/* Summary */}
       {data?.summary && (
         <div className="grid grid-cols-3 gap-3">
-          <div className="bg-red-50 dark:bg-red-900/10 border border-red-200 dark:border-red-800 rounded-2xl p-4">
-            <p className="text-2xl font-bold text-red-600">{data.summary.total ?? 0}</p>
+          <div className="bg-destructive-surface border border-destructive rounded-2xl p-4">
+            <p className="text-2xl font-bold text-destructive">{data.summary.total ?? 0}</p>
             <p className="text-xs text-muted-foreground mt-0.5">HIGH-risk transactions</p>
           </div>
           <div className="bg-card border border-border/60 rounded-2xl p-4">
@@ -662,9 +669,9 @@ export function StrReportTab() {
       {/* STR table */}
       <div className="bg-card border border-border/60 rounded-2xl overflow-hidden">
         <div className="px-5 py-4 border-b border-border/50 flex items-center gap-2">
-          <AlertOctagon className="w-4 h-4 text-red-500" />
+          <AlertOctagon className="w-4 h-4 text-destructive" />
           <h3 className="font-bold text-sm">Flagged Transactions</h3>
-          <span className="text-micro px-2 py-0.5 rounded-full bg-red-100 text-red-700 font-semibold ml-auto">NFIU Format</span>
+          <span className="text-micro px-2 py-0.5 rounded-full bg-destructive-surface text-destructive font-semibold ml-auto">NFIU Format</span>
         </div>
         <div className="overflow-x-auto">
           <table className="w-full text-sm">
@@ -687,13 +694,13 @@ export function StrReportTab() {
               ) : records.length === 0 ? (
                 <tr>
                   <td colSpan={7} className="px-4 py-12 text-center">
-                    <CheckCircle2 className="w-10 h-10 mx-auto mb-2 text-emerald-500/40" />
+                    <CheckCircle2 className="w-10 h-10 mx-auto mb-2 text-success/40" />
                     <p className="text-sm text-muted-foreground">No HIGH-risk transactions flagged. System is clean.</p>
                   </td>
                 </tr>
               ) : (
                 records.map((r: any) => (
-                  <tr key={r.transaction_id} className="hover:bg-red-50/30 dark:hover:bg-red-900/5 transition-colors">
+                  <tr key={r.transaction_id} className="hover:bg-destructive/30 dark:hover:bg-destructive/5 transition-colors">
                     <td className="px-4 py-3 font-mono text-xs text-muted-foreground">#{r.transaction_id}</td>
                     <td className="px-4 py-3 text-xs">{r.date ? formatDate(r.date, "d MMM yyyy HH:mm") : "—"}</td>
                     <td className="px-4 py-3 text-xs font-bold">₦{parseFloat(r.amount_ngn || "0").toLocaleString("en-NG")}</td>

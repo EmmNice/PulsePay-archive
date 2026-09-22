@@ -132,7 +132,7 @@ export function CardWithdrawalReviewQueue({ active }: { active: boolean }) {
   if (error || !data) {
     return (
       <div
-        className="rounded-xl border border-red-500/40 bg-red-500/5 p-4"
+        className="rounded-xl border border-destructive/40 bg-destructive/5 p-4"
         data-testid="withdrawal-review-error"
       >
         <p className="text-sm font-semibold">Could not read the withdrawal review queue.</p>
@@ -153,10 +153,10 @@ export function CardWithdrawalReviewQueue({ active }: { active: boolean }) {
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h3 className="text-sm font-semibold flex items-center gap-2">
-            <AlertTriangle className="h-4 w-4 text-amber-500" />
+            <AlertTriangle className="h-4 w-4 text-warning" />
             Card withdrawals needing review
             <span
-              className="rounded-full bg-amber-500/15 px-2 py-0.5 text-xs font-semibold text-amber-600"
+              className="rounded-full bg-warning/15 px-2 py-0.5 text-xs font-semibold text-warning"
               data-testid="withdrawal-review-count"
             >
               {data.count}
@@ -197,26 +197,26 @@ export function CardWithdrawalReviewQueue({ active }: { active: boolean }) {
           data-testid="withdrawal-reconcile-outcome"
         >
           <span>Examined: <strong>{outcome.examined}</strong></span>
-          <span className="text-emerald-600">Credited: <strong>{outcome.confirmed}</strong></span>
+          <span className="text-success">Credited: <strong>{outcome.confirmed}</strong></span>
           <span>Hold released: <strong>{outcome.released}</strong></span>
           <span>Still pending: <strong>{outcome.stillPending}</strong></span>
           <span>Not in ledger: <strong>{outcome.notFound}</strong></span>
           <span>Needs a person: <strong>{outcome.unmatchable}</strong></span>
-          <span className={outcome.errors > 0 ? "text-red-600" : ""}>
+          <span className={outcome.errors > 0 ? "text-destructive" : ""}>
             Could not ask: <strong>{outcome.errors}</strong>
           </span>
         </div>
       ) : null}
 
       {reconcile.isError ? (
-        <p className="text-xs text-red-600" data-testid="withdrawal-reconcile-error">
+        <p className="text-xs text-destructive" data-testid="withdrawal-reconcile-error">
           The reconciliation request failed. Nothing was changed.
         </p>
       ) : null}
 
       {data.unmatchable > 0 ? (
-        <div className="rounded-lg border border-amber-500/40 bg-amber-500/5 p-3 flex gap-2">
-          <UserSearch className="h-4 w-4 text-amber-600 shrink-0 mt-0.5" />
+        <div className="rounded-lg border border-warning/40 bg-warning/5 p-3 flex gap-2">
+          <UserSearch className="h-4 w-4 text-warning shrink-0 mt-0.5" />
           <p className="text-xs">
             <strong>{data.unmatchable}</strong> of these have no provider transaction id, so
             reconciliation can never resolve them automatically — matching a debit by amount could
@@ -259,7 +259,7 @@ export function CardWithdrawalReviewQueue({ active }: { active: boolean }) {
                 <span>
                   Provider txn{" "}
                   {w.providerTransactionId ?? (
-                    <em className="text-amber-600">none recorded — needs a person</em>
+                    <em className="text-warning">none recorded — needs a person</em>
                   )}
                 </span>
               </div>
@@ -350,7 +350,7 @@ function IssuerView({ withdrawalId }: { withdrawalId: number }) {
 
   if (error || !data) {
     return (
-      <p className="text-red-500" data-testid={`issuer-view-error-${withdrawalId}`}>
+      <p className="text-destructive" data-testid={`issuer-view-error-${withdrawalId}`}>
         Could not read the provider's answer. This is a failed read, not an all-clear.
       </p>
     );
@@ -374,7 +374,7 @@ function IssuerView({ withdrawalId }: { withdrawalId: number }) {
         and that is far more often the explanation for "it took double" than a provider double-charge.
       */}
       {data.card.unresolvedCount > 1 ? (
-        <p className="text-amber-600" data-testid={`issuer-view-held-${withdrawalId}`}>
+        <p className="text-warning" data-testid={`issuer-view-held-${withdrawalId}`}>
           This card has {data.card.unresolvedCount} unresolved withdrawals holding{" "}
           {data.withdrawal.currency} {data.card.heldTotal} between them (#
           {data.card.unresolved.map((u) => u.id).join(", #")}). That total — not a single withdrawal —
@@ -394,9 +394,9 @@ function IssuerView({ withdrawalId }: { withdrawalId: number }) {
                 key={e.id ?? i}
                 className={
                   e.verdict === "match"
-                    ? "text-emerald-600"
+                    ? "text-success"
                     : e.verdict === "candidate"
-                      ? "text-amber-600"
+                      ? "text-warning"
                       : "text-muted-foreground"
                 }
                 data-testid={`issuer-entry-${withdrawalId}-${i}`}

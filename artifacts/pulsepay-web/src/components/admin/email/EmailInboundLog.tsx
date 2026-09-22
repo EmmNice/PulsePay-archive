@@ -215,9 +215,9 @@ export function EmailInboundLog() {
                       aria-expanded={isOpen}
                     >
                       {row.matched ? (
-                        <Link2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-500" aria-hidden />
+                        <Link2 className="mt-0.5 h-4 w-4 shrink-0 text-success" aria-hidden />
                       ) : (
-                        <Unlink className="mt-0.5 h-4 w-4 shrink-0 text-amber-500" aria-hidden />
+                        <Unlink className="mt-0.5 h-4 w-4 shrink-0 text-warning" aria-hidden />
                       )}
                       <div className="min-w-0 flex-1">
                         <p className="truncate text-sm font-medium text-admin-content-foreground">
@@ -255,7 +255,7 @@ export function EmailInboundLog() {
                       <div className="shrink-0 text-right">
                         {row.matched ? (
                           <>
-                            <p className="text-xs font-medium text-emerald-500">
+                            <p className="text-xs font-medium text-success">
                               {row.ticketId ? `Case #${row.ticketId}` : "Threaded"}
                             </p>
                             <p className="text-[11px] text-admin-muted-foreground">
@@ -263,7 +263,7 @@ export function EmailInboundLog() {
                             </p>
                           </>
                         ) : (
-                          <p className="text-xs font-medium text-amber-500">Unmatched</p>
+                          <p className="text-xs font-medium text-warning">Unmatched</p>
                         )}
                       </div>
                     </button>

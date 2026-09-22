@@ -270,8 +270,8 @@ export function EmailCompose({ initialCategory }: { initialCategory?: string } =
       )}
 
       {provider?.provider?.name === "ses" && !provider.sesEventsConfigured && (
-        <div className="flex items-start gap-3 rounded-xl border border-amber-500/40 bg-amber-500/5 p-4">
-          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-500" aria-hidden />
+        <div className="flex items-start gap-3 rounded-xl border border-warning/40 bg-warning/5 p-4">
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warning" aria-hidden />
           <div className="text-sm">
             <p className="font-medium text-admin-content-foreground">
               Bounces and complaints are not being recorded.
@@ -341,7 +341,7 @@ export function EmailCompose({ initialCategory }: { initialCategory?: string } =
                 className={`flex items-start gap-2 rounded-lg px-3 py-2 text-xs ${
                   selected.optional
                     ? "bg-admin-muted/50 text-admin-muted-foreground"
-                    : "bg-amber-500/10 text-amber-600 dark:text-amber-400"
+                    : "bg-warning/10 text-warning"
                 }`}
                 data-testid="email-consent-note"
               >
@@ -458,7 +458,7 @@ export function EmailCompose({ initialCategory }: { initialCategory?: string } =
         )}
 
         {templateUntouched && (
-          <p className="rounded-lg bg-amber-500/10 px-3 py-2 text-xs text-amber-600 dark:text-amber-400">
+          <p className="rounded-lg bg-warning/10 px-3 py-2 text-xs text-warning">
             This is still the starter template. Replace “{TEMPLATE_SENTINEL}” before sending.
           </p>
         )}
@@ -518,7 +518,7 @@ export function EmailCompose({ initialCategory }: { initialCategory?: string } =
             <Button
               onClick={() => setConfirming(true)}
               disabled={!canSend}
-              className="bg-emerald-600 text-white hover:bg-emerald-600/90"
+              className="bg-success text-white hover:bg-success/90"
               data-testid="email-send-button"
             >
               <Send className="mr-2 h-3.5 w-3.5" aria-hidden />
@@ -527,7 +527,7 @@ export function EmailCompose({ initialCategory }: { initialCategory?: string } =
                 : "Send to … recipients"}
             </Button>
             {draftUsable && !previewIsCurrent && (
-              <p className="text-xs text-amber-600 dark:text-amber-400">
+              <p className="text-xs text-warning">
                 {preview
                   ? "The draft has changed since you previewed it. Preview again before sending."
                   : "Preview the campaign before sending it."}
@@ -535,9 +535,9 @@ export function EmailCompose({ initialCategory }: { initialCategory?: string } =
             )}
           </div>
         ) : (
-          <div className="space-y-3 rounded-xl border border-amber-500/40 bg-amber-500/5 p-4">
+          <div className="space-y-3 rounded-xl border border-warning/40 bg-warning/5 p-4">
             <div className="flex items-start gap-2">
-              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-500" aria-hidden />
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warning" aria-hidden />
               <div className="text-sm">
                 <p className="font-medium text-admin-content-foreground">
                   Send to {preview?.audience.recipientCount.toLocaleString("en-NG")} customers?
@@ -554,7 +554,7 @@ export function EmailCompose({ initialCategory }: { initialCategory?: string } =
               <Button
                 onClick={() => sendMutation.mutate()}
                 disabled={sendMutation.isPending}
-                className="bg-emerald-600 text-white hover:bg-emerald-600/90"
+                className="bg-success text-white hover:bg-success/90"
                 data-testid="email-send-confirm"
               >
                 {sendMutation.isPending ? <InlineSpinner label="Queueing…" /> : "Yes, send it"}

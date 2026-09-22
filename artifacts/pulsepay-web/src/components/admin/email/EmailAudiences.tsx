@@ -58,7 +58,7 @@ interface AudienceDetail extends AudienceRow {
  */
 function ExclusionChips({ breakdown }: { breakdown: Breakdown }) {
   const chips: { label: string; value: number; tone: string }[] = [
-    { label: "Opted out", value: breakdown.optedOut, tone: "bg-amber-500/15 text-amber-600 dark:text-amber-400" },
+    { label: "Opted out", value: breakdown.optedOut, tone: "bg-warning/15 text-warning" },
     { label: "Unverified", value: breakdown.noVerifiedAddress, tone: "bg-admin-muted text-admin-muted-foreground" },
     { label: "Suppressed", value: breakdown.suppressed.total, tone: "bg-destructive/15 text-destructive" },
     { label: "Suspended", value: breakdown.suspendedAccount, tone: "bg-admin-muted text-admin-muted-foreground" },
@@ -161,11 +161,11 @@ export function EmailAudiences({
                 <div className="mb-3 flex flex-wrap items-center gap-2">
                   <h2 className="text-sm font-semibold text-admin-content-foreground">{row.label}</h2>
                   {row.optional ? (
-                    <span className="inline-flex rounded-full bg-sky-500/15 px-2 py-0.5 text-[11px] font-medium text-sky-500">
+                    <span className="inline-flex rounded-full bg-info/15 px-2 py-0.5 text-[11px] font-medium text-info">
                       Optional
                     </span>
                   ) : (
-                    <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2 py-0.5 text-[11px] font-medium text-amber-600 dark:text-amber-400">
+                    <span className="inline-flex items-center gap-1 rounded-full bg-warning/15 px-2 py-0.5 text-[11px] font-medium text-warning">
                       <Lock className="h-3 w-3" aria-hidden />
                       Always sent
                     </span>
@@ -175,7 +175,7 @@ export function EmailAudiences({
                 <p className="mb-3 text-xs text-admin-muted-foreground">{row.description}</p>
 
                 <div className="mb-3 flex items-end gap-2">
-                  <span className="text-3xl font-semibold tabular-nums leading-none text-emerald-500">
+                  <span className="text-3xl font-semibold tabular-nums leading-none text-success">
                     {row.recipientCount.toLocaleString("en-NG")}
                   </span>
                   <span className="pb-0.5 text-xs text-admin-muted-foreground">
@@ -192,7 +192,7 @@ export function EmailAudiences({
                     <button
                       type="button"
                       onClick={() => onComposeTo(row.category)}
-                      className="inline-flex items-center gap-1 text-xs font-medium text-sky-500 transition-opacity hover:opacity-80"
+                      className="inline-flex items-center gap-1 text-xs font-medium text-info transition-opacity hover:opacity-80"
                       data-testid={`email-audience-compose-${row.category}`}
                     >
                       Compose to this audience
@@ -318,7 +318,7 @@ export function EmailAudiences({
                               />
                             </div>
                             {!row.optional && detailQuery.data.breakdown.suppressed.total > 0 && (
-                              <p className="mt-2 text-xs text-amber-600 dark:text-amber-400">
+                              <p className="mt-2 text-xs text-warning">
                                 Suppression applies even to this always-sent category. An address that
                                 hard-bounced cannot receive anything, and continuing to try damages
                                 deliverability for every other customer.

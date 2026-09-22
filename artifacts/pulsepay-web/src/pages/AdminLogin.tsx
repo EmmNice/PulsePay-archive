@@ -353,14 +353,14 @@ export default function AdminLogin() {
       <div className="relative z-10 border-b border-slate-800/60 bg-[hsl(222,34%,6%)]/80 backdrop-blur-sm">
         <div className="max-w-screen-xl mx-auto px-4 py-2.5 flex items-center justify-between">
           <div className="flex items-center gap-2">
-            <div className="w-6 h-6 rounded-md bg-blue-600/20 flex items-center justify-center">
-              <Shield className="w-3.5 h-3.5 text-blue-400" />
+            <div className="w-6 h-6 rounded-md bg-info/20 flex items-center justify-center">
+              <Shield className="w-3.5 h-3.5 text-info" />
             </div>
             <span className="text-slate-400 text-xs font-medium">PulsePay Admin Portal</span>
           </div>
           <div className="flex items-center gap-1.5">
-            <Lock className="w-3 h-3 text-emerald-500" />
-            <span className="text-emerald-500/80 text-xs font-medium">Secure Connection</span>
+            <Lock className="w-3 h-3 text-success" />
+            <span className="text-success/80 text-xs font-medium">Secure Connection</span>
           </div>
         </div>
       </div>
@@ -378,7 +378,7 @@ export default function AdminLogin() {
                 <div className="w-16 h-16 rounded-2xl bg-gradient-to-br from-blue-600 to-blue-700 flex items-center justify-center shadow-lg">
                   <Shield className="w-8 h-8 text-white" />
                 </div>
-                <div className="absolute -bottom-1 -right-1 w-6 h-6 rounded-full bg-emerald-500 flex items-center justify-center border-2 border-[hsl(222,34%,8%)]">
+                <div className="absolute -bottom-1 -right-1 w-6 h-6 rounded-full bg-success flex items-center justify-center border-2 border-[hsl(222,34%,8%)]">
                   <Lock className="w-3 h-3 text-white" />
                 </div>
               </div>
@@ -397,7 +397,7 @@ export default function AdminLogin() {
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
                     placeholder="admin@pulsepay.com.ng"
-                    className="w-full bg-[hsl(222,30%,8%)] border border-slate-700/60 rounded-xl px-4 py-3 text-white placeholder:text-slate-600 focus:outline-none focus:border-blue-500/60 focus:ring-1 focus:ring-blue-500/40 transition-all text-sm"
+                    className="w-full bg-[hsl(222,30%,8%)] border border-slate-700/60 rounded-xl px-4 py-3 text-white placeholder:text-slate-600 focus:outline-none focus:border-info/60 focus:ring-1 focus:ring-info/40 transition-all text-sm"
                     data-testid="input-admin-email"
                   />
                 </div>
@@ -408,7 +408,7 @@ export default function AdminLogin() {
                     <button
                       type="button"
                       onClick={() => { setForgotEmail(email); setForgotError(""); setScreen("forgot"); }}
-                      className="text-blue-400 hover:text-blue-300 text-xs transition-colors"
+                      className="text-info hover:text-info text-xs transition-colors"
                       data-testid="button-admin-forgot-password"
                     >
                       Forgot password?
@@ -421,7 +421,7 @@ export default function AdminLogin() {
                       value={password}
                       onChange={(e) => setPassword(e.target.value)}
                       placeholder="Enter your password"
-                      className="w-full bg-[hsl(222,30%,8%)] border border-slate-700/60 rounded-xl px-4 py-3 pr-11 text-white placeholder:text-slate-600 focus:outline-none focus:border-blue-500/60 focus:ring-1 focus:ring-blue-500/40 transition-all text-sm"
+                      className="w-full bg-[hsl(222,30%,8%)] border border-slate-700/60 rounded-xl px-4 py-3 pr-11 text-white placeholder:text-slate-600 focus:outline-none focus:border-info/60 focus:ring-1 focus:ring-info/40 transition-all text-sm"
                       data-testid="input-admin-password"
                     />
                     <button
@@ -435,8 +435,8 @@ export default function AdminLogin() {
                 </div>
 
                 {error && (
-                  <div className="px-4 py-3 rounded-xl bg-red-950/40 border border-red-800/40 text-red-300 text-sm flex items-start gap-2">
-                    <Shield className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
+                  <div className="px-4 py-3 rounded-xl bg-destructive/40 border border-destructive/40 text-destructive text-sm flex items-start gap-2">
+                    <Shield className="w-4 h-4 text-destructive shrink-0 mt-0.5" />
                     <span>{error}</span>
                   </div>
                 )}
@@ -444,7 +444,7 @@ export default function AdminLogin() {
                 <button
                   type="submit"
                   disabled={loading || !email || !password}
-                  className="w-full py-3.5 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-40 disabled:cursor-not-allowed text-white font-semibold text-sm flex items-center justify-center gap-2 transition-all duration-150 shadow-lg hover:shadow-blue-900/40 mt-3"
+                  className="w-full py-3.5 rounded-xl bg-info hover:bg-info disabled:opacity-40 disabled:cursor-not-allowed text-white font-semibold text-sm flex items-center justify-center gap-2 transition-all duration-150 shadow-lg hover:shadow-blue-900/40 mt-3"
                   data-testid="button-admin-login"
                 >
                   {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Fingerprint className="w-4 h-4" />}
@@ -505,8 +505,8 @@ export default function AdminLogin() {
               )}
 
               {passkeyError && (
-                <div className="rounded-xl border border-red-500/30 bg-red-500/10 p-3">
-                  <p className="text-red-300 text-xs leading-relaxed" data-testid="admin-passkey-error">{passkeyError}</p>
+                <div className="rounded-xl border border-destructive/30 bg-destructive/10 p-3">
+                  <p className="text-destructive text-xs leading-relaxed" data-testid="admin-passkey-error">{passkeyError}</p>
                 </div>
               )}
 
@@ -514,7 +514,7 @@ export default function AdminLogin() {
                 type="button"
                 onClick={() => void runPasskey()}
                 disabled={passkeyBusy}
-                className="w-full h-12 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white font-semibold text-sm transition-colors flex items-center justify-center gap-2"
+                className="w-full h-12 rounded-xl bg-info hover:bg-info disabled:opacity-50 text-white font-semibold text-sm transition-colors flex items-center justify-center gap-2"
                 data-testid="admin-passkey-retry"
               >
                 <KeyRound className="w-4 h-4" />
@@ -560,16 +560,16 @@ export default function AdminLogin() {
 
               {/* Expired state */}
               {otpExpired && (
-                <div className="mb-5 px-4 py-4 rounded-xl bg-red-950/40 border border-red-800/40 text-center">
-                  <p className="text-red-300 text-sm font-semibold mb-1">Security code expired</p>
-                  <p className="text-red-400/60 text-xs">Request a new code below.</p>
+                <div className="mb-5 px-4 py-4 rounded-xl bg-destructive/40 border border-destructive/40 text-center">
+                  <p className="text-destructive text-sm font-semibold mb-1">Security code expired</p>
+                  <p className="text-destructive/60 text-xs">Request a new code below.</p>
                 </div>
               )}
 
               {/* Dev mode badge */}
               {otpDevCode && !otpExpired && (
-                <div className="mb-4 px-4 py-3 rounded-xl bg-amber-950/30 border border-amber-700/40">
-                  <p className="text-amber-300 text-xs font-semibold mb-1">Development Mode</p>
+                <div className="mb-4 px-4 py-3 rounded-xl bg-warning/30 border border-warning/40">
+                  <p className="text-warning text-xs font-semibold mb-1">Development Mode</p>
                   <p className="text-slate-400 text-xs">Your OTP code is: <span className="font-mono text-white font-bold text-base tracking-widest ml-1">{otpDevCode}</span></p>
                 </div>
               )}
@@ -588,14 +588,14 @@ export default function AdminLogin() {
                       onChange={(e) => handleOtpChange(i, e.target.value)}
                       onKeyDown={(e) => handleOtpKeyDown(i, e)}
                       disabled={otpExpired}
-                      className="w-12 h-14 text-center text-xl font-bold text-white bg-[hsl(222,30%,8%)] border border-slate-700/60 rounded-xl focus:outline-none focus:border-blue-500/60 focus:ring-1 focus:ring-blue-500/40 transition-all caret-blue-400 disabled:opacity-30"
+                      className="w-12 h-14 text-center text-xl font-bold text-white bg-[hsl(222,30%,8%)] border border-slate-700/60 rounded-xl focus:outline-none focus:border-info/60 focus:ring-1 focus:ring-info/40 transition-all caret-blue-400 disabled:opacity-30"
                       data-testid={`input-otp-${i}`}
                     />
                   ))}
                 </div>
 
                 {otpError && (
-                  <div className="px-4 py-3 rounded-xl bg-red-950/40 border border-red-800/40 text-red-300 text-sm text-center">
+                  <div className="px-4 py-3 rounded-xl bg-destructive/40 border border-destructive/40 text-destructive text-sm text-center">
                     {otpError}
                   </div>
                 )}
@@ -603,7 +603,7 @@ export default function AdminLogin() {
                 <button
                   type="submit"
                   disabled={otpLoading || otp.join("").length < 6 || otpExpired}
-                  className="w-full py-3.5 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-40 disabled:cursor-not-allowed text-white font-semibold text-sm flex items-center justify-center gap-2 transition-all shadow-lg"
+                  className="w-full py-3.5 rounded-xl bg-info hover:bg-info disabled:opacity-40 disabled:cursor-not-allowed text-white font-semibold text-sm flex items-center justify-center gap-2 transition-all shadow-lg"
                   data-testid="button-verify-otp"
                 >
                   {otpLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <ShieldCheck className="w-4 h-4" />}
@@ -615,7 +615,7 @@ export default function AdminLogin() {
                 <button
                   onClick={handleResend}
                   disabled={resendCooldown > 0}
-                  className="text-blue-400 hover:text-blue-300 disabled:text-slate-600 disabled:cursor-not-allowed text-xs transition-colors"
+                  className="text-info hover:text-info disabled:text-slate-600 disabled:cursor-not-allowed text-xs transition-colors"
                   data-testid="button-resend-otp"
                 >
                   {resendCooldown > 0 ? `Resend in ${resendCooldown}s` : "Resend security code"}
@@ -657,13 +657,13 @@ export default function AdminLogin() {
                     value={forgotEmail}
                     onChange={(e) => setForgotEmail(e.target.value)}
                     placeholder="info@pulsepay.com.ng"
-                    className="w-full bg-[hsl(222,30%,8%)] border border-slate-700/60 rounded-xl px-4 py-3 text-white placeholder:text-slate-600 focus:outline-none focus:border-amber-500/60 focus:ring-1 focus:ring-amber-500/40 transition-all text-sm"
+                    className="w-full bg-[hsl(222,30%,8%)] border border-slate-700/60 rounded-xl px-4 py-3 text-white placeholder:text-slate-600 focus:outline-none focus:border-warning/60 focus:ring-1 focus:ring-warning/40 transition-all text-sm"
                     data-testid="input-forgot-email"
                   />
                 </div>
 
                 {forgotError && (
-                  <div className="px-4 py-3 rounded-xl bg-red-950/40 border border-red-800/40 text-red-300 text-sm">
+                  <div className="px-4 py-3 rounded-xl bg-destructive/40 border border-destructive/40 text-destructive text-sm">
                     {forgotError}
                   </div>
                 )}
@@ -671,7 +671,7 @@ export default function AdminLogin() {
                 <button
                   type="submit"
                   disabled={forgotLoading || !forgotEmail}
-                  className="w-full py-3.5 rounded-xl bg-amber-600 hover:bg-amber-500 disabled:opacity-40 disabled:cursor-not-allowed text-white font-semibold text-sm flex items-center justify-center gap-2 transition-all shadow-lg"
+                  className="w-full py-3.5 rounded-xl bg-warning hover:bg-warning disabled:opacity-40 disabled:cursor-not-allowed text-white font-semibold text-sm flex items-center justify-center gap-2 transition-all shadow-lg"
                   data-testid="button-send-reset"
                 >
                   {forgotLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <MailCheck className="w-4 h-4" />}
@@ -707,12 +707,12 @@ export default function AdminLogin() {
 
             <div className="bg-[hsl(222,28%,12%)] border border-slate-700/50 rounded-2xl p-6 shadow-xl shadow-black/20">
               {devResetLink && (
-                <div className="mb-5 p-4 rounded-xl bg-amber-950/30 border border-amber-700/40">
-                  <p className="text-amber-300 text-xs font-semibold mb-2 uppercase tracking-wider">Development Mode</p>
+                <div className="mb-5 p-4 rounded-xl bg-warning/30 border border-warning/40">
+                  <p className="text-warning text-xs font-semibold mb-2 uppercase tracking-wider">Development Mode</p>
                   <p className="text-slate-400 text-xs mb-3">Use this one-time link to reset the password:</p>
                   <a
                     href={devResetLink}
-                    className="block w-full py-2.5 px-4 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-xs font-semibold text-center transition-colors"
+                    className="block w-full py-2.5 px-4 rounded-lg bg-warning hover:bg-warning text-white text-xs font-semibold text-center transition-colors"
                     data-testid="link-dev-reset"
                   >
                     Open Reset Link
@@ -724,7 +724,7 @@ export default function AdminLogin() {
                 <p className="text-slate-500 text-xs text-center">The link expires in 1 hour. Check your spam folder if you do not see it.</p>
                 <button
                   onClick={() => { setScreen("login"); setForgotEmail(""); setDevResetLink(null); }}
-                  className="w-full flex items-center justify-center gap-2 text-blue-400 hover:text-blue-300 text-sm font-semibold transition-colors py-2"
+                  className="w-full flex items-center justify-center gap-2 text-info hover:text-info text-sm font-semibold transition-colors py-2"
                   data-testid="button-return-to-login"
                 >
                   <ArrowLeft className="w-4 h-4" /> Return to Sign In

@@ -22,7 +22,7 @@
  * ## Colours
  *
  * Semantic tokens only — `admin-muted-foreground`, `destructive`, `border-border`. No hex, no
- * `text-red-500`. The admin console has two theme scopes and a hard-coded colour is legible in one of
+ * `text-destructive`. The admin console has two theme scopes and a hard-coded colour is legible in one of
  * them at best; `admin-theme-legibility.test.ts` exists because that has already happened here.
  */
 import type { ReactNode } from "react";
@@ -163,7 +163,7 @@ export function StepCard({
         <span
           className={`mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[11px] font-semibold ${
             complete
-              ? "bg-emerald-500/15 text-emerald-500"
+              ? "bg-success/15 text-success"
               : "bg-admin-muted text-admin-muted-foreground"
           }`}
           aria-hidden
@@ -212,9 +212,9 @@ export function StatBlock({
 }) {
   const toneClass =
     tone === "good"
-      ? "text-emerald-500"
+      ? "text-success"
       : tone === "warn"
-        ? "text-amber-500"
+        ? "text-warning"
         : tone === "bad"
           ? "text-destructive"
           : "text-admin-content-foreground";

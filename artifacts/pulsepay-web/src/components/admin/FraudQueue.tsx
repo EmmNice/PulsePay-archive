@@ -223,14 +223,14 @@ export function FraudQueue({ active }: { active: boolean }) {
             label: "Awaiting review",
             value: totals ? totals.awaitingReview.toLocaleString() : "—",
             hint: "Alerts nobody has looked at yet. The only ones that are actually outstanding.",
-            tone: totals && totals.awaitingReview > 0 ? "text-amber-500" : "text-muted-foreground",
+            tone: totals && totals.awaitingReview > 0 ? "text-warning" : "text-muted-foreground",
             testid: "fraud-awaiting",
           },
           {
             label: "Blocked",
             value: totals ? totals.blocked.toLocaleString() : "—",
             hint: "Payments PulsePay refused. Each one is a customer who was stopped.",
-            tone: "text-red-500",
+            tone: "text-destructive",
             testid: "fraud-blocked",
           },
           {
@@ -244,7 +244,7 @@ export function FraudQueue({ active }: { active: boolean }) {
             label: "Last 24 hours",
             value: totals ? totals.last24h.toLocaleString() : "—",
             hint: "Alerts raised today. A spike is worth looking at before the queue is.",
-            tone: "text-blue-500",
+            tone: "text-info",
             testid: "fraud-last-24h",
           },
         ].map((c) => (
@@ -260,7 +260,7 @@ export function FraudQueue({ active }: { active: boolean }) {
       {summary && summary.rules.length > 0 && (
         <div className="bg-card border border-border/60 rounded-2xl p-5 shadow-e1">
           <h3 className="font-semibold flex items-center gap-2">
-            <AlertTriangle className="w-4 h-4 text-amber-500" />
+            <AlertTriangle className="w-4 h-4 text-warning" />
             Rules firing
           </h3>
           <p className="text-micro text-muted-foreground mt-1">
@@ -281,7 +281,7 @@ export function FraudQueue({ active }: { active: boolean }) {
                 </p>
                 {ruleNeedsTuning(r) && (
                   <span
-                    className="text-micro font-bold px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-600 dark:text-amber-400 shrink-0"
+                    className="text-micro font-bold px-2 py-0.5 rounded-full bg-warning/15 text-warning shrink-0"
                     data-testid={`fraud-rule-tuning-${r.code}`}
                   >
                     Needs tuning
@@ -355,7 +355,7 @@ export function FraudQueue({ active }: { active: boolean }) {
                   key={a.id}
                   className={`rounded-xl border p-4 ${
                     a.decision === "BLOCK"
-                      ? "border-red-200 dark:border-red-900/50 bg-red-50/50 dark:bg-red-950/10"
+                      ? "border-destructive bg-destructive/50"
                       : "border-border/60 bg-muted/30"
                   }`}
                   data-testid={`fraud-alert-${a.id}`}
@@ -363,7 +363,7 @@ export function FraudQueue({ active }: { active: boolean }) {
                   <div className="flex flex-wrap items-start gap-3">
                     <div
                       className={`w-9 h-9 rounded-lg flex items-center justify-center shrink-0 ${
-                        a.decision === "BLOCK" ? "bg-red-500/15 text-red-500" : "bg-amber-500/15 text-amber-500"
+                        a.decision === "BLOCK" ? "bg-destructive/15 text-destructive" : "bg-warning/15 text-warning"
                       }`}
                     >
                       {a.decision === "BLOCK" ? <Ban className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
@@ -410,7 +410,7 @@ export function FraudQueue({ active }: { active: boolean }) {
                     {a.review ? (
                       <div className="shrink-0 text-right">
                         <p className="text-xs font-semibold flex items-center gap-1 justify-end">
-                          <CheckCircle2 className="w-3.5 h-3.5 text-green-500" />
+                          <CheckCircle2 className="w-3.5 h-3.5 text-success" />
                           {OUTCOME_LABEL[a.review.outcome as FraudOutcome] ?? a.review.outcome}
                         </p>
                         <p className="text-micro text-muted-foreground mt-0.5">
@@ -512,7 +512,7 @@ export function FraudQueue({ active }: { active: boolean }) {
                       />
 
                       {d.action === "BLOCK_USER" && (
-                        <p className="text-xs text-red-600 dark:text-red-400">
+                        <p className="text-xs text-destructive">
                           This sets the customer's risk rating to BLOCKED. They will not be able to
                           transact until somebody clears them.
                         </p>
