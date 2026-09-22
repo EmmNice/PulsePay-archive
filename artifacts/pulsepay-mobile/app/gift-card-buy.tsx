@@ -39,6 +39,7 @@ import { CheckoutSheet } from '@/components/CheckoutSheet';
 import {
   PULSEGIFTS_NAME,
   amountOptionsFor,
+  describeIdempotencyConflict,
   describeVoucherPurchase,
   formatPlainNaira,
   validateVoucherAmount,
@@ -68,6 +69,12 @@ function GiftCardBuyScreen() {
   const [pinError, setPinError] = useState<string | undefined>();
   const [formError, setFormError] = useState<string | null>(null);
   const [result, setResult] = useState<VoucherPurchaseResponse | null>(null);
+  /*
+   * A refused repeat. Held separately from `result` because it is NOT an outcome of this purchase — it
+   * is the server declining to make a second one, and the screen must offer a way to the existing order
+   * rather than a way to try again.
+   */
+  const [conflictNotice, setConflictNotice] = useState<{ title: string; message: string } | null>(null);
 
   /*
    * One idempotency key per screen instance, minted once. A key regenerated per attempt would make a
@@ -118,9 +125,23 @@ function GiftCardBuyScreen() {
       setResult(res);
     } catch (err: any) {
       /*
-       * A 409 is not an error here — it is the documented "we refunded you" answer, and the body says
-       * which. Treating it as a thrown failure would show a customer a generic error for an outcome
-       * the server described precisely.
+       * A 409 has two unrelated senses and they must not be collapsed.
+       *
+       * First: the idempotency middleware refusing a repeat. That is the double-tap case, and the one
+       * thing never to say is "try again" — a purchase has already been accepted, so the customer is
+       * pointed at the order that exists.
+       */
+      const conflict = err?.status === 409 ? describeIdempotencyConflict(err?.code ?? err?.data?.code) : null;
+      if (conflict) {
+        setCheckoutOpen(false);
+        setConflictNotice(conflict);
+        return;
+      }
+
+      /*
+       * Second: the voucher route's own "we refunded you", which carries `status` and `refunded` in the
+       * body. Treating it as a thrown failure would show a generic error for an outcome the server
+       * described precisely.
        */
       if (err?.status === 409 && err?.data && typeof err.data === 'object') {
         setCheckoutOpen(false);
@@ -144,6 +165,30 @@ function GiftCardBuyScreen() {
       void queryClient.invalidateQueries({ queryKey: ['transactions'] });
       void queryClient.invalidateQueries({ queryKey: ['vouchers'] });
     }
+  }
+
+  // ── A repeat was refused ──────────────────────────────────────────────────
+
+  if (conflictNotice) {
+    /*
+     * Deliberately offers only ONE action, and it is not "try again". The purchase has already been
+     * accepted; the correct destination is the list where it will appear.
+     */
+    return (
+      <View style={[styles.screen, { backgroundColor: colors.background }]}>
+        <ScreenHeader title={conflictNotice.title} onBack={() => router.replace('/gift-cards')} />
+        <ScrollView contentContainerStyle={[styles.content, { paddingBottom: bottomPad + 24 }]}>
+          <View style={[styles.resultCard, { backgroundColor: colors.card, borderColor: colors.border }]}>
+            <View style={[styles.resultIcon, { backgroundColor: `${colors.mutedForeground}15` }]}>
+              <Feather name="clock" size={24} color={colors.mutedForeground} />
+            </View>
+            <Text style={[styles.resultTitle, { color: colors.foreground }]}>{conflictNotice.title}</Text>
+            <Text style={[styles.resultBody, { color: colors.mutedForeground }]}>{conflictNotice.message}</Text>
+          </View>
+          <Button title="See my gift cards" size="lg" onPress={() => router.replace('/gift-cards')} />
+        </ScrollView>
+      </View>
+    );
   }
 
   // ── The outcome ───────────────────────────────────────────────────────────

@@ -13,6 +13,7 @@ import {
   Pencil,
   PiggyBank,
   Receipt,
+  Ticket,
   Repeat,
   Settings,
   ShieldCheck,
@@ -191,6 +192,28 @@ export const SERVICE_GROUPS: NavGroup[] = [
     ],
   },
   {
+    /*
+     * Gift cards.
+     *
+     * Its own group rather than an item under "Saving and scheduled", because it is neither: a gift card
+     * is money SPENT now on something specific, where a vault is money put away and a subscription is
+     * money committed on a timer. Grouping it with them would put a purchase in a list about deferral.
+     *
+     * `Ticket` rather than `Gift` — `Gift` is already "Refer and earn" below, and two rows with the same
+     * glyph in one hub is a scanning problem.
+     */
+    id: "gift-cards",
+    title: "Gift cards",
+    items: [
+      {
+        href: "/gift-cards",
+        label: "PulseGifts",
+        description: "Buy gift cards from your wallet",
+        icon: Ticket,
+      },
+    ],
+  },
+  {
     id: "rewards",
     title: "Rewards",
     items: [
@@ -318,6 +341,7 @@ const PAGE_TITLES: Record<string, string> = {
   "/electricity": "Electricity",
   "/cable": "Cable TV",
   "/vault": "Pulse Vault",
+  "/gift-cards": "PulseGifts",
   "/subscriptions": "Scheduled payments",
   "/rewards": "Rewards",
   "/fin": "Fin",
@@ -337,6 +361,17 @@ const PAGE_TITLES: Record<string, string> = {
 export function pageTitleFor(path: string): string {
   if (PAGE_TITLES[path]) return PAGE_TITLES[path];
   if (/^\/transactions\/[^/]+$/.test(path)) return "Transaction details";
+  /*
+   * The gift-card sub-paths. Both fall back to "PulsePay" without this, which is the generic title used
+   * when nothing is known — on the two screens where a customer is choosing an amount and revealing a
+   * spendable code, a header that says nothing about where they are is the wrong place to be vague.
+   *
+   * The pages set their own `Layout title` (the product name, the card name), so these are the titles for
+   * anything that reads the route rather than the rendered page — the document title and the header
+   * fallback.
+   */
+  if (/^\/gift-cards\/buy\/[^/]+$/.test(path)) return "Buy a gift card";
+  if (/^\/gift-cards\/[^/]+$/.test(path)) return "Gift card";
   return "PulsePay";
 }
 
@@ -395,7 +430,17 @@ const TAB_OWNERSHIP: { tab: string; matches: (path: string) => boolean }[] = [
         "/contact",
         "/terms",
         "/privacy",
-      ].includes(p),
+      ].includes(p) ||
+      /*
+       * The gift-card sub-paths, matched by prefix rather than listed.
+       *
+       * `/gift-cards/buy/:code` and `/gift-cards/:id` are both real destinations, and an exact-match list
+       * would leave the Services tab unlit on the two screens a customer spends the most time on —
+       * `activeTabFor` returns null when nothing matches, so the whole tab bar would look inactive mid
+       * purchase.
+       */
+      p === "/gift-cards" ||
+      p.startsWith("/gift-cards/"),
   },
 ];
 
