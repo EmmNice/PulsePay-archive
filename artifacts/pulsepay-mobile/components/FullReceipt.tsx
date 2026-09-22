@@ -127,8 +127,25 @@ export const FullReceiptDocument = forwardRef<View, { data: ReceiptData }>(
         <Text style={styles.amountLabel}>
           {data.incoming ? 'AMOUNT RECEIVED' : 'AMOUNT SENT'}
         </Text>
+        {/*
+          ── No SIGN on the full receipt. Deliberate. ────────────────────────────
+          This rendered `- ₦2,000.00` for anything outgoing. The card version
+          (`ReceiptCard.tsx`) keeps its minus and should: that is the screen shown to the
+          PAYER immediately after paying, where the sign says "this left your wallet" and
+          matches the ledger they are about to see.
+
+          This document is different. It is the one the customer SHARES — the proof they send
+          to the person who was paid. From the beneficiary's side the money arrived, so a minus
+          in front of it reads as a deduction, a reversal, or a debit against them. On a
+          document whose entire purpose is confirming a payment landed, that is the one
+          ambiguity worth removing.
+
+          Nothing is lost, which is what makes this safe: `amountLabel` directly above already
+          states the direction as words — AMOUNT SENT or AMOUNT RECEIVED. The sign was the
+          second, weaker statement of a fact the label makes unambiguously, and the weaker one
+          was the one open to being misread.
+        */}
         <View style={styles.amountRow}>
-          {data.incoming ? null : <Text style={styles.amountSign}>-</Text>}
           <Text style={styles.amount}>{data.amount}</Text>
         </View>
         <Text style={styles.what}>{data.title}</Text>
@@ -371,12 +388,10 @@ const styles = StyleSheet.create({
   /* The sign is its own element for the reason documented on ReceiptCard: a hyphen set
      immediately before ₦ merges with the naira's crossbars and reads as a strikethrough. */
   amountRow: { flexDirection: 'row', alignItems: 'baseline', marginTop: 4 },
-  amountSign: {
-    fontFamily: 'PlusJakartaSans_700Bold',
-    fontSize: 31,
-    color: PAPER.ink,
-    marginRight: 7,
-  },
+  /*
+   * `amountSign` is gone with the sign it styled — see the note at the amount. Deleted rather
+   * than left behind: an orphaned style is the next person's evidence that a thing still exists.
+   */
   amount: {
     fontFamily: 'PlusJakartaSans_700Bold',
     fontSize: 31,

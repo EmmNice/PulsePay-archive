@@ -581,11 +581,25 @@ describe('the full receipt can be shown to somebody on the spot', () => {
     }
   });
 
-  it('separates the sign from the naira here too', () => {
-    // The same collision as on the card. A second implementation of the amount is a second
-    // chance to reintroduce it.
-    expect(full).toContain('amountSign');
-    expect(full).toMatch(/data\.incoming \? null :/);
+  it('prints no sign at all, so there is no collision to separate', () => {
+    /*
+     * This used to require the opposite — an `amountSign` element and a `data.incoming ? null :`
+     * guard — as the second half of the "minus welds onto the naira" fix. The collision guard is
+     * still needed and still enforced, but only on `ReceiptCard.tsx` (see "the amount does not
+     * look struck through" above), which is the surface that still carries a sign.
+     *
+     * The full receipt no longer has one. It is the document the customer SHARES with the person
+     * they paid, and from that side a leading minus reads as a deduction against them rather than
+     * as money received. The direction is stated in words immediately above — AMOUNT SENT or
+     * AMOUNT RECEIVED — so the sign was a weaker restatement of a fact the label already makes,
+     * and the weaker one was the one open to being misread.
+     *
+     * Asserted as an ABSENCE so re-adding a sign here fails rather than passing quietly.
+     */
+    expect(full).not.toContain('amountSign');
+    expect(full).not.toMatch(/data\.incoming \? null : <Text/);
+    // The label is what carries the direction now, so it must still be there.
+    expect(full).toMatch(/data\.incoming \? 'AMOUNT RECEIVED' : 'AMOUNT SENT'/);
   });
 
   it('closes back to the screen it was opened from', () => {
