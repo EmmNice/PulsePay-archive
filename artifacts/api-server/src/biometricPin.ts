@@ -146,6 +146,26 @@ export const TXN_BIOMETRIC_SCOPES = [
   "card_create",
   "card_reveal",
   "card_terminate",
+  /*
+   * Buying a gift card. A wallet debit that buys a bearer instrument.
+   *
+   * Not folded into `transfer` even though that scope covers "every wallet debit that sends value
+   * out", for the reason the card scopes above are split: a grant is what the customer SAW and
+   * agreed to. Somebody authorising a transfer to a friend has not authorised converting their
+   * balance into a voucher code, and the two are not recoverable in the same way — a mistaken
+   * transfer can be asked back from a person, while a minted voucher is spendable by whoever
+   * holds it.
+   */
+  "voucher_purchase",
+  /*
+   * Showing a stored voucher code and PIN — the exact analogue of `card_reveal`.
+   *
+   * Separate from `voucher_purchase` because these are different acts on different days: buying
+   * is a debit the customer initiates, revealing is handing over a spendable credential, and the
+   * reveal often happens long after. A grant minted at purchase must not still authorise a reveal
+   * weeks later.
+   */
+  "voucher_reveal",
 ] as const;
 
 export type TxnBiometricScope = (typeof TXN_BIOMETRIC_SCOPES)[number];
