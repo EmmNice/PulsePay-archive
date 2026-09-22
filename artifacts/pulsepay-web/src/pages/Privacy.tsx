@@ -39,7 +39,7 @@ export default function Privacy() {
             <section className="px-6 py-5">
               <h3 className="text-sm font-semibold text-foreground mb-3">1. Information We Collect</h3>
               <p className="text-sm text-muted-foreground mb-4 leading-relaxed">
-                To provide seamless wallet funding, virtual accounts, utility bill payments, and airtime/data services, we collect the following categories of data:
+                To provide wallet funding, virtual accounts, utility bill payments, and airtime/data services, we collect the following categories of data:
               </p>
               <div className="space-y-3">
                 <div className="flex gap-3">
@@ -127,21 +127,21 @@ export default function Privacy() {
             <section className="px-6 py-5">
               <h3 className="text-sm font-semibold text-foreground mb-3">4. Data Security and Retention</h3>
               <p className="text-sm text-muted-foreground mb-4 leading-relaxed">
-                We implement institutional, bank-grade security protocols to keep your data safe:
+                We protect your data with the following controls:
               </p>
               <div className="space-y-3">
                 <div className="flex gap-3">
                   <div className="w-1.5 h-1.5 rounded-full bg-primary mt-2 shrink-0" />
                   <div>
                     <p className="text-sm font-medium text-foreground">Encryption</p>
-                    <p className="text-sm text-muted-foreground mt-0.5">All data in transit is encrypted using Secure Socket Layer (SSL/TLS) protocols. Sensitive data stored on your mobile device uses secure, hardware-backed native keychains.</p>
+                    <p className="text-sm text-muted-foreground mt-0.5">All data in transit is encrypted using Secure Socket Layer (SSL/TLS) protocols. Identity details such as your BVN or NIN, your date of birth and your card number are encrypted with AES-256 before they are stored, and we do not retain card CVVs at all. Sensitive data stored on your mobile device uses secure, hardware-backed native keychains.</p>
                   </div>
                 </div>
                 <div className="flex gap-3">
                   <div className="w-1.5 h-1.5 rounded-full bg-primary mt-2 shrink-0" />
                   <div>
                     <p className="text-sm font-medium text-foreground">Access Control</p>
-                    <p className="text-sm text-muted-foreground mt-0.5">Our backend infrastructure utilizes strict server-side authentication and Row Level Security (RLS) to ensure your wallet data is restricted solely to you.</p>
+                    <p className="text-sm text-muted-foreground mt-0.5">Every request is authenticated on our servers, and each read or write of wallet, transaction and card data is scoped to the signed-in account and checked against the owner of that record before it is served. Your account is also bound to a single device at a time.</p>
                   </div>
                 </div>
                 <div className="flex gap-3">

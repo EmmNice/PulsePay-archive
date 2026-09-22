@@ -598,6 +598,22 @@ export default function SupportHomeScreen() {
           what happens next. The availability is the reason somebody presses it — "is
           anyone actually there?" — so it is stated on the button rather than discovered
           after tapping. A live dot beside it because the answer is yes, always.
+
+          ## Why "24/7" is a claim this product can keep
+
+          Worth writing down, because nothing in this codebase defines support hours, an
+          on-call rota or a response SLA, and a reader checking the claim against the code
+          will not find one. Confirmed by the owner on 2026-09-22: the cover is deliberately
+          the ASSISTANT, not a night shift. `/support/chat` opens on the assistant, which
+          answers immediately whatever the hour; `wantsHuman` hands over to a person IN
+          PLACE, in the same thread, when one is available. So the escalation order is
+          "a person resolves it, and outside those hours the assistant does" — which means
+          nobody who opens this screen at 3am is left with nothing.
+
+          The consequence to protect: this claim depends on the assistant actually being
+          reachable. `/api/ai/status` is already consulted on the chat screen, so if the
+          assistant is ever disabled or down, THIS is the copy that becomes untrue and the
+          button should say something narrower. Do not let the two drift apart.
         */}
         <TouchableOpacity
           style={[styles.liveChat, { backgroundColor: colors.primaryFill }]}

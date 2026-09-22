@@ -9,8 +9,10 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from "@/components/ui/form";
-import { Eye, EyeOff, CheckCircle2, ArrowRight, Zap, Smartphone, MailCheck, RefreshCw, Lock, Fingerprint, CreditCard, ArrowLeftRight, ShieldCheck } from "lucide-react";
+import { Eye, EyeOff, CheckCircle2, ArrowRight, Zap, Smartphone, MailCheck, RefreshCw, Lock, CreditCard, ArrowLeftRight } from "lucide-react";
 import { Logo } from "@/components/Logo";
+import { TrustBadges } from "@/components/TrustBadges";
+import { BRAND_TAGLINE } from "@/lib/brand";
 import { StepRail } from "@/features/onboarding/StepRail";
 import { motion, AnimatePresence } from "framer-motion";
 import { useToast } from "@/hooks/use-toast";
@@ -51,32 +53,28 @@ interface ChannelState {
   sandboxCode: string | null;
 }
 
-/** Trust badges shown below form on auth pages */
-function TrustBadges() {
-  const badges = [
-    { icon: ShieldCheck, label: "Powered by Licensed Banks" },
-    { icon: Lock, label: "256-bit Encryption" },
-    { icon: Fingerprint, label: "Bank-grade Security" },
-  ];
-  return (
-    <div className="flex items-center justify-center gap-4 flex-wrap mt-6">
-      {badges.map((b) => (
-        <div key={b.label} className="flex items-center gap-1.5 text-muted-foreground">
-          <b.icon className="w-3.5 h-3.5 opacity-60" />
-          <span className="text-xs font-medium">{b.label}</span>
-        </div>
-      ))}
-    </div>
-  );
-}
-
 /** Brand panel for signup with value propositions */
 function SignupBrandPanel() {
+  /*
+   * Every line here is a promise made to somebody who has not signed up yet, so each one
+   * has to match what the product does. Four did not:
+   *
+   *   - "Free Instant Transfers / zero fees to any bank" — only PulsePay-to-PulsePay is
+   *     free. An external transfer charges `outbound_fee_flat_rate`, ₦50 by default
+   *     (`controls.ts`), which `FAQ.tsx` has always said and this panel contradicted.
+   *   - "Shop online globally with naira or dollar cards" — naira cards are Verve, and
+   *     `ngn_card_money_movement_enabled` defaults to false, so a naira card cannot even
+   *     be funded as shipped. The dollar card is the one that works internationally.
+   *   - "Vault Savings / Earn competitive returns on your savings" — the Vault pays no
+   *     interest and returns nothing. It is a lock, not a savings product, and every
+   *     other surface says so ("no interest, no returns, just control").
+   *   - "Join thousands who trust PulsePay" — a headcount nobody counted.
+   */
   const perks = [
-    { icon: ArrowLeftRight, title: "Free Instant Transfers", desc: "Send money to any bank, zero fees" },
-    { icon: CreditCard, title: "Virtual Cards", desc: "Shop online globally with naira or dollar cards" },
+    { icon: ArrowLeftRight, title: "Instant Transfers", desc: "Free between PulsePay wallets, a flat fee to any other bank" },
+    { icon: CreditCard, title: "Virtual Dollar Card", desc: "Shop and pay for subscriptions on international sites" },
     { icon: Zap, title: "Instant Bill Payments", desc: "Airtime, data, electricity in seconds" },
-    { icon: ShieldCheck, title: "Vault Savings", desc: "Earn competitive returns on your savings" },
+    { icon: Lock, title: "Discipline Vault", desc: "Lock money away until you choose to release it" },
   ];
 
   return (
@@ -102,7 +100,8 @@ function SignupBrandPanel() {
             Your money deserves<br />a better home.
           </h2>
           <p className="text-primary-foreground/70 mt-3 text-base leading-relaxed max-w-sm">
-            Join thousands who trust PulsePay for their daily banking needs.
+            One app for transfers, bills, airtime and a dollar card — with your money held
+            at a licensed financial institution.
           </p>
         </motion.div>
 
@@ -129,7 +128,7 @@ function SignupBrandPanel() {
 
       <div className="relative z-10">
         <p className="text-xs text-primary-foreground/40">
-          Smart Payments. Seamless Life.
+          {BRAND_TAGLINE}
         </p>
       </div>
     </div>

@@ -182,7 +182,7 @@ export default function Home() {
   ];
 
   const faqs = [
-    { q: "Is PulsePay safe?", a: "Yes. PulsePay uses 256-bit AES encryption, PIN protection, OTP verification and real-time fraud monitoring. Your funds are secured to bank-grade standards." },
+    { q: "Is PulsePay safe?", a: "Yes. Your identity details and card number are encrypted before they are stored, every payment needs your transfer PIN, and each transaction is screened for fraud as it happens. The money itself is held with a licensed financial institution." },
     { q: "How do I add money to my wallet?", a: "After signing up you'll get a unique virtual bank account number. Transfer from any Nigerian bank to that account and funds reflect instantly." },
     { q: "Are there charges for transfers?", a: "Internal transfers between PulsePay wallets are free. External transfers to other banks may attract a small flat fee, clearly shown before you confirm." },
     { q: "How does the virtual dollar card work?", a: "You create a USD card from the Cards section. Fund it in Naira and it converts automatically. Use the card details to pay on any website that accepts Mastercard or Visa." },
@@ -407,7 +407,7 @@ export default function Home() {
                 { value: 256, suffix: "-bit", label: "AES encryption", icon: ShieldCheck },
                 { value: 4, suffix: " networks", label: "MTN, Glo, Airtel, T2", icon: Smartphone },
                 { value: 24, suffix: "/7", label: "Support & delivery", icon: Clock },
-                { value: 100, suffix: "%", label: "Digital & secure", icon: TrendingUp },
+                { value: 100, suffix: "%", label: "Digital — no branch visit", icon: TrendingUp },
               ].map(({ value, suffix, label, icon: Icon }) => (
                 <div key={label} className="space-y-1">
                   <Icon className="w-5 h-5 text-primary mx-auto mb-2 opacity-70" />
@@ -430,7 +430,7 @@ export default function Home() {
                 Payments built for<br className="hidden sm:block" /> modern Nigerians.
               </h2>
               <p className="text-lg text-muted-foreground leading-relaxed">
-                From instant transfers to easy airtime, data, and utility bills — PulsePay keeps you connected seamlessly.
+                Transfers, airtime, data, electricity and cable TV — all in one app, and all done in seconds.
               </p>
             </div>
 
@@ -497,17 +497,17 @@ export default function Home() {
               <motion.div initial={{ opacity: 0, x: -24 }} whileInView={{ opacity: 1, x: 0 }} viewport={{ once: true }} transition={{ duration: 0.6 }}>
                 <p className="text-xs font-bold text-primary uppercase tracking-widest mb-4">Your security is our priority</p>
                 <h2 className="text-3xl sm:text-4xl lg:text-5xl font-display font-extrabold tracking-tight mb-6 text-white">
-                  Trusted by thousands.<br />Protected by design.
+                  Protected by design.<br />At every layer.
                 </h2>
                 <p className="text-white/60 text-lg leading-relaxed mb-10">
                   Every naira you hold with PulsePay is protected by multiple layers of security — from the moment you log in to the moment money leaves your wallet.
                 </p>
                 <div className="space-y-5">
                   {[
-                    { icon: Lock, title: "256-bit AES Encryption", desc: "All data — in transit and at rest — is fully encrypted." },
-                    { icon: ShieldCheck, title: "PIN + OTP Protection", desc: "Every transaction requires PIN verification and optional 2FA." },
-                    { icon: Clock, title: "Real-time Fraud Detection", desc: "Unusual activity triggers instant alerts and automatic blocks." },
-                    { icon: CreditCard, title: "Card Masking (PCI DSS)", desc: "Your full card number is never stored or displayed anywhere." },
+                    { icon: Lock, title: "AES-256 encryption", desc: "Your identity details and card number are encrypted before they are stored, and every connection runs over TLS." },
+                    { icon: ShieldCheck, title: "A PIN on every payment", desc: "Nothing leaves your wallet without your transfer PIN — and it is checked on our servers, never on your phone." },
+                    { icon: Clock, title: "Real-time fraud screening", desc: "Every transaction is scored as it happens. A risky one is refused outright, and a card can be frozen automatically." },
+                    { icon: CreditCard, title: "Your CVV is never kept", desc: "We hold your card number encrypted and store no CVV at all. Showing either one needs your PIN first." },
                   ].map(({ icon: Icon, title, desc }) => (
                     <div key={title} className="flex items-start gap-4">
                       <div className="w-10 h-10 rounded-xl bg-white/10 flex items-center justify-center shrink-0">
@@ -524,19 +524,29 @@ export default function Home() {
 
               <motion.div initial={{ opacity: 0, x: 24 }} whileInView={{ opacity: 1, x: 0 }} viewport={{ once: true }} transition={{ duration: 0.6, delay: 0.1 }}>
                 <div className="bg-white/5 border border-white/10 rounded-2xl p-8 space-y-5">
-                  <p className="text-sm font-bold text-white/70 uppercase tracking-widest">Security status</p>
+                  {/*
+                    A list of what every account gets, NOT a status readout.
+
+                    This panel used to render five rows reading "Active", "Enabled", "Running",
+                    "Live" and "Verified" against a hardcoded `ok: true`, which made it look like
+                    live telemetry about the reader's own account — on the page a visitor sees
+                    before they even have one. The `ok: false` styling could never render, so the
+                    red branch was dead code kept for the appearance of being conditional.
+                  */}
+                  <p className="text-sm font-bold text-white/70 uppercase tracking-widest">On every PulsePay account</p>
                   {[
-                    { label: "Account Encryption", status: "Active", ok: true },
-                    { label: "Transfer PIN", status: "Enabled", ok: true },
-                    { label: "Session Protection", status: "Running", ok: true },
-                    { label: "Fraud Monitor", status: "Live", ok: true },
-                    { label: "Device Binding", status: "Verified", ok: true },
-                  ].map(({ label, status, ok }) => (
-                    <div key={label} className="flex items-center justify-between py-3 border-b border-white/5 last:border-0">
-                      <span className="text-sm text-white/70">{label}</span>
-                      <span className={`text-xs font-bold px-3 py-1 rounded-full ${ok ? "bg-success/15 text-success" : "bg-destructive/15 text-destructive"}`}>
-                        {ok ? "● " : "\u00D7 "}{status}
+                    { label: "Identity details encrypted", detail: "AES-256" },
+                    { label: "Transfer PIN on every debit", detail: "Server-checked" },
+                    { label: "Sessions end when left idle", detail: "Automatic" },
+                    { label: "Fraud screening per transaction", detail: "Real time" },
+                    { label: "One account, one device", detail: "Required" },
+                  ].map(({ label, detail }) => (
+                    <div key={label} className="flex items-center justify-between gap-4 py-3 border-b border-white/5 last:border-0">
+                      <span className="flex items-center gap-2.5 text-sm text-white/70">
+                        <CheckCircle2 className="w-4 h-4 text-success shrink-0" />
+                        {label}
                       </span>
+                      <span className="text-xs font-bold text-white/40 shrink-0">{detail}</span>
                     </div>
                   ))}
                 </div>
@@ -560,8 +570,8 @@ export default function Home() {
             <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-5">
               {[
                 { icon: Zap, title: "Instant by default", desc: "Send money and pay bills in seconds. Funds land immediately, any time of day." },
-                { icon: ShieldCheck, title: "Secure by design", desc: "256-bit AES encryption, PIN and OTP protection, and real-time fraud monitoring on every transaction." },
-                { icon: CreditCard, title: "Cards for the whole internet", desc: "Create USD and NGN virtual cards to shop and pay for subscriptions online — without exposing your bank details." },
+                { icon: ShieldCheck, title: "Secure by design", desc: "A transfer PIN on every payment, encrypted identity details, and fraud screening on every transaction." },
+                { icon: CreditCard, title: "Cards for the whole internet", desc: "Create a USD virtual card to shop and pay for subscriptions online — without exposing your bank details." },
                 { icon: PiggyBank, title: "Discipline Vault", desc: "Lock funds away to stop impulse spending, and release them only when you're ready." },
                 { icon: Globe, title: "Pay anyone, anywhere", desc: "Transfer to any Nigerian bank, buy airtime and data, and settle bills across all major networks." },
                 { icon: Clock, title: "Always on", desc: "24/7 access and support. Your money works on your schedule, not banking hours." },
@@ -757,7 +767,8 @@ export default function Home() {
                   Take control of your money today.
                 </h2>
                 <p className="text-white/75 text-lg mb-9 leading-relaxed">
-                  Join Nigerians already building a smarter, faster, and more secure financial future with PulsePay.
+                  Transfers, bills, airtime, a dollar card and a vault that holds the line — in one
+                  Nigerian app, on your phone.
                 </p>
                 <Link href="/signup">
                   <Button size="lg" className="rounded-full text-base h-14 px-10 bg-white text-primary hover:bg-white/90 font-bold shadow-xl" data-testid="button-cta-getstarted">
@@ -765,7 +776,16 @@ export default function Home() {
                     <ArrowRight className="ml-2 w-5 h-5" />
                   </Button>
                 </Link>
-                <p className="text-white/50 text-xs mt-5">No monthly fees. No minimum balance. Sign up in 60 seconds.</p>
+                {/*
+                  This said "No monthly fees", which the dollar card contradicts: a USD card
+                  charges `DEFAULT_CARD_MAINTENANCE_FEE_USD` ($2) every month out of the card's
+                  own balance (`cards/fees.ts`). Card creation already discloses it properly on
+                  both platforms — web `VirtualCards.tsx` warns it "starts a recurring monthly
+                  charge", mobile `create-card.tsx` renders a "Monthly maintenance" row — so the
+                  landing page was the one surface telling a customer the opposite.
+                  The wallet itself genuinely has no maintenance fee and no minimum balance.
+                */}
+                <p className="text-white/50 text-xs mt-5">No account maintenance fee, no minimum balance. The dollar card's monthly fee is shown before you create it.</p>
               </div>
             </div>
           </div>

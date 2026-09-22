@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/button";
 import { MarketingPage, MarketingHeader } from "@/components/MarketingChrome";
 
 const FAQS = [
-  { q: "Is PulsePay safe?", a: "Yes. PulsePay uses 256-bit AES encryption, PIN protection, OTP verification and real-time fraud monitoring. Your funds are secured to bank-grade standards." },
+  { q: "Is PulsePay safe?", a: "Yes. Your identity details and card number are encrypted before they are stored, every payment needs your transfer PIN, and each transaction is screened for fraud as it happens. The money itself is held with a licensed financial institution." },
   { q: "How do I add money to my wallet?", a: "After signing up you'll get a unique virtual bank account number. Transfer from any Nigerian bank to that account and funds reflect instantly." },
   { q: "Are there charges for transfers?", a: "Internal transfers between PulsePay wallets are free. External transfers to other banks may attract a small flat fee, clearly shown before you confirm." },
   { q: "How does the virtual dollar card work?", a: "You create a USD card from the Cards section. Fund it in Naira and it converts automatically. Use the card details to pay on any website that accepts Mastercard or Visa." },

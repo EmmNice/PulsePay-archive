@@ -30,7 +30,15 @@ import { logSecurityEvent, getClientIp } from "./securityTelemetry";
 // Re-exported from ./limits rather than redeclared: this file used to carry its
 // own copy of the 20_000 figure, a fifth independent definition of the same rule.
 export { CBN_REACTIVATION_DAILY_LIMIT } from "./limits";
-export const CBN_REACTIVATION_HOURS = 24;
+/*
+ * Also re-exported rather than declared, for the same reason as the limit beside it: both
+ * clients state "for 24 hours" in their own reactivation copy, so the figure had three
+ * definitions across the workspace. One now, in `lib/nigeria/src/regulation.ts`.
+ */
+export { CBN_REACTIVATION_HOURS } from "@workspace/nigeria";
+// Imported as well as re-exported: line ~216 uses it to compute the window expiry, and a
+// bare `export ... from` creates no local binding.
+import { CBN_REACTIVATION_HOURS } from "@workspace/nigeria";
 const OTP_EXPIRY_MINUTES = 5;
 const MAX_OTP_ATTEMPTS = 5; // burn the OTP after this many wrong guesses (brute-force protection)
 
