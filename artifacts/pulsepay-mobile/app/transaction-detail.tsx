@@ -185,7 +185,30 @@ function TransactionDetailScreen() {
    * numbers that now reach the row are the ones a customer must be able to read in full (phone,
    * meter, smartcard) and the account number, which has its own row and its own masking above.
    */
-  const billFields = parsedBillFields(sanitizeCustomerNote(tx.displayTitle ?? tx.note), {
+  /*
+   * `tx.note`, NOT `tx.displayTitle` — and this was a real bug, reported as "airtime no phone
+   * number yet" after the rest of this worked.
+   *
+   * The route writes `Airtime top-up (MTN) for 08012345678`. The server also derives a tidied
+   * `displayTitle` from it with `sanitizeProductTitle`, which re-spaces the product name:
+   *
+   *     note          Airtime top-up (MTN) for 08012345678     → parses
+   *     displayTitle  Airtime Top Up (MTN) for 08012345678     → does NOT parse
+   *
+   * `top-up` became `Top Up`. The phone number is still in the string; the `AIRTIME` pattern simply
+   * stopped matching the words in front of it, so the whole note fell through to "not a bill" and
+   * the screen showed nothing. (The pattern now also accepts the spaced form — see `receiptFields.ts`
+   * — but reading the right field is the actual fix.)
+   *
+   * `displayTitle` is the row's TITLE and is deliberately lossy: `counterparty.ts` says where it is
+   * built that it "is lossy by design (it deletes the identifier clause), so writing it over `note`
+   * would destroy information the reference/identifier fields do not carry". The identifier fields
+   * are precisely what this parser produces, so it must read `note`, the audit text.
+   *
+   * The full receipt was right all along because `receiptFromTransaction` passes `tx.note` — which
+   * is exactly why the receipt showed the number and this screen did not.
+   */
+  const billFields = parsedBillFields(sanitizeCustomerNote(tx.note), {
     meterToken: tx.meterToken,
   });
   const publicGatewayRef = customerGatewayReference(tx.gatewayTransactionReference);

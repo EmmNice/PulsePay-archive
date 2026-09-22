@@ -80,7 +80,17 @@ function networkLabel(raw: string): string {
 /** Trailing `for <something>` — the phone number on airtime and data notes. */
 const FOR_TAIL = /\bfor\s+(.+?)\s*$/i;
 
-const AIRTIME = /^airtime\s+top-?up\s*\(([^)]+)\)/i;
+/**
+ * `Airtime top-up (MTN) for 08012345678`.
+ *
+ * The separator is `[-\s]?` rather than `-?` so `top-up`, `topup` AND `top up` all match. The
+ * spaced form is not hypothetical: the server's own `sanitizeProductTitle` re-spaces the note into
+ * `Airtime Top Up (MTN) for …`, and when a caller passed that tidied string instead of the raw note
+ * the pattern silently stopped matching and the receipt lost the phone number entirely. The caller
+ * was fixed, and so was this — a formatting difference in the words should not decide whether the
+ * customer is told which line was credited.
+ */
+const AIRTIME = /^airtime\s+top[-\s]?up\s*\(([^)]+)\)/i;
 const DATA = /^data\s+bundle\s*\(\s*([^)]*)\)/i;
 /**
  * `Electricity Bill (IKEDC) for Meter: 04123456789`, and the older shape that has a token welded
