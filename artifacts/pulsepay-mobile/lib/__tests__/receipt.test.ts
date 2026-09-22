@@ -13,7 +13,7 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { RECEIPT_TAGLINE } from "../receipt";
+import { RECEIPT_PLATFORM_LINE, RECEIPT_PLATFORM_NOTE } from "../receipt";
 
 import {
   buildReceiptHtml,
@@ -275,48 +275,98 @@ describe("the document is self-contained", () => {
 
 
 /**
- * The receipt footer: one constant, both surfaces, and the functional line kept.
+ * The receipt footer: shared constants, every surface, and a claim PulsePay can actually make.
  * ─────────────────────────────────────────────────────────────────────────────
- * The footer used to read "Computer-generated receipt. No signature is required. / PulsePay,
- * operated by ENICE Group · pulsepay.com.ng" and was replaced at the owner's request with a
- * positioning line carrying a regulatory claim.
+ * This footer has now been through three states, and each change was a narrowing.
  *
- * Two properties are worth pinning. First, ONE constant: the string appears on the in-app receipt
- * card and on the shareable HTML/PDF receipt, and two hand-typed copies of a sentence containing
- * "NDIC insured" is two chances for one of them to drift. Second, the no-signature note survives —
- * a customer presenting a receipt to a landlord or an embassy is proving a payment, and that
- * sentence is what stops the absence of a wet signature being read as a defect.
+ *   1. "Computer-generated receipt. No signature is required. / PulsePay, operated by ENICE Group"
+ *   2. A positioning line carrying "NDIC insured" — a regulated claim, removed on instruction,
+ *      because deposit insurance belongs to the licensed institution and not to us.
+ *   3. This: PulsePay as the DIGITAL PAYMENT LAYER, with the regulated part attributed to licensed
+ *      partners. State 2 still said PulsePay makes everyday "banking" fast, which was the last
+ *      remaining overstatement in it — a startup building payment interfaces on someone else's
+ *      licence does not do the customer's banking.
+ *
+ * Two properties are pinned throughout. FIRST, shared constants: this text appears on the on-screen
+ * document, in the shared image and on the exported PDF, and hand-typed copies of a sentence that
+ * once contained "NDIC insured" is one copy per chance to drift. SECOND, the two absences — no
+ * scheme named, no provider named — because both are the kind of claim a customer relies on and
+ * neither is ours to make.
  */
 describe('the receipt footer', () => {
   const read = (rel: string) =>
     readFileSync(join(__dirname, '..', '..', rel), 'utf8');
 
-  it('is defined once and exported', () => {
-    expect(RECEIPT_TAGLINE).toContain('Instant payments.');
+  it('describes PulsePay as the payment layer, not as a bank', () => {
     /*
-     * Reverted to the original wording on the owner's instruction, with "NDIC insured" removed:
-     * "take it back to the first state but now remove the NDIC insured and keep the rest".
+     * The substance of the change, and the reason it is an accuracy fix rather than a rewrite.
      *
-     * Dropping it is also the safer end of a regulated claim — deposit insurance belongs to the
-     * licensed institution, not to PulsePay, and a receipt is exactly where a customer reads such a
-     * line as a promise about their own money. Naming no scheme makes no claim to correct later.
+     * The line used to read "PulsePay makes everyday BANKING fast, effortless, and dependable", and
+     * PulsePay does not do banking: it builds the payment layer, and the licensed institution holds
+     * the money. On a receipt — the one artifact a customer files as evidence and hands to a landlord
+     * or an employer — that is the same class of overstatement as the "NDIC insured" claim removed
+     * from this very constant, because it invites a reader to assume a bank's protections attach to
+     * us.
      */
-    expect(RECEIPT_TAGLINE).toContain('Powered by a licensed financial institution.');
-    expect(RECEIPT_TAGLINE, 'NDIC must not be claimed on a receipt').not.toContain('NDIC');
-    expect(RECEIPT_TAGLINE, 'and the provider is not named to customers here').not.toContain('9PSB');
+    expect(RECEIPT_PLATFORM_LINE).toBe('PulsePay • Digital Payment Layer');
+    expect(RECEIPT_PLATFORM_NOTE).toContain('payment interfaces and transaction infrastructure');
+    expect(RECEIPT_PLATFORM_NOTE, 'PulsePay must not describe itself as doing banking').not.toMatch(
+      /everyday banking/i,
+    );
   });
 
-  it('is used by the in-app receipt card, not retyped there', () => {
+  it('attributes the regulated part to the partners, naming neither scheme nor provider', () => {
+    /*
+     * The two absences are the ones the old line was already careful about, and they carry over
+     * unchanged because the reasoning has not changed:
+     *
+     *  · No NDIC. Deposit insurance belongs to the licensed institution, not to PulsePay, and a
+     *    receipt is exactly where a customer reads such a line as a promise about their own money.
+     *    Naming no scheme makes no claim to correct later.
+     *  · No provider name. 9PSB does not appear in customer-facing copy.
+     */
+    expect(RECEIPT_PLATFORM_NOTE).toContain('Powered by licensed banking partners.');
+    expect(RECEIPT_PLATFORM_NOTE, 'NDIC must not be claimed on a receipt').not.toContain('NDIC');
+    expect(RECEIPT_PLATFORM_NOTE, 'the provider is not named to customers here').not.toContain('9PSB');
+  });
+
+  it('is used by the on-screen document, not retyped there', () => {
     const card = read('components/FullReceipt.tsx');
-    expect(card).toContain('{RECEIPT_TAGLINE}');
-    // The literal must not be duplicated — that is the drift this constant prevents.
-    expect(card).not.toContain('Instant payments.');
+    expect(card).toContain('{RECEIPT_PLATFORM_LINE}');
+    expect(card).toContain('{RECEIPT_PLATFORM_NOTE}');
+    // The literals must not be duplicated — that is the drift these constants prevent.
+    expect(card).not.toContain('Digital Payment Layer');
+    expect(card).not.toContain('payment interfaces and transaction infrastructure');
   });
 
   it('is used by the shareable HTML receipt, and escaped', () => {
     const html = read('lib/receipt.ts');
     // Escaped like every other interpolation in that template: it is rendered into HTML.
-    expect(html).toContain('escapeHtml(RECEIPT_TAGLINE)');
+    expect(html).toContain('escapeHtml(RECEIPT_PLATFORM_LINE)');
+    expect(html).toContain('escapeHtml(RECEIPT_PLATFORM_NOTE)');
+  });
+
+  it('sets the two parts differently, and rules them off from the transaction', () => {
+    /*
+     * 12px semi-bold over 11px at 1.4, with a divider and 12px above it. Asserted in both renderers
+     * because the whole point of two constants is that the screen, the shared image and the PDF
+     * produce one document — and a footer that is a heading on one surface and a grey run-on
+     * paragraph on another is exactly the divergence this file exists to prevent.
+     *
+     * Colours are deliberately NOT the #374151 / #6B7280 that were specified: both renderers take
+     * every tone from their own named palette, where `muted` is #697180 — a rounding error from
+     * #6B7280 — and `ink` is darker than #374151, so the hierarchy is preserved and strengthened.
+     */
+    const html = read('lib/receipt.ts');
+    expect(html).toMatch(/\.platform \{[^}]*border-top: 1px solid/);
+    expect(html).toMatch(/\.platform \{[^}]*padding-top: 12px/);
+    expect(html).toMatch(/\.platform-name \{[^}]*font-size: 12px; font-weight: 600/);
+    expect(html).toMatch(/\.platform-note \{[^}]*font-size: 11px; line-height: 1\.4/);
+
+    const card = read('components/FullReceipt.tsx');
+    expect(card).toMatch(/platformName: \{[^}]*fontSize: 12/);
+    expect(card).toMatch(/platformNote: \{[^}]*fontSize: 11/);
+    expect(card).toMatch(/platform: \{[^}]*borderTopWidth/);
   });
 
   it('drops the old operator footer', () => {

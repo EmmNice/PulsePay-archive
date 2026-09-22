@@ -94,8 +94,27 @@ const THIRD_PARTY_EUPHEMISMS = [
   "Sandbox:",
 ];
 
-/** Disclosure belongs here, so these files are exempt from the phrase sweep. */
-const DISCLOSURE_FILES = ["Terms.tsx", "Privacy.tsx", "Services.tsx"];
+/**
+ * Disclosure belongs here, so these files are exempt from the phrase sweep.
+ *
+ * `brand.ts` joins the list for the receipt footer's closing sentence, "Powered by licensed banking
+ * partners." That is a DISCLOSURE — an imprint stating who holds the licence — and not the thing this
+ * sweep exists to stop.
+ *
+ * The distinction is the whole point of the rule, so it is worth stating precisely. What was banned
+ * was handing the customer off inside their own transaction: "Submit to our banking partner", "Our
+ * banking partner is reviewing your documents", "Our banking partner still needs: …". Each of those
+ * tells somebody dealing with PulsePay that their documents and their wait belong to a stranger.
+ *
+ * A line at the foot of a receipt saying who is licensed does the opposite: it is the same class of
+ * statement as the regulatory footer already exempted on `Services.tsx`, and on a receipt it is the
+ * honest correction to a line that used to claim PulsePay makes the customer's "banking" fast.
+ *
+ * Exempting a whole file is broader than exempting a sentence, so the narrowing lives in
+ * "the receipt imprint discloses without handing the customer off" below: it asserts the footer keeps
+ * the imprint FORM and carries none of the handoff constructions.
+ */
+const DISCLOSURE_FILES = ["Terms.tsx", "Privacy.tsx", "Services.tsx", "brand.ts"];
 
 /**
  * Screens only an administrator can reach, where naming the provider is REQUIRED.
@@ -222,6 +241,55 @@ describe.each(TREES)("$app: $root", ({ root }) => {
       expect(offenders.map((f) => f.slice(f.indexOf("artifacts")))).toEqual([]);
     },
   );
+});
+
+describe("the receipt imprint discloses without handing the customer off", () => {
+  /*
+   * The narrowing that keeps `brand.ts`'s exemption honest.
+   *
+   * Exempting the file is broader than exempting the sentence, so these assertions do the work the
+   * phrase sweep would otherwise do there: the footer may say who holds the licence, and may not
+   * start telling the customer their transaction belongs to somebody else.
+   */
+  const brand = readFileSync(join(WEB_SRC, "lib", "brand.ts"), "utf8");
+  const note = /RECEIPT_PLATFORM_NOTE\s*=\s*\n?\s*"([^"]+)"/.exec(brand)?.[1] ?? "";
+
+  it("finds the constant, so this is not a vacuous sweep", () => {
+    expect(note.length).toBeGreaterThan(40);
+  });
+
+  it("states who is licensed, in the imprint form", () => {
+    // "Powered by X" attributes the licence. "Submit to X" delegates the customer.
+    expect(note).toMatch(/powered by/i);
+  });
+
+  it("speaks as PulsePay about the work PulsePay does", () => {
+    expect(note).toMatch(/\bwe build\b/i);
+  });
+
+  it("carries no handoff construction", () => {
+    /*
+     * The actual defect this sweep was written for, quoted from the copy it replaced: sentences that
+     * put the customer's documents, wait or decision in a third party's hands.
+     */
+    for (const handoff of [
+      "our banking partner",
+      "your banking partner",
+      "submit to",
+      "is reviewing",
+      "still needs",
+      "on behalf of",
+    ]) {
+      expect(note.toLowerCase(), handoff).not.toContain(handoff);
+    }
+  });
+
+  it("names no provider and no insurance scheme", () => {
+    // The two claims that are not ours to make, and the receipt is where they would be relied on.
+    for (const forbidden of [...VENDORS, "NDIC"]) {
+      expect(note, forbidden).not.toMatch(new RegExp(`\\b${forbidden}\\b`, "i"));
+    }
+  });
 });
 
 describe("customer-facing KYC copy speaks as PulsePay", () => {
