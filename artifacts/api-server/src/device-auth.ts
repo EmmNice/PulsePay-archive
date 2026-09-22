@@ -39,6 +39,56 @@ export { CBN_REACTIVATION_HOURS } from "@workspace/nigeria";
 // Imported as well as re-exported: line ~216 uses it to compute the window expiry, and a
 // bare `export ... from` creates no local binding.
 import { CBN_REACTIVATION_HOURS } from "@workspace/nigeria";
+
+/**
+ * Does this look like a device id one of our clients actually produces?
+ *
+ * ## The incident this exists to prevent repeating
+ *
+ * A customer could not withdraw from their card. Every signed money route answered "We could not
+ * verify this device", and it had been failing for six days. The cause:
+ *
+ *     bound_device_id              = 'kiro-diagnostic-1'
+ *     req_signing_secret_device_id = 'kiro-diagnostic-1'
+ *     active_sessions.device_info  = 'KiroDiagnostic/1.0'
+ *
+ * A diagnostic login had been run against production with a hand-written device id. Binding accepted
+ * the string unquestioned, so it OVERWROTE a real customer's binding, ISSUED the request-signing
+ * secret to a device that does not exist, and killed their sessions. From then on the real handset
+ * failed `verifySignedRequest`'s device check on every transfer, card funding and card withdrawal.
+ *
+ * It was also self-concealing. The only remedy the app offers is "sign out and sign in again" — and
+ * because the binding still pointed at the phantom, a login from the real phone would have been read
+ * as a NEW DEVICE taking over: email step-up plus the 24-hour ₦20,000 CBN ceiling. The advice made
+ * it worse.
+ *
+ * The trigger was a bad diagnostic, but the defect is here: `deviceId` arrives from a request body
+ * and this module wrote it to two columns and derived a credential from it without ever asking
+ * whether it could be real.
+ *
+ * ## The shapes, taken from the clients rather than guessed
+ *
+ *   · `[0-9a-f]{64}`  — mobile, hardware-anchored: `sha256("pulsepay-device-v1|<os>|<ssaid/idfv>")`
+ *     (`pulsepay-mobile/lib/api.ts`).
+ *   · a UUID          — web, `crypto.randomUUID()` (`pulsepay-web/src/pages/Login.tsx`).
+ *   · `[0-9a-z]{12,40}` with NO separators — the base36 fallback both clients keep for when the
+ *     hardware id or `crypto` is unavailable: `Date.now().toString(36) + Math.random().toString(36)…`.
+ *
+ * Every device id in production matches one of these. `kiro-diagnostic-1` matches none — it carries
+ * hyphens outside UUID positions, which no client can emit.
+ *
+ * Deliberately permissive inside those three shapes. Refusing a legitimate device id would be far
+ * worse than accepting a synthetic one: the cost of a false reject is a customer who cannot bind a
+ * real phone. So the bounds are generous and the check is structural, not a denylist of names.
+ */
+export function isPlausibleDeviceId(value: unknown): value is string {
+  if (typeof value !== "string") return false;
+  const id = value.trim();
+  if (/^[0-9a-f]{64}$/i.test(id)) return true;
+  if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) return true;
+  if (/^[0-9a-z]{12,40}$/i.test(id)) return true;
+  return false;
+}
 const OTP_EXPIRY_MINUTES = 5;
 const MAX_OTP_ATTEMPTS = 5; // burn the OTP after this many wrong guesses (brute-force protection)
 
@@ -167,6 +217,32 @@ export async function completeReactivation(
    */
   cbnCeiling: boolean,
 ): Promise<ReactivationResult> {
+  /*
+   * Checked BEFORE the OTP is even looked at — see `isPlausibleDeviceId`.
+   *
+   * This is the second of the two paths that writes `bound_device_id`, and it is the more dangerous
+   * one: it rebinds the account AND clears the CBN ceiling AND deletes every existing session. A
+   * device id no client could have produced must not reach any of that.
+   *
+   * Refused rather than treated as a wrong OTP, and the distinction matters: the code the customer
+   * typed may be perfectly correct, so burning an attempt against it would punish them for a caller
+   * bug. Nothing is consumed and nothing is changed.
+   */
+  if (!isPlausibleDeviceId(deviceId)) {
+    console.error(
+      `[DeviceAuth] refused a reactivation carrying an implausible device id for user ${userId}. ` +
+        `The OTP was not consumed and no binding, ceiling or session was changed.`,
+    );
+    logSecurityEvent("suspicious_device_binding", {
+      userId,
+      details:
+        `Refused a reactivation with an implausible device id (length ${String(deviceId ?? "").length}) — ` +
+        `OTP untouched, binding and sessions left intact`,
+      severity: "medium",
+    }).catch(() => {});
+    return { success: false as const };
+  }
+
   // Whole verify-and-rebind runs in ONE transaction with the user row locked
   // (FOR UPDATE), so concurrent OTP submissions cannot race the attempt counter.
   return await db.transaction(async (tx) => {
@@ -282,6 +358,45 @@ export async function bindDeviceAndKillOtherSessions(
   deviceId: string,
   currentSid: string,
 ): Promise<{ signingSecret: string | null }> {
+  /*
+   * Refuse to bind something no client could have sent — see `isPlausibleDeviceId`.
+   *
+   * This returns exactly as if no device id had been supplied, which is a path the callers already
+   * handle: their `if (deviceId)` guard skips binding entirely, the login still succeeds, and the
+   * account simply keeps whatever binding it had. That is the property that was missing. An
+   * implausible id must not be able to
+   *
+   *   · overwrite a real customer's `bound_device_id`,
+   *   · have the request-signing secret issued to it, or
+   *   · evict the sessions of the device that is legitimately bound —
+   *
+   * which is precisely the damage `kiro-diagnostic-1` did, in that order, to a live account.
+   *
+   * Refusing rather than sanitising: there is no correct repair for a device id we cannot recognise,
+   * and guessing one would put a made-up value in the column just the same.
+   */
+  if (!isPlausibleDeviceId(deviceId)) {
+    console.error(
+      `[DeviceAuth] refused to bind an implausible device id for user ${userId}. Nothing was ` +
+        `changed: the existing binding, signing secret and sessions are intact. This is what a ` +
+        `hand-written or test device id looks like — see isPlausibleDeviceId for the shapes real ` +
+        `clients send.`,
+    );
+    logSecurityEvent("suspicious_device_binding", {
+      userId,
+      /*
+       * Length and shape only. The value itself is a stable per-device identifier, so writing it
+       * into an event row that the admin panel renders would put a tracking id on a screen for no
+       * diagnostic gain — the shape is what tells an operator "this came from a script".
+       */
+      details:
+        `Refused to bind an implausible device id (length ${String(deviceId ?? "").length}) — ` +
+        `binding, signing secret and sessions left untouched`,
+      severity: "medium",
+    }).catch(() => {});
+    return { signingSecret: null };
+  }
+
   await db.execute(sql`UPDATE users SET bound_device_id = ${deviceId} WHERE id = ${userId}`);
 
   try {
