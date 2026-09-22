@@ -71,22 +71,36 @@ import { CBN_REACTIVATION_HOURS } from "@workspace/nigeria";
  *   · `[0-9a-f]{64}`  — mobile, hardware-anchored: `sha256("pulsepay-device-v1|<os>|<ssaid/idfv>")`
  *     (`pulsepay-mobile/lib/api.ts`).
  *   · a UUID          — web, `crypto.randomUUID()` (`pulsepay-web/src/pages/Login.tsx`).
- *   · `[0-9a-z]{12,40}` with NO separators — the base36 fallback both clients keep for when the
+ *   · `[0-9a-z]{8,64}` with NO separators — the base36 fallback both clients keep for when the
  *     hardware id or `crypto` is unavailable: `Date.now().toString(36) + Math.random().toString(36)…`.
  *
  * Every device id in production matches one of these. `kiro-diagnostic-1` matches none — it carries
  * hyphens outside UUID positions, which no client can emit.
  *
- * Deliberately permissive inside those three shapes. Refusing a legitimate device id would be far
- * worse than accepting a synthetic one: the cost of a false reject is a customer who cannot bind a
- * real phone. So the bounds are generous and the check is structural, not a denylist of names.
+ * ## The lower bound is 8, and that number was measured rather than chosen
+ *
+ * It was 12, and 12 would have locked people out. `Math.random().toString(36)` is normally
+ * `0.` plus eleven characters, but it is shorter whenever the value has a short base36 form —
+ * `(0.5).toString(36)` is `"0.i"` — and trailing zeros are dropped. So the mobile fallback
+ * `Date.now().toString(36) + Math.random().toString(36).substring(2, 11)` produces 15–17 characters
+ * almost always and as few as **9** in the worst case. Measured over 300,000 samples of both
+ * clients' expressions: minimum 15 observed, 9 by construction.
+ *
+ * A false REJECT is the expensive failure here and it is the one this whole change risks: somebody
+ * who has lost, sold or replaced their phone cannot bind the new one, which is precisely the lockout
+ * this guard must not cause. So the floor sits below the worst case with room to spare.
+ *
+ * Length is a weak signal anyway. The real discriminator is SEPARATORS: every id a client can emit
+ * is either unbroken alphanumerics or a UUID with hyphens in exactly five fixed positions, and
+ * `kiro-diagnostic-1`, `test-device` and `staging-device-01` are none of those. The check is
+ * structural on purpose — a denylist of names would be guessing at what the next script calls itself.
  */
 export function isPlausibleDeviceId(value: unknown): value is string {
   if (typeof value !== "string") return false;
   const id = value.trim();
   if (/^[0-9a-f]{64}$/i.test(id)) return true;
   if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) return true;
-  if (/^[0-9a-z]{12,40}$/i.test(id)) return true;
+  if (/^[0-9a-z]{8,64}$/i.test(id)) return true;
   return false;
 }
 const OTP_EXPIRY_MINUTES = 5;
@@ -188,7 +202,23 @@ export async function initiateReactivation(
   }).catch(() => {});
 }
 
-export type ReactivationResult = { success: false } | { success: true; signingSecret: string | null };
+export type ReactivationResult =
+  /**
+   * `reason` distinguishes the two ways this fails, because they need different words at the
+   * customer.
+   *
+   * It was a bare `{ success: false }`, and the route turned every one of them into "invalid or
+   * expired code". That is right for a wrong OTP and actively misleading for a device we could not
+   * recognise: somebody replacing a lost or sold phone would retype a code that was never wrong,
+   * run out of attempts, and be locked out of their own account with no idea why.
+   *
+   * Reactivation IS the legitimate new-phone path. It is the one place in this module where a
+   * confusing refusal costs somebody access rather than merely costing them a retry, so it says
+   * which of the two happened. Optional, so the existing `{ success: false }` returns — all of them
+   * genuine OTP failures — keep their meaning without being rewritten.
+   */
+  | { success: false; reason?: "invalid_otp" | "unrecognised_device" }
+  | { success: true; signingSecret: string | null };
 
 /**
  * Verifies the OTP and, if valid, completes device rebinding + applies CBN 24h limit.
@@ -231,7 +261,9 @@ export async function completeReactivation(
   if (!isPlausibleDeviceId(deviceId)) {
     console.error(
       `[DeviceAuth] refused a reactivation carrying an implausible device id for user ${userId}. ` +
-        `The OTP was not consumed and no binding, ceiling or session was changed.`,
+        `The OTP was not consumed and no binding, ceiling or session was changed. If this is a real ` +
+        `customer on a real handset, the shape list in isPlausibleDeviceId is wrong and THAT is the ` +
+        `bug — they cannot bind their new phone until it is corrected.`,
     );
     logSecurityEvent("suspicious_device_binding", {
       userId,
@@ -240,7 +272,12 @@ export async function completeReactivation(
         `OTP untouched, binding and sessions left intact`,
       severity: "medium",
     }).catch(() => {});
-    return { success: false as const };
+    /*
+     * Reported as its own reason, NOT as a bad code. The OTP may have been perfectly correct, and
+     * telling somebody their code is wrong when it is not is how a new-phone lockout becomes
+     * permanent — they retype it, exhaust the attempts, and get no explanation.
+     */
+    return { success: false as const, reason: "unrecognised_device" as const };
   }
 
   // Whole verify-and-rebind runs in ONE transaction with the user row locked

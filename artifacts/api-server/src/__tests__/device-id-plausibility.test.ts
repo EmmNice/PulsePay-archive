@@ -114,6 +114,37 @@ describe("every shape a real client sends is accepted", () => {
     expect(isPlausibleDeviceId("247DA0BB-18FD-4814-9FE3-B48FD4A9EFF8")).toBe(true);
   });
 
+  it("the SHORTEST id the legacy fallback can produce — the lockout this nearly caused", () => {
+    /*
+     * The floor was 12 and that would have locked people out.
+     *
+     * `Math.random().toString(36)` is normally `0.` plus eleven characters, but it is shorter
+     * whenever the value has a short base36 form — `(0.5).toString(36)` is `"0.i"` — and trailing
+     * zeros are dropped. So `Date.now().toString(36) + Math.random().toString(36).substring(2, 11)`
+     * yields 15–17 characters almost always and as few as NINE in the worst case.
+     *
+     * Nine characters is a real customer with a real phone. Rejecting it means they cannot bind a
+     * replacement handset, which is exactly the lockout this guard must never cause. Generated here
+     * the way the client does rather than hardcoded, so the bound cannot drift away from it.
+     */
+    const worstMobile = Date.now().toString(36) + (0.5).toString(36).substring(2, 11);
+    const worstWeb = (0.5).toString(36).slice(2) + Date.now().toString(36);
+    expect(worstMobile.length).toBeLessThan(12);
+    expect(isPlausibleDeviceId(worstMobile), worstMobile).toBe(true);
+    expect(isPlausibleDeviceId(worstWeb), worstWeb).toBe(true);
+  });
+
+  it("every id both fallbacks produce across many samples", () => {
+    // A statistical sweep alongside the worst case above: if the accepted range ever narrows, this
+    // fails on ordinary values rather than only on the rare short one.
+    for (let i = 0; i < 5000; i++) {
+      const mobile = Date.now().toString(36) + Math.random().toString(36).substring(2, 11);
+      const web = Math.random().toString(36).slice(2) + Date.now().toString(36);
+      expect(isPlausibleDeviceId(mobile), mobile).toBe(true);
+      expect(isPlausibleDeviceId(web), web).toBe(true);
+    }
+  });
+
   it("the base36 fallback both clients keep", () => {
     /*
      * Mobile: `Date.now().toString(36) + Math.random().toString(36).substring(2, 11)`.
@@ -207,5 +238,99 @@ describe("the guard is wired into BOTH paths that write a binding", () => {
     const block = code.slice(at, at + 500);
     expect(block).toContain("length");
     expect(block).not.toMatch(/details:[^}]*\$\{deviceId\}/);
+  });
+});
+
+
+describe("replacing a lost, sold or broken phone still works", () => {
+  /*
+   * The concern this section exists for, in the owner's words: "some may sell or lose or buy new
+   * phone — do proper verification and don't get locked out."
+   *
+   * The product deliberately allows ONE device per account (a CBN anti-fraud rule), so a new handset
+   * is always a device change and always has to prove itself. The proof is an email OTP, and the path
+   * is: login from the new phone → `bindingStepUp` → `initiateReactivation` emails a code →
+   * `completeReactivation` rebinds, issues a fresh signing secret and applies the 24-hour ₦20,000
+   * ceiling.
+   *
+   * That path must stay open. These assertions are about the ways the plausibility guard could have
+   * closed it.
+   */
+  const deviceAuth = readFileSync(join(SRC, "device-auth.ts"), "utf8");
+  const localAuth = readFileSync(join(SRC, "localAuth.ts"), "utf8");
+
+  it("a brand-new phone's hardware id is accepted", () => {
+    /*
+     * A fresh install has nothing stored, so it derives from the SSAID (Android) or IDFV (iOS) and
+     * hashes it — a 64-character hex digest. A factory reset or a new handset produces a new one,
+     * which is correct: it genuinely IS a new device.
+     */
+    const freshInstall = "9f".repeat(32);
+    expect(freshInstall).toHaveLength(64);
+    expect(isPlausibleDeviceId(freshInstall)).toBe(true);
+  });
+
+  it("an unrecognised device is NOT reported as a wrong code", () => {
+    /*
+     * The lockout mechanism worth naming. Every refusal from `completeReactivation` used to answer
+     * "Verification code is invalid or has expired". If the device id were the problem, the customer
+     * would retype a CORRECT code, be told it was wrong each time, exhaust their attempts and be
+     * locked out of their own account with nothing to act on.
+     *
+     * So the two failures are now distinct, and the device one says plainly that the code was not
+     * the problem.
+     */
+    expect(deviceAuth).toContain('reason: "unrecognised_device"');
+    expect(localAuth).toContain("DEVICE_NOT_RECOGNISED");
+    const at = localAuth.indexOf("DEVICE_NOT_RECOGNISED");
+    const block = localAuth.slice(at, at + 420);
+    expect(block).toMatch(/code was not the problem/i);
+    expect(block).toMatch(/contact support/i);
+  });
+
+  it("refusing a device id never consumes the OTP", () => {
+    /*
+     * If it did, a caller bug would spend the customer's code and they would need a fresh login to
+     * get another — turning our defect into their dead end. The guard therefore sits above the OTP
+     * read, which `the guard is wired into BOTH paths` above asserts by position.
+     */
+    const fn = deviceAuth.slice(
+      deviceAuth.indexOf("export async function completeReactivation"),
+      deviceAuth.indexOf("export async function bindDeviceAndKillOtherSessions"),
+    );
+    const guardAt = fn.indexOf("isPlausibleDeviceId");
+    const returnAt = fn.indexOf("return { success: false as const, reason:", guardAt);
+    expect(returnAt).toBeGreaterThan(guardAt);
+    // Nothing between the check and its return may touch the database or the attempt counter.
+    expect(fn.slice(guardAt, returnAt)).not.toMatch(/UPDATE|reactivation_otp|tx\.execute/);
+  });
+
+  it("a refusal on the login path leaves the old binding intact rather than clearing it", () => {
+    /*
+     * The other half of not locking anybody out. If an implausible id caused the binding to be
+     * CLEARED, the account would be left with no registered device — and the next caller to log in,
+     * legitimate or not, would bind it with no email check at all. Leaving the existing binding
+     * alone means the real phone keeps working and a replacement still has to prove itself by OTP.
+     */
+    const fn = deviceAuth.slice(
+      deviceAuth.indexOf("export async function bindDeviceAndKillOtherSessions"),
+      deviceAuth.indexOf("export async function adminClearDeviceBinding"),
+    );
+    const guardAt = fn.indexOf("isPlausibleDeviceId");
+    const returnAt = fn.indexOf("return { signingSecret: null }", guardAt);
+    expect(fn.slice(guardAt, returnAt)).not.toMatch(/bound_device_id\s*=\s*NULL/i);
+  });
+
+  it("support can still bind a device for somebody who cannot", () => {
+    /*
+     * The last resort, and it has to exist: a customer who has lost the phone AND cannot receive the
+     * email is otherwise stuck for good. `adminClearDeviceBinding` clears the binding, revokes the
+     * signing secret and sets PENDING_REACTIVATION, so the next login binds cleanly after
+     * verification.
+     */
+    expect(deviceAuth).toContain("export async function adminClearDeviceBinding");
+    const fn = deviceAuth.slice(deviceAuth.indexOf("export async function adminClearDeviceBinding"));
+    expect(fn).toMatch(/revokeSigningSecret/);
+    expect(fn).toMatch(/bound_device_id\s*=\s*NULL/i);
   });
 });
