@@ -26,7 +26,7 @@ import {
   type StatusTone,
 } from '@/lib/transactionsLogic';
 import { ShareReceipt } from '@/components/ShareReceipt';
-import { ViewFullReceipt } from '@/components/FullReceipt';
+import { useReceiptDocumentCapture, ViewFullReceipt } from '@/components/FullReceipt';
 import type { ReceiptData } from '@/lib/receipt';
 import { buildTransactionReceipt } from '@/lib/receiptFromTransaction';
 import {
@@ -81,21 +81,24 @@ function TransactionDetailScreen() {
   const { user } = useAuth();
   const { accountNumber } = useAccountNumber();
   /*
-   * There is no capture ref on this screen any more, and that is the fix for a reported bug:
-   * "why is the image download not looking like the view receipt and the pdf format — the one
-   * with our logo on it".
+   * What the image is photographed FROM, and this took two goes to get right.
    *
-   * It used to photograph the summary card below, on the reasoning that an image of the real view
-   * cannot drift from the screen. True, and beside the point: the card is an APP SURFACE. It is
-   * themed (dark in dark mode), it has no letterhead, no watermark and no document type, and it
-   * omits fields the receipt carries. So "Download → Image" handed over a screenshot of a phone UI
-   * while "Download → PDF" produced the branded document — two different artifacts from one button.
+   * It was the summary card, on the reasoning that an image of the real view cannot drift from the
+   * screen. True, and beside the point: the card is an APP SURFACE. Themed dark in dark mode, no
+   * letterhead, no watermark, no document type, and missing fields the receipt carries. So
+   * "Download → Image" handed over a screenshot of a phone UI while "Download → PDF" produced the
+   * branded document — one button, two different artifacts. Reported as "why is the image download
+   * not looking like the view receipt and the pdf format, the one with our logo on it".
    *
-   * `FullReceiptDocument` is the document, in both senses: it is a white sheet with the mark
-   * watermarked through it and the same layout as the exported PDF, and `ViewFullReceipt` (rendered
-   * further down) already owns the export from it. So the image comes from there, exactly as it
-   * does on the success screens — see `PurchaseResult.tsx`, which made this same change and is the
-   * pattern this screen was simply missed out of.
+   * The first fix removed the capture from this screen and left the image only inside the
+   * full-receipt modal. That was right about WHICH view to photograph and wrong about the cost:
+   * "image option for download is no longer showing on the app", reported straight back. Correct
+   * content is no use in a place nobody looks.
+   *
+   * So both: the sheet here offers PDF and Image again, and the Image is the DOCUMENT, taken from a
+   * copy of `FullReceiptDocument` kept mounted off-screen for exactly this purpose. The modal keeps
+   * its own share row too — see `useReceiptDocumentCapture` for why an off-screen mount is sound
+   * where a hidden one would produce a blank image.
    */
 
   const { data: tx, isLoading, isError } = useQuery({
@@ -123,6 +126,16 @@ function TransactionDetailScreen() {
    */
   const receiptData = (): ReceiptData | null =>
     tx ? buildTransactionReceipt(tx, { accountName: fullName(user ?? {}) || null, accountNumber }) : null;
+
+  /*
+   * Called HERE, above the loading and not-found returns, because it is a hook and the rules of
+   * hooks are not negotiable — an early return between the render and this call is how a screen
+   * starts throwing "rendered fewer hooks than expected" on the error path only.
+   *
+   * It is safe this far up: `receiptData()` is null until the query resolves, and the hook renders
+   * nothing at all for a null receipt.
+   */
+  const { documentRef, documentNode } = useReceiptDocumentCapture(receiptData());
 
   if (isLoading) {
     return (
@@ -523,13 +536,13 @@ function TransactionDetailScreen() {
             see components/ShareReceipt.tsx.
           */}
           {/*
-            No `captureRef`, so this sheet offers the PDF alone — and `ShareReceipt` reduces to one
-            option by itself when there is nothing to photograph. The image lives on "View full
-            receipt" above, which is where the document is, and where the picture is of the same
-            sheet the PDF prints.
+            Both formats, here on the main action — and the image is the document, not this screen.
+            "View full receipt" above keeps its own share row as well; the two are the same two
+            files, offered in the two places somebody might reasonably look for them.
           */}
           <ShareReceipt
             receipt={receiptData()}
+            captureRef={documentRef}
             label="Download receipt"
             /* Half of the action row, alongside "Copy reference" — matching styles.actionBtn. */
             containerStyle={styles.shareAction}
@@ -573,6 +586,15 @@ function TransactionDetailScreen() {
         </TouchableOpacity>
       </ScrollView>
 
+      {/*
+        The receipt document, mounted off-screen so the Image download has something to photograph.
+
+        OUTSIDE the ScrollView deliberately. A view positioned 10,000px to the left of a scrolling
+        container is exactly the kind of thing a platform is entitled to clip or recycle out of the
+        drawn tree, and a clipped subject photographs as blank. As a sibling of the ScrollView it is
+        laid out against the screen root, where nothing is clipping it.
+      */}
+      {documentNode}
     </View>
   );
 }
