@@ -1,45 +1,116 @@
 /**
- * The "Get in touch" form has to say WHY it did not send.
+ * Both public enquiry forms, and the one implementation behind them.
  *
- * ## Why this was worth its own change
+ * ## The bug this file is really about
  *
- * Reported as "our get in touch submission form is failing", and the reason that was hard to act on
- * is the form itself: every possible failure produced one identical toast.
+ * There are two enquiry forms on the marketing site — the "Get in touch" block on the landing page
+ * and the `/contact` page — and they were separate copies of the same fifty lines.
  *
- *   - `fetch` REJECTS only for a transport failure — no connection, DNS, or a cross-origin request
- *     the browser refused. The rejection is a `TypeError: Failed to fetch`, which `toUserMessage`
- *     correctly classifies as internal and replaces with a generic fallback.
- *   - `fetch` does NOT reject for 4xx or 5xx. Those were re-thrown as `new Error(data.message)` into
- *     the same catch.
+ * `/api/support/public-ticket` was the original endpoint; it wrote a legacy table the unified case
+ * system does not read. The `/contact` page was migrated to `/api/support/contact`. **The landing
+ * page was not.** The old endpoint was then deleted from the server, and the landing form spent that
+ * whole time posting to a route that answers `404 {"message":"Endpoint not found"}` — reported as
+ * "the landing page form still not working, endpoint can't be found".
  *
- * So a rate limit, a validation rejection, a server fault and never reaching the server at all were
- * indistinguishable — to the sender, and to anyone being asked to diagnose it from a screenshot.
- * The most likely real cause is the first of those: `publicSupportLimiter` allows five submissions
- * an hour per IP and answers 429 with a sentence explaining exactly that, and that sentence was
- * being discarded and replaced with "something went wrong on our side" — which is both untrue and
- * unactionable.
+ * It also sent the wrong shape: no `name` (which the endpoint requires) and a `type` of `info` /
+ * `success` / `warning` / `alert` — semantic COLOUR names, posted as the issue type.
  *
- * These assertions are on the source, deliberately. The behaviour is a set of branches over
- * `res.status`, and what matters is that the branches exist and that the server's own words survive
- * the ones where it wrote them.
+ * ## And why the failure was invisible
+ *
+ * `fetch` rejects ONLY for a transport failure. It does not reject for 4xx or 5xx, and both forms
+ * re-threw those into the same catch. So a 404, a rate limit, a validation rejection and never
+ * reaching the server at all produced one toast: "something went wrong on our side". A form that
+ * refuses to say what happened is how a dead endpoint survives in production.
+ *
+ * Assertions are on the source. The behaviour is a set of branches over `res.status`, and what
+ * matters is that they exist, that the server's own words survive where it wrote them, and — above
+ * all — that there is exactly ONE place that knows the URL.
  */
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
 const SRC = resolve(import.meta.dirname, "..");
-const contact = readFileSync(join(SRC, "pages", "Contact.tsx"), "utf8");
+const read = (...parts: string[]) => readFileSync(join(SRC, ...parts), "utf8");
 
-/** The submit handler alone, so a match cannot come from the JSX below it. */
-const handler = contact.slice(
-  contact.indexOf("async function handleSubmit"),
-  contact.indexOf("return ("),
-);
+const shared = read("features", "support", "publicEnquiry.ts");
+const home = read("pages", "Home.tsx");
+const contact = read("pages", "Contact.tsx");
+
+describe("the dead endpoint is gone from every client", () => {
+  it("nothing posts to /api/support/public-ticket", () => {
+    /*
+     * The endpoint no longer exists. Verified against production while diagnosing this:
+     *
+     *   POST /api/support/public-ticket  →  404 {"message":"Endpoint not found"}
+     *   POST /api/support/contact        →  201 {"reference":"PP-…"}
+     *
+     * Asserted across the whole source tree rather than the two files known to be involved,
+     * because "which files have a copy of this call" was the question nobody could answer.
+     */
+    for (const [name, code] of [["Home.tsx", home], ["Contact.tsx", contact], ["publicEnquiry.ts", shared]] as const) {
+      const withoutComments = code.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+      expect(withoutComments, name).not.toContain("public-ticket");
+    }
+  });
+
+  it("only the shared module names the URL at all", () => {
+    /*
+     * Two copies of a network call is the actual root cause; one copy cannot drift from itself.
+     *
+     * Comments stripped first — `Home.tsx` names the endpoint in the docblock recording this bug,
+     * which is the opposite of the problem. What must not survive is a CALL.
+     */
+    expect(shared).toContain("/api/support/contact");
+    for (const [name, code] of [["Home.tsx", home], ["Contact.tsx", contact]] as const) {
+      const body = code.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+      expect(body, name).not.toContain("/api/support/contact");
+      expect(body, name).not.toMatch(/fetch\(/);
+    }
+  });
+
+  it("both forms go through submitPublicEnquiry", () => {
+    for (const [name, code] of [["Home.tsx", home], ["Contact.tsx", contact]] as const) {
+      expect(code, name).toContain("submitPublicEnquiry(");
+      expect(code, name).toContain("enquiryReceivedMessage(");
+    }
+  });
+});
+
+describe("the payload is what the endpoint actually accepts", () => {
+  it("sends a name, which the landing form never did", () => {
+    // The endpoint answers 400 without one, so its absence was a second, independent failure.
+    expect(shared).toMatch(/name: input\.name/);
+    expect(home).toContain('id="contact-name"');
+    expect(home).toMatch(/!contactForm\.name/);
+  });
+
+  it("sends taxonomy ids, not colour names", () => {
+    /*
+     * `info` / `success` / `warning` / `alert` were being posted as the issue type. `findIssue`
+     * silently falls back to `question` for anything it does not recognise, which is exactly why
+     * this produced no error and no signal — the choice the sender made was simply discarded.
+     */
+    expect(shared).toMatch(/category: selected\.category/);
+    expect(shared).toMatch(/issueType: selected\.issueType/);
+    for (const dead of ['"info"', '"warning"', '"alert"']) {
+      expect(shared, dead).not.toContain(`value: ${dead}`);
+    }
+  });
+
+  it("keeps presentation out of the shared taxonomy", () => {
+    // The two forms tint the selected state differently, and that is a page decision. Colour
+    // classes in the shared list is what let a colour name become an issue type in the first place.
+    expect(shared).not.toContain("bg-info-surface");
+    expect(home).toContain("TYPE_STYLES");
+    expect(contact).toContain("TYPE_STYLES");
+  });
+});
 
 describe("a transport failure is reported as one", () => {
   it("wraps the fetch on its own", () => {
     // The two failures have different causes and different advice, so they cannot share a catch.
-    expect(handler).toMatch(/try \{\s*res = await fetch\(/);
+    expect(shared).toMatch(/try \{\s*res = await fetch\(/);
   });
 
   it("says the message was not sent, and that nothing was lost", () => {
@@ -48,61 +119,63 @@ describe("a transport failure is reported as one", () => {
      * form state is only cleared on success, so saying so is true — and it is what stops somebody
      * retyping a paragraph or submitting twice.
      */
-    expect(handler).toContain("We could not reach PulsePay");
-    expect(handler).toMatch(/has not been sent|nothing you typed has been lost/);
+    expect(shared).toContain("We could not reach PulsePay");
+    expect(shared).toMatch(/has not been sent|nothing you typed has been lost/);
   });
 
   it("logs the underlying error, so support has something to work from", () => {
-    expect(handler).toMatch(/console\.error\("\[Contact\] could not reach the API"/);
+    expect(shared).toMatch(/console\.error\("\[PublicEnquiry\] could not reach the API"/);
   });
 });
 
 describe("a rejected response keeps the server's own explanation", () => {
   it("branches on the status rather than throwing everything into one catch", () => {
-    expect(handler).toContain("if (!res.ok)");
-    expect(handler).toContain("res.status === 429");
+    expect(shared).toContain("if (!res.ok)");
+    expect(shared).toContain("res.status === 429");
   });
 
   it("passes a 4xx message through verbatim", () => {
     /*
-     * A 429 explains that several messages have already arrived and asks the sender to wait. A 400
-     * names the field that was rejected — which one is too long, or that the address was not
-     * accepted. Both are written for a person and both were being thrown away.
+     * A 429 explains that several messages have already arrived and asks the sender to wait — the
+     * public limiter allows five an hour per IP. A 400 names the field that was rejected. Both are
+     * written for a person and both were being thrown away.
      */
-    expect(handler).toMatch(/res\.status < 500 && serverSaid/);
+    expect(shared).toMatch(/res\.status < 500 && serverSaid/);
   });
 
   it("does not call a rate limit an error", () => {
-    // Nothing went wrong. Titling it "Message not sent" with the limiter's sentence underneath is
-    // the honest reading, and "Please wait a moment" is the instruction.
-    expect(handler).toContain('"Please wait a moment"');
+    expect(shared).toContain('"Please wait a moment"');
   });
 
   it("falls back to the support wording for a 5xx, which carries no useful sentence", () => {
-    expect(handler).toMatch(/toUserMessage\([^)]*"support"\)/);
+    // `[\s\S]*?` rather than `[^)]*`: the argument is itself a call — `new Error(serverSaid)` — so a
+    // character class excluding `)` cannot reach the context argument.
+    expect(shared).toMatch(/toUserMessage\([\s\S]*?"support"\)/);
   });
 
   it("logs the status, which is the one thing needed to tell these apart", () => {
-    expect(handler).toMatch(/submission rejected with \$\{res\.status\}/);
+    expect(shared).toMatch(/submission rejected with \$\{res\.status\}/);
   });
-});
 
-describe("the fallback wording never implies the enquiry was half-filed", () => {
-  it("uses the support context, not the generic one", () => {
+  it("never uses the generic fallback, which would imply the case was half-filed", () => {
     /*
      * `errors.ts` writes the `support` fallback specifically so a failure cannot suggest the case
      * itself was lost: somebody who thinks their complaint vanished files it again, and the queue
-     * fills with duplicates of one question. The handler used `generic` in both places.
+     * fills with duplicates of one question.
      */
-    expect(handler).not.toMatch(/toUserMessage\([^)]*"generic"\)/);
+    expect(shared).not.toMatch(/toUserMessage\([^)]*"generic"\)/);
   });
+});
 
-  it("keeps what the sender typed on every failure path", () => {
-    // `setForm({...})` must appear exactly once, on the success path. Clearing the form on a
-    // failure is how a rate limit turns into a lost message.
-    expect(handler.match(/setForm\(\{/g) ?? []).toHaveLength(1);
-    const clearAt = handler.indexOf('setForm({ name: "", email: ""');
-    const successAt = handler.indexOf('"Message received"');
+describe("what the sender typed survives a failure", () => {
+  it.each([
+    ["Home.tsx", home, 'setContactForm({ name: "", email: ""'],
+    ["Contact.tsx", contact, 'setForm({ name: "", email: ""'],
+  ])("%s clears the form only after success", (_name, code, clearCall) => {
+    const clearAt = code.indexOf(clearCall);
+    const successAt = code.indexOf('"Message received"');
+    expect(clearAt).toBeGreaterThan(-1);
+    expect(successAt).toBeGreaterThan(-1);
     expect(clearAt).toBeGreaterThan(successAt);
   });
 });

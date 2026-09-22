@@ -3,28 +3,26 @@ import { Loader2, Mail } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { MarketingPage, MarketingHeader } from "@/components/MarketingChrome";
 import { useToast } from "@/hooks/use-toast";
-import { API_BASE } from "@/lib/queryClient";
-import { toUserMessage } from "@/lib/errors";
+import {
+  enquiryReceivedMessage,
+  PUBLIC_ENQUIRY_TYPES,
+  submitPublicEnquiry,
+} from "@/features/support/publicEnquiry";
 
 /*
- * Public enquiry types, mapped to the real support taxonomy.
+ * How each enquiry type is coloured on THIS page. The options themselves — and the taxonomy ids
+ * they map to — are shared with the landing page's form in `features/support/publicEnquiry.ts`.
  *
- * These used to be "info" / "success" / "warning" / "alert" — semantic colour
- * names posted to the server as the issue type. They carried no meaning the
- * support queue could act on, and they went to /api/support/public-ticket, a
- * legacy endpoint writing a table the unified case system does not read. A
- * complaint sent from this form therefore landed somewhere nobody looks.
- *
- * Each option now carries a real category and issue id from the server-side
- * taxonomy, so a public message becomes a case in the same queue as everything
- * else and gets a reference the sender can quote.
+ * The two forms tint their selected state differently (a 30% border here, full strength there),
+ * which is why only the colours are local. What is shared is the part that was wrong when it
+ * diverged: where the message goes and what it is called when it arrives.
  */
-const TICKET_TYPES = [
-  { value: "question", category: "other",    issueType: "question",        label: "General Inquiry",   color: "text-info", bg: "bg-info-surface", border: "border-info/30" },
-  { value: "feedback", category: "other",    issueType: "feedback",        label: "Positive Feedback", color: "text-success", bg: "bg-success-surface", border: "border-success/30" },
-  { value: "account",  category: "account",  issueType: "other",           label: "Account Issue",     color: "text-warning", bg: "bg-warning-surface", border: "border-warning/30" },
-  { value: "security", category: "security", issueType: "fraud",           label: "Urgent Matter",     color: "text-destructive", bg: "bg-destructive-surface", border: "border-destructive/30" },
-];
+const TYPE_STYLES: Record<string, { color: string; bg: string; border: string }> = {
+  question: { color: "text-info", bg: "bg-info-surface", border: "border-info/30" },
+  feedback: { color: "text-success", bg: "bg-success-surface", border: "border-success/30" },
+  account: { color: "text-warning", bg: "bg-warning-surface", border: "border-warning/30" },
+  security: { color: "text-destructive", bg: "bg-destructive-surface", border: "border-destructive/30" },
+};
 
 export default function Contact() {
   const { toast } = useToast();
@@ -38,91 +36,33 @@ export default function Contact() {
     if (!form.name || !form.email || !form.title || !form.message) return;
     setSubmitting(true);
     try {
-      const selected = TICKET_TYPES.find((t) => t.value === form.type) ?? TICKET_TYPES[0]!;
+      const result = await submitPublicEnquiry({
+        name: form.name,
+        email: form.email,
+        type: form.type,
+        subject: form.title,
+        message: form.message,
+      });
 
-      /*
-       * The fetch is wrapped on its own, because a rejected `fetch` and a failed response are
-       * different problems and were being reported as the same one.
-       *
-       * `fetch` rejects ONLY for a transport failure — no connection, DNS, or a cross-origin
-       * request the browser refused. It does not reject for 4xx or 5xx. The rejection is a
-       * `TypeError: Failed to fetch`, which `toUserMessage` correctly classifies as internal and
-       * replaces with a generic fallback — so "the form is failing" looked identical whether the
-       * server had rejected the submission, rate-limited it, or never been reached at all. That is
-       * the reason this was hard to diagnose from the outside, and it is fixed by not funnelling
-       * the two through one catch.
-       */
-      let res: Response;
-      try {
-        res = await fetch(`${API_BASE}/api/support/contact`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            name: form.name,
-            email: form.email,
-            category: selected.category,
-            issueType: selected.issueType,
-            subject: form.title,
-            message: form.message,
-          }),
-        });
-      } catch (transport) {
-        console.error("[Contact] could not reach the API", transport);
-        toast({
-          title: "We could not reach PulsePay",
-          description:
-            "Your message has not been sent. Check your connection and try again — nothing you typed has been lost.",
-          variant: "destructive",
-        });
-        return;
-      }
-
-      if (!res.ok) {
-        const data = await res.json().catch(() => ({}));
-        console.error(`[Contact] submission rejected with ${res.status}`, data);
+      if (!result.ok) {
         /*
-         * The server's own sentence, when it wrote one for a person to read.
-         *
-         * A 429 from `publicSupportLimiter` explains that several messages have already been
-         * received and asks the sender to wait — genuinely useful, and it was being thrown away
-         * and replaced with "something went wrong on our side", which is both wrong (nothing went
-         * wrong) and unactionable. A 400 carries the specific validation failure: which field is
-         * too long, or that the email address was not accepted.
-         *
-         * A 5xx is the one case with no useful server sentence, so it keeps the `support` context
-         * fallback — which is worded to make clear the enquiry was not half-created.
+         * The reason, not a shrug — and the classification lives in `submitPublicEnquiry` so this
+         * page and the landing page cannot disagree about it. A transport failure, a rate limit, a
+         * validation rejection and a server fault used to produce one identical toast here, which
+         * is how a 404 on the other form went unnoticed for so long.
          */
-        const serverSaid = typeof data?.message === "string" ? data.message.trim() : "";
-        toast({
-          title: res.status === 429 ? "Please wait a moment" : "Message not sent",
-          description:
-            res.status < 500 && serverSaid
-              ? serverSaid
-              : toUserMessage(serverSaid ? new Error(serverSaid) : null, "support"),
-          variant: "destructive",
-        });
+        toast({ title: result.title, description: result.description, variant: "destructive" });
         return;
       }
 
-      const data = await res.json().catch(() => ({}));
-      setReference(data.reference ?? null);
+      setReference(result.reference);
       toast({
         title: "Message received",
-        description: data.reference
-          ? `Your reference is ${data.reference}. Our support team will respond by email.`
-          : "Our support team will respond to your email shortly.",
+        description: enquiryReceivedMessage(result.reference),
         variant: "success",
       });
+      // Cleared only on success, so a rate limit does not cost somebody their message.
       setForm({ name: "", email: "", type: "question", title: "", message: "" });
-    } catch (err: any) {
-      /*
-       * Now only the unexpected reaches here — the transport failure and the rejected response are
-       * both reported above, with the reason. `support` rather than `generic` because the fallback
-       * is written for exactly this: it must not imply the enquiry was half-filed, or the sender
-       * submits it again and the queue fills with duplicates of one question.
-       */
-      console.error("[Contact] unexpected failure", err);
-      toast({ title: "Message not sent", description: toUserMessage(err, "support"), variant: "destructive" });
     } finally {
       setSubmitting(false);
     }
@@ -141,17 +81,20 @@ export default function Contact() {
             <div>
               <label className="block text-sm font-semibold text-foreground mb-2">What's this about?</label>
               <div className="grid grid-cols-2 gap-2">
-                {TICKET_TYPES.map((t) => (
-                  <button
-                    key={t.value}
-                    type="button"
-                    onClick={() => setForm((f) => ({ ...f, type: t.value }))}
-                    className={`rounded-xl border px-4 py-3 text-sm font-medium transition-all ${form.type === t.value ? `${t.bg} ${t.border} ${t.color}` : "bg-card border-border text-muted-foreground"}`}
-                    data-testid={`contact-type-${t.value}`}
-                  >
-                    {t.label}
-                  </button>
-                ))}
+                {PUBLIC_ENQUIRY_TYPES.map((t) => {
+                  const style = TYPE_STYLES[t.value]!;
+                  return (
+                    <button
+                      key={t.value}
+                      type="button"
+                      onClick={() => setForm((f) => ({ ...f, type: t.value }))}
+                      className={`rounded-xl border px-4 py-3 text-sm font-medium transition-all ${form.type === t.value ? `${style.bg} ${style.border} ${style.color}` : "bg-card border-border text-muted-foreground"}`}
+                      data-testid={`contact-type-${t.value}`}
+                    >
+                      {t.label}
+                    </button>
+                  );
+                })}
               </div>
             </div>
             <div>
