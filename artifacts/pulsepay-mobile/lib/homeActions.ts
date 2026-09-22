@@ -211,6 +211,16 @@ export const SERVICE_ROWS: ServiceRow[] = [
    * point, and it disappears when the job is done. The form itself stays openable — the bounce fix
    * is what actually mattered — it just is not advertised.
    */
+  /*
+   * PulseGifts. Under Services because Services is where a customer goes to SPEND on something, as
+   * opposed to Money (move it) or Cards (hold it) — and a gift card is a purchase.
+   *
+   * Services only, never also on the Home grid: `homeActions.test.ts` allows exactly two routes to
+   * appear in both lists (Subscriptions and Vault) and asserts those two by name, so a third overlap
+   * fails the build. `'award'` rather than `'gift'` because `'gift'` is already Referrals, and two rows
+   * with the same glyph in one list is a scanning problem.
+   */
+  { icon: 'award', label: 'PulseGifts', route: '/gift-cards' },
   { icon: 'gift', label: 'Referrals', route: '/referrals' },
   /*
    * Subscriptions — deliberately in BOTH places, and the only row that is.
