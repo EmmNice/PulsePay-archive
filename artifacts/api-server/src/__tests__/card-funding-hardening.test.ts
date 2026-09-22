@@ -262,8 +262,8 @@ describe("every card funding notifies, and no funding notifies twice", () => {
 
   it("names the card on the saved-card path and the channel on the others", () => {
     // Wording is the whole product here: "your card ending 4821" confirms WHICH card was charged.
-    expect(ROUTES).toMatch(/added to your wallet with your card ending/);
-    expect(ROUTES).toMatch(/added to your wallet via card payment/);
+    expect(ROUTES).toMatch(/credited to your wallet by the card ending/);
+    expect(ROUTES).toMatch(/credited to your wallet by card payment/);
   });
 });
 

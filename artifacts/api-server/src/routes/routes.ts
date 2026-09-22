@@ -15956,9 +15956,11 @@ export async function registerRoutes(
          */
         void notifyUser({
           userId,
-          title: "Wallet Funded",
-          body: `₦${netCredit.toLocaleString("en-NG")} added to your wallet via card payment.`,
+          title: "Wallet funded",
+          body: `₦${netCredit.toLocaleString("en-NG")} has been credited to your wallet by card payment.`,
           type: "success",
+          category: "MONEY",
+          iconType: "wallet",
           channelId: "transactions",
           data: { url: "/" },
           dedupeKey: `wallet-funded:${ref}`,
@@ -28262,9 +28264,11 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
        */
       void notifyUser({
         userId,
-        title: "Wallet Funded",
-        body: `₦${creditAmount.toLocaleString("en-NG")} added to your wallet via card payment.`,
+        title: "Wallet funded",
+        body: `₦${creditAmount.toLocaleString("en-NG")} has been credited to your wallet by card payment.`,
         type: "success",
+        category: "MONEY",
+        iconType: "wallet",
         channelId: "transactions",
         data: { url: "/" },
         dedupeKey: `wallet-funded:${reference}`,
@@ -28440,9 +28444,11 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
          */
         void notifyUser({
           userId,
-          title: "Wallet Funded",
-          body: `₦${creditAmount.toLocaleString("en-NG")} added to your wallet with your card ending ${saved.last4 ?? "••••"}.`,
+          title: "Wallet funded",
+          body: `₦${creditAmount.toLocaleString("en-NG")} has been credited to your wallet by the card ending ${saved.last4 ?? "••••"}.`,
           type: "success",
+          category: "MONEY",
+          iconType: "wallet",
           channelId: "transactions",
           data: { url: "/" },
           dedupeKey: `wallet-funded:${reference}`,

@@ -1937,11 +1937,13 @@ export class DatabaseStorage implements IStorage {
        */
       await notifyUser({
         userId: result.userId,
-        title: "Refund received",
+        title: "Refund credited",
         body:
           `₦${result.refunded.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ` +
-          `has been returned to your PulsePay balance for a bank transfer that did not go through.`,
+          `has been credited to your PulsePay wallet for a bank transfer that was not completed.`,
         type: "success",
+        category: "MONEY",
+        iconType: "wallet",
         // The customer's money moved: this belongs on the transactions channel, not general notices.
         channelId: "transactions",
         data: { url: "/transactions" },

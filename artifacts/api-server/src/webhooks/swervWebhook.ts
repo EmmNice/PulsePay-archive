@@ -1348,13 +1348,23 @@ async function handleCardTransaction(envelope: SwervWebhookEnvelope): Promise<Pr
      */
     void notifyUser({
       userId: card.userId,
-      title: "Card charged",
+      title: "Card payment",
       body:
         // The event's currency. This is the fraud alert; a naira charge shown as dollars is
         // a figure the customer cannot match against anything and may dismiss as not theirs.
-        `${formatMoney(amount, currency)} at ${merchant || "an online merchant"}. ` +
-        `Not you? Freeze the card now.`,
+        `${formatMoney(amount, currency)} was charged at ${merchant || "an online merchant"}. ` +
+        /*
+         * "Not you? Freeze the card now." became a statement.
+         *
+         * A rhetorical question is the wrong register for the most serious notification this
+         * app sends, and "freeze the card now" is an instruction shouted without saying what
+         * it achieves. The replacement is a conditional the customer can act on, and it still
+         * leads with the action because minutes matter on a card they cannot see.
+         */
+        `If you did not authorise this payment, freeze your card immediately.`,
       type: "warning",
+      category: "MONEY",
+      iconType: "card",
       // Max importance. A charge the customer may not have made is not a "general" notice.
       channelId: "transactions",
       data: { url: "/cards" },

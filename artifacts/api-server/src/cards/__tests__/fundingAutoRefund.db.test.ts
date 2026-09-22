@@ -187,7 +187,7 @@ describe("an issuer-FAILED funding is refunded automatically", () => {
 
     // The customer is told, in naira.
     expect(notifyUser).toHaveBeenCalledTimes(1);
-    expect(notifyUser.mock.calls[0]![0].body).toMatch(/returned to your wallet/i);
+    expect(notifyUser.mock.calls[0]![0].body).toMatch(/credited back to your wallet/i);
     // And there is a trail that the obligation was discharged.
     const types = logSecurityEvent.mock.calls.map((c: any[]) => c[0]);
     expect(types).toContain("card_funding_refund_required");

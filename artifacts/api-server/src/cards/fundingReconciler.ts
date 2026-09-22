@@ -178,9 +178,11 @@ async function executeAutoRefund(
       userId: row.userId,
       title: "Card funding refunded",
       body:
-        `${formatMoney(amountNgn, "NGN")} has been returned to your wallet — the card issuer ` +
-        `could not complete the funding.`,
+        `${formatMoney(amountNgn, "NGN")} has been credited back to your wallet because the ` +
+        `funding could not be completed.`,
       type: "info",
+      category: "MONEY",
+      iconType: "wallet",
       channelId: "transactions",
       data: { url: "/wallet" },
       dedupeKey: `card-funding-auto-refunded:${row.id}`,
@@ -507,9 +509,11 @@ export async function reconcileIndeterminateFundings(
           userId: row.userId,
           title: "Card funded",
           body:
-            `${formatMoney(row.amountNgn, "NGN")} has landed on your card. ` +
-            `Your balance is up to date.`,
+            `${formatMoney(row.amountNgn, "NGN")} has been credited to your card. ` +
+            `Your card balance is now up to date.`,
           type: "success",
+          category: "MONEY",
+          iconType: "card",
           channelId: "transactions",
           data: { url: "/cards" },
           dedupeKey: `card-funding-settled:${row.id}`,
