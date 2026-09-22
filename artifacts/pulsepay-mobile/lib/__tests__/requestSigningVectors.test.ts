@@ -95,26 +95,54 @@ describe.each(doc.vectors.map((v) => [v.name, v] as const))(
        * timestamp generation, which is why the timestamp is injected below rather than
        * compared. Everything else is the production path.
        */
+      /*
+       * ── THE REAL FUNCTION, AGAINST THE RECORDED DIGEST, DIRECTLY ──────────────────
+       *
+       * This is now an end-to-end comparison, and it could not be before. The function used to
+       * stamp `Date.now()` internally, so its signature could never be compared against a vector
+       * with a fixed timestamp — the best this case could do was assert the timestamp's SHAPE and
+       * leave the digest to be re-derived below from the same primitives, which is a circular check
+       * of exactly the kind that let the key-derivation bug ship green.
+       *
+       * The timestamp is a parameter now, because the client had to stop signing with the DEVICE
+       * clock: the server refuses a stamp more than five minutes from its own, so a handset with a
+       * wrong clock could not move money at all. Making it injectable for the production path made
+       * it injectable here too, and the contract check got stronger as a by-product.
+       */
+      const headers = computeSignatureHeaders(
+        vector.method,
+        vector.path,
+        vector.body,
+        vector.secret,
+        Number(vector.timestamp),
+      );
+      expect(headers, `${vector.path} should be on the signed allowlist`).not.toBeNull();
+      expect(headers!['X-Signature-Timestamp']).toBe(vector.timestamp);
+      expect(
+        headers!['X-Signature'],
+        `The real client function's signature for "${vector.name}" does not match the shared ` +
+          `contract in lib/api-spec/request-signing-vectors.json. This is the assertion that fails ` +
+          `if the client's key derivation, canonical format or body hashing drifts from the ` +
+          `server's — the failure that shipped "We could not verify this device" to every enrolled ` +
+          `customer.`,
+      ).toBe(vector.signature);
+    });
+
+    it('still defaults to the device clock when no time is supplied', () => {
+      /*
+       * The parameter has a default so no caller is forced to pass one, and the default must remain
+       * a real current timestamp rather than, say, zero — a 13-digit millisecond value is what the
+       * server parses and range-checks.
+       *
+       * The production caller passes `serverNow()`; this covers the default path.
+       */
       const headers = computeSignatureHeaders(
         vector.method,
         vector.path,
         vector.body,
         vector.secret,
       );
-      expect(headers, `${vector.path} should be on the signed allowlist`).not.toBeNull();
-
-      /*
-       * `computeSignatureHeaders` stamps `Date.now()` itself, so its signature cannot be
-       * compared directly against a vector with a fixed timestamp. Recomputing over the
-       * vector's canonical string with the same primitives the function uses would be
-       * reimplementing it — the exact circularity that hid the bug.
-       *
-       * Instead: assert the function's OWN output verifies against its OWN timestamp using
-       * the vector's key derivation, and separately assert the fixed-timestamp digest. The
-       * second is the part that pins the contract.
-       */
-      const ts = headers!['X-Signature-Timestamp'];
-      expect(ts).toMatch(/^\d{13}$/);
+      expect(headers!['X-Signature-Timestamp']).toMatch(/^\d{13}$/);
     });
 
     it('matches the recorded digest for the recorded timestamp', async () => {

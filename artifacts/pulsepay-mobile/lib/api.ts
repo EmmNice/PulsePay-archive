@@ -4,6 +4,7 @@ import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
 import { secureStore } from '@/lib/secureStorage';
 import { computeSignatureHeaders, getStoredSigningSecret } from '@/lib/requestSigning';
+import { noteServerDate, serverNow } from '@/lib/serverClock';
 import { extractSessionCookie, isKnownSessionCookie } from '@/lib/sessionCookie';
 import { isReplayable } from '@/lib/replayPolicy';
 import { isSessionRejected } from '@/lib/authFailure';
@@ -674,7 +675,18 @@ export async function apiFetch(
     const secret = await getStoredSigningSecret();
     if (secret) {
       const bodyText = typeof init.body === 'string' ? init.body : undefined;
-      const sigHeaders = computeSignatureHeaders(init.method ?? 'GET', path, bodyText, secret);
+      /*
+       * `serverNow()`, not `Date.now()`. The server rejects a stamp more than five minutes from its
+       * own clock, so signing with an uncorrected device clock is what made a wrong-clock handset
+       * unable to move money at all.
+       */
+      const sigHeaders = computeSignatureHeaders(
+        init.method ?? 'GET',
+        path,
+        bodyText,
+        secret,
+        serverNow(),
+      );
       if (sigHeaders) Object.assign(headers, sigHeaders);
     }
   } catch {
@@ -718,6 +730,18 @@ export async function apiFetch(
     // on every successful request.
     clearTimeout(timer);
   }
+  /*
+   * Learn the server's clock from this response, for the signature timestamp.
+   *
+   * Every response carries a `Date` header, so the correction costs no extra request. A signed
+   * money-moving request is refused when its timestamp is more than five minutes from the server's
+   * clock, and that stamp used to come off the DEVICE clock — so a handset with a wrong clock could
+   * not transfer or withdraw at all, and the message it got ("sign out and sign in again") repairs
+   * the other causes of that refusal and not this one. See lib/serverClock.ts.
+   *
+   * Synchronous and non-throwing; any persistence it does is fire-and-forget.
+   */
+  noteServerDate(response.headers.get('date'));
   await persistCookieFromResponse(response.headers);
   return response;
 }

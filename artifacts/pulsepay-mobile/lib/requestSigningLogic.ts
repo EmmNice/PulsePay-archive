@@ -59,10 +59,26 @@ export function computeSignatureHeaders(
   path: string,
   bodyText: string | undefined,
   secret: string | null,
+  /**
+   * The instant to stamp, on the SERVER's clock — see `lib/serverClock.ts`.
+   *
+   * It used to be `Date.now()` taken inside this function, off the device clock, and the server
+   * refuses any stamp more than five minutes from its own. So a handset with a wrong clock — one
+   * that has been off for a while, or has no SIM and therefore no network time — could not move
+   * money at all, and the message it got told it to sign out and sign in again, which re-issues the
+   * signing secret and does nothing whatever to the clock.
+   *
+   * A parameter rather than a call into the clock module, so this file stays pure: it is the half of
+   * the signing contract that is compared against the server's shared vectors, and a function that
+   * reads the wall clock cannot be checked against a fixed digest. That is why the vector test used
+   * to assert the timestamp's SHAPE and recompute the digest separately; it can now inject the
+   * vector's own timestamp and compare the real function's output directly.
+   */
+  nowMs: number = Date.now(),
 ): Record<string, string> | null {
   if (!secret || !pathIsSigned(path)) return null;
 
-  const timestamp = String(Date.now());
+  const timestamp = String(nowMs);
   const bodyHash = bytesToHex(sha256(utf8ToBytes(bodyText ?? "")));
   const canonical = `${method.toUpperCase()}\n${path}\n${timestamp}\n${bodyHash}`;
   const signature = bytesToHex(hmac(sha256, hexToBytes(secret), utf8ToBytes(canonical)));
