@@ -51,6 +51,7 @@ import { DeviceIntegrityGate } from '@/components/DeviceIntegrityGate';
 import { useNotificationTaps } from '@/hooks/useNotificationTaps';
 import { useOtaUpdates } from '@/hooks/useOtaUpdates';
 import { configureNotifications } from '@/lib/notifications';
+import { loadServerClockOffset } from '@/lib/serverClock';
 import {
   beginLaunchDiagnostics,
   completeLaunchDiagnostics,
@@ -281,6 +282,23 @@ export default function RootLayout() {
    */
   useEffect(() => {
     void beginLaunchDiagnostics();
+  }, []);
+
+  /*
+   * Restore the server-clock offset before anything can be signed.
+   *
+   * A signed money-moving request is refused when its timestamp is more than five minutes from the
+   * server's clock, so on a handset whose clock is wrong the offset is the difference between being
+   * able to transfer and not. It is re-learned from the `Date` header of the first response anyway
+   * — see lib/serverClock.ts — and loading the persisted value here means even the first signed
+   * request of a cold start is corrected rather than the first one after some other request has
+   * happened to come back.
+   *
+   * Declared above the `if (!fontsLoaded)` early return for the same reason the diagnostics effect
+   * is: effects run on a render that returns null, and this must not wait on a font.
+   */
+  useEffect(() => {
+    void loadServerClockOffset();
   }, []);
 
   useEffect(() => {
