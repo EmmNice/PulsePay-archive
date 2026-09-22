@@ -23,11 +23,10 @@ import {
   Hand,
   LockKeyhole,
   Flag,
-  // Added for the Security & protection section: alerts, automated prevention, and the two
-  // trust chips. `Landmark` for where the money is held, `BadgeCheck` for what we refuse to keep.
+  // Added for the Security & protection section: `Bell` for alerts and control, `ShieldAlert`
+  // for automated prevention, `BadgeCheck` for what we refuse to keep.
   Bell,
   ShieldAlert,
-  Landmark,
   BadgeCheck,
 } from "lucide-react";
 /*
@@ -498,16 +497,31 @@ export default function Home() {
         <section id="security" className="py-24 lg:py-32 bg-foreground text-background overflow-hidden relative">
           <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_top_right,hsl(var(--primary)/0.15),transparent_60%)]" />
           <div className="absolute inset-0 bg-[linear-gradient(to_right,#ffffff04_1px,transparent_1px),linear-gradient(to_bottom,#ffffff04_1px,transparent_1px)] bg-[size:48px_48px]" />
-          <div className="relative max-w-7xl mx-auto px-5">
-            <div className="grid lg:grid-cols-2 gap-16 items-center">
-              <motion.div initial={{ opacity: 0, x: -24 }} whileInView={{ opacity: 1, x: 0 }} viewport={{ once: true }} transition={{ duration: 0.6 }}>
+          {/*
+            ── ONE COLUMN, BECAUSE THERE IS ONE THING TO SAY ─────────────────
+            This was a two-column split for as long as the right-hand side had something in it:
+            first a fake all-green "Security status" readout, then a five-row checklist that
+            restated the left column in shorter words, then three trust chips and a support card.
+            The owner removed the last two of those, and the honest consequence is that the
+            section no longer has a second column — so it is no longer laid out as though it does.
+
+            A `lg:grid-cols-2` with two chips floating in the right half would read as something
+            failed to load. The four points now carry the section on their own, two-up on desktop,
+            which also gives each one room to be read rather than skimmed down a narrow rail.
+          */}
+          <div className="relative max-w-5xl mx-auto px-5">
+            <div>
+              <motion.div initial={{ opacity: 0, y: 20 }} whileInView={{ opacity: 1, y: 0 }} viewport={{ once: true }} transition={{ duration: 0.6 }} className="max-w-3xl">
                 <p className="text-xs font-bold text-primary uppercase tracking-widest mb-4">Security &amp; protection</p>
                 <h2 className="text-3xl sm:text-4xl lg:text-5xl font-display font-extrabold tracking-tight mb-6 text-white">
                   Built so you never have to worry about your money.
                 </h2>
-                <p className="text-white/60 text-lg leading-relaxed mb-10">
+                <p className="text-white/60 text-lg leading-relaxed mb-12">
                   We handle the heavy lifting behind the scenes so your funds remain safe, traceable, and strictly under your control.
                 </p>
+              </motion.div>
+
+              <motion.div initial={{ opacity: 0, y: 20 }} whileInView={{ opacity: 1, y: 0 }} viewport={{ once: true }} transition={{ duration: 0.6, delay: 0.1 }}>
                 {/*
                   ── OUTCOMES, NOT MECHANISMS ────────────────────────────────────
                   These four used to be "AES-256 encryption", "A PIN on every payment", "Real-time
@@ -529,7 +543,7 @@ export default function Home() {
                   · the freeze-and-lock claim is real and worth leading with — `cards/lifecycle.ts`
                     freezes at the issuer, and the fraud engine can do it without being asked.
                 */}
-                <div className="space-y-5">
+                <div className="grid sm:grid-cols-2 gap-x-10 gap-y-8">
                   {[
                     {
                       icon: Bell,
@@ -563,75 +577,43 @@ export default function Home() {
                     </div>
                   ))}
                 </div>
-              </motion.div>
 
-              <motion.div initial={{ opacity: 0, x: 24 }} whileInView={{ opacity: 1, x: 0 }} viewport={{ once: true }} transition={{ duration: 0.6, delay: 0.1 }}>
                 {/*
-                  ── TRUST SIGNALS, AND ONLY ONES WE CAN STAND BEHIND ────────────
-                  This replaced a five-row "ON EVERY PULSEPAY ACCOUNT" panel that restated the
-                  list on the left in shorter words — the same facts twice, side by side, which is
-                  what made the section read as generated.
+                  ── TWO CHIPS, DOWN FROM THREE ──────────────────────────────────
+                  There were three. "Funds held at a licensed financial institution" was removed on
+                  the owner's instruction, and it is worth recording WHY that is the right call
+                  rather than a loss, because the sentence was defensible: customer balances do sit
+                  with the licensed partner that issues the accounts.
 
-                  Two badges were asked for and are NOT here, deliberately:
+                  But it is the one claim of the three a reader could reasonably hear as deposit
+                  insurance — "licensed institution" invites "so my money is guaranteed" — and that
+                  is not a promise this page is in a position to make. Dropping it costs a line of
+                  reassurance and removes an implication we would have to defend.
 
-                  · "NDPR Privacy Compliance". NDPR appears nowhere in this repository — no
-                    registration, no DPO record, nothing. It is the same unbacked regulatory claim
-                    as the "PCI-DSS Compliant" badge removed from the sign-in panel, and putting
-                    one back a fortnight later would be the same mistake with a different acronym.
-                    If the registration exists, this is a one-line change and the evidence belongs
-                    in `docs/` beside it.
-                  · "Secure Infrastructure Partner certification". Naming the partner is forbidden
-                    in rendered copy by `no-vendor-names-in-ui.test.ts`, and "certification"
-                    asserts an attestation nobody holds.
+                  The two that remain are narrow, verifiable statements about our own systems:
+                  `migrate_card_pci.ts` destroys stored CVVs outright and the transfer PIN is only
+                  ever kept bcrypt-hashed, and `piiCrypto.ts` encrypts identity details at rest.
 
-                  What is here is true and, for a customer deciding whether to trust us with money,
-                  says more: where the money actually sits, and what we refuse to keep.
+                  Also NOT here, from an earlier brief: an NDPR compliance badge (NDPR appears
+                  nowhere in this repository — no registration, no DPO record, and it would be the
+                  same unbacked regulatory claim as the "PCI-DSS Compliant" badge removed from the
+                  sign-in panel), and a "Secure Infrastructure Partner certification" (naming the
+                  partner in rendered copy is forbidden by `no-vendor-names-in-ui.test.ts`, and
+                  "certification" asserts an attestation nobody holds).
                 */}
-                <div className="space-y-4">
-                  <div className="flex flex-wrap gap-2.5">
-                    {[
-                      { icon: Landmark, label: "Funds held at a licensed financial institution" },
-                      { icon: BadgeCheck, label: "PINs and CVVs never stored" },
-                      { icon: Lock, label: "Identity data encrypted at rest" },
-                    ].map(({ icon: Icon, label }) => (
-                      <span
-                        key={label}
-                        className="inline-flex items-center gap-2 rounded-full border border-white/10 bg-white/5 px-3.5 py-2 text-xs font-semibold text-white/70"
-                      >
-                        <Icon className="w-3.5 h-3.5 text-primary shrink-0" />
-                        {label}
-                      </span>
-                    ))}
-                  </div>
-
-                  {/*
-                    The support promise, written to be keepable.
-
-                    Asked for as "reach a human support team member in-app instantly — no automated
-                    bot loops". The second half is the real promise and it is kept; the first half
-                    is not how the product works, and claiming it would break the 24/7 commitment
-                    rather than support it. Chat opens on the assistant, which is exactly WHY it
-                    answers at 3am, and `wantsHuman` hands over to a person IN PLACE — the same
-                    thread, same history, no starting again and no queue to re-enter.
-
-                    "You are never handed back to the start" is the thing a customer actually fears
-                    about support, and unlike "instantly" it is true.
-                  */}
-                  <div className="rounded-2xl border border-white/10 bg-white/5 p-6 sm:p-7">
-                    <div className="flex items-start gap-4">
-                      <div className="w-10 h-10 rounded-xl bg-primary/15 flex items-center justify-center shrink-0">
-                        <MessageSquare className="w-5 h-5 text-primary" />
-                      </div>
-                      <div className="min-w-0">
-                        <p className="font-bold text-white text-sm">Need help? You get a person.</p>
-                        <p className="text-white/60 text-xs mt-1 leading-relaxed">
-                          Start a chat in the app and ask for a human at any point. A support team member
-                          takes over the same conversation — your history stays, and you never start again
-                          or get looped back to the beginning.
-                        </p>
-                      </div>
-                    </div>
-                  </div>
+                <div className="mt-12 flex flex-wrap gap-2.5">
+                  {[
+                    { icon: BadgeCheck, label: "PINs and CVVs never stored" },
+                    { icon: Lock, label: "Identity data encrypted at rest" },
+                  ].map(({ icon: Icon, label }) => (
+                    <span
+                      key={label}
+                      className="inline-flex items-center gap-2 rounded-full border border-white/10 bg-white/5 px-3.5 py-2 text-xs font-semibold text-white/70"
+                    >
+                      <Icon className="w-3.5 h-3.5 text-primary shrink-0" />
+                      {label}
+                    </span>
+                  ))}
                 </div>
               </motion.div>
             </div>
