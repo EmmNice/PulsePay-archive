@@ -95,6 +95,72 @@ import { CBN_REACTIVATION_HOURS } from "@workspace/nigeria";
  * `kiro-diagnostic-1`, `test-device` and `staging-device-01` are none of those. The check is
  * structural on purpose — a denylist of names would be guessing at what the next script calls itself.
  */
+/**
+ * Everything the OLD device was holding, revoked — because deleting its session was not enough.
+ *
+ * ## The gap this closes
+ *
+ * "Kick out the old device" was implemented as `DELETE FROM sessions` plus `DELETE FROM
+ * active_sessions`, and on the mobile app that logs nobody out. The app authenticates with a BEARER
+ * token and keeps a refresh token to mint more, and `rotateRefreshToken` checks only the token row's
+ * own `rotated_at`, `revoked_at` and expiry — it never asks whether the session still exists. So a
+ * refresh family outlives the session rows completely.
+ *
+ * The practical consequence, on the day somebody sells or loses a phone: the new handset binds, and
+ * the old one carries on. Its access token keeps being renewed, so it can still read balances,
+ * statements and transaction history, and still spend on every money route that is not signature-
+ * protected — bills, airtime, data, vault. The four signed routes DID fail, but only by accident:
+ * `issueSigningSecret` overwrites the one secret per account, so the old device started failing the
+ * device check. A defence that happens to cover four routes is not a logout.
+ *
+ * Two more credentials survived as well, and both are worse than a session:
+ *
+ *   · `biometricTokenHash` — quick sign-in. A password-equivalent credential, on the phone that was
+ *     just replaced. Device-bound, which means the OLD phone is exactly where it still works.
+ *   · `txnBiometricTokenHash` — biometric payment approval, which stands in for the transfer PIN. A
+ *     sold phone keeping the ability to approve debits without the PIN is the worst of these by a
+ *     distance.
+ *
+ * ## Why it is safe to revoke ALL refresh families here
+ *
+ * The new device has none yet. Login creates a session and binds the device; the bearer pair is
+ * minted afterwards, by a separate `POST /api/auth/token` (see `bearerAuthRoutes.ts`), so at the
+ * moment of binding the only families in existence belong to devices being replaced.
+ *
+ * Best-effort throughout, and deliberately so: a revocation failure must not fail a login that has
+ * already succeeded and already rebound the device. Each step is independent, so one failing does not
+ * skip the others — an earlier version of this shape lost the biometric revocations whenever the
+ * session delete threw.
+ */
+async function revokeCredentialsOfReplacedDevice(userId: string, reason: string): Promise<void> {
+  try {
+    const { revokeAllFamiliesForUser } = await import("./refreshTokenStore.js");
+    const families = await revokeAllFamiliesForUser(userId, reason);
+    if (families > 0) {
+      console.log(
+        `[DeviceAuth] revoked ${families} refresh token famil${families === 1 ? "y" : "ies"} for ` +
+          `user ${userId} (${reason}) — the replaced device can no longer mint access tokens.`,
+      );
+    }
+  } catch (err) {
+    console.error(`[DeviceAuth] could not revoke refresh families for ${userId}:`, err);
+  }
+
+  try {
+    const { revokeBiometricToken } = await import("./biometricAuth.js");
+    await revokeBiometricToken(userId);
+  } catch (err) {
+    console.error(`[DeviceAuth] could not revoke biometric sign-in for ${userId}:`, err);
+  }
+
+  try {
+    const { revokeTxnBiometricToken } = await import("./biometricPin.js");
+    await revokeTxnBiometricToken(userId);
+  } catch (err) {
+    console.error(`[DeviceAuth] could not revoke biometric payment approval for ${userId}:`, err);
+  }
+}
+
 export function isPlausibleDeviceId(value: unknown): value is string {
   if (typeof value !== "string") return false;
   const id = value.trim();
@@ -362,6 +428,18 @@ export async function completeReactivation(
      * encryption call and a second round trip for no benefit: the reactivation
      * itself does not depend on whether the secret is issued.
      */
+    /*
+     * The replaced device's remaining credentials, revoked outside the transaction for the same
+     * reason the signing secret is issued outside it: these are independent writes that must not
+     * hold the user row's FOR UPDATE lock, and a failure here must not undo a reactivation that has
+     * already committed.
+     *
+     * This path deletes EVERY session inside the transaction above, including the caller's, and the
+     * caller regenerates one afterwards — so revoking every refresh family is right here with no
+     * exception to carve out.
+     */
+    await revokeCredentialsOfReplacedDevice(userId, "device_reactivated");
+
     try {
       const { issueSigningSecret } = await import("./requestSigning.js");
       const issued = await issueSigningSecret(userId, deviceId);
@@ -440,6 +518,14 @@ export async function bindDeviceAndKillOtherSessions(
     await db.execute(sql`DELETE FROM sessions WHERE sess->>'userId' = ${userId} AND sid != ${currentSid}`);
     await db.execute(sql`DELETE FROM active_sessions WHERE user_id = ${userId} AND session_token != ${currentSid}`);
   } catch (_) {}
+
+  /*
+   * And everything the replaced device was holding that a deleted session does not touch: its
+   * refresh family, its biometric sign-in and its biometric payment approval. Without this the old
+   * phone stays logged in — see `revokeCredentialsOfReplacedDevice` for why the session delete above
+   * is not a logout on mobile.
+   */
+  await revokeCredentialsOfReplacedDevice(userId, "device_rebound");
 
   try {
     const { issueSigningSecret } = await import("./requestSigning.js");
