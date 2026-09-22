@@ -99,25 +99,51 @@ describe('the downloaded receipt', () => {
    * come from `FullReceiptDocument` via `ViewFullReceipt`, which is what `PurchaseResult.tsx` and
    * the two send screens already did. This screen was missed out of that change.
    */
-  it('photographs nothing on this screen', () => {
-    expect(tx).not.toContain('receiptCardRef');
-    // Name-independent: no ref of any name may be handed to the share sheet from here.
-    expect(tx).not.toMatch(/captureRef=\{/);
-  });
-
-  it('offers the full receipt, which is where the image is taken from', () => {
+  it('never photographs the summary card', () => {
     /*
-     * The replacement, and the reason removing the capture does not remove the feature.
-     * `ViewFullReceipt` renders `FullReceiptDocument` and passes `captureRef={documentRef}` to its
-     * own `ShareReceipt` — see receiptRestraint.test.ts, which pins that.
+     * The original defect, asserted as an absence so it cannot come back. `receiptCardRef` was the
+     * card wrapper; there is no ref on the card at all now.
      */
-    expect(tx).toContain('<ViewFullReceipt receipt={receiptData()} />');
+    expect(tx).not.toContain('receiptCardRef');
   });
 
-  it('still downloads the PDF from the action row, which was always the document', () => {
-    // `ShareReceipt` with no `captureRef` reduces its sheet to the PDF by itself, so the button
-    // keeps working and stops promising an image it would have produced from the wrong view.
-    expect(tx).toMatch(/<ShareReceipt[\s\S]{0,200}label="Download receipt"/);
+  it('photographs the DOCUMENT, from the off-screen mount', () => {
+    // `useReceiptDocumentCapture` renders a `FullReceiptDocument` off-screen purely so the Image
+    // download has a subject that looks like the PDF.
+    expect(tx).toContain('useReceiptDocumentCapture(receiptData())');
+    expect(tx).toContain('captureRef={documentRef}');
+    expect(tx).toContain('{documentNode}');
+  });
+
+  it('mounts the subject OUTSIDE the ScrollView, or the capture comes out blank', () => {
+    /*
+     * A view positioned 10,000px to the left of a scrolling container is exactly what a platform is
+     * entitled to clip or recycle out of the drawn tree, and view-shot photographs what was drawn.
+     * Asserted by position: the mount must come after the ScrollView closes.
+     */
+    const closeAt = tx.lastIndexOf('</ScrollView>');
+    const mountAt = tx.indexOf('{documentNode}');
+    expect(closeAt).toBeGreaterThan(-1);
+    expect(mountAt).toBeGreaterThan(closeAt);
+  });
+
+  it('calls the hook above the early returns, because hooks are not conditional', () => {
+    /*
+     * `isLoading` and `isError` both return early. A hook called after either one throws "rendered
+     * fewer hooks than expected" on the error path only — the path least likely to be exercised
+     * before release.
+     */
+    const hookAt = tx.indexOf('useReceiptDocumentCapture(');
+    const firstReturn = tx.indexOf('if (isLoading) {');
+    expect(hookAt).toBeGreaterThan(-1);
+    expect(firstReturn).toBeGreaterThan(hookAt);
+  });
+
+  it('keeps the share row inside the full receipt too', () => {
+    // Asked for explicitly: "you add the download on view full — keep it there, also add the image
+    // before the view full". Both places offer both formats; they are the same two files.
+    expect(tx).toContain('<ViewFullReceipt receipt={receiptData()} />');
+    expect(tx).toMatch(/<ShareReceipt[\s\S]{0,300}label="Download receipt"/);
   });
 });
 

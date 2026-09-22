@@ -54,8 +54,18 @@ import { Logo } from "@/components/Logo";
 import { motion, AnimatePresence } from "framer-motion";
 import { Link } from "wouter";
 import { useToast } from "@/hooks/use-toast";
-import { API_BASE } from "@/lib/queryClient";
-import { toUserMessage } from "@/lib/errors";
+/*
+ * The enquiry submission, shared with the /contact page.
+ *
+ * This page used to build the request itself, against an endpoint that no longer exists. Two copies
+ * of one network call is how that happened, so there is one copy now — see
+ * `features/support/publicEnquiry.ts`. `API_BASE` and `toUserMessage` moved in there with it.
+ */
+import {
+  enquiryReceivedMessage,
+  PUBLIC_ENQUIRY_TYPES,
+  submitPublicEnquiry,
+} from "@/features/support/publicEnquiry";
 
 // ── Animated counter ──────────────────────────────────────────────────────────
 function Counter({ to, suffix = "" }: { to: number; suffix?: string }) {
@@ -73,12 +83,20 @@ function Counter({ to, suffix = "" }: { to: number; suffix?: string }) {
   return <>{count.toLocaleString()}{suffix}</>;
 }
 
-const TICKET_TYPES = [
-  { value: "info",    label: "General Inquiry",   color: "text-info",        bg: "bg-info-surface",        border: "border-info" },
-  { value: "success", label: "Positive Feedback",  color: "text-success",     bg: "bg-success-surface",     border: "border-success" },
-  { value: "warning", label: "Account Issue",      color: "text-warning",     bg: "bg-warning-surface",     border: "border-warning" },
-  { value: "alert",   label: "Urgent Matter",      color: "text-destructive", bg: "bg-destructive-surface", border: "border-destructive" },
-];
+/**
+ * How each enquiry type is coloured HERE. The types themselves come from the shared module.
+ *
+ * The old list defined the options inline, and its `value`s were `info` / `success` / `warning` /
+ * `alert` — semantic colour names, posted to the server as the issue type. So the choice a sender
+ * made carried nothing the support queue could route on, and the styling was doing double duty as
+ * data. The values are real taxonomy ids now, and this map is only about appearance.
+ */
+const TYPE_STYLES: Record<string, { color: string; bg: string; border: string }> = {
+  question: { color: "text-info", bg: "bg-info-surface", border: "border-info" },
+  feedback: { color: "text-success", bg: "bg-success-surface", border: "border-success" },
+  account: { color: "text-warning", bg: "bg-warning-surface", border: "border-warning" },
+  security: { color: "text-destructive", bg: "bg-destructive-surface", border: "border-destructive" },
+};
 
 export default function Home() {
   const { isAuthenticated, isLoading } = useAuth();
@@ -86,35 +104,60 @@ export default function Home() {
   const [mobileOpen, setMobileOpen] = useState(false);
   const [faqOpen, setFaqOpen] = useState<number | null>(null);
 
-  const [contactForm, setContactForm] = useState({ email: "", type: "info", title: "", message: "" });
+  /*
+   * `name` is in here now, and its absence was half of a reported bug.
+   *
+   * This form posted to `/api/support/public-ticket` — a legacy endpoint that has since been
+   * DELETED from the server, so every submission from the landing page was answered with
+   * `404 {"message":"Endpoint not found"}`. Reported exactly that way: "the landing page form still
+   * not working, endpoint can't be found".
+   *
+   * The `/contact` page was migrated to `/api/support/contact` and this one was left behind, which
+   * is what two copies of the same network call eventually produce. Both now go through
+   * `submitPublicEnquiry`, so there is one place that knows where an enquiry goes.
+   *
+   * The new endpoint REQUIRES a name — it answers 400 without one — and it is the right thing to
+   * ask for anyway: the case it opens is addressed to a person, and an agent replying to "you@…"
+   * with no name to use is starting from behind.
+   */
+  const [contactForm, setContactForm] = useState({
+    name: "",
+    email: "",
+    type: "question",
+    title: "",
+    message: "",
+  });
   const [contactSubmitting, setContactSubmitting] = useState(false);
+
+  const contactIncomplete =
+    !contactForm.name || !contactForm.email || !contactForm.title || !contactForm.message;
 
   async function handleContactSubmit(e: React.FormEvent) {
     e.preventDefault();
-    if (!contactForm.email || !contactForm.title || !contactForm.message) return;
+    if (contactIncomplete) return;
     setContactSubmitting(true);
     try {
-      const res = await fetch(`${API_BASE}/api/support/public-ticket`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(contactForm),
+      const result = await submitPublicEnquiry({
+        name: contactForm.name,
+        email: contactForm.email,
+        type: contactForm.type,
+        subject: contactForm.title,
+        message: contactForm.message,
       });
-      if (!res.ok) {
-        const data = await res.json().catch(() => ({}));
-        throw new Error(data.message || "Submission failed");
+
+      if (!result.ok) {
+        // The reason, not a shrug. See `submitPublicEnquiry` for why each class reads differently.
+        toast({ title: result.title, description: result.description, variant: "destructive" });
+        return;
       }
+
       toast({
         title: "Message received",
-        description: "Our support team will respond to your email shortly.",
+        description: enquiryReceivedMessage(result.reference),
         variant: "success",
       });
-      setContactForm({ email: "", type: "info", title: "", message: "" });
-    } catch (err: any) {
-      toast({
-        title: "Submission failed",
-        description: toUserMessage(err, "generic"),
-        variant: "destructive",
-      });
+      // Cleared only on success, so a rate limit does not cost somebody their message.
+      setContactForm({ name: "", email: "", type: "question", title: "", message: "" });
     } finally {
       setContactSubmitting(false);
     }
@@ -719,22 +762,48 @@ export default function Home() {
                 <div>
                   <label className="block text-xs font-bold text-muted-foreground uppercase tracking-widest mb-2.5">Message Type</label>
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                    {TICKET_TYPES.map((t) => (
-                      <button
-                        key={t.value}
-                        type="button"
-                        onClick={() => setContactForm(f => ({ ...f, type: t.value }))}
-                        data-testid={`contact-type-${t.value}`}
-                        className={`px-3 py-2.5 rounded-xl border text-xs font-semibold transition-all ${
-                          contactForm.type === t.value
-                            ? `${t.bg} ${t.border} ${t.color} shadow-sm`
-                            : "bg-card border-border text-muted-foreground hover:border-border-strong"
-                        }`}
-                      >
-                        {t.label}
-                      </button>
-                    ))}
+                    {PUBLIC_ENQUIRY_TYPES.map((t) => {
+                      const style = TYPE_STYLES[t.value]!;
+                      return (
+                        <button
+                          key={t.value}
+                          type="button"
+                          onClick={() => setContactForm(f => ({ ...f, type: t.value }))}
+                          data-testid={`contact-type-${t.value}`}
+                          className={`px-3 py-2.5 rounded-xl border text-xs font-semibold transition-all ${
+                            contactForm.type === t.value
+                              ? `${style.bg} ${style.border} ${style.color} shadow-sm`
+                              : "bg-card border-border text-muted-foreground hover:border-border-strong"
+                          }`}
+                        >
+                          {t.label}
+                        </button>
+                      );
+                    })}
                   </div>
+                </div>
+
+                {/*
+                  Name — required by the endpoint, and absent from this form until now.
+
+                  The old one posted no name at all, which the current endpoint rejects with a 400.
+                  It is the right thing to collect regardless: the case it opens is addressed to a
+                  person, and an agent replying with no name to use starts from behind.
+                */}
+                <div>
+                  <label htmlFor="contact-name" className="block text-xs font-bold text-muted-foreground uppercase tracking-widest mb-2">
+                    Your Name <span className="text-destructive">*</span>
+                  </label>
+                  <input
+                    id="contact-name"
+                    type="text"
+                    required
+                    value={contactForm.name}
+                    onChange={e => setContactForm(f => ({ ...f, name: e.target.value }))}
+                    placeholder="Ada Okonkwo"
+                    data-testid="input-contact-name"
+                    className="w-full px-4 py-3 rounded-xl border border-border bg-card text-foreground text-sm placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary/50 transition-all"
+                  />
                 </div>
 
                 {/* Email */}
@@ -790,7 +859,7 @@ export default function Home() {
 
                 <Button
                   type="submit"
-                  disabled={contactSubmitting || !contactForm.email || !contactForm.title || !contactForm.message}
+                  disabled={contactSubmitting || contactIncomplete}
                   className="w-full h-12 rounded-xl font-semibold text-sm"
                   data-testid="button-contact-submit"
                 >

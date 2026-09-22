@@ -571,19 +571,18 @@ describe('the full receipt can be shown to somebody on the spot', () => {
     expect(full).toMatch(/captureRef=\{documentRef\}/);
 
     /*
-     * And NO other surface hands a ref to `ShareReceipt`, so every format sheet outside the
-     * document offers the PDF — which was always the full receipt — alone.
+     * And NO screen photographs its own CARD. That is the invariant, and it is narrower than the
+     * one that was here before — which said no screen may pass a ref at all.
      *
-     * `transaction-detail.tsx` is in this list because it was missed out of the original change,
-     * and the omission was reported: "why is the image download not looking like the view receipt
-     * and the pdf format, the one with our logo on it". It was still photographing its themed
-     * summary card, so one button produced a branded document as a PDF and a screenshot of a phone
-     * UI as an image.
+     * That earlier rule was too blunt, and the report came back within the hour: "image option for
+     * download is no longer showing on the app". Removing the capture removed the option, because
+     * `ShareReceipt` honestly reduces its sheet to the PDF when it has nothing to photograph. The
+     * content was right and the feature was gone.
      *
-     * Matched on `captureRef={` rather than on a particular ref NAME. The first version of this
-     * assertion looked for `captureRef={receiptRef}` specifically, which is precisely why the
-     * detail screen slipped through — its ref was called `receiptCardRef`, so a test that was
-     * supposed to catch exactly this passed.
+     * So the detail screen passes a ref again — `documentRef`, pointing at an off-screen
+     * `FullReceiptDocument` (see `useReceiptDocumentCapture`), NOT at the card. `receiptRef` and
+     * `receiptCardRef` are the card refs on these screens, and those are what must never reach the
+     * share sheet.
      */
     for (const parts of [
       ['components', 'PurchaseResult.tsx'],
@@ -591,8 +590,33 @@ describe('the full receipt can be shown to somebody on the spot', () => {
       ['app', 'send-external.tsx'],
       ['app', 'transaction-detail.tsx'],
     ] as const) {
-      expect(code(...parts), parts.join('/')).not.toMatch(/captureRef=\{/);
+      const src = code(...parts);
+      expect(src, parts.join('/')).not.toMatch(/captureRef=\{receiptRef\}/);
+      expect(src, parts.join('/')).not.toMatch(/captureRef=\{receiptCardRef\}/);
     }
+  });
+
+  it('gives the off-screen subject a width, and does not hide it', () => {
+    /*
+     * The two ways an off-screen capture comes out wrong, both asserted because neither is visible
+     * in review:
+     *
+     *  · `display: none` / `opacity: 0` — view-shot photographs what the platform DREW, so a view
+     *    that was never drawn yields a blank image. Positioning it off-screen keeps it drawn.
+     *  · no width — `styles.sheet` has none of its own (inside the modal it fills the ScrollView),
+     *    and an absolutely positioned parent gives it nothing to fill, so the capture is a sliver.
+     */
+    expect(full).toMatch(/offscreenDocument: \{ position: 'absolute', left: -10000/);
+    expect(full).toMatch(/width: width - 32/);
+    const at = full.indexOf('offscreenDocument:');
+    expect(full.slice(at, at + 160)).not.toMatch(/display: 'none'|opacity: 0/);
+  });
+
+  it('reads the width from useWindowDimensions, so a rotation cannot stale it', () => {
+    // A module-level `Dimensions.get` is captured once at import and would leave the photographed
+    // sheet laid out for the previous orientation.
+    expect(full).toContain('useWindowDimensions()');
+    expect(full).not.toMatch(/Dimensions\.get\(/);
   });
 
   it('prints no sign at all, so there is no collision to separate', () => {

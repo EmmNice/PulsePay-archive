@@ -1,5 +1,13 @@
 import { forwardRef, useState } from 'react';
-import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import {
+  Modal,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  useWindowDimensions,
+  View,
+} from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Feather } from '@expo/vector-icons';
 
@@ -217,6 +225,69 @@ function Field({ label, value }: { label: string; value: string }) {
 }
 
 /**
+ * A document kept mounted off-screen, purely so it can be photographed.
+ *
+ * ## Why this exists
+ *
+ * "Image" disappeared from the download sheet on the transaction detail screen, and it was reported
+ * immediately. The cause was the previous fix: that screen used to photograph its summary card, the
+ * image therefore looked nothing like the PDF — no letterhead, no watermark, themed dark — so the
+ * capture was removed and the image was left only inside the full-receipt modal. Correct about
+ * WHICH view to photograph, wrong about the cost: the option vanished from where people look for it.
+ *
+ * `ShareReceipt` needs a ref to something rendered. The document only existed inside the modal, so
+ * there was nothing to point at until the modal was open. This mounts one anyway.
+ *
+ * ## Why off-screen and not hidden
+ *
+ * `display: none` and `opacity: 0` are both wrong here for the same reason: view-shot photographs
+ * what the platform DREW, and a view that was never drawn produces a blank image. Positioning it
+ * absolutely at `left: -10000` keeps it fully laid out and rendered — just nowhere the customer can
+ * see — which is the established way to do this.
+ *
+ * Mounted permanently rather than only while exporting, which removes the one genuinely fragile part
+ * of the idea: there is no waiting for layout and no timing to get wrong, because the view has been
+ * laid out and drawn since the screen appeared. The cost is rendering one extra receipt per screen,
+ * which is a handful of text nodes.
+ *
+ * ## Why the width is explicit
+ *
+ * `styles.sheet` has no width of its own — inside the modal it takes the ScrollView's content width.
+ * An absolutely positioned parent gives it nothing to fill, so it would collapse and the capture
+ * would be a sliver. `width - 32` mirrors `modalContent`'s padding of 16, so the photographed sheet
+ * is laid out exactly as wide as the one the customer sees when they open the receipt.
+ *
+ * Read from `useWindowDimensions` rather than a module-level `Dimensions.get`, so a rotation or a
+ * foldable does not leave the captured width stale.
+ */
+export function useReceiptDocumentCapture(receipt: ReceiptData | null): {
+  documentRef: React.RefObject<View | null>;
+  documentNode: React.ReactNode;
+} {
+  const { width } = useWindowDimensions();
+  // `useState` with an initialiser rather than `useRef`, matching `ViewFullReceipt` below: the
+  // object identity has to be stable across renders for `ShareReceipt` to hold onto it.
+  const documentRef = useState<React.RefObject<View | null>>(() => ({ current: null }))[0];
+
+  return {
+    documentRef,
+    documentNode: receipt ? (
+      <View
+        style={[styles.offscreenDocument, { width: width - 32 }]}
+        // Cannot intercept a touch, and invisible to assistive technology: it is a photographic
+        // subject, not part of the screen.
+        pointerEvents="none"
+        accessibilityElementsHidden
+        importantForAccessibility="no-hide-descendants"
+        collapsable={false}
+      >
+        <FullReceiptDocument ref={documentRef} data={receipt} />
+      </View>
+    ) : null,
+  };
+}
+
+/**
  * "View full receipt" — the button, and the sheet it opens.
  *
  * A modal rather than a route: it is a look at the receipt you have just been given, not a
@@ -327,6 +398,16 @@ const styles = StyleSheet.create({
   modalTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 17, color: PAPER.ink },
   modalContent: { padding: 16, gap: 14 },
   shareInSheet: { marginTop: 2 },
+
+  /*
+   * The photographic subject — see `useReceiptDocumentCapture`.
+   *
+   * `left: -10000` rather than `display: none` or `opacity: 0`: view-shot photographs what was
+   * drawn, so a view the platform skipped produces a blank image. This one is laid out and drawn
+   * normally, just outside the screen. Height is left to the content; only the width has to be
+   * stated, because the sheet has none of its own.
+   */
+  offscreenDocument: { position: 'absolute', left: -10000, top: 0 },
 
   /* ── The document ── */
   sheet: {
