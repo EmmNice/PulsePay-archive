@@ -57,7 +57,7 @@ beforeAll(async () => {
   /*
    * Literal DDL, mirroring the model — the convention in this suite. `deletion_state`
    * is included on `users` because a NULL where the model has NOT NULL DEFAULT has
-   * already made a healthy query look broken once; see the handover's note on it.
+   * already made a healthy query look broken once; see `execute-returns-a-queryresult.test.ts`.
    */
   await client.exec(`
     CREATE TABLE wallets (

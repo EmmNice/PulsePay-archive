@@ -76,7 +76,7 @@ export async function setTokenPair(pair: TokenPair): Promise<void> {
  * secret, and it does not touch app data. Recovering from a dead credential must not
  * cost the customer their local state — clearing storage wholesale is how "sign in
  * again" turns into "your app has been reset", and on this project that has already
- * happened once for a different reason (see the rollback note in HANDOVER.md).
+ * happened once for a different reason, recorded in the rollback note at the time.
  */
 export async function clearTokenPair(): Promise<void> {
   cache = null;

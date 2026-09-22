@@ -9,7 +9,7 @@
  *     unhandled failure: TypeError: (intermediate value) is not iterable
  *         at routes.ts:26884
  *
- * The line reported is inside the admin fraud-alerts query, and the previous handover
+ * The line reported is inside the admin fraud-alerts query, and an earlier investigation
  * recorded the cause as `sql.join(filters, …)` "when `filters` is not iterable".
  * `filters` is a local `any[]` built by two `push` calls — it cannot be non-iterable,
  * and that diagnosis would have produced a fix that changed nothing.

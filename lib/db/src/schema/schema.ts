@@ -2953,7 +2953,7 @@ export const emailOutbox = pgTable(
      * per-recipient unsubscribe token, count the outcome against the campaign — and when it is null
      * the row is an ordinary transactional email and none of that applies.
      *
-     * A second queue for campaigns was the alternative and is the mistake HANDOVER.md warns about:
+     * A second queue for campaigns was the alternative and is a known mistake:
      * two schedulers competing for the same provider quota, two retry policies to keep in step, and
      * two places to get the suppression check right. Nullable and additive, so every existing row and
      * every existing caller is unaffected.

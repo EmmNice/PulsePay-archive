@@ -20,10 +20,21 @@ own API with production credentials. The third has to be resolved by name.
 | Godson Chukwuemeka | **not in that table** — see below | unknown | unknown | unknown |
 
 Godson Chukwuemeka appears in `docs/9psb-reply-2026-09-14.md` as the `accountName` on a Tier 2
-submission payload, and in `.kiro/steering/HANDOVER.md` as the customer behind the stuck ₦1,050
-debit (transaction `146`, wallet `9`, 9 Sep). **His wallet number is not recorded in either place**,
-so resolve it first with query A before anything else — do not assume it is one of the five in the
-table.
+submission payload. **His wallet number is not recorded there**, so resolve it first with query A
+before anything else — do not assume it is one of the five in the table.
+
+> **Outstanding manual refund — carry this forward.** The same customer is behind a stuck ₦1,050
+> debit: transaction `146`, wallet `9`, 9 September. The wallet was debited and the transfer never
+> reached the provider, because the disbursement was sent without a beneficiary name.
+>
+> The CAUSE is fixed — `psb-transfers.ts` now threads the resolved `accountName` through as
+> `destinationAccountName`, and `external-transfer-beneficiary-name.test.ts` holds it there. The
+> DEBIT is not. It will never self-heal: the reconciler deliberately never auto-refunds a transfer
+> it cannot prove failed, and the provider has no record of the reference because the request was
+> refused before the transaction existed. It needs a manual refund.
+>
+> Recorded here rather than in a handover document so the obligation outlives the investigation
+> that found it.
 
 Two things to carry into this: on 13 September **9PSB held all five of these wallets at `tier: 1`**
 while we held two of them at 2 and 3, and their own two status endpoints contradicted each other

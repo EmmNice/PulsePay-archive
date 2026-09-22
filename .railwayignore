@@ -27,7 +27,6 @@ out-tsc
 **/.expo
 **/.expo-shared
 
-# Source maps and agent/editor scratch that the server does not need.
+# Source maps and editor/tooling scratch that the server does not need.
 **/*.map
-.kiro
 .agents

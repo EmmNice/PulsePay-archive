@@ -140,7 +140,7 @@ describe("money movement requires the finance role", () => {
         expect(preamble).toMatch(/PRE-LAUNCH/);
         expect(preamble).toMatch(/RESTORE BEFORE GO-LIVE/);
         const checklist = readFileSync(
-          join(__dirname, "../../../../.kiro/steering/go-live-checklist.md"),
+          join(__dirname, "../../../../docs/go-live-checklist.md"),
           "utf8",
         );
         expect(checklist).toContain("PATCH /api/admin/users/:userId/balance");

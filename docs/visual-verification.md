@@ -42,34 +42,35 @@ part.
 **Read the `.txt` files as well as looking at the pictures.** Every email sends a plain-text
 alternative, no screenshot will ever show it, and two of the defects above lived there.
 
-## Screenshotting inside the sandbox
+## Screenshotting
 
-The Playwright power's browser is more restricted than a local one. What does NOT work:
-
-- `file://` URLs — blocked outright.
-- A local HTTP server — the browser is network-isolated from the sandbox, so `127.0.0.1` is refused.
-- `require`, dynamic `import`, or `Buffer` inside `browser_run_code_unsafe` — it is a locked-down VM,
-  so the snippet cannot read a file off disk.
-
-What works: percent-encode the HTML, inline it in the snippet, and `decodeURIComponent` it into
-`page.setContent`. `decodeURIComponent` is one of the few globals available, and unlike `atob` it
-handles UTF-8 correctly, which matters because these templates contain `₦`.
+Locally, open the generated HTML in a browser, or drive a headless one:
 
 ```js
-// Generate the snippet, then run it via browser_run_code_unsafe with `filename`.
-// The file must live under /projects/sandbox/.kiro/artifacts/screenshots/ — other paths are denied.
-async (page) => {
-  const shots = [['<percent-encoded html>', 'name.png']];
-  await page.setViewportSize({ width: 420, height: 700 });
-  for (const [enc, name] of shots) {
-    await page.setContent(decodeURIComponent(enc), { waitUntil: 'load' });
-    await page.screenshot({ path: '/projects/sandbox/.kiro/artifacts/screenshots/' + name, fullPage: true });
-  }
+import { chromium } from "playwright";
+
+const browser = await chromium.launch();
+const page = await browser.newPage({ viewport: { width: 420, height: 700 } });
+for (const [file, name] of [["./.email-gallery/receipt.html", "receipt.png"]]) {
+  await page.goto(new URL(file, import.meta.url).href, { waitUntil: "load" });
+  await page.screenshot({ path: `./.screenshots/${name}`, fullPage: true });
 }
+await browser.close();
 ```
 
-Screenshot at 390–420px first. Mobile is where the layout breaks, and the gutter and cut-off-footer
-defects were both only visible narrow.
+**Screenshot at 390–420px first.** Mobile is where the layout breaks, and the gutter and
+cut-off-footer defects above were both only visible narrow.
+
+### If the browser is sandboxed or network-isolated
+
+Some CI and container environments block `file://` URLs and refuse `127.0.0.1`, so neither
+`page.goto` nor a local static server will load the page. The way through is to avoid the
+filesystem and the network entirely: percent-encode the HTML, inline it into the script, and
+`decodeURIComponent` it into `page.setContent`.
+
+Use `decodeURIComponent` rather than `atob` — it handles UTF-8 correctly, which matters because
+every one of these templates contains `₦`, and `atob` will mangle it into mojibake that looks like
+a font problem and is not.
 
 ## What this cannot do, and what to do instead
 

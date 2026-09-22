@@ -5,13 +5,13 @@
  *
  * Two separate leaks were found in this repo, and both had already been merged:
  *
- *   1. An **Expo access token**, written verbatim into `HANDOVER.md` — a credential that
- *      can publish arbitrary JavaScript over the air to every installed handset.
+ *   1. An **Expo access token**, written verbatim into a committed Markdown document — a
+ *      credential that can publish arbitrary JavaScript over the air to every installed handset.
  *   2. **9PSB bearer JWTs**, in three committed Postman collections. Expired, so not
  *      exploitable, but they also disclosed the provider's internal issuer host
  *      (`http://10.185.223.23:8080/realms/9psb`) and an operator username.
  *
- * Both were redacted from HEAD. Redaction is **not a fix** — git history retains them, and
+ * Both were removed from HEAD. Removal is **not a fix** — git history retains them, and
  * history is what an attacker clones — so the only real remedy is revocation. What this test
  * does is stop the *next* one arriving, which is the part that is actually preventable.
  *
