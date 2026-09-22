@@ -194,6 +194,20 @@ export const paymentConfig = Object.freeze({
       const raw = Number.parseFloat(process.env.SUREGIFTS_LOW_BALANCE_NGN ?? "");
       return Number.isFinite(raw) && raw >= 0 ? raw : 50_000;
     },
+    /**
+     * The webhook signing secret — a FOURTH credential, and a separate one.
+     *
+     * It is not the API secret key and not derivable from it: the provider mints one secret per
+     * webhook URL, so two configured endpoints have two different secrets. Kept distinct here so
+     * nobody reaches for `secretKey` when verifying an inbound signature, which would fail every
+     * delivery while looking entirely reasonable in review.
+     *
+     * Empty means inbound webhooks cannot be verified, and an unverifiable webhook must be REFUSED
+     * rather than trusted — a forged `ORDER_UPDATED` carrying an attacker's chosen payload is a way
+     * to mark orders issued that were never bought.
+     */
+    get webhookSecret() { return process.env.SUREGIFTS_WEBHOOK_SECRET ?? ""; },
+    get webhooksVerifiable() { return !!this.webhookSecret; },
   },
 
   /*

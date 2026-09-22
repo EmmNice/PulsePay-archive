@@ -161,10 +161,33 @@ export interface SuregiftsOrder {
   vouchers?: SuregiftsVoucher[] | null;
 }
 
+/**
+ * A catalogue entry, typed from the `GetProducts` OpenAPI definition.
+ *
+ * The value fields are the ones that matter operationally: ordering an amount the product does not
+ * accept earns `statusCode` `10` (Invalid amount), and if that happens after a wallet debit it is a
+ * refund and a support ticket for something we could have checked for free. See
+ * `isAmountAllowedForProduct`.
+ */
 export interface SuregiftsProduct {
   /** The `productCode` an order is placed against, e.g. `SGF_4`. */
   code?: string | null;
   name?: string | null;
+  imageUrl?: string | null;
+  description?: string | null;
+  /** ISO 4217. A product is not necessarily priced in naira. */
+  currency?: string | null;
+  minValue?: number | null;
+  maxValue?: number | null;
+  /** Fixed denominations. Documented as exclusive of `minValue`/`maxValue`. */
+  denominations?: number[] | null;
+  redemptionDetails?: string[] | null;
+  /** ISO 3166-1 alpha-2 codes where the voucher can be redeemed. */
+  countries?: string[] | null;
+  stores?: string[] | null;
+  categories?: string[] | null;
+  /** How long the voucher lives. `type` is `DAY` | `MONTH` | `YEAR`. */
+  validity?: { type?: string | null; value?: number | null } | null;
   [k: string]: unknown;
 }
 
@@ -300,6 +323,18 @@ export interface SuregiftsClassification {
   statusCode: string | null;
   /** The order, when the reply carried one. */
   order: SuregiftsOrder | null;
+  /**
+   * OUR prepaid float with the provider is empty (`statusCode` `02`).
+   *
+   * Carried as its own flag rather than left for somebody to re-derive from `statusCode`, because it
+   * is the one refusal that is simultaneously safe for the customer and an emergency for us: no
+   * voucher was minted so the refund is clean, but EVERY subsequent purchase fails the same way
+   * until somebody tops the float up. It must page an operator, and the customer-facing copy must
+   * never repeat the provider's wording — "insufficient wallet balance" is true of our float and
+   * false of their wallet, and telling a customer their balance is short when it is not is the kind
+   * of lie that generates a support ticket and a screenshot.
+   */
+  floatExhausted?: boolean;
 }
 
 /**
@@ -330,15 +365,194 @@ const ORDER_STATUS_VERDICT: Record<string, SuregiftsVerdict> = {
 };
 
 /**
- * Provider `statusCode` values that mean the request never became an order.
+ * The provider's business status codes, from the API Response Contracts page.
  *
- * Only `"00"` is documented as success and the rest are described as "defined in the SureGifts API
- * status codes", which this integration does not have a complete copy of. So rather than guess a
- * mapping, anything non-`00` that is not accompanied by a recognisable order status is treated as
- * INDETERMINATE — except the one code the docs DO show, which is worth naming because it is the
- * requery path's normal negative answer.
+ * Kept as data, with their documented wording, so a log line can say what a code MEANS instead of
+ * printing two digits at an operator at 2am.
+ *
+ * Note the shape of this API: business failures come back as **HTTP 200** with a non-`00`
+ * `statusCode`. Only 401, 403 and 500 are ever non-200. So a naive `res.ok` check reads every single
+ * business failure as a success, which is why nothing in this module trusts the HTTP status alone.
  */
-const ORDER_NOT_FOUND_CODE = "04";
+export const SUREGIFTS_STATUS_MEANING: Record<string, string> = {
+  "00": "OK",
+  "01": "Invalid request",
+  "02": "Insufficient Wallet balance",
+  "04": "Duplicate reference",
+  "10": "Invalid amount",
+  "24": "Server error",
+  "27": "Product not found",
+  "28": "Product not available",
+  "40": "Order not found",
+};
+
+/**
+ * `40` is "Order not found" — the requery path's normal negative answer.
+ *
+ * ## The trap, written down because it cost real money in a previous version of this file
+ *
+ * An earlier revision had `04` as "order not found", because the **Get Order endpoint page** shows
+ * exactly that:
+ *
+ *     { "statusCode": "04", "message": "Order not found" }
+ *
+ * The **API Response Contracts page** says something different and, read together, incompatible:
+ * `04` is *Duplicate reference* and `40` is *Order not found*. The two pages of the same
+ * documentation contradict each other, and the digits are transposed, which is precisely how such a
+ * mistake survives review.
+ *
+ * The consequence of believing the endpoint page is the worst outcome this integration has: a
+ * requery that returns `04` gets read as "no order exists", the customer is refunded, and if the
+ * real meaning was "duplicate reference" then an order DOES exist under that reference and we have
+ * just given back the money for a live voucher. A bearer instrument we then cannot recover.
+ *
+ * So the code trusts NEITHER page over the other. `40` is treated as a definite negative. `04` is
+ * treated as ambiguous and resolved by corroboration — see `classifyBusinessCode`.
+ */
+const ORDER_NOT_FOUND_CODE = "40";
+const DUPLICATE_REFERENCE_CODE = "04";
+
+/** Codes that mean the provider refused before any voucher could be minted. Safe to refund NOW. */
+const NO_ATTEMPT_CODES: Record<string, string> = {
+  /*
+   * Our own bug in all three cases — a malformed body, an amount the product does not accept, or a
+   * product code that is wrong or delisted. They are NO_ATTEMPT rather than FAILED because the fault
+   * is ours, not the order's: a customer should get their money back instantly and an engineer
+   * should be told, which is a different escalation from "the purchase declined".
+   */
+  "01": "the request was rejected as malformed",
+  "10": "the amount was rejected — check the product's denominations and min/max before ordering",
+  "27": "the product code does not exist",
+  "28": "the product is not currently available (out of stock or delisted)",
+};
+
+/**
+ * Resolve a non-`00` business code.
+ *
+ * Returns `null` when the code is unknown, so the caller falls through to its own INDETERMINATE
+ * ending rather than this function inventing a verdict for a code a future release adds.
+ */
+function classifyBusinessCode(
+  code: string,
+  message: string,
+  order: SuregiftsOrder | null,
+  opts: { requery?: boolean },
+): SuregiftsClassification | null {
+  const named = SUREGIFTS_STATUS_MEANING[code];
+  const suffix = `statusCode ${code}${named ? ` (${named})` : ""}${message ? ` — ${message}` : ""}`;
+
+  if (code === "02") {
+    return {
+      verdict: "NO_ATTEMPT",
+      reason:
+        `OUR gift-card float with the provider is empty, so no voucher was minted: ${suffix}. ` +
+        `Refund is safe. Every further purchase will fail identically until the float is topped up — ` +
+        `this is an operator emergency, not a customer problem, and the customer must NOT be told ` +
+        `their own balance was insufficient.`,
+      statusCode: code,
+      order,
+      floatExhausted: true,
+    };
+  }
+
+  if (NO_ATTEMPT_CODES[code]) {
+    return {
+      verdict: "NO_ATTEMPT",
+      reason: `No order was created — ${NO_ATTEMPT_CODES[code]}: ${suffix}`,
+      statusCode: code,
+      order,
+    };
+  }
+
+  if (code === "24") {
+    /*
+     * Their server broke. That says nothing about whether the order was created first, so it is the
+     * textbook INDETERMINATE: requery the reference, and never refund off the back of it.
+     */
+    return {
+      verdict: "INDETERMINATE",
+      reason:
+        `Provider server error — this does NOT establish whether an order was created, so the ` +
+        `reference must be requeried rather than refunded: ${suffix}`,
+      statusCode: code,
+      order,
+    };
+  }
+
+  if (code === ORDER_NOT_FOUND_CODE) {
+    /*
+     * On a requery this is the answer we asked for: we minted the reference and sent it, so if the
+     * provider has no order under it, nothing was created. On a CREATE the same code makes no sense,
+     * and a code that makes no sense is not evidence.
+     */
+    return opts.requery
+      ? {
+          verdict: "FAILED",
+          reason: `Requery: provider has no order under our reference — ${suffix}`,
+          statusCode: code,
+          order: null,
+        }
+      : {
+          verdict: "INDETERMINATE",
+          reason:
+            `Create returned "order not found", which is not a meaningful answer to a create and ` +
+            `so is not treated as one: ${suffix}`,
+          statusCode: code,
+          order,
+        };
+  }
+
+  if (code === DUPLICATE_REFERENCE_CODE) {
+    /*
+     * The ambiguous one. Per the contracts page this means the reference has already been used — so
+     * an order EXISTS and the only safe move is to go and read it. Per the Get Order endpoint page
+     * it means the order was not found, i.e. the opposite.
+     *
+     * Resolved by corroboration rather than by picking a side: the message text decides, and only
+     * when it is unambiguous. Absent that, it is INDETERMINATE — a human looks, which is slow but
+     * cannot refund a live voucher.
+     *
+     * On a create, a duplicate reference is in fact the IDEMPOTENCY path working as intended: it is
+     * what we should see if a retry re-sends a reference whose first attempt did land. PENDING sends
+     * the caller to requery and adopt the existing order, which is exactly right, and is why the
+     * purchase path must persist its reference once and reuse it rather than minting a new one per
+     * attempt.
+     */
+    if (opts.requery && /not\s*found/i.test(message)) {
+      return {
+        verdict: "FAILED",
+        reason:
+          `Requery: provider reports no order under our reference — ${suffix}. Read as a definite ` +
+          `negative because the message corroborates it; the code alone would be ambiguous ` +
+          `(the contracts page defines 04 as "Duplicate reference" and 40 as "Order not found").`,
+        statusCode: code,
+        order: null,
+      };
+    }
+    if (/duplicate/i.test(message) || !opts.requery) {
+      return {
+        verdict: "PENDING",
+        reason:
+          `Reference already used at the provider, so an order exists under it — requery, do NOT ` +
+          `refund and do NOT place a second order: ${suffix}`,
+        statusCode: code,
+        order,
+      };
+    }
+    return {
+      verdict: "INDETERMINATE",
+      reason:
+        `Ambiguous provider code: the contracts page defines 04 as "Duplicate reference" while the ` +
+        `Get Order page shows 04 as "Order not found", and this message corroborates neither. ` +
+        `Parked for a human rather than guessed, because the two readings imply opposite actions ` +
+        `(requery vs refund): ${suffix}`,
+      statusCode: code,
+      order,
+    };
+  }
+
+  return null;
+}
 
 export function classifySuregifts(
   httpStatus: number,
@@ -373,47 +587,49 @@ export function classifySuregifts(
     };
   }
 
-  /*
-   * A requery that says "not found" is a real answer, and it is the ONE case where absence is
-   * informative: we minted the reference and sent it, so if the provider has no order under it, no
-   * order was created. Safe to refund.
-   *
-   * Only on the requery path. The same code on a create response would mean something else, and
-   * guessing would be worse than parking it.
-   */
-  if (opts.requery && statusCode === ORDER_NOT_FOUND_CODE) {
-    return {
-      verdict: "FAILED",
-      reason: `Requery: provider has no order under our reference (statusCode ${statusCode})`,
-      statusCode,
-      order: null,
-    };
-  }
-
   const rawStatus = typeof order?.status === "string" ? order.status.trim().toUpperCase() : "";
   const mapped = rawStatus ? ORDER_STATUS_VERDICT[rawStatus] : undefined;
+  const usable = (order?.vouchers ?? []).filter((v) => !!v?.code);
 
-  if (mapped === "ISSUED") {
-    /*
-     * COMPLETED is necessary but not sufficient. The verdict is ISSUED only if a voucher with a
-     * usable code actually arrived — a completed order with an empty `vouchers` array is a
-     * contradiction, and resolving it in the customer's favour by trusting the status would show
-     * them a gift card with no code in it.
-     */
-    const usable = (order?.vouchers ?? []).filter((v) => !!v?.code);
-    if (usable.length === 0) {
-      return {
-        verdict: "INDETERMINATE",
-        reason:
-          `Order reports ${rawStatus} but carries no voucher code. Parked rather than trusted: a ` +
-          `completed order with nothing in it is a contradiction, and the customer has been debited.`,
-        statusCode,
-        order: order ?? null,
-      };
-    }
+  /*
+   * ── POSSESSION IS GROUND TRUTH ─────────────────────────────────────────────
+   *
+   * Checked before the status codes, and that ordering is deliberate. If a COMPLETED order arrived
+   * carrying a usable voucher code then we are holding a bearer instrument, and no accompanying
+   * business code can make that untrue. Letting a stray `statusCode` on the envelope route this
+   * reply to NO_ATTEMPT would discard a voucher the provider has already debited us for and refund a
+   * customer who could still spend it.
+   */
+  if (mapped === "ISSUED" && usable.length > 0) {
     return {
       verdict: "ISSUED",
       reason: `Order ${rawStatus} with ${usable.length} voucher(s)`,
+      statusCode,
+      order: order ?? null,
+    };
+  }
+
+  /*
+   * ── BUSINESS CODES ────────────────────────────────────────────────────────
+   *
+   * Business failures arrive as HTTP 200 with a non-`00` code, so this is where almost every real
+   * refusal is decided — insufficient float, bad amount, unknown product, duplicate reference.
+   */
+  if (statusCode && statusCode !== "00") {
+    const byCode = classifyBusinessCode(statusCode, message, order ?? null, opts);
+    if (byCode) return byCode;
+  }
+
+  if (mapped === "ISSUED") {
+    /*
+     * COMPLETED with nothing in it. Necessary but not sufficient: trusting the status here would
+     * show the customer a gift card with no code inside.
+     */
+    return {
+      verdict: "INDETERMINATE",
+      reason:
+        `Order reports ${rawStatus} but carries no voucher code. Parked rather than trusted: a ` +
+        `completed order with nothing in it is a contradiction, and the customer has been debited.`,
       statusCode,
       order: order ?? null,
     };
@@ -428,10 +644,25 @@ export function classifySuregifts(
     };
   }
 
+  if (httpStatus >= 500) {
+    /*
+     * Documented as the only other non-200 they emit, answered as bare text, and explicitly to be
+     * retried with backoff. It is INDETERMINATE and not FAILED: a 500 can be raised after the order
+     * was created.
+     */
+    return {
+      verdict: "INDETERMINATE",
+      reason:
+        `HTTP ${httpStatus} from the provider. This does NOT establish whether an order was ` +
+        `created — requery the reference with backoff rather than refunding.`,
+      statusCode,
+      order: order ?? null,
+    };
+  }
+
   /*
-   * No recognisable order status. If the envelope said `00` we are in an undocumented shape; if it
-   * said anything else we do not have their full code table. Either way the honest answer is that we
-   * do not know, and the customer's money stays where it is until the reconciler finds out.
+   * No recognisable order status and no code we know. The honest answer is that we do not know, and
+   * the customer's money stays where it is until the reconciler finds out.
    */
   return {
     verdict: "INDETERMINATE",
@@ -481,24 +712,189 @@ export function redactOrder(order: SuregiftsOrder | null): Record<string, unknow
 
 // ── Operations ──────────────────────────────────────────────────────────────
 
+/** The provider's documented maximum for `Limit` on `/v2/products`. Asking for more is an error. */
+const CATALOGUE_PAGE_SIZE = 500;
+
+/**
+ * Hard stop on pagination: 20 pages × 500 = 10,000 products.
+ *
+ * A bound is here because the loop's exit condition depends on the provider behaving — a host that
+ * ignores `Skip` and returns a full page every time would spin for ever, holding a request open and
+ * growing an array until the process dies. The cap turns that into a logged, truncated catalogue.
+ */
+const CATALOGUE_MAX_PAGES = 20;
+
 /**
  * The catalogue: which gift cards can be sold, and under what `productCode`.
  *
- * A read, so it takes the short deadline and may be retried freely. Callers should cache it — this
- * function deliberately does not, because a cache with no invalidation policy hidden inside a
+ * ## Why this pages
+ *
+ * `/v2/products` takes `Limit` (max 500, and 500 is also the default) and `Skip` (base 0). A single
+ * unpaged call therefore returns AT MOST 500 products and gives no indication that more exist — it
+ * is not an error, it is a quietly truncated catalogue. A merchant sitting at position 501 would
+ * simply never be purchasable, and the symptom is "why is Shoprite missing", which nobody traces to
+ * a missing query parameter.
+ *
+ * A read, so it takes the short deadline and may be retried freely. Callers should cache the result —
+ * this function deliberately does not, because a cache with no invalidation policy hidden inside a
  * transport module is how a delisted product keeps being sold.
  */
-export async function catalogue(): Promise<{
+export async function catalogue(
+  opts: { countryCode?: string } = {},
+): Promise<{
   products: SuregiftsProduct[];
   statusCode: string | null;
   httpStatus: number;
+  /** True when pagination hit `CATALOGUE_MAX_PAGES` — the list is incomplete and must not be cached as authoritative. */
+  truncated: boolean;
 }> {
-  const { httpStatus, envelope } = await suregiftsFetch("/v2/products", "GET", null, "catalogue");
-  const data = envelope.data;
+  const products: SuregiftsProduct[] = [];
+  let httpStatus = 0;
+  let statusCode: string | null = null;
+  let truncated = false;
+
+  for (let page = 0; page < CATALOGUE_MAX_PAGES; page++) {
+    const params = new URLSearchParams({
+      Limit: String(CATALOGUE_PAGE_SIZE),
+      Skip: String(page * CATALOGUE_PAGE_SIZE),
+    });
+    if (opts.countryCode) params.set("CountryCode", opts.countryCode);
+
+    const res = await suregiftsFetch(
+      `/v2/products?${params.toString()}`,
+      "GET",
+      null,
+      `catalogue page ${page}`,
+    );
+    httpStatus = res.httpStatus;
+    statusCode =
+      typeof res.envelope.statusCode === "string" ? res.envelope.statusCode : null;
+
+    const data = res.envelope.data;
+    if (!Array.isArray(data)) {
+      /*
+       * Not a page of products — an auth failure, a business code, or an unreadable body. Stop and
+       * hand the caller whatever came back so it can decide; do NOT keep paging into an error.
+       */
+      break;
+    }
+
+    products.push(...(data as SuregiftsProduct[]));
+
+    // A short page is the last page. This is the normal exit.
+    if (data.length < CATALOGUE_PAGE_SIZE) break;
+
+    if (page === CATALOGUE_MAX_PAGES - 1) {
+      truncated = true;
+      console.warn(
+        `[SureGifts] catalogue hit the ${CATALOGUE_MAX_PAGES}-page cap ` +
+          `(${products.length} products). The list is incomplete.`,
+      );
+    }
+  }
+
+  return { products, statusCode, httpStatus, truncated };
+}
+
+/**
+ * Whether the provider will accept `amount` for this product — checked BEFORE the wallet is debited.
+ *
+ * ## Why this has to exist
+ *
+ * Products constrain their value in two different ways: a list of fixed `denominations`, and/or a
+ * `minValue`/`maxValue` range. Send anything else and the order comes back `statusCode` `10`
+ * (Invalid amount). That is classified NO_ATTEMPT so the money is returned, but a refund is still a
+ * failed purchase the customer saw, a reversal in their statement and a plausible support ticket —
+ * all for a condition we can evaluate locally for free.
+ *
+ * ## The direction of the trade
+ *
+ * The union is permissive: an amount is accepted if it matches EITHER constraint, and a product that
+ * declares neither is allowed through unvalidated (with `verified: false`, so a caller that wants to
+ * be strict can be). This is chosen deliberately, because the two errors are not symmetrical:
+ *
+ *   · Too permissive → the provider refuses, we classify NO_ATTEMPT, the customer is refunded
+ *     immediately and automatically. Recoverable.
+ *   · Too strict → we refuse a purchase the provider would have honoured. The customer cannot buy a
+ *     thing that is genuinely for sale, and no log anywhere says why, because from our side nothing
+ *     failed.
+ *
+ * Given a guess is unavoidable, guess in the direction whose failure mode has an automatic remedy.
+ */
+export function isAmountAllowedForProduct(
+  product: SuregiftsProduct,
+  amount: number,
+  expectedCurrency?: string,
+): { ok: boolean; verified: boolean; reason: string } {
+  if (!Number.isFinite(amount) || amount <= 0) {
+    return { ok: false, verified: true, reason: `Amount must be a positive number, got ${amount}` };
+  }
+
+  if (
+    expectedCurrency &&
+    typeof product.currency === "string" &&
+    product.currency.trim() &&
+    product.currency.trim().toUpperCase() !== expectedCurrency.trim().toUpperCase()
+  ) {
+    /*
+     * A real possibility rather than a theoretical one: the catalogue carries USD and GHS products
+     * alongside NGN. Selling a USD product for a naira figure would debit ₦5,000 and order a $5,000
+     * voucher against our float.
+     */
+    return {
+      ok: false,
+      verified: true,
+      reason:
+        `Product ${product.code ?? "?"} is priced in ${product.currency} but the order is in ` +
+        `${expectedCurrency}. Refusing rather than ordering a foreign-currency voucher.`,
+    };
+  }
+
+  const denominations = (product.denominations ?? []).filter(
+    (d): d is number => typeof d === "number" && Number.isFinite(d),
+  );
+  const min = typeof product.minValue === "number" ? product.minValue : null;
+  const max = typeof product.maxValue === "number" ? product.maxValue : null;
+
+  if (denominations.includes(amount)) {
+    return { ok: true, verified: true, reason: `Matches a fixed denomination (${amount})` };
+  }
+
+  const hasRange = min !== null || max !== null;
+  if (hasRange) {
+    const aboveMin = min === null || amount >= min;
+    const belowMax = max === null || amount <= max;
+    if (aboveMin && belowMax) {
+      return {
+        ok: true,
+        verified: true,
+        reason: `Within the product range (${min ?? "-∞"}–${max ?? "∞"})`,
+      };
+    }
+    return {
+      ok: false,
+      verified: true,
+      reason:
+        `Amount ${amount} is outside the product range (${min ?? "-∞"}–${max ?? "∞"})` +
+        `${denominations.length ? ` and is not one of its denominations (${denominations.join(", ")})` : ""}`,
+    };
+  }
+
+  if (denominations.length) {
+    return {
+      ok: false,
+      verified: true,
+      reason: `Amount ${amount} is not one of the product's denominations (${denominations.join(", ")})`,
+    };
+  }
+
   return {
-    products: Array.isArray(data) ? (data as SuregiftsProduct[]) : [],
-    statusCode: typeof envelope.statusCode === "string" ? envelope.statusCode : null,
-    httpStatus,
+    ok: true,
+    verified: false,
+    reason:
+      `Product ${product.code ?? "?"} declares neither denominations nor a min/max, so the amount ` +
+      `could not be checked locally. Allowed through; the provider is the authority and a refusal ` +
+      `arrives as statusCode 10, which refunds automatically.`,
   };
 }
 

@@ -47,7 +47,8 @@ constant, the way `RECEIPT_PLATFORM_LINE` is mirrored across the three packages.
 
 | Piece | Where |
 | --- | --- |
-| Provider client: transport, Basic auth, deadlines, five-valued classifier, redaction | `api-server/src/suregifts.ts` |
+| Provider client: transport, Basic auth, deadlines, five-valued classifier, paged catalogue, amount validation, redaction | `api-server/src/suregifts.ts` |
+| Inbound webhook verification: HMAC-SHA-512, parsing, idempotency keys | `api-server/src/suregiftsWebhook.ts` |
 | Host registry (staging / live) | `payment/config/providerEnvironment.ts` |
 | Credentials + `isLive` derived from the host | `payment/config/PaymentConfig.ts` |
 | `voucher_orders` model | `lib/db/src/schema/models/vouchers.ts` |
@@ -57,7 +58,38 @@ constant, the way `RECEIPT_PLATFORM_LINE` is mirrored across the three packages.
 | Product name + surface | `api-server/src/vouchers/brand.ts` |
 | Vendor denylist | `pulsepay-web/src/__tests__/no-vendor-names-in-ui.test.ts` |
 
-48 tests. Nothing customer-reachable exists yet, and the flag is closed.
+Nothing customer-reachable exists yet, and the flag is closed.
+
+### Phase 1b — corrections after reading the rest of the provider's documentation
+
+Phase 1 was built from three documentation pages. There are nine, and the six unread ones contained a
+status-code table and a webhooks specification. What that cost:
+
+| Was | Is | Why it mattered |
+| --- | --- | --- |
+| `04` treated as "order not found" | `04` is **Duplicate reference**; `40` is Order not found | A requery answered `04` refunded the customer — while an order existed under that reference. Refunding a live bearer voucher is the single worst outcome available here. |
+| Codes `01 · 02 · 10 · 24 · 27 · 28` unmapped → INDETERMINATE | Mapped explicitly | Four of them are safe instant refunds that were instead parking a customer's money for a human. |
+| `02` indistinguishable from any other refusal | `floatExhausted` flag | It means OUR prepaid float is empty. Every purchase then fails identically until it is topped up, so it must page an operator — and must never be repeated to a customer as *their* balance being short. |
+| `GET /v2/products` called once | Paged with `Limit` / `Skip` | One call returns at most **500** products and does not say more exist. A merchant at position 501 was silently unsellable. |
+| Amount sent unvalidated | `isAmountAllowedForProduct` | Products constrain value by fixed `denominations` and/or `minValue`/`maxValue`. Violating that earns `10` *after* the debit. Also catches selling a USD product for a naira figure. |
+| Webhooks absent entirely | `suregiftsWebhook.ts` | HMAC-SHA-512 over the raw body. An unverified `ORDER_UPDATED` lets an attacker mark orders issued or trigger refunds on vouchers they keep. |
+| `balance` not modelled | `balance` + `balance_updated_at` | A gift card is **not** spend-once: partial redemption, split and merge are supported and `VOUCHER_UPDATED` streams the changes. `faceValue` answers "what did they buy"; only `balance` answers "what can they still spend". |
+| Our cost not modelled | `provider_amount_due` | Their `amountDue` is "after discounts and fees", so it is neither face value nor what the customer paid. Without it the margin is unrecoverable from the database. |
+
+**The documentation contradicts itself on `04`.** The Get Order endpoint page shows
+`{"statusCode": "04", "message": "Order not found"}`; the API Response Contracts page defines `04` as
+Duplicate reference and `40` as Order not found — transposed digits, which is exactly how the mistake
+survives review. The code trusts neither page: `40` is a definite negative, and `04` is resolved by
+corroborating the message. Uncorroborated, it is INDETERMINATE, and a test asserts `04` can **never**
+reach FAILED without the words "not found" — because the two readings imply opposite actions.
+
+100 tests across the three voucher suites.
+
+### One more thing the API shape forces
+
+Business failures come back as **HTTP 200** with a non-`00` `statusCode`. Only 401, 403 and 500 are
+ever non-200. So `if (res.ok)` reads every single business failure as a success. Nothing in this
+integration may trust an HTTP status alone.
 
 ### What the classifier decides, and why it has five values
 
@@ -81,9 +113,16 @@ Two entries carry most of the weight:
 
 ### 2.1 Catalogue
 
-`GET /v2/products`, cached in PulsePay with an explicit TTL and an admin refresh. The transport
-deliberately does **not** cache: a cache with no invalidation policy hidden inside an HTTP module is
-how a delisted product keeps being sold.
+`catalogue()` — already paged — cached in PulsePay with an explicit TTL and an admin refresh. The
+transport deliberately does **not** cache: a cache with no invalidation policy hidden inside an HTTP
+module is how a delisted product keeps being sold.
+
+Two things the caller owns:
+
+- **Never cache a `truncated: true` result as authoritative.** It means pagination hit its page cap, so
+  the list is incomplete.
+- **Store `minValue`, `maxValue` and `denominations` with the cached product**, because the purchase
+  path needs them to validate an amount before debiting.
 
 Product names must be sanitised on the way in — see rule 3 above.
 
@@ -106,7 +145,11 @@ Then, in order:
 1. **Confirm `voucher_orders` exists before debiting.** The boot migration is deliberately not
    fail-closed, so a deployment can be serving with the table absent. Debiting first would produce the
    worst shape available: wallet debited, gift card bought, code arriving nowhere.
-2. Price server-side. Never trust a client amount.
+2. Price server-side. Never trust a client amount. Then **`isAmountAllowedForProduct(product, amount,
+   "NGN")` before the debit** — an amount the product does not accept comes back `10`, and a refused
+   purchase the customer watched fail is worse than one we never started. The currency argument is not
+   optional: the catalogue carries USD and GHS products, and ₦5,000 against a USD product orders a
+   $5,000 voucher out of our float.
 3. Mint the reference with `suregiftsOrderReference(transactionId)` and **persist it before the order
    call.** Never recompute it — `vtpass.ts` records what that costs, and here it means paying twice
    for one gift card.
@@ -140,14 +183,47 @@ and nulls-first stops a backlog starving the newest orders, which are the ones a
 on. Each pass calls `getOrder(storedReference)` and applies the same verdict table, with a bounded
 retry budget and an escalation to a security event once a row is old enough that a human should look.
 
-The provider also has webhooks; the sweep is the authority regardless, because a webhook that never
-arrives must not leave a customer's money in limbo.
+The sweep is the authority regardless of webhooks, because a webhook that never arrives must not leave
+a customer's money in limbo.
+
+### 2.4b Webhook route
+
+`POST /api/webhooks/suregifts`, public, using the verification helpers already in
+`suregiftsWebhook.ts`:
+
+1. `verifySuregiftsWebhookSignature(req.rawBody, req.headers.signature)` — `rawBody` is already
+   captured globally in `app.ts`. **A re-serialised body never matches**, so the parsed object must not
+   be re-stringified to hash it.
+2. Invalid → `401` and stop. They do not retry a 401, which is correct: a bad signature will not
+   become good.
+3. `suregiftsWebhookIdempotencyKey(event)` → skip if already processed. They retry up to 5 times and
+   count a timeout as failure, so duplicates **will** arrive, including after a success we answered too
+   slowly.
+4. Match on our stored `provider_reference`. An `ORDER_UPDATED` whose reference we do not recognise is
+   logged and answered `200` — never used to create a row.
+5. Reply within 2 seconds; queue anything slower.
+6. Apply the same verdict table as the sweep. `CANCELED`/`FAILED` arrive with **no** `vouchers` array
+   at all, so nothing may assume it is present.
+
+The webhook is an accelerator, not the guarantee. It makes delivery feel instant; the sweep is what
+makes it certain.
 
 ### 2.5 Float alarm
 
 Vouchers are prepaid. `wallets()` gives our balance; `paymentConfig.suregifts.lowBalanceThreshold`
 gives the line. An exhausted float fails orders that are otherwise perfectly valid, so it should alarm
 before customers meet it — the same reasoning as the VTpass float check.
+
+Two triggers, not one: the threshold sweep above, and **`classification.floatExhausted`** on any
+purchase. The sweep can only fire as often as it runs; the flag fires on the first customer to hit an
+empty float, and that customer is the one already waiting.
+
+### 2.6 Balance refresh
+
+`balance` and `balance_updated_at` are a **stored snapshot of a value the provider owns** — updated
+from `VOUCHER_UPDATED` or a `voucherStatus()` read, and never decremented locally. Redemption happens
+at a merchant till we have no part in, so any local arithmetic drifts the moment a redemption we never
+saw goes through. The UI must show how stale the figure is rather than imply it is live.
 
 ---
 
@@ -190,3 +266,9 @@ Three things, none of which the codebase can verify for itself:
    can be missing it.
 
 Then `vouchers_enabled = true`, per deployment, deliberately.
+
+`SUREGIFTS_WEBHOOK_SECRET` is a fourth credential but **not** a fourth prerequisite. It is a separate
+secret, minted per webhook URL in the provider's dashboard — not the API secret key, and not derivable
+from it. Without it, purchases work and resolve on the sweep; only the instant push is lost. Readiness
+reports it separately (`suregiftsWebhook`) for exactly that reason: reporting it under `suregifts`
+would overstate a degradation as an outage.

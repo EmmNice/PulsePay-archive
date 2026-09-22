@@ -160,3 +160,72 @@ describe("the database documents its own secrets", () => {
     expect(comment).toMatch(/never shown to a customer/i);
   });
 });
+
+
+describe("columns added after the table was already deployed", () => {
+  /*
+   * ## The failure this prevents
+   *
+   * `CREATE TABLE IF NOT EXISTS` is a NO-OP against a table that already exists — and this table
+   * already exists in production. So a column added only to the `CREATE TABLE` body would appear on
+   * every freshly created database and on none of the deployed ones.
+   *
+   * That divergence is invisible until something writes the column, at which point production alone
+   * fails while every test environment and every local database is fine. For a voucher row, "insert
+   * failed in production only" means the customer was debited and the code has nowhere to go.
+   *
+   * Hence: any column introduced after the initial ship needs its own `ALTER TABLE … ADD COLUMN IF
+   * NOT EXISTS`. The column-parity test above is satisfied by the `CREATE TABLE` body alone, so it
+   * cannot catch this.
+   */
+  const LATER_COLUMNS = ["provider_amount_due", "balance", "balance_updated_at"] as const;
+
+  it.each(LATER_COLUMNS)("adds %s with an idempotent ALTER, not only in CREATE TABLE", (column) => {
+    const alters = voucherCommands().filter(
+      (c) => /ALTER TABLE\s+voucher_orders\s+ADD COLUMN IF NOT EXISTS/i.test(c) && c.includes(column),
+    );
+    expect(
+      alters.length,
+      `${column} has no 'ALTER TABLE … ADD COLUMN IF NOT EXISTS' — it would be missing from the ` +
+        `already-deployed table, and production would be the only place that breaks`,
+    ).toBeGreaterThan(0);
+  });
+
+  it("also declares them in CREATE TABLE, so a fresh database does not need the ALTERs to matter", () => {
+    const create = voucherCommands().find((c) => /CREATE TABLE IF NOT EXISTS voucher_orders/i.test(c));
+    expect(create).toBeTruthy();
+    for (const column of LATER_COLUMNS) {
+      expect(create, `${column} missing from CREATE TABLE`).toContain(column);
+    }
+  });
+
+  it("allows a zero balance but not a negative one", () => {
+    /*
+     * Zero is a fully-redeemed gift card — the normal end of its life — so the positive-money
+     * constraint the other columns share would be wrong here. Negative would mean more was spent than
+     * the card ever held.
+     */
+    const sql = voucherCommands().join("\n");
+    expect(sql).toMatch(/balance IS NULL OR balance >= 0/i);
+    expect(sql).not.toMatch(/CHECK \(balance > 0\)/i);
+  });
+
+  it("keeps our cost positive when it is known", () => {
+    // A zero cost to us would mean a free voucher, which is a reconciliation bug with a plausible face.
+    expect(voucherCommands().join("\n")).toMatch(
+      /provider_amount_due IS NULL OR provider_amount_due > 0/i,
+    );
+  });
+
+  it("does not fold the later columns into the original amounts constraint", () => {
+    /*
+     * Adding them to `voucher_orders_amounts_chk` would mean altering an existing constraint, which
+     * Postgres cannot do in place — it would have to be dropped and recreated, and a dropped
+     * constraint on a money table is a window where bad rows can land.
+     */
+    const amounts = voucherCommands().find((c) => c.includes("voucher_orders_amounts_chk"));
+    expect(amounts).toBeTruthy();
+    expect(amounts).not.toContain("balance");
+    expect(amounts).not.toContain("provider_amount_due");
+  });
+});
