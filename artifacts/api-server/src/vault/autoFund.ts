@@ -374,7 +374,13 @@ export async function runOneOccurrence(
           amount: amountText,
           type: "vault_deposit",
           status: "completed",
-          note: `Auto-fund to vault: ${vault.name}`,
+          /*
+           * This narration is printed on the customer's transaction detail screen and on the
+           * receipt, so it is written as a statement narration rather than as the name of the
+           * job that produced it. It read `Auto-fund to vault: rent` — an internal label, a
+           * hyphenated verb and a colon, which is how a log line looks, not a bank statement.
+           */
+          note: `Scheduled vault transfer to ${vault.name}`,
           gatewayTransactionReference: autoFundReference(schedule.id, occurrenceKey),
           ...runningBalance(debited[0].balance, amountText, "DEBIT"),
         })

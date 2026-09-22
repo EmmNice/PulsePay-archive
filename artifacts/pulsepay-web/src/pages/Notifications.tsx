@@ -127,19 +127,37 @@ export default function Notifications() {
     enabled: !!user,
   });
 
+  /*
+   * Refresh the list AND the header badge.
+   *
+   * The badge in `Layout.tsx` reads `["/api/notifications/unread-count"]`, which is a
+   * different query from this list. `invalidateQueries` matches by array PREFIX, and
+   * `["/api/notifications"]` does not prefix `["/api/notifications/unread-count"]` — they are
+   * different first elements. So every mutation here left the badge showing its old number
+   * until its own 60-second poll fired, on every page of the app.
+   *
+   * Same defect as the mobile screen and fixed the same way. The badge count is server-counted
+   * precisely because this list is capped, so it cannot be recomputed from `rows`.
+   */
+  const refreshNotifications = () => {
+    void queryClient.invalidateQueries({ queryKey: ["/api/notifications"] });
+    void queryClient.invalidateQueries({ queryKey: ["/api/notifications/unread-count"] });
+  };
+
   const markRead = useMutation({
     mutationFn: (id: number) => apiRequest("PATCH", `/api/notifications/${id}/read`),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["/api/notifications"] }),
+    onSuccess: refreshNotifications,
   });
 
   const markAllRead = useMutation({
     mutationFn: () => apiRequest("PATCH", "/api/notifications/read-all"),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["/api/notifications"] }),
+    onSuccess: refreshNotifications,
   });
 
   const remove = useMutation({
     mutationFn: (id: number) => apiRequest("DELETE", `/api/notifications/${id}`),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["/api/notifications"] }),
+    // Dismissing is a DELETE, so removing an unread row lowers the unread count too.
+    onSuccess: refreshNotifications,
     onError: (e: any) =>
       toast({ title: "Could not dismiss", description: toUserMessage(e, "load"), variant: "destructive" }),
   });

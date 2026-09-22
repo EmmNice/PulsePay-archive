@@ -1045,13 +1045,17 @@ describe("the protective freeze notifies the customer", () => {
 
   it("names the remedy, not the mechanism", async () => {
     /*
-     * "Top up your card" is actionable. "Protective freeze triggered by three billable
+     * "Add funds to the card" is actionable. "Protective freeze triggered by three billable
      * declines in a rolling 24-hour window" is not — the customer cannot act on a threshold,
      * and naming it invites a support ticket asking what it means.
+     *
+     * The remedy is matched on "add funds", which replaced "top up" when this copy was raised
+     * to the register the rest of the notifications use. The assertion is about there BEING a
+     * remedy, so it tracks the wording rather than pinning a phrase for its own sake.
      */
     await reachThreshold("n_remedy");
     const msg = notifications[0];
-    expect(msg.body).toMatch(/top up/i);
+    expect(msg.body).toMatch(/add funds/i);
     expect(msg.body).not.toMatch(/threshold|window|billab/i);
   });
 

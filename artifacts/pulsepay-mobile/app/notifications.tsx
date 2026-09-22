@@ -20,6 +20,7 @@ import { ScreenHeader } from '@/components/ScreenHeader';
 import { useScreenLayout } from '@/hooks/useScreenLayout';
 import { api } from '@/lib/api';
 import { useManualRefresh } from '@/lib/useManualRefresh';
+import { DASHBOARD_QUERIES } from '@/lib/dashboardQueries';
 import { formatRelativeTime } from '@/lib/time';
 import { useScreenInstance } from '@/hooks/useScreenInstance';
 import {
@@ -35,6 +36,16 @@ import {
 } from '@/lib/notificationsLogic';
 
 const NOTIFICATIONS_KEY = ['notifications'] as const;
+
+/*
+ * The bell badge's query key, taken from the dashboard's own spec rather than retyped.
+ *
+ * It is a SEPARATE query from the list above — `/api/notifications/unread-count`, counted by
+ * the server — because the list is capped at 50 rows and a customer can have more unread than
+ * that. Retyping the string here is how the two would drift, which is exactly the class of
+ * defect that produced the bug fixed below.
+ */
+const UNREAD_COUNT_KEY = DASHBOARD_QUERIES.unreadCount.key;
 
 /** Icon + tone per category. Tone is a token key resolved against the palette. */
 const CATEGORY_ICON: Record<
@@ -100,24 +111,82 @@ function NotificationsScreen() {
    * error the list is refetched, so a failed mark-read self-corrects rather than
    * lying.
    */
+  /*
+   * ── Why every one of these touches TWO caches ──────────────────────────────
+   *
+   * The customer's report was "I tap a notification, or press Mark all, and it still looks
+   * like I have notifications". Everything on THIS screen was already correct: the row loses
+   * its dot, the header flips to "All caught up", the Mark all button disappears. The thing
+   * that kept its number was the bell badge on the Home header — a different query.
+   *
+   * The badge reads `UNREAD_COUNT_KEY`. All three mutations below invalidated only
+   * `NOTIFICATIONS_KEY`. React Query matches `invalidateQueries` by array PREFIX, and
+   * `['notifications']` is not a prefix of `['notifications-unread-count']` — those are two
+   * different first elements, not a parent and a child. So the badge was never invalidated by
+   * anything, ever, and only corrected itself when its own 30-second poll next fired. Worse,
+   * that poll is `refetchIntervalInBackground: false`, so backgrounding the app froze the
+   * stale number in place for as long as the customer was away.
+   *
+   * `markRead` was the worst of the three: it had no invalidation at all, only an optimistic
+   * write to the list.
+   *
+   * Both caches are now updated on every path — optimistically, so the badge reacts on the
+   * tap rather than up to thirty seconds later, and then invalidated so the server's count is
+   * the figure that survives. The optimistic step is what makes it feel fixed; the
+   * invalidation is what makes it BE fixed, because the list is capped at 50 rows and cannot
+   * be used to compute the true count.
+   */
+
+  /** Move the badge's cached count without waiting for a refetch. Never below zero. */
+  const nudgeUnreadBadge = (next: (current: number) => number) => {
+    qc.setQueryData<{ count: number }>(UNREAD_COUNT_KEY, (old) =>
+      old ? { count: Math.max(0, next(old.count)) } : old,
+    );
+  };
+
+  /** Let the server settle the truth for the list AND the badge. */
+  const resettleFromServer = () => {
+    void qc.invalidateQueries({ queryKey: NOTIFICATIONS_KEY });
+    void qc.invalidateQueries({ queryKey: UNREAD_COUNT_KEY });
+  };
+
   const markRead = useMutation({
     mutationFn: (id: number) => api.patch(`/api/notifications/${id}/read`),
     onMutate: async (id: number) => {
       await qc.cancelQueries({ queryKey: NOTIFICATIONS_KEY });
       const prev = qc.getQueryData<InboxNotification[]>(NOTIFICATIONS_KEY);
+      const prevCount = qc.getQueryData<{ count: number }>(UNREAD_COUNT_KEY);
+      // Only a row that was actually unread changes the count.
+      const wasUnread = (prev ?? []).some((n) => n.id === id && !n.isRead);
       qc.setQueryData<InboxNotification[]>(NOTIFICATIONS_KEY, (old) =>
         (old ?? []).map((n) => (n.id === id ? { ...n, isRead: true } : n)),
       );
-      return { prev };
+      if (wasUnread) nudgeUnreadBadge((c) => c - 1);
+      return { prev, prevCount };
     },
     onError: (_e, _id, ctx) => {
       if (ctx?.prev) qc.setQueryData(NOTIFICATIONS_KEY, ctx.prev);
+      if (ctx?.prevCount) qc.setQueryData(UNREAD_COUNT_KEY, ctx.prevCount);
     },
+    onSettled: resettleFromServer,
   });
 
   const markAllRead = useMutation({
     mutationFn: () => api.patch('/api/notifications/read-all'),
-    onSuccess: () => qc.invalidateQueries({ queryKey: NOTIFICATIONS_KEY }),
+    onMutate: async () => {
+      const prevCount = qc.getQueryData<{ count: number }>(UNREAD_COUNT_KEY);
+      /*
+       * Zero, not `count - visible.length`. The server clears every row this customer has,
+       * including any beyond the 50 this screen can see, so zero is the honest optimistic
+       * figure rather than a subtraction that would leave a phantom number behind.
+       */
+      nudgeUnreadBadge(() => 0);
+      return { prevCount };
+    },
+    onError: (_e, _v, ctx) => {
+      if (ctx?.prevCount) qc.setQueryData(UNREAD_COUNT_KEY, ctx.prevCount);
+    },
+    onSettled: resettleFromServer,
   });
 
   const dismiss = useMutation({
@@ -125,15 +194,24 @@ function NotificationsScreen() {
     onMutate: async (id: number) => {
       await qc.cancelQueries({ queryKey: NOTIFICATIONS_KEY });
       const prev = qc.getQueryData<InboxNotification[]>(NOTIFICATIONS_KEY);
+      const prevCount = qc.getQueryData<{ count: number }>(UNREAD_COUNT_KEY);
+      /*
+       * Dismissing is a hard DELETE on the server, so dismissing an UNREAD row lowers the
+       * unread count too. That was a second way the badge went stale and it is easy to miss,
+       * because the row leaves the list either way.
+       */
+      const wasUnread = (prev ?? []).some((n) => n.id === id && !n.isRead);
       qc.setQueryData<InboxNotification[]>(NOTIFICATIONS_KEY, (old) =>
         (old ?? []).filter((n) => n.id !== id),
       );
-      return { prev };
+      if (wasUnread) nudgeUnreadBadge((c) => c - 1);
+      return { prev, prevCount };
     },
     onError: (_e, _id, ctx) => {
       if (ctx?.prev) qc.setQueryData(NOTIFICATIONS_KEY, ctx.prev);
+      if (ctx?.prevCount) qc.setQueryData(UNREAD_COUNT_KEY, ctx.prevCount);
     },
-    onSettled: () => qc.invalidateQueries({ queryKey: NOTIFICATIONS_KEY }),
+    onSettled: resettleFromServer,
   });
 
   const [detail, setDetail] = useState<InboxNotification | null>(null);

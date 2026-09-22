@@ -354,8 +354,10 @@ export async function applyTransferHold(
   void notifyUser({
     userId,
     type: "warning",
+    category: "SECURITY",
+    iconType: "shield",
     channelId: "security",
-    title: "Fingerprint sign-in and payments turned off",
+    title: "Biometric sign-in and payment approval disabled",
     body:
       `Because ${REASON_COPY[reason]}, we switched off fingerprint and Face ID for signing in ` +
       `and for approving payments. Nothing is wrong with your account. Turn them back on in ` +

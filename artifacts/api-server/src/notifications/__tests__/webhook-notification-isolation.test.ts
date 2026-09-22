@@ -49,6 +49,23 @@ function indexOfLine(lines: string[], predicate: (line: string) => boolean, from
   return -1;
 }
 
+/**
+ * The last matching line strictly BEFORE `before`.
+ *
+ * Scanning backwards from the anchor rather than forwards from a guessed offset: it finds the
+ * call the anchor actually belongs to however tall that call grows.
+ */
+function lastIndexOfLine(
+  lines: string[],
+  predicate: (line: string) => boolean,
+  before: number,
+): number {
+  for (let i = Math.min(before, lines.length) - 1; i >= 0; i -= 1) {
+    if (predicate(lines[i])) return i;
+  }
+  return -1;
+}
+
 /** The card-spend branch of the card webhook. */
 const CARD_SPEND_NOTIFY = indexOfLine(LINES, (l) =>
   l.includes("dedupeKey: `card-spend:${eventKey}`"),
@@ -66,10 +83,19 @@ describe("the card-spend notification is isolated from the money path", () => {
      * `void` rather than `await`. Awaiting would put the notification's latency and its
      * failure modes inside the webhook's response path.
      */
-    const callStart = indexOfLine(
+    /*
+     * The NEAREST `void notifyUser({` above the dedupe key, found by scanning backwards.
+     *
+     * This used to start a forward scan at `CARD_SPEND_NOTIFY - 14`, which assumed the call was
+     * at most fourteen lines tall. Adding two fields and a comment to that notification pushed
+     * it past the window, `indexOfLine` returned -1, and the test failed for a reason that had
+     * nothing to do with what it checks. A magic distance between two lines of source is not a
+     * property worth asserting — "the call this dedupe key belongs to" is.
+     */
+    const callStart = lastIndexOfLine(
       LINES,
       (l) => l.includes("void notifyUser({"),
-      Math.max(0, CARD_SPEND_NOTIFY - 14),
+      CARD_SPEND_NOTIFY,
     );
     expect(callStart).toBeGreaterThan(-1);
     expect(callStart).toBeLessThan(CARD_SPEND_NOTIFY);

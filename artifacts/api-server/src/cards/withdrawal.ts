@@ -931,10 +931,12 @@ export async function confirmWithdrawal(args: {
      */
     void notifyUser({
       userId: result.row.userId,
-      title: "Withdrawal complete",
+      title: "Card withdrawal completed",
       body:
-        `${formatMoney(result.netNgn, "NGN")} from your card is now in your PulsePay wallet.`,
+        `${formatMoney(result.netNgn, "NGN")} has been credited to your PulsePay wallet from your card.`,
       type: "success",
+      category: "MONEY",
+      iconType: "wallet",
       channelId: "transactions",
       data: { url: "/(tabs)" },
       dedupeKey: `card-withdrawal-settled:${result.row.id}`,

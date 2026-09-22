@@ -47,14 +47,33 @@ import type { AutoFundOutcome } from "./autoFund.js";
 export async function notifyAutoFundOutcome(outcome: AutoFundOutcome): Promise<void> {
   try {
     const amount = formatKobo(outcome.amountKobo);
-    const vaultName = outcome.vaultName ?? "your vault";
+    /*
+     * Reads correctly whether or not the vault is named, and is only ever used mid-sentence.
+     *
+     * A naive `your ${vaultName} vault` produces "your your vault vault" on the unnamed
+     * fallback, and putting the label first produces a sentence that opens in lower case
+     * because vault names are whatever the customer typed. Both were visible on a real
+     * device: "₦2,000.00 moved from your wallet into rent."
+     */
+    const vaultLabel = outcome.vaultName ? `your ${outcome.vaultName} vault` : "your vault";
 
     if (outcome.status === "funded") {
       await notifyUser({
         userId: outcome.userId,
-        title: "Vault funded",
-        body: `${amount} moved from your wallet into ${vaultName}.`,
+        title: "Vault deposit successful",
+        body: `${amount} has been transferred from your wallet to ${vaultLabel}.`,
         type: "success",
+        /*
+         * `category` and `iconType` are set on every money notification below.
+         *
+         * Without them the row rendered a generic PERSON icon in the feed. `type` here is a
+         * severity word — "success" — and the clients derive the feed category from it, so
+         * "success" resolved to ACCOUNT and ACCOUNT's icon is a person. Every transactional
+         * row in the app looked identical, and the "Money" filter tab was permanently empty
+         * because nothing ever wrote a MONEY category.
+         */
+        category: "MONEY",
+        iconType: "trending-up",
         channelId: "transactions",
         data: { url: "/vault" },
         /*
@@ -72,9 +91,9 @@ export async function notifyAutoFundOutcome(outcome: AutoFundOutcome): Promise<v
       const available = formatKobo(outcome.walletBalanceKobo ?? 0);
       await notifyUser({
         userId: outcome.userId,
-        title: "Vault funding skipped",
+        title: "Vault deposit not completed",
         body:
-          `${amount} could not move into ${vaultName} — your wallet had ${available}. ` +
+          `${amount} could not be transferred to ${vaultLabel} because your wallet balance was ${available}. ` +
           /*
            * Says what happens next, and says it precisely. "Failed" with no follow-up reads as
            * something the customer must fix; the truth is that the schedule is untouched and will
@@ -82,8 +101,10 @@ export async function notifyAutoFundOutcome(outcome: AutoFundOutcome): Promise<v
            * the same lesson, that an amount due without the balance beside it makes the customer go
            * and look it up.
            */
-          "Nothing was taken. Your schedule is still on and will try again next time.",
+          "No funds were debited. Your schedule remains active and will attempt the next transfer as usual.",
         type: "warning",
+        category: "MONEY",
+        iconType: "wallet",
         channelId: "transactions",
         data: { url: "/vault" },
         dedupeKey: autoFundDedupeKey(
@@ -108,9 +129,11 @@ export async function notifyAutoFundOutcome(outcome: AutoFundOutcome): Promise<v
         userId: outcome.userId,
         title: "Vault target reached",
         body:
-          `${vaultName} has reached its target, so automatic funding has stopped. ` +
-          "Raise the target if you want to keep going.",
+          `Scheduled transfers to ${vaultLabel} have stopped because it has reached its target. ` +
+          "Increase the target to resume them.",
         type: "success",
+        category: "MONEY",
+        iconType: "trending-up",
         channelId: "transactions",
         data: { url: "/vault" },
         dedupeKey: autoFundDedupeKey(outcome.scheduleId, outcome.occurrenceKey, "completed"),
@@ -121,9 +144,11 @@ export async function notifyAutoFundOutcome(outcome: AutoFundOutcome): Promise<v
     if (outcome.skipReason === "past_end_date") {
       await notifyUser({
         userId: outcome.userId,
-        title: "Vault funding finished",
-        body: `Automatic funding for ${vaultName} has reached its end date and has stopped.`,
+        title: "Scheduled vault transfers ended",
+        body: `Scheduled transfers to ${vaultLabel} have reached their end date and have stopped.`,
         type: "info",
+        category: "MONEY",
+        iconType: "info",
         channelId: "transactions",
         data: { url: "/vault" },
         dedupeKey: autoFundDedupeKey(outcome.scheduleId, outcome.occurrenceKey, "ended"),
@@ -199,11 +224,13 @@ export async function notifySchedulesStopped(args: {
   try {
     await notifyUser({
       userId: args.userId,
-      title: "Automatic saving stopped",
+      title: "Scheduled vault transfers stopped",
       body:
-        `Automatic funding for ${args.vaultName} has been turned off because the vault was closed. ` +
-        `Money already saved is not affected.`,
+        `Scheduled transfers to your ${args.vaultName} vault have been stopped because the vault was closed. ` +
+        `Funds already deposited are not affected.`,
       type: "warning",
+      category: "MONEY",
+      iconType: "wallet",
       channelId: "transactions",
       data: { url: "/vault" },
       dedupeKey: `vault-autofund-stopped:${args.vaultId}`,

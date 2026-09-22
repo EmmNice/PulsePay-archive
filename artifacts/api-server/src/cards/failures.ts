@@ -687,11 +687,13 @@ async function applyProtectionThreshold(args: {
 
     if (causedThisFreeze) await notifyUser({
       userId: args.userId,
-      title: "Card paused",
+      title: "Card suspended",
       body:
-        "Your card was paused after repeated failed payment attempts. " +
-        "Top up your card balance to reactivate it.",
+        "Your card has been suspended following repeated declined payment attempts. " +
+        "Add funds to the card to reactivate it.",
       type: "warning",
+      category: "SECURITY",
+      iconType: "alert",
       channelId: "security",
       data: { url: "/cards" },
       /*

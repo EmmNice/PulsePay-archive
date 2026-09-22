@@ -345,29 +345,55 @@ export function Layout({
     });
   }, [notifs]);
 
+  /*
+   * Refresh the dropdown list AND this badge.
+   *
+   * Every mutation below invalidated only `["/api/notifications"]`. That prefix-matches the
+   * dropdown's `["/api/notifications", { limit: 15 }]`, so the LIST refreshed — but it does not
+   * match `["/api/notifications/unread-count"]`, which is what the badge three lines above
+   * actually reads. The number in the corner therefore survived every action in the app until
+   * its own 60-second poll replaced it.
+   */
+  const refreshNotifications = () => {
+    void queryClient.invalidateQueries({ queryKey: ["/api/notifications"] });
+    void queryClient.invalidateQueries({ queryKey: ["/api/notifications/unread-count"] });
+  };
+
   const markAllMutation = useMutation({
     mutationFn: () => apiRequest("PATCH", "/api/notifications/read-all"),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["/api/notifications"] }),
+    onSuccess: refreshNotifications,
   });
 
   const deleteNotifMutation = useMutation({
     mutationFn: (id: number) => apiRequest("DELETE", `/api/notifications/${id}`),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["/api/notifications"] }),
+    onSuccess: refreshNotifications,
   });
 
   const deleteAllNotifMutation = useMutation({
     mutationFn: () => apiRequest("DELETE", "/api/notifications"),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["/api/notifications"] }),
+    onSuccess: refreshNotifications,
   });
 
   const openNotifications = () => {
     setNotifOpen(true);
     if (unreadCount > 0) {
-      // Optimistic update — mark all as read in cache immediately so badge clears instantly
-      queryClient.setQueryData<any[]>(["/api/notifications"], (old = []) =>
+      /*
+       * Clear the badge optimistically.
+       *
+       * This used to write `setQueryData(["/api/notifications"], …)` and claim in a comment
+       * that it made "the badge clear instantly". It did neither. `setQueryData` is an
+       * EXACT-key write, so it created a separate unused cache entry rather than updating the
+       * dropdown's `["/api/notifications", { limit: 15 }]`; and the badge does not read that
+       * key at all. So the one thing the comment promised was the one thing it could not do.
+       *
+       * Writing the count directly is what actually clears it, and `refreshNotifications` in
+       * the mutation then lets the server's figure settle it.
+       */
+      queryClient.setQueryData<{ count: number }>(["/api/notifications/unread-count"], { count: 0 });
+      queryClient.setQueryData<any[]>(["/api/notifications", { limit: 15 }], (old = []) =>
         old.map((n) => ({ ...n, isRead: true }))
       );
-      // Persist to server in background
+      // Persist to the server in the background.
       markAllMutation.mutate();
     }
   };

@@ -808,7 +808,7 @@ describe("a stopped schedule is announced", () => {
   it("there is a notifier, and it says the money is safe", () => {
     expect(AUTOFUND).toContain("export async function notifySchedulesStopped");
     // The one thing a customer will want to know immediately.
-    expect(AUTOFUND).toMatch(/Money already saved is not affected/);
+    expect(AUTOFUND).toMatch(/Funds already deposited are not affected/);
   });
 
   it("says nothing when nothing was stopped", () => {
