@@ -13,6 +13,7 @@ import { join } from 'node:path';
 import {
   amountOptionsFor,
   canRevealVoucher,
+  describeIdempotencyConflict,
   describeVoucherPurchase,
   filterVoucherProducts,
   groupVoucherCode,
@@ -203,6 +204,64 @@ describe('the purchase outcome', () => {
 
   it('survives a missing body', () => {
     expect(describeVoucherPurchase(null).outcome).toBe('pending');
+  });
+});
+
+describe('a refused repeat is not an outcome of this purchase', () => {
+  /*
+   * A 409 from the purchase endpoint has two unrelated senses. Before this existed, the idempotency one
+   * fell through to the generic pending copy — the right OUTCOME by accident, but the wrong thing to say,
+   * because these are exactly the replies whose purpose is to stop somebody paying twice.
+   */
+  it('maps every code the middleware actually emits', () => {
+    for (const code of ['REQUEST_IN_PROGRESS', 'PAYMENT_OUTCOME_UNCONFIRMED', 'DUPLICATE_TRANSACTION']) {
+      const d = describeIdempotencyConflict(code);
+      expect(d, `unmapped middleware code: ${code}`).not.toBeNull();
+      expect(d!.message).not.toMatch(/try again/i);
+    }
+  });
+
+  it('recognises PAYMENT_OUTCOME_UNCONFIRMED, which a substring guess would have missed', () => {
+    /*
+     * The first attempt matched on "INDETERMINATE". The middleware's code for that state is
+     * `PAYMENT_OUTCOME_UNCONFIRMED`, so the case that matters most — an earlier attempt that died AFTER
+     * the money moved — would have been told their card was simply on its way.
+     */
+    expect(describeIdempotencyConflict('PAYMENT_OUTCOME_UNCONFIRMED')?.title).toBe('We are confirming this');
+  });
+
+  it('returns null for anything else, so the body is read instead', () => {
+    for (const code of ['WRONG_PIN', '', null, undefined, 'SOMETHING_NEW']) {
+      expect(describeIdempotencyConflict(code as string | null | undefined)).toBeNull();
+    }
+  });
+
+  /** Comments stripped: prose explaining a rule must not satisfy a test looking for its absence. */
+  const buySource = () =>
+    read('app/gift-card-buy.tsx')
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .replace(/^\s*\/\/.*$/gm, '');
+
+  it('the buy screen checks for a conflict BEFORE treating a 409 as a refund', () => {
+    // Both are 409; only one of them must not offer another attempt.
+    const src = buySource();
+    const conflict = src.indexOf('describeIdempotencyConflict');
+    const refundBranch = src.indexOf('setResult(err.data');
+    expect(conflict).toBeGreaterThan(-1);
+    expect(refundBranch).toBeGreaterThan(-1);
+    expect(conflict).toBeLessThan(refundBranch);
+  });
+
+  it('the conflict screen offers no retry', () => {
+    /*
+     * The purchase has already been accepted. The only correct destination is the list where it will
+     * appear — offering another attempt is how a customer creates the second charge this reply exists to
+     * prevent.
+     */
+    const src = buySource();
+    const block = src.slice(src.indexOf('if (conflictNotice)'), src.indexOf('if (result)'));
+    expect(block).toContain('See my gift cards');
+    expect(block).not.toMatch(/try again|Retry|Try Again/i);
   });
 });
 

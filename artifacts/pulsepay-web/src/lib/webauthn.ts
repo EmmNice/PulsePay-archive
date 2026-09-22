@@ -46,7 +46,19 @@ export type WebauthnScope =
    */
   | "card_create"
   | "card_reveal"
-  | "card_terminate";
+  | "card_terminate"
+  /*
+   * Buying a gift card. A wallet debit that converts a balance into a bearer instrument, which is
+   * why it is not `transfer`: somebody authorising money to a friend has not authorised turning
+   * their balance into a voucher code that anyone holding it can spend.
+   */
+  | "voucher_purchase"
+  /*
+   * Showing a stored voucher code and PIN — the analogue of `card_reveal`, and separate from
+   * `voucher_purchase` because the two acts happen on different days. A grant minted to buy a card
+   * must not still authorise revealing its code weeks later.
+   */
+  | "voucher_reveal";
 
 export function isWebauthnSupported(): boolean {
   try {

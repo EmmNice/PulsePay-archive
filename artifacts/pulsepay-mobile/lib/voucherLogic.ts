@@ -286,6 +286,50 @@ export function describeVoucherPurchase(res: VoucherPurchaseResponse | null | un
 }
 
 /**
+ * The idempotency middleware's 409 codes, and what each means to a customer.
+ *
+ * ## Why this is separate from `describeVoucherPurchase`
+ *
+ * A 409 from the purchase endpoint has TWO unrelated senses:
+ *
+ *   · The voucher route's own "we refunded you", which carries `status: "refunded"`.
+ *   · The idempotency middleware's "you already sent this" — the double-tap case.
+ *
+ * Before this existed, the second fell through to the generic pending copy. That was the right OUTCOME
+ * by accident — "being prepared" is not a lie — but it is the wrong thing to say, because these are the
+ * replies whose whole purpose is to stop a customer paying twice, and the copy has to say so.
+ *
+ * `PAYMENT_OUTCOME_UNCONFIRMED` is the one that matters most: an earlier attempt died AFTER the money
+ * moved, so a retry is refused deliberately. Telling that customer their card is simply on its way would
+ * hide the fact that something needs checking.
+ */
+export const IDEMPOTENCY_CONFLICT_CODES: Record<string, { title: string; message: string }> = {
+  REQUEST_IN_PROGRESS: {
+    title: 'Already going through',
+    message:
+      'This purchase is already being processed. Give it a moment — it will appear in your gift cards. Please do not pay again.',
+  },
+  PAYMENT_OUTCOME_UNCONFIRMED: {
+    title: 'We are confirming this',
+    message:
+      'We are checking whether an earlier attempt went through, so this one was not repeated. Your gift cards will show the result shortly. Nothing has been charged twice.',
+  },
+  DUPLICATE_TRANSACTION: {
+    title: 'Already sent',
+    message:
+      'This looks like the same purchase you just made. We have not charged you twice — check your gift cards before trying again.',
+  },
+};
+
+/** `null` means "not an idempotency conflict — read the body instead". */
+export function describeIdempotencyConflict(
+  code: string | null | undefined,
+): { title: string; message: string } | null {
+  if (!code) return null;
+  return IDEMPOTENCY_CONFLICT_CODES[code] ?? null;
+}
+
+/**
  * Search across a catalogue.
  *
  * Matches the name, the categories and the store list, because a customer looking for a supermarket
