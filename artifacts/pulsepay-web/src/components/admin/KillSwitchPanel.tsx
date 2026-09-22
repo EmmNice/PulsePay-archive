@@ -105,6 +105,23 @@ export const CONTROL_GROUPS: ControlGroup[] = [
         effect: "OFF until naira card funding has been verified end-to-end on the deployed system. The funding path now does reach the card provider, but that has only been proven in the provider's sandbox. Cards stay viewable and can still be frozen." },
       { key: "vault_enabled", label: "Pulse Vault", type: "boolean", fallback: true, destructive: true,
         effect: "Off: no new vaults. Existing vaults still mature and can still be withdrawn — never trap a customer's savings." },
+      /*
+       * Ships OFF, and unlike the switches above it has never been on. Three things must be
+       * true before an operator opens it, and two of them fail in a way that looks like a
+       * customer problem rather than a configuration problem:
+       *
+       *   1. SUREGIFTS_PUBLIC_KEY / SUREGIFTS_SECRET_KEY are set.
+       *   2. Our egress IP is on the provider's allowed-IP list. A correct key pair still
+       *      gets a 401 from an unlisted IP, so this failure is indistinguishable from bad
+       *      credentials from the outside.
+       *   3. The `voucher_orders` table exists — the boot migration is deliberately
+       *      non-fatal, so a failed migration leaves the rest of the bank running and this
+       *      product is the only thing that would break.
+       *
+       * Readiness reports all three under `suregifts`; check it there before flipping this.
+       */
+      { key: "vouchers_enabled", label: "PulseGifts gift cards", type: "boolean", fallback: false, destructive: true,
+        effect: "OFF until the gift-card provider is live: keys set, our egress IP on their allowed-IP list, and the voucher table migrated — check Readiness first. Off: no new gift-card purchases are accepted, before any debit. Gift cards already bought stay visible and their codes stay revealable — never strand something a customer has paid for." },
     ],
   },
   {

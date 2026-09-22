@@ -122,6 +122,9 @@ describe("the readiness report exposes go-live blockers", () => {
       SWERV_BASE_URL: "https://api.swervpay.co",
       FLW_BASE_URL: "https://api.flutterwave.com",
       VTPASS_BASE_URL: "https://vtpass.com",
+      // The gift-card host, for the same reason as the two above: it has a sandbox default, so
+      // leaving it unset here would be asserting silence about a provider pointed at staging.
+      SUREGIFTS_BASE_URL: "https://onlinebusiness.suregifts.com",
       NODE_ENV: "production",
     }), NO_PROVIDERS);
     expect(r.providerUrlWarnings).toEqual([]);
@@ -179,8 +182,14 @@ describe("the readiness report exposes go-live blockers", () => {
       FLW_BASE_URL: "http://api.flutterwave.com",
       // VTPass was missing from the checked list entirely while defaulting to sandbox.vtpass.com.
       VTPASS_BASE_URL: "https://sandbox.vtpass.com",
+      /*
+       * The gift-card host. Its sandbox form is distinguished by a `staging-` PREFIX rather than a
+       * subdomain, which is the reason `SANDBOX_HOST_MARKERS` has to cover prefixes and not just
+       * `sandbox.` — a warning that missed this would miss it silently.
+       */
+      SUREGIFTS_BASE_URL: "https://staging-onlinebusiness.suregifts.com",
     }));
-    expect(warnings).toHaveLength(5);
+    expect(warnings).toHaveLength(6);
   });
 });
 

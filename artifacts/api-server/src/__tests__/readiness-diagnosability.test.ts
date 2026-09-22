@@ -171,6 +171,8 @@ describe("a sandbox provider host is blocking in production", () => {
         PSB_VAS_BASE_URL: LIVE,
         SWERV_BASE_URL: "https://api.swervpay.co/api/v1",
         VTPASS_BASE_URL: "https://vtpass.com",
+        // And the gift-card host, which has a sandbox default for the same reason.
+        SUREGIFTS_BASE_URL: "https://onlinebusiness.suregifts.com",
       }),
       flags({ psbVasEnabled: true }),
     );
@@ -234,6 +236,7 @@ describe("a sandbox provider host is blocking in production", () => {
       "SWERV_BASE_URL",
       "FLW_BASE_URL",
       "VTPASS_BASE_URL",
+      "SUREGIFTS_BASE_URL",
     ]);
   });
 
