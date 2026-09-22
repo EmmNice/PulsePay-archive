@@ -60,6 +60,14 @@ export interface ReceiptSource {
   transferNote?: string | null;
   createdAt?: string | null;
   walletTransactionReference?: string | null;
+  /**
+   * The reference the SERVER says to show, derived once in `withCounterparties`.
+   *
+   * Preferred over `walletTransactionReference` because that is a UUID: correct, unique, and
+   * unusable on a receipt somebody means to keep or quote. Optional so a response from an
+   * older server still renders.
+   */
+  customerReference?: string | null;
   gatewayTransactionReference?: string | null;
   availableBalanceAfter?: string | number | null;
   counterpartyName?: string | null;
@@ -93,7 +101,7 @@ export function buildTransactionReceipt(
     incoming: meta.direction === 'in',
     statusLabel: status.label,
     statusTone: status.tone,
-    reference: tx.walletTransactionReference ?? null,
+    reference: tx.customerReference ?? tx.walletTransactionReference ?? null,
     createdAt: tx.createdAt ?? null,
     /*
      * The sender's name, on a bank transfer only — see `sendersNameBelongsOnReceipt`.

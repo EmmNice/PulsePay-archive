@@ -259,6 +259,15 @@ export interface RawTransaction {
   walletTransactionReference?: string | null;
   gatewayTransactionReference?: string | null;
   /**
+   * The reference to SHOW, decided by the server in `withCounterparties`.
+   *
+   * Present on every row from a current server. Preferred over the two columns above because a
+   * customer has to be able to read it out: `walletTransactionReference` is a UUID, and the
+   * gateway reference is absent on anything that never touched a provider. Optional so an older
+   * response still renders.
+   */
+  customerReference?: string | null;
+  /**
    * The person or account on the other side, resolved by the server.
    *
    * Absent on rows that have no counterparty (an airtime purchase), and on rows where one exists but

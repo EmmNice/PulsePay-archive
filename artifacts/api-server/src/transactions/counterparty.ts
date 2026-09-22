@@ -55,6 +55,7 @@ import { and, eq, inArray } from "drizzle-orm";
 import { db } from "../db.js";
 import { bankTransfers, users, wallets } from "@workspace/db";
 import { isInternalReference, sanitizeCustomerNote } from "./customerFacing.js";
+import { customerReference, referenceDate } from "./customerReference.js";
 import { sanitizeProductTitle } from "../bills/productTitle.js";
 
 /** The ledger fields this module reads. Deliberately structural, so tests need no table. */
@@ -69,6 +70,11 @@ export interface CounterpartySource {
    * "(admin-approved)") before it reaches a customer — see the map in `withCounterparties`.
    */
   note?: string | null;
+  /**
+   * The row's own timestamp. Read only to date the derived `customerReference`, so that the
+   * reference a customer quotes matches the date they see beside it.
+   */
+  createdAt?: Date | string | null;
 }
 
 export interface Counterparty {
@@ -292,6 +298,8 @@ export async function withCounterparties<T extends CounterpartySource>(
   counterpartyBank?: string | null;
   counterpartyAccountNumber?: string | null;
   displayTitle?: string;
+  /** The reference to SHOW. Always present — see the note at its assignment. */
+  customerReference?: string;
 })[]> {
   const enriched = await resolveCounterpartiesAndReferences(rows, myWalletId).catch((err: any) => {
     console.warn(`[Counterparty] enrichment failed, serving raw rows: ${err?.message}`);
@@ -362,18 +370,44 @@ export async function withCounterparties<T extends CounterpartySource>(
     const displayTitle = sanitizeProductTitle(cleanNote);
     const titleOverride = displayTitle && displayTitle !== cleanNote ? { displayTitle } : {};
 
-    // Nothing to change: no counterparty, no reference substitution, no note edit, no retitle.
-    if (
-      !c &&
-      !hasReferenceOverride &&
-      !("note" in noteOverride) &&
-      !("displayTitle" in titleOverride)
-    ) {
-      return row;
-    }
+    /*
+     * ── ONE REFERENCE A CUSTOMER CAN ACTUALLY QUOTE ───────────────────────────
+     *
+     * Emitted on EVERY row, which is why the "nothing to change" fast path above is gone.
+     *
+     * The three cases immediately above decide what the *gateway* reference is allowed to be,
+     * and case 2 deliberately drops an internal key to null so that the clients fall back to
+     * `wallet_transaction_reference`. That fallback is correct but it is a UUID, and a UUID is
+     * not a reference a person can use: nobody reads out thirty-six hex characters to a support
+     * agent, and nobody matches one against their own records by eye. A vault deposit showed
+     * `Reference  f5a58724-351a-4d6a-…`.
+     *
+     * So the server now answers the question "what reference do I show?" once, here, instead of
+     * leaving each client to reimplement a fallback chain over three columns — which is how the
+     * two clients would come to disagree, and how the receipt and the detail screen would drift
+     * apart. `gatewayTransactionReference` has already been filtered for internal keys at this
+     * point, so a real provider reference still wins and only rows with none get the derived
+     * `TXN-YYYYMMDD-NNNN` form.
+     *
+     * ADDITIVE, on the `displayTitle` precedent a few lines up: nothing is overwritten and the
+     * wallet UUID is still on the row, so an older client keeps working unchanged and the
+     * guaranteed-unique identifier is never lost. The clients render it as "Transaction ID".
+     */
+    const referenceForDisplay = hasReferenceOverride
+      ? referenceOverride.gatewayTransactionReference
+      : row.gatewayTransactionReference;
+    const customerReferenceOverride = {
+      customerReference: customerReference({
+        reference: referenceForDisplay,
+        transactionId: row.id,
+        at: referenceDate(row.createdAt),
+      }),
+    };
+
     return {
       ...row,
       ...referenceOverride,
+      ...customerReferenceOverride,
       ...noteOverride,
       ...titleOverride,
       ...(c

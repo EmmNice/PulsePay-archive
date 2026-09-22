@@ -146,7 +146,20 @@ describe("withCounterparties adds a readable title for bill rows", () => {
     expect(row.note).toBe("Transfer to Ada Obi");
   });
 
-  it("returns the identical row object when there is nothing at all to change", async () => {
+  it("adds ONLY customerReference to a row with nothing else to change", async () => {
+    /*
+     * This used to assert `out` was the IDENTICAL object (`toBe(row)`), because the enrichment
+     * had a fast path that returned the row untouched when no counterparty, reference
+     * substitution, note edit or retitle applied.
+     *
+     * That fast path is deliberately gone: `customerReference` is emitted on every row, so a
+     * client never has to reimplement the fallback chain over three reference columns and the
+     * receipt can never disagree with the detail screen about which one to show.
+     *
+     * What the original assertion was really protecting is still worth protecting — that a
+     * plain row does not silently acquire a pile of fields — so it is now asserted precisely:
+     * exactly one key is added, and every original value is untouched.
+     */
     const row = {
       id: 400,
       type: "transfer",
@@ -154,9 +167,16 @@ describe("withCounterparties adds a readable title for bill rows", () => {
       toWalletId: null,
       gatewayTransactionReference: null,
       note: "Lunch money",
+      createdAt: new Date("2026-09-18T06:04:00Z"),
     };
     const [out] = await withCounterparties([row], 1);
-    expect(out).toBe(row);
+
+    expect(Object.keys(out).sort()).toEqual([...Object.keys(row), "customerReference"].sort());
+    for (const [k, v] of Object.entries(row)) {
+      expect(out[k as keyof typeof out]).toBe(v);
+    }
+    // Derived from the row's own id and date, because it has no provider reference.
+    expect(out.customerReference).toBe("TXN-20260918-0400");
   });
 
   it("never emits an undefined-ish title for a row with no note", async () => {
