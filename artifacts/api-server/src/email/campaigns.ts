@@ -6,7 +6,7 @@
  * `email_outbox` already provides the claim (`FOR UPDATE SKIP LOCKED`), the attempt accounting, the
  * backoff and the dead-letter state (`abandoned`). A second queue for campaigns would mean two
  * schedulers competing for the same SES/Resend quota, two retry policies to keep in step, and two
- * places to get the suppression check right. HANDOVER.md is explicit that a second bulk email path
+ * places to get the suppression check right. A second bulk email path
  * is how the outbox starvation bug gets reintroduced.
  *
  * So a campaign recipient becomes ONE outbox row carrying `campaign_send_id`, and the worker runs

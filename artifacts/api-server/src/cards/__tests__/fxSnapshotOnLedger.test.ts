@@ -120,7 +120,7 @@ describe("a quoted conversion records its rate", () => {
 describe("nothing invents a rate it never quoted", () => {
   it("the Swerv webhook's card-transaction insert claims no FX rate", () => {
     /*
-     * Deliberate, and the reason the NULLs in HANDOVER.md are not a bug to fix in this path. The
+     * Deliberate, and the reason the historical NULLs are not a bug to fix in this path. The
      * webhook describes a movement at the issuer; it has no naira leg, because the only thing that
      * converts naira is the funding route, which writes its own row first and stores the issuer's
      * transaction id for the webhook to dedupe against.

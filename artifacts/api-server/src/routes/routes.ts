@@ -5492,7 +5492,7 @@ export async function registerRoutes(
    * `dualControl(DUAL_CONTROL_ACTIONS.USER_BALANCE_ADJUST)` back on this line — plus granting
    * `is_finance_admin` to both admin accounts so the approval path is actually walkable. The
    * `USER_BALANCE_ADJUST` policy entry in `fourEyes.ts` is intentionally left in place so nothing
-   * else has to be rebuilt. See `.kiro/steering/go-live-checklist.md`.
+   * else has to be rebuilt. See `docs/go-live-checklist.md`.
    */
   app.patch("/api/admin/users/:userId/balance", isAdminMiddleware, async (req: any, res) => {
     try {

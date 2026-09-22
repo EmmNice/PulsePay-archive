@@ -7,7 +7,7 @@
  *      `next_attempt_at ASC` and drained 100 rows every 30 seconds. Enqueue 8,000 rows for `now`
  *      and every transactional email for the next forty minutes queues behind them. Nothing about
  *      that looks broken — the broadcast succeeds, the alerts arrive, just late — which is exactly
- *      how the `financialLimiter` starvation in HANDOVER.md presented.
+ *      how the `financialLimiter` starvation presented.
  *
  *   2. AN OPT-OUT MUST HOLD ON EVERY PATH. An explicit recipient list is the one that gets missed,
  *      because it is the branch that skips the filter query entirely.

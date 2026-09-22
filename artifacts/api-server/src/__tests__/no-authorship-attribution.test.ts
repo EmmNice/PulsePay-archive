@@ -3,10 +3,15 @@
  *
  * ## Why this is a test and not a one-off sweep
  *
- * HANDOVER.md §0a item 4 asked for agent and author names to be removed from comments and docs. A
- * search found none to remove — the codebase is unusually heavily commented and none of it is
- * signed. So the work is not a deletion, it is keeping it that way, and a sweep that is not enforced
- * regresses the first time somebody pastes in a template with an `@author` line.
+ * The owner asked for tool and author names to be removed from comments and docs. A search found
+ * none to remove — the codebase is unusually heavily commented and none of it is signed. So the work
+ * is not a deletion, it is keeping it that way, and a sweep that is not enforced regresses the first
+ * time somebody pastes in a template with an `@author` line.
+ *
+ * The tool names in `ATTRIBUTION_PATTERNS` below are a DENYLIST, not a mention: each entry is a
+ * prohibition that costs nothing to keep and catches a reintroduction. Do not "clean up" the list by
+ * deleting the names from it — that removes the guard, not the trace. Same reasoning as the retired
+ * vendor kept on the denylist in `no-vendor-names-in-ui.test.ts`.
  *
  * ## Why authorship in comments is worth forbidding
  *
@@ -58,7 +63,7 @@ function walk(dir: string, match: RegExp, out: string[] = []): string[] {
     return out;
   }
   for (const entry of entries) {
-    if (entry.name.startsWith(".") && entry.name !== ".kiro") {
+    if (entry.name.startsWith(".")) {
       if (SKIP_DIRS.has(entry.name)) continue;
     }
     if (SKIP_DIRS.has(entry.name)) continue;

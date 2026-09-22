@@ -8,7 +8,7 @@
  *
  * ## Why the structural tests below are the important ones
  *
- * HANDOVER.md records the failure mode that shipped three defects past green tests in one day:
+ * This project once shipped three defects past green tests in one day, all the same shape:
  * "tests that assert one code path pass while another is broken". This defect has exactly that
  * shape — FOUR independent refund paths (three providers plus the orchestrator's `refundUnvended`)
  * each wrote `{ status: "refunded" }` and nothing else. A test that drove one provider to a refund
@@ -251,7 +251,7 @@ describe("summariseProviderVerdict", () => {
 
 describe("every refund path records a reason", () => {
   /*
-   * `bills.ts` is the ORCHESTRATOR, not a fourth provider — HANDOVER.md called it one of "three
+   * `bills.ts` is the ORCHESTRATOR, not a fourth provider — it was once counted as one of "three
    * deliverBill implementations", which understates the surface: the providers are psb, vtpass and
    * flutterwave, and bills.ts owns `refundUnvended` on top of them. All four refund, so all four
    * are listed here.
@@ -275,7 +275,7 @@ describe("every refund path records a reason", () => {
      * that cannot say why it was refunded.
      *
      * This assertion is the reason the RECONCILER paths are covered at all. The first version of
-     * this change fixed only the synchronous `doRefund` closures — the ones HANDOVER.md names — and
+     * this change fixed only the synchronous `doRefund` closures — the ones originally named — and
      * this test failed on three more: the 9PSB and VTpass reconcilers and `FlwBillRecon`, each
      * refunding with a bare status write ten minutes after the request had ended. A customer whose
      * bill was refunded by a sweep had exactly the same unexplainable row.

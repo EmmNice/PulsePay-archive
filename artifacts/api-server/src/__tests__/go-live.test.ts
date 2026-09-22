@@ -276,7 +276,7 @@ describe("nothing needs a code edit to go live", () => {
     const fs = await import("fs");
     const path = await import("path");
     const checklist = fs.readFileSync(
-      path.join(__dirname, "..", "..", "..", "..", ".kiro", "steering", "go-live-checklist.md"),
+      path.join(__dirname, "..", "..", "..", "..", "docs", "go-live-checklist.md"),
       "utf8",
     );
     expect(checklist).toMatch(/SWERV_BASE_URL/);

@@ -10,7 +10,7 @@
  *
  * ## Why the layout is arithmetic
  *
- * React Native has no headless renderer in this sandbox, so `.kiro/steering/visual-verification.md`
+ * React Native has no headless renderer here, so `docs/visual-verification.md`
  * requires the substitute: add the component heights up against the viewport and state the numbers.
  * That technique caught the keypad clipping in #511, where a component went from ~60pt to ~480pt on
  * a screen with no scroll region.

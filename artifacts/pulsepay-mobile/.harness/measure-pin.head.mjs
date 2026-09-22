@@ -94,7 +94,7 @@ async (page) => {
   });
 
   await page.screenshot({
-    path: '/projects/sandbox/.kiro/artifacts/screenshots/pin-contexts-compared.png',
+    path: './.harness/screenshots/pin-contexts-compared.png',
     fullPage: true,
   });
 

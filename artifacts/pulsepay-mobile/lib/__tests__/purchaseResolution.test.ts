@@ -90,7 +90,7 @@ describe('resolution reads the ledger, never the provider vocabulary', () => {
   it('agrees with describePurchaseOutcome about what a delivered purchase looks like', () => {
     /*
      * Compares the two implementations rather than checking each in isolation. They build the same
-     * screen from different inputs, and HANDOVER.md records three defects that shipped because two
+     * screen from different inputs, and three defects have already shipped because two
      * code paths were asserted separately instead of against each other.
      */
     const fromResponse = describePurchaseOutcome(

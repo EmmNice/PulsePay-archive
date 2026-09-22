@@ -1,9 +1,10 @@
 # Releasing — how a change reaches production
 
-Written for whoever ships next, agent or engineer. Read §1 before anything else: **three
-deployments come out of this one repository and only two of them are automatic.**
+Written for whoever ships next. Read §1 before anything else: **three deployments come out of
+this one repository and only two of them are automatic.**
 
-For *what* to build next, see `HANDOVER.md` §0a. This file is only about how to land it.
+For *what* to check before going live, see `docs/go-live-checklist.md`. This file is only about
+how to land a change.
 
 ---
 
@@ -55,7 +56,7 @@ git checkout -b <type>/<short-name>
 
 # Write the commit message to a file FIRST, in its own step. See §6 on ordering.
 git add <specific files>          # not -A
-git commit -F /projects/sandbox/commit-msg.txt
+git commit -F ../commit-msg.txt          # kept OUTSIDE the repo so it is never staged
 git push -u origin <branch>
 ```
 
@@ -65,7 +66,7 @@ GraphQL-backed and fail in this environment:
 ```bash
 gh api repos/EmmNice/PulsePay/pulls \
   -f title="..." -f head="<branch>" -f base="main" \
-  -f body="$(cat /projects/sandbox/commit-msg.txt)" --jq '.number, .html_url'
+  -f body="$(cat ../commit-msg.txt)" --jq '.number, .html_url'
 ```
 
 Merge it, allowing a moment for the PR to become mergeable:
@@ -257,8 +258,8 @@ step.
 **Do not use shell text tools to edit source.** A `sed` run racing an editor write has silently
 reverted changes. Use the editing tools.
 
-**`/tmp` does not persist between shell invocations.** Put scratch files under
-`/projects/sandbox/`.
+**`/tmp` may not persist between shell invocations.** Put scratch files in a directory
+outside the repository, so they can never be staged by accident.
 
 **A failing pre-commit hook means a new commit, not `--amend`.** Fix, re-stage, commit again.
 
@@ -280,7 +281,7 @@ a misdiagnosis:
 - `SWERV_BASE_URL` unset → Swerv **sandbox** (cards)
 
 Confirm which environment a provider is pointed at *before* concluding that a failed vend was the
-customer's fault. See `HANDOVER.md` §0a item 1.
+customer's fault. See `docs/go-live-checklist.md`.
 
 ---
 
@@ -292,7 +293,7 @@ Read-only investigation is often faster than reading code, and the ledger is the
 export RAILWAY_TOKEN=<token>
 cd artifacts/api-server
 npx --yes @railway/cli@latest run --service <service-id> -- \
-  /projects/sandbox/PulsePay/scripts/node_modules/.bin/tsx scripts/tmp-<name>.ts
+  ../../scripts/node_modules/.bin/tsx scripts/tmp-<name>.ts
 ```
 
 Conventions that keep this safe and tidy:

@@ -50,7 +50,7 @@ export const CREATE_EMAIL_OUTBOX_SQL = `
      * This column is what lets ONE queue serve both. When it is set, the worker re-checks consent and
      * suppression at delivery time, attaches the per-recipient unsubscribe token, and counts the
      * outcome against the campaign. A second queue for campaigns was the alternative and is the
-     * mistake HANDOVER.md warns about: two schedulers competing for the same provider quota, two
+     * mistake this project has already been bitten by: two schedulers competing for the same provider quota, two
      * retry policies to keep in step, and two places to get the suppression check right.
      *
      * No REFERENCES clause, deliberately. A foreign key to email_sends would make this table's

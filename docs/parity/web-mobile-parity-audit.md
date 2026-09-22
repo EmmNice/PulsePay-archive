@@ -75,7 +75,7 @@ worth flagging as genuine inconsistencies:
   thing it describes. The comments are corrected.
 
   Worth keeping the shape of the mistake, though: this entry said "**Not verified** … worth ten
-  minutes", and it stayed unverified long enough to be quoted as a known defect in HANDOVER.md. An
+  minutes", and it stayed unverified long enough to be quoted as a known defect. An
   unverified claim in a document is read as a finding.
 
 ### Mirrored modules with no test enforcing the mirror

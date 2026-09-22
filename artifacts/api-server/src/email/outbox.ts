@@ -69,7 +69,7 @@ export interface QueuedEmailInput {
    * That is not a theoretical starvation. `app.ts` documents the 30-second drain interval as
    * chosen so "a debit alert that arrives half a minute after the debit is a receipt"; behind a
    * broadcast it becomes a receipt that arrives after lunch. It is the same shape as the mistake
-   * HANDOVER.md records against `financialLimiter` — one shared bucket, and a bulk consumer
+   * recorded against `financialLimiter` — one shared bucket, and a bulk consumer
    * starving the thing that matters.
    *
    * Setting a future timestamp fixes both halves at once: it paces the broadcast, AND because
