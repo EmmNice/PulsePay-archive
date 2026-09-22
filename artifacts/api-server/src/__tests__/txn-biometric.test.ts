@@ -48,10 +48,24 @@ function stripComments(text: string): string {
 }
 
 describe("scope", () => {
-  it("is a fixed, named list — transfer, card_fund, card_withdraw, card_create, card_reveal, card_terminate", () => {
+  it("is a fixed, named list — transfer, the four card scopes, and the two voucher scopes", () => {
     // `card_create` joined when card issuance gained a PIN gate: it debits an issuance fee and
     // starts a recurring charge, and a grant minted to fund a card must not authorise buying one.
-    expect(TXN_BIOMETRIC_SCOPES).toEqual(["transfer", "card_fund", "card_withdraw", "card_create", "card_reveal", "card_terminate"]);
+    //
+    // `voucher_purchase` and `voucher_reveal` joined with PulseGifts, and are split from each other
+    // for the same reason: buying is a debit the customer initiates, revealing hands over a spendable
+    // credential and usually happens later, so a grant minted at purchase must not still authorise a
+    // reveal weeks afterwards.
+    expect(TXN_BIOMETRIC_SCOPES).toEqual([
+      "transfer",
+      "card_fund",
+      "card_withdraw",
+      "card_create",
+      "card_reveal",
+      "card_terminate",
+      "voucher_purchase",
+      "voucher_reveal",
+    ]);
   });
 
   it("rejects anything not on the list, including an empty string and a lookalike", () => {

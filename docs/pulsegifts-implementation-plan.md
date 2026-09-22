@@ -111,6 +111,25 @@ Two entries carry most of the weight:
 
 ## Phase 2 — purchase, reveal, reconcile (server)
 
+**Status: 2.1–2.4 shipped. 2.4b, the proactive float check and 2.6 are outstanding.**
+
+| Piece | Where | State |
+| --- | --- | --- |
+| Cached, scrubbed catalogue | `vouchers/catalogue.ts` | done |
+| Purchase, debit, auto-refund | `vouchers/routes.ts` + `vouchers/settle.ts` | done |
+| Reveal behind a PIN step-up | `vouchers/routes.ts` | done |
+| Data access, table guard, the one secret reader | `vouchers/store.ts` | done |
+| Requery sweep + escalation | `vouchers/reconcile.ts` | done |
+| Float alarm on `floatExhausted` | `vouchers/settle.ts` | done |
+| Proactive float threshold sweep | — | **outstanding** |
+| Webhook route (2.4b) | verification helpers exist in `suregiftsWebhook.ts`; no route yet | **outstanding** |
+| Balance refresh (2.6) | `recordVoucherBalance` exists; nothing calls it | **outstanding** |
+
+The three outstanding items are all accelerators or monitoring, not correctness: the sweep already
+guarantees every order resolves, and `floatExhausted` already fires the moment a customer meets an
+empty float. What is missing is noticing the float BEFORE a customer does, learning about a completed
+order in seconds rather than minutes, and keeping a partially-redeemed card's balance fresh.
+
 ### 2.1 Catalogue
 
 `catalogue()` — already paged — cached in PulsePay with an explicit TTL and an admin refresh. The

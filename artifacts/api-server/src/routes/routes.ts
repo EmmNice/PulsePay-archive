@@ -323,6 +323,8 @@ import { activeEmailProviderProblem, logEmailProviderStatus } from "../email/reg
 import { registerInboundEmailRoutes } from "../email/inboundRoute";
 import { registerEmailAdminRoutes } from "../email/adminRoutes";
 import { registerBillCatalogueAdminRoutes } from "../billCatalogue/adminRoutes";
+import { registerVoucherRoutes } from "../vouchers/routes";
+import { startVoucherReconciliation } from "../vouchers/reconcile";
 import { customerCatalogue } from "../billCatalogue/wire";
 import { resolveVend } from "../billCatalogue/resolve";
 import {
@@ -3518,6 +3520,26 @@ export async function registerRoutes(
     checkSuspension,
     getUserId,
     auditLog,
+  });
+
+  /*
+   * ── PulseGifts ──────────────────────────────────────────────────────────────
+   *
+   * Browse, buy, list and reveal gift cards. Its own module rather than another block in this file,
+   * following the support and bill-catalogue precedents, and registered HERE because the middleware it
+   * needs — `isAuthenticated`, `checkSuspension`, `requireNoLockout`, `requireService` — and the two
+   * helpers `getOrCreateWallet` and `respondToDebitFailure` are all closures local to `registerRoutes`.
+   *
+   * The whole surface is inert until `vouchers_enabled` is turned on, which ships false.
+   */
+  registerVoucherRoutes(app, {
+    isAuthenticated,
+    checkSuspension,
+    requireNoLockout,
+    requireService,
+    getUserId,
+    getOrCreateWallet,
+    respondToDebitFailure,
   });
 
   /*
@@ -27458,6 +27480,23 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
       bills.reconcilePendingBills().catch((e: any) => console.error("[BillRecon] Interval run failed:", e?.message));
     }, 1000 * 60 * 10); // every 10 minutes
   })();
+
+  /*
+   * ── PulseGifts reconciliation ───────────────────────────────────────────────
+   *
+   * Finishes voucher orders the purchase request could not: a Download order answered `PROCESSING`
+   * with no code attached, a timed-out create, or a reply we could not classify. In every one of those
+   * the customer has been debited and holds nothing, and the request has already returned.
+   *
+   * Same ten-minute cadence as the two reconcilers above, and that is not cosmetic:
+   * `reconcileBoundIdempotencyKeys` releases a customer's idempotency key once the transaction it is
+   * bound to reaches a terminal status, so a slower voucher sweep would leave that key parked — and the
+   * customer blocked from retrying — for the difference.
+   *
+   * Self-guarding: it returns immediately when the provider is unconfigured or the table is absent, so
+   * it costs nothing on a deployment that does not sell gift cards.
+   */
+  startVoucherReconciliation();
 
   /*
    * Biller logo resolution.

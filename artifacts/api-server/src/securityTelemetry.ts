@@ -80,6 +80,39 @@ export type SecurityEventType =
    * self-correcting — the refund itself failing — where a customer is genuinely out of pocket.
    */
   | "bill_auto_refunded"
+  /**
+   * A gift-card voucher code was shown to its owner.
+   *
+   * `low`, and recorded for the same reason `card_credentials_revealed` is: the event is normal — the
+   * customer bought the thing and is entitled to see it — but a voucher code plus PIN is spendable by
+   * whoever holds it, so "who saw this, and when" has to be answerable after a dispute. The event
+   * records the FACT of the reveal and never the credential.
+   */
+  | "voucher_code_revealed"
+  /**
+   * A voucher purchase was reversed automatically.
+   *
+   * `low` by default, because a refunded purchase is self-correcting. Raised to `high` by the caller
+   * when the refund itself failed, which is the only variant where a customer is genuinely out of
+   * pocket — the same split `bill_auto_refunded` makes.
+   */
+  | "voucher_auto_refunded"
+  /**
+   * OUR prepaid float with the gift-card provider is empty.
+   *
+   * `critical`, and it is the one voucher event that is not about a single customer. Every purchase
+   * fails identically until somebody tops the float up, so the first customer to hit it is the alarm
+   * for all the rest. Distinct from a low balance warning: this is the wall, not the approach to it.
+   */
+  | "voucher_float_exhausted"
+  /**
+   * A voucher order has been pending too long for the sweep to keep waiting on it.
+   *
+   * `high`. The customer has been debited and holds nothing, and we are not willing to guess: a refund
+   * might return money for a live voucher, and doing nothing leaves them short. That is precisely the
+   * situation a human must resolve, so it escalates rather than resolving itself.
+   */
+  | "voucher_order_unresolved"
   | "admin_suspicious"
   | "admin_forbidden"
   /**
@@ -1017,6 +1050,14 @@ export const SEVERITY_MAP: Record<SecurityEventType, Severity> = {
    * failed, which is the only variant that leaves a customer short. See the type's docblock.
    */
   bill_auto_refunded: "low",
+  /* Normal and expected; recorded so a bearer credential's access history exists. */
+  voucher_code_revealed: "low",
+  /* Self-correcting, like a refunded bill. The caller raises it to `high` if the refund failed. */
+  voucher_auto_refunded: "low",
+  /* Not about one customer: the product is down for everybody until the float is topped up. */
+  voucher_float_exhausted: "critical",
+  /* Debited, holding nothing, and unsafe to guess either way. A human has to decide. */
+  voucher_order_unresolved: "high",
   admin_suspicious: "critical",
   admin_forbidden: "critical",
   admin_audit_write_failed: "critical",
