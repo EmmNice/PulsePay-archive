@@ -136,6 +136,67 @@ export const paymentConfig = Object.freeze({
   },
 
   /*
+   * ── Gift-card vouchers ─────────────────────────────────────────────────────
+   *
+   * Scoped to voucher issuance and voucher lookup, and nothing else. The provider's API also sells
+   * airtime and bill payments, and this integration deliberately refuses all of it: 9PSB and VTpass
+   * own that traffic here, and widening a voucher provider into bill payment by accident is the scope
+   * creep the ProviderName doc warns about — the same line the Swerv block draws against payouts.
+   *
+   * ## Credentials are Basic auth, and the pair is not interchangeable
+   *
+   * The provider takes `Authorization: Basic base64(PUBLIC_KEY:SECRET)` — the public key is the
+   * username and the secret is the password. Both are required for EVERY call, unlike VTpass where
+   * the credential is chosen by verb, so `enabled` demands the pair rather than either half.
+   *
+   * ## There is a third requirement that is not a credential
+   *
+   * The provider enforces an IP allowlist: requests from an unlisted egress IP are refused no matter
+   * how correct the keys are. That cannot be represented as an env var, so it cannot be checked here
+   * — but it IS the most likely reason a correctly-configured deployment gets 401/403 on every call,
+   * which is why `suregifts.ts` says so in the error it raises rather than leaving somebody to guess.
+   */
+  suregifts: {
+    /** Basic auth username. */
+    get publicKey() { return process.env.SUREGIFTS_PUBLIC_KEY ?? ""; },
+    /** Basic auth password. Never logged, never returned by a diagnostic. */
+    get secretKey() { return process.env.SUREGIFTS_SECRET_KEY ?? ""; },
+    /*
+     * Resolved from the DECLARED provider environment rather than a bare sandbox fallback, so going
+     * live is a key swap and not a code change. Same reasoning as the vtpass block above.
+     */
+    get baseUrl() {
+      return resolveProviderHost("suregifts").url;
+    },
+    get enabled() { return !!(this.publicKey && this.secretKey); },
+    /**
+     * Live is the bare `onlinebusiness.suregifts.com` host. The staging host differs by a
+     * `staging-` prefix only, so this compares the WHOLE hostname — a `startsWith`/`endsWith` test
+     * would read staging as live, and a provider environment that reports itself wrongly is worse
+     * than one that is simply unset.
+     */
+    get isLive() {
+      try {
+        return (
+          new URL(this.baseUrl).hostname.toLowerCase().replace(/^www\./, "") ===
+          "onlinebusiness.suregifts.com"
+        );
+      } catch {
+        return false;
+      }
+    },
+    /**
+     * Vouchers are PREPAID, like VTpass: every order draws down a float we top up in advance, and an
+     * exhausted float takes the whole product down without warning. Surfaced so readiness and the
+     * float sweep can alarm on it before customers meet an order that cannot be filled.
+     */
+    get lowBalanceThreshold() {
+      const raw = Number.parseFloat(process.env.SUREGIFTS_LOW_BALANCE_NGN ?? "");
+      return Number.isFinite(raw) && raw >= 0 ? raw : 50_000;
+    },
+  },
+
+  /*
    * ── Virtual cards, issuer-independent ──────────────────────────────────────
    *
    * These settings belong to the card PRODUCT, not to whoever issues it. They used

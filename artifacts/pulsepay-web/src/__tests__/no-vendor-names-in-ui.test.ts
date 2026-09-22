@@ -58,7 +58,30 @@ const TREES = [
  * note copied from an old design file. A retired vendor's name reaching a customer's screen is
  * worse than a current one's, not better, because nobody at PulsePay would recognise it as wrong.
  */
-const VENDORS = ["9PSB", "9 Payment Service Bank", "Allawee", "Flutterwave", "VTpass", "Swerv"];
+/*
+ * `SureGifts` and its variants join the list as the gift-card fulfilment house.
+ *
+ * Three spellings rather than one, because this vendor's name is the kind that gets typed rather than
+ * copied: `SureGifts` is the branding, `Suregifts` is how it appears in their own API docs, and
+ * `suregifts.com` would arrive attached to a product image or a redemption link. The domain is the
+ * one most likely to slip in by accident — a catalogue that renders the provider's own artwork URLs
+ * would put the vendor on screen without anybody writing the name.
+ *
+ * The word-boundary match makes the first two redundant with each other in practice (the sweep is
+ * case-insensitive), and they are both listed anyway: this is a denylist, an entry is a prohibition
+ * rather than an observation, and it costs nothing to be explicit about what is banned.
+ */
+const VENDORS = [
+  "9PSB",
+  "9 Payment Service Bank",
+  "Allawee",
+  "Flutterwave",
+  "VTpass",
+  "Swerv",
+  "SureGifts",
+  "Suregifts",
+  "suregifts.com",
+];
 
 /**
  * Round two: not naming the vendor is not enough.

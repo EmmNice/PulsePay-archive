@@ -26,6 +26,27 @@ export interface BankControlDefaults {
    * product that does not present an issuer-backed card balance, before it means anything.
    */
   ngn_card_money_movement_enabled: boolean;
+  /**
+   * Gift-card vouchers. **Defaults to false — this is a containment flag, not a feature toggle.**
+   *
+   * A brand-new money-moving product surface ships closed and is opened deliberately, per deployment,
+   * once its provider credentials are configured and its egress IP is on the provider's allowlist.
+   * The precedent is the flag above: a product that can debit a customer should not become live
+   * merely by being deployed.
+   *
+   * Three things must be true before this is worth setting true, and none of them can be checked from
+   * here:
+   *
+   *   1. `SUREGIFTS_PUBLIC_KEY` and `SUREGIFTS_SECRET_KEY` are set — `readiness` reports this.
+   *   2. This deployment's egress IP is on the provider's allowed-IP list. Nothing in the codebase can
+   *      verify it; a correct key pair still fails from an unlisted address, and the failure looks
+   *      exactly like bad credentials.
+   *   3. The `voucher_orders` table exists. Its migration is deliberately not fail-closed, so a
+   *      deployment can be serving happily with the table absent.
+   *
+   * With this false, the purchase route answers 503 `SERVICE_DISABLED` before touching a wallet.
+   */
+  vouchers_enabled: boolean;
   vault_enabled: boolean;
   wallet_funding_enabled: boolean;
   maintenance_mode: boolean;
@@ -188,6 +209,8 @@ const DEFAULTS: BankControlDefaults = {
    * change. See docs/incident-2026-09-09-ngn-card-unbacked-balance.md.
    */
   ngn_card_money_movement_enabled: false,
+  // Containment flag — see the interface. Opened per deployment, never by default.
+  vouchers_enabled: false,
   vault_enabled: true,
   wallet_funding_enabled: true,
   maintenance_mode: false,

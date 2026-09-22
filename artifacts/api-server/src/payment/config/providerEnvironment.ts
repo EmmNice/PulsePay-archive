@@ -70,6 +70,17 @@ export const PROVIDER_HOSTS = {
     live: "https://api.flutterwave.com",
     envVar: "FLW_BASE_URL",
   },
+  /*
+   * Gift-card vouchers. Two genuinely separate hosts, per the provider's own integration guide, and
+   * the sandbox one is distinguished only by a `staging-` PREFIX rather than a subdomain — which is
+   * worth stating because `looksLikeSandboxUrl` keys off tokens like "sandbox"/"staging" and this
+   * host is the reason the prefix form has to be recognised as well as the subdomain form.
+   */
+  suregifts: {
+    sandbox: "https://staging-onlinebusiness.suregifts.com",
+    live: "https://onlinebusiness.suregifts.com",
+    envVar: "SUREGIFTS_BASE_URL",
+  },
 } as const;
 
 export type ProviderKey = keyof typeof PROVIDER_HOSTS;

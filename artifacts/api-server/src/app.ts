@@ -88,6 +88,7 @@ import { runQrMigration } from "./migrate_qr";
 import { runBusinessKybMigration } from "./migrate_business_kyb";
 import { runBillerBrandMigration } from "./migrate_biller_brands";
 import { runBillCatalogueMigration } from "./migrate_bill_catalogue";
+import { runVoucherMigration } from "./migrate_vouchers";
 import { runAdminProfileMigration } from "./migrate_admin_profiles";
 import { runStaffIdentityMigration } from "./migrate_staff_identity";
 import { registerStaffRoutes } from "./staff/staffRoutes";
@@ -1519,6 +1520,30 @@ app.use("/api/", generalApiLimiter);
       { err: e },
       "Bill catalogue migration failed — the admin catalogue will be unavailable and the storefront " +
         "will fall back to the raw provider catalogue for every biller",
+    );
+  }
+
+  try {
+    /*
+     * The gift-card voucher table.
+     *
+     * NOT fail-closed, and `migrate_vouchers.ts` argues the trade at length. In short: vouchers are
+     * one product behind `vouchers_enabled`, which ships false, so a missing table means vouchers
+     * cannot be sold — whereas rethrowing here would take transfers, cards and bill payments down
+     * with it.
+     *
+     * The safety that fail-closed would have bought is bought at the point of use instead: the
+     * purchase path must confirm this table exists BEFORE it debits anybody, because the failure
+     * shape otherwise is the worst available — wallet debited, voucher bought at the provider, code
+     * arriving into a table that cannot store it.
+     */
+    await runVoucherMigration();
+  } catch (e) {
+    logger.error(
+      { err: e },
+      "Voucher migration failed — gift cards cannot be sold on this deployment. The purchase path " +
+        "refuses before debiting when the table is absent, so no customer can be charged for a " +
+        "voucher that cannot be stored, but nothing will work until this is fixed",
     );
   }
 

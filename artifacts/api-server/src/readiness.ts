@@ -88,6 +88,8 @@ export type ReadinessCheck =
   | "psbVasDebitAccount"
   /** VTpass — the airtime/data fallback. Non-blocking on its own; see `features.bills`. */
   | "vtpass"
+  /** The gift-card fulfilment house behind PulseGifts. Non-blocking: the product ships disabled. */
+  | "suregifts"
   | "psbInboundWebhook"
   | "swerv"
   /**
@@ -184,6 +186,26 @@ export const READINESS_IMPACT: Record<ReadinessCheck, CheckImpact> = {
   vtpass: {
     envVars: ["VTPASS_API_KEY", "VTPASS_PUBLIC_KEY", "VTPASS_SECRET_KEY"],
     breaks: "The airtime/data fallback. 9PSB still vends; there is just nothing behind it.",
+    blocking: false,
+  },
+  /*
+   * Gift-card vouchers. Non-blocking: the product ships behind `vouchers_enabled`, which defaults
+   * false, so an unconfigured deployment is not a broken one — it simply cannot sell vouchers.
+   *
+   * Both keys are listed because the provider uses Basic auth with the public key as username and the
+   * secret as password, so a deployment holding one of the two cannot make a single call. That is
+   * unlike VTpass above, where a partial credential set still vends and only breaks the reads.
+   *
+   * What this check CANNOT see is the provider's IP allowlist. A deployment with both keys present
+   * will still fail every call from an unlisted egress address, and the failure is a blanket 401/403
+   * that looks exactly like wrong credentials — which is why `suregifts.ts` names the allowlist in
+   * the verdict rather than leaving readiness to imply everything is fine.
+   */
+  suregifts: {
+    envVars: ["SUREGIFTS_PUBLIC_KEY", "SUREGIFTS_SECRET_KEY"],
+    breaks:
+      "Gift-card vouchers cannot be bought. Nothing else is affected — the product is behind " +
+      "vouchers_enabled, which ships false.",
     blocking: false,
   },
   psbInboundWebhook: {
@@ -641,6 +663,13 @@ export function computeReadiness(env: NodeJS.ProcessEnv, flags: ProviderFlags): 
     psbVas: flags.psbVasEnabled,
     psbVasDebitAccount: flags.psbVasDebitAccountConfigured,
     vtpass: flags.vtpassEnabled,
+    /*
+     * Read from the environment directly rather than threaded through `flags`, the way
+     * `psbInboundWebhook` below is. `flags` describes the providers the money paths depend on; this one
+     * backs a single product that ships disabled, and adding it to that interface would imply the rest
+     * of the platform cares whether it is configured. It does not.
+     */
+    suregifts: !!(env.SUREGIFTS_PUBLIC_KEY && env.SUREGIFTS_SECRET_KEY),
     psbInboundWebhook: !!(env.PSB_WEBHOOK_USERNAME && env.PSB_WEBHOOK_PASSWORD),
     swerv: flags.swervEnabled,
     /*

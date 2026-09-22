@@ -406,6 +406,17 @@ export const PROVIDER_URL_FALLBACKS: Record<string, string | null> = {
    * every bill vend is a test vend.
    */
   VTPASS_BASE_URL: "https://sandbox.vtpass.com",
+  /*
+   * Also a SANDBOX default, and it is the reason `staging` sits in `SANDBOX_HOST_MARKERS`: this
+   * provider's test host differs from its live one by a `staging-` PREFIX rather than a subdomain, so
+   * the marker scan catches it only because prefixes are covered too.
+   *
+   * An unnoticed sandbox here is less dangerous than the VTpass one above — no real voucher is bought
+   * and no customer receives a code that works — but it is the same shape of lie: the deployment looks
+   * configured and is selling nothing. The gift-card product ships behind `vouchers_enabled` anyway,
+   * so this is the second line rather than the first.
+   */
+  SUREGIFTS_BASE_URL: "https://staging-onlinebusiness.suregifts.com",
 };
 
 /**
