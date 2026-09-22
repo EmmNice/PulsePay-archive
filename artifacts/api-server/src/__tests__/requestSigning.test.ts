@@ -187,7 +187,24 @@ describe("issueSigningSecret / verifySignedRequest — the round trip", () => {
     expect(result).toEqual({ ok: false, reason: "device_mismatch" });
   });
 
-  it("refuses when no device id is presented at all", async () => {
+  it("reports a MISSING device id separately from a mismatched one", async () => {
+    /*
+     * This asserted `device_mismatch` for both, and the conflation cost real time.
+     *
+     * A customer reported "We could not verify this device" on a card withdrawal. The one line in
+     * the log said `device_mismatch` at `high` severity, which reads as a signature arriving from
+     * somebody else's device — so it was triaged as a possible intrusion. It could equally have been
+     * our own client failing to attach the header: `getOrCreateDeviceId` reads secure storage and
+     * `apiFetch` swallows a failure there, sending the request bare.
+     *
+     * They are different problems with different owners, so they are now different reasons — and
+     * `missing_device_id` is logged at `medium`, because a header our client forgot to send is not an
+     * attacker's shape.
+     *
+     * (The real cause that time was neither: a diagnostic login run against production had rebound
+     * the account to `kiro-diagnostic-1` and issued the signing secret to it, so the customer's real
+     * handset mismatched every time.)
+     */
     await issueSigningSecret(USER, DEVICE);
     const result = await verifySignedRequest({
       userId: USER,
@@ -198,7 +215,114 @@ describe("issueSigningSecret / verifySignedRequest — the round trip", () => {
       bodyHash: "h",
       signature: "whatever",
     });
-    expect(result).toEqual({ ok: false, reason: "device_mismatch" });
+    expect(result).toEqual({ ok: false, reason: "missing_device_id" });
+  });
+
+  it("answers malformed_secret instead of THROWING when the stored secret cannot be decrypted", async () => {
+    /*
+     * `decryptPii` throws — it does not return a garbage string. A value that is not
+     * `iv:authTag:ciphertext` raises "Invalid PII ciphertext format", and a wrong key fails the GCM
+     * auth tag in `decipher.final()`.
+     *
+     * That call was unguarded, and nothing up the stack catches it: `requireSignedRequestIfEnrolled`
+     * awaits this function with no try/catch. So a row that cannot be decrypted answered every
+     * money-moving request with a 500 from the generic error handler — and three things followed:
+     *
+     *  1. It is not a 500. The request is well-formed; the broken value is in our database.
+     *  2. `malformed_secret` was UNREACHABLE. The reason is declared, logged at `medium`, and
+     *     documented as "the cause is ours, not the caller's" — and the one condition that produces
+     *     it in the wild threw before it could ever be returned. Telemetry therefore said this
+     *     failure never happened.
+     *  3. A PII key rotation without re-issuing these secrets would 500 every transfer and card
+     *     withdrawal for every enrolled account, with nothing in `security_events` explaining why.
+     */
+    await issueSigningSecret(USER, DEVICE);
+    // Corrupt the stored ciphertext the way a wrong key or a bad write would.
+    await client.query(`UPDATE users SET req_signing_secret_encrypted = $1 WHERE id = $2`, [
+      "not-even-close-to-ciphertext",
+      USER,
+    ]);
+
+    const result = await verifySignedRequest({
+      userId: USER,
+      deviceId: DEVICE,
+      method: "POST",
+      path: "/x",
+      timestamp: String(Date.now()),
+      bodyHash: "h",
+      signature: "whatever",
+    });
+    expect(result).toEqual({ ok: false, reason: "malformed_secret" });
+  });
+
+  it("still answers malformed_secret when the ciphertext is well-formed but the key is wrong", async () => {
+    /*
+     * The other throw: correct `iv:authTag:body` shape, so it reaches the cipher and fails the auth
+     * tag. This is the shape a real key rotation leaves behind, which is the case worth covering.
+     */
+    await issueSigningSecret(USER, DEVICE);
+    const iv = "00".repeat(12);
+    const tag = "11".repeat(16);
+    await client.query(`UPDATE users SET req_signing_secret_encrypted = $1 WHERE id = $2`, [
+      `${iv}:${tag}:deadbeef`,
+      USER,
+    ]);
+
+    const result = await verifySignedRequest({
+      userId: USER,
+      deviceId: DEVICE,
+      method: "POST",
+      path: "/x",
+      timestamp: String(Date.now()),
+      bodyHash: "h",
+      signature: "whatever",
+    });
+    expect(result).toEqual({ ok: false, reason: "malformed_secret" });
+  });
+
+  it("does not answer 500 for an undecryptable secret — the middleware sees a 401", async () => {
+    /*
+     * The consequence, at the layer the customer actually meets. Asserted through the middleware
+     * rather than the verifier, because the defect was that the throw escaped the verifier entirely.
+     */
+    await issueSigningSecret(USER, DEVICE);
+    await client.query(`UPDATE users SET req_signing_secret_encrypted = $1 WHERE id = $2`, [
+      "not-even-close-to-ciphertext",
+      USER,
+    ]);
+
+    const middleware = requireSignedRequestIfEnrolled(() => USER);
+    let status = 0;
+    let payload: any = null;
+    let nexted = false;
+    await middleware(
+      {
+        headers: {
+          "x-signature": "a".repeat(64),
+          "x-signature-timestamp": String(Date.now()),
+          "x-device-id": DEVICE,
+        },
+        method: "POST",
+        path: "/api/cards/1/withdraw",
+        rawBody: Buffer.from("{}"),
+      },
+      {
+        status(code: number) {
+          status = code;
+          return this;
+        },
+        json(body: any) {
+          payload = body;
+        },
+      },
+      () => {
+        nexted = true;
+      },
+    );
+
+    expect(nexted, "an undecryptable secret must not fall through to the route").toBe(false);
+    expect(status).toBe(401);
+    expect(payload?.code).toBe("SIGNATURE_INVALID");
   });
 
   it("refuses a signature whose timestamp is outside the replay window", async () => {
