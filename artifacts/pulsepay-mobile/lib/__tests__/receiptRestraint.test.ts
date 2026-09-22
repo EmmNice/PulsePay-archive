@@ -413,16 +413,46 @@ describe('the reference sits in the card rhythm', () => {
     expect(card).not.toMatch(/value=\{data\.reference\}/);
   });
 
-  it('keeps the full reference on the exported document, where there is room', () => {
+  it('keeps the full reference on the exported document — once, as a row', () => {
     /*
-     * The document is what gets attached to a support email or filed as evidence. The short
-     * form is what a human quotes; the full UUID is what a machine matches, and it costs one
-     * quiet line on a page rather than the composition of a card.
+     * ── THIS ASSERTION CHANGED, AND THE OLD ONE IS WHY ──────────────────────────────
+     *
+     * It required BOTH `D627AF1A` and the full UUID, because the exported document printed the
+     * reference in a panel at the foot carrying the short form above the complete one — plus a third
+     * copy as a document number in the masthead.
+     *
+     * Removed on instruction, asked twice: "I said the reference, don't put it on a special plate,
+     * add it same role with others." The short form went with the panel, because `shortReference` is
+     * a CARD affordance — it exists for a surface where thirty-six characters of hex spoiled the
+     * composition, and a page has no such problem.
+     *
+     * So the assertions invert. The document must carry the reference in FULL, exactly ONCE, as an
+     * ordinary row like every other field.
      */
     const html = buildReceiptHtml(buildTransactionReceipt(airtime as never, owner));
-    // The fixture's reference is d627af1a-8b43-402c-a359-ef035dc23b22.
-    expect(html).toContain('D627AF1A');
-    expect(html).toContain('d627af1a-8b43-402c-a359-ef035dc23b22');
+    const ref = 'd627af1a-8b43-402c-a359-ef035dc23b22';
+
+    // Complete — this is the copy somebody may be asked to match exactly.
+    expect(html).toContain(ref);
+
+    /*
+     * And once. Counted rather than merely present: the whole complaint alongside this one was
+     * "I am seeing gateway reference and reference as same number, can you just keep one reference
+     * instead of duplicate", and a document repeating its own reference three times in three styles
+     * is the same fault by a different route.
+     */
+    expect(html.split(ref).length - 1, 'the reference is printed more than once').toBe(1);
+
+    // No short form, because that was the panel's. Upper-cased, so this cannot pass on the full value.
+    expect(html).not.toContain('D627AF1A');
+
+    // And no plate: neither the foot panel nor the masthead document number.
+    for (const gone of ['class="ref"', 'class="valfull"', 'class="docno"']) {
+      expect(html, gone).not.toContain(gone);
+    }
+
+    // It is a row, with the same label markup as Destination account and Transaction ID.
+    expect(html).toMatch(/<span class="k">Reference<\/span>/);
   });
 });
 
@@ -455,6 +485,42 @@ describe('the full receipt can be shown to somebody on the spot', () => {
       expect(code(...parts)).toContain('<ViewFullReceipt');
     },
   );
+
+  it('prints the reference as a row, not on a plate', () => {
+    /*
+     * On instruction, and the second time it was asked for: "I said the reference, don't put it on a
+     * special plate, add it same role with others."
+     *
+     * The first attempt read the instruction as being about FORMATTING — the reference printed as one
+     * unbroken run, so it was grouped for reading — and left the panel it sat in: a tinted block with
+     * its own uppercase REFERENCE heading and a monospaced value, a small framed exhibit under the
+     * fields. The panel was the thing being objected to.
+     *
+     * `ReceiptCard` had already made this change; its own comment reads "THE REFERENCE IS A ROW NOW,
+     * NOT A BLOCK OF HEX". This document and the exported PDF never followed, which is the whole
+     * reason it had to be asked for twice.
+     *
+     * Asserted as the absence of the panel AND the presence of the shared `Field`, so satisfying one
+     * without the other fails.
+     */
+    expect(full).toMatch(/<Field label="Reference"/);
+    for (const gone of ['refBlock', 'refLabel', 'refValue', 'REFERENCE']) {
+      expect(full, gone).not.toContain(gone);
+    }
+  });
+
+  it('keeps the reference selectable, which is the one thing the plate did well', () => {
+    /*
+     * It was `selectable` inside the panel, and losing that would have made this a downgrade: the
+     * reference is the one value on the sheet somebody has a real reason to lift off it.
+     *
+     * `Field` therefore takes an opt-in flag rather than making every row selectable — a long-press
+     * anywhere on a document that exists to be held up and photographed should do nothing.
+     */
+    expect(full).toMatch(/<Field label="Reference"[^/]*selectable/);
+    expect(full).toMatch(/selectable = false/);
+    expect(full).toMatch(/selectable=\{selectable\}/);
+  });
 
   it('shows the FULL reference, unlike the card', () => {
     /*

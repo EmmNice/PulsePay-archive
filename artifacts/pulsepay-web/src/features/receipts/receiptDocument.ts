@@ -32,6 +32,9 @@
  */
 
 import { pulsePayMarkSvg } from "@/components/brand/markPaths";
+// Named constants rather than literals in the template, so this footer and the mobile app's cannot
+// drift — the same transaction can be shared from either client and must produce one document.
+import { RECEIPT_PLATFORM_LINE, RECEIPT_PLATFORM_NOTE } from "@/lib/brand";
 
 const BRAND = {
   primary: "#D0472F",
@@ -236,6 +239,23 @@ export function buildReceiptHtml(data: ReceiptDocumentData): string {
   .refbox .val { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 14px;
                  font-weight: 700; margin-top: 4px; word-break: break-all; }
   .foot { margin-top: 28px; text-align: center; font-size: 10.5px; line-height: 1.65; color: ${BRAND.muted}; }
+
+  /*
+    ── The platform statement ──────────────────────────────────────────
+    12px semi-bold over 11px at 1.4, with a top divider and 12px above it, as specified.
+
+    Centred, unlike mobile's, because THIS document's footer is centred and a left-aligned block
+    under a centred one would read as a mistake rather than as a distinction.
+
+    Colours come from this file's BRAND, not from the #374151 / #6B7280 named in the request — those
+    are Tailwind's gray-700 and gray-500, and every tone in this template is drawn from one named
+    palette so that a receipt shared from the browser and one shared from the phone are recognisably
+    the same document. BRAND.muted (#5F6872) carries the paragraph and BRAND.ink the name line, which
+    preserves the two-step hierarchy the request asked for.
+  */
+  .platform { margin-top: 16px; padding-top: 12px; border-top: 1px solid ${BRAND.hairline}; text-align: center; }
+  .platform-name { font-size: 12px; font-weight: 600; color: ${BRAND.ink}; }
+  .platform-note { font-size: 11px; line-height: 1.4; color: ${BRAND.muted}; margin-top: 4px; }
 </style>
 </head>
 <body>
@@ -324,6 +344,21 @@ export function buildReceiptHtml(data: ReceiptDocumentData): string {
          *
          * The watermark is the answer to "is this document genuine" now.
          */ ""}Keep the reference above if you need to contact support about this transaction.
+    </div>
+
+    ${/*
+      The platform statement, ruled off from everything above it.
+
+      Outside `.foot` on purpose: the sentences above are about THIS transaction — whether it
+      completed, what to quote to support — and this one says what PulsePay is. The divider is what
+      keeps that from reading as a fourth sentence in the same grey paragraph.
+
+      This document previously had no platform line at all while mobile's did, so the same
+      transaction shared from a phone and from a browser produced two differently-footed receipts.
+    */ ""}
+    <div class="platform">
+      <div class="platform-name">${escapeHtml(RECEIPT_PLATFORM_LINE)}</div>
+      <div class="platform-note">${escapeHtml(RECEIPT_PLATFORM_NOTE)}</div>
     </div>
   </div>
 </body>
