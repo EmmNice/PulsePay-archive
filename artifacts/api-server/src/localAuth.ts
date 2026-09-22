@@ -2925,12 +2925,40 @@ export function registerLocalAuthRoutes(app: Express) {
         subject.cbnCeiling,
       );
       if (!reactivation.success) {
+        /*
+         * Two failures, two answers — and this used to be one.
+         *
+         * Every refusal here said "Verification code is invalid or has expired". That is correct for
+         * a wrong or stale OTP and badly wrong for a device we could not recognise, because the code
+         * the customer typed may have been perfect. Somebody replacing a lost, sold or broken phone
+         * would retype a correct code, be told it was wrong each time, and end up locked out of their
+         * own account with nothing to act on. Reactivation is THE legitimate new-phone path, so a
+         * misleading refusal here costs access rather than a retry.
+         *
+         * `unrecognised_device` also means the fault is almost certainly ours — `isPlausibleDeviceId`
+         * lists the shapes our clients emit, so a real handset reaching this branch means that list
+         * is wrong. The copy therefore points at support instead of asking them to try again, which
+         * would not help, and the server log beside it says the same thing in stronger terms.
+         */
+        const unrecognisedDevice = reactivation.reason === "unrecognised_device";
         logSecurityEvent("failed_login", {
           userId,
           ipAddress: getClientIp(req),
-          details: "Device reactivation OTP invalid or expired",
+          details: unrecognisedDevice
+            ? "Device reactivation refused — device id was not a shape any client produces"
+            : "Device reactivation OTP invalid or expired",
           endpoint: "/api/auth/reactivate",
         }).catch(() => {});
+        if (unrecognisedDevice) {
+          res.status(400).json({
+            code: "DEVICE_NOT_RECOGNISED",
+            message:
+              "We could not register this device. Your code was not the problem. Please make sure the " +
+              "app is up to date and try again — if it still fails, contact support and we will bind " +
+              "this device for you.",
+          });
+          return;
+        }
         { res.status(400).json({ code: "INVALID_OTP", message: "Verification code is invalid or has expired. Please try logging in again to receive a new code." }); return; }
       }
 
