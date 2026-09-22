@@ -140,6 +140,10 @@ function RootLayoutNav() {
       <Stack.Screen name="vault-detail" options={{ headerShown: false, presentation: 'modal' }} />
       <Stack.Screen name="vault-create" options={{ headerShown: false, presentation: 'modal' }} />
       <Stack.Screen name="referrals" options={{ headerShown: false, presentation: 'modal' }} />
+      {/* PulseGifts: the hub, the amount picker, and one card with its code behind a PIN. */}
+      <Stack.Screen name="gift-cards" options={{ headerShown: false, presentation: 'modal' }} />
+      <Stack.Screen name="gift-card-buy" options={{ headerShown: false, presentation: 'modal' }} />
+      <Stack.Screen name="gift-card-detail" options={{ headerShown: false, presentation: 'modal' }} />
       <Stack.Screen name="settings" options={{ headerShown: false, presentation: 'modal' }} />
       <Stack.Screen name="notifications" options={{ headerShown: false, presentation: 'modal' }} />
       <Stack.Screen name="transactions" options={{ headerShown: false, presentation: 'modal' }} />

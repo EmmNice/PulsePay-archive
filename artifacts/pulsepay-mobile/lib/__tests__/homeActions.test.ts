@@ -157,6 +157,12 @@ describe('the Services tab is not a second copy of Home', () => {
        */
       'Name and date of birth',
       /*
+       * PulseGifts. Services rather than Home, and it fits the rule this list states from the other
+       * direction: it is something a customer comes here to buy, and it has no Home tile, so Services
+       * is the only place it can live.
+       */
+      'PulseGifts',
+      /*
        * "Address and postcode" is deliberately absent, having been added here and then removed.
        *
        * Everything on this list is something a customer does repeatedly or on demand. Supplying a

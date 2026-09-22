@@ -64,7 +64,18 @@ export type TxnBiometricScope =
    */
   | "card_create"
   | "card_reveal"
-  | "card_terminate";
+  | "card_terminate"
+  /*
+   * Buying a gift card. A wallet debit that converts a balance into a bearer instrument, so it is
+   * not `transfer`: authorising money to a friend is not authorising a voucher code.
+   */
+  | "voucher_purchase"
+  /*
+   * Showing a stored voucher code and PIN — the analogue of `card_reveal`, and separate from
+   * `voucher_purchase` because the reveal usually happens long after the purchase. A grant minted
+   * to buy must not still authorise a reveal weeks later.
+   */
+  | "voucher_reveal";
 
 const TOKEN_KEY = "pulsepay_txn_biometric_token";
 /** The non-secret "should we offer the button" flag — from the shared key registry. */

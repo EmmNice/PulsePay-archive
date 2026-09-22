@@ -139,6 +139,13 @@ describe('scope is a named, fixed set — mirroring the server', () => {
     'card_create',
     'card_reveal',
     'card_terminate',
+    /*
+     * PulseGifts. Two scopes rather than one, and neither folded into `transfer`: buying converts a
+     * balance into a bearer instrument, and revealing hands over a spendable credential — usually on a
+     * different day, which is why a grant minted at purchase must not still authorise a reveal.
+     */
+    'voucher_purchase',
+    'voucher_reveal',
   ];
 
   it('carries exactly the server scope set, and no more', () => {
