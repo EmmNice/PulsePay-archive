@@ -77,10 +77,23 @@ export type SecurityState = (typeof SECURITY_STATES)[number];
 
 export const SECURITY_SEVERITIES = ["", "critical", "high", "medium", "low"] as const;
 
+/*
+ * Four severities, four VISUALLY DISTINCT styles, all from design tokens.
+ *
+ * The ramp used to be a raw palette one — red, orange, yellow, grey. Converting it to tokens
+ * naively maps both orange and yellow onto `warning`, which silently merges "high" and
+ * "medium" into the same badge; `severityStyle`'s own test caught exactly that. `pending` is
+ * the fourth token in the same warm family, so the ramp keeps four steps:
+ *
+ *     critical  destructive   high  warning   medium  pending   low  muted
+ *
+ * If a future pass touches these, the constraint to preserve is DISTINCTNESS, not the hue.
+ * An operator triaging a queue reads the badge to rank the row.
+ */
 const SEVERITY_STYLES: Record<string, string> = {
-  critical: "bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-400",
-  high: "bg-orange-100 text-orange-700 dark:bg-orange-900/30 dark:text-orange-400",
-  medium: "bg-yellow-100 text-yellow-700 dark:bg-yellow-900/30 dark:text-yellow-400",
+  critical: "bg-destructive-surface text-destructive",
+  high: "bg-warning-surface text-warning",
+  medium: "bg-pending-surface text-pending",
   low: "bg-muted text-muted-foreground",
 };
 
@@ -205,7 +218,7 @@ export function SecurityEventLog({ active }: { active: boolean }) {
       <div className="flex items-start justify-between gap-3 flex-wrap">
         <div>
           <h3 className="font-semibold flex items-center gap-2">
-            <Shield className="w-4 h-4 text-orange-500" />
+            <Shield className="w-4 h-4 text-warning" />
             Security Event Log
           </h3>
           <p className="text-micro text-muted-foreground mt-1">
@@ -357,7 +370,7 @@ export function SecurityEventLog({ active }: { active: boolean }) {
               data-testid={`security-event-${ev.id}`}
             >
               {ev.acknowledgedAt ? (
-                <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0 mt-0.5" />
+                <CheckCircle2 className="w-4 h-4 text-success shrink-0 mt-0.5" />
               ) : (
                 <input
                   type="checkbox"
@@ -396,7 +409,7 @@ export function SecurityEventLog({ active }: { active: boolean }) {
                   </p>
                 )}
                 {ev.acknowledgedAt && (
-                  <p className="text-micro text-emerald-600 mt-1">
+                  <p className="text-micro text-success mt-1">
                     Acknowledged {formatDate(ev.acknowledgedAt, "MMM d HH:mm")}
                     {ev.acknowledgedNote ? ` — ${ev.acknowledgedNote}` : ""}
                   </p>

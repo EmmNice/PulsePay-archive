@@ -68,18 +68,18 @@ interface CampaignDetail {
 
 const STATUS_TONE: Record<string, string> = {
   draft: "bg-admin-muted text-admin-muted-foreground",
-  queued: "bg-sky-500/15 text-sky-500",
-  sending: "bg-sky-500/15 text-sky-500",
-  completed: "bg-emerald-500/15 text-emerald-500",
+  queued: "bg-info/15 text-info",
+  sending: "bg-info/15 text-info",
+  completed: "bg-success/15 text-success",
   failed: "bg-destructive/15 text-destructive",
 };
 
 const RECORD_TONE: Record<string, string> = {
-  sent: "bg-emerald-500/15 text-emerald-500",
-  queued: "bg-sky-500/15 text-sky-500",
+  sent: "bg-success/15 text-success",
+  queued: "bg-info/15 text-info",
   failed: "bg-destructive/15 text-destructive",
   suppressed: "bg-destructive/15 text-destructive",
-  unsubscribed: "bg-amber-500/15 text-amber-600 dark:text-amber-400",
+  unsubscribed: "bg-warning/15 text-warning",
 };
 
 function StatusBadge({ status }: { status: string }) {
@@ -190,7 +190,7 @@ export function EmailCampaigns({ onCompose }: { onCompose?: () => void } = {}) {
                 </div>
 
                 {detail.observed.queued > 0 && (
-                  <p className="mt-3 rounded-lg bg-sky-500/10 px-3 py-2 text-xs text-sky-500">
+                  <p className="mt-3 rounded-lg bg-info/10 px-3 py-2 text-xs text-info">
                     {detail.observed.queued.toLocaleString("en-NG")} still queued. Delivery is paced so a
                     campaign cannot delay a debit alert, so this finishes gradually.
                   </p>
@@ -367,7 +367,7 @@ export function EmailCampaigns({ onCompose }: { onCompose?: () => void } = {}) {
                     {row.scope === "tenant" && row.workspaceId && ` · workspace ${row.workspaceId}`}
                   </p>
                   <p className="mt-1.5 text-xs">
-                    <span className="font-medium text-emerald-500">
+                    <span className="font-medium text-success">
                       {row.sentCount.toLocaleString("en-NG")} sent
                     </span>
                     <span className="text-admin-muted-foreground">
@@ -381,7 +381,7 @@ export function EmailCampaigns({ onCompose }: { onCompose?: () => void } = {}) {
                       </span>
                     )}
                     {inFlight > 0 && row.status !== "completed" && (
-                      <span className="text-sky-500">
+                      <span className="text-info">
                         {" · "}
                         {inFlight.toLocaleString("en-NG")} queued
                       </span>
@@ -392,7 +392,7 @@ export function EmailCampaigns({ onCompose }: { onCompose?: () => void } = {}) {
                       {row.events.delivered.toLocaleString("en-NG")} delivered ·{" "}
                       {row.events.open.toLocaleString("en-NG")} opened
                       {row.events.bounce > 0 && (
-                        <span className="text-amber-500">
+                        <span className="text-warning">
                           {" · "}
                           {row.events.bounce.toLocaleString("en-NG")} bounced
                         </span>

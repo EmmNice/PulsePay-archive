@@ -312,10 +312,10 @@ export function LimitUpgradeQueue({ active }: { active: boolean }) {
             </div>
 
             {concerns.length > 0 && (
-              <div className="mt-3 rounded-lg border border-amber-500/40 bg-amber-500/10 p-3">
+              <div className="mt-3 rounded-lg border border-warning/40 bg-warning/10 p-3">
                 <div className="flex items-center gap-2">
-                  <AlertTriangle className="h-3.5 w-3.5 text-amber-600" />
-                  <p className="text-xs font-semibold text-amber-700 dark:text-amber-400">
+                  <AlertTriangle className="h-3.5 w-3.5 text-warning" />
+                  <p className="text-xs font-semibold text-warning">
                     Worth checking before approving
                   </p>
                 </div>

@@ -115,11 +115,11 @@ function LogoPreview({ url, label }: { url: string | null; label: string }) {
 function SourceBadge({ source, score }: { source: string | null; score: string | null }) {
   const tone =
     source === "descriptor" || source === "operator"
-      ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
+      ? "bg-success/10 text-success"
       : source === "exact"
-        ? "bg-blue-500/10 text-blue-600 dark:text-blue-400"
+        ? "bg-info/10 text-info"
         : source === "prefix"
-          ? "bg-amber-500/10 text-amber-600 dark:text-amber-400"
+          ? "bg-warning/10 text-warning"
           : "bg-muted text-muted-foreground";
 
   const explain: Record<string, string> = {
@@ -291,7 +291,7 @@ export function BrandsPanel() {
         <p className="text-sm text-muted-foreground mb-4">
           Discovered from real card spend. The resolver refuses to guess when it cannot corroborate a
           match, so an unresolved row is a correct outcome — not a failure. Rows marked{" "}
-          <span className="font-medium text-amber-600 dark:text-amber-400">prefix</span> matched only
+          <span className="font-medium text-warning">prefix</span> matched only
           on a leading prefix and are worth confirming.
         </p>
 
@@ -301,7 +301,7 @@ export function BrandsPanel() {
               {counts.total} merchant{counts.total === 1 ? "" : "s"}
             </span>
             {counts.needsReview > 0 && (
-              <span className="px-2 py-1 rounded bg-amber-500/10 text-amber-600 dark:text-amber-400 flex items-center gap-1">
+              <span className="px-2 py-1 rounded bg-warning/10 text-warning flex items-center gap-1">
                 <AlertTriangle className="h-3 w-3" />
                 {counts.needsReview} to review
               </span>
@@ -351,7 +351,7 @@ export function BrandsPanel() {
                       <span className="font-medium text-foreground text-sm">{m.label}</span>
                       <SourceBadge source={m.resolutionSource} score={m.resolutionScore} />
                       {m.reviewNeeded && (
-                        <span className="px-2 py-0.5 rounded text-[11px] font-medium bg-amber-500/10 text-amber-600 dark:text-amber-400">
+                        <span className="px-2 py-0.5 rounded text-[11px] font-medium bg-warning/10 text-warning">
                           review
                         </span>
                       )}
@@ -452,7 +452,7 @@ export function BrandsPanel() {
                         </span>
                         {hasCustom && (
                           <span
-                            className="px-2 py-0.5 rounded text-[11px] font-medium bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
+                            className="px-2 py-0.5 rounded text-[11px] font-medium bg-success/10 text-success"
                             title="A hosted logo is set. It overrides Brandfetch and the refresh job never touches it."
                           >
                             custom
@@ -460,7 +460,7 @@ export function BrandsPanel() {
                         )}
                         {b.logoOk === true && !hasCustom && (
                           <span
-                            className="text-emerald-600 dark:text-emerald-400 flex items-center gap-1 text-[11px]"
+                            className="text-success flex items-center gap-1 text-[11px]"
                             title="A human vouched for this URL. The refresh job will not overwrite it."
                           >
                             <CheckCircle2 className="h-3 w-3" />

@@ -51,7 +51,7 @@ const REASON_TONE: Record<string, string> = {
   bounce: "bg-destructive/15 text-destructive",
   complaint: "bg-destructive/15 text-destructive",
   unsubscribe: "bg-admin-muted text-admin-muted-foreground",
-  manual: "bg-sky-500/15 text-sky-500",
+  manual: "bg-info/15 text-info",
 };
 
 /** Why an address is suppressed, in words an operator can act on. */
@@ -317,7 +317,7 @@ export function EmailSubscribers() {
                           </span>
                         )}
                         {person.legacyGlobalOptOut && (
-                          <span className="inline-flex rounded-full bg-amber-500/15 px-2 py-0.5 text-[11px] font-medium text-amber-600 dark:text-amber-400">
+                          <span className="inline-flex rounded-full bg-warning/15 px-2 py-0.5 text-[11px] font-medium text-warning">
                             global opt-out
                           </span>
                         )}
@@ -343,7 +343,7 @@ export function EmailSubscribers() {
                       </p>
                     )}
                     {person.legacyGlobalOptOut && person.deliverable && !person.suppression && (
-                      <p className="mb-3 rounded-lg bg-amber-500/10 px-3 py-2 text-xs text-amber-600 dark:text-amber-400">
+                      <p className="mb-3 rounded-lg bg-warning/10 px-3 py-2 text-xs text-warning">
                         This customer used the older single unsubscribe switch, which is honoured as an
                         opt-out of every optional category. A per-category decision overrides it.
                       </p>
@@ -356,7 +356,7 @@ export function EmailSubscribers() {
                           className="flex items-center gap-2 rounded-lg bg-admin-muted/40 px-3 py-2"
                         >
                           {c.receives ? (
-                            <Check className="h-3.5 w-3.5 shrink-0 text-emerald-500" aria-hidden />
+                            <Check className="h-3.5 w-3.5 shrink-0 text-success" aria-hidden />
                           ) : (
                             <X className="h-3.5 w-3.5 shrink-0 text-destructive" aria-hidden />
                           )}
@@ -503,7 +503,7 @@ export function EmailSubscribers() {
                       <td className="px-3 py-3 text-right">
                         {confirmRemove === row.email ? (
                           <div className="inline-flex flex-col items-end gap-2">
-                            <p className="max-w-xs text-[11px] text-amber-600 dark:text-amber-400">
+                            <p className="max-w-xs text-[11px] text-warning">
                               Mailing an address that rejects us degrades the sending reputation, which
                               delays OTPs and alerts for every other customer. Only do this if the
                               address is known to work again.

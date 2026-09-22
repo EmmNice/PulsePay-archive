@@ -120,7 +120,7 @@ const FeeGrid = memo(function FeeGrid({
             if (effective === n) return null;
             return (
               <span
-                className="block text-micro font-medium text-amber-600 dark:text-amber-500"
+                className="block text-micro font-medium text-warning"
                 data-testid={`fee-suppressed-${kind}-${biller}`}
               >
                 charging ₦{effective}
@@ -327,7 +327,7 @@ export function UtilityFeeSettings() {
       */}
       <div
         className={`mb-4 flex flex-wrap items-center justify-between gap-3 rounded-md border p-3 ${
-          masterOn ? "border-border bg-muted/30" : "border-amber-500/40 bg-amber-500/10"
+          masterOn ? "border-border bg-muted/30" : "border-warning/40 bg-warning/10"
         }`}
         data-testid={masterOn ? "utility-fee-master-on" : "utility-fee-master-off"}
       >

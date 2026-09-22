@@ -150,7 +150,7 @@ class TabErrorBoundary extends Component<{ label: string; children: ReactNode },
     if (this.state.error) {
       return (
         <div className="flex flex-col items-center justify-center py-20 gap-3 text-center">
-          <div className="w-12 h-12 rounded-full bg-red-100 dark:bg-red-900/30 flex items-center justify-center text-red-500 text-xl font-bold">!</div>
+          <div className="w-12 h-12 rounded-full bg-destructive-surface flex items-center justify-center text-destructive text-xl font-bold">!</div>
           <p className="font-semibold text-base">Failed to load {this.props.label}</p>
           <p className="text-sm text-muted-foreground max-w-xs">{this.state.error.message || "An unexpected error occurred in this section."}</p>
           <button onClick={() => this.setState({ error: null })} className="mt-2 px-4 py-2 rounded-lg bg-primary-fill text-primary-foreground text-xs font-semibold hover:opacity-90 transition-opacity">Retry</button>
@@ -211,7 +211,7 @@ function StatCard({ icon: Icon, label, value, color, sub, trend }: { icon: any; 
           <Icon className="w-4 h-4 text-white" />
         </div>
         {trend && (
-          <span className={["text-micro font-semibold px-2 py-0.5 rounded-full", trend === "up" ? "bg-emerald-500/10 text-emerald-600" : trend === "down" ? "bg-destructive/10 text-destructive" : "bg-muted text-muted-foreground"].join(" ")}>
+          <span className={["text-micro font-semibold px-2 py-0.5 rounded-full", trend === "up" ? "bg-success/10 text-success" : trend === "down" ? "bg-destructive/10 text-destructive" : "bg-muted text-muted-foreground"].join(" ")}>
             {trend === "up" ? "↑" : trend === "down" ? "↓" : "—"} Live
           </span>
         )}
@@ -408,7 +408,7 @@ function GatewayInflowPanel() {
   return (
     <div className="bg-card border border-border/60 rounded-2xl overflow-hidden" data-testid="gateway-inflow-panel">
       <div className="px-5 py-4 border-b border-border/50 flex items-center gap-3 flex-wrap">
-        <ArrowDownLeft className="w-4 h-4 text-green-500" />
+        <ArrowDownLeft className="w-4 h-4 text-success" />
         <h3 className="font-bold text-sm">Gateway Inflow Tracking</h3>
         <div className="flex gap-1.5 ml-auto">
           {[7, 30, 90].map(d => (
@@ -425,8 +425,8 @@ function GatewayInflowPanel() {
         <>
           <div className="grid grid-cols-3 gap-3 p-4">
             {[
-              { label: "Total Inflow", value: `₦${(data.summary.total / 1000).toFixed(1)}k`, color: "text-green-600" },
-              { label: "Transactions", value: data.summary.count.toLocaleString(), color: "text-blue-600" },
+              { label: "Total Inflow", value: `₦${(data.summary.total / 1000).toFixed(1)}k`, color: "text-success" },
+              { label: "Transactions", value: data.summary.count.toLocaleString(), color: "text-info" },
               { label: "Unique Users", value: data.summary.uniqueUsers.toLocaleString(), color: "text-purple-600" },
             ].map(({ label, value, color }) => (
               <div key={label} className="bg-muted/40 rounded-xl p-3 text-center">
@@ -441,14 +441,14 @@ function GatewayInflowPanel() {
                 <div className="divide-y divide-border/40 max-h-60 overflow-y-auto">
                   {data.inflows.slice(0, 20).map((t: any) => (
                     <div key={t.id} className="flex items-center gap-3 px-4 py-2.5" data-testid={`inflow-row-${t.id}`}>
-                      <div className="w-7 h-7 rounded-lg bg-green-100 flex items-center justify-center shrink-0">
-                        <ArrowDownLeft className="w-3.5 h-3.5 text-green-600" />
+                      <div className="w-7 h-7 rounded-lg bg-success-surface flex items-center justify-center shrink-0">
+                        <ArrowDownLeft className="w-3.5 h-3.5 text-success" />
                       </div>
                       <div className="flex-1 min-w-0">
                         <p className="text-xs font-medium truncate">{t.note || t.type}</p>
                         <p className="text-micro text-muted-foreground">{t.createdAt ? formatDate(t.createdAt, "MMM d, HH:mm") : ""} · User {t.userId}</p>
                       </div>
-                      <span className="text-xs font-bold text-green-600 shrink-0">+₦{parseFloat(t.amount).toLocaleString()}</span>
+                      <span className="text-xs font-bold text-success shrink-0">+₦{parseFloat(t.amount).toLocaleString()}</span>
                     </div>
                   ))}
                 </div>
@@ -492,16 +492,16 @@ function FloatMonitorPanel() {
   const isLow = data && parseFloat(threshold) > 0 && data.totalUSD < parseFloat(threshold);
 
   return (
-    <div className={`bg-card border rounded-2xl overflow-hidden ${isLow ? "border-red-300 dark:border-red-700" : "border-border/60"}`} data-testid="float-monitor-panel">
+    <div className={`bg-card border rounded-2xl overflow-hidden ${isLow ? "border-destructive" : "border-border/60"}`} data-testid="float-monitor-panel">
       <div className="px-5 py-4 border-b border-border/50 flex items-center gap-3">
-        <Wallet className="w-4 h-4 text-blue-500" />
+        <Wallet className="w-4 h-4 text-info" />
         <h3 className="font-bold text-sm">Customer Funds &amp; 30-Day Flow</h3>
         {isLow && (
-          <span className="text-micro px-2 py-0.5 bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-400 rounded-full font-bold animate-pulse ml-1">
+          <span className="text-micro px-2 py-0.5 bg-destructive-surface text-destructive rounded-full font-bold animate-pulse ml-1">
             ⚠ USD FLOAT LOW
           </span>
         )}
-        <span className="text-micro px-2 py-0.5 bg-blue-100 text-blue-700 rounded-full font-semibold ml-auto">Super Admin</span>
+        <span className="text-micro px-2 py-0.5 bg-info-surface text-info rounded-full font-semibold ml-auto">Super Admin</span>
         <button onClick={() => refetch()} className="p-1 hover:bg-muted rounded-lg transition-colors" title="Refresh" data-testid="btn-float-refresh">
           <RefreshCw className="w-3.5 h-3.5 text-muted-foreground" />
         </button>
@@ -511,9 +511,9 @@ function FloatMonitorPanel() {
       ) : data ? (
         <div className="p-4 space-y-3">
           {isLow && (
-            <div className="bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-xl p-3">
-              <p className="text-sm font-bold text-red-700 dark:text-red-400">🚨 USD wallet float below your alert threshold</p>
-              <p className="text-xs text-red-600 dark:text-red-500 mt-0.5">
+            <div className="bg-destructive-surface border border-destructive rounded-xl p-3">
+              <p className="text-sm font-bold text-destructive">🚨 USD wallet float below your alert threshold</p>
+              <p className="text-xs text-destructive mt-0.5">
                 Current: ${data.totalUSD.toFixed(2)} · Threshold: ${threshold} · Shortfall: ${(parseFloat(threshold) - data.totalUSD).toFixed(2)}
               </p>
             </div>
@@ -525,8 +525,8 @@ function FloatMonitorPanel() {
             held at the issuer (Swerv), not in these wallet totals, and are shown in the Cards
             section. These figures are customer WALLET holdings and the last 30 days of wallet flow.
           */}
-          <div className="bg-blue-50/60 dark:bg-blue-900/10 border border-blue-200/60 dark:border-blue-800/60 rounded-xl p-3">
-            <p className="text-xs text-blue-700 dark:text-blue-400">
+          <div className="bg-info/60 border border-info/60 rounded-xl p-3">
+            <p className="text-xs text-info">
               These are customer <span className="font-semibold">wallet</span> balances and 30-day wallet flow.
               Virtual card balances — both naira and USD — are held on the cards at the issuer (Swerv) and
               appear in the <span className="font-semibold">Cards</span> section, not here. A $0 USD wallet
@@ -536,11 +536,11 @@ function FloatMonitorPanel() {
           <div className="grid grid-cols-2 gap-3">
             {[
               { label: "Customer NGN wallet balances", value: `₦${(data.totalNGN / 1000).toFixed(2)}k`, color: "text-foreground", bg: "bg-muted/40" },
-              { label: "Customer USD wallet balances", value: `$${data.totalUSD.toFixed(2)}`, color: isLow ? "text-red-600" : "text-blue-600", bg: isLow ? "bg-red-50 dark:bg-red-900/10" : "bg-blue-50 dark:bg-blue-900/10" },
-              { label: "30-Day Inflows", value: `₦${(data.totalInflows30d / 1000).toFixed(1)}k`, color: "text-green-600", bg: "bg-green-50 dark:bg-green-900/10" },
-              { label: "30-Day Outflows", value: `₦${(data.totalOutflows30d / 1000).toFixed(1)}k`, color: "text-red-600", bg: "bg-red-50 dark:bg-red-900/10" },
-              { label: "Net Flow (30d)", value: `${data.netFlow30d >= 0 ? "+" : ""}₦${(data.netFlow30d / 1000).toFixed(1)}k`, color: data.netFlow30d >= 0 ? "text-green-600" : "text-red-600", bg: "bg-muted/40" },
-              { label: "Card Fees (30d)", value: `₦${(data.cardFees30d / 1000).toFixed(2)}k`, color: "text-amber-600", bg: "bg-amber-50 dark:bg-amber-900/10" },
+              { label: "Customer USD wallet balances", value: `$${data.totalUSD.toFixed(2)}`, color: isLow ? "text-destructive" : "text-info", bg: isLow ? "bg-destructive-surface" : "bg-info-surface" },
+              { label: "30-Day Inflows", value: `₦${(data.totalInflows30d / 1000).toFixed(1)}k`, color: "text-success", bg: "bg-success-surface" },
+              { label: "30-Day Outflows", value: `₦${(data.totalOutflows30d / 1000).toFixed(1)}k`, color: "text-destructive", bg: "bg-destructive-surface" },
+              { label: "Net Flow (30d)", value: `${data.netFlow30d >= 0 ? "+" : ""}₦${(data.netFlow30d / 1000).toFixed(1)}k`, color: data.netFlow30d >= 0 ? "text-success" : "text-destructive", bg: "bg-muted/40" },
+              { label: "Card Fees (30d)", value: `₦${(data.cardFees30d / 1000).toFixed(2)}k`, color: "text-warning", bg: "bg-warning-surface" },
             ].map(({ label, value, color, bg }) => (
               <div key={label} className={`${bg} rounded-xl p-3`}>
                 <p className={`text-base font-bold ${color}`}>{value}</p>
@@ -586,9 +586,9 @@ function ReconciliationPanel() {
   });
 
   const statusColor = (s: string) => {
-    if (s === "ok") return "text-green-600 bg-green-50 dark:bg-green-900/20 dark:text-green-400";
-    if (s === "discrepancy") return "text-red-600 bg-red-50 dark:bg-red-900/20 dark:text-red-400";
-    return "text-yellow-600 bg-yellow-50 dark:bg-yellow-900/20 dark:text-yellow-400";
+    if (s === "ok") return "text-success bg-success-surface";
+    if (s === "discrepancy") return "text-destructive bg-destructive-surface";
+    return "text-warning bg-warning-surface";
   };
 
   return (
@@ -623,9 +623,9 @@ function ReconciliationPanel() {
                   <p className="text-xs text-muted-foreground">
                     {r.totalWebhookEvents} webhooks · {r.totalDbTransactions} DB txns ·{" "}
                     {r.discrepancyCount > 0 ? (
-                      <span className="text-red-500 font-semibold">{r.discrepancyCount} mismatches</span>
+                      <span className="text-destructive font-semibold">{r.discrepancyCount} mismatches</span>
                     ) : (
-                      <span className="text-green-600">Clean ✓</span>
+                      <span className="text-success">Clean ✓</span>
                     )}
                   </p>
                   {r.notes && <p className="text-micro text-muted-foreground mt-0.5 truncate">{r.notes}</p>}
@@ -670,9 +670,9 @@ function VelocityLimitsPanel() {
   return (
     <div className="bg-card border border-border/60 rounded-2xl overflow-hidden">
       <div className="px-5 py-4 border-b border-border/50 flex items-center gap-3">
-        <SlidersHorizontal className="w-4 h-4 text-amber-500" />
+        <SlidersHorizontal className="w-4 h-4 text-warning" />
         <h3 className="font-bold text-sm">Velocity Limits</h3>
-        <span className="text-micro px-2 py-0.5 bg-amber-100 text-amber-700 rounded-full font-semibold ml-auto">Super Admin</span>
+        <span className="text-micro px-2 py-0.5 bg-warning-surface text-warning rounded-full font-semibold ml-auto">Super Admin</span>
       </div>
       <div className="p-4 space-y-3">
         {velLoading ? (
@@ -719,21 +719,21 @@ function getTxIcon(type: string) {
 }
 
 function getTxColor(type: string) {
-  if (type === "airtime") return "bg-orange-100 text-orange-600 dark:bg-orange-900/20 dark:text-orange-400";
-  if (type === "data") return "bg-blue-100 text-blue-600 dark:bg-blue-900/20 dark:text-blue-400";
-  if (type === "electricity") return "bg-yellow-100 text-yellow-600 dark:bg-yellow-900/20 dark:text-yellow-400";
+  if (type === "airtime") return "bg-warning-surface text-warning";
+  if (type === "data") return "bg-info-surface text-info";
+  if (type === "electricity") return "bg-warning-surface text-warning";
   if (type === "cable") return "bg-purple-100 text-purple-600 dark:bg-purple-900/20 dark:text-purple-400";
   if (type === "subscription") return "bg-pink-100 text-pink-600 dark:bg-pink-900/20 dark:text-pink-400";
-  if (type === "topup" || type === "credit") return "bg-green-100 text-green-600 dark:bg-green-900/20 dark:text-green-400";
-  if (type === "debit") return "bg-red-100 text-red-600 dark:bg-red-900/20 dark:text-red-400";
+  if (type === "topup" || type === "credit") return "bg-success-surface text-success";
+  if (type === "debit") return "bg-destructive-surface text-destructive";
   return "bg-muted text-muted-foreground";
 }
 
 function StatusBadge({ status }: { status: string }) {
   const map: Record<string, string> = {
-    completed: "bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400",
-    pending: "bg-yellow-100 text-yellow-700 dark:bg-yellow-900/30 dark:text-yellow-400",
-    failed: "bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-400",
+    completed: "bg-success-surface text-success",
+    pending: "bg-warning-surface text-warning",
+    failed: "bg-destructive-surface text-destructive",
   };
   return (
     <span className={`text-micro px-2 py-0.5 rounded-full font-semibold uppercase tracking-wide ${map[status] || "bg-muted text-muted-foreground"}`}>
@@ -1058,7 +1058,7 @@ function BannersTab({ banners, bannersLoading, newBanner, setNewBanner, createBa
             </Button>
           </div>
           {banners!.map((banner: any) => (
-            <div key={banner.id} className={`bg-card border rounded-2xl overflow-hidden ${banner.isActive ? "border-green-400 ring-1 ring-green-400/30" : "border-border/60"}`} data-testid={`banner-row-${banner.id}`}>
+            <div key={banner.id} className={`bg-card border rounded-2xl overflow-hidden ${banner.isActive ? "border-success ring-1 ring-success/30" : "border-border/60"}`} data-testid={`banner-row-${banner.id}`}>
               {/* Thumbnail */}
               {banner.imageUrl ? (
                 <img src={banner.imageUrl} alt="Banner" className="w-full object-cover" style={{ maxHeight: 140, minHeight: 80 }} />
@@ -1071,7 +1071,7 @@ function BannersTab({ banners, bannersLoading, newBanner, setNewBanner, createBa
               <div className="px-4 py-3 flex items-center justify-between bg-muted/30">
                 <div className="flex items-center gap-2">
                   {banner.isActive ? (
-                    <span className="text-xs font-bold text-green-600 bg-green-100 px-2 py-0.5 rounded-full">● LIVE</span>
+                    <span className="text-xs font-bold text-success bg-success-surface px-2 py-0.5 rounded-full">● LIVE</span>
                   ) : (
                     <span className="text-xs text-muted-foreground font-medium">Hidden</span>
                   )}
@@ -1237,7 +1237,7 @@ function KycReviewPanel({ pendingKyc, onRefresh, isSuperAdmin }: { pendingKyc: a
 
       {pendingKyc.length === 0 ? (
         <div className="text-center py-16 border border-dashed border-border/60 rounded-2xl">
-          <CheckSquare className="w-12 h-12 mx-auto mb-3 text-green-500/60" />
+          <CheckSquare className="w-12 h-12 mx-auto mb-3 text-success/60" />
           <p className="font-semibold text-muted-foreground">No pending reviews</p>
           <p className="text-xs text-muted-foreground mt-1">All KYC submissions have been reviewed.</p>
         </div>
@@ -1256,8 +1256,8 @@ function KycReviewPanel({ pendingKyc, onRefresh, isSuperAdmin }: { pendingKyc: a
                 data-testid={`kyc-pending-row-${u.id}`}
               >
                 <div className="flex items-center gap-3">
-                  <div className="w-10 h-10 rounded-xl bg-amber-100 dark:bg-amber-900/30 flex items-center justify-center shrink-0">
-                    <Shield className="w-5 h-5 text-amber-600 dark:text-amber-400" />
+                  <div className="w-10 h-10 rounded-xl bg-warning-surface flex items-center justify-center shrink-0">
+                    <Shield className="w-5 h-5 text-warning" />
                   </div>
                   <div className="flex-1 min-w-0">
                     <p className="text-sm font-semibold truncate">
@@ -1269,7 +1269,7 @@ function KycReviewPanel({ pendingKyc, onRefresh, isSuperAdmin }: { pendingKyc: a
                       Submitted {u.updatedAt ? formatDate(u.updatedAt, "d MMM yyyy, h:mm a") : "—"}
                     </p>
                   </div>
-                  <span className="text-micro px-2 py-0.5 rounded-full bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-400 font-bold shrink-0">
+                  <span className="text-micro px-2 py-0.5 rounded-full bg-warning-surface text-warning font-bold shrink-0">
                     PENDING
                   </span>
                 </div>
@@ -1336,7 +1336,7 @@ function KycReviewPanel({ pendingKyc, onRefresh, isSuperAdmin }: { pendingKyc: a
                       <div
                         className={`rounded-xl p-3 border text-xs ${
                           bad
-                            ? "bg-amber-50 dark:bg-amber-900/20 border-amber-200 dark:border-amber-800"
+                            ? "bg-warning-surface border-warning"
                             : "bg-muted/40 border-border/50"
                         }`}
                         data-testid={`kyc-provider-tier-${selected.id}`}
@@ -1392,10 +1392,10 @@ function KycReviewPanel({ pendingKyc, onRefresh, isSuperAdmin }: { pendingKyc: a
                   <div className="space-y-2">
                     <p className="text-xs font-bold text-muted-foreground uppercase tracking-wide">Uploaded Document</p>
                     {!selected.kycDocPath ? (
-                      <div className="p-4 rounded-xl bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 text-center">
-                        <AlertTriangle className="w-6 h-6 text-amber-500 mx-auto mb-1" />
-                        <p className="text-xs text-amber-700 dark:text-amber-400 font-medium">No document uploaded yet</p>
-                        <p className="text-micro text-amber-600/80 dark:text-amber-500/80 mt-0.5">User submitted address but has not uploaded a document.</p>
+                      <div className="p-4 rounded-xl bg-warning-surface border border-warning text-center">
+                        <AlertTriangle className="w-6 h-6 text-warning mx-auto mb-1" />
+                        <p className="text-xs text-warning font-medium">No document uploaded yet</p>
+                        <p className="text-micro text-warning/80 mt-0.5">User submitted address but has not uploaded a document.</p>
                       </div>
                     ) : loadingDoc ? (
                       <div className="p-6 rounded-xl border border-border/50 flex items-center justify-center gap-2 text-muted-foreground">
@@ -1456,7 +1456,7 @@ function KycReviewPanel({ pendingKyc, onRefresh, isSuperAdmin }: { pendingKyc: a
                   */}
                   {orderBlocked && (
                     <div
-                      className="rounded-xl p-3 border bg-amber-50 dark:bg-amber-900/20 border-amber-200 dark:border-amber-800 space-y-2"
+                      className="rounded-xl p-3 border bg-warning-surface border-warning space-y-2"
                       data-testid="kyc-order-blocked"
                     >
                       <p className="text-xs font-bold text-foreground">Not approved — tiers are sequential</p>
@@ -1482,7 +1482,7 @@ function KycReviewPanel({ pendingKyc, onRefresh, isSuperAdmin }: { pendingKyc: a
                   <div className="border-t border-border/50 pt-4 space-y-3">
                     <p className="text-xs font-bold text-muted-foreground uppercase tracking-wide">Review Decision</p>
                     <Button
-                      className="w-full bg-green-600 hover:bg-green-700 text-white rounded-xl h-10 font-semibold gap-2"
+                      className="w-full bg-success hover:bg-success text-white rounded-xl h-10 font-semibold gap-2"
                       onClick={() => handleReview("APPROVE")}
                       disabled={reviewing}
                       data-testid="btn-kyc-approve"
@@ -1496,12 +1496,12 @@ function KycReviewPanel({ pendingKyc, onRefresh, isSuperAdmin }: { pendingKyc: a
                         value={rejectReason}
                         onChange={e => setRejectReason(e.target.value)}
                         placeholder="Rejection reason (required to reject)..."
-                        className="w-full px-3 py-2 text-sm rounded-xl border border-border bg-background focus:outline-none focus:ring-1 focus:ring-red-500"
+                        className="w-full px-3 py-2 text-sm rounded-xl border border-border bg-background focus:outline-none focus:ring-1 focus:ring-destructive"
                         data-testid="input-kyc-reject-reason"
                       />
                       <Button
                         variant="outline"
-                        className="w-full rounded-xl h-10 border-red-300 text-red-600 hover:bg-red-50 dark:hover:bg-red-900/20 font-semibold gap-2"
+                        className="w-full rounded-xl h-10 border-destructive text-destructive hover:bg-destructive-surface dark:hover:bg-destructive/20 font-semibold gap-2"
                         onClick={() => handleReview("REJECT")}
                         disabled={reviewing || !rejectReason.trim()}
                         data-testid="btn-kyc-reject"
@@ -1594,7 +1594,7 @@ function GuestChatPanel() {
               className={`w-full text-left px-4 py-3 border-b border-border transition-all ${selected === t.sessionId ? "bg-primary/10 border-l-2 border-l-primary" : "hover:bg-accent"}`}>
               <div className="flex items-center justify-between gap-2">
                 <p className="text-xs font-bold text-foreground truncate">{t.guestEmail || t.guestName || "Visitor"}</p>
-                {t.unreadCount > 0 && <span className="w-2 h-2 bg-red-500 rounded-full shrink-0" />}
+                {t.unreadCount > 0 && <span className="w-2 h-2 bg-destructive rounded-full shrink-0" />}
               </div>
               <p className="text-micro text-muted-foreground mt-0.5 truncate">{t.lastMessage?.message?.slice(0,60)}…</p>
               <p className="text-micro text-muted-foreground/70 mt-0.5">{fmtDate(t.createdAt)}</p>
@@ -1656,6 +1656,23 @@ function AuditLogPanel({ apiBase }: { apiBase: string }) {
 
   const categories = ["ALL","USERS","TRANSACTIONS","CONTROLS","SECURITY","CHAT","CARDS","NOTIFICATIONS","KYC"];
   const filtered = category === "ALL" ? logs : logs.filter(l => l.category === category);
+  /*
+   * ── Deliberately NOT tokenised. Do not "fix" these to design tokens. ──────────
+   *
+   * These eight are CATEGORY colours, not status colours, and the token palette models
+   * status. It offers one blue (`info`), one green, one orange, one amber, one red, one
+   * coral — and `--accent` is hue 9, the same as `--primary-surface`, so it cannot separate
+   * anything from `primary` either.
+   *
+   * Eight categories therefore cannot be given eight distinct token colours. A tokenising
+   * pass did exactly that and collapsed NOTIFICATIONS onto USERS (both `info`) and KYC onto
+   * CONTROLS (both `warning`), which defeats the only purpose a category badge has: letting
+   * an operator scan the audit log and tell the rows apart at a glance.
+   *
+   * So the raw palette stays here, and these count against `design-baseline.json` as
+   * accepted violations rather than being quietly made worse. If the design system ever
+   * grows a categorical scale, this is its first caller.
+   */
   const categoryColors: Record<string,string> = {
     USERS: "bg-blue-100 text-blue-700", TRANSACTIONS: "bg-emerald-100 text-emerald-700",
     CONTROLS: "bg-amber-100 text-amber-700", SECURITY: "bg-red-100 text-red-700",
@@ -1884,8 +1901,8 @@ function PsbIntegrationPanel() {
 
         {credential && !credential.error && (
           <div className="space-y-3">
-            <div className="rounded-xl bg-amber-50 border border-amber-200 p-3">
-              <p className="text-xs font-semibold text-amber-900">
+            <div className="rounded-xl bg-warning-surface border border-warning p-3">
+              <p className="text-xs font-semibold text-warning">
                 Copy the password now. It is not saved anywhere and cannot be shown again.
               </p>
             </div>
@@ -1917,9 +1934,9 @@ function PsbIntegrationPanel() {
               <p className="font-semibold text-foreground">
                 Currently live on this deployment:{" "}
                 {credential.currentlyConfigured?.username && credential.currentlyConfigured?.password ? (
-                  <span className="text-emerald-600">configured</span>
+                  <span className="text-success">configured</span>
                 ) : (
-                  <span className="text-amber-600">not configured — all webhooks rejected</span>
+                  <span className="text-warning">not configured — all webhooks rejected</span>
                 )}
               </p>
               <ol className="list-decimal ml-4 space-y-1">
@@ -1977,8 +1994,8 @@ function PsbIntegrationPanel() {
             <div
               className={`rounded-xl p-3 border ${
                 payloadResult.wouldSendToProvider
-                  ? "bg-sky-50 border-sky-200"
-                  : "bg-amber-50 border-amber-200"
+                  ? "bg-info-surface border-info"
+                  : "bg-warning-surface border-warning"
               }`}
             >
               <p className="text-xs font-semibold text-foreground">
@@ -2013,7 +2030,7 @@ function PsbIntegrationPanel() {
             </div>
 
             {payloadResult.note && (
-              <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-xl p-3">
+              <p className="text-xs text-warning bg-warning-surface border border-warning rounded-xl p-3">
                 {payloadResult.note}
               </p>
             )}
@@ -2147,8 +2164,8 @@ function PsbIntegrationPanel() {
             <div
               className={`rounded-xl p-3 border ${
                 probeResult.providerAcceptedWithoutGender
-                  ? "bg-emerald-50 border-emerald-200"
-                  : "bg-sky-50 border-sky-200"
+                  ? "bg-success-surface border-success"
+                  : "bg-info-surface border-info"
               }`}
             >
               <p className="text-xs font-semibold text-foreground">{probeResult.verdict}</p>
@@ -4377,14 +4394,14 @@ export default function Admin() {
                               <p className="text-xs font-bold text-muted-foreground uppercase tracking-wide mb-2">Name Edit Permission</p>
                               {(userDetail.user as any)?.allowNameEdit ? (
                                 <div className="space-y-2">
-                                  <div className="px-3 py-2 bg-green-50 dark:bg-green-900/20 border border-green-200 dark:border-green-800 rounded-lg">
-                                    <p className="text-xs font-semibold text-green-700 dark:text-green-400">✓ Unlocked</p>
-                                    <p className="text-xs text-green-600 dark:text-green-500 mt-0.5">User can now edit their name. Permission auto-revokes after they save.</p>
+                                  <div className="px-3 py-2 bg-success-surface border border-success rounded-lg">
+                                    <p className="text-xs font-semibold text-success">✓ Unlocked</p>
+                                    <p className="text-xs text-success mt-0.5">User can now edit their name. Permission auto-revokes after they save.</p>
                                   </div>
                                   <Button
                                     size="sm"
                                     variant="outline"
-                                    className="w-full border-red-200 text-red-600 hover:bg-red-50 dark:border-red-800 dark:text-red-400 dark:hover:bg-red-950/30"
+                                    className="w-full border-destructive text-destructive hover:bg-destructive-surface dark:hover:bg-destructive/30"
                                     onClick={() => askConfirm({
                                       title: "Revoke name-edit permission?",
                                       description: "The customer will no longer be able to change their own name until you grant it again.",
@@ -4509,7 +4526,7 @@ export default function Admin() {
                                     </div>
                                     <div className="flex items-center justify-between">
                                       <span className="text-muted-foreground">{balanceMode === "credit" ? "Credit" : "Debit"}</span>
-                                      <span className={`font-mono font-semibold ${balanceMode === "credit" ? "text-emerald-600" : "text-destructive"}`}>
+                                      <span className={`font-mono font-semibold ${balanceMode === "credit" ? "text-success" : "text-destructive"}`}>
                                         {balanceMode === "credit" ? "+" : "−"}{nairaExact(amt)}
                                       </span>
                                     </div>
@@ -4678,9 +4695,9 @@ export default function Admin() {
                               {userDetail.user?.hasPin ? (
                                 <p className="text-xs text-muted-foreground">Transfer PIN is set. Force reset to make the user create a new one.</p>
                               ) : (
-                                <p className="text-xs text-amber-600 dark:text-amber-400">⚠ User has no Transfer PIN set.</p>
+                                <p className="text-xs text-warning">⚠ User has no Transfer PIN set.</p>
                               )}
-                              <Button size="sm" variant="outline" className="w-full border-blue-300 text-blue-700 hover:bg-blue-50 dark:text-blue-400 dark:border-blue-700 dark:hover:bg-blue-950/30" onClick={() => askConfirm({
+                              <Button size="sm" variant="outline" className="w-full border-info text-info hover:bg-info-surface dark:hover:bg-info/30" onClick={() => askConfirm({
                                 title: "Reset transaction PIN?",
                                 description: "The customer's current transfer PIN is cleared and they must set a new one before their next transaction.",
                                 confirmLabel: "Reset PIN",
@@ -4697,7 +4714,7 @@ export default function Admin() {
                             <div className="border-t border-border/50 pt-4 space-y-2">
                               <p className="text-xs font-bold text-muted-foreground uppercase tracking-wide">Security Locks</p>
                               {(userDetail.user?.isManuallyLocked || (userDetail.user?.accountLockedUntil && new Date(userDetail.user.accountLockedUntil) > new Date())) && (
-                                <Button size="sm" variant="outline" className="w-full border-orange-300 text-orange-700 hover:bg-orange-50 dark:text-orange-400 dark:border-orange-700 dark:hover:bg-orange-950/30" onClick={() => askConfirm({
+                                <Button size="sm" variant="outline" className="w-full border-warning text-warning hover:bg-warning-surface dark:hover:bg-warning/30" onClick={() => askConfirm({
                                   title: "Unlock account (PIN)?",
                                   description: "Clears the PIN lockout so the customer can attempt their transaction PIN again.",
                                   confirmLabel: "Unlock",
@@ -4707,7 +4724,7 @@ export default function Admin() {
                                 </Button>
                               )}
                               {userDetail.user?.isLoginBlocked && (
-                                <Button size="sm" variant="outline" className="w-full border-orange-300 text-orange-700 hover:bg-orange-50 dark:text-orange-400 dark:border-orange-700 dark:hover:bg-orange-950/30" onClick={() => askConfirm({
+                                <Button size="sm" variant="outline" className="w-full border-warning text-warning hover:bg-warning-surface dark:hover:bg-warning/30" onClick={() => askConfirm({
                                   title: "Unlock login?",
                                   description: "Clears the login block so the customer can sign in again.",
                                   confirmLabel: "Unlock",
@@ -4724,23 +4741,23 @@ export default function Admin() {
                             <div className="border-t border-border/50 pt-4 space-y-2">
                               <p className="text-xs font-bold text-muted-foreground uppercase tracking-wide">Device Binding (CBN)</p>
                               {userDetail.user?.accountState === "PENDING_REACTIVATION" ? (
-                                <div className="px-3 py-2 bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 rounded-lg">
-                                  <p className="text-xs font-semibold text-amber-700 dark:text-amber-400">⚠ Pending Reactivation</p>
-                                  <p className="text-xs text-amber-600 dark:text-amber-500 mt-0.5">User will complete enhanced MFA on next login. A {CBN_REACTIVATION_DAILY_LIMIT_LABEL}/day limit applies for {CBN_REACTIVATION_HOURS} h after re-binding.</p>
+                                <div className="px-3 py-2 bg-warning-surface border border-warning rounded-lg">
+                                  <p className="text-xs font-semibold text-warning">⚠ Pending Reactivation</p>
+                                  <p className="text-xs text-warning mt-0.5">User will complete enhanced MFA on next login. A {CBN_REACTIVATION_DAILY_LIMIT_LABEL}/day limit applies for {CBN_REACTIVATION_HOURS} h after re-binding.</p>
                                 </div>
                               ) : (
                                 <p className="text-xs text-muted-foreground">Account is locked to a registered device. Clear to allow the user to bind a new device.</p>
                               )}
                               {userDetail.user?.reactivationLimitUntil && new Date(userDetail.user.reactivationLimitUntil) > new Date() && (
-                                <div className="px-3 py-2 bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-800 rounded-lg">
-                                  <p className="text-xs font-semibold text-blue-700 dark:text-blue-400">⏱ CBN {CBN_REACTIVATION_HOURS} h Limit Active</p>
-                                  <p className="text-xs text-blue-600 dark:text-blue-500 mt-0.5">{CBN_REACTIVATION_DAILY_LIMIT_LABEL}/day cap expires {new Date(userDetail.user.reactivationLimitUntil).toLocaleString("en-NG")}</p>
+                                <div className="px-3 py-2 bg-info-surface border border-info rounded-lg">
+                                  <p className="text-xs font-semibold text-info">⏱ CBN {CBN_REACTIVATION_HOURS} h Limit Active</p>
+                                  <p className="text-xs text-info mt-0.5">{CBN_REACTIVATION_DAILY_LIMIT_LABEL}/day cap expires {new Date(userDetail.user.reactivationLimitUntil).toLocaleString("en-NG")}</p>
                                 </div>
                               )}
                               <Button
                                 size="sm"
                                 variant="outline"
-                                className="w-full border-amber-300 text-amber-700 hover:bg-amber-50 dark:text-amber-400 dark:border-amber-700 dark:hover:bg-amber-950/30"
+                                className="w-full border-warning text-warning hover:bg-warning-surface dark:hover:bg-warning/30"
                                 onClick={() => askConfirm({
                                   title: "Clear device binding?",
                                   description: `The customer will be able to bind a new device on next login and will complete enhanced MFA. A ${CBN_REACTIVATION_DAILY_LIMIT_LABEL}/day limit applies for ${CBN_REACTIVATION_HOURS} hours after re-binding (CBN).`,
@@ -4884,7 +4901,7 @@ export default function Admin() {
                                       data-testid={`rbac-toggle-${key}`}
                                     >
                                       {userDetail.user[key]
-                                        ? <ToggleRight className="w-8 h-8 text-green-500" />
+                                        ? <ToggleRight className="w-8 h-8 text-success" />
                                         : <ToggleLeft className="w-8 h-8 text-muted-foreground" />}
                                     </button>
                                   </div>
@@ -5094,7 +5111,7 @@ export default function Admin() {
             </button>
           </div>
           <div className="mt-3 flex items-center gap-2 px-3 py-2 rounded-lg bg-sidebar-accent border border-sidebar-border">
-            {isSuperAdmin ? <Crown className="w-3 h-3 text-yellow-400 shrink-0" /> : <ShieldCheck className="w-3 h-3 text-sidebar-primary shrink-0" />}
+            {isSuperAdmin ? <Crown className="w-3 h-3 text-warning shrink-0" /> : <ShieldCheck className="w-3 h-3 text-sidebar-primary shrink-0" />}
             <span className="text-xs font-semibold text-sidebar-foreground">{isSuperAdmin ? "Super Administrator" : "Administrator"}</span>
           </div>
         </div>
@@ -5132,7 +5149,7 @@ export default function Admin() {
         <div className="border-t border-sidebar-border px-3 py-3 space-y-1">
           <button
             onClick={() => logout()}
-            className="w-full flex items-center gap-3 px-3 py-2 rounded-lg text-sm text-sidebar-foreground/60 hover:bg-red-500/10 hover:text-red-400 transition-all"
+            className="w-full flex items-center gap-3 px-3 py-2 rounded-lg text-sm text-sidebar-foreground/60 hover:bg-destructive/10 hover:text-destructive transition-all"
           >
             <LogOut className="w-4 h-4" /> Sign out
           </button>
@@ -5164,7 +5181,7 @@ export default function Admin() {
                   */}
                   {staffIdentity.fullName || user?.firstName || "Admin"}
                 </p>
-                {isSuperAdmin && <Crown className="w-3 h-3 text-yellow-400 shrink-0" />}
+                {isSuperAdmin && <Crown className="w-3 h-3 text-warning shrink-0" />}
               </div>
               {/* The staff ID above the email: it is the identifier that matters here. */}
               {staffIdentity.staffId && (
@@ -5240,15 +5257,15 @@ export default function Admin() {
                 </span>
               </div>
             )}
-            <div className="hidden sm:flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-emerald-50 dark:bg-emerald-900/20 border border-emerald-200 dark:border-emerald-800 text-caption font-semibold text-emerald-700 dark:text-emerald-400">
-              <div className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+            <div className="hidden sm:flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-success-surface border border-success text-caption font-semibold text-success">
+              <div className="w-1.5 h-1.5 rounded-full bg-success animate-pulse" />
               Live
             </div>
             <ThemeToggle />
             <button
               onClick={() => logout()}
               data-testid="btn-admin-header-logout"
-              className="lg:hidden flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-red-200 dark:border-red-800 bg-red-50 dark:bg-red-900/20 text-red-600 dark:text-red-400 text-caption font-semibold hover:bg-red-100 dark:hover:bg-red-900/30 transition-colors"
+              className="lg:hidden flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-destructive bg-destructive-surface text-destructive text-caption font-semibold hover:bg-destructive-surface dark:hover:bg-destructive/30 transition-colors"
             >
               <LogOut className="w-3.5 h-3.5" />
               Exit
@@ -5291,7 +5308,7 @@ export default function Admin() {
                     </p>
                   </div>
                   {passkeyData?.enforcementOn && (
-                    <span className="shrink-0 text-micro font-bold px-2 py-1 rounded-full bg-green-500/15 text-green-600">
+                    <span className="shrink-0 text-micro font-bold px-2 py-1 rounded-full bg-success/15 text-success">
                       REQUIRED
                     </span>
                   )}
@@ -5471,7 +5488,7 @@ export default function Admin() {
                       <p className="text-xs text-muted-foreground truncate">{u.email}</p>
                     </div>
                     <div className="flex items-center gap-2 shrink-0">
-                      {u.isSuspended && <Ban className="w-4 h-4 text-red-500" />}
+                      {u.isSuspended && <Ban className="w-4 h-4 text-destructive" />}
                       {(u.isAdmin || u.id === SUPER_ADMIN_ID) && <ShieldCheck className="w-4 h-4 text-primary" />}
                       <ChevronRight className="w-4 h-4 text-muted-foreground" />
                     </div>
@@ -5542,13 +5559,13 @@ export default function Admin() {
 
               {lookupQuery.isError && (
                 <div
-                  className="mt-3 px-3 py-2 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-lg"
+                  className="mt-3 px-3 py-2 bg-destructive-surface border border-destructive rounded-lg"
                   data-testid="controls-lookup-error"
                 >
-                  <p className="text-xs font-semibold text-red-700 dark:text-red-400">
+                  <p className="text-xs font-semibold text-destructive">
                     {(lookupQuery.error as Error)?.message || "Could not look up that account number."}
                   </p>
-                  <p className="text-xs text-red-600 dark:text-red-500 mt-0.5">
+                  <p className="text-xs text-destructive mt-0.5">
                     Check the number with the customer. Nothing has been changed.
                   </p>
                 </div>
@@ -5608,10 +5625,10 @@ export default function Admin() {
         {tab === "transactions" && traceTxId === null && (
           <div className="space-y-4">
             {(pendingTransfers ?? []).length > 0 && (
-              <div className="rounded-xl border border-amber-300/60 bg-amber-50 dark:bg-amber-950/20 p-4 space-y-3">
+              <div className="rounded-xl border border-warning/60 bg-warning-surface p-4 space-y-3">
                 <div className="flex items-center gap-2">
-                  <Clock className="w-4 h-4 text-amber-600" />
-                  <p className="text-sm font-semibold text-amber-800 dark:text-amber-300">
+                  <Clock className="w-4 h-4 text-warning" />
+                  <p className="text-sm font-semibold text-warning">
                     {(pendingTransfers ?? []).length} pending transfer{(pendingTransfers ?? []).length > 1 ? "s" : ""} need review
                   </p>
                 </div>
@@ -5626,7 +5643,7 @@ export default function Admin() {
                         onClick={() => requeryTransferMut.mutate({ id: t.id })} data-testid={`btn-requery-transfer-${t.id}`}>
                         Check with provider
                       </Button>
-                      <Button size="sm" variant="outline" className="text-xs border-amber-400 text-amber-700" disabled={requeryTransferMut.isPending}
+                      <Button size="sm" variant="outline" className="text-xs border-warning text-warning" disabled={requeryTransferMut.isPending}
                         onClick={() => setConfirmAction({ kind: "flagRefund", id: t.id })}
                         data-testid={`btn-flag-refund-${t.id}`}>
                         Flag for refund
@@ -5639,15 +5656,15 @@ export default function Admin() {
                     </div>
                   ))}
                 </div>
-                <p className="text-caption text-amber-700/80">Flagging never moves money — it only sends the transfer to “Refund approvals” below for a finance admin to approve. “Already refunded elsewhere” closes a stuck transfer without moving money, for when the customer was made whole another way.</p>
+                <p className="text-caption text-warning/80">Flagging never moves money — it only sends the transfer to “Refund approvals” below for a finance admin to approve. “Already refunded elsewhere” closes a stuck transfer without moving money, for when the customer was made whole another way.</p>
               </div>
             )}
 
             {(pendingRefunds ?? []).length > 0 && (
-              <div className="rounded-xl border border-emerald-300/60 bg-emerald-50 dark:bg-emerald-950/20 p-4 space-y-3">
+              <div className="rounded-xl border border-success/60 bg-success-surface p-4 space-y-3">
                 <div className="flex items-center gap-2">
-                  <Clock className="w-4 h-4 text-emerald-600" />
-                  <p className="text-sm font-semibold text-emerald-800 dark:text-emerald-300">
+                  <Clock className="w-4 h-4 text-success" />
+                  <p className="text-sm font-semibold text-success">
                     {(pendingRefunds ?? []).length} refund{(pendingRefunds ?? []).length > 1 ? "s" : ""} awaiting approval
                   </p>
                 </div>
@@ -5658,7 +5675,7 @@ export default function Admin() {
                         <p className="text-sm font-semibold truncate">{t.recipientAccountName} · {t.recipientAccountNumber}</p>
                         <p className="text-xs text-muted-foreground">Refund ₦{(Number(t.amount) + Number(t.fee ?? 0)).toLocaleString()} · {t.recipientBankName} · {t.refundReason || "Transfer failed"}</p>
                       </div>
-                      <Button size="sm" className="text-xs bg-emerald-600 hover:bg-emerald-700 text-white" disabled={refundDecisionMut.isPending}
+                      <Button size="sm" className="text-xs bg-success hover:bg-success text-white" disabled={refundDecisionMut.isPending}
                         onClick={() => setConfirmAction({ kind: "approveRefund", id: t.id, amount: Number(t.amount) + Number(t.fee ?? 0) })}
                         data-testid={`btn-approve-refund-${t.id}`}>
                         Approve refund
@@ -5671,7 +5688,7 @@ export default function Admin() {
                     </div>
                   ))}
                 </div>
-                <p className="text-caption text-emerald-700/80">Approving is the only action that credits a wallet, and each refund can be approved once.</p>
+                <p className="text-caption text-success/80">Approving is the only action that credits a wallet, and each refund can be approved once.</p>
               </div>
             )}
             <div className="flex items-center gap-2">
@@ -5706,7 +5723,7 @@ export default function Admin() {
                         <p className="text-xs text-muted-foreground">{tx.createdAt ? formatDate(tx.createdAt, "MMM d, yyyy · h:mm a") : "—"}</p>
                       </div>
                       <div className="text-right shrink-0">
-                        <p className={`text-sm font-bold ${isIncoming ? "text-green-600 dark:text-green-400" : ""}`}>{isIncoming ? "+" : "−"}₦{Number(tx.amount).toLocaleString()}</p>
+                        <p className={`text-sm font-bold ${isIncoming ? "text-success" : ""}`}>{isIncoming ? "+" : "−"}₦{Number(tx.amount).toLocaleString()}</p>
                         <StatusBadge status={tx.status} />
                       </div>
                       {/*
@@ -5864,8 +5881,8 @@ export default function Admin() {
                       {inviteLoading ? "Sending…" : "Send Invite"}
                     </button>
                   </form>
-                  {inviteSuccess && <p className="text-xs text-green-600 font-medium flex items-center gap-1.5"><CheckCircle2 className="w-3.5 h-3.5" />{inviteSuccess}</p>}
-                  {inviteError && <p className="text-xs text-red-600 font-medium flex items-center gap-1.5"><AlertCircle className="w-3.5 h-3.5" />{inviteError}</p>}
+                  {inviteSuccess && <p className="text-xs text-success font-medium flex items-center gap-1.5"><CheckCircle2 className="w-3.5 h-3.5" />{inviteSuccess}</p>}
+                  {inviteError && <p className="text-xs text-destructive font-medium flex items-center gap-1.5"><AlertCircle className="w-3.5 h-3.5" />{inviteError}</p>}
                 </div>
 
                 {/* Pending invitations list */}
@@ -5877,8 +5894,8 @@ export default function Admin() {
                     <div className="divide-y divide-border/40">
                       {adminInvitesList.filter(i => !i.acceptedAt && new Date(i.expiresAt) > new Date()).map((inv: any) => (
                         <div key={inv.id} className="flex items-center gap-3 px-5 py-3">
-                          <div className="w-8 h-8 rounded-full bg-amber-100 flex items-center justify-center shrink-0">
-                            <Mail className="w-4 h-4 text-amber-600" />
+                          <div className="w-8 h-8 rounded-full bg-warning-surface flex items-center justify-center shrink-0">
+                            <Mail className="w-4 h-4 text-warning" />
                           </div>
                           <div className="flex-1 min-w-0">
                             <p className="text-sm font-medium truncate">{inv.email}</p>
@@ -5889,7 +5906,7 @@ export default function Admin() {
                           <button
                             onClick={() => revokeInviteMutation.mutate(inv.id)}
                             disabled={revokeInviteMutation.isPending}
-                            className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-red-100 text-red-700 hover:bg-red-200 transition-colors disabled:opacity-50"
+                            className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-destructive-surface text-destructive hover:bg-destructive-surface transition-colors disabled:opacity-50"
                             data-testid={`btn-revoke-invite-${inv.id}`}
                           >
                             Revoke
@@ -5906,8 +5923,8 @@ export default function Admin() {
               {/* Non-super-admins can still manage their own profile */}
               <AdminProfilePanel user={user} />
               <div className="bg-muted/40 border border-border/50 rounded-2xl p-5 flex items-start gap-4">
-                <div className="w-10 h-10 rounded-xl bg-amber-100 flex items-center justify-center shrink-0">
-                  <Shield className="w-5 h-5 text-amber-600" />
+                <div className="w-10 h-10 rounded-xl bg-warning-surface flex items-center justify-center shrink-0">
+                  <Shield className="w-5 h-5 text-warning" />
                 </div>
                 <div>
                   <p className="font-semibold text-sm">Admin Role Management is Super Admin Only</p>
@@ -6008,11 +6025,11 @@ export default function Admin() {
                 */}
                 <div className="grid grid-cols-2 lg:grid-cols-6 gap-3">
                   {[
-                    { label: "30-Day Volume", value: adminMoney(revenueAnalytics.summary.totalVolume), icon: TrendingUp, color: "text-blue-500", hint: "Completed transactions. Internal transfers counted once, not on both sides." },
-                    { label: "Transactions", value: revenueAnalytics.summary.totalCount.toLocaleString(), icon: Activity, color: "text-green-500", hint: "Completed count over 30 days, internal transfers counted once." },
-                    { label: "Gross Fees", value: adminMoney(revenueAnalytics.summary.totalRevenue), icon: DollarSign, color: "text-yellow-500", hint: "What we charged customers, before provider cost. Not profit." },
-                    { label: "Cost of Revenue", value: adminMoney(revenueAnalytics.summary.totalProviderCost), icon: DollarSign, color: "text-orange-500", hint: "The part of those fees that went to providers. Gross fees − this = net profit." },
-                    { label: "Net Profit", value: adminMoney(revenueAnalytics.summary.totalProfit), icon: DollarSign, color: "text-emerald-500", hint: "Gross fees less what those fees cost us. This is the earnings figure." },
+                    { label: "30-Day Volume", value: adminMoney(revenueAnalytics.summary.totalVolume), icon: TrendingUp, color: "text-info", hint: "Completed transactions. Internal transfers counted once, not on both sides." },
+                    { label: "Transactions", value: revenueAnalytics.summary.totalCount.toLocaleString(), icon: Activity, color: "text-success", hint: "Completed count over 30 days, internal transfers counted once." },
+                    { label: "Gross Fees", value: adminMoney(revenueAnalytics.summary.totalRevenue), icon: DollarSign, color: "text-warning", hint: "What we charged customers, before provider cost. Not profit." },
+                    { label: "Cost of Revenue", value: adminMoney(revenueAnalytics.summary.totalProviderCost), icon: DollarSign, color: "text-warning", hint: "The part of those fees that went to providers. Gross fees − this = net profit." },
+                    { label: "Net Profit", value: adminMoney(revenueAnalytics.summary.totalProfit), icon: DollarSign, color: "text-success", hint: "Gross fees less what those fees cost us. This is the earnings figure." },
                     { label: "Avg. Transaction", value: adminMoney(revenueAnalytics.summary.avgTransaction), icon: BarChart3, color: "text-purple-500", hint: "Volume ÷ count." },
                   ].map(({ label, value, icon: Icon, color, hint }) => (
                     <div key={label} className="bg-card border border-border/60 rounded-2xl p-4" title={hint}>
@@ -6048,7 +6065,7 @@ export default function Admin() {
                       {[
                         {
                           heading: "Customer funds — held, not earned",
-                          tone: "text-blue-500",
+                          tone: "text-info",
                           rows: [
                             ["Wallet balances", position.customerFunds?.walletBalances],
                             ["In savings vaults", position.customerFunds?.vaultSavings],
@@ -6059,7 +6076,7 @@ export default function Admin() {
                         },
                         {
                           heading: "Platform income — ours",
-                          tone: "text-emerald-500",
+                          tone: "text-success",
                           rows: [
                             ["Gross fees", position.platformIncome?.grossFees],
                             ["Cost of those fees", position.platformIncome?.providerCost],
@@ -6104,15 +6121,15 @@ export default function Admin() {
                     {typeof position.platformIncome?.lossMakingRows?.value === "number" &&
                       position.platformIncome.lossMakingRows.value > 0 && (
                         <div
-                          className="mt-4 px-3 py-2 bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 rounded-lg"
+                          className="mt-4 px-3 py-2 bg-warning-surface border border-warning rounded-lg"
                           data-testid="position-loss-making"
                         >
-                          <p className="text-xs font-semibold text-amber-700 dark:text-amber-400">
+                          <p className="text-xs font-semibold text-warning">
                             {position.platformIncome.lossMakingRows.value} operation
                             {position.platformIncome.lossMakingRows.value === 1 ? "" : "s"} cost more than
                             they earned
                           </p>
-                          <p className="text-xs text-amber-600 dark:text-amber-500 mt-0.5">
+                          <p className="text-xs text-warning mt-0.5">
                             {position.platformIncome.lossMakingRows.note}
                           </p>
                         </div>
@@ -6329,14 +6346,14 @@ export default function Admin() {
                       {(tempInvites ?? []).map((inv: any) => {
                         const expired = new Date() > new Date(inv.expiresAt);
                         return (
-                          <div key={inv.id} className={`flex items-center gap-3 px-3 py-2.5 rounded-xl border text-xs ${expired ? "bg-muted/40 border-border/40 opacity-60" : inv.isUsed ? "bg-amber-50 dark:bg-amber-950/20 border-amber-200 dark:border-amber-800/40" : "bg-green-50 dark:bg-green-950/20 border-green-200 dark:border-green-800/40"}`} data-testid={`invite-row-${inv.id}`}>
+                          <div key={inv.id} className={`flex items-center gap-3 px-3 py-2.5 rounded-xl border text-xs ${expired ? "bg-muted/40 border-border/40 opacity-60" : inv.isUsed ? "bg-warning-surface border-warning" : "bg-success-surface border-success"}`} data-testid={`invite-row-${inv.id}`}>
                             <div className="flex-1 min-w-0">
                               <p className="font-semibold truncate">{inv.recipientName}</p>
                               <p className="text-muted-foreground mt-0.5">
                                 {expired ? "Expired" : inv.isUsed ? "Claimed — device locked" : "Active"} · expires {formatDate(inv.expiresAt, "MMM d, HH:mm")}
                               </p>
                             </div>
-                            <span className={`shrink-0 text-micro font-bold uppercase tracking-wide px-2 py-0.5 rounded-full select-none ${expired ? "bg-muted text-muted-foreground" : inv.isUsed ? "bg-amber-100 dark:bg-amber-900/40 text-amber-700 dark:text-amber-400" : "bg-green-100 dark:bg-green-900/40 text-green-700 dark:text-green-400"}`}>
+                            <span className={`shrink-0 text-micro font-bold uppercase tracking-wide px-2 py-0.5 rounded-full select-none ${expired ? "bg-muted text-muted-foreground" : inv.isUsed ? "bg-warning-surface text-warning" : "bg-success-surface text-success"}`}>
                               {expired ? "Expired" : inv.isUsed ? "Claimed" : "Active"}
                             </span>
                             <button
@@ -6361,7 +6378,7 @@ export default function Admin() {
             <div className="bg-card border border-border/50 rounded-2xl p-5 space-y-4 shadow-e1">
               <div className="flex items-center justify-between gap-4">
                 <div>
-                  <h3 className="font-semibold flex items-center gap-2"><ShieldCheck className="w-4 h-4 text-green-500" />Verification Suite</h3>
+                  <h3 className="font-semibold flex items-center gap-2"><ShieldCheck className="w-4 h-4 text-success" />Verification Suite</h3>
                   <p className="text-xs text-muted-foreground mt-0.5">Runs 7 live security checks against the database.</p>
                 </div>
                 <Button
@@ -6379,11 +6396,11 @@ export default function Admin() {
               {verifyResult && (
                 <div className="space-y-2">
                   <div className="flex items-center gap-3 text-sm">
-                    <span className="flex items-center gap-1.5 text-green-600 font-semibold">
+                    <span className="flex items-center gap-1.5 text-success font-semibold">
                       <CheckCircle2 className="w-4 h-4" />{verifyResult.passed} passed
                     </span>
                     {verifyResult.failed > 0 && (
-                      <span className="flex items-center gap-1.5 text-red-500 font-semibold">
+                      <span className="flex items-center gap-1.5 text-destructive font-semibold">
                         <AlertCircle className="w-4 h-4" />{verifyResult.failed} failed
                       </span>
                     )}
@@ -6391,10 +6408,10 @@ export default function Admin() {
                   </div>
                   <div className="space-y-1.5">
                     {verifyResult.results?.map((r: any, i: number) => (
-                      <div key={i} className={`flex items-start gap-3 px-3 py-2.5 rounded-xl border text-sm ${r.passed ? "bg-green-50 border-green-200 dark:bg-green-900/10 dark:border-green-800/40" : "bg-red-50 border-red-200 dark:bg-red-900/10 dark:border-red-800/40"}`} data-testid={`verify-check-${i}`}>
+                      <div key={i} className={`flex items-start gap-3 px-3 py-2.5 rounded-xl border text-sm ${r.passed ? "bg-success-surface border-success" : "bg-destructive-surface border-destructive"}`} data-testid={`verify-check-${i}`}>
                         {r.passed
-                          ? <CheckCircle2 className="w-4 h-4 text-green-500 shrink-0 mt-0.5" />
-                          : <AlertCircle className="w-4 h-4 text-red-500 shrink-0 mt-0.5" />}
+                          ? <CheckCircle2 className="w-4 h-4 text-success shrink-0 mt-0.5" />
+                          : <AlertCircle className="w-4 h-4 text-destructive shrink-0 mt-0.5" />}
                         <div className="flex-1 min-w-0">
                           <p className="font-medium text-xs">{r.check}</p>
                           <p className="text-xs text-muted-foreground mt-0.5 leading-relaxed">{r.details}</p>
@@ -6410,7 +6427,7 @@ export default function Admin() {
             <div className="bg-card border border-border/50 rounded-2xl p-5 space-y-4 shadow-e1">
               <div className="flex items-center justify-between gap-4">
                 <div>
-                  <h3 className="font-semibold flex items-center gap-2"><ClipboardList className="w-4 h-4 text-blue-500" />Security Audit Suite</h3>
+                  <h3 className="font-semibold flex items-center gap-2"><ClipboardList className="w-4 h-4 text-info" />Security Audit Suite</h3>
                   <p className="text-xs text-muted-foreground mt-0.5">22-point audit across config, transactions, RBAC, sessions, and telemetry.</p>
                 </div>
                 <Button
@@ -6430,17 +6447,17 @@ export default function Admin() {
                   {/* Summary bar */}
                   <div className="flex items-center gap-3 flex-wrap text-xs font-semibold">
                     {auditSuiteResult.summary.critical > 0 && (
-                      <span className="flex items-center gap-1 text-red-600 dark:text-red-400">
+                      <span className="flex items-center gap-1 text-destructive">
                         <AlertCircle className="w-3.5 h-3.5" />{auditSuiteResult.summary.critical} critical
                       </span>
                     )}
                     {auditSuiteResult.summary.high > 0 && (
-                      <span className="flex items-center gap-1 text-orange-600 dark:text-orange-400">
+                      <span className="flex items-center gap-1 text-warning">
                         <AlertCircle className="w-3.5 h-3.5" />{auditSuiteResult.summary.high} high
                       </span>
                     )}
                     {auditSuiteResult.summary.medium > 0 && (
-                      <span className="flex items-center gap-1 text-yellow-600 dark:text-yellow-400">
+                      <span className="flex items-center gap-1 text-warning">
                         <AlertCircle className="w-3.5 h-3.5" />{auditSuiteResult.summary.medium} medium
                       </span>
                     )}
@@ -6449,7 +6466,7 @@ export default function Admin() {
                         <AlertCircle className="w-3.5 h-3.5" />{auditSuiteResult.summary.low} low
                       </span>
                     )}
-                    <span className="flex items-center gap-1 text-green-600 dark:text-green-400">
+                    <span className="flex items-center gap-1 text-success">
                       <CheckCircle2 className="w-3.5 h-3.5" />{auditSuiteResult.summary.passed} passed
                     </span>
                     <span className="text-muted-foreground font-normal ml-auto">
@@ -6461,15 +6478,17 @@ export default function Admin() {
                     const sevFindings = auditSuiteResult.findings.filter((f: any) => !f.passed && f.severity === sev);
                     if (!sevFindings.length) return null;
                     const sevColors: Record<string, string> = {
-                      critical: "bg-red-50 border-red-200 dark:bg-red-900/10 dark:border-red-800/40",
-                      high: "bg-orange-50 border-orange-200 dark:bg-orange-900/10 dark:border-orange-800/40",
-                      medium: "bg-yellow-50 border-yellow-200 dark:bg-yellow-900/10 dark:border-yellow-800/40",
+                      // Four severities, four distinct styles — `pending` (amber) keeps medium
+                      // apart from high (`warning`, orange), as the original yellow did.
+                      critical: "bg-destructive-surface border-destructive",
+                      high: "bg-warning-surface border-warning",
+                      medium: "bg-pending-surface border-pending",
                       low: "bg-muted/50 border-border",
                     };
                     const badgeColors: Record<string, string> = {
-                      critical: "bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-400",
-                      high: "bg-orange-100 text-orange-700 dark:bg-orange-900/30 dark:text-orange-400",
-                      medium: "bg-yellow-100 text-yellow-700 dark:bg-yellow-900/30 dark:text-yellow-400",
+                      critical: "bg-destructive-surface text-destructive",
+                      high: "bg-warning-surface text-warning",
+                      medium: "bg-pending-surface text-pending",
                       low: "bg-muted text-muted-foreground",
                     };
                     return (
@@ -6494,8 +6513,8 @@ export default function Admin() {
                     </summary>
                     <div className="space-y-1.5 mt-2">
                       {auditSuiteResult.findings.filter((f: any) => f.passed).map((f: any, i: number) => (
-                        <div key={i} className="flex items-start gap-3 px-3 py-2 rounded-xl border bg-green-50 border-green-200 dark:bg-green-900/10 dark:border-green-800/40 text-sm" data-testid={`audit-passed-${i}`}>
-                          <CheckCircle2 className="w-3.5 h-3.5 text-green-500 shrink-0 mt-0.5" />
+                        <div key={i} className="flex items-start gap-3 px-3 py-2 rounded-xl border bg-success-surface border-success text-sm" data-testid={`audit-passed-${i}`}>
+                          <CheckCircle2 className="w-3.5 h-3.5 text-success shrink-0 mt-0.5" />
                           <div className="flex-1 min-w-0">
                             <p className="font-medium text-xs">{f.check}</p>
                             <p className="text-caption text-muted-foreground mt-0.5">{f.details}</p>
@@ -6579,7 +6598,7 @@ export default function Admin() {
                     </div>
                   )}
                   {notifUserId && (
-                    <p className="text-xs text-emerald-600 font-semibold flex items-center gap-1"><CheckCircle2 className="w-3.5 h-3.5" /> User selected</p>
+                    <p className="text-xs text-success font-semibold flex items-center gap-1"><CheckCircle2 className="w-3.5 h-3.5" /> User selected</p>
                   )}
                 </div>
               )}
@@ -6589,10 +6608,10 @@ export default function Admin() {
                 <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wider mb-2">Type</p>
                 <div className="flex flex-wrap gap-2">
                   {([
-                    { v: "info",    label: "Info",    icon: Info,           cls: "text-blue-600 bg-blue-50 border-blue-200" },
-                    { v: "success", label: "Success", icon: CheckCircle2,   cls: "text-green-600 bg-green-50 border-green-200" },
-                    { v: "warning", label: "Warning", icon: AlertTriangle,  cls: "text-amber-600 bg-amber-50 border-amber-200" },
-                    { v: "alert",   label: "Alert",   icon: AlertCircle,    cls: "text-red-600 bg-red-50 border-red-200" },
+                    { v: "info",    label: "Info",    icon: Info,           cls: "text-info bg-info-surface border-info" },
+                    { v: "success", label: "Success", icon: CheckCircle2,   cls: "text-success bg-success-surface border-success" },
+                    { v: "warning", label: "Warning", icon: AlertTriangle,  cls: "text-warning bg-warning-surface border-warning" },
+                    { v: "alert",   label: "Alert",   icon: AlertCircle,    cls: "text-destructive bg-destructive-surface border-destructive" },
                   ] as const).map(({ v, label, icon: Icon, cls }) => (
                     <button
                       key={v}
@@ -6768,7 +6787,7 @@ export default function Admin() {
                   Push notification
                 </label>
                 {!notifInApp && (
-                  <p className="text-[11px] text-amber-600 dark:text-amber-400 w-full">
+                  <p className="text-[11px] text-warning w-full">
                     Push only — this will not be saved to the customer's notification list. Use for
                     time-bound messages that would be stale clutter later.
                   </p>
@@ -6910,10 +6929,10 @@ export default function Admin() {
                   {adminNotifList.map((n: any) => (
                     <div key={n.id} className="flex items-start gap-3 px-5 py-3.5 hover:bg-muted/30 transition-colors group">
                       <div className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 text-xs font-bold mt-0.5 ${
-                        n.type === "success" ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400" :
-                        n.type === "warning" ? "bg-amber-100 text-amber-700" :
-                        n.type === "alert"   ? "bg-red-100 text-red-600" :
-                                               "bg-blue-100 text-blue-700"
+                        n.type === "success" ? "bg-success-surface text-success" :
+                        n.type === "warning" ? "bg-warning-surface text-warning" :
+                        n.type === "alert"   ? "bg-destructive-surface text-destructive" :
+                                               "bg-info-surface text-info"
                       }`}>
                         {n.type === "success" ? "✓" : n.type === "warning" ? "!" : n.type === "alert" ? "✕" : "i"}
                       </div>
@@ -6990,9 +7009,9 @@ export default function Admin() {
                             </p>
                           </div>
                           <span className={`shrink-0 text-micro font-bold px-2 py-1 rounded-full ${
-                            a.state === "PENDING" ? (a.isExpired ? "bg-muted text-muted-foreground" : "bg-amber-500/15 text-amber-600")
-                            : a.state === "APPROVED" ? "bg-green-500/15 text-green-600"
-                            : a.state === "EXECUTED" ? "bg-blue-500/15 text-blue-600"
+                            a.state === "PENDING" ? (a.isExpired ? "bg-muted text-muted-foreground" : "bg-warning/15 text-warning")
+                            : a.state === "APPROVED" ? "bg-success/15 text-success"
+                            : a.state === "EXECUTED" ? "bg-info/15 text-info"
                             : "bg-muted text-muted-foreground"
                           }`}>
                             {a.isExpired && a.state === "PENDING" ? "EXPIRED" : a.state}
@@ -7052,7 +7071,7 @@ export default function Admin() {
                           </div>
                         )}
                         {a.state === "APPROVED" && (
-                          <p className="text-micro text-green-600">
+                          <p className="text-micro text-success">
                             Approved. The administrator who raised it must now submit it again to carry it out.
                           </p>
                         )}
@@ -7648,7 +7667,7 @@ export default function Admin() {
                       <Gift className="w-4 h-4 text-primary" />
                       <h3 className="font-bold text-foreground">Referral Programme</h3>
                     </div>
-                    <span className={`shrink-0 text-micro font-bold px-2.5 py-1 rounded-full ${on ? "bg-emerald-500/15 text-emerald-600" : "bg-muted text-muted-foreground"}`}>
+                    <span className={`shrink-0 text-micro font-bold px-2.5 py-1 rounded-full ${on ? "bg-success/15 text-success" : "bg-muted text-muted-foreground"}`}>
                       {on ? "ON" : "OFF"}
                     </span>
                   </div>
@@ -7672,12 +7691,12 @@ export default function Admin() {
                     <div className="rounded-xl bg-muted/40 border border-border/50 p-4">
                       <p className="text-micro font-bold text-muted-foreground uppercase tracking-wide mb-1">Awaiting payout</p>
                       <p className="text-lg sm:text-2xl font-bold text-foreground tabular-nums leading-none whitespace-nowrap">{s?.counts?.earned ?? 0}</p>
-                      <p className="text-micro text-amber-600 mt-1">₦{Number(s?.outstandingNgn ?? 0).toLocaleString()} owed</p>
+                      <p className="text-micro text-warning mt-1">₦{Number(s?.outstandingNgn ?? 0).toLocaleString()} owed</p>
                     </div>
                     <div className="rounded-xl bg-muted/40 border border-border/50 p-4">
                       <p className="text-micro font-bold text-muted-foreground uppercase tracking-wide mb-1">Paid</p>
                       <p className="text-lg sm:text-2xl font-bold text-foreground tabular-nums leading-none whitespace-nowrap">{s?.counts?.paid ?? 0}</p>
-                      <p className="text-micro text-emerald-600 mt-1">₦{Number(s?.totalPaidNgn ?? 0).toLocaleString()} credited</p>
+                      <p className="text-micro text-success mt-1">₦{Number(s?.totalPaidNgn ?? 0).toLocaleString()} credited</p>
                     </div>
                     <div className="rounded-xl bg-muted/40 border border-border/50 p-4">
                       <p className="text-micro font-bold text-muted-foreground uppercase tracking-wide mb-1">Reward per side</p>
@@ -7699,7 +7718,7 @@ export default function Admin() {
                     </div>
                     <div className="h-2 rounded-full bg-muted overflow-hidden">
                       <div
-                        className={`h-full rounded-full ${pct >= 90 ? "bg-destructive" : pct >= 70 ? "bg-amber-500" : "bg-primary"}`}
+                        className={`h-full rounded-full ${pct >= 90 ? "bg-destructive" : pct >= 70 ? "bg-warning" : "bg-primary"}`}
                         style={{ width: `${pct}%` }}
                       />
                     </div>
@@ -7930,7 +7949,7 @@ export default function Admin() {
                         <p className="text-micro text-muted-foreground">{r.referrer_email} · Code: {r.referral_code}</p>
                       </div>
                       <div className="text-right shrink-0">
-                        <span className={`text-micro font-bold px-2 py-0.5 rounded-full ${r.status === "completed" ? "bg-emerald-50 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400" : "bg-amber-50 text-amber-700 dark:bg-amber-900/30 dark:text-amber-400"}`}>{r.status}</span>
+                        <span className={`text-micro font-bold px-2 py-0.5 rounded-full ${r.status === "completed" ? "bg-success-surface text-success" : "bg-warning-surface text-warning"}`}>{r.status}</span>
                         {r.tokens_awarded > 0 && <p className="text-micro text-muted-foreground mt-0.5">+{r.tokens_awarded} tokens</p>}
                       </div>
                     </div>
@@ -7960,8 +7979,8 @@ export default function Admin() {
               {/* ── Summary ── */}
               <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
                 {[
-                  { label: "Awaiting payout", value: String(referralSummary?.counts?.earned ?? 0), sub: `₦${Number(referralSummary?.outstandingNgn ?? 0).toLocaleString()} owed`, tone: "text-amber-400" },
-                  { label: "Paid", value: String(referralSummary?.counts?.paid ?? 0), sub: `₦${Number(referralSummary?.totalPaidNgn ?? 0).toLocaleString()} credited`, tone: "text-emerald-400" },
+                  { label: "Awaiting payout", value: String(referralSummary?.counts?.earned ?? 0), sub: `₦${Number(referralSummary?.outstandingNgn ?? 0).toLocaleString()} owed`, tone: "text-warning" },
+                  { label: "Paid", value: String(referralSummary?.counts?.paid ?? 0), sub: `₦${Number(referralSummary?.totalPaidNgn ?? 0).toLocaleString()} credited`, tone: "text-success" },
                   { label: "Reward per side", value: `₦${Number(referralSummary?.rewardPerSideNgn ?? 0).toLocaleString()}`, sub: `Friend must fund ₦${Number(referralSummary?.fundingThresholdNgn ?? 0).toLocaleString()}`, tone: "text-foreground" },
                   { label: "Budget remaining", value: `₦${Number(referralSummary?.budgetRemainingNgn ?? 0).toLocaleString()}`, sub: `of ₦${Number(referralSummary?.budgetCapNgn ?? 0).toLocaleString()} cap`, tone: "text-foreground" },
                 ].map((card) => (
@@ -7996,7 +8015,7 @@ export default function Admin() {
                       className={`ml-2 text-micro font-bold px-2 py-0.5 rounded-full ${
                         referralSummary?.programmeEnabled === false
                           ? "bg-destructive/15 text-destructive"
-                          : "bg-emerald-500/15 text-emerald-400"
+                          : "bg-success/15 text-success"
                       }`}
                       data-testid="text-referral-programme-state"
                     >
@@ -8024,7 +8043,7 @@ export default function Admin() {
                 >
                   {referralSummary?.programmeEnabled === false
                     ? <ToggleLeft className="w-10 h-10 text-destructive" />
-                    : <ToggleRight className="w-10 h-10 text-emerald-400" />}
+                    : <ToggleRight className="w-10 h-10 text-success" />}
                 </button>
               </div>
 
@@ -8149,7 +8168,7 @@ export default function Admin() {
                   data-testid="toggle-referral-auto-payout"
                 >
                   {referralSummary?.autoPayoutEnabled
-                    ? <ToggleRight className="w-10 h-10 text-emerald-400" />
+                    ? <ToggleRight className="w-10 h-10 text-success" />
                     : <ToggleLeft className="w-10 h-10 text-muted-foreground" />}
                 </button>
               </div>
@@ -8264,9 +8283,9 @@ export default function Admin() {
                   {(referralQueue?.referrals ?? []).map((r: any) => {
                     const perSide = Number(r.referrer_reward_ngn ?? 0);
                     const statusTone =
-                      r.status === "paid" ? "bg-emerald-500/15 text-emerald-400"
-                      : r.status === "earned" ? "bg-amber-500/15 text-amber-400"
-                      : r.status === "rejected" ? "bg-rose-500/15 text-rose-400"
+                      r.status === "paid" ? "bg-success/15 text-success"
+                      : r.status === "earned" ? "bg-warning/15 text-warning"
+                      : r.status === "rejected" ? "bg-destructive/15 text-destructive"
                       : "bg-muted text-muted-foreground";
                     return (
                       <div
@@ -8520,13 +8539,13 @@ export default function Admin() {
               <p className="text-xs text-muted-foreground mt-1">{selectedUserForAdmin.email}</p>
             </div>
             {adminAction === "grant" && (
-              <p className="text-xs text-orange-600 bg-orange-100 p-3 rounded-lg">
+              <p className="text-xs text-warning bg-warning-surface p-3 rounded-lg">
                 <span className="font-semibold">⚠ Warning:</span> This user will gain access to all admin functions.
               </p>
             )}
             <div className="flex gap-3 pt-2">
               <button onClick={() => setShowAdminConfirm(false)} className="flex-1 px-4 py-2.5 rounded-lg border border-border hover:bg-muted transition-colors text-sm font-semibold" data-testid="button-confirm-cancel">Cancel</button>
-              <button onClick={() => { roleMutation.mutate({ userId: selectedUserForAdmin.id, makeAdmin: adminAction === "grant" }); setShowAdminConfirm(false); }} disabled={roleMutation.isPending} className={`flex-1 px-4 py-2.5 rounded-lg text-white font-semibold transition-colors ${adminAction === "grant" ? "bg-primary hover:bg-primary/90 disabled:opacity-50" : "bg-red-500 hover:bg-red-600 disabled:opacity-50"}`} data-testid="button-confirm-action">{roleMutation.isPending ? "Processing..." : adminAction === "grant" ? "Grant Admin" : "Revoke Admin"}</button>
+              <button onClick={() => { roleMutation.mutate({ userId: selectedUserForAdmin.id, makeAdmin: adminAction === "grant" }); setShowAdminConfirm(false); }} disabled={roleMutation.isPending} className={`flex-1 px-4 py-2.5 rounded-lg text-white font-semibold transition-colors ${adminAction === "grant" ? "bg-primary hover:bg-primary/90 disabled:opacity-50" : "bg-destructive hover:bg-destructive disabled:opacity-50"}`} data-testid="button-confirm-action">{roleMutation.isPending ? "Processing..." : adminAction === "grant" ? "Grant Admin" : "Revoke Admin"}</button>
             </div>
           </div>
         </div>

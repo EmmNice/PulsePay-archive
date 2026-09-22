@@ -347,13 +347,13 @@ export function BillCatalogue() {
         <div
           className={`flex items-start gap-2 rounded-xl border p-3 text-xs ${
             banner.tone === "ok"
-              ? "border-emerald-500/40 bg-emerald-500/5 text-admin-content-foreground"
+              ? "border-success/40 bg-success/5 text-admin-content-foreground"
               : "border-destructive/40 bg-destructive/5 text-admin-content-foreground"
           }`}
           role={banner.tone === "bad" ? "alert" : "status"}
         >
           {banner.tone === "ok" ? (
-            <Check className="mt-0.5 h-3.5 w-3.5 text-emerald-500" aria-hidden />
+            <Check className="mt-0.5 h-3.5 w-3.5 text-success" aria-hidden />
           ) : (
             <AlertTriangle className="mt-0.5 h-3.5 w-3.5 text-destructive" aria-hidden />
           )}
@@ -454,7 +454,7 @@ export function BillCatalogue() {
                       {b.products.map((p: any) => (
                         <li key={p.publicId} className="flex justify-between text-xs text-admin-muted-foreground">
                           <span>
-                            {p.isFeatured && <Star className="mr-1 inline h-3 w-3 text-amber-500" aria-hidden />}
+                            {p.isFeatured && <Star className="mr-1 inline h-3 w-3 text-warning" aria-hidden />}
                             {p.displayName}
                           </span>
                           <span>{p.purchasable ? naira(p.amount) : p.unavailableReason}</span>
@@ -528,7 +528,7 @@ export function BillCatalogue() {
                   >
                     <button className="w-full text-left" onClick={() => setSelectedBiller(b.id)}>
                       <p className="text-sm font-medium text-admin-content-foreground">
-                        {b.isFeatured && <Star className="mr-1 inline h-3 w-3 text-amber-500" aria-hidden />}
+                        {b.isFeatured && <Star className="mr-1 inline h-3 w-3 text-warning" aria-hidden />}
                         {b.displayName}
                       </p>
                       <p className="text-[11px] text-admin-muted-foreground">
@@ -542,7 +542,7 @@ export function BillCatalogue() {
                         with a third of its packages mapped puts unbuyable rows in front of customers.
                       */}
                       {!b.amountIsUserEntered && b.productCount > 0 && b.mappedCount < b.activeProductCount && (
-                        <p className="mt-1 text-[11px] text-amber-500">
+                        <p className="mt-1 text-[11px] text-warning">
                           {b.activeProductCount - b.mappedCount} live package(s) have no provider mapping
                         </p>
                       )}
@@ -841,7 +841,7 @@ function ProductPanel({
         Saying nothing is how a sandbox number becomes a live price.
       */}
       {providerEnvironment === "sandbox" && (
-        <p className="mb-3 rounded-lg border border-amber-500/40 bg-amber-500/5 p-2 text-xs text-admin-content-foreground">
+        <p className="mb-3 rounded-lg border border-warning/40 bg-warning/5 p-2 text-xs text-admin-content-foreground">
           <strong>These are SANDBOX prices.</strong> Each provider's price below is read from their
           test system right now, and test prices are often out of date. Treat them as a shape to
           check, not as what the package really costs today.
@@ -849,7 +849,7 @@ function ProductPanel({
       )}
 
       {!providerAvailable && (
-        <p className="mb-3 rounded-lg border border-amber-500/40 bg-amber-500/5 p-2 text-xs text-admin-content-foreground">
+        <p className="mb-3 rounded-lg border border-warning/40 bg-warning/5 p-2 text-xs text-admin-content-foreground">
           The provider catalogue could not be read, so prices and the adoptable list are unavailable
           right now. Your configuration is unaffected.
         </p>
@@ -871,7 +871,7 @@ function ProductPanel({
                   <div className="flex items-start justify-between gap-3">
                     <div className="min-w-0">
                       <p className="text-sm font-medium text-admin-content-foreground">
-                        {p.isFeatured && <Star className="mr-1 inline h-3 w-3 text-amber-500" aria-hidden />}
+                        {p.isFeatured && <Star className="mr-1 inline h-3 w-3 text-warning" aria-hidden />}
                         {p.displayName}
                       </p>
                       <p className="text-[11px] text-admin-muted-foreground">
@@ -932,7 +932,7 @@ function ProductPanel({
                                       <span className="text-admin-muted-foreground"> charges us </span>
                                       <span className="text-admin-content-foreground">{naira(id.providerCost)}</span>
                                       {keep !== null && (
-                                        <span className={keep < 0 ? "font-medium text-destructive" : "text-emerald-600"}>
+                                        <span className={keep < 0 ? "font-medium text-destructive" : "text-success"}>
                                           {keep < 0
                                             ? `  ·  ₦${Math.abs(keep).toLocaleString("en-NG", { minimumFractionDigits: 2 })} LOSS — it will refuse to sell`
                                             : `  ·  you keep ${naira(keep)}`}
@@ -949,19 +949,19 @@ function ProductPanel({
                             })}
                           </ul>
                         ) : (
-                          <p className="text-[11px] font-medium text-amber-500">
+                          <p className="text-[11px] font-medium text-warning">
                             No provider linked yet — nobody can fulfil this. Link it below.
                           </p>
                         )}
 
                         {/* Both providers are needed: one to sell it, one to cover the first. */}
                         {p.providerIdentities.length > 0 && !p.mappedProviders.includes("vtpass") && (
-                          <p className="text-[11px] text-amber-500">
+                          <p className="text-[11px] text-warning">
                             No VTpass backup — if 9PSB cannot sell it, the purchase fails.
                           </p>
                         )}
                         {p.providerIdentities.length > 0 && !p.mappedProviders.includes("psb") && (
-                          <p className="text-[11px] text-amber-500">
+                          <p className="text-[11px] text-warning">
                             No 9PSB link — your main provider cannot sell this.
                           </p>
                         )}
@@ -974,7 +974,7 @@ function ProductPanel({
                         overlapping things about the same product is what made this screen confusing.
                       */}
                       {active.length === 0 ? (
-                        <p className="mt-1 text-[11px] text-amber-500">No provider mapping</p>
+                        <p className="mt-1 text-[11px] text-warning">No provider mapping</p>
                       ) : (
                         <p className="mt-1 text-[11px] text-admin-muted-foreground">
                           {active.map((m) => `${m.provider}:${m.providerProductCode ?? "—"}`).join(", ")}{" "}
@@ -1094,7 +1094,7 @@ function ProductPanel({
                   </span>
                   <span className="shrink-0 text-admin-muted-foreground">{naira(pkg.amount)}</span>
                   {pkg.configured ? (
-                    <span className="shrink-0 text-emerald-500">
+                    <span className="shrink-0 text-success">
                       <Check className="inline h-3 w-3" aria-hidden /> offered
                     </span>
                   ) : (

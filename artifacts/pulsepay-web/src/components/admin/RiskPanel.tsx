@@ -299,7 +299,7 @@ export function RiskPanel({ active }: { active: boolean }) {
                 </span>
               )}
               {flag.riskRating && flag.riskRating !== "LOW" && (
-                <span className="px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-700 dark:text-amber-400">
+                <span className="px-2 py-0.5 rounded-full bg-warning/15 text-warning">
                   risk {flag.riskRating}
                 </span>
               )}

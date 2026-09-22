@@ -162,11 +162,11 @@ export const STAGE_LABELS: Record<string, string> = {
 export function stateAppearance(state: string): { Icon: typeof Circle; className: string; word: string } {
   switch (state) {
     case "done":
-      return { Icon: CheckCircle2, className: "text-emerald-600 dark:text-emerald-400", word: "Confirmed" };
+      return { Icon: CheckCircle2, className: "text-success", word: "Confirmed" };
     case "failed":
-      return { Icon: XCircle, className: "text-red-600 dark:text-red-400", word: "Failed" };
+      return { Icon: XCircle, className: "text-destructive", word: "Failed" };
     case "pending":
-      return { Icon: Clock, className: "text-amber-600 dark:text-amber-400", word: "Awaiting" };
+      return { Icon: Clock, className: "text-warning", word: "Awaiting" };
     default:
       return { Icon: HelpCircle, className: "text-muted-foreground", word: "Unknown" };
   }
@@ -605,10 +605,10 @@ export default function TransactionTrace({
 
           {trace.billReconciliation.reconciliationNote && (
             <div
-              className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-3"
+              className="rounded-lg border border-warning/40 bg-warning/10 p-3"
               data-testid="trace-bill-note"
             >
-              <p className="text-[11px] uppercase tracking-wide text-amber-700 dark:text-amber-400 mb-1">
+              <p className="text-[11px] uppercase tracking-wide text-warning mb-1">
                 Awaiting reconciliation
               </p>
               <p className="text-sm break-words">{trace.billReconciliation.reconciliationNote}</p>
@@ -635,7 +635,7 @@ export default function TransactionTrace({
           {trace.billReconciliation.pulsepayStatus !== "refunded" &&
             (trace.billReconciliation.meterToken ? (
               <div
-                className="rounded-lg border border-emerald-500/40 bg-emerald-500/5 p-3"
+                className="rounded-lg border border-success/40 bg-success/5 p-3"
                 data-testid="trace-bill-token"
               >
                 <p className="text-[11px] uppercase tracking-wide text-muted-foreground mb-1">
@@ -735,14 +735,14 @@ export default function TransactionTrace({
 
           {trace.billReconciliation.exceptions.length > 0 && (
             <div className="pt-3 border-t border-border/60" data-testid="trace-bill-exceptions">
-              <p className="text-[11px] uppercase tracking-wide text-red-600 dark:text-red-400 mb-1.5">
+              <p className="text-[11px] uppercase tracking-wide text-destructive mb-1.5">
                 Our records and the provider's disagree
               </p>
               <ul className="space-y-2">
                 {trace.billReconciliation.exceptions.map((e, i) => (
                   <li
                     key={`${e.kind}-${i}`}
-                    className="rounded-lg border border-red-500/40 bg-red-500/5 p-2.5"
+                    className="rounded-lg border border-destructive/40 bg-destructive/5 p-2.5"
                   >
                     <p className="text-xs font-semibold">{e.kind.replace(/_/g, " ").toLowerCase()}</p>
                     <p className="text-xs text-muted-foreground break-words mt-0.5">{e.detail}</p>
@@ -839,7 +839,7 @@ export default function TransactionTrace({
 
         {trace.quarantine.length > 0 && (
           <div className="pt-3 border-t border-border/60">
-            <p className="text-[11px] uppercase tracking-wide text-amber-600 mb-1.5">
+            <p className="text-[11px] uppercase tracking-wide text-warning mb-1.5">
               Held in suspense — not credited to anyone
             </p>
             <ul className="space-y-1">
@@ -931,14 +931,14 @@ export default function TransactionTrace({
         )}
 
         {refund && (
-          <div className="rounded-lg border border-emerald-300/60 bg-emerald-50 dark:bg-emerald-950/20 p-3 space-y-2">
-            <p className="text-xs text-emerald-800 dark:text-emerald-300">
+          <div className="rounded-lg border border-success/60 bg-success-surface p-3 space-y-2">
+            <p className="text-xs text-success">
               This transfer is flagged for refund. Approving is the only action that returns the
               money, and it can be approved once.
             </p>
             <Button
               size="sm"
-              className="text-xs bg-emerald-600 hover:bg-emerald-700 text-white"
+              className="text-xs bg-success hover:bg-success text-white"
               disabled={approveRefundMut.isPending}
               onClick={() => approveRefundMut.mutate(refund.endpoint)}
               data-testid="btn-trace-approve-refund"
@@ -950,8 +950,8 @@ export default function TransactionTrace({
         )}
 
         {showReconcile && reconcile && (
-          <div className="rounded-lg border border-amber-300/60 bg-amber-50 dark:bg-amber-950/20 p-3 space-y-2">
-            <p className="text-xs text-amber-800 dark:text-amber-300">
+          <div className="rounded-lg border border-warning/60 bg-warning-surface p-3 space-y-2">
+            <p className="text-xs text-warning">
               This opens a dual-control request against the customer's wallet. A second
               administrator must approve it before any money moves, and it is recorded in the audit
               trail either way. Use a negative amount to debit.
@@ -999,7 +999,7 @@ export default function TransactionTrace({
               customer's statement, and "System Adjustment" on a disputed correction is how a
               second investigation starts from nothing.
             */}
-            <p className="text-[11px] text-amber-700/80 dark:text-amber-300/70">
+            <p className="text-[11px] text-warning/80">
               A reason of at least four characters is required — it becomes the narration the
               customer sees.
             </p>

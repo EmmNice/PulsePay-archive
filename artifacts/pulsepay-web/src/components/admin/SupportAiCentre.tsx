@@ -432,7 +432,7 @@ function HandoffQueue({ adminUserId }: { adminUserId: string }) {
                             </span>
                           </span>
                         ) : (
-                          <span className="text-amber-600 dark:text-amber-400" data-testid={`handoff-unlinked-${h.reference}`}>
+                          <span className="text-warning" data-testid={`handoff-unlinked-${h.reference}`}>
                             No case linked to this handoff
                           </span>
                         )}
@@ -508,7 +508,7 @@ function HandoffQueue({ adminUserId }: { adminUserId: string }) {
                                  * which is what this whole change is about.
                                  */
                                 <span
-                                  className="text-[11px] text-amber-600 dark:text-amber-400"
+                                  className="text-[11px] text-warning"
                                   data-testid={`handoff-reply-blocked-${h.reference}`}
                                 >
                                   No case is linked to this handoff, so there is no thread to reply

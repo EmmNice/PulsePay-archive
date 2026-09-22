@@ -135,7 +135,7 @@ export function BillReconciliationQueue({ active }: { active: boolean }) {
   if (error || !data) {
     return (
       <div
-        className="rounded-xl border border-red-500/40 bg-red-500/5 p-4"
+        className="rounded-xl border border-destructive/40 bg-destructive/5 p-4"
         data-testid="bill-recon-error"
       >
         <p className="text-sm font-semibold">Could not read bill reconciliation state.</p>
@@ -161,12 +161,12 @@ export function BillReconciliationQueue({ active }: { active: boolean }) {
         data-testid="bill-recon-awaiting"
       >
         <div className="flex items-start gap-2">
-          <Clock className="w-4 h-4 mt-0.5 shrink-0 text-amber-600 dark:text-amber-400" />
+          <Clock className="w-4 h-4 mt-0.5 shrink-0 text-warning" />
           <div>
             <h3 className="text-sm font-bold">
               Awaiting reconciliation
               {awaiting.count > 0 && (
-                <span className="ml-2 text-xs font-semibold text-amber-600 dark:text-amber-400">
+                <span className="ml-2 text-xs font-semibold text-warning">
                   {awaiting.count}
                 </span>
               )}
@@ -187,7 +187,7 @@ export function BillReconciliationQueue({ active }: { active: boolean }) {
             {awaiting.rows.map((r) => (
               <li
                 key={r.transactionId}
-                className="rounded-lg border border-amber-500/40 bg-amber-500/5 p-3"
+                className="rounded-lg border border-warning/40 bg-warning/5 p-3"
                 data-testid={`bill-recon-awaiting-${r.transactionId}`}
               >
                 <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
@@ -226,12 +226,12 @@ export function BillReconciliationQueue({ active }: { active: boolean }) {
         data-testid="bill-recon-exceptions"
       >
         <div className="flex items-start gap-2">
-          <ShieldAlert className="w-4 h-4 mt-0.5 shrink-0 text-red-600 dark:text-red-400" />
+          <ShieldAlert className="w-4 h-4 mt-0.5 shrink-0 text-destructive" />
           <div>
             <h3 className="text-sm font-bold">
               Our records and the provider's disagree
               {(exceptions.counts.TOTAL ?? 0) > 0 && (
-                <span className="ml-2 text-xs font-semibold text-red-600 dark:text-red-400">
+                <span className="ml-2 text-xs font-semibold text-destructive">
                   {exceptions.counts.TOTAL}
                 </span>
               )}
@@ -253,7 +253,7 @@ export function BillReconciliationQueue({ active }: { active: boolean }) {
               return (
                 <li
                   key={`${e.kind}-${e.transactionId}-${i}`}
-                  className="rounded-lg border border-red-500/40 bg-red-500/5 p-3"
+                  className="rounded-lg border border-destructive/40 bg-destructive/5 p-3"
                   data-testid={`bill-recon-exception-${e.transactionId}`}
                 >
                   <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">

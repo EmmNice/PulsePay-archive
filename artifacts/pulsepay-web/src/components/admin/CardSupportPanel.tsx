@@ -174,7 +174,7 @@ export function CardSupportPanel({ active }: { active: boolean }) {
   return (
     <div className="bg-card border border-border/60 rounded-2xl overflow-hidden" data-testid="card-support-panel">
       <div className="px-5 py-4 border-b border-border/50 flex items-center gap-3">
-        <CreditCard className="w-4 h-4 text-indigo-500" />
+        <CreditCard className="w-4 h-4 text-info" />
         <div className="min-w-0">
           <h3 className="font-bold text-sm">Card Support</h3>
           <p className="text-micro text-muted-foreground">
@@ -267,7 +267,7 @@ export function CardSupportPanel({ active }: { active: boolean }) {
                   </div>
                   <div className="text-right">
                     <p className="text-sm font-bold tabular-nums">{money(c.balance, c.currency)}</p>
-                    <p className={`text-micro font-semibold ${c.status === "active" ? "text-emerald-600" : "text-amber-600"}`}>
+                    <p className={`text-micro font-semibold ${c.status === "active" ? "text-success" : "text-warning"}`}>
                       {c.status}
                     </p>
                   </div>
@@ -284,8 +284,8 @@ export function CardSupportPanel({ active }: { active: boolean }) {
               </p>
               <div className="space-y-1.5">
                 {search.data!.disputes.map((d) => (
-                  <div key={d.id} className="text-xs flex items-center gap-2 p-2 rounded-lg bg-amber-50 dark:bg-amber-900/10">
-                    <span className="font-bold text-amber-700 dark:text-amber-400">{d.status}</span>
+                  <div key={d.id} className="text-xs flex items-center gap-2 p-2 rounded-lg bg-warning-surface">
+                    <span className="font-bold text-warning">{d.status}</span>
                     <span className="text-muted-foreground truncate">{d.reason}</span>
                     {d.txId && <span className="text-micro text-muted-foreground ml-auto shrink-0">tx #{d.txId}</span>}
                   </div>
@@ -314,12 +314,12 @@ export function CardSupportPanel({ active }: { active: boolean }) {
                         <p className="text-micro text-muted-foreground font-mono truncate">ref {tx.providerRef}</p>
                       )}
                       {tx.reversedAt && (
-                        <p className="text-micro text-amber-600 font-semibold">
+                        <p className="text-micro text-warning font-semibold">
                           Already given back {when(tx.reversedAt)} — it cannot be refunded twice.
                         </p>
                       )}
                     </div>
-                    <p className={`text-sm font-bold tabular-nums shrink-0 ${tx.type === "CREDIT" ? "text-emerald-600" : ""}`}>
+                    <p className={`text-sm font-bold tabular-nums shrink-0 ${tx.type === "CREDIT" ? "text-success" : ""}`}>
                       {tx.type === "CREDIT" ? "+" : "−"}{money(tx.amount, tx.currency)}
                     </p>
                   </div>

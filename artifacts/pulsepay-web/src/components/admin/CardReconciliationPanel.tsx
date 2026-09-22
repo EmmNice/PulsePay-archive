@@ -145,7 +145,7 @@ const Pill = ({ tone, children }: { tone: "bad" | "warn" | "ok" | "mute"; childr
         : tone === "warn"
           ? "bg-warning-surface text-warning"
           : tone === "ok"
-            ? "bg-emerald-500/10 text-emerald-600"
+            ? "bg-success/10 text-success"
             : "bg-muted text-muted-foreground")
     }
   >
