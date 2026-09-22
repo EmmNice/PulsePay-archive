@@ -46,6 +46,7 @@ import {
   timestamp,
   index,
   uniqueIndex,
+  jsonb,
 } from "drizzle-orm/pg-core";
 import { createInsertSchema } from "drizzle-zod";
 import { z } from "zod/v4";
@@ -223,6 +224,59 @@ export const voucherOrders = pgTable(
     sweepIdx: index("voucher_orders_sweep_idx").on(t.status, t.lastRequeryAt),
   }),
 );
+
+/**
+ * Every inbound provider webhook, recorded before it is acted on.
+ *
+ * ## Why the table is the deduplication
+ *
+ * The provider retries up to five times and counts a timeout as a failure, so the same event WILL
+ * arrive twice — including after we processed it successfully but answered too slowly. `idempotencyKey`
+ * is UNIQUE and the INSERT is the claim: whoever wins it processes the event, and everybody else gets a
+ * unique violation and answers 200. An in-process set would let two workers both conclude "not seen",
+ * which is the entire failure mode.
+ *
+ * ## Why `payload` is redacted
+ *
+ * An `ORDER_UPDATED` body contains the voucher code and PIN. This table is exactly the sort of thing
+ * exported wholesale during an investigation, so the payload is passed through `redactOrder` before it
+ * is written — a code in here is the same leak as a code in an application log.
+ */
+export const voucherWebhookEvents = pgTable(
+  "voucher_webhook_events",
+  {
+    id: serial("id").primaryKey(),
+
+    /** Derived from the event's own contents. UNIQUE — this is the dedupe. */
+    idempotencyKey: text("idempotency_key").notNull(),
+
+    /** `ORDER_UPDATED` or `VOUCHER_UPDATED`. */
+    eventType: text("event_type").notNull(),
+
+    /** OUR reference, as echoed by the provider. The only field that finds the order. */
+    providerReference: text("provider_reference"),
+    providerOrderNumber: text("provider_order_number"),
+    orderStatus: text("order_status"),
+
+    /** Filled once the event has been tied to one of our rows. Null means it never was. */
+    voucherOrderId: integer("voucher_order_id"),
+
+    /** REDACTED. Never contains a voucher code or PIN. */
+    payload: jsonb("payload"),
+
+    /** What we did about it, for the audit trail: settled_issued, unknown_reference, … */
+    outcome: text("outcome"),
+
+    receivedAt: timestamp("received_at").notNull().defaultNow(),
+    processedAt: timestamp("processed_at"),
+  },
+  (t) => ({
+    keyIdx: uniqueIndex("voucher_webhook_events_key_idx").on(t.idempotencyKey),
+    referenceIdx: index("voucher_webhook_events_reference_idx").on(t.providerReference),
+  }),
+);
+
+export type VoucherWebhookEvent = typeof voucherWebhookEvents.$inferSelect;
 
 /**
  * `omit` covers the secrets as well as the generated columns.

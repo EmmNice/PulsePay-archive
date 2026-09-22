@@ -55,6 +55,34 @@ export interface VoucherRouteDeps {
 /** Matches the refunded-bill convention: a purchase that reversed itself is a 409, not a 5xx. */
 const REFUNDED_STATUS = 409;
 
+/**
+ * The client's requested denomination, reduced to one exact naira-and-kobo figure — or `null`.
+ *
+ * Money must not reach a debit through `parseFloat` alone. Rejected, rather than rounded:
+ *
+ *   · more than two decimal places. Rounding silently would mean the customer asked for one figure and
+ *     was charged another, and `debitWallet` rounds to 2dp while the provider order would not — so the
+ *     wallet and the voucher could disagree with nothing to reconcile them against.
+ *   · exponent notation (`1e9`) and hex. Legal to `parseFloat`, never typed by a human, and a
+ *     plausible way to smuggle a large figure past a naive length check.
+ *   · anything non-finite, zero or negative, and anything over a hard ceiling — a denomination is a
+ *     retail figure, and a ₦100,000,000 gift card is a manipulated request rather than a purchase.
+ *
+ * Returning `null` rather than throwing keeps the refusal a 400 with copy, not a 500.
+ */
+const MAX_VOUCHER_AMOUNT = 5_000_000;
+
+export function canonicaliseAmount(raw: unknown): number | null {
+  if (typeof raw !== "string" && typeof raw !== "number") return null;
+  const text = String(raw).trim();
+  // Digits, with at most two decimal places. No sign, no exponent, no separators.
+  if (!/^\d{1,9}(\.\d{1,2})?$/.test(text)) return null;
+  const value = Number(text);
+  if (!Number.isFinite(value) || value <= 0 || value > MAX_VOUCHER_AMOUNT) return null;
+  // Re-round through kobo so the value is exactly representable against numeric(12,2).
+  return Math.round(value * 100) / 100;
+}
+
 export function registerVoucherRoutes(app: Express, deps: VoucherRouteDeps): void {
   const {
     isAuthenticated,
@@ -129,14 +157,28 @@ export function registerVoucherRoutes(app: Express, deps: VoucherRouteDeps): voi
       try {
         const userId = getUserId(req);
         const productCode = typeof req.body?.productCode === "string" ? req.body.productCode.trim() : "";
-        const amount = Number.parseFloat(String(req.body?.amount ?? ""));
+
+        /*
+         * ── ONE CANONICAL AMOUNT ──────────────────────────────────────────────
+         *
+         * The client sends a requested denomination and NOTHING else financial — no price, no fee, no
+         * currency, no discount. Those are all server-held, and the figure below is the single value
+         * used for the balance check, the debit, the provider order and the stored row.
+         *
+         * `canonicaliseAmount` exists because `parseFloat` is too permissive to be the last word on
+         * money. It accepts `1000.999`, `1e3` and `" 1000 "`. That mattered concretely: `debitWallet`
+         * writes `amount.toFixed(2)`, so a sub-kobo request would debit ₦1,001.00 while the provider
+         * order carried 1000.999 — the customer charged one figure and the voucher minted at another,
+         * with no single number to reconcile them against.
+         */
+        const amount = canonicaliseAmount(req.body?.amount);
 
         if (!productCode) {
           res.status(400).json({ message: "Choose a gift card." });
           return;
         }
-        if (!Number.isFinite(amount) || amount <= 0) {
-          res.status(400).json({ message: "Enter a valid amount." });
+        if (amount === null) {
+          res.status(400).json({ message: "Enter a valid amount in naira and kobo." });
           return;
         }
 

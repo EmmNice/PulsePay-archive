@@ -324,7 +324,9 @@ import { registerInboundEmailRoutes } from "../email/inboundRoute";
 import { registerEmailAdminRoutes } from "../email/adminRoutes";
 import { registerBillCatalogueAdminRoutes } from "../billCatalogue/adminRoutes";
 import { registerVoucherRoutes } from "../vouchers/routes";
+import { registerVoucherWebhookRoute } from "../vouchers/webhookRoute";
 import { startVoucherReconciliation } from "../vouchers/reconcile";
+import { startVoucherFloatMonitor } from "../vouchers/float";
 import { customerCatalogue } from "../billCatalogue/wire";
 import { resolveVend } from "../billCatalogue/resolve";
 import {
@@ -3541,6 +3543,16 @@ export async function registerRoutes(
     getOrCreateWallet,
     respondToDebitFailure,
   });
+
+  /*
+   * The provider's completion callback. Public by necessity — the caller is the provider, not a
+   * customer — and therefore authenticated by HMAC-SHA-512 over the raw body rather than by session.
+   *
+   * Deliberately NOT behind `requireService`: a webhook for an order placed while the product was on
+   * must still be settled after somebody turns it off, or flipping the switch during an incident would
+   * strand every in-flight voucher.
+   */
+  registerVoucherWebhookRoute(app);
 
   /*
    * The live-chat WebSocket endpoint.
@@ -27497,6 +27509,15 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
    * it costs nothing on a deployment that does not sell gift cards.
    */
   startVoucherReconciliation();
+
+  /*
+   * The float watch. Hourly rather than on the reconciliation cadence: the balance moves when customers
+   * buy, not when we ask, so a faster poll would add provider calls without shortening the warning.
+   *
+   * This is the half of the float alarm that fires BEFORE a customer meets an empty float — the `02`
+   * alarm in the classifier is correct but arrives because somebody was already refused.
+   */
+  startVoucherFloatMonitor();
 
   /*
    * Biller logo resolution.

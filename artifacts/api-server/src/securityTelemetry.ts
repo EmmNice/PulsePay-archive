@@ -113,6 +113,24 @@ export type SecurityEventType =
    * situation a human must resolve, so it escalates rather than resolving itself.
    */
   | "voucher_order_unresolved"
+  /**
+   * An inbound gift-card webhook failed signature verification and was refused.
+   *
+   * `high`, and it is a security event rather than a log line because of what the endpoint can do: a
+   * webhook that were accepted could mark an order issued or trigger a refund. A stream of these is
+   * either a misconfigured secret or somebody probing, and an operator should be able to see the
+   * difference without reading application logs.
+   */
+  | "voucher_webhook_rejected"
+  /**
+   * Our gift-card float is running low, but is not yet empty.
+   *
+   * `high`, NOT `critical`, and the distinction is the point: `voucher_float_exhausted` means the
+   * product is down for everybody, while this means there is still time to act. Making them the same
+   * severity would teach an operator to treat both as noise, and the one that matters would arrive
+   * already muted.
+   */
+  | "voucher_float_low"
   | "admin_suspicious"
   | "admin_forbidden"
   /**
@@ -1058,6 +1076,10 @@ export const SEVERITY_MAP: Record<SecurityEventType, Severity> = {
   voucher_float_exhausted: "critical",
   /* Debited, holding nothing, and unsafe to guess either way. A human has to decide. */
   voucher_order_unresolved: "high",
+  /* Either a misconfiguration or somebody probing an endpoint that can mark vouchers issued. */
+  voucher_webhook_rejected: "high",
+  /* Still selling. Kept BELOW critical so it stays distinguishable from an empty float. */
+  voucher_float_low: "high",
   admin_suspicious: "critical",
   admin_forbidden: "critical",
   admin_audit_write_failed: "critical",

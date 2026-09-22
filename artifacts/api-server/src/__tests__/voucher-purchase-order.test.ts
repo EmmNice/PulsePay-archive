@@ -16,10 +16,23 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
 const SRC = join(import.meta.dirname, "..", "vouchers");
-const ROUTES = readFileSync(join(SRC, "routes.ts"), "utf8");
-const SETTLE = readFileSync(join(SRC, "settle.ts"), "utf8");
-const RECONCILE = readFileSync(join(SRC, "reconcile.ts"), "utf8");
-const STORE = readFileSync(join(SRC, "store.ts"), "utf8");
+
+/**
+ * Comments stripped before any position is measured.
+ *
+ * This bit me: a comment added to the purchase handler explaining why the amount is canonicalised
+ * mentioned `debitWallet`, and `indexOf("debitWallet")` then found the COMMENT rather than the call —
+ * so a correctly ordered file failed an ordering test. A prose mention of a symbol must not be able to
+ * move a position assertion, in either direction.
+ */
+function codeOnly(text: string): string {
+  return text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+}
+
+const ROUTES = codeOnly(readFileSync(join(SRC, "routes.ts"), "utf8"));
+const SETTLE = codeOnly(readFileSync(join(SRC, "settle.ts"), "utf8"));
+const RECONCILE = codeOnly(readFileSync(join(SRC, "reconcile.ts"), "utf8"));
+const STORE = codeOnly(readFileSync(join(SRC, "store.ts"), "utf8"));
 
 /** The purchase handler only, so an assertion cannot be satisfied by a different route. */
 const PURCHASE = (() => {
