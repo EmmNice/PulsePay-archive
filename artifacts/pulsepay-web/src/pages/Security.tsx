@@ -4,10 +4,10 @@ import { Button } from "@/components/ui/button";
 import { MarketingPage, MarketingHeader } from "@/components/MarketingChrome";
 
 const SECURITY = [
-  { icon: Lock, title: "256-bit AES encryption", desc: "Your data and sensitive details are encrypted end to end, to the same standard banks use." },
+  { icon: Lock, title: "AES-256 encryption", desc: "Your identity details and card number are encrypted with AES-256 before they are stored, and every connection to PulsePay runs over TLS." },
   { icon: Fingerprint, title: "Biometric & PIN login", desc: "Unlock the app with your fingerprint or Face ID, and authorise every payment with a private transfer PIN." },
   { icon: KeyRound, title: "OTP verification", desc: "One-time passwords protect sign-ins from new devices and every sensitive account change." },
-  { icon: Bell, title: "Real-time fraud monitoring", desc: "Every transaction is screened as it happens, with instant alerts on anything unusual." },
+  { icon: Bell, title: "Real-time fraud screening", desc: "Every transaction is scored as it happens. Anything risky is refused on the spot rather than quietly flagged for later." },
   { icon: Eye, title: "One account, one device", desc: "Your account is bound to your device, so nobody can quietly sign in somewhere else." },
   { icon: ShieldCheck, title: "Tiered KYC limits", desc: "Verified identity tiers keep your account — and your money — within safe, regulated limits." },
 ];

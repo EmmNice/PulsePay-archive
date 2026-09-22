@@ -130,7 +130,7 @@ export default function VaultScreen() {
           <View style={[styles.notice, { borderColor: colors.warning, backgroundColor: `${colors.warning}12`, borderRadius: colors.radius }]}>
             <Text style={[styles.noticeTitle, { color: colors.foreground }]}>Could not load your vaults</Text>
             <Text style={[styles.noticeText, { color: colors.mutedForeground }]}>
-              Check your connection and try again. Nothing has changed with your savings.
+              Check your connection and try again. Nothing has changed with your vaults.
             </Text>
             <Button title="Try again" variant="outline" onPress={() => void vaultQ.refetch()} />
           </View>
@@ -141,7 +141,18 @@ export default function VaultScreen() {
             </View>
             <Text style={[styles.emptyTitle, { color: colors.foreground }]}>No vaults yet</Text>
             <Text style={[styles.emptyBody, { color: colors.mutedForeground }]}>
-              A vault locks money away towards a goal and earns interest while it sits there.
+              {/*
+                This read "…and earns interest while it sits there", which the Vault does not
+                do and `Terms.tsx` disclaims in as many words: "Funds held on PulsePay or
+                locked inside the PulsePay Vault do not accumulate interest, yields, or
+                financial profit." It was the first sentence a customer read before creating
+                their first vault, so it set the expectation that the product then broke.
+
+                The Vault is a discipline tool. Every other surface says so — "no interest, no
+                returns, just control" — and this one now agrees with them.
+              */}
+              A vault locks money away towards a goal and keeps it out of easy reach until you
+              release it. No interest, no returns — the lock is the point.
             </Text>
             <Button
               title="Create a vault"

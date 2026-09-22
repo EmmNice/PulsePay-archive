@@ -9,8 +9,9 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from "@/components/ui/form";
 import { useToast } from "@/hooks/use-toast";
-import { Eye, EyeOff, ShieldCheck, ArrowLeft, Clock, Lock, Fingerprint, ScanFace } from "lucide-react";
+import { Eye, EyeOff, ShieldCheck, ArrowLeft, Clock, Lock, ScanFace } from "lucide-react";
 import { Logo } from "@/components/Logo";
+import { TrustBadges } from "@/components/TrustBadges";
 import { SelfieCapture } from "@/components/SelfieCapture";
 import { motion } from "framer-motion";
 
@@ -104,25 +105,6 @@ function getOrCreateDeviceId(): string {
   return id;
 }
 
-/** Trust badges shown below form on auth pages */
-function TrustBadges() {
-  const badges = [
-    { icon: ShieldCheck, label: "Powered by Licensed Banks" },
-    { icon: Lock, label: "256-bit Encryption" },
-    { icon: Fingerprint, label: "Bank-grade Security" },
-  ];
-  return (
-    <div className="flex items-center justify-center gap-4 flex-wrap mt-6">
-      {badges.map((b) => (
-        <div key={b.label} className="flex items-center gap-1.5 text-muted-foreground">
-          <b.icon className="w-3.5 h-3.5 opacity-60" />
-          <span className="text-xs font-medium">{b.label}</span>
-        </div>
-      ))}
-    </div>
-  );
-}
-
 /** Brand panel for desktop split layout */
 function BrandPanel() {
   return (
@@ -149,7 +131,8 @@ function BrandPanel() {
             Smart Payments.<br />Seamless Life.
           </h2>
           <p className="text-primary-foreground/70 mt-4 text-base leading-relaxed max-w-sm">
-            Trusted by thousands of Nigerians for instant transfers, bill payments, and smart savings.
+            Instant transfers, bill payments, airtime and data — and a vault that keeps money
+            out of reach until you want it back.
           </p>
         </motion.div>
 
@@ -163,7 +146,16 @@ function BrandPanel() {
             <div className="w-8 h-8 rounded-full bg-primary-foreground/10 flex items-center justify-center">
               <Lock className="w-4 h-4 text-primary-foreground/80" />
             </div>
-            <span className="text-sm text-primary-foreground/70 font-medium">PCI-DSS Compliant</span>
+            {/*
+              NOT a compliance badge. This read "PCI-DSS Compliant", which PulsePay has never
+              been assessed for — there is no AOC, SAQ or QSA attestation anywhere in this
+              repo, and the only PCI-named endpoint is an unbuilt admin stub. Claiming a
+              certification you do not hold is the one statement on an auth page that a
+              customer cannot check and a regulator can. What is true is the handling: the PAN
+              is stored AES-256-GCM encrypted and the CVV is destroyed rather than retained
+              (`migrate_card_pci.ts`).
+            */}
+            <span className="text-sm text-primary-foreground/70 font-medium">Card details encrypted</span>
           </div>
         </motion.div>
       </div>
