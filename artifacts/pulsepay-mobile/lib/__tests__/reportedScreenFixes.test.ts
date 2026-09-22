@@ -83,30 +83,41 @@ describe('the blank Vault screen', () => {
 describe('the downloaded receipt', () => {
   const tx = read('app/transaction-detail.tsx');
 
-  it('captures the detail rows, not only the summary card', () => {
-    /*
-     * `receiptCardRef` wrapped the summary card alone, and the reference, gateway
-     * reference, date and time live in a SIBLING card. So the PNG receipt carried an
-     * amount and a status but no date and no reference — useless as proof of payment,
-     * which is the only reason to download one. The PDF was always complete because it
-     * renders from `receiptData()` instead of photographing the screen.
-     *
-     * Asserted by position: the capture wrapper must open before the detail rows and
-     * close after them.
-     */
-    const refAt = tx.indexOf('ref={receiptCardRef}');
-    const detailAt = tx.indexOf('<DetailRow label="Date"');
-    const referenceAt = tx.indexOf('<DetailRow\n              label="Reference"');
-    expect(refAt).toBeGreaterThan(-1);
-    expect(detailAt).toBeGreaterThan(refAt);
-    if (referenceAt > -1) expect(referenceAt).toBeGreaterThan(refAt);
+  /*
+   * ── THIS BLOCK USED TO ASSERT THE OPPOSITE ──────────────────────────────────────
+   *
+   * It required a `receiptCardRef` capture wrapper spanning the summary card AND the detail rows,
+   * because the first version photographed the summary card alone and the PNG came out with an
+   * amount and a status but no date and no reference — useless as proof of payment.
+   *
+   * Widening the crop fixed that symptom and left the real one: the thing being photographed was
+   * an APP SURFACE. Reported directly — "why is the image download not looking like the view
+   * receipt and the pdf format, the one with our logo on it". A themed card with no letterhead and
+   * no watermark is not the same artifact as the PDF, however much of the screen it includes.
+   *
+   * So the capture is gone from this screen entirely, and the assertions invert: the image must
+   * come from `FullReceiptDocument` via `ViewFullReceipt`, which is what `PurchaseResult.tsx` and
+   * the two send screens already did. This screen was missed out of that change.
+   */
+  it('photographs nothing on this screen', () => {
+    expect(tx).not.toContain('receiptCardRef');
+    // Name-independent: no ref of any name may be handed to the share sheet from here.
+    expect(tx).not.toMatch(/captureRef=\{/);
   });
 
-  it('keeps collapsable={false}, which Android capture needs', () => {
-    // Without it the platform may flatten the view out of the native hierarchy and
-    // captureRef has nothing to photograph.
-    const at = tx.indexOf('ref={receiptCardRef}');
-    expect(tx.slice(at, at + 200)).toMatch(/collapsable=\{false\}/);
+  it('offers the full receipt, which is where the image is taken from', () => {
+    /*
+     * The replacement, and the reason removing the capture does not remove the feature.
+     * `ViewFullReceipt` renders `FullReceiptDocument` and passes `captureRef={documentRef}` to its
+     * own `ShareReceipt` — see receiptRestraint.test.ts, which pins that.
+     */
+    expect(tx).toContain('<ViewFullReceipt receipt={receiptData()} />');
+  });
+
+  it('still downloads the PDF from the action row, which was always the document', () => {
+    // `ShareReceipt` with no `captureRef` reduces its sheet to the PDF by itself, so the button
+    // keeps working and stops promising an image it would have produced from the wrong view.
+    expect(tx).toMatch(/<ShareReceipt[\s\S]{0,200}label="Download receipt"/);
   });
 });
 

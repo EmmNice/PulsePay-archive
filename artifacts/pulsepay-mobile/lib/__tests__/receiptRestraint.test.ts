@@ -570,14 +570,28 @@ describe('the full receipt can be shown to somebody on the spot', () => {
      */
     expect(full).toMatch(/captureRef=\{documentRef\}/);
 
-    // And the success screens no longer hand the card ref to ShareReceipt, so their format
-    // sheet honestly offers the PDF — which was always the full document — alone.
+    /*
+     * And NO other surface hands a ref to `ShareReceipt`, so every format sheet outside the
+     * document offers the PDF — which was always the full receipt — alone.
+     *
+     * `transaction-detail.tsx` is in this list because it was missed out of the original change,
+     * and the omission was reported: "why is the image download not looking like the view receipt
+     * and the pdf format, the one with our logo on it". It was still photographing its themed
+     * summary card, so one button produced a branded document as a PDF and a screenshot of a phone
+     * UI as an image.
+     *
+     * Matched on `captureRef={` rather than on a particular ref NAME. The first version of this
+     * assertion looked for `captureRef={receiptRef}` specifically, which is precisely why the
+     * detail screen slipped through — its ref was called `receiptCardRef`, so a test that was
+     * supposed to catch exactly this passed.
+     */
     for (const parts of [
       ['components', 'PurchaseResult.tsx'],
       ['app', 'send-internal.tsx'],
       ['app', 'send-external.tsx'],
+      ['app', 'transaction-detail.tsx'],
     ] as const) {
-      expect(code(...parts), parts.join('/')).not.toMatch(/captureRef=\{receiptRef\}/);
+      expect(code(...parts), parts.join('/')).not.toMatch(/captureRef=\{/);
     }
   });
 
