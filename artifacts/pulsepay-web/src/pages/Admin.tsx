@@ -139,6 +139,7 @@ import {
 import { ConfirmDialog } from "@/components/ds/ConfirmDialog";
 
 import { copyText } from "@/lib/clipboard";
+import { CBN_REACTIVATION_DAILY_LIMIT_LABEL, CBN_REACTIVATION_HOURS } from "@workspace/nigeria";
 type AdminTab = "overview" | "profile" | "users" | "customer-360" | "customer-controls" | "transactions" | "support" | "support-ai" | "admin-members" | "controls" | "cards-support" | "cards-ops" | "cards-settings" | "banners" | "notifications" | "email-broadcast" | "email-compose" | "email-campaigns" | "email-audiences" | "email-subscribers" | "email-inbound" | "audit" | "revenue" | "security" | "kyc" | "limit-upgrades" | "audit-log" | "pricing" | "referrals" | "compliance" | "fraud" | "risk" | "approvals" | "tx-monitor" | "doc-vault" | "str-report" | "psb-integration" | "brands" | "biller-pricing" | "profile-changes" | "bill-reconciliation" | "bill-catalogue";
 type SupportFilter = "all" | "open" | "resolved";
 
@@ -4725,15 +4726,15 @@ export default function Admin() {
                               {userDetail.user?.accountState === "PENDING_REACTIVATION" ? (
                                 <div className="px-3 py-2 bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 rounded-lg">
                                   <p className="text-xs font-semibold text-amber-700 dark:text-amber-400">⚠ Pending Reactivation</p>
-                                  <p className="text-xs text-amber-600 dark:text-amber-500 mt-0.5">User will complete enhanced MFA on next login. A ₦20,000/day limit applies for 24 h after re-binding.</p>
+                                  <p className="text-xs text-amber-600 dark:text-amber-500 mt-0.5">User will complete enhanced MFA on next login. A {CBN_REACTIVATION_DAILY_LIMIT_LABEL}/day limit applies for {CBN_REACTIVATION_HOURS} h after re-binding.</p>
                                 </div>
                               ) : (
                                 <p className="text-xs text-muted-foreground">Account is locked to a registered device. Clear to allow the user to bind a new device.</p>
                               )}
                               {userDetail.user?.reactivationLimitUntil && new Date(userDetail.user.reactivationLimitUntil) > new Date() && (
                                 <div className="px-3 py-2 bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-800 rounded-lg">
-                                  <p className="text-xs font-semibold text-blue-700 dark:text-blue-400">⏱ CBN 24 h Limit Active</p>
-                                  <p className="text-xs text-blue-600 dark:text-blue-500 mt-0.5">₦20,000/day cap expires {new Date(userDetail.user.reactivationLimitUntil).toLocaleString("en-NG")}</p>
+                                  <p className="text-xs font-semibold text-blue-700 dark:text-blue-400">⏱ CBN {CBN_REACTIVATION_HOURS} h Limit Active</p>
+                                  <p className="text-xs text-blue-600 dark:text-blue-500 mt-0.5">{CBN_REACTIVATION_DAILY_LIMIT_LABEL}/day cap expires {new Date(userDetail.user.reactivationLimitUntil).toLocaleString("en-NG")}</p>
                                 </div>
                               )}
                               <Button
@@ -4742,7 +4743,7 @@ export default function Admin() {
                                 className="w-full border-amber-300 text-amber-700 hover:bg-amber-50 dark:text-amber-400 dark:border-amber-700 dark:hover:bg-amber-950/30"
                                 onClick={() => askConfirm({
                                   title: "Clear device binding?",
-                                  description: "The customer will be able to bind a new device on next login and will complete enhanced MFA. A ₦20,000/day limit applies for 24 hours after re-binding (CBN).",
+                                  description: `The customer will be able to bind a new device on next login and will complete enhanced MFA. A ${CBN_REACTIVATION_DAILY_LIMIT_LABEL}/day limit applies for ${CBN_REACTIVATION_HOURS} hours after re-binding (CBN).`,
                                   confirmLabel: "Clear binding",
                                   tone: "destructive",
                                   run: () => clearDeviceMutation.mutate({ userId: userDetail.user.id }),

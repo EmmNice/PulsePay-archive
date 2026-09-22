@@ -93,8 +93,8 @@
  * satisfied by `<PinKeypadXX`.
  */
 import { describe, it, expect } from "vitest";
-import { readFileSync, readdirSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { join, sep } from "node:path";
 
 const WEB_SRC = join(import.meta.dirname, "..");
 const MOBILE = join(import.meta.dirname, "..", "..", "..", "pulsepay-mobile");
@@ -113,6 +113,14 @@ interface Rule {
   why: string;
   /** The exact copy this rule was written to catch. Asserted to still match. */
   wasRemoved: string;
+  /**
+   * Files this one rule does not apply to, each with the reason in a comment at the
+   * entry. Kept per-rule and as literal path suffixes rather than a shared list or a
+   * pattern, so that exempting something is a visible decision in a diff and no new
+   * file inherits an exemption by being named a certain way — same reasoning as
+   * `ADMIN_ONLY_FILES` in `no-vendor-names-in-ui.test.ts`.
+   */
+  exempt?: string[];
 }
 
 const RULES: Rule[] = [
@@ -176,6 +184,38 @@ const RULES: Rule[] = [
     why: "No RLS policy exists anywhere — no CREATE POLICY, no ENABLE ROW LEVEL SECURITY. Isolation is enforced in application code and proven by cross-user-isolation.db.test.ts.",
     wasRemoved: "Our backend infrastructure utilizes strict server-side authentication and Row Level Security (RLS) to ensure your wallet data is restricted solely to you.",
   },
+  /*
+   * Not a false claim — a DUPLICATED one, which is the other way a figure stops being true.
+   *
+   * The CBN device-change ceiling is enforced once, server-side, in `limits.ts`. It was being
+   * *stated* to the customer in six hand-typed places: twice on `Login.tsx`, once on mobile's
+   * `reactivate.tsx`, and three times on the admin device-binding panel. The server had
+   * already consolidated its own copies for exactly this reason — `device-auth.ts` records
+   * that the figure once had "a fifth independent definition".
+   *
+   * It now lives in `@workspace/nigeria` as `CBN_REACTIVATION_DAILY_LIMIT_LABEL`, so this rule
+   * bans re-typing it.
+   */
+  {
+    claim: "a hand-typed CBN reactivation ceiling",
+    pattern: /₦\s?20,000\s?\/?\s?day|₦\s?20,000 daily/i,
+    why: "Import CBN_REACTIVATION_DAILY_LIMIT_LABEL from @workspace/nigeria instead. The server enforces this figure in limits.ts and it had six hand-typed copies across the clients, none of which tracked it.",
+    wasRemoved: "a ₦20,000 daily transaction limit will apply for 24 hours",
+    exempt: [
+      /*
+       * `Terms.tsx` states the KYC TIER limits, and the Type 0 daily spend limit happens to
+       * also be ₦20,000. It is a different rule with a coincidentally equal value — the tier
+       * ceiling comes from the tier tables in `limits.ts`, not from
+       * `CBN_REACTIVATION_DAILY_LIMIT` — and no regex can tell the two apart by their text.
+       *
+       * Exempted rather than silently narrowed, because the honest position is that those
+       * tier figures ARE hand-typed in a legal document and ARE admin-configurable, which is
+       * a real open question and a larger change than this rule. Flagged in the PR. If the
+       * tier disclosure is ever driven from the server, delete this entry.
+       */
+      "pages/Terms.tsx",
+    ],
+  },
 ];
 
 function sourceFiles(dir: string, out: string[] = []): string[] {
@@ -214,6 +254,23 @@ describe("every rule still matches the copy it was written to catch", () => {
   });
 });
 
+/*
+ * An exemption that no longer points at a real file is a hole nobody can see: the rule
+ * stops covering a path that has been renamed or deleted, and the sweep still passes. Same
+ * guard `no-vendor-names-in-ui.test.ts` puts on `ADMIN_ONLY_FILES`.
+ */
+describe("every exemption points at a file that exists", () => {
+  const exemptions = RULES.flatMap((r) => (r.exempt ?? []).map((rel) => ({ claim: r.claim, rel })));
+
+  it("there is at least one, or this sweep is vacuous", () => {
+    expect(exemptions.length).toBeGreaterThan(0);
+  });
+
+  it.each(exemptions)("$claim exempts $rel, which exists", ({ rel }) => {
+    expect(existsSync(join(WEB_SRC, rel))).toBe(true);
+  });
+});
+
 describe.each(TREES)("$app: $root", ({ root }) => {
   const files = sourceFiles(root);
 
@@ -221,10 +278,14 @@ describe.each(TREES)("$app: $root", ({ root }) => {
     expect(files.length).toBeGreaterThan(10);
   });
 
-  it.each(RULES)("claims no $claim in rendered copy", ({ pattern, why }) => {
+  it.each(RULES)("claims no $claim in rendered copy", ({ pattern, why, exempt }) => {
     const offenders: string[] = [];
 
     for (const file of files) {
+      // Separators normalised so the comparison holds on Windows as well as POSIX.
+      const normalised = file.split(sep).join("/");
+      if (exempt?.some((rel) => normalised.endsWith(`/${rel}`))) continue;
+
       const text = renderedText(file);
       for (const line of text.split("\n")) {
         if (pattern.test(line)) {
