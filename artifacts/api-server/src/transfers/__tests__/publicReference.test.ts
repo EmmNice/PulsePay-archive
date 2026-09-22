@@ -335,14 +335,27 @@ describe("the detail screen names the same reference the receipt does", () => {
 
   it('gives the customer-facing reference the name "Reference"', () => {
     /*
-     * Reads `publicGatewayRef`, not `tx.gatewayTransactionReference` directly. That derived value is
-     * the gateway reference ONLY when it is not one of PulsePay's internal reconciliation keys — a
-     * reversal's gateway reference is `XFER-REFUND-<id>`, and showing it as "Reference" put internal
-     * refund plumbing on a customer's screen (reported). See `lib/customerFacing.ts`.
+     * Reads `displayReference`, which is `tx.customerReference ?? publicGatewayRef`.
+     *
+     * The server now decides which reference to show (`withCounterparties`), because the old
+     * fallback ended at `walletTransactionReference` — a UUID — and rendered
+     * `Reference  f5a58724-351a-4d6a-…` on any row with no provider reference. `publicGatewayRef`
+     * is kept as the second choice so an older response, or one where enrichment failed and
+     * served raw rows, still shows the provider reference rather than nothing.
+     *
+     * Either way the internal keys stay hidden: `customerGatewayReference` still filters
+     * `XFER-REFUND-<id>` and `VAULT-AF-…`, which is the leak this test was written for.
      */
-    const at = code.indexOf("publicGatewayRef &&");
+    const at = code.indexOf("displayReference &&");
     expect(at).toBeGreaterThan(-1);
     expect(code.slice(at, at + 240)).toContain('label="Reference"');
+  });
+
+  it("prefers the server's reference over deriving one on the client", () => {
+    // Two definitions of the same string in two languages is how the app and the receipt drift.
+    expect(code).toMatch(
+      /const displayReference = tx\.customerReference \?\? publicGatewayRef/,
+    );
   });
 
   it("derives the customer reference, hiding internal reconciliation keys", () => {
@@ -351,14 +364,17 @@ describe("the detail screen names the same reference the receipt does", () => {
 
   it("keeps the ledger UUID, but only claims the name when nothing else can", () => {
     /*
-     * A transaction predating `public_reference` must not lose its only identifier, so the UUID
-     * still takes the name when there is no customer-facing reference to take it. Keyed off
-     * `publicGatewayRef` so a reversal — whose only gateway reference is the internal
-     * `XFER-REFUND-<id>` — shows its wallet reference AS "Reference", not as a "Transaction ID"
-     * sitting under an internal key.
+     * The UUID is never dropped — a transaction must not lose its guaranteed-unique identifier,
+     * and support indexes it. It simply stops being the thing labelled "Reference" whenever a
+     * readable one exists, which is now almost always, because the server derives
+     * `TXN-YYYYMMDD-NNNN` for rows with no provider reference.
+     *
+     * Keyed off `displayReference` rather than `publicGatewayRef` so the fallback follows
+     * whatever actually took the "Reference" name above, instead of a narrower condition that
+     * would label the UUID "Reference" a second time on the same screen.
      */
     expect(code).toMatch(
-      /label=\{publicGatewayRef \? 'Transaction ID' : 'Reference'\}/,
+      /label=\{displayReference \? 'Transaction ID' : 'Reference'\}/,
     );
   });
 });

@@ -173,6 +173,20 @@ function TransactionDetailScreen() {
     tx.type,
   );
   const publicGatewayRef = customerGatewayReference(tx.gatewayTransactionReference);
+  /*
+   * The reference to put under "Reference".
+   *
+   * `tx.customerReference` is the server's single answer to that question (derived in
+   * `withCounterparties`), and it is preferred because the previous fallback was
+   * `walletTransactionReference` — a UUID. It rendered as `Reference  f5a58724-351a-4d6a-…`,
+   * which is a correct identifier and a useless one: nobody reads thirty-six hex characters to
+   * a support agent, and nobody matches one against their own records by eye.
+   *
+   * `publicGatewayRef` stays as the fallback so a response from an older server, or one where
+   * enrichment failed and served raw rows, still shows the provider reference rather than
+   * nothing. The wallet UUID is not lost either — it moves to "Transaction ID" below.
+   */
+  const displayReference = tx.customerReference ?? publicGatewayRef;
 
   const failed = status.tone === 'destructive';
   /*
@@ -389,12 +403,12 @@ function TransactionDetailScreen() {
             rather than competing for the same name. Both stay copyable, because support asks
             for whichever it has indexed.
           */}
-          {!!publicGatewayRef && (
+          {!!displayReference && (
             <DetailRow
               label="Reference"
-              value={publicGatewayRef}
+              value={displayReference}
               colors={colors}
-              onCopy={() => copy(publicGatewayRef)}
+              onCopy={() => copy(displayReference)}
             />
           )}
           {!!tx.walletTransactionReference && (
@@ -406,7 +420,7 @@ function TransactionDetailScreen() {
                * only gateway reference is the internal `XFER-REFUND-<id>` shows its wallet reference
                * AS "Reference" rather than as a secondary "Transaction ID" under an internal key.
                */
-              label={publicGatewayRef ? 'Transaction ID' : 'Reference'}
+              label={displayReference ? 'Transaction ID' : 'Reference'}
               value={tx.walletTransactionReference}
               colors={colors}
               onCopy={() => copy(tx.walletTransactionReference)}

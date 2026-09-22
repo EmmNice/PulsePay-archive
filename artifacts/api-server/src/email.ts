@@ -275,33 +275,19 @@ function statusPill(label: string, tone: PillTone): string {
  * in the app and on the receipt — and the id is recoverable from it, so support can find the row.
  * A random suffix would satisfy the format and be useless.
  */
-export function customerReference(opts: {
-  /** The ledger or provider reference, if the row has one. Always preferred. */
-  reference?: string | null;
-  /** `transactions.id`. The fallback's payload. */
-  transactionId?: number | string | null;
-  /** Defaults to now. The date the customer will look for. */
-  at?: Date;
-}): string {
-  const real = String(opts.reference ?? "").trim();
-  if (real) return real;
-
-  const at = opts.at ?? new Date();
-  const day = `${at.getFullYear()}${String(at.getMonth() + 1).padStart(2, "0")}${String(
-    at.getDate(),
-  ).padStart(2, "0")}`;
-
-  /*
-   * Four digits, zero-padded, from the id itself — not a hash and not a random.
-   *
-   * An id under 10,000 appears in full, so the reference is trivially reversible for the rows this
-   * fallback actually covers. Beyond that the last four are kept: the date narrows it, and a
-   * collision means an agent checks two rows rather than none. A hash would remove even that.
-   */
-  const digits = String(opts.transactionId ?? "").replace(/\D/g, "");
-  const tail = digits ? digits.slice(-4).padStart(4, "0") : "0000";
-  return `TXN-${day}-${tail}`;
-}
+/*
+ * Moved to `transactions/customerReference.ts` and re-exported here.
+ *
+ * The docblock above claims this reference is the same "on the email, in the app and on the
+ * receipt". The app could not produce it while it lived in this module: `email.ts` reaches the
+ * database layer, so nothing in the API layer could import it and no unit test could either —
+ * the same reason `cards/issuerLedgerMatch.ts` and `inbound/psbLedgerEntry.ts` were extracted.
+ * It is now shared with the transaction API, which is what makes the claim true.
+ */
+export { customerReference } from "./transactions/customerReference.js";
+// Imported as well as re-exported: the three receipt builders below call it, and a bare
+// `export ... from` creates no local binding.
+import { customerReference } from "./transactions/customerReference.js";
 
 /**
  * The details every receipt shows, in one place.

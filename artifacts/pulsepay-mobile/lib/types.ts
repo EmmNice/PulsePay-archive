@@ -128,10 +128,25 @@ export interface VirtualAccount {
  */
 export interface Transaction {
   id: number;
-  /** Immutable public reference (uuid) shown to the customer and on receipts. */
+  /**
+   * Immutable unique identifier for the ledger row (uuid).
+   *
+   * Rendered as "Transaction ID", NOT as "Reference" — see `customerReference` below. It used
+   * to claim the "Reference" label whenever there was no provider reference, which put
+   * `f5a58724-351a-4d6a-…` in front of a customer as the thing they were meant to quote.
+   */
   walletTransactionReference: string;
   /** Provider-side reference (9PSB / Flutterwave / internal), when present. */
   gatewayTransactionReference?: string | null;
+  /**
+   * The reference to SHOW the customer, decided by the server in `withCounterparties`.
+   *
+   * One field instead of a fallback chain over the two columns above, so the detail screen, the
+   * receipt and the emailed receipt cannot disagree. A real provider reference wins; rows that
+   * never touched a provider get a readable `TXN-YYYYMMDD-NNNN` form derived from the row's own
+   * id and date. Optional so a response from an older server still renders.
+   */
+  customerReference?: string | null;
   fromWalletId?: number | null;
   toWalletId?: number | null;
   /** Numeric string, e.g. "1500.00". Parse with `parseAmount`. */
