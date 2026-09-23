@@ -27045,6 +27045,22 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
   // Discover the provider's biller/product codes, then map them to our networks/discos/packages.
   app.get("/api/admin/bills/catalog", isAdminMiddleware, async (req: any, res) => {
     try {
+      /*
+       * `?provider=` so the catalogue an operator maps against is the SAME provider that will vend.
+       * This route used to read 9PSB only — so after bills were switched to Flutterwave, an operator
+       * had no way to discover Flutterwave's biller/item codes and the product map stayed empty,
+       * which makes every Flutterwave vend resolve "unconfigured" and silently auto-refund. Defaults
+       * to 9PSB so every existing caller is unchanged.
+       *
+       * Flutterwave returns its whole catalogue in one `/v3/bill-categories` call, each row carrying
+       * `biller_code` + `item_code` — exactly the pair `PUT /api/admin/bills/mapping?provider=
+       * flutterwave` expects — so there is no category/biller drill-down to mirror here.
+       */
+      const provider = String(req.query?.provider ?? "psb").trim().toLowerCase();
+      if (provider === "flutterwave" || provider === "flw") {
+        res.json(await bills.getFlutterwaveBillerCategories());
+        return;
+      }
       const { categoryCode, billerCode } = req.query;
       if (billerCode) { res.json(await bills.getBillerProducts(String(billerCode))); return; }
       if (categoryCode) { res.json(await bills.listBillers(String(categoryCode))); return; }

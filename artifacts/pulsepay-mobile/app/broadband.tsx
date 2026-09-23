@@ -46,6 +46,7 @@ import { PurchaseResult } from '@/components/PurchaseResult';
 import { describePinOutcome } from '@/lib/pinOutcome';
 import {
   describePurchaseOutcome,
+  describeRefundedError,
   shouldCelebrate,
   type PurchaseOutcome,
   type PurchaseResponse,
@@ -246,6 +247,17 @@ function BroadbandScreen() {
        * the message into the form for all of them is what made these bills unpayable on the
        * other screens: a mandatory step-up rendered as a validation error with no way to satisfy it.
        */
+      /*
+       * A refunded bill (409 { refunded: true }) — show it on the clean result screen, not as a
+       * form/sheet error behind the PIN keypad. After the indeterminate check, before the PIN one.
+       */
+      const refunded = describeRefundedError(e, purchaseDescription);
+      if (refunded) {
+        setCheckout(false);
+        setReceiptTx(null);
+        setOutcome(refunded);
+        return;
+      }
       const described = describePinOutcome(e);
       if (described.keepPinOpen) {
         /*

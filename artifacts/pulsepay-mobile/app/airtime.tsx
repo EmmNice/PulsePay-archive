@@ -32,6 +32,7 @@ import { PurchaseResult } from '@/components/PurchaseResult';
 import { useScreenInstance } from '@/hooks/useScreenInstance';
 import {
   describePurchaseOutcome,
+  describeRefundedError,
   shouldCelebrate,
   type PurchaseOutcome,
   type PurchaseResponse,
@@ -298,6 +299,17 @@ function AirtimeScreen() {
         void queryClient.invalidateQueries({ queryKey: ['wallet'] });
         setStep('form');
         setUnconfirmed(true);
+        return;
+      }
+      /*
+       * A refunded bill (409 { refunded: true }) — show it on the clean result screen, not as a
+       * form error behind the PIN keypad the customer is still looking at. Runs after the
+       * indeterminate check and before the PIN one, so a wrong PIN still keeps the keypad up.
+       */
+      const refunded = describeRefundedError(err, `₦${amount} ${network} airtime for ${phoneNumber.trim()}`);
+      if (refunded) {
+        setReceiptTx(null);
+        setOutcome(refunded);
         return;
       }
       const outcome = describePinOutcome(err);
