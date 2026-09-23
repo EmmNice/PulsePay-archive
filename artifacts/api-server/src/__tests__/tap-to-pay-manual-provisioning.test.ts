@@ -40,8 +40,8 @@ describe("wallet provisioning is a control, and it is off by default", () => {
     expect(CONTROLS).toMatch(/wallet_provisioning_enabled:\s*boolean/);
   });
 
-  it("defaults it to false — nothing shows until a real card is confirmed to tokenise", () => {
-    expect(CONTROLS).toMatch(/wallet_provisioning_enabled:\s*false/);
+  it("is on by default — the issuer confirmed USD tokenisation — and stays a switch", () => {
+    expect(CONTROLS).toMatch(/wallet_provisioning_enabled:\s*true/);
   });
 });
 
@@ -81,12 +81,70 @@ describe("the mobile card screen shows manual guidance, gated by both halves", (
 
   it("guides manual entry and reuses the PIN-gated reveal, not a one-tap button", () => {
     // It points at the existing reveal rather than claiming an in-app provisioning button.
-    expect(CARD_DETAIL).toMatch(/Tap View Card Details above/);
+    expect(CARD_DETAIL).toMatch(/View Card Details.*above to copy/);
     expect(CARD_DETAIL).not.toMatch(/openAuthSession|PKAddPaymentPass|push provision/i);
   });
 
-  it("tells the customer the verification code comes by email (the issuer fallback)", () => {
-    expect(CARD_DETAIL).toMatch(/enter the code sent to your registered email/);
+  it("tells the customer the verification code arrives by SMS or email", () => {
+    expect(CARD_DETAIL).toMatch(/the verification code we send you by SMS or email/);
+  });
+});
+
+// ── The activation code is delivered to the owner, transiently and white-label ─
+
+describe("the card activation code is delivered to its owner, never stored", () => {
+  const WEBHOOK = codeOnly(read(join(API_SRC, "webhooks/swervWebhook.ts")));
+  const EMAIL = read(join(API_SRC, "email.ts"));
+  const SMS = read(join(API_SRC, "sms.ts"));
+
+  it("forwards the code to the owner by email and SMS on the activation event", () => {
+    const at = WEBHOOK.indexOf('case "card.contactless.activation"');
+    expect(at, "activation case not found").toBeGreaterThan(-1);
+    const branch = WEBHOOK.slice(at, at + 1400);
+    // It DELIVERS now, rather than acknowledging and dropping the code.
+    expect(branch).toContain("deliverCardActivationCode(customerId, code)");
+  });
+
+  it("resolves the owner from the issuer customer id, not the payload email", () => {
+    // Sending to the contact WE hold stops a spoofed payload email redirecting a live code.
+    const at = WEBHOOK.indexOf("async function deliverCardActivationCode");
+    expect(at, "delivery helper not found").toBeGreaterThan(-1);
+    const fn = WEBHOOK.slice(at, WEBHOOK.indexOf("\n}", at));
+    expect(fn).toContain("findUserByProviderCustomerId(PROVIDER, customerId)");
+    expect(fn).toContain("cardWalletActivationEmailHtml");
+    expect(fn).toContain("smsCardActivation(code)");
+  });
+
+  it("puts NO code in the durable in-app row, only a nudge", () => {
+    const at = WEBHOOK.indexOf("async function deliverCardActivationCode");
+    const fn = WEBHOOK.slice(at, WEBHOOK.indexOf("\n}", at));
+    const notifyAt = fn.indexOf("notifyUser({");
+    const notifyBlock = fn.slice(notifyAt, fn.indexOf("});", notifyAt));
+    // The notification body/title must not interpolate the code.
+    expect(notifyBlock).not.toContain("${code}");
+    expect(notifyBlock).not.toContain("code}");
+  });
+
+  it("never logs the code", () => {
+    const at = WEBHOOK.indexOf('case "card.contactless.activation"');
+    const branch = WEBHOOK.slice(at, at + 1400);
+    // No console line interpolates the code.
+    expect(branch).not.toMatch(/console\.[a-z]+\([^)]*\$\{?code/);
+  });
+
+  it("the courier templates exist and are white-label (name the wallet, not a vendor)", () => {
+    expect(EMAIL).toContain("export function cardWalletActivationEmailHtml");
+    expect(SMS).toContain("export function smsCardActivation");
+    // Customer copy names Apple Pay / Google Pay, never the issuer or the SMS courier.
+    const emailAt = EMAIL.indexOf("export function cardWalletActivationEmailHtml");
+    const emailFn = EMAIL.slice(emailAt, EMAIL.indexOf("\n}", emailAt));
+    expect(emailFn).toMatch(/Apple Pay or Google Pay/);
+    expect(emailFn.toLowerCase()).not.toContain("swerv");
+    expect(emailFn.toLowerCase()).not.toContain("termii");
+    const smsAt = SMS.indexOf("export function smsCardActivation");
+    const smsFn = SMS.slice(smsAt, SMS.indexOf("\n}", smsAt));
+    expect(smsFn.toLowerCase()).not.toContain("swerv");
+    expect(smsFn.toLowerCase()).not.toContain("termii");
   });
 });
 

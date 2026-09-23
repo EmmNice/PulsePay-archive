@@ -534,6 +534,34 @@ export function otpEmailHtml(firstName: string, code: string): string {
 }
 
 /**
+ * The code that lets a customer add their card to Apple Pay or Google Pay.
+ *
+ * Same code panel as the sign-in OTP, because the job is identical — read off one screen, typed
+ * into another. Names Apple Pay / Google Pay (the customer's destination wallet) and nothing about
+ * how the code reached us: this is a white-label product and the issuer is never named to a
+ * customer. The code is delivered here and by SMS and is never stored on our side.
+ */
+export function cardWalletActivationEmailHtml(firstName: string, code: string): string {
+  return emailWrapper(
+    section(
+      headline("Your card verification code") +
+        lede(
+          `Hi ${escapeHtml(firstName)}, enter this code to finish adding your card to Apple Pay or Google Pay.`,
+        ) +
+        codePanel("Enter this in your wallet app", code) +
+        securityNotice(
+          "Do not share this code with anyone. PulsePay will never ask you for it — not by email, " +
+            "not by phone, and not in the app.",
+        ) +
+        closingNote(
+          "If you did not try to add your card to a phone wallet, you can ignore this email.",
+        ),
+    ),
+    "Your card verification code",
+  );
+}
+
+/**
  * Subject for the welcome email, exported so the sender does not carry its own copy.
  *
  * The body and the subject describe the same event and are changed together; keeping

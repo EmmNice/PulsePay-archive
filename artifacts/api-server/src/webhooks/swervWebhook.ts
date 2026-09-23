@@ -53,7 +53,7 @@ import { createHash } from "node:crypto";
 import type { Request, Response } from "express";
 import { and, eq, isNull, lte, or, sql } from "drizzle-orm";
 import { db } from "../db.js";
-import { virtualCards, cardTransactions, webhookLogs } from "@workspace/db";
+import { virtualCards, cardTransactions, webhookLogs, users } from "@workspace/db";
 import { paymentConfig } from "../payment/config/PaymentConfig.js";
 import {
   deriveSwervEventKey,
@@ -74,6 +74,7 @@ import type {
   SwervCardChargeEventData,
   SwervCardTransactionEventData,
   SwervCardUpdatedEventData,
+  SwervContactlessActivationEventData,
   SwervWebhookEnvelope,
 } from "../payment/adapters/swerv/types.js";
 import { reconcileCard } from "../cards/lifecycle.js";
@@ -554,13 +555,36 @@ export async function processSwervEvent(
       return { status: "ignored", note: "authorisation acknowledged; the ledger moves on settlement" };
     }
 
-    case "card.contactless.activation":
-      // The payload contains a one-time activation code. It is deliberately NOT
-      // stored, forwarded or logged — receipt is acknowledged and nothing else.
-      // Delivering it to a customer would need a decision about the channel and a
-      // decision about retention, neither of which has been made.
-      console.log("[Swerv Webhook] contactless activation received (code not stored)");
-      return { status: "ignored", note: "contactless activation code intentionally not stored" };
+    case "card.contactless.activation": {
+      /*
+       * The one-time code a customer needs to add their card to Apple Pay / Google Pay.
+       *
+       * The channel and retention decisions this used to defer are now made: the code is DELIVERED
+       * to the card owner's own registered email and phone (and an in-app nudge that carries no
+       * code), and it is NEVER stored, echoed to a client, or logged. It lives only inside the
+       * outbound message for the moment it takes to send.
+       *
+       * The owner is resolved from the issuer's `customer_id`, not from the `email` in the payload —
+       * we send to the contact WE hold for that customer, so a malformed or spoofed email field
+       * cannot redirect a live code to an attacker.
+       */
+      const activation = (envelope.data ?? {}) as SwervContactlessActivationEventData;
+      const code = typeof activation.activation_code === "string" ? activation.activation_code.trim() : "";
+      const customerId = typeof activation.customer_id === "string" ? activation.customer_id.trim() : "";
+      if (!code || !customerId) {
+        // Acknowledged, not logged with the code. Nothing to deliver.
+        console.log("[Swerv Webhook] contactless activation missing code or customer — acknowledged");
+        return { status: "ignored", note: "contactless activation missing code or customer" };
+      }
+      const delivered = await deliverCardActivationCode(customerId, code);
+      // No code in the log line — receipt and delivery only.
+      console.log(
+        `[Swerv Webhook] contactless activation ${delivered ? "delivered to the card owner" : "acknowledged (owner not resolvable)"}`,
+      );
+      return delivered
+        ? { status: "processed", note: "contactless activation code delivered to the card owner" }
+        : { status: "ignored", note: "contactless activation for unknown customer" };
+    }
 
     default:
       // Customer/KYC events share one handler: Swerv documents a `customer` webhook
@@ -641,6 +665,74 @@ async function handleCardStateEvent(
  * a forged or replayed event cannot mark somebody card-eligible — the answer comes from
  * an authenticated API call, not from the request body.
  */
+/**
+ * Deliver a card wallet-activation code to its owner — and to nowhere else.
+ *
+ * ## The one rule this function exists to honour
+ *
+ * The activation code is a bearer credential: whoever has it can add the card to a phone wallet. So
+ * it is delivered ONLY to the contact details PulsePay holds for the card's owner — their registered
+ * email and phone — and it is NEVER persisted, echoed to a client, or written to a log. It lives
+ * inside the outbound message for the moment it takes to send and nowhere else. The in-app nudge
+ * deliberately carries NO code, because the in-app row is durable storage.
+ *
+ * ## White-label
+ *
+ * The copy names Apple Pay / Google Pay (the customer's destination wallet) and never the issuer or
+ * the SMS courier — a customer of a white-label product never meets the names of the vendors behind
+ * it.
+ *
+ * ## Best-effort, and it must never throw
+ *
+ * The webhook has already authenticated the event; a failure to reach one channel must not fail the
+ * delivery of the others, nor turn the webhook into a 5xx the provider will retry. Each channel is
+ * guarded, and the issuer emails the customer directly as its own fallback if none of ours land.
+ */
+async function deliverCardActivationCode(customerId: string, code: string): Promise<boolean> {
+  try {
+    const userId = await findUserByProviderCustomerId(PROVIDER, customerId);
+    if (!userId) return false;
+
+    const [u] = await db
+      .select({ email: users.email, phone: users.phone, firstName: users.firstName })
+      .from(users)
+      .where(eq(users.id, userId));
+
+    // The in-app nudge — no code in it, because this row is stored. It just points the customer at
+    // the message that does carry the code.
+    void notifyUser({
+      userId,
+      title: "Card verification code sent",
+      body: "Enter the code we just sent you to add your card to Apple Pay or Google Pay.",
+      type: "info",
+      category: "SECURITY",
+      iconType: "card",
+      channelId: "security",
+      data: { url: "/cards" },
+      dedupeKey: `card-wallet-activation:${userId}:${Date.now()}`,
+    });
+
+    if (u?.email) {
+      const { sendEmail, cardWalletActivationEmailHtml } = await import("../email.js");
+      await sendEmail({
+        to: u.email,
+        subject: "Your card verification code",
+        html: cardWalletActivationEmailHtml(u.firstName || "there", code),
+      }).catch(() => {});
+    }
+
+    if (u?.phone) {
+      const { sendSms, smsCardActivation } = await import("../sms.js");
+      await sendSms(u.phone, smsCardActivation(code)).catch(() => {});
+    }
+    return true;
+  } catch {
+    // Swallowed on purpose: the issuer emails the customer directly as a fallback, and this must
+    // never fail the webhook. Not logged with the code.
+    return false;
+  }
+}
+
 async function handleCustomerEvent(
   eventName: string,
   envelope: SwervWebhookEnvelope,

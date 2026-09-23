@@ -52,12 +52,11 @@ export interface BankControlDefaults {
   /**
    * Whether the "Add to Apple Pay / Google Pay" guidance is shown on eligible (USD) cards.
    *
-   * DISABLED by default, and deliberately so. Whether a card actually tokenises into a phone
-   * wallet is a fact about the issuer's BINs and the card networks, not about our code — Swerv
-   * said the USD cards are "contactless ready", but the same integration notes record a Swerv
-   * verbal answer being contradicted by their own API, so this stays a claim to VERIFY. Flip it on
-   * only once a real USD card has been added to Apple/Google Wallet on a handset and confirmed to
-   * tokenise. Off, the client shows nothing; on, eligible cards show the manual-provisioning guide.
+   * ON. The issuer has confirmed the USD Visa/Mastercard cards are network-tokenised for both
+   * wallets, so eligible cardholders see the manual-provisioning guide and the activation code is
+   * delivered by SMS and email. It remains a control, not a constant, so it can be switched off
+   * instantly from the admin panel if the issuer's tokenisation ever regresses — turning it off is
+   * harmless (it only hides the guidance; it strands nothing). Verve cards never show it.
    */
   wallet_provisioning_enabled: boolean;
   maintenance_mode: boolean;
@@ -224,8 +223,8 @@ const DEFAULTS: BankControlDefaults = {
   vouchers_enabled: false,
   vault_enabled: true,
   wallet_funding_enabled: true,
-  // Off until a real USD card is confirmed to tokenise into Apple/Google Wallet on a handset.
-  wallet_provisioning_enabled: false,
+  // On: the issuer confirmed USD cards are tokenised for Apple/Google Pay. Admin can switch off.
+  wallet_provisioning_enabled: true,
   maintenance_mode: false,
   maintenance_message: "PulsePay is under maintenance. Please check back soon.",
   // Velocity limits — CBN-aligned defaults
