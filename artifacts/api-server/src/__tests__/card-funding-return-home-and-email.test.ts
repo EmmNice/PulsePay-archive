@@ -58,6 +58,8 @@ const codeOnly = (s: string): string =>
   s.replace(/^[ \t]*\/\*[\s\S]*?\*\//gm, " ").replace(/^[ \t]*\/\/.*$/gm, " ");
 
 const ROUTES = codeOnly(read(path.join(API_SRC, "routes/routes.ts")));
+const FLUTTERWAVE = codeOnly(read(path.join(API_SRC, "flutterwave.ts")));
+const FLW_ADAPTER = codeOnly(read(path.join(API_SRC, "payment/adapters/FlutterwaveAdapter.ts")));
 const ADD_MONEY = path.join(MOBILE, "app/add-money.tsx");
 
 /** The callback handler body, from its registration to the first handler terminator. */
@@ -190,5 +192,29 @@ describe("the inbound fee is recorded on every synchronous credit path", () => {
     // Both compute the same net figure in integer kobo.
     const netExprs = ROUTES.match(/subKobo\(toKobo\(creditAmount\), toKobo\(inboundFee\)\)/g) ?? [];
     expect(netExprs.length, "verify and charge-saved should both net the fee").toBeGreaterThanOrEqual(2);
+  });
+});
+
+// ── 5. The provider receipt greets the customer, not the merchant ────────────
+
+describe("the customer's name reaches the provider so its receipt is not 'Hello PulsePay'", () => {
+  it("the hosted-link call sets the provider customer name from our customerName", () => {
+    // initCardFunding maps customerName onto the provider's `customer.name`.
+    expect(FLUTTERWAVE).toMatch(/customer:\s*{[\s\S]*?name: p\.customerName/);
+  });
+
+  it("the adapter forwards customerName through to the provider call", () => {
+    expect(FLW_ADAPTER).toMatch(/customerName: params\.customerName/);
+  });
+
+  it("the saved-card charge sends the payer's name as fullname", () => {
+    expect(FLUTTERWAVE).toMatch(/fullname: input\.customerName/);
+  });
+
+  it("both funding routes build the name from the customer's own first and last name", () => {
+    const built = ROUTES.match(/\[u\.firstName, u\.lastName\]\.filter\(Boolean\)\.join\(" "\)\.trim\(\) \|\| undefined/g) ?? [];
+    expect(built.length, "initialize and charge-saved should both derive a customerName").toBeGreaterThanOrEqual(2);
+    // And pass it on, rather than deriving it and dropping it.
+    expect(ROUTES).toMatch(/customerName,/);
   });
 });

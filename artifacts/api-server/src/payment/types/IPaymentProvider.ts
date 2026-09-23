@@ -224,6 +224,8 @@ export interface IPaymentProvider {
     amountNgn: number;
     reference: string;
     callbackUrl: string;
+    /** The customer's own name, so the provider's receipt greets them and not the merchant. */
+    customerName?: string;
     metadata?: Record<string, unknown>;
   }): Promise<CardPaymentInitDTO>;
 
