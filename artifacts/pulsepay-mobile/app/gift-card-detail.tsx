@@ -18,7 +18,7 @@
  * The warning text comes from the server's own `warning` field rather than being written here, so the
  * sentence a customer reads is the one the server decided to say.
  */
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { router, useLocalSearchParams } from 'expo-router';
 import { Feather } from '@expo/vector-icons';
@@ -76,6 +76,31 @@ function GiftCardDetailScreen() {
   const voucher = voucherQ.data ?? null;
   const state = voucherStatusLabel(voucher?.status);
   const revealable = canRevealVoucher(voucher?.status);
+
+  /*
+   * Fetch the LIVE remaining balance when the card is opened.
+   *
+   * A gift card is spent at a merchant till we never see, so the stored balance goes stale the moment
+   * the customer uses it elsewhere — "make sure it's fetching the current amount anytime users use
+   * their gift card". This asks the server (which asks the provider) once per open, for an issued card
+   * only, then refreshes the row so the "₦X left" line is current. Fire-and-forget: the endpoint
+   * degrades to the last-known figure, so a provider hiccup never blocks the screen, and the guard ref
+   * stops it re-firing on every re-render or query refetch.
+   */
+  const balanceRefreshedFor = useRef<string | null>(null);
+  useEffect(() => {
+    if (!id || voucher?.status !== 'issued') return;
+    if (balanceRefreshedFor.current === id) return;
+    balanceRefreshedFor.current = id;
+    void (async () => {
+      try {
+        await api.post(`/api/vouchers/${id}/refresh-balance`, {});
+        void queryClient.invalidateQueries({ queryKey: ['voucher', id] });
+      } catch {
+        /* Last-known balance already shows; a refresh failure is not worth surfacing. */
+      }
+    })();
+  }, [id, voucher?.status, queryClient]);
 
   async function submitReveal(pin?: string, biometricAuthorization?: string) {
     setBusy(true);

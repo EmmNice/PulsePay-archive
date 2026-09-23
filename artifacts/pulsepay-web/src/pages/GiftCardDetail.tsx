@@ -20,7 +20,7 @@
  * Displayed grouped in fours, copied bare: a code pasted into a merchant's checkout with spaces in it
  * does not work, and the customer cannot tell why.
  */
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useParams, useLocation } from "wouter";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, Copy, Eye, EyeOff } from "lucide-react";
@@ -70,6 +70,35 @@ export default function GiftCardDetail() {
   const voucher = voucherQ.data ?? null;
   const state = voucherStatusLabel(voucher?.status);
   const revealable = canRevealVoucher(voucher?.status);
+
+  /*
+   * Fetch the LIVE remaining balance when the card is opened.
+   *
+   * A gift card is spent at a merchant till PulsePay never sees, so the stored balance goes stale the
+   * moment the customer uses it elsewhere. This asks the server (which asks the provider) once per
+   * open, for an issued card only, then refreshes the row so the "₦X left" line is current. The
+   * endpoint degrades to the last-known figure, so a failure never blocks the page; the ref stops it
+   * re-firing on every re-render or query refetch.
+   */
+  const balanceRefreshedFor = useRef<string | null>(null);
+  useEffect(() => {
+    if (!id || voucher?.status !== "issued") return;
+    if (balanceRefreshedFor.current === id) return;
+    balanceRefreshedFor.current = id;
+    void (async () => {
+      try {
+        await fetch(`${API_BASE}/api/vouchers/${encodeURIComponent(id)}/refresh-balance`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: "{}",
+          credentials: "include",
+        });
+        queryClient.invalidateQueries({ queryKey: ["/api/vouchers", id] });
+      } catch {
+        /* Last-known balance already shows; a refresh failure is not worth surfacing. */
+      }
+    })();
+  }, [id, voucher?.status, queryClient]);
 
   /*
    * A raw `fetch` rather than `apiRequest`, matching the card reveal: this needs the response BODY on
