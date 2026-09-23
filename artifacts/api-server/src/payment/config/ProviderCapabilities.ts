@@ -94,21 +94,24 @@ const DEFAULTS: Record<Capability, readonly ProviderName[]> = {
   bank_credit: ["psb"],
   card_funding: ["flutterwave"],
   /*
-   * 9PSB VAS primary, then VTpass, then Flutterwave.
+   * 9PSB VAS primary, then Flutterwave.
    *
-   * VTpass sits ahead of Flutterwave because it is the contracted fallback for airtime and
-   * data, and because it reports its real commission on every vend — so a vend it serves can be
-   * costed exactly, which a Flutterwave vend cannot.
+   * VTpass was DROPPED from the chain to retire its float account — the platform does not keep
+   * prefunded balances with more than the providers it must (9PSB for banking + VAS, Flutterwave
+   * for card funding + bill fallback). 9PSB remains the primary bill vendor (its float already
+   * exists for banking, so this adds nothing), and Flutterwave — whose float already exists for
+   * card funding — takes over as the single fallback that VTpass used to be.
    *
-   * It used to serve airtime and data ONLY, answering `unconfigured` for electricity and cable.
-   * That is no longer true — `SERVED_KINDS` in vtpass-bills.ts covers all four — and the stale
-   * claim is corrected here rather than deleted because it was cited as the reason cable never
-   * reached VTpass, which sent an investigation the wrong way.
+   * VTpass is intentionally left as a recognised provider NAME (see PROVIDER_NAMES / the resolver),
+   * and its adapter and catalogue stay in the tree, so this is reversible from configuration alone:
+   * `PROVIDER_BILLS=psb,vtpass,flutterwave` restores the old chain without a code change. It is only
+   * removed from the DEFAULT order, which is what stops any traffic — and therefore any float need —
+   * reaching it.
    *
-   * Order is the whole configuration. One entry means no fallback; `PROVIDER_BILLS` overrides
-   * this list without a code change.
+   * Order is the whole configuration. One entry means no fallback; `PROVIDER_BILLS` overrides this
+   * list without a code change.
    */
-  bills: ["psb", "vtpass", "flutterwave"],
+  bills: ["psb", "flutterwave"],
   disbursement: ["psb"],
   /*
    * ── Card issuing: Swerv for USD, nothing for NGN ───────────────────────────
