@@ -363,6 +363,52 @@ if (testModeRequestedButRefused) {
   );
 }
 
+/**
+ * ── ONE CANONICAL HOST ────────────────────────────────────────────────────────
+ *
+ * `www.pulsepay.com.ng` currently answers with Railway's own "Application not found" 404, on every
+ * path, because the DNS record exists and points at Railway while the domain was never attached to the
+ * service. A customer who types the `www` form — which is most people, and what a browser autocompletes
+ * from an old bookmark — gets a bare JSON error from the platform, not from us.
+ *
+ * Two halves to the fix and this is the code half: once the hostname is routed here, it is redirected to
+ * the apex rather than serving a second copy of the app. Serving both would mean two hostnames for one
+ * product, which splits cookies (a session set on the apex is not sent to `www`), duplicates the origin
+ * in CORS, and gives search engines two addresses for the same pages.
+ *
+ * ## Why 308 and not 301
+ *
+ * A 301 historically permits a client to convert POST into GET, which would silently turn a payment
+ * request into a page load. 308 requires the method and body to be preserved. Almost no API traffic will
+ * arrive on `www` — the clients are built against the apex — but "almost none" is the wrong basis for
+ * choosing the status code that decides what happens to a stray POST.
+ *
+ * ## Why it is here, before CORS
+ *
+ * Nothing downstream should have to think about which hostname it was reached on. Placed above CORS,
+ * sessions and the rate limiters, so a redirect costs no quota and cannot set a cookie on the wrong
+ * host.
+ */
+const CANONICAL_HOST = "pulsepay.com.ng";
+
+app.use((req, res, next) => {
+  /*
+   * `req.hostname` is derived from the Host/X-Forwarded-Host header with `trust proxy` set above, which
+   * is exactly right here: the decision is about the name the CUSTOMER used, not about where the request
+   * physically landed.
+   */
+  const host = (req.hostname || "").toLowerCase();
+  if (host === `www.${CANONICAL_HOST}`) {
+    /*
+     * The query string is preserved and the path is taken verbatim from `req.originalUrl`, so a deep link
+     * survives the redirect — landing everybody on the home page would lose the thing they clicked.
+     */
+    res.redirect(308, `https://${CANONICAL_HOST}${req.originalUrl}`);
+    return;
+  }
+  next();
+});
+
 app.use((req, res, next) => {
   const origin = req.headers.origin;
   if (isAllowedOrigin(origin)) {
