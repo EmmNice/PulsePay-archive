@@ -629,6 +629,19 @@
     overflow-x: hidden;
     max-width: 100vw;
     -webkit-text-size-adjust: 100%;
+    /*
+     * In-page anchors should glide, not teleport.
+     *
+     * The landing page's nav links to `#contact`, and a hard jump to an anchor is indistinguishable
+     * from a page navigation — which is precisely the complaint: pressing Contact did not feel like a
+     * section opening. Animating the scroll is what carries the sense that you stayed put and the page
+     * moved.
+     *
+     * Safe to set globally: the `prefers-reduced-motion` block below already forces
+     * `scroll-behavior: auto !important`, so anybody who has asked for less motion still gets an
+     * instant jump.
+     */
+    scroll-behavior: smooth;
   }
 
   body {

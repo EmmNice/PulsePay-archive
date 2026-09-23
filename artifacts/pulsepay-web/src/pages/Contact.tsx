@@ -99,7 +99,14 @@ export default function Contact() {
             </div>
             <div>
               {/* Required by the unified support endpoint: a case with no name
-                  attached cannot be answered like a person. */}
+                  attached cannot be answered like a person.
+
+                  The placeholder is an instruction, not an invented person. It read "Ada Obi",
+                  which was the odd one out on its own form — every other field here uses a
+                  generic pattern ("you@example.com") or a prompt ("How can we help?", "Tell us
+                  more…"). A fabricated full name reads as sample data left in by mistake, and a
+                  name specific enough to belong to somebody invites the question of whose it is.
+                  Matches the landing-page form, which had the same defect. */}
               <label className="block text-sm font-semibold text-foreground mb-2">Your name</label>
               <input
                 type="text"
@@ -107,7 +114,7 @@ export default function Contact() {
                 value={form.name}
                 onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))}
                 className="w-full rounded-xl border border-border bg-card px-4 py-3 text-sm focus:outline-none focus:ring-2 focus:ring-primary/30"
-                placeholder="Ada Obi"
+                placeholder="Your full name"
                 data-testid="input-contact-name"
               />
             </div>
@@ -150,10 +157,28 @@ export default function Contact() {
             <Button type="submit" disabled={submitting} className="w-full rounded-full h-12 font-semibold" data-testid="button-contact-submit">
               {submitting ? <><Loader2 className="w-4 h-4 mr-2 animate-spin" /> Sending...</> : "Send message"}
             </Button>
-            <p className="flex items-center justify-center gap-2 text-sm text-muted-foreground pt-2">
-              <Mail className="w-4 h-4" />
-              or email us at{" "}
-              <a href="mailto:support@pulsepay.com.ng" className="text-primary font-medium hover:underline">support@pulsepay.com.ng</a>
+            {/*
+              Three flex children on one line, and the email address cannot shrink.
+
+              This was `flex items-center justify-center gap-2` with the icon, the words and the
+              address as siblings. On a phone the address holds its width, so the only thing left
+              to give is the label — which collapsed into a three-line stack reading "or / email /
+              us at" beside a full-width address. It looked like a broken layout on the page whose
+              job is to be contacted.
+
+              Now: the row may wrap, the icon never shrinks, the label is kept whole so it can
+              never split mid-phrase again, and the address is allowed to break so a narrow screen
+              breaks the long token rather than squeezing everything around it.
+            */}
+            <p className="flex flex-wrap items-center justify-center gap-x-2 gap-y-1 text-sm text-muted-foreground pt-2">
+              <Mail className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span className="whitespace-nowrap">or email us at</span>
+              <a
+                href="mailto:support@pulsepay.com.ng"
+                className="break-all text-primary font-medium hover:underline"
+              >
+                support@pulsepay.com.ng
+              </a>
             </p>
             {reference && (
               <div className="rounded-xl border border-success/30 bg-success-surface p-4" data-testid="contact-reference">
