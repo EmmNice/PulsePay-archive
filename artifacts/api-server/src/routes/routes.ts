@@ -15948,8 +15948,28 @@ export async function registerRoutes(
 
   app.get("/api/flutterwave/callback", async (req: any, res) => {
     try {
-      const ref = (req.query.reference || req.query.trxref) as string;
+      /*
+       * Flutterwave's OWN redirect parameters.
+       *
+       * This route read `reference || trxref` — which are PAYSTACK's names. Flutterwave appends
+       * `tx_ref`, `transaction_id` and `status` to the redirect URL (their Standard/redirect docs say
+       * so explicitly). So `ref` was ALWAYS undefined on a real Flutterwave return: every paid funding
+       * was bounced to `?error=missing_reference` and credited nothing — the "payment succeeded but my
+       * wallet was not credited" a customer reported. `reference`/`trxref` are kept only as fallbacks
+       * so a Paystack-shaped provider could sit behind this same callback unchanged.
+       */
+      const ref = (req.query.tx_ref || req.query.reference || req.query.trxref) as string;
+      const flwStatus = String(req.query.status ?? "").trim().toLowerCase();
       if (!ref) return res.redirect("/add-funds?error=missing_reference");
+
+      /*
+       * A customer who cancelled on the hosted page returns with status=cancelled. Say that plainly
+       * rather than "payment_failed", and don't spend a verify call on it. The server-side verify
+       * below remains the authority for whether money actually moved — the query param is only a hint.
+       */
+      if (flwStatus === "cancelled" || flwStatus === "canceled") {
+        return res.redirect("/add-funds?error=payment_cancelled");
+      }
 
       const verified = await PaymentService.verifyCardPayment(ref);
       if (verified.status !== "success") return res.redirect("/add-funds?error=payment_failed");
@@ -28106,22 +28126,36 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
         ? e
         : (e?.originalError instanceof flutterwave.FlutterwaveError ? e.originalError : null);
 
+      /*
+       * Customer-facing copy here is neutral, retryable, and NEVER names the provider or echoes an
+       * upstream error string. This block was leaking on two counts:
+       *
+       *   • It returned `Flutterwave rejected the request: ${flwErr.message}` as a 502 — which names
+       *     the fulfilment provider in customer copy (the vendor-name guard forbids that), shows a raw
+       *     upstream string that means nothing to a customer, and a 502 reads to anyone who sees the
+       *     number as "the app is broken". This is the "REQUEST FAILED 502" a customer reported.
+       *   • "Flutterwave is not configured" told a customer about our provisioning.
+       *
+       * The specific cause is preserved in the console.error above and keyed by `code` for support;
+       * the customer only ever sees a calm "try again". 503 throughout — a card charge that could not
+       * be STARTED is a temporary unavailability, never a gateway error.
+       */
       if (flwErr) {
         if (flwErr.httpStatus === 503 && /not configured/i.test(flwErr.message)) {
-          res.status(503).json({ message: "Flutterwave is not configured", code: "PROVIDER_NOT_CONFIGURED" });
+          res.status(503).json({ code: "PROVIDER_NOT_CONFIGURED", message: "Card funding is temporarily unavailable. Please try again shortly, or fund by bank transfer." });
           return;
         }
         if (flwErr.httpStatus === 0) {
-          res.status(503).json({ message: "We could not complete that just now. Please try again.", code: "PROVIDER_NETWORK_ERROR" });
+          res.status(503).json({ code: "PROVIDER_NETWORK_ERROR", message: "We couldn't start that payment. Please check your connection and try again." });
           return;
         }
         if (flwErr.httpStatus >= 400 && flwErr.httpStatus < 500) {
-          res.status(502).json({ message: `Flutterwave rejected the request: ${flwErr.message}`, code: "PROVIDER_REJECTED" });
+          res.status(503).json({ code: "PROVIDER_REJECTED", message: "We couldn't start that payment just now. Please try again in a moment." });
           return;
         }
       }
 
-      res.status(503).json({ message: "Card funding is temporarily unavailable. Please try again shortly." });
+      res.status(503).json({ code: "CARD_FUNDING_UNAVAILABLE", message: "Card funding is temporarily unavailable. Please try again shortly." });
     }
   });
 
@@ -28175,9 +28209,26 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
       } else {
         // Real mode — verify via PaymentService → FlutterwaveAdapter.
         // Authoritative amount comes from the provider; the client value is never trusted.
-        const verified = await PaymentService.verifyCardPayment(reference);
+        let verified: Awaited<ReturnType<typeof PaymentService.verifyCardPayment>>;
+        try {
+          verified = await PaymentService.verifyCardPayment(reference);
+        } catch (verifyErr: any) {
+          /*
+           * "Not confirmed yet" — a normal state, not a server fault.
+           *
+           * The mobile app calls this the instant the in-app browser closes, which is routinely
+           * BEFORE Flutterwave has a settled transaction. At that point verify_by_reference answers
+           * "no transaction found" and the adapter THROWS — and left to propagate that became a 5xx,
+           * which is exactly the alarming failure a customer must never see for the ordinary case of
+           * "you have not finished paying". It now reads identically to the not-yet-successful branch
+           * below, and the webhook + reconciliation sweep credit the wallet if the payment actually
+           * completes. Detail stays in the log, keyed by the reference for support.
+           */
+          console.error("[fund-card/verify] verify failed for", reference, "-", verifyErr?.message);
+          { res.status(400).json({ code: "PAYMENT_NOT_CONFIRMED", message: "We haven't received this payment yet. If you completed it, your wallet will update automatically." }); return; }
+        }
         if (verified.status !== "success") {
-          { res.status(400).json({ message: "Payment not confirmed. Please complete payment first." }); return; }
+          { res.status(400).json({ code: "PAYMENT_NOT_CONFIRMED", message: "We haven't received this payment yet. If you completed it, your wallet will update automatically." }); return; }
         }
         /*
          * Ownership: the reference must have been initialized by this caller.
@@ -28423,10 +28474,16 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
             metadata: { userId, fundingType: "card", savedCardId: cardId },
           });
         } catch (e: any) {
+          /*
+           * A THROW here means we could not get a verdict from the provider at all (network/API
+           * error) — distinct from a decline, which comes back below as a 200 with status FAILED. So
+           * the copy is "try again", not "your bank declined", and the status is 503 rather than 502:
+           * a customer should never see a bare gateway code, and this is a temporary unavailability.
+           */
           console.error("[fund-card/charge-saved] provider failure:", e?.message);
-          { res.status(502).json({
-            code: "PROVIDER_REJECTED",
-            message: "Your bank declined the payment. Try another card or fund by transfer.",
+          { res.status(503).json({
+            code: "CARD_FUNDING_UNAVAILABLE",
+            message: "We couldn't complete that payment just now. Please try again in a moment, or fund by bank transfer.",
           }); return; }
         }
 
@@ -28458,7 +28515,10 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
         // The provider's figure, never the client's — same rule as every other credit.
         const creditAmount = Number(charge.amount);
         if (!Number.isFinite(creditAmount) || creditAmount <= 0) {
-          { res.status(502).json({ message: "We received an unusable amount for that payment." }); return; }
+          // A provider "success" with an unusable amount is our invariant to hold, not the customer's
+          // to read. Log it and show calm, retryable copy — never a bare 502.
+          console.error("[fund-card/charge-saved] provider returned an unusable amount for", reference);
+          { res.status(503).json({ code: "CARD_FUNDING_UNAVAILABLE", message: "We couldn't complete that payment just now. Please try again." }); return; }
         }
 
         const noteTag = creditNoteTag({ kind: "card_credit", provider: "flutterwave", reference });

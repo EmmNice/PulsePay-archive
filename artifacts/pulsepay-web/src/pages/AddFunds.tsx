@@ -236,9 +236,15 @@ export default function AddFunds() {
     } else if (error) {
       const msgs: Record<string, string> = {
         payment_failed: "Payment was not completed. Please try again.",
-        missing_reference: "Invalid payment reference. Please try again.",
+        payment_cancelled: "Payment was cancelled. Nothing has been charged.",
+        missing_reference: "We couldn't confirm that payment automatically. If you were charged, your wallet will update shortly — check your balance in a moment.",
         server_error: "Something went wrong. Contact support if your card was charged.",
         not_configured: "Card payment is currently unavailable.",
+        /*
+         * The customer's card WAS charged but the credit was refused by their balance cap. This must
+         * never read as a plain failure — it says the money is safe and how to unlock it.
+         */
+        kyc_balance_cap: "Your payment went through, but it would take your balance past your current limit. Complete the next KYC level to raise it — your funds are safe and support can help.",
       };
       toast({
         title: "Payment not completed",
