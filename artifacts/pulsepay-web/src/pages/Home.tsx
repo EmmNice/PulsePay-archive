@@ -249,7 +249,23 @@ export default function Home() {
             <Link href="/how-it-works" className="cursor-pointer hover:text-foreground transition-colors">How it works</Link>
             <Link href="/security" className="cursor-pointer hover:text-foreground transition-colors">Security</Link>
             <Link href="/faq" className="cursor-pointer hover:text-foreground transition-colors">FAQ</Link>
-            <Link href="/contact" className="cursor-pointer hover:text-foreground transition-colors">Contact</Link>
+            {/*
+              Contact is an ANCHOR, not a route, and it is the only nav item that is.
+
+              This page already carries a complete, working contact form in `<section id="contact">`,
+              and nothing linked to it — so pressing "Contact" navigated away to /contact and the
+              section below was unreachable except by scrolling the whole page. It behaved like
+              leaving the site rather than like opening a section, which is exactly how it read.
+
+              The other four stay as routes on purpose: their landing sections are summaries, while
+              /features, /how-it-works, /security and /faq are fuller pages with content that is not
+              on this one. Contact is the opposite case — the thing you came to do is right here, and
+              sending somebody to a second copy of the same form to do it is a detour.
+
+              A plain `<a>` rather than wouter's `<Link>`: `Link` treats the href as a route and
+              would push "#contact" into history as a path, which does not scroll anywhere.
+            */}
+            <a href="#contact" className="cursor-pointer hover:text-foreground transition-colors">Contact</a>
           </nav>
           <div className="hidden md:flex items-center gap-3">
             <Link href="/login">
@@ -278,10 +294,22 @@ export default function Home() {
                 { label: "How it works", href: "/how-it-works" },
                 { label: "Security", href: "/security" },
                 { label: "FAQ", href: "/faq" },
-                { label: "Contact", href: "/contact" },
               ].map((item) => (
                 <Link key={item.href} href={item.href} className="block cursor-pointer text-sm font-medium text-muted-foreground py-2" onClick={() => setMobileOpen(false)}>{item.label}</Link>
               ))}
+              {/*
+                Contact is separated out of the list above because it is an anchor, not a route — see
+                the note on the desktop nav. It is a plain `<a>` so the browser scrolls to the section
+                on this page; wouter's `<Link>` would treat "#contact" as a path and go nowhere.
+              */}
+              <a
+                href="#contact"
+                className="block cursor-pointer text-sm font-medium text-muted-foreground py-2"
+                onClick={() => setMobileOpen(false)}
+                data-testid="link-contact-section"
+              >
+                Contact
+              </a>
               <div className="pt-2 flex flex-col gap-2">
                 <Link href="/login"><Button variant="outline" className="w-full rounded-full font-semibold">Sign in</Button></Link>
                 <Link href="/signup"><Button className="w-full rounded-full font-semibold">Open Account</Button></Link>
@@ -734,8 +762,11 @@ export default function Home() {
           </div>
         </section>
 
-        {/* ── CONTACT ── */}
-        <section id="contact" className="py-24 lg:py-32 bg-background">
+        {/* ── CONTACT ──
+            `scroll-mt-16` matches the sticky header's `h-16`. Without it, anchoring to this section
+            scrolls the heading underneath the header and the customer lands on a form with no title,
+            which looks like a broken jump rather than a section opening. */}
+        <section id="contact" className="scroll-mt-16 py-24 lg:py-32 bg-background">
           <div className="max-w-3xl mx-auto px-5">
             <motion.div
               initial={{ opacity: 0, y: 20 }}
