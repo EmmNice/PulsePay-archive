@@ -789,6 +789,12 @@ export default function Home() {
                   The old one posted no name at all, which the current endpoint rejects with a 400.
                   It is the right thing to collect regardless: the case it opens is addressed to a
                   person, and an agent replying with no name to use starts from behind.
+
+                  The placeholder is an instruction, not an invented person. It read "Ada Okonkwo",
+                  which was the odd one out in its own form — the fields either side use a generic
+                  pattern ("you@example.com") and a question ("What's this about?"). A fabricated full
+                  name is worse than both: it reads as sample data left in by mistake, and a name
+                  specific enough to belong to somebody invites the question of whose it is.
                 */}
                 <div>
                   <label htmlFor="contact-name" className="block text-xs font-bold text-muted-foreground uppercase tracking-widest mb-2">
@@ -800,7 +806,7 @@ export default function Home() {
                     required
                     value={contactForm.name}
                     onChange={e => setContactForm(f => ({ ...f, name: e.target.value }))}
-                    placeholder="Ada Okonkwo"
+                    placeholder="Your full name"
                     data-testid="input-contact-name"
                     className="w-full px-4 py-3 rounded-xl border border-border bg-card text-foreground text-sm placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary/50 transition-all"
                   />
