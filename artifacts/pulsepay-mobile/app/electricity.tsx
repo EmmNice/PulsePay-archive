@@ -46,6 +46,7 @@ import { canQuoteTotal, utilityCharge } from '@/lib/utilityFee';
 import { useScreenInstance } from '@/hooks/useScreenInstance';
 import {
   describePurchaseOutcome,
+  describeRefundedError,
   shouldCelebrate,
   type PurchaseOutcome,
   type PurchaseResponse,
@@ -428,6 +429,16 @@ function ElectricityScreen() {
       if (isIndeterminateOutcome(err)) {
         setStep('form');
         setUnconfirmed(true);
+        return;
+      }
+      /*
+       * A refunded bill (409 { refunded: true }) — show it on the clean result screen, not as a
+       * form error behind the PIN keypad. After the indeterminate check, before the PIN one.
+       */
+      const refunded = describeRefundedError(err, `\u20a6${amt} electricity for meter ${meterNumber.trim()}`);
+      if (refunded) {
+        setReceiptTx(null);
+        setOutcome(refunded);
         return;
       }
       const outcome = describePinOutcome(err);

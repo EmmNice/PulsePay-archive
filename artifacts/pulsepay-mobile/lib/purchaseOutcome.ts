@@ -209,3 +209,35 @@ export function describeResolvedOutcome(
 export function shouldCelebrate(outcome: PurchaseOutcome): boolean {
   return outcome.delivered;
 }
+
+
+/**
+ * A refunded bill, as a clean outcome for the result screen — or `null` if the error is not one.
+ *
+ * ## Why this exists
+ *
+ * A vend the provider could not complete (or a product with no provider mapped) is answered by the
+ * bill routes with `409 { refunded: true, message }`: the wallet is already reversed, so nothing was
+ * charged. `api.post` throws that as an `ApiError`, and without this the screens dropped it into
+ * their generic error branch — `setStep('form'); setError(message)` — which paints the message on
+ * the FORM, behind the PIN keypad the customer is still looking at. Reported exactly that way: "I
+ * only saw it after I left the PIN screen." Routing it here puts it on the SAME clean result screen
+ * a success uses, so the customer sees the answer where they are.
+ *
+ * Narrow by construction: only a `409` carrying `refunded: true`. A wrong PIN (also a 4xx) is left
+ * to `describePinOutcome`, and a transport failure to `isIndeterminateOutcome` — this must run after
+ * the first and before the second.
+ *
+ * The server's own sentence is preferred when present (it distinguishes "we cannot process airtime
+ * just yet" from "your bank declined"), falling back to the generic refunded copy.
+ */
+export function describeRefundedError(err: unknown, what: string): PurchaseOutcome | null {
+  const e = err as { status?: unknown; data?: Record<string, unknown> } | null;
+  if (!e || e.status !== 409) return null;
+  const data = e.data ?? {};
+  if (data.refunded !== true) return null;
+  const serverMessage =
+    typeof data.message === "string" && data.message.trim() ? data.message.trim() : null;
+  const outcome = refundedOutcome(what);
+  return serverMessage ? { ...outcome, body: serverMessage } : outcome;
+}

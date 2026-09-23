@@ -35,6 +35,7 @@ import { UnconfirmedDebit } from '@/components/UnconfirmedDebit';
 import { PurchaseResult } from '@/components/PurchaseResult';
 import {
   describePurchaseOutcome,
+  describeRefundedError,
   shouldCelebrate,
   type PurchaseOutcome,
   type PurchaseResponse,
@@ -354,6 +355,21 @@ function DataPlansScreen() {
       if (isIndeterminateOutcome(err)) {
         setStep('form');
         setUnconfirmed(true);
+        return;
+      }
+      /*
+       * A refunded bill (409 { refunded: true }) — show it on the clean result screen, not as a
+       * form error behind the PIN keypad. After the indeterminate check, before the PIN one.
+       */
+      const refunded = describeRefundedError(
+        err,
+        chosenPlan
+          ? `${chosenPlan.size} · ${chosenPlan.validity} for ${phoneNumber.trim()}`
+          : `Data for ${phoneNumber.trim()}`,
+      );
+      if (refunded) {
+        setReceiptTx(null);
+        setOutcome(refunded);
         return;
       }
       const outcome = describePinOutcome(err);

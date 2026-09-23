@@ -12,9 +12,39 @@
  * assertions below are about the CLAIM, not the layout.
  */
 import { describe, it, expect } from 'vitest';
-import { describePurchaseOutcome, shouldCelebrate } from '../purchaseOutcome';
+import { describePurchaseOutcome, describeRefundedError, shouldCelebrate } from '../purchaseOutcome';
 
 const WHAT = '₦200 Glo airtime';
+
+describe('a refunded bill error becomes a clean result, not a form error', () => {
+  it('turns a 409 { refunded: true } into a not-delivered outcome carrying the server message', () => {
+    const out = describeRefundedError(
+      { status: 409, data: { refunded: true, message: 'We cannot process airtime payments just yet. Nothing has been charged to your wallet.' } },
+      WHAT,
+    );
+    expect(out).not.toBeNull();
+    expect(out!.delivered).toBe(false);
+    expect(out!.body).toContain('Nothing has been charged');
+    // Never celebrated — the money came back, nothing was delivered.
+    expect(shouldCelebrate(out!)).toBe(false);
+  });
+
+  it('falls back to the generic refunded copy when the server sent no message', () => {
+    const out = describeRefundedError({ status: 409, data: { refunded: true } }, WHAT);
+    expect(out).not.toBeNull();
+    expect(out!.body).toMatch(/refunded|returned/i);
+    expect(out!.what).toBe(WHAT);
+  });
+
+  it('is null for a wrong-PIN 4xx, so the PIN keypad still handles it', () => {
+    expect(describeRefundedError({ status: 400, data: { code: 'WRONG_PIN' } }, WHAT)).toBeNull();
+    expect(describeRefundedError({ status: 409, data: {} }, WHAT)).toBeNull();
+  });
+
+  it('is null for a transport error with no status', () => {
+    expect(describeRefundedError(new Error('Network request failed'), WHAT)).toBeNull();
+  });
+});
 
 describe('only a confirmed delivery is reported as done', () => {
   it('celebrates when the provider says delivered', () => {
