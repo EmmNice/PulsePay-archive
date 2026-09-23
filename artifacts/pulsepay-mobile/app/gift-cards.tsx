@@ -99,7 +99,65 @@ export default function GiftCardsScreen() {
           </View>
         )}
 
-        <View style={styles.section}>
+        {/*
+          * ── UNAVAILABLE, AND THE CUSTOMER OWNS NOTHING ───────────────────────
+          *
+          * Hoisted out of the section below and given the whole screen, because in this one case the
+          * screen genuinely IS empty. `styles.empty` carries `flex: 1` + `justifyContent: 'center'`, which
+          * only centres if it is a direct flex child of the scroll content — nested inside the section it
+          * sat in the top third with a large dead gap beneath the button, which reads as a page that
+          * failed to finish loading rather than a considered state. Same shape as the vault's empty state.
+          */}
+        {disabled && active.length === 0 && (
+          <View style={styles.empty}>
+            <View style={[styles.emptyIcon, { backgroundColor: `${colors.primary}18` }]}>
+              <Feather name="award" size={40} color={colors.primary} />
+            </View>
+            <Text style={[styles.emptyTitle, { color: colors.foreground }]}>
+              Gift cards are unavailable right now
+            </Text>
+            <Text style={[styles.emptyBody, { color: colors.mutedForeground }]}>
+              Nothing has been charged. {PULSEGIFTS_NAME} lets you buy a gift card straight from your
+              PulsePay wallet and spend it in store or online. Please check back shortly.
+            </Text>
+            <View style={styles.emptyCta}>
+              <Button
+                title="Try again"
+                size="lg"
+                loading={catalogueQ.isFetching}
+                onPress={() => void catalogueQ.refetch()}
+              />
+            </View>
+          </View>
+        )}
+
+        {/*
+          * ── UNAVAILABLE, BUT THE CUSTOMER OWNS CARDS ─────────────────────────
+          *
+          * A compact note rather than the takeover above. Their cards are the reason they opened the
+          * screen and those still work — a full-screen "unavailable" state would push somebody's own
+          * property off the view to announce that BUYING is off, which is not what they came for.
+          */}
+        {disabled && active.length > 0 && (
+          <View style={[styles.notice, { backgroundColor: colors.card, borderColor: colors.border }]}>
+            <Text style={[styles.noticeTitle, { color: colors.foreground }]}>
+              Buying is unavailable right now
+            </Text>
+            <Text style={[styles.noticeText, { color: colors.mutedForeground }]}>
+              Nothing has been charged. Your gift cards above are unaffected and their codes still work.
+            </Text>
+            <View style={styles.noticeCta}>
+              <Button
+                title="Try again"
+                variant="outline"
+                loading={catalogueQ.isFetching}
+                onPress={() => void catalogueQ.refetch()}
+              />
+            </View>
+          </View>
+        )}
+
+        <View style={disabled ? styles.sectionCollapsed : styles.section}>
           {/*
             * The heading is suppressed when there is nothing to choose from.
             *
@@ -136,45 +194,6 @@ export default function GiftCardsScreen() {
           {catalogueQ.isLoading && (
             <View style={styles.centre}>
               <ActivityIndicator color={colors.primary} />
-            </View>
-          )}
-
-          {disabled && (
-            /*
-             * ── THE UNAVAILABLE STATE ──────────────────────────────────────────
-             *
-             * The catalogue IS this screen, so its failure is stated plainly rather than left as an empty
-             * list. Two things the first version got wrong, both visible the moment it was on a phone:
-             *
-             *   · It said "please try again in a few minutes" and gave no way to try. The only route back
-             *     was to leave the screen and re-enter it, so the instruction described work the customer
-             *     had to do by hand. A button that refetches is the whole fix.
-             *   · It left the rest of the screen blank. A dead end with one grey card tells somebody the
-             *     app is broken rather than that a supplier is briefly unavailable, so it now says what
-             *     PulseGifts is — the screen keeps a purpose while it cannot sell anything.
-             *
-             * The copy still names no provider. The customer's relationship is with PulsePay, and naming a
-             * supplier explains nothing they can act on.
-             */
-            <View style={styles.empty}>
-              <View style={[styles.emptyIcon, { backgroundColor: `${colors.primary}12` }]}>
-                <Feather name="award" size={30} color={colors.primary} />
-              </View>
-              <Text style={[styles.emptyTitle, { color: colors.foreground }]}>
-                Gift cards are unavailable right now
-              </Text>
-              <Text style={[styles.emptyBody, { color: colors.mutedForeground }]}>
-                Nothing has been charged. {PULSEGIFTS_NAME} lets you buy a gift card straight from your
-                PulsePay wallet and spend it in store or online. Please check back shortly.
-              </Text>
-              <View style={styles.emptyCta}>
-                <Button
-                  title="Try again"
-                  size="lg"
-                  loading={catalogueQ.isFetching}
-                  onPress={() => void catalogueQ.refetch()}
-                />
-              </View>
             </View>
           )}
 
@@ -269,6 +288,11 @@ const styles = StyleSheet.create({
   screen: { flex: 1 },
   content: { padding: 20, gap: 22, flexGrow: 1 },
   section: { gap: 12 },
+  /*
+   * No gap and no flex when the catalogue is down: the section is empty in that state, and a gap on an
+   * empty view still contributes spacing — which is what left a visible hole under the notice card.
+   */
+  sectionCollapsed: { gap: 0 },
   sectionLabel: { fontFamily: 'Outfit_600SemiBold', fontSize: 15 },
   search: {
     flexDirection: 'row',
@@ -299,8 +323,15 @@ const styles = StyleSheet.create({
   notice: { padding: 16, borderRadius: 14, borderWidth: StyleSheet.hairlineWidth, gap: 6 },
   noticeTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 15 },
   noticeText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13, lineHeight: 19 },
-  /* Matches the vault's empty state, so an unavailable product looks like the rest of the app. */
-  empty: { alignItems: 'center', gap: 10, paddingHorizontal: 12, paddingTop: 32 },
+  noticeCta: { marginTop: 10, alignSelf: 'flex-start' },
+  /*
+   * Matches the vault's empty state, so an unavailable product looks like the rest of the app.
+   *
+   * `flex: 1` with `justifyContent: 'center'` is what centres it, and it only works because this view is a
+   * direct child of the scroll content — the first version nested it inside a section and it sat in the
+   * top third with dead space below.
+   */
+  empty: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 10, paddingHorizontal: 12 },
   emptyIcon: {
     width: 84,
     height: 84,
