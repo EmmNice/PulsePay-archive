@@ -68,10 +68,19 @@ describe("the server decides which cards are tap-eligible", () => {
 
 describe("the mobile card screen shows manual guidance, gated by both halves", () => {
   it("gates on eligibility AND the control together", () => {
-    expect(CARD_DETAIL).toContain("card?.tapToPayEligible && walletProvisioningQ.data?.enabled === true");
+    expect(CARD_DETAIL).toContain("walletProvisioningOn = tapToPayEligible && walletProvisioningQ.data?.enabled === true");
     expect(CARD_DETAIL).toContain("/api/cards/wallet-provisioning");
     // The section itself is behind the combined gate.
     expect(CARD_DETAIL).toContain("{walletProvisioningOn && (");
+  });
+
+  it("derives eligibility from the card's own currency, not only the server field", () => {
+    /*
+     * Keying only on the server's `tapToPayEligible` meant an app holding a `/api/cards` response
+     * cached from before that field shipped never showed the section. The currency is on every card
+     * object, so the fallback cannot be defeated by a stale cache or an older bundle.
+     */
+    expect(CARD_DETAIL).toContain("isUsd || card?.tapToPayEligible === true");
   });
 
   it("names the right wallet per platform", () => {
