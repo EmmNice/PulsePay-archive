@@ -307,6 +307,40 @@ describe("routing and navigation", () => {
   });
 });
 
+describe("the unavailable state is not a dead end", () => {
+  /*
+   * Both of these shipped wrong and were caught on a real phone rather than by a test, which is why they
+   * are pinned here now.
+   */
+  it("offers a way to actually try again", () => {
+    /*
+     * The first version said "please try again in a few minutes" and gave no control to do it — the only
+     * route back was to leave the screen and re-enter. Copy that instructs a customer to do something must
+     * come with the means to do it.
+     */
+    expect(HUB).toContain("catalogueQ.refetch()");
+    expect(HUB).toMatch(/Try again/);
+  });
+
+  it("does not head the section 'Choose a gift card' when there is nothing to choose", () => {
+    // A heading that contradicts the only thing under it is worse than no heading.
+    expect(HUB).toMatch(/!catalogueUnavailable && \(\s*<h2/);
+  });
+
+  it("says what the product is, so the screen is not blank", () => {
+    // A dead end with one grey card reads as a broken app rather than a supplier being briefly away.
+    const block = HUB.slice(HUB.indexOf("catalogueUnavailable && ("));
+    expect(block).toContain("PULSEGIFTS_NAME");
+    expect(block).toMatch(/straight from your\s*\n?\s*PulsePay wallet/);
+  });
+
+  it("still names no provider and still says nothing was charged", () => {
+    const block = HUB.slice(HUB.indexOf("catalogueUnavailable && ("), HUB.indexOf("products.length === 0"));
+    expect(block).toMatch(/Nothing has been charged/);
+    expect(block).not.toMatch(/sure\s*gifts?/i);
+  });
+});
+
 describe("the provider is never named to a customer", () => {
   it("in any of the three pages", () => {
     for (const [name, src] of [["hub", HUB], ["buy", BUY], ["detail", DETAIL]] as const) {

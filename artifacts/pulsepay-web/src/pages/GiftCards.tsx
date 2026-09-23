@@ -22,6 +22,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Award, ChevronRight, Search, ShoppingBag, X } from "lucide-react";
 
 import { Layout } from "@/components/Layout";
+import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -88,10 +89,17 @@ export default function GiftCards() {
           </section>
         )}
 
-        <section aria-labelledby="gift-cards-shop">
-          <h2 id="gift-cards-shop" className="mb-2 px-1 text-overline text-muted-foreground">
-            {active.length > 0 ? "Buy another" : "Choose a gift card"}
-          </h2>
+        <section aria-labelledby={catalogueUnavailable ? undefined : "gift-cards-shop"}>
+          {/*
+            * The heading is suppressed when there is nothing to choose from. "Choose a gift card" directly
+            * above "Gift cards are unavailable right now" promises an action and withdraws it in the next
+            * line — a heading that contradicts the only thing under it is worse than no heading.
+            */}
+          {!catalogueUnavailable && (
+            <h2 id="gift-cards-shop" className="mb-2 px-1 text-overline text-muted-foreground">
+              {active.length > 0 ? "Buy another" : "Choose a gift card"}
+            </h2>
+          )}
 
           {!catalogueUnavailable && (catalogueQ.data?.products?.length ?? 0) > 8 && (
             <div className="relative mb-3">
@@ -130,15 +138,44 @@ export default function GiftCards() {
 
           {catalogueUnavailable && (
             /*
+             * ── THE UNAVAILABLE STATE ──────────────────────────────────────────
+             *
              * The catalogue IS this section, so its failure is stated rather than left as an empty list.
+             * Two things the first version got wrong, both obvious once it was on a real screen:
+             *
+             *   · It said "try again in a few minutes" and offered no way to try, so the instruction
+             *     described work the customer had to do by hand — leave the page and come back.
+             *   · It left the rest of the view blank, which reads as a broken app rather than a supplier
+             *     being briefly unavailable. It now says what PulseGifts is, so the page keeps a purpose
+             *     while it cannot sell anything.
+             *
              * The copy names no supplier: the customer's relationship is with PulsePay, and naming a
              * vendor explains nothing they can act on.
              */
-            <Card className="space-y-1 p-card" data-testid="text-gift-cards-unavailable">
-              <p className="text-body-strong text-foreground">Gift cards are unavailable right now</p>
-              <p className="text-label text-muted-foreground">
-                Nothing has been charged. Please try again in a few minutes.
+            <Card
+              className="flex flex-col items-center gap-3 px-card py-10 text-center"
+              data-testid="text-gift-cards-unavailable"
+            >
+              <span
+                className="flex h-16 w-16 items-center justify-center rounded-full bg-muted text-muted-foreground"
+                aria-hidden="true"
+              >
+                <Award className="h-7 w-7" />
+              </span>
+              <p className="text-heading text-foreground">Gift cards are unavailable right now</p>
+              <p className="max-w-sm text-body text-muted-foreground">
+                Nothing has been charged. {PULSEGIFTS_NAME} lets you buy a gift card straight from your
+                PulsePay wallet and spend it in store or online. Please check back shortly.
               </p>
+              <Button
+                variant="outline"
+                className="mt-2"
+                disabled={catalogueQ.isFetching}
+                onClick={() => void catalogueQ.refetch()}
+                data-testid="button-retry-catalogue"
+              >
+                {catalogueQ.isFetching ? "Checking…" : "Try again"}
+              </Button>
             </Card>
           )}
 

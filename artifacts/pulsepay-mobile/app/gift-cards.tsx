@@ -26,6 +26,7 @@ import { useColors } from '@/hooks/useColors';
 import { useScreenLayout } from '@/hooks/useScreenLayout';
 import { api, formatNaira } from '@/lib/api';
 import { ScreenHeader } from '@/components/ScreenHeader';
+import { Button } from '@/components/Button';
 import {
   PULSEGIFTS_NAME,
   filterVoucherProducts,
@@ -99,9 +100,18 @@ export default function GiftCardsScreen() {
         )}
 
         <View style={styles.section}>
-          <Text style={[styles.sectionLabel, { color: colors.foreground }]}>
-            {active.length > 0 ? 'Buy another' : 'Choose a gift card'}
-          </Text>
+          {/*
+            * The heading is suppressed when there is nothing to choose from.
+            *
+            * "Choose a gift card" sitting directly above "Gift cards are unavailable right now" promises
+            * an action and then withdraws it in the next line. A heading that contradicts the only thing
+            * under it is worse than no heading.
+            */}
+          {!disabled && (
+            <Text style={[styles.sectionLabel, { color: colors.foreground }]}>
+              {active.length > 0 ? 'Buy another' : 'Choose a gift card'}
+            </Text>
+          )}
 
           {!disabled && (catalogueQ.data?.length ?? 0) > 8 && (
             <View style={[styles.search, { backgroundColor: colors.card, borderColor: colors.border }]}>
@@ -131,17 +141,40 @@ export default function GiftCardsScreen() {
 
           {disabled && (
             /*
-             * The catalogue is the whole screen, so its failure is stated plainly rather than left as
-             * an empty list. The copy does not name a provider — the customer's relationship is with
-             * PulsePay, and naming a supplier explains nothing they can act on.
+             * ── THE UNAVAILABLE STATE ──────────────────────────────────────────
+             *
+             * The catalogue IS this screen, so its failure is stated plainly rather than left as an empty
+             * list. Two things the first version got wrong, both visible the moment it was on a phone:
+             *
+             *   · It said "please try again in a few minutes" and gave no way to try. The only route back
+             *     was to leave the screen and re-enter it, so the instruction described work the customer
+             *     had to do by hand. A button that refetches is the whole fix.
+             *   · It left the rest of the screen blank. A dead end with one grey card tells somebody the
+             *     app is broken rather than that a supplier is briefly unavailable, so it now says what
+             *     PulseGifts is — the screen keeps a purpose while it cannot sell anything.
+             *
+             * The copy still names no provider. The customer's relationship is with PulsePay, and naming a
+             * supplier explains nothing they can act on.
              */
-            <View style={[styles.notice, { backgroundColor: colors.card, borderColor: colors.border }]}>
-              <Text style={[styles.noticeTitle, { color: colors.foreground }]}>
+            <View style={styles.empty}>
+              <View style={[styles.emptyIcon, { backgroundColor: `${colors.primary}12` }]}>
+                <Feather name="award" size={30} color={colors.primary} />
+              </View>
+              <Text style={[styles.emptyTitle, { color: colors.foreground }]}>
                 Gift cards are unavailable right now
               </Text>
-              <Text style={[styles.noticeText, { color: colors.mutedForeground }]}>
-                Nothing has been charged. Please try again in a few minutes.
+              <Text style={[styles.emptyBody, { color: colors.mutedForeground }]}>
+                Nothing has been charged. {PULSEGIFTS_NAME} lets you buy a gift card straight from your
+                PulsePay wallet and spend it in store or online. Please check back shortly.
               </Text>
+              <View style={styles.emptyCta}>
+                <Button
+                  title="Try again"
+                  size="lg"
+                  loading={catalogueQ.isFetching}
+                  onPress={() => void catalogueQ.refetch()}
+                />
+              </View>
             </View>
           )}
 
@@ -266,4 +299,22 @@ const styles = StyleSheet.create({
   notice: { padding: 16, borderRadius: 14, borderWidth: StyleSheet.hairlineWidth, gap: 6 },
   noticeTitle: { fontFamily: 'Outfit_600SemiBold', fontSize: 15 },
   noticeText: { fontFamily: 'PlusJakartaSans_400Regular', fontSize: 13, lineHeight: 19 },
+  /* Matches the vault's empty state, so an unavailable product looks like the rest of the app. */
+  empty: { alignItems: 'center', gap: 10, paddingHorizontal: 12, paddingTop: 32 },
+  emptyIcon: {
+    width: 84,
+    height: 84,
+    borderRadius: 42,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 6,
+  },
+  emptyTitle: { fontFamily: 'Outfit_700Bold', fontSize: 20, letterSpacing: -0.3, textAlign: 'center' },
+  emptyBody: {
+    fontFamily: 'PlusJakartaSans_400Regular',
+    fontSize: 14,
+    lineHeight: 21,
+    textAlign: 'center',
+  },
+  emptyCta: { marginTop: 16, width: '100%' },
 });
