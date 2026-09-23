@@ -516,11 +516,6 @@ function BillingAddressPanel({ line, postalCode }: { line: string; postalCode: s
       </div>
       <CopyableRow label="Address" value={line} testId="billing-address-line" />
       <CopyableRow label="Postal Code (ZIP)" value={postalCode} testId="billing-address-zip" />
-      <p className="text-xs text-muted-foreground">
-        When a website asks for a billing address, use the address above — not your home
-        address. This is the billing address we hold for your dollar cards, and foreign
-        payments are declined when the address does not match.
-      </p>
     </div>
   );
 }

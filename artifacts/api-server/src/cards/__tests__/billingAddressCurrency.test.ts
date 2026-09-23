@@ -128,27 +128,24 @@ describe("no client claims the address belongs to a particular card", () => {
     expect(WEB_CARD_SCREEN).not.toMatch(FALSE_CLAIM);
   });
 
-  it("says whose address it actually is, in both apps, in the same words", () => {
+  it("no longer carries the verbose billing note in either app", () => {
     /*
-     * The same sentence in both clients, checked as one string, because a customer who reads the web
-     * copy and then rings support about the phone copy must be describing the same thing. Two
-     * paraphrases of one fact is how "the billing address is still wrong" gets reported a fourth
-     * time.
-     */
-    const TRUE_CLAIM = "the billing address we hold for your dollar cards";
-    expect(MOBILE_CARD_SCREEN).toContain(TRUE_CLAIM);
-    expect(WEB_CARD_SCREEN).toContain(TRUE_CLAIM);
-  });
-
-  it("scopes the decline warning to foreign payments", () => {
-    /*
-     * "payments are declined when it does not match" was the second falsehood, and the more harmful
-     * one: there is no AVS step in the domestic flow at all, so on a Verve card it described a
-     * mechanism the card never meets. Naira cards no longer receive an address, but the copy is now
-     * also correct on its own terms.
+     * The long explanatory paragraph ("...the billing address we hold for your dollar cards, and
+     * foreign payments are declined when the address does not match") was removed as unnecessary on
+     * the product owner's instruction — the app was carrying too much prose. This does NOT reopen the
+     * bug this file guards: the protection that matters is that a naira card never RECEIVES this
+     * address, and that lives in the reveal route above (`currency === "NGN" ? null`), not in the
+     * note. The address value itself still shows for a dollar card, under a neutral label.
      */
     for (const screen of [MOBILE_CARD_SCREEN, WEB_CARD_SCREEN]) {
-      expect(screen).toMatch(/foreign\s+payments are declined when the address does not match/);
+      expect(screen).not.toMatch(/the billing address we hold for your dollar cards/);
+      expect(screen).not.toMatch(/payments are declined when the address does not match/);
     }
+  });
+
+  it("still labels the web address as the dollar-card programme's, not the customer's", () => {
+    // The one concise attribution kept: the web panel heading. Enough that the address is not
+    // mistaken for the customer's own, without the paragraph of explanation.
+    expect(WEB_CARD_SCREEN).toContain("Billing address for dollar payments");
   });
 });

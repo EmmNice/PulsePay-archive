@@ -263,19 +263,23 @@ function CardDetailScreen() {
   /*
    * Is the "Add to Apple/Google Pay" guidance switched on?
    *
-   * The operational kill-switch, separate from the card's own `tapToPayEligible` (a structural
-   * USD-only fact). Only fetched for an eligible card, and cached for a while — it changes about as
-   * often as any other control. Both must be true before the section renders, so a card that is not
-   * eligible never even asks.
+   * The operational kill-switch, separate from whether the CARD is eligible.
+   *
+   * Fetched for any USD card and cached for a while — it changes about as often as any other
+   * control. Keyed on the card's own currency, NOT on the server's `tapToPayEligible` field: an app
+   * holding a `/api/cards` response cached from before that field shipped would otherwise never ask
+   * for the flag and never show the section. The currency is on every card object and is
+   * unambiguous, so this cannot be defeated by a stale cache or an older bundle.
    */
+  const tapToPayEligible = isUsd || card?.tapToPayEligible === true;
   const walletProvisioningQ = useQuery({
     queryKey: ['cards-wallet-provisioning'],
     queryFn: () => api.get<{ enabled: boolean }>('/api/cards/wallet-provisioning'),
-    enabled: !!card?.tapToPayEligible,
+    enabled: tapToPayEligible,
     staleTime: 5 * 60_000,
     retry: false,
   });
-  const walletProvisioningOn = !!card?.tapToPayEligible && walletProvisioningQ.data?.enabled === true;
+  const walletProvisioningOn = tapToPayEligible && walletProvisioningQ.data?.enabled === true;
   /** iOS adds to Apple Wallet for Apple Pay; Android to Google Wallet for Google Pay. */
   const walletName = Platform.OS === 'ios' ? 'Apple Wallet' : 'Google Wallet';
   const payName = Platform.OS === 'ios' ? 'Apple Pay' : 'Google Pay';
@@ -1524,13 +1528,6 @@ function CardDetailScreen() {
                       <Text style={[styles.revealNote, { color: colors.mutedForeground }]}>
                         No CVV is available for this card. Contact support if you need it for a
                         payment.
-                      </Text>
-                    )}
-                    {reveal.billingAddress && (
-                      <Text style={[styles.revealNote, { color: colors.mutedForeground }]}>
-                        When a website asks for a billing address, use the address above — not your
-                        home address. This is the billing address we hold for your dollar cards, and
-                        foreign payments are declined when the address does not match.
                       </Text>
                     )}
                   </View>
