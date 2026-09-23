@@ -103,6 +103,15 @@ export const CONTROL_GROUPS: ControlGroup[] = [
        */
       { key: "ngn_card_money_movement_enabled", label: "Naira card top-ups and withdrawals", type: "boolean", fallback: false, destructive: true,
         effect: "OFF until naira card funding has been verified end-to-end on the deployed system. The funding path now does reach the card provider, but that has only been proven in the provider's sandbox. Cards stay viewable and can still be frozen." },
+      /*
+       * Ships OFF, and it must stay off until a real USD card has been added to Apple/Google Wallet
+       * on a handset and confirmed to tokenise. The issuer says the USD BINs are tokenisation-ready,
+       * but a provider's verbal "yes" is not a test — turning this on shows customers guidance for
+       * adding the card, and if the card then will not tokenise the guidance leads to a dead end at
+       * the wallet. Turning it off is harmless: it only hides the guidance, it strands nothing.
+       */
+      { key: "wallet_provisioning_enabled", label: "Add to Apple Pay / Google Pay guidance", type: "boolean", fallback: false, destructive: false,
+        effect: "OFF until a real USD card has been confirmed to add to Apple/Google Wallet on a handset. On: eligible USD cards show step-by-step guidance for adding the card to a phone wallet (manual entry — there is no one-tap button). Off: the guidance is hidden. Verve cards never show it." },
       { key: "vault_enabled", label: "Pulse Vault", type: "boolean", fallback: true, destructive: true,
         effect: "Off: no new vaults. Existing vaults still mature and can still be withdrawn — never trap a customer's savings." },
       /*

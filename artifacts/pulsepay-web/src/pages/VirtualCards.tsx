@@ -76,6 +76,13 @@ interface VirtualCard {
    * `=== false`, never truthily: an older server omits the field.
    */
   supportsMerchantTokens?: boolean;
+  /**
+   * Whether this card may be added to Apple Pay / Google Pay. Server-derived in `toSafeCard`:
+   * true only for USD Visa/Mastercard, which the issuer has confirmed are network-tokenised;
+   * NGN Verve is not. Adding a card to a phone wallet is a phone action, so on web this only
+   * drives a pointer to the mobile app — the guidance itself lives in the app.
+   */
+  tapToPayEligible?: boolean;
   onlinePaymentsEnabled?: boolean;
   contactlessEnabled?: boolean;
   spendingLimitUsd?: string | null;
@@ -1279,6 +1286,16 @@ export default function VirtualCards() {
   const canCreate = kycTier >= MIN_CARD_TIER;
 
   const { data: cards = [], isLoading } = useQuery<VirtualCard[]>({ queryKey: ["/api/cards"] });
+
+  /*
+   * Is the "Add to Apple/Google Pay" guidance switched on? The operational kill-switch, separate
+   * from the per-card `tapToPayEligible` fact. On web this only decides whether to POINT the
+   * customer at the phone app — a card is added to a phone wallet on the phone, never here.
+   */
+  const { data: walletProvisioning } = useQuery<{ enabled: boolean }>({
+    queryKey: ["/api/cards/wallet-provisioning"],
+    staleTime: 5 * 60_000,
+  });
   const allCards = Array.isArray(cards) ? cards : [];
 
   /*
@@ -2955,6 +2972,26 @@ export default function VirtualCards() {
               line={revealedCard.billingAddressLine ?? ""}
               postalCode={revealedCard.billingAddress.postalCode}
             />
+          )}
+
+          {/*
+            Tap to pay — a phone action, so web only POINTS at the app.
+
+            The card can go into Apple Pay / Google Pay, but that happens in the phone's wallet app,
+            not in a desktop browser. Rather than a button that cannot work here, this tells the
+            customer where to do it. Same gate as the mobile guide: the card is eligible (USD) AND
+            the wallet_provisioning control is on.
+          */}
+          {card.tapToPayEligible && walletProvisioning?.enabled === true && (
+            <div
+              className="rounded-2xl border border-info/30 bg-info-surface px-4 py-3 flex items-start gap-2.5"
+              data-testid="card-tap-to-pay-note"
+            >
+              <Smartphone className="w-4 h-4 text-info shrink-0 mt-0.5" />
+              <p className="text-sm text-info">
+                Tap to pay: open the PulsePay app on your phone to add this card to Apple Pay or Google Pay.
+              </p>
+            </div>
           )}
 
           {/* Balance + status */}

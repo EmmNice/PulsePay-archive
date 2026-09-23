@@ -49,6 +49,17 @@ export interface BankControlDefaults {
   vouchers_enabled: boolean;
   vault_enabled: boolean;
   wallet_funding_enabled: boolean;
+  /**
+   * Whether the "Add to Apple Pay / Google Pay" guidance is shown on eligible (USD) cards.
+   *
+   * DISABLED by default, and deliberately so. Whether a card actually tokenises into a phone
+   * wallet is a fact about the issuer's BINs and the card networks, not about our code — Swerv
+   * said the USD cards are "contactless ready", but the same integration notes record a Swerv
+   * verbal answer being contradicted by their own API, so this stays a claim to VERIFY. Flip it on
+   * only once a real USD card has been added to Apple/Google Wallet on a handset and confirmed to
+   * tokenise. Off, the client shows nothing; on, eligible cards show the manual-provisioning guide.
+   */
+  wallet_provisioning_enabled: boolean;
   maintenance_mode: boolean;
   maintenance_message: string;
   // Velocity limits
@@ -213,6 +224,8 @@ const DEFAULTS: BankControlDefaults = {
   vouchers_enabled: false,
   vault_enabled: true,
   wallet_funding_enabled: true,
+  // Off until a real USD card is confirmed to tokenise into Apple/Google Wallet on a handset.
+  wallet_provisioning_enabled: false,
   maintenance_mode: false,
   maintenance_message: "PulsePay is under maintenance. Please check back soon.",
   // Velocity limits — CBN-aligned defaults

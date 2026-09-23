@@ -13621,6 +13621,20 @@ export async function registerRoutes(
         currency: card.currency,
         issuedBy: (card as { provider?: string | null }).provider ?? null,
       }),
+      /**
+       * Whether this card is a candidate for "tap to pay" via Apple Pay / Google Pay.
+       *
+       * Derived here, server-side, for the same reason as `issuerHoldsPin` and
+       * `supportsMerchantTokens` — it is one rule and there are two clients, and the alternative is
+       * web and mobile disagreeing about which cards may be added to a phone wallet.
+       *
+       * USD only, on the issuer's own word: Swerv confirmed the USD Visa/Mastercard cards are
+       * contactless-payment ready and the NGN Verve cards are not. This is the STRUCTURAL half of the
+       * answer; whether the guidance is actually SHOWN is additionally gated by the
+       * `wallet_provisioning_enabled` control (see GET /api/cards/wallet-provisioning), which stays
+       * off until a real card is confirmed to tokenise on a handset.
+       */
+      tapToPayEligible: card.currency === "USD",
     };
   }
 
@@ -13688,6 +13702,26 @@ export async function registerRoutes(
       res.json(visible.map(toSafeCard));
     } catch (e: any) {
       internalError(res, e, "Failed to load cards");
+    }
+  });
+
+  /**
+   * GET /api/cards/wallet-provisioning — is the "Add to Apple/Google Pay" guidance switched on?
+   *
+   * The operational kill-switch for the tap-to-pay guidance, kept separate from the per-card
+   * `tapToPayEligible` flag (which is a structural fact — USD only). A client shows the guide only
+   * when BOTH are true: the card is eligible AND this returns enabled. It is a control rather than a
+   * constant because whether the cards actually tokenise into a phone wallet is an issuer/network
+   * fact we have to VERIFY on a handset before promising it — so this stays off until then and can
+   * be turned off instantly if the provider's claim does not hold. No money moves here, so it is a
+   * plain authenticated read.
+   */
+  app.get("/api/cards/wallet-provisioning", isAuthenticated, async (_req: any, res) => {
+    try {
+      res.json({ enabled: await getControlBool("wallet_provisioning_enabled") });
+    } catch (e: any) {
+      // Fail closed: if the flag cannot be read, show no guidance rather than a half-built feature.
+      res.json({ enabled: false });
     }
   });
 
