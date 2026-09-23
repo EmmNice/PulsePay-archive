@@ -270,6 +270,7 @@ import { replayDeferredCardEvents } from "../cards/deferredCardEvents";
 import * as cardLedgerReversal from "../cards/ledgerReversal";
 import { applyTransferFee, previewTransferFee, getPricingTiers, seedDefaultPricingTiers, auditPricingTiers, logPricingTierAudit, MINIMUM_TRANSFER_NGN, PRICING_BRACKETS, minimumFeeForAmountRange } from "../pricing";
 import { computeInboundFee, computeUtilityConvenienceFee, computeKycLookupFee } from "../fees";
+import { postPlatformPair } from "../ledgerPost";
 import { internalError } from "../http-errors";
 import {
   checkAndProcessMilestone,
@@ -1812,6 +1813,74 @@ export async function registerRoutes(
       wallet = await storage.createWallet(userId);
     }
     return wallet;
+  };
+
+  /*
+   * Book the inbound fee on a card funding, identically to the webhook — so the platform's
+   * books know about a card funding no matter which path credited it.
+   *
+   * ## Why this exists
+   *
+   * Three synchronous paths can credit a card funding: the browser callback, `/verify` and
+   * `/charge-saved`. All three deduct the inbound fee from the customer's credit, but only the
+   * WEBHOOK ever recorded that fee — it posted the `cash → income:fees` journal pair and the
+   * `platform_revenue` row. So when one of the three synchronous paths won the credit race (which,
+   * for a browser-completed funding, is the common case), the customer was correctly credited the
+   * NET amount while the fee it was netted against was recorded NOWHERE: a silent revenue leak that
+   * only appears once the inbound fee is switched on. This closes that gap by having whichever path
+   * actually credits also book the fee, exactly once.
+   *
+   * Mirrors `handleInboundWebhook`'s block precisely: same `inbound:fee:<ref>` idempotency key, same
+   * accounts, same `recordRevenue("inbound_fee", ...)` call — so the two cannot drift. Both steps are
+   * best-effort and MUST NOT unwind a committed credit: the money is already in the wallet by the
+   * time this runs, so a failure here is a revenue-reporting problem, logged loudly, never a customer
+   * problem. Guarded on `inboundFee > 0`, so it is a no-op while the fee is disabled.
+   */
+  const recordCardFundingFee = async (opts: {
+    reference: string;
+    grossNgn: number;
+    inboundFee: number;
+    netCredit: number;
+  }): Promise<void> => {
+    const { reference, grossNgn, inboundFee, netCredit } = opts;
+    if (!(inboundFee > 0)) return;
+    try {
+      await postPlatformPair({
+        ref: `inbound:fee:${reference}`,
+        kind: "inbound_fee",
+        debitCode: "cash:psb:float",
+        creditCode: "income:fees",
+        amountMinor: toKobo(inboundFee),
+        sourceTable: "platform_revenue",
+        sourceId: String(reference),
+        metadata: { provider_ref: reference, gross: grossNgn, net: netCredit },
+      });
+    } catch (feeErr: any) {
+      console.error(`[card-funding fee] journal pair FAILED for ref=${reference}: ${feeErr?.message ?? feeErr}`);
+    }
+    try {
+      await storage.recordRevenue(
+        "inbound_fee",
+        inboundFee,
+        reference,
+        `Inbound funding fee on ₦${grossNgn} (net credited ₦${netCredit})`,
+      );
+    } catch (feeErr: any) {
+      console.error(
+        `[card-funding fee] ⛔ Wallet credited but platform_revenue row FAILED for ref=${reference}: ` +
+          `${feeErr?.message ?? feeErr}. gross=₦${grossNgn} fee=₦${inboundFee} net=₦${netCredit}. ` +
+          "The customer is correct; revenue is understated until this is posted.",
+      );
+      await logSecurityEvent("inbound_fee_unrecorded", {
+        severity: "critical",
+        endpoint: "/api/wallet/fund-card",
+        details:
+          `Card funding ref ${reference} credited net ₦${netCredit} (gross ₦${grossNgn}, fee ₦${inboundFee}) ` +
+          `but the platform_revenue row could not be written: ${feeErr?.message ?? feeErr}. ` +
+          "The customer is NOT affected and must not be re-credited. Post the missing inbound_fee " +
+          `revenue row of ₦${inboundFee} against reference ${reference} to bring revenue back in line.`,
+      }).catch(() => {});
+    }
   };
 
   // --- Wallet Routes ---
@@ -15960,7 +16029,26 @@ export async function registerRoutes(
        */
       const ref = (req.query.tx_ref || req.query.reference || req.query.trxref) as string;
       const flwStatus = String(req.query.status ?? "").trim().toLowerCase();
-      if (!ref) return res.redirect("/add-funds?error=missing_reference");
+
+      /*
+       * Where does this browser go home to — a web page, or back into the app?
+       *
+       * The mobile app funds inside an auth session (`WebBrowser.openAuthSessionAsync`) and passed
+       * `?channel=mobile` on the callback URL at /initialize. When it did, the browser must be
+       * redirected to the `pulsepay://` deep link so the OS closes the in-app browser and returns
+       * control to the app, which then refreshes the wallet and navigates the customer home. A web
+       * funding has no such scheme and keeps the existing `/add-funds` redirects.
+       *
+       * The query param is the primary signal (it survives without a verify call, so the
+       * pre-verify branches below can use it); `metadata.channel` from the verified payment is a
+       * fallback in case a provider ever strips the callback query string. The deep link is a fixed
+       * server constant — never anything the client supplied — so there is no open-redirect here.
+       */
+      const channelHint = String(req.query.channel ?? "");
+      let appReturn = channelHint === "mobile";
+      const backToApp = (status: string) => res.redirect(`pulsepay://add-money?status=${status}`);
+
+      if (!ref) return appReturn ? backToApp("error") : res.redirect("/add-funds?error=missing_reference");
 
       /*
        * A customer who cancelled on the hosted page returns with status=cancelled. Say that plainly
@@ -15968,14 +16056,16 @@ export async function registerRoutes(
        * below remains the authority for whether money actually moved — the query param is only a hint.
        */
       if (flwStatus === "cancelled" || flwStatus === "canceled") {
-        return res.redirect("/add-funds?error=payment_cancelled");
+        return appReturn ? backToApp("cancelled") : res.redirect("/add-funds?error=payment_cancelled");
       }
 
       const verified = await PaymentService.verifyCardPayment(ref);
-      if (verified.status !== "success") return res.redirect("/add-funds?error=payment_failed");
+      // Recover the channel from the verified payment if the query hint was lost in transit.
+      appReturn = appReturn || (verified.metadata as any)?.channel === "mobile";
+      if (verified.status !== "success") return appReturn ? backToApp("failed") : res.redirect("/add-funds?error=payment_failed");
 
       const userId = (verified.metadata?.userId ?? (verified.metadata as any)?.userId) as string | undefined;
-      if (!userId) return res.redirect("/add-funds?error=invalid_reference");
+      if (!userId) return appReturn ? backToApp("error") : res.redirect("/add-funds?error=invalid_reference");
 
       const amountNgn = verified.amount;
       const noteTag = creditNoteTag({ kind: "card_credit", provider: "flutterwave", reference: ref });
@@ -15995,13 +16085,16 @@ export async function registerRoutes(
       const netCredit = koboToNumber(subKobo(toKobo(amountNgn), toKobo(inboundFee)));
 
       try {
-        await storage.creditWallet(wallet.id, netCredit, noteTag, "card_funding", {
+        const credited = await storage.creditWallet(wallet.id, netCredit, noteTag, "card_funding", {
           gatewayReference: ref,
           // Grant-aware cap: `balanceCapForWallet` honours an Ultimate customer's uncapped balance,
           // where `balanceCapFor(kycTier)` capped them at the Tier 3 figure. See the same fix on the
           // webhook credit path.
           capLimit: await balanceCapForWallet(db, wallet.id),
         });
+        // Only the path that actually credits reaches here (the others throw the duplicate marker),
+        // so the fee is journalled and banked exactly once regardless of which path won the race.
+        await recordCardFundingFee({ reference: ref, grossNgn: amountNgn, inboundFee, netCredit });
         /*
          * After creditWallet has committed, and not awaited. Gains push, which it
          * never had. Deduped on the gateway reference, which is what makes the credit
@@ -16019,13 +16112,32 @@ export async function registerRoutes(
           data: { url: "/" },
           dedupeKey: `wallet-funded:${ref}`,
         });
+        /*
+         * The funding EMAIL, which this path never sent.
+         *
+         * This is the browser-redirect path, and for a completed hosted payment it is usually the
+         * one that WINS the credit race — so `/verify` (which does email) then short-circuits on the
+         * duplicate marker and sends nothing. The result was a customer who funded by card, got the
+         * money, and received no email at all: the "I didn't receive an email for the funding" a
+         * customer reported. It now emails on its own winning branch, so exactly one email goes out
+         * whichever path credits. Un-awaited and swallowed: the money has landed and a mail failure
+         * must never turn this redirect into an error.
+         */
+        const [u] = await db.select({ email: users.email, firstName: users.firstName }).from(users).where(eq(users.id, userId));
+        if (u?.email) {
+          void sendEmail({
+            to: u.email,
+            subject: `Card Funding of ₦${formatAmount(netCredit)} Successful`,
+            html: billPaidEmailHtml({ firstName: u.firstName || "there", type: "Card Funding", amount: netCredit, description: "Funded via ATM/Debit Card", newBalance: parseFloat(credited.wallet.balance) }),
+          }).catch(() => {});
+        }
       } catch (err: any) {
         if (isDuplicateCreditMarker(err)) {
           // Another path got there first. That is the correct outcome, not an error.
           console.log(`[Flutterwave callback] ${ref} already credited via another path`);
         } else if (err?.message === "CAP_EXCEEDED") {
           console.error(`[Flutterwave callback] ⛔ CAP BREACH ref=${ref} user=${userId} — NOT credited, manual reconciliation required.`);
-          return res.redirect("/add-funds?error=kyc_balance_cap");
+          return appReturn ? backToApp("cap") : res.redirect("/add-funds?error=kyc_balance_cap");
         } else {
           throw err;
         }
@@ -16040,9 +16152,14 @@ export async function registerRoutes(
        * them how much that person had just funded. The client reads the balance from
        * the API, where there is a session behind the answer.
        */
+      if (appReturn) return backToApp("success");
       res.redirect("/add-funds?success=card");
     } catch (e: any) {
       console.error("[Flutterwave callback]", e);
+      // Recomputed from the query param rather than the try-scoped `appReturn`: the deep-link
+      // hint always rides on the callback URL, so a mobile funding still lands back in the app
+      // even when the failure happened before the payment could be verified.
+      if (String(req.query.channel ?? "") === "mobile") return res.redirect("pulsepay://add-money?status=error");
       res.redirect("/add-funds?error=server_error");
     }
   });
@@ -28098,17 +28215,45 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
       if (cardCheck.kobo < 10_000) { res.status(400).json({ message: "Minimum card funding is ₦100" }); return; }
       if (cardCheck.kobo > 100_000_000) { res.status(400).json({ message: "Maximum single card funding is ₦1,000,000" }); return; }
 
-      const reference = `PP-CARD-${Date.now()}-${userId.slice(0, 8)}-${randomBytes(4).toString("hex")}`;
+      /*
+       * `PP-` and no longer `PP-CARD-`. The `-CARD-` segment carried no meaning the credit paths
+       * used — the marker is `card_ref:<reference>` regardless — and it made the customer-visible
+       * reference longer than it needed to be. The ownership fingerprint below no longer counts
+       * from the front (which would put the userId slice in a different position for the two
+       * formats), so BOTH the new `PP-<ts>-<slice>-<rand>` and any still-in-flight legacy
+       * `PP-CARD-<ts>-<slice>-<rand>` reference verify correctly.
+       */
+      const reference = `PP-${Date.now()}-${userId.slice(0, 8)}-${randomBytes(4).toString("hex")}`;
 
       const [u] = await db.select({ email: users.email }).from(users).where(eq(users.id, userId));
       if (!u?.email) { res.status(400).json({ message: "User email not found" }); return; }
+
+      /*
+       * Does this funding want to come back INTO THE APP rather than to a web page?
+       *
+       * The mobile app opens the hosted link in an auth session and asks us to bounce the browser
+       * back to its own `pulsepay://` scheme when payment finishes, which the OS uses as the signal
+       * to auto-close the in-app browser and hand control back to the app. It opts in explicitly
+       * with `channel: "mobile_app"` in the body — NOT merely by being a mobile client — so an older
+       * cached bundle that still expects the web `/add-funds` page is never redirected to a scheme
+       * it will not intercept (which on Android would try to re-launch the app in the browser tab).
+       *
+       * The return target itself is never taken from the client: the callback hardcodes the
+       * `pulsepay://add-money` deep link, so there is no open-redirect surface here. All the client
+       * can do is ask for the app flow or not.
+       */
+      const appReturn = req.body?.channel === "mobile_app";
+      const callbackBase = `${(req.headers["x-forwarded-proto"] as string) || req.protocol || "https"}://${(req.headers["x-forwarded-host"] as string) || req.get("host") || ""}/api/flutterwave/callback`;
 
       const init = await PaymentService.initializeCardPayment({
         email: u.email,
         amountNgn: numAmount,
         reference,
-        callbackUrl: `${(req.headers["x-forwarded-proto"] as string) || req.protocol || "https"}://${(req.headers["x-forwarded-host"] as string) || req.get("host") || ""}/api/flutterwave/callback`,
-        metadata: { userId, fundingType: "card" },
+        // The channel hint rides on our own callback URL, which Flutterwave preserves and appends
+        // its `status`/`tx_ref` to. Also mirrored into `metadata.channel` so the callback can still
+        // recover it from the verified payment if a provider ever drops the query string.
+        callbackUrl: appReturn ? `${callbackBase}?channel=mobile` : callbackBase,
+        metadata: { userId, fundingType: "card", ...(appReturn ? { channel: "mobile" } : {}) },
       });
 
       { res.json({
@@ -28165,7 +28310,9 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
       const userId = getUserId(req);
       const { reference, amount } = req.body;
       if (!reference) { res.status(400).json({ message: "Reference required" }); return; }
-      if (!String(reference).startsWith("PP-CARD-")) { res.status(400).json({ message: "Invalid reference format" }); return; }
+      // `PP-` covers both the current `PP-<ts>-<slice>-<rand>` and any legacy `PP-CARD-...`
+      // reference still in flight when this shipped.
+      if (!String(reference).startsWith("PP-")) { res.status(400).json({ message: "Invalid reference format" }); return; }
 
       /*
        * "Is the card-funding provider callable?", asked of the registry rather than of one vendor.
@@ -28242,12 +28389,18 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
          * wrong is one customer's payment landing in another's wallet.
          *
          * Missing metadata now falls back to the account fingerprint we build into
-         * the reference ourselves at /initialize (`PP-CARD-<ts>-<userId[0..8]>-<rand>`),
+         * the reference ourselves at /initialize (`PP-<ts>-<userId[0..8]>-<rand>`),
          * so the check can never be skipped, and the fallback is recorded because
          * absent metadata means the provider contract has changed.
+         *
+         * The slice is read from the END (`length - 2`), not from a fixed index. Counting from
+         * the front would land on a different segment for `PP-<ts>-<slice>-<rand>` than for a
+         * legacy `PP-CARD-<ts>-<slice>-<rand>`; counting from the end lands on the userId slice
+         * for both, because the reference always ends `...-<slice>-<rand>`.
          */
         const ownerUserId = verified.metadata?.userId as string | undefined;
-        const referenceOwnerTag = String(reference).split("-")[3] ?? "";
+        const referenceParts = String(reference).split("-");
+        const referenceOwnerTag = referenceParts[referenceParts.length - 2] ?? "";
         const ownsReference = ownerUserId
           ? ownerUserId === userId
           : referenceOwnerTag.length > 0 && referenceOwnerTag === userId.slice(0, 8);
@@ -28304,16 +28457,30 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
       // here too, not just on the debit path. Was `balanceCapFor(capUser?.kycTier)`.
       const capLimit = await balanceCapForWallet(db, wallet.id);
 
+      /*
+       * Net the inbound fee, in integer kobo, exactly as the browser callback and the webhook do.
+       *
+       * This route used to credit the GROSS `creditAmount` while the other two credited net — so the
+       * balance a customer ended up with depended on which of the three paths happened to win the
+       * idempotency race for their funding. They now all credit the same net figure. `computeInboundFee`
+       * returns 0 while the fee is disabled, so this is a no-op today and a consistency guarantee once
+       * it is switched on.
+       */
+      const inboundFee = await computeInboundFee(creditAmount);
+      const netCredit = koboToNumber(subKobo(toKobo(creditAmount), toKobo(inboundFee)));
+
       let result: { transaction?: { id: number }; wallet: { balance: string } };
       try {
         const credited = await storage.creditWallet(
           wallet.id,
-          creditAmount,
+          netCredit,
           noteTag,
           "card_funding",
           { gatewayReference: String(reference), capLimit },
         );
         result = { transaction: credited.transaction, wallet: credited.wallet };
+        // Book the fee once, on the path that actually credited. See recordCardFundingFee.
+        await recordCardFundingFee({ reference: String(reference), grossNgn: creditAmount, inboundFee, netCredit });
       } catch (err: any) {
         if (isDuplicateCreditMarker(err)) {
           { res.status(409).json({ message: "This payment has already been credited." }); return; }
@@ -28376,7 +28543,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
       void notifyUser({
         userId,
         title: "Wallet funded",
-        body: `₦${creditAmount.toLocaleString("en-NG")} has been credited to your wallet by card payment.`,
+        body: `₦${netCredit.toLocaleString("en-NG")} has been credited to your wallet by card payment.`,
         type: "success",
         category: "MONEY",
         iconType: "wallet",
@@ -28385,17 +28552,17 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
         dedupeKey: `wallet-funded:${reference}`,
       });
 
-      // Email notification
+      // Email notification — on the net amount actually credited, matching the callback and webhook.
       const [u] = await db.select({ email: users.email, firstName: users.firstName }).from(users).where(eq(users.id, userId));
       if (u?.email) {
         sendEmail({
           to: u.email,
-          subject: `Card Funding of ₦${formatAmount(creditAmount)} Successful`,
-          html: billPaidEmailHtml({ firstName: u.firstName || "there", type: "Card Funding", amount: creditAmount, description: "Funded via ATM/Debit Card", newBalance: parseFloat(result.wallet.balance) }),
+          subject: `Card Funding of ₦${formatAmount(netCredit)} Successful`,
+          html: billPaidEmailHtml({ firstName: u.firstName || "there", type: "Card Funding", amount: netCredit, description: "Funded via ATM/Debit Card", newBalance: parseFloat(result.wallet.balance) }),
         }).catch(() => {});
       }
 
-      res.json({ success: true, amount: creditAmount, newBalance: result.wallet.balance, transactionId: result.transaction?.id, cardSaved });
+      res.json({ success: true, amount: netCredit, newBalance: result.wallet.balance, transactionId: result.transaction?.id, cardSaved });
     } catch (e: any) { { internalError(res, e); return; } }
   });
 
@@ -28418,7 +28585,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
    * ## Why the credit reuses the marker discipline
    *
    * Same `creditNoteTag` + unique index as every other inbound path, so a retried request
-   * cannot credit twice. The reference keeps the `PP-CARD-` prefix and the ownership
+   * cannot credit twice. The reference keeps the `PP-` prefix and the ownership
    * fingerprint so it is indistinguishable from a hosted-link funding downstream.
    */
   app.post(
@@ -28462,7 +28629,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
         const [u] = await db.select({ email: users.email, firstName: users.firstName }).from(users).where(eq(users.id, userId));
         if (!u?.email) { res.status(400).json({ message: "User email not found" }); return; }
 
-        const reference = `PP-CARD-${Date.now()}-${userId.slice(0, 8)}-${randomBytes(4).toString("hex")}`;
+        const reference = `PP-${Date.now()}-${userId.slice(0, 8)}-${randomBytes(4).toString("hex")}`;
 
         let charge: Awaited<ReturnType<typeof flutterwave.chargeSavedCard>>;
         try {
@@ -28526,16 +28693,23 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
         // Grant-aware, via the shared helper. Was `balanceCapFor(capUser?.kycTier)`.
         const capLimit = await balanceCapForWallet(db, wallet.id);
 
+        // Net the inbound fee in kobo, like the callback and webhook — so a one-tap funding credits
+        // the same amount as the hosted-link and browser-redirect paths. No-op while the fee is off.
+        const inboundFee = await computeInboundFee(creditAmount);
+        const netCredit = koboToNumber(subKobo(toKobo(creditAmount), toKobo(inboundFee)));
+
         let credited: { transaction?: { id: number }; wallet: { balance: string } };
         try {
           const done = await storage.creditWallet(
             wallet.id,
-            creditAmount,
+            netCredit,
             noteTag,
             "card_funding",
             { gatewayReference: String(reference), capLimit },
           );
           credited = { transaction: done.transaction, wallet: done.wallet };
+          // Book the fee once, on the path that actually credited. See recordCardFundingFee.
+          await recordCardFundingFee({ reference: String(reference), grossNgn: creditAmount, inboundFee, netCredit });
         } catch (err: any) {
           if (isDuplicateCreditMarker(err)) {
             { res.status(409).json({ message: "This payment has already been credited." }); return; }
@@ -28565,7 +28739,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
         void notifyUser({
           userId,
           title: "Wallet funded",
-          body: `₦${creditAmount.toLocaleString("en-NG")} has been credited to your wallet by the card ending ${saved.last4 ?? "••••"}.`,
+          body: `₦${netCredit.toLocaleString("en-NG")} has been credited to your wallet by the card ending ${saved.last4 ?? "••••"}.`,
           type: "success",
           category: "MONEY",
           iconType: "wallet",
@@ -28577,14 +28751,14 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
         if (u.email) {
           sendEmail({
             to: u.email,
-            subject: `Card Funding of ₦${formatAmount(creditAmount)} Successful`,
-            html: billPaidEmailHtml({ firstName: u.firstName || "there", type: "Card Funding", amount: creditAmount, description: `Funded with your saved card ending ${saved.last4 ?? "••••"}`, newBalance: parseFloat(credited.wallet.balance) }),
+            subject: `Card Funding of ₦${formatAmount(netCredit)} Successful`,
+            html: billPaidEmailHtml({ firstName: u.firstName || "there", type: "Card Funding", amount: netCredit, description: `Funded with your saved card ending ${saved.last4 ?? "••••"}`, newBalance: parseFloat(credited.wallet.balance) }),
           }).catch(() => {});
         }
 
         res.json({
           success: true,
-          amount: creditAmount,
+          amount: netCredit,
           newBalance: credited.wallet.balance,
           transactionId: credited.transaction?.id,
         });
