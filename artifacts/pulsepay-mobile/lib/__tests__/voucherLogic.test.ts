@@ -301,6 +301,37 @@ describe('search covers what a customer would actually type', () => {
   });
 });
 
+describe('the unavailable state is not a dead end', () => {
+  /*
+   * Both of these shipped wrong and were caught by looking at a real phone rather than by a test — the
+   * screen was a single grey card on an otherwise empty black screen, under a heading offering a choice
+   * that was not available. Pinned here now.
+   */
+  const hub = read('app/gift-cards.tsx');
+
+  it('offers a control that actually retries', () => {
+    // "Please try again in a few minutes" with nothing to press describes work the customer must do by hand.
+    expect(hub).toContain('catalogueQ.refetch()');
+    expect(hub).toContain("title=\"Try again\"");
+  });
+
+  it('suppresses the "Choose a gift card" heading when there is nothing to choose', () => {
+    expect(hub).toMatch(/\{!disabled && \(\s*<Text style=\{\[styles\.sectionLabel/);
+  });
+
+  it('says what the product is rather than leaving the screen blank', () => {
+    const block = hub.slice(hub.indexOf('{disabled && ('));
+    expect(block).toContain('PULSEGIFTS_NAME');
+    expect(block).toMatch(/PulsePay wallet/);
+  });
+
+  it('still says nothing was charged, and still names no provider', () => {
+    const block = hub.slice(hub.indexOf('{disabled && ('), hub.indexOf('products.length === 0'));
+    expect(block).toMatch(/Nothing has been charged/);
+    expect(block).not.toMatch(/sure\s*gifts?/i);
+  });
+});
+
 describe('the screens keep the rules the server relies on', () => {
   const buy = read('app/gift-card-buy.tsx');
   const detail = read('app/gift-card-detail.tsx');
