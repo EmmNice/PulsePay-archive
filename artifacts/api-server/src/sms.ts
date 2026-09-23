@@ -117,6 +117,16 @@ export function smsOtp(code: string, expiry = "5 mins"): string {
   return `Your PulsePay verification code is: ${code}. Valid for ${expiry}. Do not share this code with anyone.`;
 }
 
+/**
+ * The code a customer types into Apple Pay / Google Pay to add their card.
+ *
+ * White-label: names the destination wallet, never how the code reached us. Do-not-share, because
+ * it authorises adding the card to a phone wallet.
+ */
+export function smsCardActivation(code: string): string {
+  return `PulsePay: ${code} is your code to add your card to Apple Pay or Google Pay. Do not share this code with anyone.`;
+}
+
 export function smsDebitAlert(amount: string, recipient: string, balance: string): string {
   return `PulsePay Debit: ${amount} sent to ${recipient}. Bal: ${balance}. Not you? Call 0800-PULSE.`;
 }

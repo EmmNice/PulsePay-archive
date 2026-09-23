@@ -1561,7 +1561,7 @@ function CardDetailScreen() {
                       <View style={{ flex: 1, minWidth: 0 }}>
                         <Text style={{ color: colors.foreground, fontSize: 15, fontWeight: '600' }}>Add to {payName}</Text>
                         <Text style={{ color: colors.mutedForeground, fontSize: 13, marginTop: 2 }}>
-                          Add this card to {walletName} to tap and pay in stores.
+                          Add this card to {walletName} to pay in stores and apps.
                         </Text>
                       </View>
                     </View>
@@ -1580,10 +1580,10 @@ function CardDetailScreen() {
                     {showWalletSteps && (
                       <View style={{ gap: 10, marginTop: 4 }}>
                         {[
-                          `Open the ${walletName} app on this phone and tap the + button to add a card.`,
-                          'Choose Debit or Credit Card, then enter your card number, expiry and CVV. Tap View Card Details above to see and copy them.',
-                          'If it asks for a billing ZIP or postal code, use the one shown in your card details above.',
-                          'When asked to verify the card, enter the code sent to your registered email.',
+                          `Open ${walletName} and tap + to add a card.`,
+                          'Enter your card details. Tap “View Card Details” above to copy them.',
+                          'If asked for a billing ZIP, use the one in your card details.',
+                          'Enter the verification code we send you by SMS or email.',
                         ].map((stepText, i) => (
                           <View key={i} style={{ flexDirection: 'row', gap: 10 }}>
                             <View style={{ width: 22, height: 22, borderRadius: 11, alignItems: 'center', justifyContent: 'center', backgroundColor: `${colors.primary}1F`, marginTop: 1 }}>
@@ -1593,7 +1593,7 @@ function CardDetailScreen() {
                           </View>
                         ))}
                         <Text style={[styles.revealNote, { color: colors.mutedForeground }]}>
-                          Your card details are shown only after you confirm your PIN, and are never stored on this phone.
+                          Your card details are shown only after you enter your PIN.
                         </Text>
                       </View>
                     )}

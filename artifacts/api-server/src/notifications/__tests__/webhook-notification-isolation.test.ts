@@ -205,8 +205,15 @@ describe("every notification trigger is fire-and-forget", () => {
     const inRoutes = ROUTE_LINES.filter((l) => l.includes("void notifyUser({")).length;
     expect(inRoutes).toBe(4);
 
+    /*
+     * 1 → 2 when the contactless-activation delivery was added. `card.contactless.activation`
+     * now delivers the wallet-provisioning code to the card owner, and `deliverCardActivationCode`
+     * fires an in-app nudge (no code in it — the row is durable) alongside the SMS and email that
+     * carry the code. It is `void`-ed, sits outside any `db.transaction`, and cannot fail the
+     * webhook — the census confirming exactly that is why the number is allowed to move.
+     */
     const inCardWebhook = LINES.filter((l) => l.includes("void notifyUser({")).length;
-    expect(inCardWebhook).toBe(1);
+    expect(inCardWebhook).toBe(2);
   });
 
   it("never awaits notifyUser on a money path", () => {

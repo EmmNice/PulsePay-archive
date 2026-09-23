@@ -1216,13 +1216,18 @@ describe("processSwervEvent is directly drivable", () => {
     expect(outcome.status).toBe("ignored");
   });
 
-  it("never stores the contactless code even when driven directly", async () => {
+  it("never leaks the contactless code in its outcome, even when driven directly", async () => {
+    /*
+     * The code is now DELIVERED to the card owner (by SMS and email) rather than dropped — but it
+     * is still never stored, logged, or echoed back. Driven with no customer_id there is nobody to
+     * deliver to, so the outcome is `ignored`; either way the code must never appear in the result.
+     */
     const outcome = await processSwervEvent("card.contactless.activation", {
       event: "card.contactless.activation",
       data: { activation_code: "999999" },
     });
     expect(outcome.status).toBe("ignored");
-    expect(outcome.note).toContain("not stored");
+    expect(JSON.stringify(outcome)).not.toContain("999999");
   });
 });
 
