@@ -367,6 +367,8 @@ export async function chargeSavedCard(input: {
   email: string;
   amountNgn: number;
   txRef: string;
+  /** The customer's own name, so the provider's receipt greets them and not the merchant. */
+  customerName?: string;
   /** Forwarded to the provider and echoed back on verify — carries the beneficiary. */
   metadata?: Record<string, unknown>;
 }): Promise<CardChargeStatus> {
@@ -376,6 +378,9 @@ export async function chargeSavedCard(input: {
     // Flutterwave expects a number here; the caller has already validated the bounds.
     amount: input.amountNgn,
     email: input.email,
+    // Greets the payer by name on the provider's own receipt. Omitted when we have no name rather
+    // than sent blank, so the provider falls back to its own default rather than an empty greeting.
+    ...(input.customerName ? { fullname: input.customerName } : {}),
     tx_ref: input.txRef,
     ...(input.metadata ? { meta: input.metadata } : {}),
   });

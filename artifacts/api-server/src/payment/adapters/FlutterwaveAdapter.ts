@@ -71,6 +71,7 @@ export class FlutterwaveAdapter implements IPaymentProvider {
     amountNgn: number;
     reference: string;
     callbackUrl: string;
+    customerName?: string;
     metadata?: Record<string, unknown>;
   }): Promise<CardPaymentInitDTO> {
     if (!flw.flutterwaveEnabled) {
@@ -94,6 +95,8 @@ export class FlutterwaveAdapter implements IPaymentProvider {
         txRef: params.reference,
         amountNgn: params.amountNgn,
         email: params.email,
+        // So the provider's own receipt reads "Hello <customer>" and not the merchant name.
+        customerName: params.customerName,
         redirectUrl: params.callbackUrl,
         meta: params.metadata,
       });

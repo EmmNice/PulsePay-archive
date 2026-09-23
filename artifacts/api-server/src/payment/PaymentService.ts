@@ -372,6 +372,7 @@ export const PaymentService = Object.freeze({
     amountNgn: number;
     reference: string;
     callbackUrl: string;
+    customerName?: string;
     metadata?: Record<string, unknown>;
   }): Promise<CardPaymentInitDTO> {
     const provider = cardFundingProvider();

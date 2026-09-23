@@ -28225,8 +28225,13 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
        */
       const reference = `PP-${Date.now()}-${userId.slice(0, 8)}-${randomBytes(4).toString("hex")}`;
 
-      const [u] = await db.select({ email: users.email }).from(users).where(eq(users.id, userId));
+      const [u] = await db.select({ email: users.email, firstName: users.firstName, lastName: users.lastName }).from(users).where(eq(users.id, userId));
       if (!u?.email) { res.status(400).json({ message: "User email not found" }); return; }
+
+      // The customer's own name, so the provider's hosted receipt greets THEM and not the merchant —
+      // the "Hello PulsePay" a customer reported. Undefined (not blank) when we have no name on file,
+      // so the provider falls back to its own default rather than an empty greeting.
+      const customerName = [u.firstName, u.lastName].filter(Boolean).join(" ").trim() || undefined;
 
       /*
        * Does this funding want to come back INTO THE APP rather than to a web page?
@@ -28249,6 +28254,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
         email: u.email,
         amountNgn: numAmount,
         reference,
+        customerName,
         // The channel hint rides on our own callback URL, which Flutterwave preserves and appends
         // its `status`/`tx_ref` to. Also mirrored into `metadata.channel` so the callback can still
         // recover it from the verified payment if a provider ever drops the query string.
@@ -28626,8 +28632,11 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
           }); return; }
         }
 
-        const [u] = await db.select({ email: users.email, firstName: users.firstName }).from(users).where(eq(users.id, userId));
+        const [u] = await db.select({ email: users.email, firstName: users.firstName, lastName: users.lastName }).from(users).where(eq(users.id, userId));
         if (!u?.email) { res.status(400).json({ message: "User email not found" }); return; }
+
+        // Greets the payer by name on the provider's own receipt, same as the hosted-link path.
+        const customerName = [u.firstName, u.lastName].filter(Boolean).join(" ").trim() || undefined;
 
         const reference = `PP-${Date.now()}-${userId.slice(0, 8)}-${randomBytes(4).toString("hex")}`;
 
@@ -28638,6 +28647,7 @@ const SECURITY_EVENT_TOTAL_CAP = 10_000;
             email: u.email,
             amountNgn: numAmount,
             txRef: reference,
+            customerName,
             metadata: { userId, fundingType: "card", savedCardId: cardId },
           });
         } catch (e: any) {
