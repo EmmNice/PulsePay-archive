@@ -16,6 +16,7 @@ import { Feather } from '@expo/vector-icons';
 import { useColors } from '@/hooks/useColors';
 import { useAccountNumber } from '@/hooks/useAccountNumber';
 import { api } from '@/lib/api';
+import { toUserMessage } from '@/lib/errors';
 import { Button } from '@/components/Button';
 import { useScreenInstance } from '@/hooks/useScreenInstance';
 import {
@@ -200,10 +201,17 @@ function AddMoneyScreen() {
       if (res.authorizationUrl) {
         const WebBrowser = await import('expo-web-browser');
         await WebBrowser.openBrowserAsync(res.authorizationUrl);
-        // verify after browser closes
+        /*
+         * Verify runs the moment the browser closes, which is often BEFORE the payment has settled —
+         * so a non-success answer here is expected and is NOT an error to show. It is swallowed on
+         * purpose: the webhook and the reconciliation sweep are the authority that credits the wallet.
+         * Either way the balance may have changed, so refresh rather than leaving the customer to pull.
+         */
         try {
           await api.post('/api/wallet/fund-card/verify', { reference: res.reference });
         } catch {}
+        void queryClient.invalidateQueries({ queryKey: ['wallet'] });
+        void queryClient.invalidateQueries({ queryKey: ['transactions'] });
       }
     } catch (err: any) {
       /*
@@ -216,7 +224,13 @@ function AddMoneyScreen() {
         void queryClient.invalidateQueries({ queryKey: FUNDING_CARDS_KEY });
         setSelectedCardId(null);
       }
-      setCardError(err?.message || 'Failed to initialize card payment');
+      /*
+       * Through the sanitiser, never `err.message` raw. That raw path is what put "Request failed
+       * (502)" in front of a customer — `toUserMessage` maps a transport/status string to calm,
+       * context-appropriate copy ("bill" = payment) and only ever passes through a message the server
+       * actually meant for a customer.
+       */
+      setCardError(toUserMessage(err, 'bill'));
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
     } finally {
       setCardLoading(false);

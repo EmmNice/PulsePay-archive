@@ -1,11 +1,23 @@
 /**
  * Card Funding Error Differentiation
  *
- * The catch block in POST /api/wallet/fund-card/initialize must differentiate:
- *   (a) Flutterwave not configured (FLW_SECRET_KEY missing) -> 503 PROVIDER_NOT_CONFIGURED
- *   (b) Provider rejected the request (4xx) -> 502 PROVIDER_REJECTED
- *   (c) Network error reaching Flutterwave -> 503 PROVIDER_NETWORK_ERROR
- *   (d) Unknown error -> generic 503
+ * The catch block in POST /api/wallet/fund-card/initialize differentiates the CAUSE for support
+ * (via a stable `code`) while showing the customer copy that is always neutral, retryable, and
+ * free of any provider name or raw upstream string:
+ *   (a) not configured        -> 503 PROVIDER_NOT_CONFIGURED
+ *   (b) provider rejected 4xx  -> 503 PROVIDER_REJECTED
+ *   (c) network error          -> 503 PROVIDER_NETWORK_ERROR
+ *   (d) unknown                -> 503 CARD_FUNDING_UNAVAILABLE
+ *
+ * ## Why this file changed
+ *
+ * It previously asserted branch (b) returned **502** with the message
+ * `Flutterwave rejected the request: <raw upstream string>`. A customer reported seeing exactly
+ * that — "REQUEST FAILED 502" — and it was wrong on three counts: a 502 reads as "the app is
+ * broken", the raw upstream string means nothing to a customer, and naming the fulfilment provider
+ * in customer copy breaks the vendor-name rule. Every branch is now a calm 503 with vendor-free
+ * copy; the cause lives in the log and the `code`. The two guard tests at the end pin that no branch
+ * can regress to a 502 and no customer message can name the provider.
  *
  * These tests validate the FlutterwaveError classification logic and the
  * FlutterwaveAdapter publicKey propagation independently of the HTTP layer.
@@ -74,25 +86,25 @@ describe("route catch block error mapping logic", () => {
 
     if (flwErr) {
       if (flwErr.httpStatus === 503 && /not configured/i.test(flwErr.message)) {
-        return { status: 503, body: { message: "Flutterwave is not configured", code: "PROVIDER_NOT_CONFIGURED" } };
+        return { status: 503, body: { code: "PROVIDER_NOT_CONFIGURED", message: "Card funding is temporarily unavailable. Please try again shortly, or fund by bank transfer." } };
       }
       if (flwErr.httpStatus === 0) {
-        return { status: 503, body: { message: "Could not reach the payment provider. Please try again.", code: "PROVIDER_NETWORK_ERROR" } };
+        return { status: 503, body: { code: "PROVIDER_NETWORK_ERROR", message: "We couldn't start that payment. Please check your connection and try again." } };
       }
       if (flwErr.httpStatus >= 400 && flwErr.httpStatus < 500) {
-        return { status: 502, body: { message: `Flutterwave rejected the request: ${flwErr.message}`, code: "PROVIDER_REJECTED" } };
+        return { status: 503, body: { code: "PROVIDER_REJECTED", message: "We couldn't start that payment just now. Please try again in a moment." } };
       }
     }
 
-    return { status: 503, body: { message: "Card funding is temporarily unavailable. Please try again shortly." } };
+    return { status: 503, body: { code: "CARD_FUNDING_UNAVAILABLE", message: "Card funding is temporarily unavailable. Please try again shortly." } };
   }
 
-  it("returns PROVIDER_NOT_CONFIGURED for a raw FlutterwaveError with 503 + not configured", () => {
+  it("returns PROVIDER_NOT_CONFIGURED as a neutral 503, not a provisioning message", () => {
     const err = new FlutterwaveError("Flutterwave is not configured (FLW_SECRET_KEY missing)", 503);
     const result = classifyForResponse(err);
     expect(result.status).toBe(503);
     expect(result.body.code).toBe("PROVIDER_NOT_CONFIGURED");
-    expect(result.body.message).toBe("Flutterwave is not configured");
+    expect(result.body.message).not.toMatch(/not configured/i);
   });
 
   it("returns PROVIDER_NETWORK_ERROR for httpStatus 0", () => {
@@ -100,28 +112,28 @@ describe("route catch block error mapping logic", () => {
     const result = classifyForResponse(err);
     expect(result.status).toBe(503);
     expect(result.body.code).toBe("PROVIDER_NETWORK_ERROR");
-    expect(result.body.message).toBe("Could not reach the payment provider. Please try again.");
   });
 
-  it("returns PROVIDER_REJECTED for httpStatus 4xx", () => {
+  it("maps a 4xx provider rejection to a calm 503 — NOT a 502, and NOT the raw upstream string", () => {
     const err = new FlutterwaveError("Invalid amount", 422);
     const result = classifyForResponse(err);
-    expect(result.status).toBe(502);
+    expect(result.status).toBe(503);
     expect(result.body.code).toBe("PROVIDER_REJECTED");
-    expect(result.body.message).toContain("Flutterwave rejected the request:");
-    expect(result.body.message).toContain("Invalid amount");
+    // The raw upstream string must not reach the customer.
+    expect(result.body.message).not.toContain("Invalid amount");
+    expect(result.body.message).not.toMatch(/rejected the request/i);
   });
 
-  it("returns PROVIDER_REJECTED when FlutterwaveError is wrapped as originalError (via classifyProviderError)", () => {
+  it("keeps the neutral 503 when the 4xx FlutterwaveError is wrapped by classifyProviderError", () => {
     const flwErr = new FlutterwaveError("Customer email is required", 400, {});
     const wrapped = classifyProviderError("flutterwave", flwErr, "initializeCardPayment");
     const result = classifyForResponse(wrapped);
-    expect(result.status).toBe(502);
+    expect(result.status).toBe(503);
     expect(result.body.code).toBe("PROVIDER_REJECTED");
-    expect(result.body.message).toContain("Customer email is required");
+    expect(result.body.message).not.toContain("Customer email is required");
   });
 
-  it("returns PROVIDER_NETWORK_ERROR when network FlutterwaveError is wrapped", () => {
+  it("returns PROVIDER_NETWORK_ERROR when a network FlutterwaveError is wrapped", () => {
     const flwErr = new FlutterwaveError("Flutterwave request failed (POST /v3/payments): ECONNREFUSED", 0, new Error("ECONNREFUSED"));
     const wrapped = classifyProviderError("flutterwave", flwErr, "initializeCardPayment");
     const result = classifyForResponse(wrapped);
@@ -133,15 +145,46 @@ describe("route catch block error mapping logic", () => {
     const err = new Error("Something unexpected");
     const result = classifyForResponse(err);
     expect(result.status).toBe(503);
-    expect(result.body.message).toBe("Card funding is temporarily unavailable. Please try again shortly.");
-    expect(result.body.code).toBeUndefined();
+    expect(result.body.code).toBe("CARD_FUNDING_UNAVAILABLE");
   });
 
-  it("returns generic 503 for FlutterwaveError with 5xx (not 'not configured')", () => {
+  it("returns generic 503 for a FlutterwaveError 5xx (not 'not configured')", () => {
     const err = new FlutterwaveError("Internal server error at Flutterwave", 500);
     const result = classifyForResponse(err);
     expect(result.status).toBe(503);
-    expect(result.body.message).toBe("Card funding is temporarily unavailable. Please try again shortly.");
+  });
+
+  /*
+   * The two properties the customer report was about, asserted over EVERY branch rather than
+   * example-by-example: nothing here may return a 502, and no customer-facing message may name the
+   * provider or leak a raw upstream string.
+   */
+  it("never returns a 502 from any card-funding-init error branch", () => {
+    const cases = [
+      new FlutterwaveError("Flutterwave is not configured", 503),
+      new FlutterwaveError("boom", 0),
+      new FlutterwaveError("Invalid amount", 422),
+      new FlutterwaveError("nope", 400),
+      new FlutterwaveError("upstream 500", 500),
+      new Error("unknown"),
+    ];
+    for (const e of cases) {
+      expect(classifyForResponse(e).status, `${(e as any).message}`).not.toBe(502);
+      expect(classifyForResponse(e).status).toBe(503);
+    }
+  });
+
+  it("never names the provider in customer-facing copy", () => {
+    const cases = [
+      new FlutterwaveError("Flutterwave is not configured", 503),
+      new FlutterwaveError("Flutterwave request failed: fetch failed", 0),
+      new FlutterwaveError("Flutterwave rejected: invalid amount", 422),
+      new FlutterwaveError("Flutterwave 500", 500),
+      new Error("Flutterwave blew up"),
+    ];
+    for (const e of cases) {
+      expect(classifyForResponse(e).body.message, `${(e as any).message}`).not.toMatch(/flutterwave/i);
+    }
   });
 });
 
