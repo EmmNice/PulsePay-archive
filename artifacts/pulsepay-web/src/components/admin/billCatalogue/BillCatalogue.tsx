@@ -687,8 +687,10 @@ function BillerLevelMapping({
             onChange={(e) => setProvider(e.target.value)}
             className="ml-2 rounded-md border border-border bg-background px-2 py-1 text-xs text-admin-content-foreground"
           >
+            {/* The active bill chain: 9PSB primary, Flutterwave fallback. VTpass was decommissioned
+                (its float retired), so it is no longer offered for new mappings — existing VTpass
+                mappings still display, and reconciliation of past VTpass vends is unaffected. */}
             <option value="psb">psb</option>
-            <option value="vtpass">vtpass</option>
             <option value="flutterwave">flutterwave</option>
           </select>
         </label>
@@ -830,15 +832,15 @@ function ProductPanel({
       <h3 className="text-sm font-semibold text-admin-content-foreground">{biller.displayName} packages</h3>
       <p className="mb-3 text-xs text-admin-muted-foreground">
         {products.length === 0
-          ? "Nothing here yet. Add a package below, give it a price, and link it to 9PSB and VTpass — then customers can buy it."
+          ? "Nothing here yet. Add a package below, give it a price, and link it to 9PSB and Flutterwave — then customers can buy it."
           : "These are the packages you sell. You set what the customer pays; each provider's own price is shown beneath it. A package with no price is not on sale."}
       </p>
 
       {/*
         WHERE these provider prices came from.
-        Sandbox catalogues can be years stale — VTpass's sandbox still prices DStv Compact at ₦7,900 —
-        so an operator setting a customer price against them has to know the figures are not today's.
-        Saying nothing is how a sandbox number becomes a live price.
+        Sandbox catalogues can be years stale — a provider's sandbox can price DStv Compact at a
+        figure nothing like production — so an operator setting a customer price against them has to
+        know the figures are not today's. Saying nothing is how a sandbox number becomes a live price.
       */}
       {providerEnvironment === "sandbox" && (
         <p className="mb-3 rounded-lg border border-warning/40 bg-warning/5 p-2 text-xs text-admin-content-foreground">
@@ -955,9 +957,9 @@ function ProductPanel({
                         )}
 
                         {/* Both providers are needed: one to sell it, one to cover the first. */}
-                        {p.providerIdentities.length > 0 && !p.mappedProviders.includes("vtpass") && (
+                        {p.providerIdentities.length > 0 && !p.mappedProviders.includes("flutterwave") && (
                           <p className="text-caption text-warning">
-                            No VTpass backup — if 9PSB cannot sell it, the purchase fails.
+                            No Flutterwave backup — if 9PSB cannot sell it, the purchase fails.
                           </p>
                         )}
                         {p.providerIdentities.length > 0 && !p.mappedProviders.includes("psb") && (
