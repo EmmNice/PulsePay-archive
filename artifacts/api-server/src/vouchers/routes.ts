@@ -27,7 +27,8 @@ import { enforceFraudControls } from "../fraud/middleware";
 import { bindMoneyInFlight, fingerprintOf, idempotent } from "../idempotency";
 import { assertKycEncryptionConfigured } from "../piiCrypto";
 import { storage } from "../storage";
-import { createOrder, isSuregiftsTimeout, suregiftsOrderReference } from "../suregifts";
+import { createOrder, isSuregiftsTimeout, suregiftsOrderReference, voucherStatus } from "../suregifts";
+import { notifyUser } from "../notifications/notifyUser";
 import { PULSEGIFTS_NAME, PULSEGIFTS_NOTE_PREFIX } from "./brand";
 import { resolveVoucherPurchase, sellableVoucherProducts, VOUCHER_CURRENCY } from "./catalogue";
 import { applyVoucherVerdict, markVoucherTxProcessing } from "./settle";
@@ -36,6 +37,7 @@ import {
   createPendingVoucherOrder,
   getVoucherOrder,
   listVoucherOrders,
+  recordVoucherBalance,
   recordVoucherReveal,
   VoucherTableMissingError,
   voucherSecretsFor,
@@ -465,6 +467,119 @@ export function registerVoucherRoutes(app: Express, deps: VoucherRouteDeps): voi
          */
         console.error(`[Vouchers] reveal failed for voucher ${req.params?.id}: ${String(err?.message ?? err)}`);
         res.status(500).json({ message: "Could not show that code. Please contact support." });
+      }
+    },
+  );
+
+  // ── Live balance ────────────────────────────────────────────────────────────
+
+  /**
+   * POST /api/vouchers/:id/refresh-balance — fetch the CURRENT remaining balance from the provider.
+   *
+   * A gift card is spent at a merchant till PulsePay has no part in, so the only source of truth for
+   * how much is left is the provider — a balance computed locally would drift the moment a redemption
+   * we never saw goes through (see the `balance` column's docblock). This asks the provider on demand,
+   * when the customer opens the card, and stores the answer, so "remaining balance" is current the
+   * moment they look rather than a snapshot frozen at purchase time.
+   *
+   * When the balance has DROPPED since we last saw it — the "you used your gift card" event — the
+   * customer gets a notification confirming the new figure. It is deduped on the id AND the balance,
+   * so opening the card repeatedly at the same balance notifies once while a genuine new spend
+   * notifies again; and it never fires on the first-ever reading or on an increase.
+   *
+   * ## Why it degrades to the last-known figure instead of erroring
+   *
+   * The provider being unreachable, timing out, or the product being disabled must NOT stop a
+   * customer seeing a card they already own — the same asymmetry `vouchers_enabled` follows, where
+   * listing and revealing a bought voucher are never gated. So a failed provider call returns the
+   * stored row with `refreshed: false`, and the screen renders the last balance it knew.
+   *
+   * POST, not GET: it triggers a third-party call and a write, and must never sit in a cache. Behind
+   * `financialLimiter` for the same reason the reveal route is — an endpoint that reaches a provider
+   * must not be pollable. No PIN: this reveals no credential, only a number the owner may already see.
+   */
+  app.post(
+    "/api/vouchers/:id/refresh-balance",
+    isAuthenticated,
+    checkSuspension,
+    financialLimiter,
+    async (req: any, res: any) => {
+      try {
+        const userId = getUserId(req);
+        const id = Number.parseInt(String(req.params.id), 10);
+        if (!Number.isFinite(id)) {
+          res.status(400).json({ message: "Invalid gift card id." });
+          return;
+        }
+
+        const current = await getVoucherOrder(userId, id);
+        if (!current) {
+          res.status(404).json({ message: "Gift card not found." });
+          return;
+        }
+
+        // Only an issued card carries a code to check a balance against. A pending or failed order is
+        // returned unchanged so the detail screen still renders it.
+        if ((current as { status?: string }).status !== "issued") {
+          res.json({ voucher: current, refreshed: false });
+          return;
+        }
+
+        const secrets = await voucherSecretsFor(userId, id);
+        if (!secrets?.code) {
+          res.json({ voucher: current, refreshed: false });
+          return;
+        }
+
+        let live: Awaited<ReturnType<typeof voucherStatus>> | null = null;
+        try {
+          live = await voucherStatus(secrets.code);
+        } catch (err: any) {
+          // Provider unreachable or disabled — show the last-known balance, never a broken screen.
+          console.error(`[Vouchers] balance refresh failed for voucher ${id}: ${String(err?.message ?? err)}`);
+        }
+
+        if (!live || typeof live.value !== "number" || !Number.isFinite(live.value) || live.value < 0) {
+          res.json({ voucher: current, refreshed: false });
+          return;
+        }
+
+        const newBalance = live.value;
+        const previousRaw = (current as { balance?: unknown }).balance;
+        const previousBalance =
+          previousRaw != null && previousRaw !== "" ? Number.parseFloat(String(previousRaw)) : null;
+
+        await recordVoucherBalance({ orderId: id, balance: newBalance });
+
+        /*
+         * Notify only on a DROP — money spent — and never on a first reading or an increase. Vouchers
+         * are NGN (`VOUCHER_CURRENCY`), so the ₦ figure is right. Deduped on id + the new balance so a
+         * customer refreshing the same card twice is told once, while a fresh spend is a fresh event.
+         */
+        if (previousBalance != null && Number.isFinite(previousBalance) && newBalance < previousBalance) {
+          const brand = String((current as { productName?: unknown }).productName ?? "Gift card");
+          const spent = previousBalance - newBalance;
+          void notifyUser({
+            userId,
+            title: newBalance <= 0 ? `${brand} gift card fully used` : `${brand} gift card updated`,
+            body:
+              newBalance <= 0
+                ? `Your ${brand} gift card has now been fully spent.`
+                : `₦${spent.toLocaleString("en-NG")} spent — your ${brand} gift card now has ₦${newBalance.toLocaleString("en-NG")} left.`,
+            type: "info",
+            category: "MONEY",
+            iconType: "gift",
+            channelId: "transactions",
+            data: { url: `/gift-card-detail?id=${id}` },
+            dedupeKey: `voucher-balance:${id}:${newBalance.toFixed(2)}`,
+          });
+        }
+
+        const refreshed = await getVoucherOrder(userId, id);
+        res.json({ voucher: refreshed ?? current, refreshed: true });
+      } catch (err: any) {
+        console.error(`[Vouchers] balance refresh error for voucher ${req.params?.id}: ${String(err?.message ?? err)}`);
+        res.status(500).json({ message: "Could not refresh that gift card balance." });
       }
     },
   );
