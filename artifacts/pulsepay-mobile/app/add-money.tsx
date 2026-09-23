@@ -194,13 +194,33 @@ function AddMoneyScreen() {
         return;
       }
 
+      /*
+       * `channel: 'mobile_app'` opts this funding into the deep-link return.
+       *
+       * The server keys the callback's redirect target off it: with the flag, a completed payment
+       * bounces the browser to `pulsepay://add-money` instead of the web `/add-funds` page, which is
+       * the signal the auth session below waits for to auto-close. Sending it explicitly (rather than
+       * letting the server infer "mobile" from the client header) means an older cached bundle that
+       * still opens a plain browser is never redirected to a scheme it would not intercept.
+       */
       const res = await api.post<{ authorizationUrl?: string; reference: string }>(
         '/api/wallet/fund-card/initialize',
-        { amount: amt }
+        { amount: amt, channel: 'mobile_app' }
       );
       if (res.authorizationUrl) {
         const WebBrowser = await import('expo-web-browser');
-        await WebBrowser.openBrowserAsync(res.authorizationUrl);
+        /*
+         * An AUTH SESSION, not a plain browser — so the tab closes itself.
+         *
+         * `openAuthSessionAsync(url, returnUrl)` watches for a redirect to `returnUrl` and dismisses
+         * the in-app browser the instant it sees one, handing control straight back here. The server
+         * redirects a finished payment to exactly this `pulsepay://add-money` deep link, so the
+         * customer no longer lands on a web page and has to close it by hand — which is what left them
+         * staring at the funding form after paying. If they close the tab themselves instead, this
+         * still resolves (as a cancel) and the same wallet refresh + home navigation runs.
+         */
+        const RETURN_URL = 'pulsepay://add-money';
+        await WebBrowser.openAuthSessionAsync(res.authorizationUrl, RETURN_URL);
         /*
          * Verify runs the moment the browser closes, which is often BEFORE the payment has settled —
          * so a non-success answer here is expected and is NOT an error to show. It is swallowed on
@@ -212,6 +232,14 @@ function AddMoneyScreen() {
         } catch {}
         void queryClient.invalidateQueries({ queryKey: ['wallet'] });
         void queryClient.invalidateQueries({ queryKey: ['transactions'] });
+        void queryClient.invalidateQueries({ queryKey: FUNDING_CARDS_KEY });
+        /*
+         * Home, not this screen. The customer came here to top up; once the browser has closed the
+         * job is done, and leaving them on the amount form reads as "nothing happened". `router.replace`
+         * (not push) so Back does not return them to a stale funding form.
+         */
+        setCardAmount('');
+        router.replace('/(tabs)');
       }
     } catch (err: any) {
       /*
