@@ -295,6 +295,15 @@ export interface Card {
    * older server omits the field, and the previous behaviour is the safer default there.
    */
   supportsMerchantTokens?: boolean;
+  /**
+   * Whether this card may be added to Apple Pay / Google Pay ("tap to pay").
+   *
+   * Server-derived in `toSafeCard`: true only for USD Visa/Mastercard, which the issuer has
+   * confirmed are network-tokenised for both wallets; NGN Verve is not supported. Read as a truthy
+   * check, and note it is only HALF the gate — the guidance is shown only when this is true AND the
+   * `wallet_provisioning_enabled` control is on (GET /api/cards/wallet-provisioning).
+   */
+  tapToPayEligible?: boolean;
   onlinePaymentsEnabled?: boolean;
   contactlessEnabled?: boolean;
   spendingLimitUsd?: number | string | null;

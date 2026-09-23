@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   BackHandler,
+  Platform,
   ScrollView,
   StyleSheet,
   Switch,
@@ -212,6 +213,9 @@ function CardDetailScreen() {
   // Card controls
   const [limitInput, setLimitInput] = useState('');
 
+  /** Whether the "Add to {wallet}" steps are expanded. Purely presentational, so plain local state. */
+  const [showWalletSteps, setShowWalletSteps] = useState(false);
+
   const cardsQ = useQuery({
     queryKey: ['cards'],
     queryFn: () => api.get<Card[]>('/api/cards'),
@@ -255,6 +259,26 @@ function CardDetailScreen() {
     enabled: (mode === 'fund' || mode === 'fund-pin') && isUsd,
     staleTime: 0,
   });
+
+  /*
+   * Is the "Add to Apple/Google Pay" guidance switched on?
+   *
+   * The operational kill-switch, separate from the card's own `tapToPayEligible` (a structural
+   * USD-only fact). Only fetched for an eligible card, and cached for a while — it changes about as
+   * often as any other control. Both must be true before the section renders, so a card that is not
+   * eligible never even asks.
+   */
+  const walletProvisioningQ = useQuery({
+    queryKey: ['cards-wallet-provisioning'],
+    queryFn: () => api.get<{ enabled: boolean }>('/api/cards/wallet-provisioning'),
+    enabled: !!card?.tapToPayEligible,
+    staleTime: 5 * 60_000,
+    retry: false,
+  });
+  const walletProvisioningOn = !!card?.tapToPayEligible && walletProvisioningQ.data?.enabled === true;
+  /** iOS adds to Apple Wallet for Apple Pay; Android to Google Wallet for Google Pay. */
+  const walletName = Platform.OS === 'ios' ? 'Apple Wallet' : 'Google Wallet';
+  const payName = Platform.OS === 'ios' ? 'Apple Pay' : 'Google Pay';
 
   const fundNgn = parseFloat(fundAmount);
   const fundPreview = useMemo(() => computeFundPreview(fxQ.data, fundNgn), [fxQ.data, fundNgn]);
@@ -1508,6 +1532,70 @@ function CardDetailScreen() {
                         home address. This is the billing address we hold for your dollar cards, and
                         foreign payments are declined when the address does not match.
                       </Text>
+                    )}
+                  </View>
+                )}
+
+                {/*
+                  ── Add to Apple Pay / Google Pay ──────────────────────────────────
+                  MANUAL provisioning, deliberately. The issuer exposes no in-app provisioning
+                  payload (no VTS/MDES OPC endpoint), so there is no one-tap "Add to Wallet" button to
+                  build — this GUIDES the customer through adding the card by hand and points them at
+                  the reveal above for the details they need to type.
+
+                  Shown only when `walletProvisioningOn`, which folds in both halves of the gate: the
+                  card is USD (the only network-tokenised, wallet-eligible product per the issuer) AND
+                  the `wallet_provisioning_enabled` control is on. The control stays off until a real
+                  card is confirmed to tokenise on a handset, so this renders for nobody until then.
+
+                  The verification step names EMAIL on purpose: the activation OTP is delivered to the
+                  customer's registered email (the issuer's fallback), because PulsePay does not
+                  forward it — the contactless-activation code is never stored, logged or forwarded.
+                */}
+                {walletProvisioningOn && (
+                  <View style={[styles.revealCard, { backgroundColor: colors.card, borderColor: colors.border, borderRadius: 16 }]}>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+                      <View style={{ width: 34, height: 34, borderRadius: 10, alignItems: 'center', justifyContent: 'center', backgroundColor: `${colors.primary}1F` }}>
+                        <Feather name="smartphone" size={17} color={colors.primary} />
+                      </View>
+                      <View style={{ flex: 1, minWidth: 0 }}>
+                        <Text style={{ color: colors.foreground, fontSize: 15, fontWeight: '600' }}>Add to {payName}</Text>
+                        <Text style={{ color: colors.mutedForeground, fontSize: 13, marginTop: 2 }}>
+                          Add this card to {walletName} to tap and pay in stores.
+                        </Text>
+                      </View>
+                    </View>
+
+                    <TouchableOpacity
+                      style={[styles.revealToggle, { marginTop: 12 }]}
+                      onPress={() => setShowWalletSteps((v) => !v)}
+                      accessibilityRole="button"
+                    >
+                      <Feather name={showWalletSteps ? 'chevron-up' : 'chevron-down'} size={16} color={colors.primary} />
+                      <Text style={[styles.revealToggleText, { color: colors.primary }]}>
+                        {showWalletSteps ? 'Hide steps' : `How to add it to ${walletName}`}
+                      </Text>
+                    </TouchableOpacity>
+
+                    {showWalletSteps && (
+                      <View style={{ gap: 10, marginTop: 4 }}>
+                        {[
+                          `Open the ${walletName} app on this phone and tap the + button to add a card.`,
+                          'Choose Debit or Credit Card, then enter your card number, expiry and CVV. Tap View Card Details above to see and copy them.',
+                          'If it asks for a billing ZIP or postal code, use the one shown in your card details above.',
+                          'When asked to verify the card, enter the code sent to your registered email.',
+                        ].map((stepText, i) => (
+                          <View key={i} style={{ flexDirection: 'row', gap: 10 }}>
+                            <View style={{ width: 22, height: 22, borderRadius: 11, alignItems: 'center', justifyContent: 'center', backgroundColor: `${colors.primary}1F`, marginTop: 1 }}>
+                              <Text style={{ color: colors.primary, fontSize: 12, fontWeight: '700' }}>{i + 1}</Text>
+                            </View>
+                            <Text style={{ flex: 1, color: colors.foreground, fontSize: 13, lineHeight: 19 }}>{stepText}</Text>
+                          </View>
+                        ))}
+                        <Text style={[styles.revealNote, { color: colors.mutedForeground }]}>
+                          Your card details are shown only after you confirm your PIN, and are never stored on this phone.
+                        </Text>
+                      </View>
                     )}
                   </View>
                 )}
