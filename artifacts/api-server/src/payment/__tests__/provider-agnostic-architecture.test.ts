@@ -78,11 +78,11 @@ describe("capability configuration", () => {
      */
     expect(providersFor("bank_credit")).toEqual(["psb"]);
     /*
-     * Three deep since VTpass was contracted as the airtime/data fallback. Order is the whole
-     * configuration: VTpass is ahead of Flutterwave, and because it answers `unconfigured` for
-     * electricity and cable, those two fall straight through to Flutterwave exactly as before.
+     * 9PSB VAS primary, Flutterwave fallback. VTpass was dropped from the default chain to retire
+     * its float account; it stays a recognised provider name (so `PROVIDER_BILLS=psb,vtpass,
+     * flutterwave` restores it), but no traffic — and no float — reaches it by default.
      */
-    expect(providersFor("bills")).toEqual(["psb", "vtpass", "flutterwave"]);
+    expect(providersFor("bills")).toEqual(["psb", "flutterwave"]);
     expect(providersFor("card_funding")).toEqual(["flutterwave"]);
     expect(providersFor("disbursement")).toEqual(["psb"]);
     expect(providersFor("card_issuing_usd")).toEqual(["swerv"]);
