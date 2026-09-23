@@ -136,24 +136,24 @@ export default function GiftCards() {
             </Card>
           )}
 
-          {catalogueUnavailable && (
-            /*
-             * ── THE UNAVAILABLE STATE ──────────────────────────────────────────
-             *
-             * The catalogue IS this section, so its failure is stated rather than left as an empty list.
-             * Two things the first version got wrong, both obvious once it was on a real screen:
-             *
-             *   · It said "try again in a few minutes" and offered no way to try, so the instruction
-             *     described work the customer had to do by hand — leave the page and come back.
-             *   · It left the rest of the view blank, which reads as a broken app rather than a supplier
-             *     being briefly unavailable. It now says what PulseGifts is, so the page keeps a purpose
-             *     while it cannot sell anything.
-             *
-             * The copy names no supplier: the customer's relationship is with PulsePay, and naming a
-             * vendor explains nothing they can act on.
-             */
+          {/*
+            * ── UNAVAILABLE, AND THE CUSTOMER OWNS NOTHING ─────────────────────
+            *
+            * The full state, because in this one case the page genuinely IS empty. Two things the first
+            * version got wrong, both obvious once it was on a real screen:
+            *
+            *   · It said "try again in a few minutes" and offered no way to try, so the instruction
+            *     described work the customer had to do by hand — leave the page and come back.
+            *   · It left the rest of the view blank, which reads as a broken app rather than a supplier
+            *     being briefly unavailable. It now says what PulseGifts is, so the page keeps a purpose
+            *     while it cannot sell anything.
+            *
+            * The copy names no supplier: the customer's relationship is with PulsePay, and naming a vendor
+            * explains nothing they can act on.
+            */}
+          {catalogueUnavailable && active.length === 0 && (
             <Card
-              className="flex flex-col items-center gap-3 px-card py-10 text-center"
+              className="flex flex-col items-center gap-3 px-card py-12 text-center"
               data-testid="text-gift-cards-unavailable"
             >
               <span
@@ -169,6 +169,32 @@ export default function GiftCards() {
               </p>
               <Button
                 variant="outline"
+                className="mt-2"
+                disabled={catalogueQ.isFetching}
+                onClick={() => void catalogueQ.refetch()}
+                data-testid="button-retry-catalogue"
+              >
+                {catalogueQ.isFetching ? "Checking…" : "Try again"}
+              </Button>
+            </Card>
+          )}
+
+          {/*
+            * ── UNAVAILABLE, BUT THE CUSTOMER OWNS CARDS ───────────────────────
+            *
+            * A compact note rather than the block above. Their cards are why they opened the page and those
+            * still work; a full-height "unavailable" panel would push somebody's own property down the view
+            * to announce that BUYING is off, which is not what they came for.
+            */}
+          {catalogueUnavailable && active.length > 0 && (
+            <Card className="space-y-1 px-card py-4" data-testid="text-gift-cards-buying-unavailable">
+              <p className="text-body-strong text-foreground">Buying is unavailable right now</p>
+              <p className="text-label text-muted-foreground">
+                Nothing has been charged. Your gift cards above are unaffected and their codes still work.
+              </p>
+              <Button
+                variant="outline"
+                size="sm"
                 className="mt-2"
                 disabled={catalogueQ.isFetching}
                 onClick={() => void catalogueQ.refetch()}

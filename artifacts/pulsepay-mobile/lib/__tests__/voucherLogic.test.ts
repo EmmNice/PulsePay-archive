@@ -320,15 +320,40 @@ describe('the unavailable state is not a dead end', () => {
   });
 
   it('says what the product is rather than leaving the screen blank', () => {
-    const block = hub.slice(hub.indexOf('{disabled && ('));
+    const block = hub.slice(hub.indexOf('{disabled && active.length === 0 && ('));
     expect(block).toContain('PULSEGIFTS_NAME');
     expect(block).toMatch(/PulsePay wallet/);
   });
 
   it('still says nothing was charged, and still names no provider', () => {
-    const block = hub.slice(hub.indexOf('{disabled && ('), hub.indexOf('products.length === 0'));
+    const block = hub.slice(
+      hub.indexOf('{disabled && active.length === 0 && ('),
+      hub.indexOf('products.length === 0'),
+    );
     expect(block).toMatch(/Nothing has been charged/);
     expect(block).not.toMatch(/sure\s*gifts?/i);
+  });
+
+  it('centres the empty state as a direct child of the scroll content', () => {
+    /*
+     * `flex: 1` + `justifyContent: 'center'` only centres when the view is a direct flex child of the
+     * scroll content. The first version nested it inside a section, so it sat in the top third with a
+     * large dead gap beneath the button — which reads as a page that failed to finish loading rather than
+     * a state somebody designed.
+     */
+    expect(hub).toMatch(/empty: \{ flex: 1, alignItems: 'center', justifyContent: 'center'/);
+  });
+
+  it('does not take the whole screen over when the customer already owns cards', () => {
+    /*
+     * Their cards are why they opened the screen and those still work. A full-screen takeover would push
+     * somebody's own property out of view to announce that BUYING is off.
+     */
+    expect(hub).toContain('disabled && active.length === 0');
+    expect(hub).toContain('disabled && active.length > 0');
+    const compact = hub.slice(hub.indexOf('{disabled && active.length > 0 && ('));
+    expect(compact).toContain('Buying is unavailable right now');
+    expect(compact).toMatch(/codes still work/);
   });
 });
 

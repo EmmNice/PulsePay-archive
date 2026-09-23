@@ -329,15 +329,37 @@ describe("the unavailable state is not a dead end", () => {
 
   it("says what the product is, so the screen is not blank", () => {
     // A dead end with one grey card reads as a broken app rather than a supplier being briefly away.
-    const block = HUB.slice(HUB.indexOf("catalogueUnavailable && ("));
+    const block = HUB.slice(HUB.indexOf("catalogueUnavailable && active.length === 0"));
     expect(block).toContain("PULSEGIFTS_NAME");
     expect(block).toMatch(/straight from your\s*\n?\s*PulsePay wallet/);
   });
 
   it("still names no provider and still says nothing was charged", () => {
-    const block = HUB.slice(HUB.indexOf("catalogueUnavailable && ("), HUB.indexOf("products.length === 0"));
+    const block = HUB.slice(
+      HUB.indexOf("catalogueUnavailable && active.length === 0"),
+      HUB.indexOf("products.length === 0"),
+    );
     expect(block).toMatch(/Nothing has been charged/);
     expect(block).not.toMatch(/sure\s*gifts?/i);
+  });
+
+  it("does not take the whole page over when the customer already owns cards", () => {
+    /*
+     * Two distinct states, not one. Somebody's own gift cards are why they opened the page and those still
+     * work — a full-height "unavailable" panel would push their property down the view in order to
+     * announce that BUYING is off, which is not what they came for.
+     */
+    expect(HUB).toContain("catalogueUnavailable && active.length === 0");
+    expect(HUB).toContain("catalogueUnavailable && active.length > 0");
+
+    const compact = HUB.slice(HUB.indexOf("catalogueUnavailable && active.length > 0"));
+    expect(compact).toContain("Buying is unavailable right now");
+    // And it must reassure them about what they hold, since that is the thing at stake.
+    expect(compact).toMatch(/codes still work/);
+  });
+
+  it("offers the retry in both states", () => {
+    expect(HUB.match(/catalogueQ\.refetch\(\)/g) ?? []).toHaveLength(2);
   });
 });
 
