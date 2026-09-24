@@ -92,6 +92,23 @@ export class FlutterwaveError extends Error {
   }
 }
 
+/**
+ * Is a failed Flutterwave call INDETERMINATE — i.e. we cannot know whether a vend happened?
+ *
+ * The distinction decides whether a bill may be refunded. Flutterwave answering with a structured
+ * error (a 4xx like "Please enable IP Whitelisting", or "Transaction not found") means it RECEIVED
+ * and REJECTED the request — no vend occurred, so it is a DEFINITIVE failure and the wallet is safe
+ * to refund. Only a transport failure (`httpStatus === 0`) or a 5xx — where Flutterwave might have
+ * processed the request before erroring — is indeterminate and must be left pending for requery.
+ *
+ * A non-Flutterwave error (an unexpected shape) is treated as indeterminate: never refund on a
+ * signal we do not understand.
+ */
+export function isIndeterminateFlwError(err: unknown): boolean {
+  if (!(err instanceof FlutterwaveError)) return true;
+  return err.httpStatus === 0 || err.httpStatus >= 500;
+}
+
 async function flwRequest<T = any>(
   method: "GET" | "POST" | "PUT" | "DELETE",
   path: string,
@@ -584,7 +601,25 @@ export async function vendBill(p: FlwVendParams): Promise<FlwVendResult> {
  * Per Flutterwave's guide, a prepaid meter token arrives in the `extra` field.
  */
 export async function getBillStatus(reference: string): Promise<FlwVendResult> {
-  const env = await flwRequest<any>("GET", `/v3/bills/${encodeURIComponent(reference)}`);
+  let env: any;
+  try {
+    env = await flwRequest<any>("GET", `/v3/bills/${encodeURIComponent(reference)}`);
+  } catch (err) {
+    /*
+     * A DEFINITIVE error on the requery — most importantly "Transaction not found" (a 4xx) — means
+     * Flutterwave has no record of this vend. It never happened, so it is FAILED and safe to refund,
+     * rather than a throw the reconciler swallows and leaves pending for ever. An INDETERMINATE
+     * error (network/5xx) is re-thrown so the bill stays pending and is requeried again.
+     */
+    if (!isIndeterminateFlwError(err)) {
+      return {
+        status: "FAILED",
+        rawStatus: err instanceof FlutterwaveError ? err.message : "error",
+        raw: err instanceof FlutterwaveError ? err.raw : null,
+      };
+    }
+    throw err;
+  }
   const d = env?.data ?? {};
   return {
     status: normalizeBillStatus(d?.status ?? env?.status),
