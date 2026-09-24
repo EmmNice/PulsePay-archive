@@ -25,41 +25,14 @@ const PROVIDERS = [
   { id: "Startimes", label: "Startimes", color: "#9B1B1B", bg: "#FDEAEA" },
 ];
 
-/*
- * The plan list is FETCHED, not declared here.
- *
- * A `CABLE_PLANS` map used to sit at this spot, and mobile had its own copy that disagreed
- * about nearly every price — DSTV Compact ₦12,500 here versus ₦9,000 there, Premium ₦29,500
- * versus ₦24,500, Startimes Classic ₦4,500 versus ₦2,250. Nothing validated either against
- * the provider, so at least one client was quoting a wrong price for every package.
- *
- * Prices now come from 9PSB via `GET /api/bills/catalogue`, and the purchase route prices the
- * debit from the same catalogue. There is deliberately no fallback list — a committed price
- * list is exactly what was wrong. See api-server/src/billerCatalogue.ts.
- */
 interface CataloguePackage {
   itemId: string;
-  /** Stable slug. This is what goes on the wire as `planName`. */
   planName: string;
-  /** The provider's name verbatim, price included: "DStv Yanga - N6,000". */
   label: string;
-  /**
-   * What to SHOW: the label with its redundant trailing price removed, "DStv Yanga".
-   * Computed by the server (`packageDisplayName` in billerCatalogue.ts) so this client and
-   * mobile read identically. Optional — a catalogue cached before the field existed lacks it.
-   */
   displayName?: string;
   amount: number;
 }
 
-/**
- * The name to put in front of a customer.
- *
- * 9PSB puts the price inside the name, so rendering `label` printed the figure twice: once in
- * "DStv Yanga - N6,000" and again in the ₦6,000 beside it. Mirrors mobile's `packageName` in
- * hooks/useBillerCatalogue.ts; both fall back through `displayName → label → planName` so an
- * older cached catalogue still reads well.
- */
 function packageName(pkg: Pick<CataloguePackage, "displayName" | "label" | "planName">): string {
   return pkg.displayName?.trim() || pkg.label?.trim() || pkg.planName;
 }
@@ -68,15 +41,6 @@ interface BillerCatalogue {
   source: "provider" | "cache";
 }
 
-/*
- * `"pin"` was missing from this union, and that absence WAS the bug.
- *
- * This endpoint is guarded by `requirePinForDebit`, so it refuses any request
- * without a `pin`. The page went straight from `review` to `processing` to
- * `mutate()`, so the server answered "Your transaction PIN is required." every
- * time and the page rendered it as a FAILED RECEIPT — a receipt for a payment
- * that never left the browser. `Transfer.tsx` has always had this step.
- */
 type CableStep = "provider" | "details" | "review" | "pin" | "processing" | "result";
 
 export default function CableTV() {
@@ -86,33 +50,25 @@ export default function CableTV() {
   const [, navigate] = useLocation();
   const [showDuplicateModal, setShowDuplicateModal] = useState(false);
 
-  // PIN step-up. See the note above the step union for why this was missing.
   const [pinError, setPinError] = useState<string | null>(null);
   const [pinAttemptsLeft, setPinAttemptsLeft] = useState<number | null>(null);
   const [showPinSetup, setShowPinSetup] = useState(false);
 
-  // Step state
   const [step, setStep] = useState<CableStep>("provider");
 
-  // Form state
   const [selectedProvider, setSelectedProvider] = useState("");
   const [smartcardNumber, setSmartcardNumber] = useState("");
-  /* The decoder's registered holder, resolved before the debit. See Electricity for why. */
   const [verifiedName, setVerifiedName] = useState<string | null>(null);
   const [verifyState, setVerifyState] = useState<VerifyStateKind>("idle");
   const [selectedPlanName, setSelectedPlanName] = useState("");
 
-  // Result
   const [receiptData, setReceiptData] = useState<UnifiedReceiptProps | null>(null);
 
-  // Validation
   const [validationError, setValidationError] = useState("");
 
   const balance = parseFloat(wallet?.balance ?? "0");
   const catalogueQ = useQuery<BillerCatalogue>({
     queryKey: ["/api/bills/catalogue?kind=cable"],
-    // Five minutes, matching the endpoint's Cache-Control. The server holds a six-hour copy
-    // behind it, so this is about not refetching between navigations.
     staleTime: 5 * 60_000,
     retry: 2,
   });
@@ -121,31 +77,9 @@ export default function CableTV() {
       ?.packages ?? ([] as CataloguePackage[]);
   const chosenPlan = plans.find((p: CataloguePackage) => p.planName === selectedPlanName);
 
-  /*
-   * ── The convenience fee, which this page never showed ──────────────────────
-   *
-   * The server adds a per-biller fee and debits `base + fee` atomically. Mobile has displayed it
-   * since the per-biller work shipped; web did not — so a customer chose a ₦6,000 package, saw
-   * "₦6,000", and was debited ₦6,200. The figure on the button was not the figure on the receipt,
-   * and the direction favoured us, which makes it worse.
-   *
-   * `null` while unknown, never collapsed to 0. See hooks/use-utility-fee.ts.
-   */
   const utilityFee = useUtilityFee("cable", selectedProvider);
   const payable = chosenPlan ? utilityTotal(chosenPlan.amount, utilityFee.fee) : null;
 
-  /*
-   * ── Affordability against the PAYABLE, not the package price ────────────────
-   *
-   * This was `chosenPlan.amount > balance`, which excluded the fee — so a ₦20,750 package with a
-   * ₦200 fee passed the check on a ₦20,800 balance and was then refused by the ledger, with the
-   * fee invisible anywhere on screen.
-   *
-   * It also read a missing balance as zero (`parseFloat(wallet?.balance ?? "0")`), which happened
-   * to fail safe here but is one comparison away from refusing every purchase from a funded
-   * wallet on a slow connection. `checkAffordability` makes "unknown" an explicit third state
-   * that never blocks.
-   */
   const affordability = checkAffordability(payable, wallet?.balance);
   const insufficient = !affordability.affordable;
   const catalogueUnavailable = !catalogueQ.isPending && (catalogueQ.isError || plans.length === 0);
@@ -156,22 +90,7 @@ export default function CableTV() {
         provider: selectedProvider,
         smartcardNumber,
         planName: selectedPlanName,
-        /*
-         * `amount` — REQUIRED, and its absence was a hard bug.
-         *
-         * The shared zod schema marks it required, so this request was rejected with a 400
-         * before any money moved: web cable payment could not succeed at all. The page then
-         * rendered the validation error as a FAILED RECEIPT, so it looked like a declined
-         * payment rather than a malformed request.
-         *
-         * Sent as the BASE package price. The server adds the convenience fee itself and
-         * re-prices the package from the provider catalogue, so this figure is a cross-check
-         * rather than the source of truth — a mismatch is recorded and the catalogue price is
-         * charged. See resolveCataloguePrice in api-server/src/billerCatalogue.ts.
-         */
         amount: String(chosenPlan?.amount ?? 0),
-        // Sent WITH the debit, never verified separately: one attempt spent per
-        // real attempt.
         ...(auth.pin ? { pin: auth.pin } : {}),
         ...(auth.webauthnAuthorization ? { webauthnAuthorization: auth.webauthnAuthorization } : {}),
       });
@@ -200,11 +119,6 @@ export default function CableTV() {
         setStep("review");
         return;
       }
-      /*
-       * PIN problems keep the customer on the keypad with the reason on it. A
-       * mistyped PIN is not a failed payment — nothing was debited — so issuing a
-       * failure receipt for it would be wrong as well as alarming.
-       */
       const pinCode = e instanceof ApiError ? e.code : undefined;
       if (pinCode === "WRONG_PIN" || pinCode === "PIN_REQUIRED") {
         setPinError(toUserMessage(e, "bill"));
@@ -254,12 +168,6 @@ export default function CableTV() {
     if (idx > 0) setStep(stepOrder[idx - 1]);
   }
 
-  /**
-   * Review → PIN. Deliberately does NOT submit.
-   *
-   * A customer with no PIN is sent to set one rather than to a keypad the server
-   * must refuse — the same branch `Transfer.tsx` takes.
-   */
   function handleSubmit() {
     setPinError(null);
     setPinAttemptsLeft(null);
@@ -270,14 +178,12 @@ export default function CableTV() {
     setStep("pin");
   }
 
-  /** Authorise and pay in one request. */
   function submitPayment(pin?: string, webauthnAuthorization?: string) {
     setPinError(null);
     setStep("processing");
     mutation.mutate({ pin, webauthnAuthorization });
   }
 
-  // RESULT STEP
   if (step === "result" && receiptData) {
     return (
       <Layout>
@@ -286,7 +192,6 @@ export default function CableTV() {
     );
   }
 
-  // PROCESSING STEP
   if (step === "processing") {
     return (
       <Layout>
@@ -310,7 +215,7 @@ export default function CableTV() {
     <Layout>
       <div className="max-w-md mx-auto pb-10">
 
-        {/* Back button */}
+        {}
         {step !== "provider" && (
           <button
             onClick={goBack}
@@ -321,7 +226,7 @@ export default function CableTV() {
           </button>
         )}
 
-        {/* Balance */}
+        {}
         <div className="flex items-center justify-between bg-primary-surface border border-primary/20 rounded-2xl px-4 py-3 mb-6">
           <div>
             <p className="text-xs text-muted-foreground">Available Balance</p>
@@ -332,7 +237,7 @@ export default function CableTV() {
           </div>
         </div>
 
-        {/* STEP: PROVIDER */}
+        {}
         {step === "provider" && (
           <div className="space-y-5">
             <div>
@@ -358,7 +263,7 @@ export default function CableTV() {
           </div>
         )}
 
-        {/* STEP: DETAILS */}
+        {}
         {step === "details" && (
           <div className="space-y-5">
             <div>
@@ -366,7 +271,7 @@ export default function CableTV() {
               <p className="text-sm text-muted-foreground mt-0.5">Enter smartcard number and choose a plan</p>
             </div>
 
-            {/* Smartcard number, with the decoder's registered holder resolved before payment. */}
+            {}
             <CustomerVerifyField
               label="Smartcard / IUC Number"
               placeholder="Enter smartcard number"
@@ -374,25 +279,16 @@ export default function CableTV() {
               onChange={setSmartcardNumber}
               kind="cable"
               productKey={selectedProvider || null}
-              /*
-                The chosen package. Some cable billers resolve a name only against the specific
-                bouquet, so this is passed when we have it and omitted when we do not.
-              */
               itemId={selectedPlanName || undefined}
               onVerified={setVerifiedName}
               onStateChange={setVerifyState}
             />
 
-            {/* Plans */}
+            {}
             <div>
               <p className="text-xs font-semibold text-muted-foreground uppercase tracking-widest mb-3">Choose Plan</p>
               <div className="space-y-2">
-                {/*
-                  No plans is a real state now. The list used to be a constant, so it was
-                  always present — wrong, sometimes, but present. Saying "we could not load
-                  the prices" is the honest answer; inventing a list is what this change
-                  removed.
-                */}
+                {}
                 {catalogueQ.isPending && plans.length === 0 ? (
                   <p className="text-sm text-muted-foreground">Loading plans…</p>
                 ) : catalogueUnavailable ? (
@@ -430,14 +326,7 @@ export default function CableTV() {
               </div>
             </div>
 
-            {/*
-              Summary — itemised, so the fee is visible rather than a surprise on the receipt.
-              
-              Package price, service fee, total payable: always all three, even when the fee is
-              zero. A row that is always present and always true teaches the customer where the
-              fee appears, so its absence means something. Mobile's CheckoutSheet uses the same
-              three rows for the same reason.
-            */}
+            {}
             {chosenPlan && (
               <div className="bg-muted/40 border border-border/50 rounded-2xl p-4 space-y-1.5">
                 <div className="flex justify-between">
@@ -448,11 +337,6 @@ export default function CableTV() {
                 </div>
 
                 {utilityFee.unavailable ? (
-                  /*
-                    A total we cannot state is a payment we must not take. The server adds the fee
-                    whether or not this request succeeded, so quoting the base as the total would
-                    understate the debit — the very defect being fixed.
-                  */
                   <div className="flex items-center justify-between gap-2 pt-1">
                     <span className="text-xs font-medium text-destructive" data-testid="cable-fee-error">
                       We couldn't load the service fee, so we can't show your total yet.
@@ -488,10 +372,7 @@ export default function CableTV() {
                   </>
                 )}
 
-                {/*
-                  The shortfall is named. "Insufficient balance" asks the customer to work the
-                  difference out themselves; the figure is what they need for the top-up screen.
-                */}
+                {}
                 {insufficient && (
                   <p className="text-xs text-destructive font-medium pt-1" data-testid="cable-insufficient">
                     Insufficient balance. You need ₦
@@ -503,17 +384,6 @@ export default function CableTV() {
 
             <Button
               className="w-full h-12 rounded-xl font-bold"
-              /*
-                Also blocked while the name check is in flight, or when the smartcard was not
-                found. NOT blocked when verification is simply unavailable — see
-                verifyBlocksPayment for why a biller outage must not stop all cable payments.
-              */
-              /*
-                `utilityFee.unavailable` joins the list: without a fee we cannot state a total,
-                and a payment whose price we cannot state must not be taken. `loading` is NOT a
-                blocker — it resolves in a moment and blocking on it would make the button flicker
-                disabled on every provider change.
-              */
               disabled={
                 insufficient ||
                 utilityFee.unavailable ||
@@ -540,7 +410,7 @@ export default function CableTV() {
           </div>
         )}
 
-        {/* STEP: REVIEW */}
+        {}
         {step === "review" && (
           <div className="space-y-5">
             <div>
@@ -585,7 +455,7 @@ export default function CableTV() {
         )}
       </div>
 
-      {/* No PIN yet — offer to set one instead of a keypad the server must refuse. */}
+      {}
       {showPinSetup && (
         <PinSetupModal
           open={showPinSetup}
@@ -600,8 +470,7 @@ export default function CableTV() {
         />
       )}
 
-      {/* The step-up itself. Closing it returns to review with the details intact —
-          nothing has been sent, so nothing is half-done. */}
+      {}
       {step === "pin" && (
         <PinVerifyModal
           open={true}

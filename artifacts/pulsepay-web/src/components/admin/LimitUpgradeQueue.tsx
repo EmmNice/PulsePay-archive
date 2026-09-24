@@ -1,26 +1,3 @@
-/**
- * The review queue for Premium VIP limit upgrades.
- *
- * A Tier 3 customer has asked to move up to ₦5,000,000 a day with no maximum balance. This is
- * the screen where a human decides, so it is built around the one judgement that matters: does
- * the declared volume look like this account?
- *
- * ## Why the account figures sit next to the declaration
- *
- * The request itself is entirely self-reported — a dropdown saying "₦20M+" is a claim, not
- * evidence. What makes it reviewable is the context beside it: how old the account is, what tier
- * it holds, its risk rating, and whether it is under any restriction. A three-week-old account
- * declaring ₦20M+ is a different proposition from a two-year-old one, and the reviewer should not
- * have to open another tab to see which they are looking at.
- *
- * ## Why approving takes two clicks
- *
- * The server answers 428 unless `confirm: true` is sent. Rows in a queue look alike, and this is
- * the largest single-admin financial action in the product — the guard is against a misclick,
- * which is the failure a queue actually invites, rather than against a rogue administrator, who
- * is what the audit trail is for.
- */
-
 import { useState } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { queryClient, apiRequest, API_BASE } from "@/lib/queryClient";
@@ -62,7 +39,6 @@ export interface LimitUpgradeRequest {
   premiumVipGrantedAt: string | null;
 }
 
-/** The wire ids, mapped to what a reviewer reads. Mirrors `limitUpgrade.ts` on the server. */
 const INCOME_LABELS: Record<string, string> = {
   HIGH_VOLUME_TRADING: "High-Volume Trading",
   SALARY_EXECUTIVE: "Salary/Executive",
@@ -76,7 +52,6 @@ const VOLUME_LABELS: Record<string, string> = {
   NGN_20M_PLUS: "₦20M+",
 };
 
-/** How old the account is, in days. The single most useful number against a volume claim. */
 export function accountAgeDays(createdAt: string | null, now: Date = new Date()): number | null {
   if (!createdAt) return null;
   const then = new Date(createdAt).getTime();
@@ -84,13 +59,6 @@ export function accountAgeDays(createdAt: string | null, now: Date = new Date())
   return Math.max(0, Math.floor((now.getTime() - then) / 86_400_000));
 }
 
-/**
- * Reasons to look harder before approving.
- *
- * Not a score and not a block — a reviewer's checklist, surfaced so it cannot be missed by
- * somebody working quickly through a list. Every one of these is a legitimate reason to approve
- * anyway with a note; none of them is a reason to approve without noticing.
- */
 export function reviewConcerns(
   r: Pick<
     LimitUpgradeRequest,
@@ -111,11 +79,6 @@ export function reviewConcerns(
   if (r.isSuspended) out.push("Account is suspended");
   if (r.pndRestrictedAt) out.push("Account is under Post No Debit");
   if (r.isManuallyLocked) out.push("Account is manually locked");
-  /*
-   * Tier 3 is the gate, and the server re-checks it inside the approval transaction — so this
-   * can only appear if the account was demoted after applying. Surfaced rather than hidden
-   * because the reviewer would otherwise get a puzzling refusal from a button that looked fine.
-   */
   if ((r.kycTier ?? 0) < 3) out.push("No longer Tier 3 verified — approval will be refused");
   if (r.expectedMonthlyVolume === "NGN_20M_PLUS") out.push("Declared the highest volume band");
   return out;
@@ -139,13 +102,6 @@ export function LimitUpgradeQueue({ active }: { active: boolean }) {
 
   const requests = data ?? [];
 
-  /**
-   * Fetch a fresh 60-second view token.
-   *
-   * Minted per view rather than returned with the list: a token that arrived with the queue
-   * would already be expiring while the reviewer read the rows, and a durable link to somebody's
-   * utility bill is exactly what should not exist.
-   */
   const openDoc = async (id: number) => {
     try {
       setDocFor(id);
@@ -170,7 +126,6 @@ export function LimitUpgradeQueue({ active }: { active: boolean }) {
         {
           action: vars.action,
           reason: vars.reason,
-          // Sent explicitly for an approval. See the 428 gate on the server.
           ...(vars.action === "APPROVE" ? { confirm: true } : {}),
         },
       );
@@ -262,7 +217,7 @@ export function LimitUpgradeQueue({ active }: { active: boolean }) {
               </p>
             </div>
 
-            {/* The declaration, and the account it is being claimed for, side by side. */}
+            {}
             <div className="mt-4 grid gap-3 sm:grid-cols-2">
               <div className="rounded-lg bg-muted/40 p-3">
                 <p className="text-overline text-muted-foreground">Declared</p>
@@ -339,11 +294,7 @@ export function LimitUpgradeQueue({ active }: { active: boolean }) {
 
             {docFor === r.id && docUrl && (
               <div className="mt-3 overflow-hidden rounded-lg border border-border">
-                {/*
-                  An <img> for a photo and an <iframe> for a PDF. The storage key's extension is
-                  the only signal available — the stream is served with its stored content type
-                  but the browser needs the right element chosen up front.
-                */}
+                {}
                 {r.documentKey.toLowerCase().endsWith(".pdf") ? (
                   <iframe src={docUrl} title="Proof of address" className="h-[480px] w-full" />
                 ) : (

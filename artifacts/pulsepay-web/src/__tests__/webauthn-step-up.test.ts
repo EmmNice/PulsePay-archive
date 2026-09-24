@@ -1,17 +1,3 @@
-/**
- * WebAuthn/Passkey step-up for the transaction PIN — the web client side.
- *
- * See `lib/webauthn.ts` and `api-server/src/webauthn.ts` for the design. The
- * short version: registering a passkey requires the current transaction PIN;
- * a verified assertion afterwards produces a single-use, scoped grant a
- * money-moving request sends as an ALTERNATIVE to the PIN.
- *
- * These tests are source-level for the parts that need a real browser
- * WebAuthn implementation this test runner does not have (the actual
- * `startRegistration`/`startAuthentication` ceremony), matching this
- * codebase's established convention for React pages with no test harness
- * (see security-messaging.test.ts, transfer-internal-account-routing.test.ts).
- */
 import { describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -30,7 +16,6 @@ describe("registerWebauthnCredential requires the transaction PIN", () => {
     const fn = src.slice(src.indexOf("export async function registerWebauthnCredential"));
     expect(fn).toContain('"/api/auth/webauthn/register/verify"');
     expect(fn).toContain("pin,");
-    // No local comparison of any kind.
     expect(fn).not.toMatch(/pin\s*===/);
   });
 
@@ -59,8 +44,6 @@ describe("attemptWebauthnAuthorization never throws — every failure resolves t
       src.indexOf("export async function attemptWebauthnAuthorization"),
       src.indexOf("function guessDeviceLabel"),
     );
-    // Two separate catches: one for the OS/browser ceremony (cancelled), one
-    // for the network round trip (refused/not_enrolled).
     const catches = fn.match(/catch/g) ?? [];
     expect(catches.length).toBeGreaterThanOrEqual(2);
     expect(fn).toContain('reason: "cancelled"');
@@ -96,7 +79,6 @@ describe("PinVerifyModal and PinConfirmSheet: passkey chrome is optional and add
   it("neither component's PIN pad is gated behind webauthnScope — the PIN must remain reachable regardless", () => {
     for (const file of ["components/PinVerifyModal.tsx", "components/PinConfirmSheet.tsx"]) {
       const src = stripComments(read(file));
-      // The keypad/PinInput render is not inside the `{webauthnScope && (...)}` block.
       const webauthnBlockEnd = src.indexOf("{webauthnScope && (") + src.slice(src.indexOf("{webauthnScope && (")).indexOf(")}") + 2;
       const afterBlock = src.slice(webauthnBlockEnd);
       expect(afterBlock, file).toMatch(/PinInput|grid-cols-3/);
@@ -117,8 +99,6 @@ describe("useWebauthnStepUp: the automatic attempt is gated on `enabled`", () =>
   });
 
   it("delivers the result through a callback, never through returned state", () => {
-    // A single-use grant nonce has no correct way to sit in a React state slot
-    // "just in case" — see the mobile hook's identical reasoning.
     expect(src).not.toMatch(/const \[nonce, setNonce\]/);
     expect(src).toContain("onAuthorizedRef.current?.(result.nonce)");
   });
@@ -146,17 +126,6 @@ describe("Transfer.tsx and VirtualCards.tsx wire the grant nonce as an alternati
   });
 
   it("VirtualCards.tsx scopes fund and reveal to their own actions, not to \"transfer\"", () => {
-    /*
-     * Asserted on the mapping, not on one literal expression.
-     *
-     * This used to pin the exact string
-     * `webauthnScope={pinAction?.kind === "fund" ? "card_fund" : "card_reveal"}`,
-     * which broke the moment a third `pinAction` kind was added (`set-card-pin`,
-     * for the card-PIN change that web could previously never complete). The
-     * behaviour worth protecting is that each action carries its OWN scope and
-     * that neither borrows `"transfer"` — a grant issued for one purpose must not
-     * authorise another.
-     */
     const src = stripComments(read("pages/VirtualCards.tsx"));
     const at = src.indexOf("webauthnScope=");
     expect(at).toBeGreaterThan(-1);
@@ -165,16 +134,10 @@ describe("Transfer.tsx and VirtualCards.tsx wire the grant nonce as an alternati
     expect(expr).toContain('"card_reveal"');
     expect(expr).toMatch(/kind === "fund"/);
     expect(expr).toMatch(/kind === "reveal"/);
-    // The card sheet must never present a transfer-scoped grant.
     expect(expr).not.toContain('"transfer"');
   });
 
   it("setting a card PIN carries no passkey scope at all", () => {
-    /*
-     * There is no server-side WebAuthn scope for changing a card PIN, so the sheet
-     * must offer no passkey shortcut for it rather than borrowing `card_fund` or
-     * `transfer`. The transaction PIN is the only accepted authorisation.
-     */
     const src = stripComments(read("pages/VirtualCards.tsx"));
     expect(src).toContain('kind: "set-card-pin"');
     const at = src.indexOf("webauthnScope=");
@@ -188,7 +151,6 @@ describe("Transfer.tsx and VirtualCards.tsx wire the grant nonce as an alternati
     expect(at).toBeGreaterThan(-1);
     const call = src.slice(at, at + 300);
     expect(call).toContain('scope="card_terminate"');
-    // Gated on the confirmation actually being open, not on the card sheet's mount.
     expect(call).toContain("enabled={deleteConfirm}");
   });
 

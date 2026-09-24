@@ -1,24 +1,3 @@
-/**
- * Campaigns — a list of what has been sent, and a drill-in per campaign.
- * ─────────────────────────────────────────────────────────────────────────────
- * ## Cards, not a table
- *
- * It was a wide table with eleven columns. On the width this console is actually used at, that is a
- * horizontal scroll where the subject — the only thing that identifies a campaign — falls off the left
- * edge. A card shows the subject, the outcome and the date without scrolling, and the detail is one tap
- * away. Detail belongs in a detail view, which is also where a table of per-recipient records makes
- * sense.
- *
- * ## Two numbers, deliberately different
- *
- * The list shows "N sent of M at send". `M` is `recipient_count`, frozen when the audience was
- * resolved; `N` is what actually went out. Showing a single percentage would hide the gap, and the gap
- * is the whole diagnostic — 6,200 of 8,000 with 40 failed means 1,760 are still queued, which is a
- * completely different situation from 6,200 sent and 1,800 failed.
- *
- * The detail view then reports `observed` counts derived from the send LOG next to the campaign's own
- * counters. They should agree; showing both is what makes a disagreement visible rather than invisible.
- */
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
@@ -111,10 +90,6 @@ export function EmailCampaigns({ onCompose }: { onCompose?: () => void } = {}) {
   const listQuery = useQuery<CampaignRow[]>({
     queryKey: ["/api/admin/email/campaigns"],
     queryFn: async () => (await apiRequest("GET", "/api/admin/email/campaigns")).json(),
-    /*
-     * Polled only while the LIST is showing. A paced fan-out takes tens of minutes, and a static screen
-     * would have an operator reloading to find out whether it is progressing.
-     */
     refetchInterval: openId === null ? 15_000 : false,
   });
 
@@ -125,7 +100,6 @@ export function EmailCampaigns({ onCompose }: { onCompose?: () => void } = {}) {
     refetchInterval: 15_000,
   });
 
-  // ── Detail view ───────────────────────────────────────────────────────────
   if (openId !== null) {
     const detail = detailQuery.data;
     return (
@@ -196,10 +170,7 @@ export function EmailCampaigns({ onCompose }: { onCompose?: () => void } = {}) {
                   </p>
                 )}
 
-                {/*
-                 * The counters next to the log-derived numbers. They should agree; naming the
-                 * disagreement is the point of showing both.
-                 */}
+                {}
                 {detail.observed.sent !== detail.campaign.sentCount && (
                   <p className="mt-3 rounded-lg bg-destructive/10 px-3 py-2 text-xs text-destructive">
                     The campaign's own counter says {detail.campaign.sentCount.toLocaleString("en-NG")}{" "}
@@ -225,10 +196,7 @@ export function EmailCampaigns({ onCompose }: { onCompose?: () => void } = {}) {
                   )}
                 </header>
                 <div className="p-4 sm:p-5">
-                  {/*
-                   * The TEMPLATE as written, merge tags and all — rendered as text in a <pre>, never as
-                   * HTML. This is the archive of what the operator wrote, not one recipient's copy.
-                   */}
+                  {}
                   <pre className="whitespace-pre-wrap font-sans text-label leading-relaxed text-admin-content-foreground">
                     {detail.campaign.body}
                   </pre>
@@ -316,7 +284,6 @@ export function EmailCampaigns({ onCompose }: { onCompose?: () => void } = {}) {
     );
   }
 
-  // ── List view ─────────────────────────────────────────────────────────────
   const rows = listQuery.data ?? [];
 
   return (

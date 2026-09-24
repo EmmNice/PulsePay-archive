@@ -10,12 +10,6 @@ import { apiRequest } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
 import { toUserMessage } from "@/lib/errors";
 
-/**
- * Login password change. Moved out of pages/Settings.tsx: Security centre used
- * to advertise "Password" and then deep-link to a collapsed Settings page where
- * the form was hidden behind two more taps.
- */
-
 const passwordSchema = z.object({
   currentPassword: z.string().min(1, "Current password is required"),
   newPassword: z.string().min(8, "At least 8 characters"),

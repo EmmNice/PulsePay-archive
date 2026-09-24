@@ -1,43 +1,3 @@
-/**
- * Card support: find the customer, read the charge, act on it.
- *
- * ## Why this screen had to exist
- *
- * Every endpoint below was already built, gated and audited — and NOTHING rendered them. The queries
- * and the reversal mutation sat in `Admin.tsx` as declared-but-never-used code, so the Cards tab
- * showed only `CardReconciliationPanel` (drift and funding mismatches, i.e. the machine's view). A
- * support agent with a customer on the phone about one card charge had no screen at all: they could
- * see that the ledger disagreed with the issuer in aggregate, and nothing about the transaction the
- * customer was actually asking about.
- *
- * `refund-to-card` made that worse rather than better. It is the one action that puts money back on
- * the CARD via the issuer instead of converting it to naira in the wallet, it is finance-gated and
- * idempotent and tested — and it had no button, so the capability existed and nobody could use it.
- *
- * ## What an agent is given, and what they are never given
- *
- * The lookup takes the identifiers a customer can actually read out on a call: their email or phone,
- * the last four digits of the card, a reference from their statement. It does NOT take — and there is
- * nowhere to type — a full card number, a CVV, a card PIN or an OTP. The card objects arrive already
- * masked by `sanitizeCard` on the server, so this component never holds a PAN to leak. Four digits
- * are not unique and that is accepted: several cards come back and the agent confirms which, rather
- * than asking the customer to read out more of their number.
- *
- * ## Why the two money actions are presented as a choice, not a button
- *
- * A card charge can be given back two ways and they are not interchangeable:
- *
- *   • **Refund to the card** — the issuer credits the card, so the money returns where it was spent.
- *     Right for a duplicate charge or a merchant reversal.
- *   • **Reverse to the wallet** — credits naira to the wallet at the historical rate. Right when the
- *     money never really reached the card (a failed funding, an unbacked balance), and the only
- *     option at all once a card is terminated.
- *
- * Picking the wrong one is not a formatting error: it converts a customer's dollars to naira, or
- * tries to fund a dead card. So both are offered with the distinction stated, each requires a typed
- * reason, and each is confirmed. Neither is reachable without the finance role — the server enforces
- * that and will refuse regardless of what this screen renders.
- */
 import { useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { AlertTriangle, CreditCard, RefreshCw, Search, Undo2, Wallet } from "lucide-react";
@@ -48,7 +8,6 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { useToast } from "@/hooks/use-toast";
 import { API_BASE } from "@/lib/queryClient";
 
-/** How the agent is searching. Mirrors the `type` the server accepts. */
 const SEARCH_TYPES = [
   { value: "contact", label: "Email or phone", hint: "what the customer reads out" },
   { value: "last4", label: "Card last 4", hint: "never the full number" },
@@ -58,7 +17,6 @@ const SEARCH_TYPES = [
   { value: "userId", label: "Customer ID", hint: "internal id" },
 ] as const;
 
-/** The identifiers the server's `type` parameter accepts. Derived so the two cannot drift. */
 type SearchType = (typeof SEARCH_TYPES)[number]["value"];
 
 interface CardRow {
@@ -106,7 +64,6 @@ const money = (amount: string | number, currency?: string | null) => {
 const when = (iso: string | null) =>
   iso ? new Date(iso).toLocaleString("en-NG", { dateStyle: "medium", timeStyle: "short" }) : "—";
 
-/** A charge that can still be given back. A CREDIT or an already-reversed row cannot. */
 const isRefundable = (tx: TxRow) =>
   (tx.type === "DEBIT" || tx.type === "FEE") && !tx.reversedAt;
 
@@ -117,7 +74,6 @@ export function CardSupportPanel({ active }: { active: boolean }) {
   const [input, setInput] = useState("");
   const [query, setQuery] = useState("");
 
-  /** Which action is being confirmed, and the reason being typed for it. */
   const [pending, setPending] = useState<
     { kind: "refund-to-card" | "reverse-to-wallet"; tx: TxRow } | null
   >(null);
@@ -136,7 +92,6 @@ export function CardSupportPanel({ active }: { active: boolean }) {
       }
       return r.json();
     },
-    // Only once the agent has actually submitted, and only on this tab.
     enabled: active && query.trim().length >= 3,
     retry: false,
   });
@@ -183,7 +138,7 @@ export function CardSupportPanel({ active }: { active: boolean }) {
         </div>
       </div>
 
-      {/* ── Lookup ─────────────────────────────────────────────────────────── */}
+      {}
       <div className="p-4 border-b border-border/50 space-y-3">
         <div className="flex flex-wrap gap-1.5">
           {SEARCH_TYPES.map((t) => (
@@ -222,7 +177,7 @@ export function CardSupportPanel({ active }: { active: boolean }) {
         )}
       </div>
 
-      {/* ── Results ────────────────────────────────────────────────────────── */}
+      {}
       {!query ? (
         <div className="p-8 text-center">
           <Search className="w-8 h-8 mx-auto mb-2 text-muted-foreground/30" />
@@ -251,7 +206,7 @@ export function CardSupportPanel({ active }: { active: boolean }) {
         </div>
       ) : (
         <div className="divide-y divide-border/40">
-          {/* Cards */}
+          {}
           <div className="p-4">
             <p className="text-micro font-bold text-muted-foreground uppercase tracking-wide mb-2">
               Cards ({search.data!.cards.length})
@@ -276,7 +231,7 @@ export function CardSupportPanel({ active }: { active: boolean }) {
             </div>
           </div>
 
-          {/* Disputes, when there are any — an open dispute changes what an agent should do next. */}
+          {}
           {(search.data!.disputes?.length ?? 0) > 0 && (
             <div className="p-4">
               <p className="text-micro font-bold text-muted-foreground uppercase tracking-wide mb-2">
@@ -294,7 +249,7 @@ export function CardSupportPanel({ active }: { active: boolean }) {
             </div>
           )}
 
-          {/* Transactions */}
+          {}
           <div className="p-4">
             <p className="text-micro font-bold text-muted-foreground uppercase tracking-wide mb-2">
               Card transactions ({search.data!.transactions.length})
@@ -324,11 +279,7 @@ export function CardSupportPanel({ active }: { active: boolean }) {
                     </p>
                   </div>
 
-                  {/*
-                    The two ways back, offered together with the distinction stated — see the module
-                    docblock. Absent entirely once the charge has been given back, so the same money
-                    cannot be returned twice from this screen (the server refuses it too).
-                  */}
+                  {}
                   {isRefundable(tx) && (
                     <div className="flex flex-wrap gap-2 mt-2.5 pt-2.5 border-t border-border/40">
                       <Button
@@ -359,7 +310,7 @@ export function CardSupportPanel({ active }: { active: boolean }) {
         </div>
       )}
 
-      {/* ── Confirm, with a reason ─────────────────────────────────────────── */}
+      {}
       {pending && (
         <div className="p-4 border-t border-border/60 bg-muted/30" data-testid="card-support-confirm">
           <p className="text-sm font-bold">
@@ -394,8 +345,6 @@ export function CardSupportPanel({ active }: { active: boolean }) {
             <Button
               size="sm"
               className="text-xs rounded-lg gap-1.5"
-              // A reason is mandatory: it is what an auditor reads months later, and the server
-              // rejects the request without one anyway.
               disabled={busy || reason.trim().length === 0}
               onClick={() => {
                 const args = { txId: pending.tx.id, reason: reason.trim() };

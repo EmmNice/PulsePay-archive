@@ -23,51 +23,21 @@ import {
   Hand,
   LockKeyhole,
   Flag,
-  // Added for the Security & protection section: `Bell` for alerts and control, `ShieldAlert`
-  // for automated prevention, `BadgeCheck` for what we refuse to keep.
   Bell,
   ShieldAlert,
   BadgeCheck,
 } from "lucide-react";
-/*
- * Lazy, and this one line was worth ~300 KB on the critical path.
- *
- * `Home` is one of only four EAGER routes in `CustomerApp.tsx` — correctly, because it
- * is the unauthenticated landing page and must paint immediately. But it renders
- * `<Dashboard/>` for an authenticated visitor at `/`, and it imported it STATICALLY.
- *
- * That silently collapsed the `lazy(() => import("@/pages/Dashboard"))` in
- * `CustomerApp.tsx`: Rollup had to place Dashboard — plus `components/Layout`,
- * `date-fns` and `framer-motion` — into the entry chunk, because an eager module
- * depends on them. Verified: there was no `Dashboard-*.js` among the 73 emitted
- * chunks, and the entry chunk was 759,709 bytes.
- *
- * So an anonymous visitor on 3G downloaded the entire authenticated dashboard and app
- * chrome before the marketing hero painted, and the `lazy()` next door looked like it
- * was doing its job.
- *
- * The `Suspense` boundary that catches this already exists in `CustomerApp.tsx`,
- * wrapping the whole `<Switch>`, so no fallback is needed here.
- */
 const Dashboard = lazy(() => import("./Dashboard"));
 import { Logo } from "@/components/Logo";
 import { motion, AnimatePresence } from "framer-motion";
 import { Link } from "wouter";
 import { useToast } from "@/hooks/use-toast";
-/*
- * The enquiry submission, shared with the /contact page.
- *
- * This page used to build the request itself, against an endpoint that no longer exists. Two copies
- * of one network call is how that happened, so there is one copy now — see
- * `features/support/publicEnquiry.ts`. `API_BASE` and `toUserMessage` moved in there with it.
- */
 import {
   enquiryReceivedMessage,
   PUBLIC_ENQUIRY_TYPES,
   submitPublicEnquiry,
 } from "@/features/support/publicEnquiry";
 
-// ── Animated counter ──────────────────────────────────────────────────────────
 function Counter({ to, suffix = "" }: { to: number; suffix?: string }) {
   const [count, setCount] = useState(0);
   useEffect(() => {
@@ -83,14 +53,6 @@ function Counter({ to, suffix = "" }: { to: number; suffix?: string }) {
   return <>{count.toLocaleString()}{suffix}</>;
 }
 
-/**
- * How each enquiry type is coloured HERE. The types themselves come from the shared module.
- *
- * The old list defined the options inline, and its `value`s were `info` / `success` / `warning` /
- * `alert` — semantic colour names, posted to the server as the issue type. So the choice a sender
- * made carried nothing the support queue could route on, and the styling was doing double duty as
- * data. The values are real taxonomy ids now, and this map is only about appearance.
- */
 const TYPE_STYLES: Record<string, { color: string; bg: string; border: string }> = {
   question: { color: "text-info", bg: "bg-info-surface", border: "border-info" },
   feedback: { color: "text-success", bg: "bg-success-surface", border: "border-success" },
@@ -104,22 +66,6 @@ export default function Home() {
   const [mobileOpen, setMobileOpen] = useState(false);
   const [faqOpen, setFaqOpen] = useState<number | null>(null);
 
-  /*
-   * `name` is in here now, and its absence was half of a reported bug.
-   *
-   * This form posted to `/api/support/public-ticket` — a legacy endpoint that has since been
-   * DELETED from the server, so every submission from the landing page was answered with
-   * `404 {"message":"Endpoint not found"}`. Reported exactly that way: "the landing page form still
-   * not working, endpoint can't be found".
-   *
-   * The `/contact` page was migrated to `/api/support/contact` and this one was left behind, which
-   * is what two copies of the same network call eventually produce. Both now go through
-   * `submitPublicEnquiry`, so there is one place that knows where an enquiry goes.
-   *
-   * The new endpoint REQUIRES a name — it answers 400 without one — and it is the right thing to
-   * ask for anyway: the case it opens is addressed to a person, and an agent replying to "you@…"
-   * with no name to use is starting from behind.
-   */
   const [contactForm, setContactForm] = useState({
     name: "",
     email: "",
@@ -146,7 +92,6 @@ export default function Home() {
       });
 
       if (!result.ok) {
-        // The reason, not a shrug. See `submitPublicEnquiry` for why each class reads differently.
         toast({ title: result.title, description: result.description, variant: "destructive" });
         return;
       }
@@ -156,13 +101,11 @@ export default function Home() {
         description: enquiryReceivedMessage(result.reference),
         variant: "success",
       });
-      // Cleared only on success, so a rate limit does not cost somebody their message.
       setContactForm({ name: "", email: "", type: "question", title: "", message: "" });
     } finally {
       setContactSubmitting(false);
     }
   }
-
 
   if (isLoading) return (
     <div className="flex items-center justify-center min-h-screen">
@@ -240,7 +183,7 @@ export default function Home() {
   return (
     <div className="min-h-screen bg-background flex flex-col overflow-x-hidden text-foreground">
 
-      {/* ── Navigation ── */}
+      {}
       <header className="sticky top-0 z-50 bg-background/80 border-b border-border">
         <div className="max-w-7xl mx-auto px-5 h-16 flex items-center justify-between">
           <Logo />
@@ -249,22 +192,7 @@ export default function Home() {
             <Link href="/how-it-works" className="cursor-pointer hover:text-foreground transition-colors">How it works</Link>
             <Link href="/security" className="cursor-pointer hover:text-foreground transition-colors">Security</Link>
             <Link href="/faq" className="cursor-pointer hover:text-foreground transition-colors">FAQ</Link>
-            {/*
-              Contact is an ANCHOR, not a route, and it is the only nav item that is.
-
-              This page already carries a complete, working contact form in `<section id="contact">`,
-              and nothing linked to it — so pressing "Contact" navigated away to /contact and the
-              section below was unreachable except by scrolling the whole page. It behaved like
-              leaving the site rather than like opening a section, which is exactly how it read.
-
-              The other four stay as routes on purpose: their landing sections are summaries, while
-              /features, /how-it-works, /security and /faq are fuller pages with content that is not
-              on this one. Contact is the opposite case — the thing you came to do is right here, and
-              sending somebody to a second copy of the same form to do it is a detour.
-
-              A plain `<a>` rather than wouter's `<Link>`: `Link` treats the href as a route and
-              would push "#contact" into history as a path, which does not scroll anywhere.
-            */}
+            {}
             <a href="#contact" className="cursor-pointer hover:text-foreground transition-colors">Contact</a>
           </nav>
           <div className="hidden md:flex items-center gap-3">
@@ -297,11 +225,7 @@ export default function Home() {
               ].map((item) => (
                 <Link key={item.href} href={item.href} className="block cursor-pointer text-sm font-medium text-muted-foreground py-2" onClick={() => setMobileOpen(false)}>{item.label}</Link>
               ))}
-              {/*
-                Contact is separated out of the list above because it is an anchor, not a route — see
-                the note on the desktop nav. It is a plain `<a>` so the browser scrolls to the section
-                on this page; wouter's `<Link>` would treat "#contact" as a path and go nowhere.
-              */}
+              {}
               <a
                 href="#contact"
                 className="block cursor-pointer text-sm font-medium text-muted-foreground py-2"
@@ -321,16 +245,16 @@ export default function Home() {
 
       <main className="flex-1">
 
-        {/* ── HERO ── */}
+        {}
         <section className="relative overflow-hidden bg-muted pt-16 pb-24 lg:pt-24 lg:pb-36">
-          {/* Grid pattern */}
+          {}
           <div className="absolute inset-0 bg-[linear-gradient(to_right,#e2e8f010_1px,transparent_1px),linear-gradient(to_bottom,#e2e8f010_1px,transparent_1px)] bg-[size:48px_48px]" />
           <div className="absolute top-0 left-1/2 -translate-x-1/2 w-[800px] h-[400px] bg-primary/8 rounded-full blur-3xl" />
 
           <div className="relative max-w-7xl mx-auto px-5">
             <div className="grid lg:grid-cols-2 gap-16 items-center">
 
-              {/* Left: copy */}
+              {}
               <motion.div initial={{ opacity: 0, y: 24 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.6 }}>
                 <div className="inline-flex items-center gap-2 px-4 py-1.5 rounded-full bg-primary/8 border border-primary/15 text-primary text-xs font-bold mb-7 uppercase tracking-widest">
                   <span className="w-1.5 h-1.5 rounded-full bg-primary animate-pulse" />
@@ -373,20 +297,20 @@ export default function Home() {
                 </div>
               </motion.div>
 
-              {/* Right: app mockup */}
+              {}
               <motion.div initial={{ opacity: 0, y: 32 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.7, delay: 0.15 }} className="relative mx-auto max-w-[340px] w-full">
                 <div className="absolute inset-0 bg-primary/25 blur-3xl rounded-full -z-10 scale-110" />
 
-                {/* Phone */}
+                {}
                 <div className="relative bg-foreground rounded-2xl p-[10px] shadow-e3 border border-border">
                   <div className="bg-[#0f0f1a] rounded-2xl overflow-hidden">
-                    {/* Notch */}
+                    {}
                     <div className="h-8 bg-foreground/95 flex justify-center items-end pb-1">
                       <div className="w-24 h-5 bg-foreground/95 rounded-b-2xl" />
                     </div>
-                    {/* Screen */}
+                    {}
                     <div className="bg-[#0f0f1a] px-4 pb-6 space-y-4">
-                      {/* Header */}
+                      {}
                       <div className="flex items-center justify-between pt-2">
                         <div>
                           <p className="text-muted-foreground text-micro">Good morning</p>
@@ -394,7 +318,7 @@ export default function Home() {
                         </div>
                         <div className="w-8 h-8 rounded-full bg-primary-fill flex items-center justify-center text-primary-foreground text-xs font-bold">T</div>
                       </div>
-                      {/* Balance card */}
+                      {}
                       <div className="bg-primary rounded-2xl p-4 relative overflow-hidden">
                         <div className="absolute -top-6 -right-6 w-20 h-20 bg-white/10 rounded-full" />
                         <div className="absolute -bottom-4 -left-4 w-16 h-16 bg-white/5 rounded-full" />
@@ -407,7 +331,7 @@ export default function Home() {
                           </div>
                         </div>
                       </div>
-                      {/* Quick actions */}
+                      {}
                       <div className="grid grid-cols-4 gap-2">
                         {[
                           { icon: ArrowLeftRight, label: "Transfer", color: "bg-primary/20 text-primary" },
@@ -423,7 +347,7 @@ export default function Home() {
                           </div>
                         ))}
                       </div>
-                      {/* Transactions */}
+                      {}
                       <div>
                         <p className="text-micro font-bold text-muted-foreground uppercase tracking-widest mb-2">Recent</p>
                         <div className="space-y-1.5">
@@ -448,7 +372,7 @@ export default function Home() {
                   </div>
                 </div>
 
-                {/* Floating cards */}
+                {}
                 <motion.div animate={{ y: [0, -10, 0] }} transition={{ duration: 3.5, repeat: Infinity }}
                   className="absolute -left-10 top-24 bg-card rounded-2xl shadow-xl border border-card-border px-3.5 py-2.5 flex items-center gap-2.5">
                   <div className="w-8 h-8 bg-success-surface rounded-xl flex items-center justify-center shrink-0">
@@ -475,7 +399,7 @@ export default function Home() {
           </div>
         </section>
 
-        {/* ── STATS BAR ── */}
+        {}
         <section className="border-y border-border bg-background py-10">
           <div className="max-w-7xl mx-auto px-5">
             <div className="grid grid-cols-2 md:grid-cols-4 gap-8 text-center">
@@ -497,7 +421,7 @@ export default function Home() {
           </div>
         </section>
 
-        {/* ── FEATURES ── */}
+        {}
         <section id="features" className="py-24 lg:py-32 bg-muted">
           <div className="max-w-7xl mx-auto px-5">
             <div className="text-center max-w-2xl mx-auto mb-16">
@@ -531,7 +455,7 @@ export default function Home() {
           </div>
         </section>
 
-        {/* ── HOW IT WORKS ── */}
+        {}
         <section id="how" className="py-24 lg:py-32 bg-background">
           <div className="max-w-7xl mx-auto px-5">
             <div className="text-center max-w-2xl mx-auto mb-16">
@@ -564,22 +488,11 @@ export default function Home() {
           </div>
         </section>
 
-        {/* ── SECURITY ── */}
+        {}
         <section id="security" className="py-24 lg:py-32 bg-foreground text-background overflow-hidden relative">
           <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_top_right,hsl(var(--primary)/0.15),transparent_60%)]" />
           <div className="absolute inset-0 bg-[linear-gradient(to_right,#ffffff04_1px,transparent_1px),linear-gradient(to_bottom,#ffffff04_1px,transparent_1px)] bg-[size:48px_48px]" />
-          {/*
-            ── ONE COLUMN, BECAUSE THERE IS ONE THING TO SAY ─────────────────
-            This was a two-column split for as long as the right-hand side had something in it:
-            first a fake all-green "Security status" readout, then a five-row checklist that
-            restated the left column in shorter words, then three trust chips and a support card.
-            The owner removed the last two of those, and the honest consequence is that the
-            section no longer has a second column — so it is no longer laid out as though it does.
-
-            A `lg:grid-cols-2` with two chips floating in the right half would read as something
-            failed to load. The four points now carry the section on their own, two-up on desktop,
-            which also gives each one room to be read rather than skimmed down a narrow rail.
-          */}
+          {}
           <div className="relative max-w-5xl mx-auto px-5">
             <div>
               <motion.div initial={{ opacity: 0, y: 20 }} whileInView={{ opacity: 1, y: 0 }} viewport={{ once: true }} transition={{ duration: 0.6 }} className="max-w-3xl">
@@ -593,27 +506,7 @@ export default function Home() {
               </motion.div>
 
               <motion.div initial={{ opacity: 0, y: 20 }} whileInView={{ opacity: 1, y: 0 }} viewport={{ once: true }} transition={{ duration: 0.6, delay: 0.1 }}>
-                {/*
-                  ── OUTCOMES, NOT MECHANISMS ────────────────────────────────────
-                  These four used to be "AES-256 encryption", "A PIN on every payment", "Real-time
-                  fraud screening", "Your CVV is never kept" — accurate, and written from the
-                  engineering side of the glass. A customer does not buy AES-256; they buy knowing
-                  they can freeze a card from the bus.
-
-                  Each one still has to be TRUE, which is why two of them read differently from the
-                  brief they were written to:
-
-                  · "balances are encrypted" was requested and is not the case. `piiCrypto.ts` covers
-                    identity details (BVN, NIN, date of birth, face templates) and card numbers.
-                    Balances and ledger rows are plaintext in Postgres. Claiming otherwise is the
-                    same defect as the "PCI-DSS Compliant" badge removed from the sign-in panel, so
-                    the line names what is actually encrypted and keeps the PIN/CVV promise, which
-                    is real: the transfer PIN is bcrypt-hashed (`transferPinHash`) and
-                    `migrate_card_pci.ts` destroys stored CVVs outright.
-
-                  · the freeze-and-lock claim is real and worth leading with — `cards/lifecycle.ts`
-                    freezes at the issuer, and the fraud engine can do it without being asked.
-                */}
+                {}
                 <div className="grid sm:grid-cols-2 gap-x-10 gap-y-8">
                   {[
                     {
@@ -649,29 +542,7 @@ export default function Home() {
                   ))}
                 </div>
 
-                {/*
-                  ── TWO CHIPS, DOWN FROM THREE ──────────────────────────────────
-                  There were three. "Funds held at a licensed financial institution" was removed on
-                  the owner's instruction, and it is worth recording WHY that is the right call
-                  rather than a loss, because the sentence was defensible: customer balances do sit
-                  with the licensed partner that issues the accounts.
-
-                  But it is the one claim of the three a reader could reasonably hear as deposit
-                  insurance — "licensed institution" invites "so my money is guaranteed" — and that
-                  is not a promise this page is in a position to make. Dropping it costs a line of
-                  reassurance and removes an implication we would have to defend.
-
-                  The two that remain are narrow, verifiable statements about our own systems:
-                  `migrate_card_pci.ts` destroys stored CVVs outright and the transfer PIN is only
-                  ever kept bcrypt-hashed, and `piiCrypto.ts` encrypts identity details at rest.
-
-                  Also NOT here, from an earlier brief: an NDPR compliance badge (NDPR appears
-                  nowhere in this repository — no registration, no DPO record, and it would be the
-                  same unbacked regulatory claim as the "PCI-DSS Compliant" badge removed from the
-                  sign-in panel), and a "Secure Infrastructure Partner certification" (naming the
-                  partner in rendered copy is forbidden by `no-vendor-names-in-ui.test.ts`, and
-                  "certification" asserts an attestation nobody holds).
-                */}
+                {}
                 <div className="mt-12 flex flex-wrap gap-2.5">
                   {[
                     { icon: BadgeCheck, label: "PINs and CVVs never stored" },
@@ -691,7 +562,7 @@ export default function Home() {
           </div>
         </section>
 
-        {/* ── WHY PULSEPAY ── */}
+        {}
         <section className="py-24 lg:py-32 bg-background">
           <div className="max-w-7xl mx-auto px-5">
             <div className="text-center max-w-2xl mx-auto mb-16">
@@ -731,7 +602,7 @@ export default function Home() {
           </div>
         </section>
 
-        {/* ── FAQ ── */}
+        {}
         <section id="faq" className="py-24 lg:py-32 bg-muted">
           <div className="max-w-3xl mx-auto px-5">
             <div className="text-center mb-14">
@@ -762,10 +633,7 @@ export default function Home() {
           </div>
         </section>
 
-        {/* ── CONTACT ──
-            `scroll-mt-16` matches the sticky header's `h-16`. Without it, anchoring to this section
-            scrolls the heading underneath the header and the customer lands on a form with no title,
-            which looks like a broken jump rather than a section opening. */}
+        {}
         <section id="contact" className="scroll-mt-16 py-24 lg:py-32 bg-background">
           <div className="max-w-3xl mx-auto px-5">
             <motion.div
@@ -789,7 +657,7 @@ export default function Home() {
 
               <form onSubmit={handleContactSubmit} className="bg-muted border border-border rounded-2xl p-8 space-y-5">
 
-                {/* Type selector */}
+                {}
                 <div>
                   <label className="block text-xs font-bold text-muted-foreground uppercase tracking-widest mb-2.5">Message Type</label>
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
@@ -814,19 +682,7 @@ export default function Home() {
                   </div>
                 </div>
 
-                {/*
-                  Name — required by the endpoint, and absent from this form until now.
-
-                  The old one posted no name at all, which the current endpoint rejects with a 400.
-                  It is the right thing to collect regardless: the case it opens is addressed to a
-                  person, and an agent replying with no name to use starts from behind.
-
-                  The placeholder is an instruction, not an invented person. It read "Ada Okonkwo",
-                  which was the odd one out in its own form — the fields either side use a generic
-                  pattern ("you@example.com") and a question ("What's this about?"). A fabricated full
-                  name is worse than both: it reads as sample data left in by mistake, and a name
-                  specific enough to belong to somebody invites the question of whose it is.
-                */}
+                {}
                 <div>
                   <label htmlFor="contact-name" className="block text-xs font-bold text-muted-foreground uppercase tracking-widest mb-2">
                     Your Name <span className="text-destructive">*</span>
@@ -843,7 +699,7 @@ export default function Home() {
                   />
                 </div>
 
-                {/* Email */}
+                {}
                 <div>
                   <label htmlFor="contact-email" className="block text-xs font-bold text-muted-foreground uppercase tracking-widest mb-2">
                     Your Email <span className="text-destructive">*</span>
@@ -860,7 +716,7 @@ export default function Home() {
                   />
                 </div>
 
-                {/* Subject */}
+                {}
                 <div>
                   <label htmlFor="contact-title" className="block text-xs font-bold text-muted-foreground uppercase tracking-widest mb-2">
                     Subject <span className="text-destructive">*</span>
@@ -877,7 +733,7 @@ export default function Home() {
                   />
                 </div>
 
-                {/* Message */}
+                {}
                 <div>
                   <label htmlFor="contact-message" className="block text-xs font-bold text-muted-foreground uppercase tracking-widest mb-2">
                     Message <span className="text-destructive">*</span>
@@ -924,7 +780,7 @@ export default function Home() {
           </div>
         </section>
 
-        {/* ── CTA ── */}
+        {}
         <section className="py-20 lg:py-24 bg-background">
           <div className="max-w-7xl mx-auto px-5">
             <div className="relative overflow-hidden rounded-2xl bg-primary px-10 py-16 sm:px-16 lg:px-20 text-center shadow-e3 ">
@@ -947,15 +803,7 @@ export default function Home() {
                     <ArrowRight className="ml-2 w-5 h-5" />
                   </Button>
                 </Link>
-                {/*
-                  This said "No monthly fees", which the dollar card contradicts: a USD card
-                  charges `DEFAULT_CARD_MAINTENANCE_FEE_USD` ($2) every month out of the card's
-                  own balance (`cards/fees.ts`). Card creation already discloses it properly on
-                  both platforms — web `VirtualCards.tsx` warns it "starts a recurring monthly
-                  charge", mobile `create-card.tsx` renders a "Monthly maintenance" row — so the
-                  landing page was the one surface telling a customer the opposite.
-                  The wallet itself genuinely has no maintenance fee and no minimum balance.
-                */}
+                {}
                 <p className="text-white/50 text-xs mt-5">No account maintenance fee, no minimum balance. The dollar card's monthly fee is shown before you create it.</p>
               </div>
             </div>
@@ -963,7 +811,7 @@ export default function Home() {
         </section>
       </main>
 
-      {/* ── FOOTER ── */}
+      {}
       <footer className="border-t border-border bg-background py-12">
         <div className="max-w-7xl mx-auto px-5">
           <div className="grid md:grid-cols-4 gap-10 mb-10">
@@ -987,9 +835,7 @@ export default function Home() {
               <div className="space-y-3 text-sm text-muted-foreground">
                 <a href="/privacy" className="block hover:text-foreground transition-colors" data-testid="link-footer-privacy">Privacy Policy</a>
                 <a href="/terms" className="block hover:text-foreground transition-colors" data-testid="link-footer-terms">Terms of Service</a>
-                {/* Public footer: /support is a ProtectedRoute, so a visitor
-                    clicking it was bounced to the login screen. /contact is the
-                    public path. */}
+                {}
                 <a href="/contact" className="block hover:text-foreground transition-colors" data-testid="link-footer-support">Support</a>
               </div>
             </div>

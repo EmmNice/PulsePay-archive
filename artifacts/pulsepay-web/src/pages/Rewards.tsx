@@ -10,18 +10,6 @@ import {
   type ReferralInfo,
 } from "@/lib/referralsLogic";
 
-/**
- * Services → Rewards.
- *
- * Refer & Earn previously sat at the very top of App preferences, which is why
- * customers never found it. It is a service PulsePay offers, so it lives under
- * Services.
- *
- * The explanatory copy used to read "Free transfers are applied automatically to
- * your next transfers", which described a reward that no longer exists and
- * implied crediting was instant. Both amounts and the funding bar are read from
- * the API so the page cannot drift from what the server will actually pay.
- */
 export default function Rewards() {
   const { data: referral } = useQuery<ReferralInfo>({
     queryKey: ["/api/user/referral"],

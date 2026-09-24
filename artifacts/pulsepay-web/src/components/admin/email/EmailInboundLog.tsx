@@ -1,25 +1,3 @@
-/**
- * Inbound Log — every email received, and what it was threaded onto.
- * ─────────────────────────────────────────────────────────────────────────────
- * ## The `unmatched` filter is the point of this screen
- *
- * Before this log existed, an email that could not be threaded onto a case was discarded. It looked
- * like nothing had arrived, so "I emailed you last week" was not an answerable question. The unmatched
- * tab is the list of customers who wrote in and got nothing — a work queue, not a curiosity.
- *
- * ## An empty body is shown as empty
- *
- * When `bodyIsEmpty` is true this says so in the CHROME and never writes placeholder text into the body
- * area. A row reading "(could not parse)" is indistinguishable from a customer who typed those words,
- * and an operator cannot tell a parse failure from a real message. The explanation, where there is one,
- * comes from `processingError` — a separate field, so the body stays evidence.
- *
- * ## Bodies are rendered as TEXT, never as HTML
- *
- * The stored body is attacker-controlled: anyone can email us. Rendering `htmlBody` into the admin DOM
- * would be stored XSS in the highest-privilege context in the product. The text body goes in a `<pre>`,
- * and the presence of an HTML alternative is reported as a fact rather than rendered.
- */
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
@@ -87,20 +65,12 @@ export function EmailInboundLog() {
   const query = useQuery<InboundResponse>({
     queryKey: ["/api/admin/email/inbound", filter],
     queryFn: async () => (await apiRequest("GET", `/api/admin/email/inbound?filter=${filter}`)).json(),
-    // Matches the copy below. An inbound log that needs a manual reload is one nobody watches.
     refetchInterval: 30_000,
   });
 
   const rows = query.data?.rows ?? [];
   const counts = query.data?.counts;
 
-  /*
-   * Derived from the rows on screen rather than asked of the server.
-   *
-   * They describe THIS page, and the labels say so — inventing a second endpoint to count attachments
-   * platform-wide would be a different number under the same word, which is how a dashboard starts
-   * lying. `total`, `unmatched` and `errors` come from the server and are platform-wide.
-   */
   const withAttachments = rows.filter((r) => r.hasAttachments).length;
   const todayCount = rows.filter((r) => isToday(r.createdAt)).length;
 
@@ -228,11 +198,7 @@ export function EmailInboundLog() {
                         <p className="truncate text-caption text-admin-muted-foreground">
                           {row.fromAddress} · {formatWhen(row.createdAt)}
                         </p>
-                        {/*
-                          * The Message-ID under the sender, as PulseAssist shows it. It is what a
-                          * provider-side trace is done with, so having it visible without expanding the
-                          * row saves a step in the one workflow this screen exists for.
-                          */}
+                        {}
                         {row.messageId && (
                           <p className="truncate font-mono text-micro text-admin-muted-foreground/70">
                             # {row.messageId}

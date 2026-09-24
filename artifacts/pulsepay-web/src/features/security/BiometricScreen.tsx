@@ -4,20 +4,6 @@ import { Fingerprint, Smartphone } from "lucide-react";
 
 import { Layout } from "@/components/Layout";
 
-/**
- * Biometric login preference — a stored intent, not an active protection.
- *
- * This toggle writes one localStorage key and nothing else. PulsePay never
- * registers a WebAuthn credential (`navigator.credentials.create` appears
- * nowhere), and the app-lock gate no longer performs an unverified assertion, so
- * nothing in the web app authenticates anyone biometrically today. The screen
- * says so plainly: the preference is carried forward for the native apps, where
- * the platform keystore can actually bind a fingerprint to this account.
- *
- * The previous copy claimed "Your device supports biometric authentication"
- * whenever the WebAuthn API existed, which read as "this is protecting you".
- */
-
 export const BIOMETRIC_STORAGE_KEY = "pulsepay_biometric_enabled";
 
 export function isBiometricEnabled(): boolean {
@@ -30,19 +16,17 @@ export function BiometricScreen({ onBack }: { onBack: () => void }) {
   function toggle() {
     const next = !enabled;
     setEnabled(next);
-    try { localStorage.setItem(BIOMETRIC_STORAGE_KEY, String(next)); } catch { /* storage unavailable */ }
+    try { localStorage.setItem(BIOMETRIC_STORAGE_KEY, String(next)); } catch { }
   }
 
-
   return (
-    /* See AppLockScreen: one back control, and it has to be Layout's. */
     <Layout onBack={onBack}>
       <div className="max-w-md mx-auto">
         <div className="flex items-center gap-3 px-1 pt-2 pb-6">
           <h1 className="text-lg font-bold text-foreground">Biometric Login</h1>
         </div>
 
-        {/* Icon */}
+        {}
         <div className="flex flex-col items-center py-8">
           <div className="w-24 h-24 rounded-3xl bg-primary/10 flex items-center justify-center mb-5">
             <Fingerprint className="w-12 h-12 text-primary" />
@@ -77,7 +61,7 @@ export function BiometricScreen({ onBack }: { onBack: () => void }) {
           </div>
         </div>
 
-        {/* Shown unconditionally: the limitation is the same in every browser. */}
+        {}
         <div className="rounded-2xl border border-border/50 bg-card px-5 py-4 mb-4">
           <div className="flex items-start gap-3">
             <Smartphone className="w-5 h-5 text-muted-foreground shrink-0 mt-0.5" />

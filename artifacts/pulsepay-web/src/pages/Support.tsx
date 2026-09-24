@@ -14,21 +14,6 @@ import { CreateTicket } from "@/features/support/CreateTicket";
 import { SupportChat } from "@/features/support/SupportChat";
 import type { SupportTicket } from "@/features/support/types";
 
-/**
- * PulsePay Support — the authenticated support home.
- *
- * The case is the primary object. This page exists to get a customer into one of
- * three places: reporting something new, following something they already
- * reported, or reading the answer themselves. It is deliberately not a chat
- * window: support that opens with a blinking cursor asks the customer to
- * summarise their own problem before anything is recorded, and produces no record
- * either of them can refer back to.
- *
- * Unauthenticated visitors are sent to the public contact form instead — see
- * pages/Contact.tsx. There is no in-app assistant on the public side, because it
- * cannot see an account and its answers would be guesses.
- */
-
 const OPEN_STEPS = new Set([
   "submitted",
   "under_review",
@@ -81,10 +66,6 @@ export default function Support() {
     enabled: !!user,
   });
 
-  /*
-   * The public site has its own contact form, so an unauthenticated visitor who
-   * lands here is redirected rather than shown a second, subtly different form.
-   */
   if (!authLoading && !user) {
     navigate("/contact");
     return null;
@@ -106,7 +87,7 @@ export default function Support() {
   return (
     <Layout title="PulsePay Support">
       <div className="mx-auto w-full max-w-lg space-y-5">
-        {/* ── Identity ─────────────────────────────────────────────────────── */}
+        {}
         <div className="flex items-start gap-3">
           <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-primary-surface text-primary">
             <Headset size={22} />
@@ -117,10 +98,10 @@ export default function Support() {
           </div>
         </div>
 
-        {/* ── PulseAssist Chat ─────────────────────────────────────────────── */}
+        {}
         <SupportChat />
 
-        {/* ── Primary action ───────────────────────────────────────────────── */}
+        {}
         <Card className="px-card py-card">
           <p className="text-body-strong text-foreground">Something gone wrong?</p>
           <p className="mt-1 text-sm text-muted-foreground">
@@ -138,7 +119,7 @@ export default function Support() {
           </Button>
         </Card>
 
-        {/* ── Cases ────────────────────────────────────────────────────────── */}
+        {}
         <div>
           <div className="mb-2 flex items-center justify-between">
             <h2 className="text-body-strong text-foreground">My cases</h2>
@@ -189,7 +170,7 @@ export default function Support() {
           </Card>
         </div>
 
-        {/* ── Self-service ─────────────────────────────────────────────────── */}
+        {}
         <Card className="overflow-hidden">
           <a href="mailto:support@pulsepay.com.ng" className="block">
             <button

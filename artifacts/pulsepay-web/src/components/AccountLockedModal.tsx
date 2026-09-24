@@ -1,26 +1,3 @@
-/**
- * Shown when the server refuses a debit with ACCOUNT_LOCKED.
- *
- * ## Why the copy changed
- *
- * This said "Account Temporarily Locked", "All transactions blocked", and offered
- * "Contact Support to Unlock" as the primary action. All three were wrong about what
- * the restriction actually is.
- *
- * The restriction is `users.accountLockedUntil`, set after four incorrect transaction
- * PINs. Nothing in the sign-in path reads it — a customer in this state can log in,
- * see their balance, read their statements and use the app normally. The only thing
- * it stops is money leaving. And it lifts by itself after 24 hours; support cannot
- * meaningfully speed that up.
- *
- * So a customer who hit it was told they were shut out of their account and directed
- * to raise a ticket for something that would resolve on its own. The wording generated
- * the support contact, not the restriction.
- *
- * It now says what is paused, what still works, and when it ends. Support is still
- * reachable, as a secondary action, because a customer who did not make those attempts
- * needs to tell someone.
- */
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { ShieldAlert, Clock, MessageCircle } from "lucide-react";
@@ -29,10 +6,6 @@ import { useLocation } from "wouter";
 interface AccountLockedModalProps {
   open: boolean;
   onClose: () => void;
-  /**
-   * When the restriction lifts. The server sends this as both `lockedUntil` and
-   * `transfersRestrictedUntil`; either satisfies this prop.
-   */
   lockedUntil?: string | null;
   isManuallyLocked?: boolean;
 }
@@ -56,11 +29,7 @@ export function AccountLockedModal({ open, onClose, lockedUntil, isManuallyLocke
   return (
     <Dialog open={open} onOpenChange={onClose}>
       <DialogContent className="max-w-sm mx-auto rounded-3xl border-0 shadow-2xl p-0 overflow-hidden">
-        {/*
-          Warning rather than destructive. Nothing has failed and nothing is lost — a
-          protective pause is not an error, and colouring it the same as one is what
-          made this read as "your account is gone".
-        */}
+        {}
         <div className="bg-warning px-6 pt-8 pb-10 text-warning-foreground text-center">
           <div className="w-16 h-16 bg-white/20 rounded-2xl flex items-center justify-center mx-auto mb-4">
             <ShieldAlert className="w-9 h-9" />
@@ -106,11 +75,7 @@ export function AccountLockedModal({ open, onClose, lockedUntil, isManuallyLocke
           </div>
 
           <div className="space-y-3">
-            {/*
-              Dismiss is the primary action, because for the overwhelming majority of
-              customers the correct thing to do is wait — and a prominent support button
-              tells them otherwise.
-            */}
+            {}
             <Button className="w-full rounded-xl h-12" onClick={onClose} data-testid="button-locked-dismiss">
               Got it
             </Button>

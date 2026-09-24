@@ -1,37 +1,3 @@
-/**
- * Compose — five numbered steps: audience, subject, message, check it, send.
- * ─────────────────────────────────────────────────────────────────────────────
- * ## Why this is a sequence and not a form
- *
- * It was one long form, which works only if you already know the order. This screen is used rarely and
- * usually under some pressure, and the thing an operator needs is to know what is left to do before an
- * email reaches every customer and cannot be recalled. Numbering makes the order the subject of the
- * layout.
- *
- * ## The four guards, and why each one exists
- *
- * 1. **The consent implication is shown INLINE, from the server.** `consentNote` and the Optional /
- *    Always-sent grouping both come from the API, so the warning cannot drift from what the sender
- *    actually does. A UI promising one rule while the sender applies another is worse than no warning,
- *    because an operator acted on it.
- *
- * 2. **You must have previewed THIS draft.** `previewedKey` fingerprints the draft, so changing the
- *    category after previewing disables Send. Without it an operator can preview `newsletter` (6,000
- *    recipients, opt-outs honoured), switch to `service_announcements` (48,000, opt-outs ignored) and
- *    send with the button still lit.
- *
- * 3. **The starter template cannot be sent as-is.** The body is prefilled to show what a message looks
- *    like, which means "Write your message here." is one careless click from every inbox. Sending is
- *    refused while that sentinel is still present.
- *
- * 4. **Send is behind a confirmation naming the count and the category.**
- *
- * ## Merge tags
- *
- * The chips are rendered from the API's `mergeTags` list rather than hard-coded, so a chip can never
- * offer a tag the renderer does not resolve — that would insert a literal `{{nickname}}` into a
- * customer's email. The preview is rendered with obviously-fake stand-in values and says so.
- */
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
@@ -47,14 +13,6 @@ import { EmailListState, InlineSpinner, StatBlock, StepCard } from "./ListState"
 const SUBJECT_MAX = 200;
 const BODY_MAX = 20_000;
 
-/**
- * The sentinel that marks an untouched starter template.
- *
- * Prefilling the body is worth it — an empty textarea does not show that a blank line separates
- * paragraphs, or that a greeting can carry a merge tag. But it also means the placeholder is one click
- * from every customer's inbox, so Send is refused while this exact phrase remains. Matched on the
- * phrase rather than on the whole template so an operator who edits around it is still stopped.
- */
 const TEMPLATE_SENTINEL = "Write your message here.";
 
 const STARTER_BODY = `Hi {{first_name}},
@@ -103,7 +61,6 @@ interface ProviderStatus {
   sesEventsConfigured: boolean;
 }
 
-/** FNV-1a. A cache key, not a credential — reaching for SHA-256 would imply otherwise. */
 function fingerprint(input: string): string {
   let hash = 0x811c9dc5;
   for (let i = 0; i < input.length; i++) {
@@ -127,10 +84,6 @@ export function EmailCompose({ initialCategory }: { initialCategory?: string } =
   const [confirming, setConfirming] = useState(false);
   const bodyRef = useRef<HTMLTextAreaElement | null>(null);
 
-  /*
-   * Arriving from "Compose to this audience" on the Audiences screen. Applied in an effect rather than
-   * only as initial state so the deep link still works when the component is already mounted.
-   */
   useEffect(() => {
     if (initialCategory) setCategory(initialCategory);
   }, [initialCategory]);
@@ -220,7 +173,6 @@ export function EmailCompose({ initialCategory }: { initialCategory?: string } =
     },
   });
 
-  /** Append a merge tag at the cursor, so a chip inserts where the operator is typing. */
   const insertTag = (tag: string) => {
     const el = bodyRef.current;
     if (!el) {
@@ -231,10 +183,6 @@ export function EmailCompose({ initialCategory }: { initialCategory?: string } =
     const end = el.selectionEnd ?? body.length;
     const next = `${body.slice(0, start)}${tag}${body.slice(end)}`;
     setBody(next);
-    /*
-     * Restore the caret after the inserted tag. Without this the cursor jumps to the end, so inserting
-     * two tags in a sentence puts the second one in the wrong place.
-     */
     requestAnimationFrame(() => {
       el.focus();
       el.setSelectionRange(start + tag.length, start + tag.length);
@@ -285,7 +233,7 @@ export function EmailCompose({ initialCategory }: { initialCategory?: string } =
         </div>
       )}
 
-      {/* ── 1 · Audience ───────────────────────────────────────────────────── */}
+      {}
       <StepCard
         step={1}
         title="Audience"
@@ -306,7 +254,6 @@ export function EmailCompose({ initialCategory }: { initialCategory?: string } =
             value={category}
             onChange={(e) => {
               setCategory(e.target.value);
-              // A stale preview beside a new category is how one audience's number gets read for another's.
               setPreview(null);
               setPreviewedKey(null);
             }}
@@ -357,7 +304,7 @@ export function EmailCompose({ initialCategory }: { initialCategory?: string } =
         </EmailListState>
       </StepCard>
 
-      {/* ── 2 · Subject ────────────────────────────────────────────────────── */}
+      {}
       <StepCard step={2} title="Subject" complete={subject.trim().length > 0}>
         <div className="space-y-1.5">
           <div className="flex items-baseline justify-between">
@@ -402,7 +349,7 @@ export function EmailCompose({ initialCategory }: { initialCategory?: string } =
         </div>
       </StepCard>
 
-      {/* ── 3 · Message ────────────────────────────────────────────────────── */}
+      {}
       <StepCard
         step={3}
         title="Message"
@@ -446,10 +393,7 @@ export function EmailCompose({ initialCategory }: { initialCategory?: string } =
                 </button>
               ))}
             </div>
-            {/*
-              * The fallback, stated. It is the difference between "Hi there," and "Hi ," — and the
-              * second is the most visible way a mail merge fails.
-              */}
+            {}
             <p className="text-caption text-admin-muted-foreground">
               If a recipient has no name, <code className="font-mono">{"{{first_name}}"}</code> becomes
               “there”, so the greeting still reads properly.
@@ -470,7 +414,7 @@ export function EmailCompose({ initialCategory }: { initialCategory?: string } =
         </p>
       </StepCard>
 
-      {/* ── 4 · Check it ───────────────────────────────────────────────────── */}
+      {}
       <StepCard step={4} title="Check it" complete={previewIsCurrent}>
         <div className="flex flex-wrap gap-2">
           <Button
@@ -511,7 +455,7 @@ export function EmailCompose({ initialCategory }: { initialCategory?: string } =
         </p>
       </StepCard>
 
-      {/* ── 5 · Send ───────────────────────────────────────────────────────── */}
+      {}
       <StepCard step={5} title="Send" hint="Preview it first. Once sent, it cannot be recalled.">
         {!confirming ? (
           <div className="space-y-2">
@@ -567,7 +511,7 @@ export function EmailCompose({ initialCategory }: { initialCategory?: string } =
         )}
       </StepCard>
 
-      {/* ── Preview ────────────────────────────────────────────────────────── */}
+      {}
       <section className="overflow-hidden rounded-2xl border border-border/60 bg-card shadow-e1">
         <header className="border-b border-border/60 px-4 py-3 sm:px-5">
           <h3 className="text-sm font-semibold text-admin-content-foreground">Preview</h3>
@@ -615,10 +559,6 @@ export function EmailCompose({ initialCategory }: { initialCategory?: string } =
               </div>
 
               {preview.usesMergeTags && preview.sampleValues && (
-                /*
-                 * Said explicitly. Without it an operator sees "Hi Ada," and reasonably wonders who Ada
-                 * is — or worse, assumes the preview was addressed to a real customer.
-                 */
                 <p className="rounded-lg bg-admin-muted/40 px-3 py-2 text-caption text-admin-muted-foreground">
                   Rendered with stand-in details ({preview.sampleValues.firstName}{" "}
                   {preview.sampleValues.lastName}, {preview.sampleValues.email}) — not a real customer.
@@ -626,12 +566,7 @@ export function EmailCompose({ initialCategory }: { initialCategory?: string } =
                 </p>
               )}
 
-              {/*
-               * A sandboxed iframe, not `dangerouslySetInnerHTML`. The body is escaped by the server, but
-               * rendering it into the admin DOM would turn any future escaping bug into script execution
-               * inside an authenticated admin session. A frame with no `allow-scripts` cannot execute
-               * anything at all, so the preview is safe regardless.
-               */}
+              {}
               <iframe
                 title="Email preview"
                 sandbox=""

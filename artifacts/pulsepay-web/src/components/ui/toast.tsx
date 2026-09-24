@@ -27,8 +27,6 @@ const toastVariants = cva(
   {
     variants: {
       variant: {
-        // Elevation comes from the shared e3 level; the variant is signalled by
-        // a tinted border and the leading icon, not by a coloured glow.
         default:     "bg-raised border-info/35        text-foreground",
         destructive: "bg-raised border-destructive/40 text-foreground",
         success:     "bg-raised border-success/40     text-foreground",

@@ -14,39 +14,16 @@ import {
 import { Money } from "./Money";
 import { cn } from "@/lib/utils";
 
-/**
- * The confirmation dialog for consequential actions.
- *
- * Replaces the native `window.confirm()` calls that were still in use — six of
- * them, including on the admin refund-approval path, which credits a real
- * customer wallet. A browser `confirm()` is the wrong control for that:
- *
- *   - it cannot show the amount in a way that stands out
- *   - it is styled by the OS, so it looks nothing like the product
- *   - the default button is focused, so a stray Enter keypress approves it
- *   - it blocks the main thread and cannot show a pending state
- *
- * This component keeps the amount visually prominent, defaults focus to Cancel,
- * and can hold a pending state while the mutation runs.
- */
-
 export interface ConfirmDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   title: string;
-  /** Plain-language explanation of what will happen. */
   description: React.ReactNode;
-  /**
-   * Amount at stake. When set it is rendered prominently, because "approve this
-   * refund" and "approve this ₦250,000 refund" are different decisions.
-   */
   amount?: number | string | null;
   amountLabel?: string;
   confirmLabel?: string;
   cancelLabel?: string;
-  /** Destructive or irreversible actions get the destructive treatment. */
   tone?: "default" | "destructive";
-  /** Disables the buttons and shows progress while the action runs. */
   pending?: boolean;
   onConfirm: () => void;
 }
@@ -94,12 +71,10 @@ export function ConfirmDialog({
         )}
 
         <AlertDialogFooter>
-          {/* Cancel is listed first and holds initial focus, so the safe path is
-              the one a keyboard user reaches by default. */}
+          {}
           <AlertDialogCancel disabled={pending}>{cancelLabel}</AlertDialogCancel>
           <AlertDialogAction
             onClick={(e) => {
-              // Keep the dialog mounted so `pending` can render.
               e.preventDefault();
               onConfirm();
             }}

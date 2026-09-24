@@ -13,20 +13,6 @@ import {
 } from "@/lib/webauthn";
 import { formatRelative } from "@/lib/format";
 
-/**
- * Register or revoke the passkey that authorises the transaction PIN on this
- * browser — the web equivalent of mobile's "Face ID / fingerprint for
- * payments" security row.
- *
- * ## Why registering goes through a PIN prompt on THIS screen
- *
- * The server requires the current transaction PIN before it will register a
- * passkey (see `webauthn.ts`'s docblock) — a shortcut to the PIN has to be
- * created by someone who already knows it. `PinConfirmSheet` is reused here
- * for exactly that reason: it is already the component that collects a PIN and
- * hands it to a caller without verifying it locally, which is precisely what
- * registration needs.
- */
 export function PasskeyScreen({ onBack }: { onBack: () => void }) {
   const [status, setStatus] = useState<WebauthnStatus | null>(null);
   const [loadingStatus, setLoadingStatus] = useState(true);
@@ -69,9 +55,6 @@ export function PasskeyScreen({ onBack }: { onBack: () => void }) {
         setPinError(result.message ?? "Incorrect transaction PIN.");
         return;
       }
-      // "unsupported" and "cancelled"/"refused" both close the sheet: there is
-      // nothing retryable about a browser that lacks WebAuthn, and a cancelled
-      // OS ceremony is the customer's own choice, not a PIN problem.
       setShowPinPrompt(false);
     } finally {
       setRegistering(false);

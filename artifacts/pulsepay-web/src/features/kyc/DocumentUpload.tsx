@@ -12,33 +12,6 @@ import {
 } from "@workspace/kyc-tier2";
 import { cn } from "@/lib/utils";
 
-/**
- * Upload one KYC document and hold it as base64.
- *
- * ## Why base64, and why downscaled
- *
- * 9PSB's `wallet_upgrade` (WaaS v3.1 §6a) takes the images inline as base64 —
- * `WalletUpgradeParams` in the api-server marks `userPhoto`, `idCardFront`,
- * `idCardBack`, `customerSignature` and `utilityBill` each `// base64`.
- *
- * ## The size limit is the provider's, and it is strict
- *
- * 9PSB: *"if you are using Base64 to pass the image, the character length should not
- * exceed 100,000 characters."* That is ~75 KB of image per field.
- *
- * This file previously encoded once, at 1600px and quality 0.72, which yields roughly
- * 200–500 KB for a document photo — three to seven times over. A single fixed quality
- * cannot bound the output size at all, because the byte count depends on the image
- * content, not just the setting. So the encode now steps down the shared ladder and
- * measures the real character count after each attempt, stopping at the first that
- * fits.
- *
- * The `data:` URL prefix is stripped deliberately: the mobile client sends raw
- * base64 (that is what expo-image-picker returns), and the provider must receive
- * the same shape from both clients. Leaving `data:image/jpeg;base64,` on the front
- * would be a difference that only shows up as a provider rejection.
- */
-
 async function fileToCapturedImage(file: File): Promise<CapturedImage> {
   const dataUrl = await new Promise<string>((resolve, reject) => {
     const reader = new FileReader();
@@ -47,10 +20,6 @@ async function fileToCapturedImage(file: File): Promise<CapturedImage> {
     reader.readAsDataURL(file);
   });
 
-  // PDFs cannot go through a canvas, so there is no way to shrink one here. 9PSB
-  // wants images for these fields anyway, and the file input does not offer PDF —
-  // this stays only so a PDF arriving by some other route fails with a clear
-  // message rather than being sent and rejected by the provider.
   if (file.type === "application/pdf") {
     const base64 = dataUrl.replace(/^data:[^;]+;base64,/, "");
     if (!withinProviderImageLimit(base64)) {
@@ -72,10 +41,6 @@ async function fileToCapturedImage(file: File): Promise<CapturedImage> {
   const ctx = canvas.getContext("2d");
   if (!ctx) throw new Error("Could not process that image");
 
-  /*
-   * Encode, measure, step down. `toDataURL` is synchronous and each rung is a fresh
-   * draw from the original element, so quality loss never compounds across attempts.
-   */
   let smallest: CapturedImage | null = null;
 
   for (const step of TIER2_COMPRESSION_LADDER) {
@@ -94,13 +59,10 @@ async function fileToCapturedImage(file: File): Promise<CapturedImage> {
     };
 
     if (withinProviderImageLimit(base64)) return candidate;
-    // Keep the smallest so the error can report how close we got.
     smallest = candidate;
   }
 
   throw new Error(
-    // Shown to the customer, so the provider is described by its role rather than
-    // named. The comments above keep saying 9PSB — that is for us, not them.
     `This image is too detailed to fit our ${PSB_IMAGE_MAX_BASE64_CHARS.toLocaleString()}-character upload limit ` +
       `(smallest we reached: ${base64CharLength(smallest?.base64 ?? "").toLocaleString()}). ` +
       `Please retake it more closely cropped, against a plainer background.`,
@@ -129,19 +91,11 @@ export function DocumentUpload({
     setBusy(true);
     setLocalError(null);
     try {
-      /*
-       * No size guard here any more. `fileToCapturedImage` either returns an image
-       * within 9PSB's character limit or throws saying why, so a second check could
-       * never fire — and the previous one compared decoded bytes against a ceiling
-       * that was itself 21x the provider's real limit, which is how oversized
-       * images reached the provider in the first place.
-       */
       onChange(await fileToCapturedImage(file));
     } catch (e: any) {
       setLocalError(e?.message ?? "Could not read that file");
     } finally {
       setBusy(false);
-      // Allow re-picking the same filename.
       if (inputRef.current) inputRef.current.value = "";
     }
   };

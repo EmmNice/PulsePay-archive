@@ -1,13 +1,3 @@
-/**
- * Compliance Admin Tabs
- *
- * Four tab components for CBN/NFIU compliance:
- *  - ComplianceTab     — user compliance overview + manual override
- *  - TxMonitorTab      — real-time transaction monitoring with risk flags
- *  - DocVaultTab       — AML/CFT document vault
- *  - StrReportTab      — Suspicious Transaction Reports with NFIU-format export
- */
-
 import React, { useState } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { queryClient } from "@/lib/queryClient";
@@ -22,17 +12,8 @@ import {
 import { Skeleton } from "@/components/ui/skeleton";
 import { Button } from "@/components/ui/button";
 
-// ── Shared helpers ────────────────────────────────────────────────────────────
-
 function RiskBadge({ rating }: { rating: string }) {
   const styles: Record<string, string> = {
-    /*
-     * Four ratings, four distinct badges. The ramp was emerald / amber / orange / red; in
-     * tokens that is success / pending / warning / destructive, because `--pending` is hue 40
-     * (amber) and `--warning` is hue 28 (orange). Mapping both MEDIUM and HIGH onto `warning`
-     * makes a medium-risk customer indistinguishable from a high-risk one on the screen
-     * somebody uses to decide which to look at.
-     */
     LOW: "bg-success-surface text-success",
     MEDIUM: "bg-pending-surface text-pending",
     HIGH: "bg-warning-surface text-warning",
@@ -67,14 +48,6 @@ function KycStatusBadge({ status }: { status: string | null }) {
     PENDING: "text-warning",
     PENDING_REVIEW: "text-warning",
     FAILED: "text-destructive",
-    /*
-     * The card issuer reports a refusal as REJECTED, not FAILED.
-     *
-     * Unstyled it fell through to the neutral grey used for "some status we do not recognise",
-     * so a refused card KYC sat in the same colour as an unremarkable one, directly beside a
-     * green APPROVED. On a compliance screen the one row that needs attention must not be the
-     * quietest thing on it.
-     */
     REJECTED: "text-destructive",
     BLOCKED: "text-destructive",
   };
@@ -84,8 +57,6 @@ function KycStatusBadge({ status }: { status: string | null }) {
     </span>
   );
 }
-
-// ── ComplianceTab ─────────────────────────────────────────────────────────────
 
 export function ComplianceTab({ isSuperAdmin }: { isSuperAdmin: boolean }) {
   const { toast } = useToast();
@@ -145,7 +116,7 @@ export function ComplianceTab({ isSuperAdmin }: { isSuperAdmin: boolean }) {
         </Button>
       </div>
 
-      {/* Summary stats */}
+      {}
       {data?.summary && (
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
           {[
@@ -162,7 +133,7 @@ export function ComplianceTab({ isSuperAdmin }: { isSuperAdmin: boolean }) {
         </div>
       )}
 
-      {/* Manual Override Sheet */}
+      {}
       {overrideUserId && (
         <div className="bg-warning-surface border border-warning rounded-2xl p-5 space-y-3">
           <div className="flex items-center gap-2">
@@ -201,7 +172,7 @@ export function ComplianceTab({ isSuperAdmin }: { isSuperAdmin: boolean }) {
         </div>
       )}
 
-      {/* Users table */}
+      {}
       <div className="bg-card border border-border/60 rounded-2xl overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-sm">
@@ -209,14 +180,7 @@ export function ComplianceTab({ isSuperAdmin }: { isSuperAdmin: boolean }) {
               <tr className="border-b border-border/50 bg-muted/30">
                 <th className="px-4 py-3 text-left text-micro font-bold text-muted-foreground uppercase tracking-wide">User</th>
                 <th className="px-4 py-3 text-left text-micro font-bold text-muted-foreground uppercase tracking-wide">Identity KYC</th>
-                {/*
-                  * "Card KYC", not "Card Provider".
-                  *
-                  * The column never showed a provider — it showed the card issuer's verdict on
-                  * the customer. The old heading sent people looking for a vendor name, and the
-                  * cell underneath it was reading a stale vendor-named column that disagreed
-                  * with the issuer's actual answer.
-                  */}
+                {}
                 <th className="px-4 py-3 text-left text-micro font-bold text-muted-foreground uppercase tracking-wide">Card KYC</th>
                 <th className="px-4 py-3 text-left text-micro font-bold text-muted-foreground uppercase tracking-wide">BVN/NIN</th>
                 <th className="px-4 py-3 text-left text-micro font-bold text-muted-foreground uppercase tracking-wide">Tier</th>
@@ -305,8 +269,6 @@ export function ComplianceTab({ isSuperAdmin }: { isSuperAdmin: boolean }) {
   );
 }
 
-// ── TxMonitorTab ──────────────────────────────────────────────────────────────
-
 export function TxMonitorTab() {
   const { data, isLoading, refetch, dataUpdatedAt } = useQuery<any>({
     queryKey: ["/api/admin/compliance/transactions"],
@@ -325,7 +287,7 @@ export function TxMonitorTab() {
 
   const recentAlerts = (alertData?.logs ?? []).filter((l: any) => {
     const ts = new Date(l.timestamp);
-    return Date.now() - ts.getTime() < 60 * 60 * 1000; // last 1 hour
+    return Date.now() - ts.getTime() < 60 * 60 * 1000;
   });
 
   const txs = data?.transactions ?? [];
@@ -355,7 +317,7 @@ export function TxMonitorTab() {
         </div>
       </div>
 
-      {/* Stats row */}
+      {}
       {data?.summary && (
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
           {[
@@ -372,7 +334,7 @@ export function TxMonitorTab() {
         </div>
       )}
 
-      {/* Transaction table */}
+      {}
       <div className="bg-card border border-border/60 rounded-2xl overflow-hidden">
         <div className="px-5 py-4 border-b border-border/50 flex items-center gap-2">
           <Activity className="w-4 h-4 text-info" />
@@ -437,8 +399,6 @@ export function TxMonitorTab() {
     </div>
   );
 }
-
-// ── DocVaultTab ───────────────────────────────────────────────────────────────
 
 export function DocVaultTab({ isSuperAdmin }: { isSuperAdmin: boolean }) {
   const { toast } = useToast();
@@ -578,8 +538,6 @@ export function DocVaultTab({ isSuperAdmin }: { isSuperAdmin: boolean }) {
   );
 }
 
-// ── StrReportTab ──────────────────────────────────────────────────────────────
-
 export function StrReportTab() {
   const { toast } = useToast();
   const [exporting, setExporting] = useState<"json" | "csv" | null>(null);
@@ -648,7 +606,7 @@ export function StrReportTab() {
         </div>
       </div>
 
-      {/* Summary */}
+      {}
       {data?.summary && (
         <div className="grid grid-cols-3 gap-3">
           <div className="bg-destructive-surface border border-destructive rounded-2xl p-4">
@@ -666,7 +624,7 @@ export function StrReportTab() {
         </div>
       )}
 
-      {/* STR table */}
+      {}
       <div className="bg-card border border-border/60 rounded-2xl overflow-hidden">
         <div className="px-5 py-4 border-b border-border/50 flex items-center gap-2">
           <AlertOctagon className="w-4 h-4 text-destructive" />

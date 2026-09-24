@@ -1,51 +1,3 @@
-/**
- * Card withdrawals where the customer's money is in neither place.
- * ─────────────────────────────────────────────────────────────────────────────
- *
- * ## The report this screen exists because of
- *
- * > "I try to withdraw from my card to my wallet and it didn't go through"
- *
- * $1.00 off a USD card. The card was debited, the app said the naira was on its way, and it never
- * arrived. The money was in neither place: gone from the card, absent from the wallet.
- *
- * ## Why nobody could have found it
- *
- * A card withdrawal is authorise-then-confirm, and confirmation arrived by exactly one route — an
- * inbound provider webhook. When that did not arrive, a 15-minute sweeper moved the row to
- * `NEEDS_REVIEW` after an hour and deliberately credited nothing, because silence from a provider is
- * not evidence that money did not move.
- *
- * That was the correct decision and it had no second half. `withdrawalsNeedingReview()` existed in
- * the server with a docblock calling it "withdrawals an operator needs to look at"; it had no route
- * and no caller outside a test. The sweeper's own comment said these rows "surface in the operator
- * queue". There was no operator queue. So the only path to resolution was somebody noticing,
- * unprompted, in the database.
- *
- * ## Unlike the bill reconciliation queue, this screen CAN act
- *
- * `BillReconciliationQueue` deliberately has no buttons, and the reasoning there is sound: the fault
- * it was built for was an automated process deciding, on no evidence, what a provider had done.
- *
- * This is the opposite situation. "Reconcile now" does not decide anything — it asks the provider's
- * own transaction ledger what happened and applies the answer through the same `confirmWithdrawal`
- * the webhook uses, with the same exactly-once claim, the same KYC balance cap and the same FX quote
- * locked at authorisation. It is a second way to LEARN the outcome, not a second way to pay it. That
- * is why it is safe to put behind a button, and why it is audited.
- *
- * It runs on a timer too. The button exists for the case that actually happened: an operator with a
- * customer on the phone should not have to wait fifteen minutes.
- *
- * ## The `unmatchable` count is the number that needs a human
- *
- * Reconciliation matches on the provider's transaction id, recorded at authorisation. It will never
- * fall back to matching by amount, because the transaction DTO carries no category — a withdrawal
- * and an ordinary purchase both arrive as a debit, so matching by amount could credit a customer for
- * money they spent at a merchant. Rows with no recorded id are therefore beyond automatic repair by
- * design, and they are counted separately so an operator can tell "still waiting on the provider"
- * from "only a person can answer this".
- */
-
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { apiRequest } from "@/lib/queryClient";
@@ -86,7 +38,6 @@ export interface ReconcileOutcome {
 const wat = (iso: string | null) =>
   iso ? new Date(iso).toLocaleString("en-NG", { timeZone: "Africa/Lagos" }) : "—";
 
-/** How long this row has been unresolved, which is what makes it urgent rather than interesting. */
 function ageOf(iso: string | null): string {
   if (!iso) return "unknown age";
   const ms = Date.now() - new Date(iso).getTime();
@@ -136,11 +87,7 @@ export function CardWithdrawalReviewQueue({ active }: { active: boolean }) {
         data-testid="withdrawal-review-error"
       >
         <p className="text-sm font-semibold">Could not read the withdrawal review queue.</p>
-        {/*
-          Stated plainly, for the same reason the bill queue states it: a failed read is not an
-          all-clear, and an operator who reads a blank screen as "nothing outstanding" stops looking —
-          on a queue where every row is a customer whose money is missing.
-        */}
+        {}
         <p className="text-xs text-muted-foreground mt-1">
           This is a failed read, not an all-clear. Do not treat it as "nothing outstanding".
         </p>
@@ -183,14 +130,7 @@ export function CardWithdrawalReviewQueue({ active }: { active: boolean }) {
         </Button>
       </div>
 
-      {/*
-        What the run actually did, itemised.
-
-        "Reconciled successfully" would be useless here: the interesting outcomes are the ones that
-        changed nothing, and an operator needs to know WHICH nothing. `stillPending` means wait,
-        `notFound` means the transaction is not in the provider's recent ledger, `errors` means we
-        could not ask — and only `unmatchable` means no amount of retrying will help.
-      */}
+      {}
       {outcome ? (
         <div
           className="rounded-lg border bg-muted/30 p-3 text-xs grid grid-cols-2 sm:grid-cols-4 gap-2"
@@ -303,23 +243,6 @@ export interface IssuerViewPayload {
   };
 }
 
-/**
- * "Did the provider approve this withdrawal, or not?"
- *
- * ## Why a per-row control and not more columns
- *
- * The question this answers is the one that actually gets asked when money is missing, and until now
- * nothing in the console could answer it. The queue shows OUR row — amount, age, whether a provider
- * transaction id was recorded — which establishes that a withdrawal is stuck without saying why.
- * "Reconcile now" asks the provider but reports only counters, so a `notFound` or `unmatchable` told
- * an operator that reconciliation failed without showing what the provider actually returned.
- *
- * It is collapsed by default and fetched on demand because it costs a provider API call per row. A
- * queue that made one call per row on render would hammer the provider every 60 seconds on the
- * auto-refetch, for rows nobody is looking at.
- *
- * Read-only. It settles nothing — "Reconcile now" is what acts on the answer.
- */
 function IssuerView({ withdrawalId }: { withdrawalId: number }) {
   const [open, setOpen] = useState(false);
 
@@ -358,21 +281,14 @@ function IssuerView({ withdrawalId }: { withdrawalId: number }) {
 
   return (
     <div className="mt-2 rounded-md border bg-muted/20 p-2 space-y-2" data-testid={`issuer-view-${withdrawalId}`}>
-      {/*
-        The verdict first, in the customer's terms, because it is what gets read out on a call.
-        `nextAction` comes from the server so it corresponds exactly to the reconciler's own branches
-        rather than being re-derived here from a status string.
-      */}
+      {}
       <p className="font-semibold" data-testid={`issuer-view-next-${withdrawalId}`}>
         {data.issuer.reachable
           ? (data.verdict.nextAction ?? "—")
           : `The provider could not be reached${data.issuer.error ? `: ${data.issuer.error}` : ""}`}
       </p>
 
-      {/*
-        The "$1 became $2" line. Two unresolved withdrawals on one card each hold their own dollars,
-        and that is far more often the explanation for "it took double" than a provider double-charge.
-      */}
+      {}
       {data.card.unresolvedCount > 1 ? (
         <p className="text-warning" data-testid={`issuer-view-held-${withdrawalId}`}>
           This card has {data.card.unresolvedCount} unresolved withdrawals holding{" "}
@@ -406,10 +322,7 @@ function IssuerView({ withdrawalId }: { withdrawalId: number }) {
                 </span>{" "}
                 — {e.category ?? "no category"} · {e.status ?? "no status"} · {e.amount ?? "?"} ·{" "}
                 {e.id ?? "no id"}
-                {/*
-                  Every reason, not just the first, so an operator does not fix one thing to discover
-                  the next. These strings come from the same function the reconciler decides with.
-                */}
+                {}
                 {e.reasons.length ? <span> — {e.reasons.join("; ")}</span> : null}
               </li>
             ))}

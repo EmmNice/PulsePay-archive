@@ -1,39 +1,4 @@
-/**
- * ─────────────────────────────────────────────────────────────────────────────
- * The web receipt document.
- * ─────────────────────────────────────────────────────────────────────────────
- *
- * ## What was wrong
- *
- * `UnifiedReceipt`'s Download button produced `PulsePay-<ref>.txt` — a plain text file with
- * box-drawing characters for a border. That is not a receipt anybody can use: it cannot be
- * attached to an expense claim, it looks broken in any viewer that is not monospaced, and a
- * `.txt` file is not what somebody disputing a payment is asked for.
- *
- * The mobile app had the same defect (`Share.share({ message })`) and it is what the customer
- * reported. This is the same bug on the other client.
- *
- * ## Why print-to-PDF rather than a PDF library
- *
- * Every browser can already turn HTML into a proper PDF, and it is the mechanism users
- * recognise — the print dialog offers "Save as PDF" and also lets them actually print, which
- * is what a bank receipt is sometimes for. A PDF library would add roughly a quarter of a
- * megabyte to the bundle to reimplement something already installed on the device, and the
- * admin/customer bundles are already large.
- *
- * The document is deliberately the same shape as the mobile receipt so a customer who saves
- * one on their phone and one on their laptop gets the same artifact.
- *
- * ## Escaping
- *
- * Everything interpolated goes through `escapeHtml`. A narration is customer-controlled text
- * landing in a markup document, and receipts get forwarded — so from the recipient's point of
- * view the payer's narration is attacker-controlled.
- */
-
 import { pulsePayMarkSvg } from "@/components/brand/markPaths";
-// Named constants rather than literals in the template, so this footer and the mobile app's cannot
-// drift — the same transaction can be shared from either client and must produce one document.
 import { RECEIPT_PLATFORM_LINE, RECEIPT_PLATFORM_NOTE } from "@/lib/brand";
 
 const BRAND = {
@@ -42,16 +7,6 @@ const BRAND = {
   muted: "#5F6872",
   hairline: "#E7CAC5",
   surface: "#FFF6F5",
-  /*
-   * "Completed" — brand coral, not green, matching mobile's `lib/receipt.ts`.
-   *
-   * One transaction can be shared from either client and the recipient gets one
-   * document, so these two palettes have to agree. 5.51:1 on white against the old
-   * #187A4E's 4.52:1 on this surface.
-   *
-   * NOTE: web's `--success` CSS token is still green, so web's own SCREENS still
-   * show green confirmation ticks. Only the exported document is retinted here.
-   */
   success: "#B44430",
   danger: "#C0271F",
   warning: "#9A5B0F",
@@ -64,7 +19,6 @@ export interface ReceiptRow {
 
 export interface ReceiptDocumentData {
   title: string;
-  /** Already formatted, e.g. "₦1,500.00". Formatting is the caller's job. */
   amount: string;
   incoming?: boolean;
   statusLabel: string;
@@ -102,23 +56,10 @@ export function formatReceiptTimestamp(value?: string | number | Date | null): s
   const d = value instanceof Date ? value : new Date(value);
   if (Number.isNaN(d.getTime())) return "—";
   const date = d.toLocaleDateString("en-NG", { day: "numeric", month: "long", year: "numeric" });
-  /*
-   * `hour12: true` EXPLICITLY, and this was a live defect until a rendered receipt was looked at.
-   *
-   * Without it ICU decides, and for `en-NG` it picks the 24-hour clock — so this document printed
-   * "10 September 2026 at 16:32" while the mobile receipt for the SAME payment printed "4:32 pm"
-   * and every screen in both products says "4:32 PM".
-   *
-   * `lib/receipt.ts` on mobile fixed this and recorded why: "a receipt is the artifact people
-   * compare against a bank alert, and two clock conventions for the same payment is exactly the kind
-   * of detail that makes somebody doubt the document". A customer can share the same transaction
-   * from a phone and from a laptop, so the two documents have to agree.
-   */
   const time = d.toLocaleTimeString("en-NG", { hour: "numeric", minute: "2-digit", hour12: true });
   return `${date} at ${time}`;
 }
 
-/** A filename somebody can find again among forty other receipts. */
 export function receiptFileName(data: Pick<ReceiptDocumentData, "title" | "reference" | "timestamp">): string {
   const slug = (value: string) =>
     value
@@ -176,15 +117,15 @@ export function buildReceiptHtml(data: ReceiptDocumentData): string {
 
   /*
     ── The watermark ──────────────────────────────────────────────────────
-    
+
     The logo, faint, behind the content. Requested on ALL transaction receipts; this document had
     none at all, which made the web download the odd one out against both mobile surfaces.
-    
+
     Inline SVG from 'markPaths.ts', so it needs nothing fetched — this document is written into a
     print iframe with 'document.write' and has no origin to resolve a relative URL against, so an
     image reference here would be a broken-image icon on a document somebody is filing as proof of
     payment.
-    
+
     'print-color-adjust: exact' (both spellings) is load-bearing rather than decorative: print
     pipelines drop faint colour to save ink by default, and this document exists to be printed. The
     watermark would show on screen and vanish from the PDF — the only copy that matters.
@@ -218,7 +159,7 @@ export function buildReceiptHtml(data: ReceiptDocumentData): string {
   .amount { font-size: 38px; font-weight: 700; letter-spacing: -1.2px; margin: 8px 0 12px; color: ${amountColour}; }
   /*
     The sign opts OUT of the figure's negative tracking and takes a deliberate gap.
-    
+
     The tightening is what pulled the minus into the naira sign's crossbars and made the amount look
     struck through; it belongs on the digits, where it is doing something useful and where there is
     nothing to collide with. 'letter-spacing: normal' rather than 0 so it cannot inherit a change to
@@ -316,11 +257,6 @@ export function buildReceiptHtml(data: ReceiptDocumentData): string {
 
     <div class="foot">
       ${
-        /*
-         * A pending transaction's receipt is evidence it was ATTEMPTED. Printing
-         * confirmation wording under a pending status is how a receipt becomes a document
-         * somebody relies on wrongly — and it gets handed to a landlord or an employer.
-         */
         data.statusTone === "success"
           ? "This receipt confirms the transaction above was completed."
           : data.statusTone === "pending"
@@ -330,32 +266,10 @@ export function buildReceiptHtml(data: ReceiptDocumentData): string {
               : "Generated from your PulsePay transaction history."
       }
       <br />
-      ${/*
-         * ── THE "GENERATED BY PULSEPAY ON <date>" LINE IS REMOVED ──────────────────────
-         *
-         * It was the web half of the "Computer-generated receipt. No signature is required."
-         * footer the owner asked to be taken off the receipts. It came off mobile's on-screen card
-         * first, then mobile's shared HTML, and this document was the third copy — same sentence,
-         * three renderers, and the instruction was given once.
-         *
-         * Its content was also actively unhelpful: it stamped TODAY'S date onto a receipt for a
-         * transaction that may have happened months ago, two lines under that transaction's own
-         * timestamp. Two dates on one receipt is a discrepancy somebody has to explain.
-         *
-         * The watermark is the answer to "is this document genuine" now.
-         */ ""}Keep the reference above if you need to contact support about this transaction.
+      ${ ""}Keep the reference above if you need to contact support about this transaction.
     </div>
 
-    ${/*
-      The platform statement, ruled off from everything above it.
-
-      Outside `.foot` on purpose: the sentences above are about THIS transaction — whether it
-      completed, what to quote to support — and this one says what PulsePay is. The divider is what
-      keeps that from reading as a fourth sentence in the same grey paragraph.
-
-      This document previously had no platform line at all while mobile's did, so the same
-      transaction shared from a phone and from a browser produced two differently-footed receipts.
-    */ ""}
+    ${ ""}
     <div class="platform">
       <div class="platform-name">${escapeHtml(RECEIPT_PLATFORM_LINE)}</div>
       <div class="platform-note">${escapeHtml(RECEIPT_PLATFORM_NOTE)}</div>
@@ -365,21 +279,10 @@ export function buildReceiptHtml(data: ReceiptDocumentData): string {
 </html>`;
 }
 
-/**
- * Hand the receipt to the browser's print engine, which is how a real PDF is produced.
- *
- * A hidden iframe rather than `window.open`, because a popup is blocked by default in every
- * browser unless it is inside a user gesture and often even then — and a Download button that
- * silently does nothing is the bug this replaces, not an improvement on it.
- *
- * Returns whether printing was started, so the caller can tell the customer if it was not.
- */
 export function printReceipt(data: ReceiptDocumentData): boolean {
   if (typeof document === "undefined") return false;
 
   const frame = document.createElement("iframe");
-  // Off-screen rather than display:none — a display:none iframe does not lay out in some
-  // browsers, and printing it produces a blank page.
   frame.setAttribute("aria-hidden", "true");
   frame.style.position = "fixed";
   frame.style.right = "0";
@@ -392,8 +295,6 @@ export function printReceipt(data: ReceiptDocumentData): boolean {
   document.body.appendChild(frame);
 
   const cleanup = () => {
-    // Deferred: removing the iframe while the print dialog is still reading it produces a
-    // blank sheet in Safari.
     window.setTimeout(() => {
       if (frame.parentNode) frame.parentNode.removeChild(frame);
     }, 1000);
@@ -409,10 +310,6 @@ export function printReceipt(data: ReceiptDocumentData): boolean {
     doc.write(buildReceiptHtml(data));
     doc.close();
 
-    /*
-     * The document title becomes the suggested PDF filename in Chrome and Safari, which is
-     * why it is set to the receipt name rather than left as the host page's title.
-     */
     doc.title = receiptFileName(data);
 
     const win = frame.contentWindow;

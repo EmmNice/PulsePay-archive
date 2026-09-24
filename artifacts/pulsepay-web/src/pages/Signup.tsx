@@ -26,14 +26,6 @@ const signupSchema = z.object({
   phone: z.string().min(10, "Enter a valid phone number").max(15, "Phone number too long"),
   password: z.string().min(8, "Password must be at least 8 characters"),
   confirmPassword: z.string(),
-  /*
-   * OPTIONAL referral code.
-   *
-   * Deliberately not validated against a format beyond a length ceiling: an
-   * unknown or malformed code must never fail the signup. The server looks it up
-   * and ignores it if it does not resolve (registerReferral logs and returns), so
-   * a customer who mistypes a friend's code still gets an account.
-   */
   referralCode: z.string().max(20, "Referral code is too long").optional().or(z.literal("")),
   termsAccepted: z.boolean().refine((v) => v === true, {
     message: "You must accept the Terms of Service and Privacy Policy to continue.",
@@ -45,31 +37,13 @@ const signupSchema = z.object({
 
 type SignupForm = z.infer<typeof signupSchema>;
 
-/** Per-channel verification state carried from the signup response. */
 interface ChannelState {
   masked: string;
   undeliverable: boolean;
-  /** Fixed code the server accepts while no provider is configured; null in prod. */
   sandboxCode: string | null;
 }
 
-/** Brand panel for signup with value propositions */
 function SignupBrandPanel() {
-  /*
-   * Every line here is a promise made to somebody who has not signed up yet, so each one
-   * has to match what the product does. Four did not:
-   *
-   *   - "Free Instant Transfers / zero fees to any bank" — only PulsePay-to-PulsePay is
-   *     free. An external transfer charges `outbound_fee_flat_rate`, ₦50 by default
-   *     (`controls.ts`), which `FAQ.tsx` has always said and this panel contradicted.
-   *   - "Shop online globally with naira or dollar cards" — naira cards are Verve, and
-   *     `ngn_card_money_movement_enabled` defaults to false, so a naira card cannot even
-   *     be funded as shipped. The dollar card is the one that works internationally.
-   *   - "Vault Savings / Earn competitive returns on your savings" — the Vault pays no
-   *     interest and returns nothing. It is a lock, not a savings product, and every
-   *     other surface says so ("no interest, no returns, just control").
-   *   - "Join thousands who trust PulsePay" — a headcount nobody counted.
-   */
   const perks = [
     { icon: ArrowLeftRight, title: "Instant Transfers", desc: "Free between PulsePay wallets, a flat fee to any other bank" },
     { icon: CreditCard, title: "Virtual Dollar Card", desc: "Shop and pay for subscriptions on international sites" },
@@ -79,7 +53,7 @@ function SignupBrandPanel() {
 
   return (
     <div className="hidden lg:flex lg:w-1/2 relative bg-primary overflow-hidden flex-col justify-between p-10">
-      {/* Decorative shapes */}
+      {}
       <div className="absolute top-0 left-0 w-full h-full overflow-hidden pointer-events-none">
         <div className="absolute -top-20 -right-20 w-80 h-80 rounded-full bg-primary-foreground/5" />
         <div className="absolute top-1/3 -left-16 w-64 h-64 rounded-full bg-primary-foreground/5" />
@@ -135,19 +109,6 @@ function SignupBrandPanel() {
   );
 }
 
-// ── One verification channel (email OR phone), rendered as a card section ─────
-/**
- * A single contact-verification section: a 6-digit code entry for one channel.
- *
- * Both channels are shown on the SAME screen (see ContactVerificationScreen) — the
- * enterprise-standard pattern — so this is a self-contained section rather than a
- * whole page. Once its channel is proven it collapses to a green "verified" row,
- * so the customer can see at a glance which contacts are done.
- *
- * Email and phone are independent server calls (`/api/auth/verify-otp` and
- * `/api/auth/verify-phone`), and the server only advances onboarding once BOTH are
- * proven — so the order the customer completes them in does not matter.
- */
 function OtpSection({
   email,
   channel,
@@ -219,17 +180,6 @@ function OtpSection({
     setIsVerifying(true);
     setVerifyError("");
     try {
-      /*
-       * `apiRequest` THROWS on a non-2xx — it calls `throwIfResNotOk` before returning.
-       *
-       * This used to be written as `const res = await apiRequest(...)` followed by
-       * `if (!res.ok) { ... }`, which cannot run: a 400 never reaches it. Every
-       * verification failure therefore fell into the catch below and was reported as
-       * "Network error. Please try again." A wrong code, an expired code, an exhausted
-       * code and a genuinely dropped connection were indistinguishable — and the one
-       * message shown was the only one of the four that was not true, which sent the
-       * customer (and us) looking at their signal instead of their code.
-       */
       await apiRequest(
         "POST",
         isEmail ? "/api/auth/verify-otp" : "/api/auth/verify-phone",
@@ -242,11 +192,8 @@ function OtpSection({
         setIsExpired(true);
         setVerifyError("Code expired. Please request a new one.");
       } else if (!(err instanceof ApiError)) {
-        // No response at all — the only case that really is the network.
         setVerifyError("Network error. Please try again.");
       } else {
-        // The server's own wording, via the shared mapper: it says "Incorrect code" and
-        // carries the remaining-attempts count, which is the thing a customer can act on.
         setVerifyError(reportError(err, "auth", "Signup.submitOtp"));
       }
       setOtp(["", "", "", "", "", ""]);
@@ -260,9 +207,6 @@ function OtpSection({
     if (!isExpired || isResending) return;
     setIsResending(true);
     try {
-      // Same dead-`else` bug as submitOtp: `apiRequest` throws on non-2xx, so the
-      // "Could not resend" branch was unreachable and a throttled resend (the OTP
-      // limiter answers 429) was reported as a connection problem.
       await apiRequest("POST", "/api/auth/resend-otp", { email, channel });
       setTimeLeft(10 * 60);
       setIsExpired(false);
@@ -286,7 +230,6 @@ function OtpSection({
     }
   };
 
-  // Collapsed, done state.
   if (verified) {
     return (
       <div className="flex items-center gap-3 rounded-xl border border-success/30 bg-success-surface px-4 py-3.5" data-testid={`verified-${channel}`}>
@@ -387,17 +330,6 @@ function OtpSection({
   );
 }
 
-// ── Combined email + phone verification (one screen) ─────────────────────────
-/**
- * Both contacts, verified on a single screen.
- *
- * Previously email and phone were two consecutive full-page screens, and a
- * separate "Account Created" screen followed — four screens for what is one step.
- * The bank-standard pattern is one "verify your contacts" page with both codes,
- * and no premature success screen: when both are proven the customer goes straight
- * to the profile step. The account is not "created" until onboarding completes, so
- * nothing here claims that it is.
- */
 function ContactVerificationScreen({
   email,
   emailState,
@@ -485,20 +417,11 @@ function ContactVerificationScreen({
   );
 }
 
-// ── Main Signup Page ──────────────────────────────────────────────────────────
 export default function Signup() {
   const [, navigate] = useLocation();
   const queryClient = useQueryClient();
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirm, setShowConfirm] = useState(false);
-  /**
-   * Signup covers only what happens BEFORE a session exists: the form, then a
-   * single verification screen that proves both contacts. The profile step (date
-   * of birth + address) is authenticated and lives on /onboarding, driven by the
-   * server's recorded step so it survives a refresh or a change of device. There
-   * is deliberately no "account created" screen — the account is not complete
-   * until /onboarding is done.
-   */
   const [step, setStep] = useState<"form" | "verify">("form");
   const [pendingEmail, setPendingEmail] = useState("");
   const [emailState, setEmailState] = useState<ChannelState>({ masked: "", undeliverable: false, sandboxCode: null });
@@ -510,14 +433,6 @@ export default function Signup() {
     defaultValues: { lastName: "", firstName: "", middleName: "", email: "", phone: "", password: "", confirmPassword: "", referralCode: "", termsAccepted: false },
   });
 
-  /*
-   * Prefill the referral code from `?ref=CODE`.
-   *
-   * Every share link this app produces points at /signup?ref=CODE, and the code
-   * was being dropped on the floor: the field did not exist, so a customer who
-   * followed a friend's link had to know to type the code in anyway and neither
-   * side got paid. It stays editable — the customer can clear or change it.
-   */
   useEffect(() => {
     const ref = new URLSearchParams(window.location.search).get("ref");
     if (!ref) return;
@@ -527,14 +442,6 @@ export default function Signup() {
 
   const signupMutation = useMutation({
     mutationFn: async (data: SignupForm) => {
-      /*
-       * `termsAccepted` is SENT: the server records the consent timestamp, version
-       * and IP, and rejects a signup without it.
-       *
-       * An empty referral code is omitted entirely rather than sent as "", so the
-       * server stores NULL for `referredBy` instead of an empty string that would
-       * later be looked up as a code.
-       */
       const { confirmPassword: _, referralCode, ...rest } = data;
       const trimmedReferral = (referralCode ?? "").trim().toUpperCase();
       const body = { ...rest, ...(trimmedReferral ? { referralCode: trimmedReferral } : {}) };
@@ -568,7 +475,6 @@ export default function Signup() {
   const handleVerificationDone = () => {
     queryClient.invalidateQueries({ queryKey: ["/api/auth/user"] });
     queryClient.invalidateQueries({ queryKey: ["/api/onboarding/status"] });
-    // Straight to the profile step — no interstitial "account created" screen.
     navigate("/onboarding");
   };
 
@@ -589,7 +495,7 @@ export default function Signup() {
       <SignupBrandPanel />
 
       <div className="flex-1 flex flex-col bg-background">
-        {/* Mobile branded header */}
+        {}
         <header className="lg:hidden bg-primary px-4 py-4">
           <div className="flex items-center justify-between">
             <Logo tone="onPrimary" />
@@ -601,7 +507,7 @@ export default function Signup() {
           </div>
         </header>
 
-        {/* Desktop header */}
+        {}
         <header className="hidden lg:flex items-center justify-end px-8 pt-8">
           <Link href="/login">
             <Button variant="ghost" className="font-medium" data-testid="link-login-nav">Sign in</Button>
@@ -797,11 +703,7 @@ export default function Signup() {
                     )}
                   />
 
-                  {/*
-                    * Optional referral code. Prefilled from ?ref= when the customer
-                    * arrived from a share link, and upper-cased as they type to match
-                    * how codes are generated and looked up server-side.
-                    */}
+                  {}
                   <FormField
                     control={form.control}
                     name="referralCode"

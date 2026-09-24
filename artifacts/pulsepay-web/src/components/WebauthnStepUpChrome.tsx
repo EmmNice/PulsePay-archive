@@ -2,24 +2,12 @@ import { Loader2, Fingerprint } from "lucide-react";
 import { useWebauthnStepUp } from "@/hooks/useWebauthnStepUp";
 import type { WebauthnScope } from "@/lib/webauthn";
 
-/**
- * The passkey step-up UI, extracted for the one caller that has no dedicated
- * PIN component of its own to attach it to: card termination's inline
- * confirmation in `VirtualCards.tsx` (a bare 4-digit `<input>`, not
- * `PinConfirmSheet` or `PinVerifyModal`).
- *
- * Behaviourally identical to the chrome built into those two components —
- * "checking" and "prompting" states, a retry affordance on failure, nothing
- * rendered at all when unavailable — factored out here rather than
- * duplicated a third time.
- */
 export function WebauthnStepUpChrome({
   scope,
   enabled,
   onAuthorized,
 }: {
   scope: WebauthnScope;
-  /** Gate the automatic first attempt on this — see `useWebauthnStepUp`'s `enabled` param. */
   enabled: boolean;
   onAuthorized: (nonce: string) => void;
 }) {

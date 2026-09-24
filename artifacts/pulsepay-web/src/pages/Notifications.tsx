@@ -21,19 +21,6 @@ import { useAuth } from "@/hooks/use-auth";
 import { formatRelative } from "@/lib/format";
 import { toUserMessage } from "@/lib/errors";
 
-/**
- * Notifications.
- *
- * Nothing here is fabricated: the list is exactly what GET /api/notifications
- * returns. Categories are derived from the `type` values the backend actually
- * writes, and an unrecognised type falls into Account rather than being dropped.
- *
- * Unread state is only cleared when the customer acts on a notification, or
- * explicitly marks everything read. The previous behaviour marked every
- * notification read the instant the panel opened, which destroyed the unread
- * signal before it could be used.
- */
-
 type Notification = {
   id: number;
   title: string;
@@ -54,7 +41,6 @@ const CATEGORY_LABELS: Record<Category, string> = {
 
 const CATEGORY_ORDER: Category[] = ["financial", "security", "account", "product"];
 
-/** Backend `type` values, grouped. Taken from the notification call sites. */
 const TYPE_CATEGORY: Record<string, Category> = {
   credit: "financial",
   debit: "financial",
@@ -96,11 +82,6 @@ function toneOf(type: string | null) {
   return TONE.info!;
 }
 
-/**
- * Where a notification should take the customer. Only types we can route
- * confidently get a destination; the rest are not clickable, rather than
- * dumping the customer somewhere arbitrary.
- */
 function destinationFor(type: string | null): string | null {
   const key = String(type ?? "").toLowerCase();
   if (["credit", "debit", "transfer", "topup"].includes(key)) return "/transactions";
@@ -127,18 +108,6 @@ export default function Notifications() {
     enabled: !!user,
   });
 
-  /*
-   * Refresh the list AND the header badge.
-   *
-   * The badge in `Layout.tsx` reads `["/api/notifications/unread-count"]`, which is a
-   * different query from this list. `invalidateQueries` matches by array PREFIX, and
-   * `["/api/notifications"]` does not prefix `["/api/notifications/unread-count"]` — they are
-   * different first elements. So every mutation here left the badge showing its old number
-   * until its own 60-second poll fired, on every page of the app.
-   *
-   * Same defect as the mobile screen and fixed the same way. The badge count is server-counted
-   * precisely because this list is capped, so it cannot be recomputed from `rows`.
-   */
   const refreshNotifications = () => {
     void queryClient.invalidateQueries({ queryKey: ["/api/notifications"] });
     void queryClient.invalidateQueries({ queryKey: ["/api/notifications/unread-count"] });
@@ -156,7 +125,6 @@ export default function Notifications() {
 
   const remove = useMutation({
     mutationFn: (id: number) => apiRequest("DELETE", `/api/notifications/${id}`),
-    // Dismissing is a DELETE, so removing an unread row lowers the unread count too.
     onSuccess: refreshNotifications,
     onError: (e: any) =>
       toast({ title: "Could not dismiss", description: toUserMessage(e, "load"), variant: "destructive" }),

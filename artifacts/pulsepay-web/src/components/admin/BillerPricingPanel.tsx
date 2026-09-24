@@ -4,35 +4,6 @@ import { apiRequest } from "@/lib/queryClient";
 import { UtilityFeeSettings } from "./UtilityFeeSettings";
 import { DiscountSettings } from "./BrandsPanel";
 
-/**
- * Everything that decides what a bill purchase costs the customer and earns us.
- *
- * ## Why this tab exists
- *
- * The instant-discount editor was already built — airtime percentages per network, flat naira
- * for cable and electricity, and a live per-plan picker for data. It was mounted inside
- * `BrandsPanel`, i.e. the **Brand Logos** tab, in the **System** group. So the screen that
- * sets bill margins sat behind a menu item about logos, three groups away from Revenue,
- * Pricing & Referrals and Card Settings. Reported, reasonably, as "the admin panel doesn't
- * have the airtime and data for the % bonus" — a control nobody can find does not exist.
- *
- * ## Why the two commission controls are here too
- *
- * `airtime_commission_percent` and `data_commission_percent` are `bank_controls` keys that had
- * **no UI anywhere**. The only screen that could have edited them is the "Kill Switches" tab,
- * which is a dead shell: it has a query and a mutation and no JSX at all.
- *
- * That mattered more than a missing form, because of how the two settings interact at purchase
- * time. `routes.ts` resolves an airtime margin as:
- *
- *     perNetwork.discount > 0 ? perNetwork : global(airtime_commission_percent)
- *
- * and `airtime_commission_percent` **defaults to 5**. So every network with no explicit rule
- * has been giving away 5% — invisibly, with no screen stating it and no way to change it. An
- * operator who "cleared MTN" in the discount editor did not get 0%; they got 5%. Putting both
- * on one page, with the precedence written down, is the difference between a pricing model and
- * a surprise.
- */
 export function BillerPricingPanel() {
   return (
     <div className="space-y-8">
@@ -44,11 +15,7 @@ export function BillerPricingPanel() {
         </p>
       </div>
 
-      {/*
-        Defaults first, then the overrides, because that is the order they apply in. Showing
-        per-network rules above the fallback they override invites the reading that a blank
-        network means "no discount", which is exactly the mistake that was being made.
-      */}
+      {}
       <GlobalCommissionSettings />
 
       <DiscountSettings />
@@ -57,7 +24,6 @@ export function BillerPricingPanel() {
   );
 }
 
-/** The two `bank_controls` fallback rates, and an explanation of when they apply. */
 function GlobalCommissionSettings() {
   const qc = useQueryClient();
   const { data: controls, isLoading } = useQuery<{ key: string; value: string }[]>({
@@ -67,13 +33,6 @@ function GlobalCommissionSettings() {
   const [draft, setDraft] = useState<Record<string, string>>({});
   const [saved, setSaved] = useState<string | null>(null);
 
-  /*
-   * Seed the inputs from the server exactly once per load.
-   *
-   * Keyed on `controls` rather than running on mount, because the query resolves after the
-   * first render — seeding on mount would leave both fields blank, and a blank field on a
-   * page that saves whatever it holds is how a rate gets zeroed by accident.
-   */
   useEffect(() => {
     if (!controls) return;
     const next: Record<string, string> = {};
@@ -95,7 +54,6 @@ function GlobalCommissionSettings() {
     onSuccess: (_d, entry) => {
       setSaved(entry.key);
       void qc.invalidateQueries({ queryKey: ["/api/admin/controls"] });
-      // Also refresh the customer-facing view, so the change is visible immediately.
       void qc.invalidateQueries({ queryKey: ["/api/billers/discounts"] });
       setTimeout(() => setSaved(null), 2500);
     },
@@ -161,13 +119,6 @@ function GlobalCommissionSettings() {
   );
 }
 
-/**
- * The two fallback rates, with their real server defaults stated.
- *
- * `fallback` mirrors `controls.ts` (airtime 5, data 0). It is shown when the row is absent so
- * the field never renders blank — a blank on a form that PATCHes what it holds is how a rate
- * gets set to nothing by accident.
- */
 const COMMISSION_KEYS = [
   {
     key: "airtime_commission_percent",

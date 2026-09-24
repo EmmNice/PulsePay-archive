@@ -8,13 +8,6 @@ import { Money } from "@/components/ds";
 import { PAYMENT_GROUPS, type NavItem } from "@/lib/navigation";
 import { useAuth } from "@/hooks/use-auth";
 
-/**
- * The Pay hub.
- *
- * Replaces the flat eight-item "More" sheet. Every way to move or spend money
- * lives here, grouped so the customer can predict where a service will be
- * instead of scanning an undifferentiated grid of icons.
- */
 function ServiceRow({ item }: { item: NavItem }) {
   const Icon = item.icon;
   return (
@@ -56,8 +49,7 @@ export default function Payments() {
   return (
     <Layout title="Pay">
       <div className="mx-auto w-full max-w-lg space-y-5">
-        {/* Available balance, so the customer never has to leave the hub to
-            check whether they can afford what they are about to do. */}
+        {}
         <Card className="flex items-center justify-between px-card py-4">
           <div>
             <p className="text-label text-muted-foreground">Available balance</p>

@@ -1,28 +1,9 @@
-/**
- * Design-token contracts for the PulsePay brand.
- *
- * Parses `src/index.css` and asserts the invariants that a colour change is most
- * likely to break silently. Every failure below has actually happened in this
- * codebase:
- *
- *   - The brand colour was used as a button fill behind white text at 3.56:1,
- *     failing WCAG AA on every primary CTA in a banking app.
- *   - A theme scope redefined `--primary` without redefining the derived tokens,
- *     so components using them resolved an undefined variable.
- *   - Surfaces were tinted at hue 10–12 while the brand sat at hue 7, so a coral
- *     control looked subtly wrong against its own card.
- *   - The logo mark carried hardcoded blue while the product was coral.
- *
- * These are cheap, browser-free assertions on the stylesheet itself, which is the
- * only place these values exist.
- */
 import { describe, it, expect } from "vitest";
 import fs from "fs";
 import path from "path";
 
 const CSS = fs.readFileSync(path.join(__dirname, "..", "index.css"), "utf8");
 
-/** Extract a scope's body, e.g. `:root { ... }`. */
 function scope(selector: string): string {
   const i = CSS.indexOf(selector + " {");
   if (i === -1) throw new Error(`scope ${selector} not found`);
@@ -38,7 +19,6 @@ function scope(selector: string): string {
   throw new Error(`unterminated scope ${selector}`);
 }
 
-/** Read a bare HSL triplet token (`--primary: 9 63% 58%`) as [h,s,l]. */
 function hsl(body: string, name: string): [number, number, number] {
   const m = body.match(new RegExp(`--${name}:\\s*(?:hsl\\()?\\s*([\\d.]+)\\s+([\\d.]+)%\\s+([\\d.]+)%`));
   if (!m) throw new Error(`token --${name} not found`);
@@ -76,7 +56,6 @@ const DARK = scope(".dark");
 describe("the brand colour is the requested coral", () => {
   it("--primary is #D86552, within rounding", () => {
     const rgb = toRgb(hsl(ROOT, "primary"));
-    // #D86552 = 216,101,82. HSL is stored at integer precision, so allow ±2.
     expect(Math.abs(rgb[0] - 216)).toBeLessThanOrEqual(2);
     expect(Math.abs(rgb[1] - 101)).toBeLessThanOrEqual(2);
     expect(Math.abs(rgb[2] - 82)).toBeLessThanOrEqual(2);
@@ -93,10 +72,6 @@ describe("the brand colour is the requested coral", () => {
 });
 
 describe("anything carrying white text meets WCAG AA", () => {
-  /*
-   * The reason --primary-fill exists. White on the brand coral is 3.56:1, so the
-   * brand colour is the identity and a deeper step is the fill behind a label.
-   */
   it("white on --primary-fill passes AA for normal text", () => {
     const ratio = contrast(toRgb(hsl(ROOT, "primary-fill")), WHITE);
     expect(ratio, `white on --primary-fill is ${ratio.toFixed(2)}:1`).toBeGreaterThanOrEqual(AA_NORMAL);
@@ -110,11 +85,9 @@ describe("anything carrying white text meets WCAG AA", () => {
   });
 
   it("documents that the brand colour itself would NOT pass — hence the split", () => {
-    // If this ever starts passing, --primary-fill can be collapsed into --primary
-    // and the extra token deleted. Until then it is load-bearing.
     const ratio = contrast(toRgb(hsl(ROOT, "primary")), WHITE);
     expect(ratio).toBeLessThan(AA_NORMAL);
-    expect(ratio).toBeGreaterThanOrEqual(AA_LARGE); // still fine for the logo wordmark
+    expect(ratio).toBeGreaterThanOrEqual(AA_LARGE);
   });
 });
 
@@ -141,11 +114,6 @@ describe("body text is legible on every surface", () => {
 });
 
 describe("every scope that redefines --primary redefines what derives from it", () => {
-  /*
-   * `.admin-theme` deliberately overrides the brand to indigo. When it did so
-   * without declaring --primary-fill, `bg-primary-fill` resolved to an undefined
-   * variable and every admin button lost its background.
-   */
   const DERIVED = ["primary-fill", "primary-hover", "primary-active", "primary-surface", "primary-mark-light", "primary-mark-deep"];
   it.each([":root", ".dark", ".admin-theme", ".dark .admin-theme"])(
     "%s declares the full primary ramp",
@@ -161,8 +129,6 @@ describe("every scope that redefines --primary redefines what derives from it", 
 
 describe("the warm surfaces share the brand hue", () => {
   it("neutrals are tinted with the brand hue, not a nearby one", () => {
-    // They previously sat at hues 10–12 while the brand was at 7. Invisible in
-    // isolation, visibly wrong side by side.
     const brandHue = hsl(ROOT, "primary")[0];
     for (const t of ["background", "card", "raised", "secondary", "accent", "muted", "border", "input"]) {
       const hue = hsl(ROOT, t)[0];
@@ -180,15 +146,8 @@ describe("no old brand colour survives in the stylesheet", () => {
   });
 
   it("the hero surface derives from the token instead of hardcoding coral", () => {
-    // It carried raw HSL at four different hues, so a brand change could not
-    // reach the one surface most likely to appear in a screenshot.
-    //
-    // Anchored on the RULE, not the first mention: the docblock above it names
-    // `.hero-balance` too, and matching that made this assertion read the comment
-    // rather than the declarations.
     const hero = scope(".hero-balance");
     expect(hero).toMatch(/var\(--primary/);
-    // No bare HSL triple left anywhere in the declarations.
     expect(hero).not.toMatch(/hsl\(\s*\d+(\.\d+)?\s+\d+(\.\d+)?%\s+\d+(\.\d+)?%/);
   });
 });

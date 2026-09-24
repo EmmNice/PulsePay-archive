@@ -25,14 +25,6 @@ import { formatNaira } from "@/lib/format";
 import { TicketProgress, ticketProgressSummary } from "@/features/support/TicketProgress";
 import type { SupportTicketDetail } from "@/features/support/types";
 
-/**
- * One support case.
- *
- * The case is the object; the assistant and the agent are services acting on it.
- * That ordering is the whole point of the refactor, so this page leads with
- * status, history and the attached transaction, and offers the assistant as a
- * panel rather than making the conversation the page.
- */
 export default function TicketDetail() {
   const params = useParams<{ reference: string }>();
   const reference = params.reference;
@@ -54,7 +46,6 @@ export default function TicketDetail() {
       const res = await apiRequest("GET", `/api/support/tickets/${reference}`);
       return await res.json();
     },
-    // An agent may reply while the customer is looking at the page.
     refetchInterval: 20_000,
   });
 
@@ -165,21 +156,14 @@ export default function TicketDetail() {
 
   const isResolved = ticket.status === "resolved";
   const isDeclined = ticket.status === "declined";
-  // Resolved and declined are both concluded states: the case has a disposition
-  // and the thread is no longer open for free replies (the way back is Reopen).
   const isFinished = isResolved || isDeclined;
 
   return (
     <Layout title={`Case ${ticket.reference}`}>
       <div className="mx-auto w-full max-w-2xl space-y-5">
-        {/*
-          No inline "All cases" link here — the shell header's chevron is directly
-          above it and goes to the same place, which is the stacked pair of back
-          controls the customer reported. The not-found state above keeps its
-          button: there is nothing else on that screen to do.
-        */}
+        {}
 
-        {/* ── Header: reference, subject, status ─────────────────────────── */}
+        {}
         <Card className="px-card py-card">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div className="min-w-0">
@@ -216,7 +200,7 @@ export default function TicketDetail() {
           <p className="mt-4 text-sm text-muted-foreground">{ticket.statusHelp}</p>
         </Card>
 
-        {/* ── Attached transaction ────────────────────────────────────────── */}
+        {}
         {ticket.transaction && (
           <Card className="px-card py-card" data-testid="ticket-transaction">
             <p className="text-body-strong text-foreground">Transaction on this case</p>
@@ -259,7 +243,7 @@ export default function TicketDetail() {
           </Card>
         )}
 
-        {/* ── Resolution / decision ──────────────────────────────────────── */}
+        {}
         {ticket.resolution && (
           <Card
             className={
@@ -282,8 +266,7 @@ export default function TicketDetail() {
                 <p className="mt-1 whitespace-pre-wrap text-sm text-foreground">{ticket.resolution}</p>
                 {isFinished && (
                   <div className="mt-4 flex flex-wrap gap-2">
-                    {/* Only a resolution can be confirmed as correct; a decline is confirmed by
-                        simply not disputing it. */}
+                    {}
                     {isResolved && (
                       <Button
                         size="sm"
@@ -348,7 +331,7 @@ export default function TicketDetail() {
           </Card>
         )}
 
-        {/* ── Conversation ────────────────────────────────────────────────── */}
+        {}
         <Card className="overflow-hidden">
           <div className="border-b border-border/60 px-card py-3">
             <p className="text-body-strong text-foreground">Case history</p>
@@ -399,7 +382,7 @@ export default function TicketDetail() {
             <div ref={threadEndRef} />
           </div>
 
-          {/* Reply box, or an explanation of why there isn't one. */}
+          {}
           {isFinished ? (
             <div className="border-t border-border/60 bg-muted/30 px-card py-4">
               <p className="text-sm text-muted-foreground">
@@ -441,7 +424,7 @@ export default function TicketDetail() {
           )}
         </Card>
 
-        {/* ── Assistance panel removed: all tickets go directly to human agents ── */}
+        {}
 
         <p className="flex items-center justify-center gap-1.5 pb-2 text-center text-micro text-muted-foreground">
           <ShieldCheck className="h-3 w-3" />

@@ -1,59 +1,19 @@
-/**
- * Selfie capture for facial verification.
- *
- * ## Why this exists
- *
- * The web app had no camera capture of any kind — no `getUserMedia`, no `<video>`, no
- * `capture` attribute. Facial verification needs one photo, taken now, so this is the
- * one component that takes it.
- *
- * ## Two paths, deliberately
- *
- * The live camera is preferred: a photo taken in front of the customer is at least a
- * photo taken now. But `getUserMedia` fails for entirely ordinary reasons — permission
- * refused, no camera, an in-app browser that does not implement it, an insecure origin
- * — and a verification screen that dead-ends because of any of those is a customer who
- * cannot get back into their account. So there is a file fallback, and it is offered
- * plainly rather than hidden.
- *
- * ## What this component does not claim
- *
- * It is not liveness detection. A file upload can be any image, and even the live
- * camera can be pointed at a photograph. The comparison and the decision belong to the
- * server and its biometric provider; this only supplies the image. Saying so here
- * matters, because a capture UI that looks like a security control invites the
- * assumption that it is one.
- *
- * The image never touches storage on the client: it lives in component state for the
- * duration of the screen and is handed to the caller as a base64 data URL.
- */
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Camera, RefreshCw, Upload, X } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 
-/** Longest edge of the captured image, in pixels. */
 const MAX_EDGE = 720;
 
-/** JPEG quality. Enough for a face comparison, small enough to post. */
 const JPEG_QUALITY = 0.85;
 
 interface SelfieCaptureProps {
-  /** Called with a base64 data URL when the customer confirms a photo. */
   onCapture: (dataUrl: string) => void;
-  /** True while the caller is submitting, so the controls can be disabled. */
   submitting?: boolean;
-  /** Label on the confirm button. */
   confirmLabel?: string;
   onCancel?: () => void;
 }
 
-/**
- * Draw a video frame (or an image) onto a canvas, scaled down, and return a JPEG.
- *
- * Downscaling here rather than server-side keeps the upload small — a raw phone camera
- * frame is several megabytes, and the server caps the decoded size.
- */
 function toScaledJpeg(source: HTMLVideoElement | HTMLImageElement, width: number, height: number): string | null {
   const longest = Math.max(width, height);
   const scale = longest > MAX_EDGE ? MAX_EDGE / longest : 1;
@@ -75,7 +35,6 @@ export function SelfieCapture({ onCapture, submitting, confirmLabel = "Use this 
   const [preview, setPreview] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  /** Release the camera. Called on unmount and whenever a photo is taken. */
   const stopCamera = useCallback(() => {
     streamRef.current?.getTracks().forEach((track) => track.stop());
     streamRef.current = null;
@@ -100,8 +59,6 @@ export function SelfieCapture({ onCapture, submitting, confirmLabel = "Use this 
       }
       setCameraState("live");
     } catch {
-      // Permission refused, no device, insecure origin, in-app browser — all land here
-      // and all mean the same thing to the customer: use the fallback.
       setCameraState("unavailable");
     }
   }, []);
@@ -152,7 +109,6 @@ export function SelfieCapture({ onCapture, submitting, confirmLabel = "Use this 
     void startCamera();
   };
 
-  // ── Confirming a captured photo ──────────────────────────────────────────
   if (preview) {
     return (
       <div className="space-y-4">
@@ -186,11 +142,10 @@ export function SelfieCapture({ onCapture, submitting, confirmLabel = "Use this 
     );
   }
 
-  // ── Capturing ────────────────────────────────────────────────────────────
   return (
     <div className="space-y-4">
       <div className="relative rounded-2xl overflow-hidden bg-raised aspect-[3/4] max-h-80 mx-auto flex items-center justify-center">
-        {/* Mirrored, because an unmirrored self-view is disconcerting to line up. */}
+        {}
         <video
           ref={videoRef}
           playsInline
@@ -232,11 +187,7 @@ export function SelfieCapture({ onCapture, submitting, confirmLabel = "Use this 
           </Button>
         )}
 
-        {/*
-          The fallback is always offered, not only when the camera fails. A customer
-          whose camera opens but shows a black frame — which happens on some in-app
-          browsers — would otherwise be stuck at a screen that looks like it works.
-        */}
+        {}
         <Button
           variant={cameraState === "live" ? "ghost" : "default"}
           className="w-full rounded-xl h-12 gap-2"
@@ -251,14 +202,12 @@ export function SelfieCapture({ onCapture, submitting, confirmLabel = "Use this 
           ref={fileInputRef}
           type="file"
           accept="image/jpeg,image/png,image/webp"
-          /* Asks a phone for the front camera directly, and is ignored elsewhere. */
           capture="user"
           className="hidden"
           data-testid="input-selfie-file"
           onChange={(e) => {
             const file = e.target.files?.[0];
             if (file) handleFile(file);
-            // Reset so choosing the same file twice still fires a change event.
             e.target.value = "";
           }}
         />

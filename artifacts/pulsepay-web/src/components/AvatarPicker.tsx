@@ -1,8 +1,6 @@
 import { useState } from "react";
 import { Camera, Check, X } from "lucide-react";
 
-// 24 diverse, professional avatars using DiceBear Avataaars (browser-renderable SVG seeds)
-// Each seed produces a unique illustrated avatar — no external dependency, just URL
 const AVATAR_SEEDS = [
   "Felix","Zara","Marcus","Aisha","Kwame","Nina","Chidi","Amara",
   "Tunde","Fatima","Emeka","Ngozi","Seun","Kemi","Bolu","Ife",
@@ -42,12 +40,12 @@ export function AvatarPicker({ currentUrl, onSelectAvatar, onSelectFile, uploadi
       <div className="w-full max-w-md bg-card rounded-t-3xl border-t border-border/60 shadow-2xl pb-8"
         onClick={e => e.stopPropagation()}>
 
-        {/* Handle */}
+        {}
         <div className="flex justify-center pt-3 pb-4">
           <div className="w-10 h-1 rounded-full bg-border/60" />
         </div>
 
-        {/* Header */}
+        {}
         <div className="flex items-center justify-between px-5 mb-4">
           <h3 className="text-base font-bold text-foreground">Choose Profile Photo</h3>
           <button onClick={() => setOpen(false)} className="w-8 h-8 rounded-full bg-muted flex items-center justify-center hover:bg-muted/80">
@@ -55,7 +53,7 @@ export function AvatarPicker({ currentUrl, onSelectAvatar, onSelectFile, uploadi
           </button>
         </div>
 
-        {/* Tabs */}
+        {}
         <div className="flex gap-1 mx-5 mb-5 p-1 bg-muted rounded-xl">
           {(["avatars", "upload"] as const).map(t => (
             <button key={t} type="button"

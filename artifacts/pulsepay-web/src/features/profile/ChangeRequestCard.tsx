@@ -1,15 +1,3 @@
-/**
- * "Something here is wrong" — the affordance the Personal details screen was missing.
- *
- * Renders one of three things, in priority order:
- *   1. the request under review, if there is one;
- *   2. the form, if the customer has opened it;
- *   3. the invitation to open it.
- *
- * Plus the last decided request, so a decline and its reason are visible after the fact rather
- * than only in an email.
- */
-
 import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { apiRequest, queryClient } from "@/lib/queryClient";
@@ -57,7 +45,6 @@ export function ChangeRequestCard({
   scheduledNameSource,
 }: {
   current: CurrentDetails;
-  /** The auth user, for its `pendingName*` columns. See `scheduledNameChangeOf`. */
   scheduledNameSource?: {
     pendingFirstName?: string | null;
     pendingMiddleName?: string | null;
@@ -71,17 +58,6 @@ export function ChangeRequestCard({
   const [touched, setTouched] = useState(false);
   const [documentFile, setDocumentFile] = useState<File | null>(null);
   const [documentType, setDocumentType] = useState<string>("NIN_SLIP");
-  /*
-   * ── The customer's signed letter of authorisation ────────────────────────────
-   *
-   * The authority for the change, in the customer's own words. A name correction changes the name on
-   * a real account, so the instruction has to come from the person whose account it is.
-   *
-   * This replaced a consent tick-box and an e-mail field. Both were the wrong instrument: a tick
-   * records that a screen was passed, not that anybody instructed anything, and the wording it asked
-   * customers to agree to had PulsePay forwarding their documents to somebody else and warned them a
-   * third party might get in touch. PulsePay holds the account and makes the correction itself.
-   */
   const [letterFile, setLetterFile] = useState<File | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const letterInputRef = useRef<HTMLInputElement | null>(null);
@@ -95,33 +71,10 @@ export function ChangeRequestCard({
   const requests = data?.requests ?? [];
   const pending = pendingRequest(requests);
   const decided = requests.find((r) => r.status === "APPROVED" || r.status === "REJECTED");
-  /*
-   * An outcome is news, not a permanent fixture. `decided` is just the newest decided row
-   * in a twenty-row history, so this card rendered for ever. `outcomeStillRelevant` gives
-   * an approval a day and a decline a month — a decline carries the only copy of the
-   * reviewer's reason, so it has to outlive the confirmation.
-   */
   const lastDecided = outcomeStillRelevant(decided) ? decided : undefined;
 
-  /* A name change that is authorised but not live yet — see changeRequestLogic.ts. */
   const scheduledName = scheduledNameChangeOf(scheduledNameSource);
 
-  /*
-   * Pull the new name through when it actually lands.
-   *
-   * Approval happens server-side and out of band, and the write itself now happens an hour
-   * after that again, so there are two distinct moments this card can be wrong.
-   *
-   * `approvedChangeNotYetVisible` covers the first, and `scheduledName` is what keeps it
-   * honest: an approved change that is merely WAITING for its hour is not stale. Without
-   * that argument the one-shot below would fire at once, invalidate, still read the old
-   * name because the hour has not elapsed, and never retry — leaving "Approved" above the
-   * old name for the full hour. That is the original bug, reintroduced by the delay.
-   *
-   * Invalidating the auth query rather than calling a refresh helper, because that is how
-   * this app holds the user: every consumer of ["/api/auth/user"] re-reads together, so the
-   * header, the profile fields and this card cannot disagree with each other.
-   */
   const staleApproval = approvedChangeNotYetVisible(requests, current, scheduledName);
   const refreshedForRequest = useRef<number | null>(null);
   useEffect(() => {
@@ -131,13 +84,6 @@ export function ChangeRequestCard({
     queryClient.invalidateQueries({ queryKey: ["/api/auth/user"] });
   }, [staleApproval]);
 
-  /*
-   * Covers the second: wake up when the schedule is due.
-   *
-   * One timer for the whole wait, then a 30-second poll once it is due, because the server
-   * applies these on a two-minute sweep. The poll stops by itself — the refreshed user has
-   * no pending columns, so `scheduledAtMs` goes null and this effect returns early.
-   */
   const scheduledAtMs = scheduledName?.effectiveAt.getTime() ?? null;
   const [dueTick, setDueTick] = useState(0);
   useEffect(() => {
@@ -160,12 +106,6 @@ export function ChangeRequestCard({
       if (!letterFile) {
         throw new Error("Attach your signed letter of authorisation before submitting.");
       }
-      /*
-       * Raw fetch, not `apiRequest`: that helper JSON-stringifies its body and sets
-       * `Content-Type: application/json`, so it cannot carry a file. This mirrors the
-       * Tier-3 KYC upload in KYC.tsx, including `credentials: "include"` — the request is
-       * cookie-authenticated and the boundary header must be left for the browser to set.
-       */
       const res = await fetch(`${API_BASE}/api/profile/change-requests`, {
         method: "POST",
         credentials: "include",
@@ -179,9 +119,6 @@ export function ChangeRequestCard({
       queryClient.invalidateQueries({ queryKey: ["/api/profile/change-requests"] });
       setOpen(false);
       setTouched(false);
-      // Cleared with the rest of the form state. A retained file name after a successful
-      // submit reads as though the attachment is still pending, and re-opening the form
-      // would silently reuse a document the customer thinks they have already sent.
       setDocumentFile(null);
       setLetterFile(null);
       if (fileInputRef.current) fileInputRef.current.value = "";
@@ -203,12 +140,6 @@ export function ChangeRequestCard({
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["/api/profile/change-requests"] });
-      /*
-       * Reset the form state, not just the query. Withdrawing flips the render from the
-       * pending card back to the "Something wrong here?" card, and `open` was still true
-       * from before submitting — so it came back already expanded with the stale draft in
-       * it, looking as though it had reopened itself for editing.
-       */
       setOpen(false);
       setTouched(false);
       setDocumentFile(null);
@@ -223,27 +154,11 @@ export function ChangeRequestCard({
 
   const problem = validateDraft(draft, current);
   const drafted = changedFields(draft, current);
-  /*
-   * Field problems are reported before document problems.
-   *
-   * Fetching an ID document is the more expensive errand, so asking for it while the form
-   * is still malformed wastes that trip. The button stays disabled for either.
-   */
   const firstProblem =
     problem ??
     validateDocument(documentFile, documentType) ??
     validateAuthorisationLetter(letterFile);
 
-  /*
-   * ── A name change that is authorised but not live yet ──────────────────────
-   *
-   * Rendered above whichever branch follows, because it answers the question a customer
-   * has when the name on this page is not the one they asked for. Held in a variable
-   * rather than duplicated, since the "under review" branch returns early.
-   *
-   * States a clock time rather than a countdown: still correct when the page is reopened
-   * twenty minutes later, where "in about an hour" would not be.
-   */
   const scheduledBanner = scheduledName ? (
     <div
       className={`rounded-2xl border overflow-hidden mb-4 ${TONE_CLASSES.pending}`}
@@ -267,7 +182,6 @@ export function ChangeRequestCard({
     </div>
   ) : null;
 
-  // ── A request is already under review ───────────────────────────────────────
   if (pending) {
     const presentation = statusPresentation(pending.status);
     return (
@@ -282,12 +196,7 @@ export function ChangeRequestCard({
             <Clock className="w-4 h-4 text-warning shrink-0 mt-0.5" />
             <div className="flex-1 min-w-0">
               <p className="font-semibold text-sm text-foreground">{presentation.label}</p>
-              {/*
-                The submission date and the review state in one sentence, because that is the
-                pair of facts a waiting customer is actually after. `presentation.detail`
-                follows it and says what has NOT happened yet, which is the reassurance the
-                date alone does not give.
-              */}
+              {}
               <p className="text-xs text-muted-foreground mt-0.5" data-testid="change-request-pending-notice">
                 {pendingReviewNotice(pending)}
               </p>
@@ -301,11 +210,7 @@ export function ChangeRequestCard({
                   </p>
                 ))}
               </div>
-              {/*
-                Withdrawing matters more than it looks. Only one request may be in flight at a
-                time, so a customer who mistyped their own request would otherwise be stuck
-                waiting for a human to decline something they already know is wrong.
-              */}
+              {}
               <button
                 className="text-xs font-semibold text-primary mt-2 disabled:opacity-50"
                 disabled={withdraw.isPending}
@@ -379,13 +284,7 @@ export function ChangeRequestCard({
                 className="rounded-xl h-10 text-sm"
                 data-testid="input-change-last-name"
               />
-              {/*
-                The single most common reason a correction is declined.
-                The name we hold is matched against the BVN/NIN record on every identity call,
-                so a spelling that differs from those records cannot be approved however
-                correct it looks — saying so here is cheaper for the customer than a decline
-                three days later.
-              */}
+              {}
               <p className="text-caption text-muted-foreground" data-testid="bvn-match-note">
                 Ensure spelling matches your BVN/NIN records exactly to avoid rejection.
               </p>
@@ -399,20 +298,10 @@ export function ChangeRequestCard({
                 className="rounded-xl h-10 text-sm"
                 data-testid="input-change-dob"
               />
-              {/*
-                No client-side rule about whether this is editable. Whether the date is owned by
-                the BVN record depends on `dateOfBirthSource`, and the server refuses it with a
-                message naming the real remedy — correct it with your bank. Two places deciding
-                that would eventually disagree.
-              */}
+              {}
             </div>
 
-            {/*
-              ── Proof of the correction ────────────────────────────────────────────────
-              Mandatory, and placed directly under the fields it evidences. A reviewer is
-              being asked to change the name on a bank account; before this existed the only
-              thing they had to go on was the sentence in `reason`.
-            */}
+            {}
             <div className="space-y-2 rounded-xl border border-border/60 bg-muted/30 px-3 py-3">
               <div className="flex items-start gap-2">
                 <ShieldCheck className="w-4 h-4 text-primary shrink-0 mt-0.5" />
@@ -442,12 +331,7 @@ export function ChangeRequestCard({
                 </select>
               </div>
 
-              {/*
-                A styled label driving a hidden input, rather than a bare file input. The
-                native control cannot be restyled consistently across browsers and shows a
-                system-language button, which on this screen sits beside carefully worded copy.
-                `accept` is derived from the same list the validator uses.
-              */}
+              {}
               <input
                 ref={fileInputRef}
                 type="file"
@@ -456,7 +340,6 @@ export function ChangeRequestCard({
                 id="change-request-document"
                 onChange={(e) => {
                   setDocumentFile(e.target.files?.[0] ?? null);
-                  // Any attachment attempt counts as engagement, so problems may show now.
                   setTouched(true);
                 }}
                 data-testid="input-change-document"
@@ -512,22 +395,8 @@ export function ChangeRequestCard({
               </div>
             )}
 
-            {/*
-              Held back until the reason field has been blurred, so the form is not red the
-              instant it opens — every field starts unchanged, so `problem` is non-null from the
-              first render.
-            */}
-            {/*
-              ── Letter of authorisation ───────────────────────────────────────
-              Last, after the customer has seen exactly what they are asking to change, because the
-              letter has to state the corrected spelling and they need it in front of them.
-
-              A second attachment, and deliberately not a tick-box. The version this replaced asked
-              the customer to agree to a statement and give an e-mail address a third party would
-              write to — neither of which is an instruction, and the third party was not something a
-              PulsePay customer should have been reading about at all. This is their letter,
-              addressed to us.
-            */}
+            {}
+            {}
             <div className="rounded-xl border border-border/60 bg-muted/40 p-4 space-y-3">
               <div className="flex items-center gap-2">
                 <PenLine className="w-4 h-4 text-primary" />
@@ -598,7 +467,7 @@ export function ChangeRequestCard({
         )}
       </div>
 
-      {/* The outcome of the last decided request, so a decline and its reason survive the email. */}
+      {}
       {lastDecided && (
         <div
           className={`rounded-2xl border overflow-hidden mb-4 ${TONE_CLASSES[statusPresentation(lastDecided.status).tone]}`}

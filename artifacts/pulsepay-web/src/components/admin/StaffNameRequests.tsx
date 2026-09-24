@@ -1,29 +1,3 @@
-/**
- * Staff name corrections, waiting for a super admin.
- *
- * ## Why this queue exists
- *
- * Because until now a staff member did not have to ask. `PATCH /api/auth/profile` carried the
- * expression `nameEditAllowed = callerIsAdmin || currentUser.allowNameEdit`, under a comment reading
- * "Admin editing their own profile: name always allowed" — so every control built around a name applied
- * to customers and was waived for the people whose names appear in the audit trail. An admin could
- * rename themselves at any moment, with no request and no approval.
- *
- * An audit line reading "Approved by Chidi Okonkwo" is worth exactly as much as the stability of that
- * name. With the exemption removed, this is the door left in its place: a staff member with a genuinely
- * wrong name — misspelled at invite time, or legally changed — needs a route that is not "ask an
- * engineer to run an UPDATE".
- *
- * ## What the reviewer is shown, and why it is only this
- *
- * The old name, the requested name, and the reason. Nothing else, because nothing else is being
- * decided: a name correction is not a KYC event and this queue is not a place to review somebody's
- * employment. The staff id is shown so the row is identifiable without a lookup.
- *
- * A super admin cannot approve their OWN request — the server refuses with `NO_SELF_REVIEW`, and this
- * screen does not try to hide that case, because a reviewer discovering the rule from a clear refusal is
- * better than a reviewer wondering why their own row is missing.
- */
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { UserCog, Check, X, Loader2 } from "lucide-react";
@@ -47,7 +21,6 @@ interface NameRequest {
 export function StaffNameRequests({ active }: { active: boolean }) {
   const { toast } = useToast();
   const queryClient = useQueryClient();
-  /** Per-row rejection note. A rejection without a reason is not an answer the server accepts. */
   const [notes, setNotes] = useState<Record<number, string>>({});
 
   const key = ["/api/admin/name-change-requests"];
@@ -55,10 +28,6 @@ export function StaffNameRequests({ active }: { active: boolean }) {
     queryKey: key,
     queryFn: async () => (await apiRequest("GET", "/api/admin/name-change-requests")).json(),
     enabled: active,
-    /*
-     * A name correction blocks nothing and waits — unlike a refund queue, there is no reason to poll
-     * this aggressively and every reason not to add background load to the console for it.
-     */
     staleTime: 60_000,
   });
 
@@ -67,11 +36,6 @@ export function StaffNameRequests({ active }: { active: boolean }) {
       (await apiRequest("POST", `/api/admin/name-change-requests/${id}/review`, { action, note })).json(),
     onSuccess: (_data, vars) => {
       queryClient.invalidateQueries({ queryKey: key });
-      /*
-       * The staff roll is refetched too: an approval rewrites `admin_profiles.full_name`, which is the
-       * name that screen lists. Leaving it stale would show the old name next to a decision that had
-       * just changed it.
-       */
       queryClient.invalidateQueries({ queryKey: ["/api/admin/staff"] });
       toast({
         title: vars.action === "APPROVE" ? "Name updated" : "Request rejected",
@@ -82,7 +46,6 @@ export function StaffNameRequests({ active }: { active: boolean }) {
       });
     },
     onError: (e: any) => {
-      // Refetched, because ALREADY_REVIEWED and NO_SELF_REVIEW both mean this list is out of date.
       queryClient.invalidateQueries({ queryKey: key });
       toast({
         title: "Could not complete the review",
@@ -148,7 +111,6 @@ export function StaffNameRequests({ active }: { active: boolean }) {
                   size="sm"
                   variant="outline"
                   className="text-xs"
-                  // The server requires a note to reject; disabling here explains why rather than 400ing.
                   disabled={review.isPending || !(notes[r.id] ?? "").trim()}
                   onClick={() => review.mutate({ id: r.id, action: "REJECT", note: notes[r.id] })}
                   data-testid={`btn-reject-name-${r.id}`}

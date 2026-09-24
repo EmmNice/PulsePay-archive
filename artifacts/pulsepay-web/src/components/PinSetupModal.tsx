@@ -11,11 +11,9 @@ interface PinSetupModalProps {
   onClose: () => void;
   onSuccess?: () => void;
   isReset?: boolean;
-  hasPin?: boolean; // true when user already has a PIN — requires old PIN verification
+  hasPin?: boolean;
 }
 
-// Steps: if hasPin: old → enter → confirm → success
-//        if !hasPin:          enter → confirm → success
 type Step = "old" | "enter" | "confirm" | "success";
 
 function PinInput({
@@ -114,7 +112,6 @@ export function PinSetupModal({ open, onClose, onSuccess, isReset, hasPin }: Pin
     if (!open) reset();
   }, [open]);
 
-  // Update initial step if hasPin changes
   useEffect(() => {
     setStep(hasPin ? "old" : "enter");
   }, [hasPin]);
@@ -159,7 +156,6 @@ export function PinSetupModal({ open, onClose, onSuccess, isReset, hasPin }: Pin
     } catch (e: any) {
       const msg = e.message || "Failed to set PIN. Please try again.";
       setError(msg);
-      // If wrong old PIN, go back to old PIN step
       if (msg.toLowerCase().includes("current pin") || msg.toLowerCase().includes("wrong") || msg.toLowerCase().includes("incorrect")) {
         setStep("old");
         setOldPin("");
@@ -189,7 +185,7 @@ export function PinSetupModal({ open, onClose, onSuccess, isReset, hasPin }: Pin
   return (
     <Dialog open={open} onOpenChange={(v) => { if (!v) onClose(); }}>
       <DialogContent className="max-w-sm mx-auto rounded-3xl border-0 shadow-2xl p-0 overflow-hidden">
-        {/* Header */}
+        {}
         <div className="bg-primary-fill px-6 pt-8 pb-10 text-primary-foreground text-center">
           <div className="w-16 h-16 bg-white/20 rounded-2xl flex items-center justify-center mx-auto mb-4">
             <Shield className="w-9 h-9" />

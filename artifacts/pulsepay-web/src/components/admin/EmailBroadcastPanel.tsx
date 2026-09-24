@@ -10,34 +10,6 @@ import { apiRequest } from "@/lib/queryClient";
 import { toUserMessage } from "@/lib/errors";
 import { AlertTriangle, Eye, Loader2, Mail, Send, Users } from "lucide-react";
 
-/**
- * Email Broadcast — compose an announcement and send it to a chosen audience.
- *
- * ## The three things the layout is arranged around
- *
- * 1. **Preview before send is not optional.** The Send button is disabled until a preview has been
- *    taken for the CURRENT draft, and editing anything invalidates it. `audience.ts` states the
- *    principle for the push composer — "An audience nobody previewed is an audience nobody
- *    checked" — and email is worse, because a mistake reaches an inbox and stays there.
- *
- * 2. **The skipped count is shown next to the recipient count, never folded into it.** A filter
- *    that matches 4,000 customers and can mail 90 is almost always a mistake in the filter, and it
- *    is invisible if one total is displayed. The server returns them separately for this reason.
- *
- * 3. **Send asks for confirmation with the numbers in it.** The endpoint answers 428 without
- *    `confirm: true`; this panel does not paper over that with a hidden flag, it shows a dialog
- *    naming the recipient count and the audience so the operator confirms the thing they are
- *    actually doing.
- *
- * ## Why the body is plain text
- *
- * The server escapes it (`broadcastBodyToHtml`). A rich editor here would produce HTML that the
- * server would then render as visible angle brackets, which reads as a bug — so the input is a
- * textarea and the panel says what formatting is available. A typed URL is deliberately rendered as
- * text rather than a link: the email link policy refuses product links, because a customer trained
- * to click one in a PulsePay email is trained to click a forged one.
- */
-
 interface AudienceDraft {
   kycTiers: number[];
   minBalance: string;
@@ -74,25 +46,6 @@ const EMPTY_AUDIENCE: AudienceDraft = {
   usdCard: "",
 };
 
-/**
- * What each KYC tier is called.
- *
- * The chips were bare digits — `0 1 2 3` — which is the whole reason the operator had to ask what
- * tier 3 meant. A number is not a name, and an audience filter nobody can read is one that gets set
- * wrongly.
- *
- * Mirrors `TIER_NAMES` in `artifacts/api-server/src/ai/prompts/general.ts`, which is the customer-
- * facing wording Fin uses. It is duplicated because the web app cannot import from the API server,
- * and `emailBroadcastAudience.test.ts` asserts the two agree — a name shown to an operator that
- * differs from the one shown to a customer is worse than a digit.
- *
- * These are the four KYC TIERS, which is what this audience selector segments on. "Ultimate" is
- * deliberately NOT one of them: it is a compliance-approved LIMITS grant that sits on top of Tier 3
- * (see `ACCOUNT_UPGRADE_LABEL` in `api-server/src/limits.ts`), not a KYC tier a customer verifies
- * into. A granted customer is still Tier 3 here, and segmenting a broadcast by "has the Ultimate
- * grant" would need its own audience filter keyed on `premium_vip_*`, not a fifth row in this table.
- * (An earlier version of this note claimed no "Ultimate" existed anywhere; it does now, as a grant.)
- */
 const TIER_LABELS: Record<number, string> = {
   0: "Basic",
   1: "Standard",
@@ -100,13 +53,6 @@ const TIER_LABELS: Record<number, string> = {
   3: "Premium",
 };
 
-/**
- * Is this draft targeting everybody?
- *
- * Derived, never stored. A separate `allCustomers` boolean would be a second source of truth for a
- * fact the filters already express, free to say "everyone" while a tier chip was selected — and the
- * SERVER decides the audience from the filters, so the flag would be the one that was wrong.
- */
 function isAllCustomers(a: AudienceDraft): boolean {
   return a.kycTiers.length === 0 && a.minBalance === "" && a.maxBalance === "" && a.usdCard === "";
 }
@@ -124,14 +70,6 @@ export function EmailBroadcastPanel() {
   const [preview, setPreview] = useState<PreviewResponse | null>(null);
   const [confirming, setConfirming] = useState(false);
 
-  /*
-   * The draft the preview belongs to, as a string.
-   *
-   * Comparing this against the current draft is what makes "you must preview what you are about to
-   * send" true rather than "you must have previewed something at some point". Without it an
-   * operator could preview a narrow audience, widen the filter, and send to everybody with the
-   * button still enabled — which is precisely the mistake the preview exists to prevent.
-   */
   const draftKey = useMemo(
     () => JSON.stringify({ subject: subject.trim(), bodyText, audience }),
     [subject, bodyText, audience],
@@ -248,24 +186,12 @@ export function EmailBroadcastPanel() {
             </p>
           </div>
 
-          {/* ── Audience ─────────────────────────────────────────────────────── */}
+          {}
           <div className="border-t border-border/60 pt-5">
             <h4 className="text-micro font-bold text-muted-foreground uppercase flex items-center gap-1.5">
               <Users className="h-3.5 w-3.5" /> Audience
             </h4>
-            {/*
-              ── EVERYONE IS A BUTTON, NOT AN INSTRUCTION ────────────────────────
-              
-              This said "Leave everything blank to send to all customers." Accurate, and it made the
-              commonest send the only one with no control: the operator had to know that absence
-              means everybody, and the alternative reading — select all four tiers — is a DIFFERENT
-              audience, because it excludes nobody only if the tier set happens to be exhaustive.
-              Reported as wanting a button rather than picking every tier.
-              
-              So it is a real toggle, and the state is DERIVED from the filters rather than stored
-              beside them. A stored flag could say "everyone" while a tier chip was lit, and the
-              server decides the audience from the filters — so the flag would be the wrong one.
-            */}
+            {}
             <div className="flex flex-wrap items-center gap-2 mt-2 mb-3">
               <button
                 type="button"
@@ -280,11 +206,7 @@ export function EmailBroadcastPanel() {
               >
                 All customers
               </button>
-              {/*
-                The escape hatch is visible even when it is already inactive, so an operator who has
-                narrowed the audience can widen it again in one click — the previous UI required
-                clearing four separate controls and remembering which ones counted.
-              */}
+              {}
               {!isAllCustomers(audience) ? (
                 <span className="text-micro text-muted-foreground">
                   Filtered below. Tap “All customers” to clear every filter.
@@ -299,11 +221,7 @@ export function EmailBroadcastPanel() {
             <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
               <div>
                 <Label>KYC tier</Label>
-                {/*
-                  Named, not numbered. `0 1 2 3` is why "does ultimate mean tier 3" had to be asked;
-                  the number stays because the server filters on it and an operator reading a sent
-                  broadcast's description will see digits there too.
-                */}
+                {}
                 <div className="flex flex-wrap gap-2 mt-1">
                   {[0, 1, 2, 3].map((tier) => (
                     <button
@@ -367,7 +285,7 @@ export function EmailBroadcastPanel() {
             </div>
           </div>
 
-          {/* ── Actions ──────────────────────────────────────────────────────── */}
+          {}
           <div className="border-t border-border/60 pt-5 flex flex-wrap gap-2">
             <Button
               variant="outline"
@@ -393,11 +311,7 @@ export function EmailBroadcastPanel() {
               Send test to me
             </Button>
 
-            {/*
-              Disabled until the CURRENT draft has been previewed. Editing the subject, the body or
-              any filter invalidates it, so the audience shown is always the audience that would be
-              mailed.
-            */}
+            {}
             <Button
               disabled={!previewIsCurrent || preview.recipientCount === 0 || sendMutation.isPending}
               onClick={() => setConfirming(true)}
@@ -416,7 +330,7 @@ export function EmailBroadcastPanel() {
         </div>
       </div>
 
-      {/* ── Preview ────────────────────────────────────────────────────────── */}
+      {}
       {preview && (
         <div className="bg-card border border-border/60 rounded-2xl overflow-hidden shadow-e1">
           <div className="p-5 border-b border-border/60">
@@ -428,10 +342,7 @@ export function EmailBroadcastPanel() {
                   {preview.recipientCount.toLocaleString("en-NG")}
                 </strong>
               </span>
-              {/*
-                Shown separately, always. Folding these into the recipient count would hide the
-                single most useful signal that a filter is wrong.
-              */}
+              {}
               <span className={preview.skippedCount > 0 ? "text-warning" : "text-muted-foreground"}>
                 Skipped (opted out or no verified address){" "}
                 <strong data-testid="broadcast-skipped-count">
@@ -448,14 +359,7 @@ export function EmailBroadcastPanel() {
             )}
           </div>
           <div className="p-5">
-            {/*
-              Rendered in an iframe with `sandbox` and no `allow-scripts`.
-
-              The HTML comes from our own server and contains no scripts, but it is a full document
-              with its own <html> and <body>, and injecting that into the admin DOM would let email
-              styles fight the console's. `srcDoc` in a sandboxed frame keeps it isolated and shows
-              what a mail client will show, which is the point of a preview.
-            */}
+            {}
             <iframe
               title="Broadcast preview"
               sandbox=""
@@ -467,7 +371,7 @@ export function EmailBroadcastPanel() {
         </div>
       )}
 
-      {/* ── Confirmation ───────────────────────────────────────────────────── */}
+      {}
       {confirming && preview && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
           <div className="bg-card border border-border/60 rounded-2xl shadow-e3 max-w-md w-full p-6">
@@ -498,7 +402,7 @@ export function EmailBroadcastPanel() {
         </div>
       )}
 
-      {/* ── Archive ────────────────────────────────────────────────────────── */}
+      {}
       <div className="bg-card border border-border/60 rounded-2xl overflow-hidden shadow-e1">
         <div className="p-5 border-b border-border/60">
           <h3 className="font-bold">Past Broadcasts</h3>

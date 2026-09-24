@@ -138,7 +138,6 @@ export default function TransactionDetails() {
   const createdAt = tx.createdAt ? new Date(tx.createdAt) : null;
   const customerReference = customerTransactionReference(tx);
 
-  // Status timeline steps
   const timelineSteps = [
     { label: "Created", done: true },
     { label: "Processing", done: tx.status !== "pending" || tx.status === "completed" || tx.status === "success" || tx.status === "failed" },
@@ -148,19 +147,11 @@ export default function TransactionDetails() {
   return (
     <Layout title="Transaction Details">
       <div className="px-4 py-4 space-y-4">
-        {/*
-          No inline "Back to Transactions" here.
+        {}
 
-          The shell header already renders a back chevron above this content, so
-          the two sat stacked — the double back arrow the customer reported. The
-          "Transaction Not Found" state below keeps its button, because that is a
-          dead end with nothing else on the screen to act on, not a second copy of
-          a control that is already present.
-        */}
-
-        {/* Main card */}
+        {}
         <div className="rounded-2xl bg-card border border-border/60 overflow-hidden">
-          {/* Top section - type icon + status */}
+          {}
           <div className="p-5 flex items-center justify-between border-b border-border/40">
             <div className="flex items-center gap-3">
               <div className={cn("w-11 h-11 rounded-xl flex items-center justify-center", incoming ? "bg-success-surface" : "bg-muted")}>
@@ -170,13 +161,7 @@ export default function TransactionDetails() {
               </div>
               <div>
                 <p className="text-sm font-semibold text-foreground">{typeLabel(tx.type)}</p>
-                {/*
-                  `displayTitle` is the server's read-time cleaning of `note` for cable and
-                  electricity rows, which arrived here as machine text ("DSTV (dstv-padi-n4-400)
-                  for IUC: 2488624255"). Sent only when it differs from the note, so the fallback
-                  chain is the normal path. The raw note is still shown in full in its own detail
-                  row below — this is the summary line, not the audit record.
-                */}
+                {}
                 <p className="text-xs text-muted-foreground">
                   {tx.displayTitle || tx.note || tx.transferNote || "No description"}
                 </p>
@@ -188,7 +173,7 @@ export default function TransactionDetails() {
             </div>
           </div>
 
-          {/* Amount */}
+          {}
           <div className="p-5 text-center border-b border-border/40">
             <p className="text-xs text-muted-foreground mb-1">{incoming ? "Amount Received" : "Amount Sent"}</p>
             <p className={cn("text-2xl font-bold", incoming ? "text-money-in" : "text-foreground")}>
@@ -196,10 +181,10 @@ export default function TransactionDetails() {
             </p>
           </div>
 
-          {/* Status timeline */}
+          {}
           <div className="px-5 py-4 border-b border-border/40">
             <div className="flex items-center justify-between relative">
-              {/* Connecting line */}
+              {}
               <div className="absolute top-3 left-6 right-6 h-0.5 bg-border" />
               <div
                 className="absolute top-3 left-6 h-0.5 bg-primary transition-all"
@@ -235,7 +220,7 @@ export default function TransactionDetails() {
             </div>
           </div>
 
-          {/* Detail rows */}
+          {}
           <div className="divide-y divide-border/40">
             <DetailRow label="Type" value={typeLabel(tx.type)} />
             {tx.note && <DetailRow label="Note" value={tx.note} />}
@@ -252,12 +237,7 @@ export default function TransactionDetails() {
             {tx.type !== "bank_transfer" && tx.gatewayTransactionReference && (
               <DetailRow label="Provider reference" value={tx.gatewayTransactionReference} />
             )}
-            {/*
-              `createdAt` above is `tx.createdAt ? new Date(tx.createdAt) : null`, and an
-              unparseable timestamp makes that an *Invalid Date* — which is truthy, so this
-              guard passed it straight into `format()` and threw `RangeError` on the whole
-              screen. `formatDate` is the check that actually holds.
-            */}
+            {}
             {createdAt && <DetailRow label="Date" value={formatDate(createdAt, "PPP")} />}
             {createdAt && <DetailRow label="Time" value={formatDate(createdAt, "p")} />}
             <DetailRow label="Status" value={status.label} />
@@ -266,7 +246,7 @@ export default function TransactionDetails() {
           </div>
         </div>
 
-        {/* Actions */}
+        {}
         <div className="flex gap-3">
           <button
             onClick={handleShare}
@@ -286,14 +266,7 @@ export default function TransactionDetails() {
           )}
         </div>
 
-        {/*
-          Report a problem — on every transaction, not only failed ones.
-          A successful-looking transfer the recipient never received is the single
-          most common complaint a bank gets, and it was previously unreportable
-          from here: the old button only appeared on status === "failed" and, when
-          it did appear, dropped the customer into a generic support page carrying
-          none of the transaction details they were looking at.
-        */}
+        {}
         <button
           onClick={() => navigate(`/support/report?transaction=${tx.id}`)}
           className={`w-full flex items-center justify-center gap-2 py-3 rounded-xl text-sm font-semibold active:scale-[0.97] transition-all ${

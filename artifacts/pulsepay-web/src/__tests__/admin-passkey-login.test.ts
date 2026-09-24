@@ -1,12 +1,3 @@
-/**
- * The console half of admin WebAuthn.
- *
- * Source assertions: these are React screens and this suite has no DOM, and the ceremony
- * itself cannot be exercised without an authenticator. What is pinned is the structure
- * that would silently break the feature — asking the server which factor to use rather
- * than assuming OTP, not offering a code fallback to a passkey holder, and doing the same
- * post-2FA work on both paths.
- */
 import { describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -18,7 +9,6 @@ const admin = readFileSync(join(WEB, "pages", "Admin.tsx"), "utf8");
 describe("the login screen signs in as a staff identity and honours the server's factor", () => {
   it("authenticates against the standalone staff login, not the customer login", () => {
     expect(login).toContain('adminFetch("POST", "/api/staff/auth/login"');
-    // The customer login endpoint must not be used by the console any more.
     expect(login).not.toContain('adminFetch("POST", "/api/auth/login"');
   });
 
@@ -54,8 +44,6 @@ describe("the passkey ceremony", () => {
   });
 
   it("does the same post-2FA work as the OTP path, from one function", () => {
-    // Two copies drift, and the half that drifts stops storing the bearer token, which
-    // breaks the admin API on Safari and nowhere else.
     expect(login).toContain("async function finishAdminSignIn(data: any)");
     expect(login.match(/finishAdminSignIn\(/g) ?? []).toHaveLength(3);
     const at = login.indexOf("async function finishAdminSignIn");
@@ -67,8 +55,6 @@ describe("the passkey ceremony", () => {
   it("offers no code fallback on the passkey screen", () => {
     const at = login.indexOf('{screen === "passkey" && (');
     const screen = login.slice(at, login.indexOf('{screen === "otp" && (', at));
-    // A fallback link would either error (the server refuses) or, if it worked, make the
-    // hardware key optional.
     expect(screen).not.toContain("sendOtp");
     expect(screen).toContain("Codes\n                sent by email are not accepted");
   });
@@ -92,9 +78,6 @@ describe("enrolment lives in the console", () => {
   });
 
   it("is on the staff Profile page, so every admin can reach it and not only super-admins", () => {
-    // Enforcement cannot be switched on until everyone has enrolled; a super-admin-only
-    // screen would make that impossible. The card moved off Overview onto the dedicated
-    // Profile page (opened from the identity card), which is itself not role-gated.
     const at = admin.indexOf('{tab === "profile" && (');
     expect(at, "the staff Profile tab block is missing").toBeGreaterThan(-1);
     const profile = admin.slice(at, at + 4000);

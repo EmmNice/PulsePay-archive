@@ -1,16 +1,3 @@
-/**
- * The review queue for customer-requested detail corrections.
- *
- * Follows the KYC review panel it sits beside: oldest first, the waiting time on every row, a
- * mandatory reason on a refusal, and the decision recorded against the reviewer.
- *
- * What is different, and deliberately so: the exact before-and-after of every field is on the
- * row. The old flow — an admin setting `users.allow_name_edit` — authorised "a name change" in
- * the abstract and let the customer then type anything, so nobody ever approved a specific
- * value. Here the reviewer approves the values in front of them, and the server applies those
- * and only those.
- */
-
 import { useState } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { queryClient, apiRequest, API_BASE } from "@/lib/queryClient";
@@ -45,27 +32,13 @@ export interface AdminChangeRequest {
   firstName: string | null;
   lastName: string | null;
   kycTier: number | null;
-  /** The human label of the attached proof — "NIN slip". Null on requests predating it. */
   documentType: string | null;
-  /**
-   * A 60-second tokenised path, minted per listing. Never the storage key.
-   *
-   * It expires on its own, which is the point: a durable link to somebody's ID document goes
-   * on working after the tab is closed or the URL is pasted into a ticket.
-   */
   documentUrl: string | null;
-  /** The reviewer-facing diagnostic when a verification failed. Never shown to a customer. */
   internalFailureReason?: string | null;
   reviewNote?: string | null;
   changes: Array<{ field: string; label: string; from: string | null; to: string | null }>;
 }
 
-/**
- * Rows waiting long enough that somebody should notice.
- *
- * Three days, matching the tone of the rest of the console: a correction to a customer's own
- * name is a small job, and a small job left for three days is a queue nobody is working.
- */
 export const STALE_AFTER_DAYS = 3;
 
 export function isStale(request: Pick<AdminChangeRequest, "waitingDays">): boolean {
@@ -76,19 +49,6 @@ export function ProfileChangeQueue({ active }: { active: boolean }) {
   const { toast } = useToast();
   const [notes, setNotes] = useState<Record<number, string>>({});
   const [busyId, setBusyId] = useState<number | null>(null);
-  /*
-   * ── The full review file for one request ─────────────────────────────────────
-   *
-   * Everything needed to decide a name correction: the account it applies to, the proof, and the
-   * customer's signed letter of authorisation. Fetched on demand rather than with the listing,
-   * because loading it mints document tokens and writes an audit entry — doing that for every row
-   * every time the queue opens would fill the trail with views nobody performed and hand out links
-   * nobody asked for.
-   *
-   * It also works AFTER the decision, which the listing's own tokens do not: those last sixty
-   * seconds, cannot be renewed, and vanish with the row once it leaves the pending filter — so a
-   * question about a correction already made had no answer.
-   */
   const [packetFor, setPacketFor] = useState<number | null>(null);
   const [packet, setPacket] = useState<{
     id: number;
@@ -97,11 +57,6 @@ export function ProfileChangeQueue({ active }: { active: boolean }) {
     documentType: string | null;
     authorisationLetterUrl: string | null;
     account: { accountNumber: string; bankName: string; accountName: string } | null;
-    /*
-     * What the bank answers a name enquiry with TODAY, read live rather than from our own
-     * column. This is the decisive fact on the screen: the wallet name cannot be changed from
-     * here, only mirrored, so `confirmed: false` means approving will be refused.
-     */
     providerName: {
       heldName: string | null;
       expectedName: string;
@@ -111,12 +66,6 @@ export function ProfileChangeQueue({ active }: { active: boolean }) {
     } | null;
   } | null>(null);
 
-  /*
-   * Requests whose approval was refused because the bank has not made the amendment yet.
-   *
-   * Kept per row rather than as one banner: a reviewer works through a queue, and a message
-   * about the row they looked at two rows ago is worse than no message.
-   */
   const [blocked, setBlocked] = useState<
     Record<number, { message: string; heldName: string | null; expectedName: string | null }>
   >({});
@@ -138,19 +87,6 @@ export function ProfileChangeQueue({ active }: { active: boolean }) {
     }
   };
 
-  /*
-   * ── Why already-decided requests are reachable ───────────────────────────────
-   *
-   * The name on the account is amended by the bank, and they do it out of band — an operator
-   * emails them the ID and the signed letter, and some time later a person at the bank makes the
-   * change. There is no notification when that happens.
-   *
-   * For a request still in flight that does not matter: approving re-reads the name live, so the
-   * check simply passes once they have done it. But a request approved BEFORE that check existed
-   * is closed, and its wallet name can still be stale with no in-flight row left to re-approve —
-   * which is the exact state one live customer is in. Without a way to look at decided requests,
-   * that is unfixable from the console.
-   */
   const [statusFilter, setStatusFilter] = useState<"PENDING" | "APPROVED">("PENDING");
 
   const { data, isLoading } = useQuery<{ requests: AdminChangeRequest[]; count: number }>({
@@ -167,13 +103,6 @@ export function ProfileChangeQueue({ active }: { active: boolean }) {
     refetchInterval: active ? 60_000 : false,
   });
 
-  /*
-   * Pull in whatever name the bank currently answers with.
-   *
-   * Safe by construction: the only value it can write is a string the bank just gave us, never
-   * one composed here. So running it at the wrong moment does nothing rather than something
-   * wrong.
-   */
   const refreshWalletName = useMutation({
     mutationFn: async (input: { userId: string; requestId: number }) => {
       const res = await apiRequest(
@@ -221,12 +150,6 @@ export function ProfileChangeQueue({ active }: { active: boolean }) {
       );
       const body = await res.json();
       if (!res.ok) {
-        /*
-         * The refusal carries structure, and it has to survive the throw. A 409 here is not a
-         * failure the reviewer caused — it is the platform reporting that the bank has not done
-         * its part yet — and the difference decides whether they are shown "try again" or
-         * "here is what to do next".
-         */
         const err = new Error(body.message || "Review failed") as Error & {
           code?: string;
           heldName?: string | null;
@@ -241,23 +164,11 @@ export function ProfileChangeQueue({ active }: { active: boolean }) {
     },
     onSuccess: (_result, input) => {
       queryClient.invalidateQueries({ queryKey: ["/api/admin/profile-change-requests"] });
-      // The customer's own record changed, so anything showing their name is now stale.
       queryClient.invalidateQueries({ queryKey: ["/api/admin/users"] });
-      // A successful decision clears any earlier refusal for the row.
       setBlocked((prev) => {
         const { [input.id]: _gone, ...rest } = prev;
         return rest;
       });
-      /*
-       * An approval that failed verification comes back HTTP 200.
-       *
-       * The reviewer's action succeeded — they did approve it — but the platform then checked
-       * its own preconditions, declined the request and left the customer's name alone. That
-       * is not a 4xx, so this branch has to read `verified` rather than the status code.
-       *
-       * Without it the reviewer was toasted "Change applied" for a request that had just been
-       * REJECTED, and would go looking for a name that was never going to change.
-       */
       if (input.action === "APPROVE" && _result?.verified === false) {
         toast({
           title: "Approved, but not applied",
@@ -273,11 +184,6 @@ export function ProfileChangeQueue({ active }: { active: boolean }) {
         toast({ title: "Request declined" });
         return;
       }
-      /*
-       * The wallet name is reported explicitly on success, because "applied" is ambiguous on
-       * this screen: the customer's record and the name the bank answers with are two different
-       * facts, and an override deliberately moves only the first.
-       */
       const wallet = _result?.walletName;
       toast(
         wallet && wallet.overridden
@@ -296,11 +202,6 @@ export function ProfileChangeQueue({ active }: { active: boolean }) {
     },
     onError: (err: any, input) => {
       if (err?.code === "PROVIDER_NAME_NOT_UPDATED") {
-        /*
-         * Not a failure, and deliberately not phrased as one. The reviewer's next step is with
-         * 9PSB, not with this screen, so the message names that step and the row keeps its
-         * place in the queue.
-         */
         setBlocked((prev) => ({
           ...prev,
           [input.id]: {
@@ -327,8 +228,6 @@ export function ProfileChangeQueue({ active }: { active: boolean }) {
     overrideProviderCheck = false,
   ) => {
     const note = (notes[request.id] ?? "").trim();
-    // Refused client-side as well as server-side, so the reviewer is told before the round
-    // trip rather than after it clears nothing.
     if (action === "REJECT" && !note) {
       toast({
         title: "A reason is required",
@@ -337,11 +236,6 @@ export function ProfileChangeQueue({ active }: { active: boolean }) {
       });
       return;
     }
-    /*
-     * The same rule as a refusal, for the same reason. An override is a compliance operator
-     * asserting, against the evidence, that the bank's record is right — and without a reason
-     * recorded it cannot be told apart afterwards from a mis-click.
-     */
     if (overrideProviderCheck && !note) {
       toast({
         title: "A reason is required to override",
@@ -377,11 +271,7 @@ export function ProfileChangeQueue({ active }: { active: boolean }) {
         </p>
       </div>
 
-      {/*
-        Decided requests are reachable because the bank amends a name out of band and tells nobody.
-        A request approved before that was checked can still hold a stale account name, with no
-        in-flight row left to re-approve — so it has to be openable to be fixable.
-      */}
+      {}
       <div className="flex gap-1.5" data-testid="profile-change-status-filter">
         {(["PENDING", "APPROVED"] as const).map((option) => (
           <button
@@ -432,14 +322,6 @@ export function ProfileChangeQueue({ active }: { active: boolean }) {
                   {request.identityVerified && (
                     <span
                       className="text-micro font-bold uppercase px-1.5 py-0.5 rounded bg-info-surface text-info flex items-center gap-1"
-                      /*
-                       * Deliberately does not name the providers. `no-vendor-names-in-ui.test.ts`
-                       * keeps vendor names out of rendered copy, with an explicit file allowlist
-                       * for the admin screens that genuinely need them — and its docblock says
-                       * the list is kept explicit "so that adding a screen to it is a visible
-                       * decision in a diff". Widening a branding allowlist for a tooltip is not
-                       * worth it when the sentence works without the names.
-                       */
                       title="This customer's name is verified against their BVN record. Approving will re-sync it everywhere it is held."
                     >
                       <ShieldCheck className="w-3 h-3" />
@@ -476,16 +358,7 @@ export function ProfileChangeQueue({ active }: { active: boolean }) {
                 <p className="text-xs mt-0.5 break-words">{request.reason}</p>
               </div>
 
-              {/*
-                ── The proof ────────────────────────────────────────────────────────────
-                The evidence the whole gate exists for. Before this, a reviewer was asked to
-                change the name on a bank account with nothing but the sentence above.
-
-                Opens in a new tab rather than rendering inline: the file may be a PDF, and
-                the token lasts 60 seconds, so a stale <img> on a long-lived list would show
-                a broken image the moment it expired. A fresh token is minted on every
-                listing, and the list refetches each minute.
-              */}
+              {}
               <div className="flex items-center gap-2 flex-wrap">
                 <p className="text-micro font-bold text-muted-foreground uppercase tracking-wider">
                   Proof
@@ -507,23 +380,11 @@ export function ProfileChangeQueue({ active }: { active: boolean }) {
                     View document
                   </a>
                 ) : (
-                  /*
-                   * Requests created before the document was mandatory have none. Said plainly
-                   * rather than hidden: a reviewer needs to know the difference between "no
-                   * proof was required" and "the proof is missing", because only one of those
-                   * is a reason to decline.
-                   */
                   <span className="text-xs text-muted-foreground" data-testid={`no-document-${request.id}`}>
                     None attached — this request predates the requirement.
                   </span>
                 )}
-                {/*
-                  ── The full review file ─────────────────────────────────────────
-                  The listing's own document token lasts sixty seconds, cannot be renewed, and
-                  disappears with the row once it leaves the pending filter. This mints fresh links
-                  for both documents, names the account the change applies to, and works after the
-                  decision — which is when a question about a correction usually arrives.
-                */}
+                {}
                 <button
                   type="button"
                   onClick={() => void loadPacket(request.id)}
@@ -547,14 +408,7 @@ export function ProfileChangeQueue({ active }: { active: boolean }) {
                     ) : (
                       <p className="text-muted-foreground">No account number on this customer yet.</p>
                     )}
-                    {/*
-                      ── What the bank answers with today ──────────────────────────────
-                      The one fact that decides whether this request can be approved, and the one
-                      the reviewer cannot get anywhere else. The name on the account is amended by
-                      the bank, not here; until they have done it, approving would move our records
-                      ahead of theirs and every payer checking the account would still be shown the
-                      old name.
-                    */}
+                    {}
                     {packet.providerName && (
                       <div
                         className={`rounded-md px-2.5 py-2 border ${
@@ -586,11 +440,7 @@ export function ProfileChangeQueue({ active }: { active: boolean }) {
                             </p>
                           </>
                         )}
-                        {/*
-                          Only offered on a request that is already decided. While it is still in
-                          flight, approving re-reads the name live and the check passes on its own —
-                          a separate button there would be a second way to do the same thing.
-                        */}
+                        {}
                         {request.status !== "PENDING" && request.status !== "PROCESSING" && (
                           <button
                             type="button"
@@ -612,11 +462,7 @@ export function ProfileChangeQueue({ active }: { active: boolean }) {
                         )}
                       </div>
                     )}
-                    {/*
-                      The customer's signed instruction, or its absence, said plainly. A request with
-                      no letter has no authority behind it: the honest action is to ask the customer to
-                      submit again, not to approve a name change nobody signed for.
-                    */}
+                    {}
                     {packet.authorisationLetterUrl ? (
                       <a
                         href={`${API_BASE}${packet.authorisationLetterUrl}`}
@@ -651,13 +497,7 @@ export function ProfileChangeQueue({ active }: { active: boolean }) {
                 <span className="text-micro text-muted-foreground/70">Link expires in 60s</span>
               </div>
 
-              {/*
-                A row already claimed by a reviewer and mid-verification.
-                Visible because the default queue now lists the whole in-flight set: a
-                verification that crashed between the claim and the decision would otherwise
-                leave this row invisible to everyone while still blocking the customer from
-                submitting a replacement.
-              */}
+              {}
               {request.status === "PROCESSING" && (
                 <div
                   className="rounded-lg bg-warning-surface border border-warning/30 px-3 py-2"
@@ -674,11 +514,7 @@ export function ProfileChangeQueue({ active }: { active: boolean }) {
                 </div>
               )}
 
-              {/*
-                The internal diagnostic, on the one surface that should see it. The customer's
-                copy of this row carries `reviewNote` — a plain-English sentence — instead, and
-                a test asserts this reason never appears in a customer-facing component.
-              */}
+              {}
               {request.internalFailureReason && (
                 <div
                   className="rounded-lg bg-destructive-surface border border-destructive/30 px-3 py-2"
@@ -693,13 +529,7 @@ export function ProfileChangeQueue({ active }: { active: boolean }) {
                 </div>
               )}
 
-              {/*
-                ── Approval refused because the bank has not acted ──────────────────
-                The row is still PENDING and nothing was written. This is not an error the
-                reviewer made, so it names their next step — send the documents to the bank — and
-                offers the override only from here, where the reason for needing one is on screen
-                directly above the button.
-              */}
+              {}
               {blocked[request.id] && (
                 <div
                   className="rounded-lg bg-warning-surface border border-warning/30 px-3 py-2 space-y-1"
@@ -744,19 +574,9 @@ export function ProfileChangeQueue({ active }: { active: boolean }) {
                 data-testid={`input-note-${request.id}`}
               />
 
-              {/*
-                Both actions are disabled once a row is PROCESSING. The server refuses it
-                anyway — the review handler claims the row conditionally and returns 409
-                ALREADY_REVIEWED for anything that is no longer PENDING — so leaving the
-                buttons live would offer the reviewer an action whose only outcome is an error.
-              */}
+              {}
               <div className="flex gap-2">
-                {/*
-                  Hidden rather than disabled on a request that has already been decided. The
-                  server answers 409 ALREADY_REVIEWED for anything that is no longer PENDING, so
-                  showing the buttons on the "Already approved" list would offer an action whose
-                  only possible outcome is an error.
-                */}
+                {}
                 {(request.status === "PENDING" || request.status === "PROCESSING") && (
                   <>
                     <Button

@@ -7,14 +7,6 @@ import { Button } from "@/components/ui/button";
 import { apiRequest } from "@/lib/queryClient";
 import { CreateTicket } from "@/features/support/CreateTicket";
 
-/**
- * Report a problem with a specific transaction.
- *
- * Reached from the transaction detail screen, which passes the id in the query
- * string. The transaction is loaded here purely so the customer can see which
- * payment they are complaining about before they submit — the server attaches the
- * authoritative copy itself and re-checks ownership, so nothing here is trusted.
- */
 export default function ReportTransactionIssue() {
   const [, navigate] = useLocation();
   const transactionId = Number(new URLSearchParams(window.location.search).get("transaction"));

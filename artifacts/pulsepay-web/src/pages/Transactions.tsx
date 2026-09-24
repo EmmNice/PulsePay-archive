@@ -61,10 +61,9 @@ export default function Transactions() {
     queryKey: ["/api/transactions"],
   });
 
-  // ── Date navigation: month-based ────────────────────────────────
   const now = new Date();
   const [viewYear,  setViewYear]  = useState(now.getFullYear());
-  const [viewMonth, setViewMonth] = useState(now.getMonth()); // 0-indexed
+  const [viewMonth, setViewMonth] = useState(now.getMonth());
 
   const prevMonth = () => {
     if (viewMonth === 0) { setViewMonth(11); setViewYear(y => y - 1); }
@@ -77,24 +76,10 @@ export default function Transactions() {
     else setViewMonth(m => m + 1);
   };
 
-  // ── Filter state ─────────────────────────────────────────────────
   const [search, setSearch] = useState("");
   const [typeFilter, setTypeFilter] = useState("all");
   const [showFilter, setShowFilter] = useState(false);
 
-  /*
-   * ── Statement request modal ───────────────────────────────────────
-   *
-   * The period is a real date range, not a month. It used to be two dropdowns — a
-   * month and one of three years — so "15 March to 20 August" was simply not
-   * expressible, and a customer needing a six-month statement for a visa application
-   * had to request six separate documents.
-   *
-   * The shortcuts, the parsing, the Lagos day boundaries and the 12-month limit all
-   * come from @workspace/statement-period, which is the same module the server
-   * validates with. So the error text below is the error text the API would return,
-   * and a range this screen accepts is a range the API accepts.
-   */
   const [showStatement, setShowStatement] = useState(false);
   const [preset, setPreset] = useState<StatementPresetId>("last_30_days");
   const today = useMemo(() => lagosToday(), []);
@@ -104,7 +89,6 @@ export default function Transactions() {
 
   const todayYmd = formatYmd(today);
 
-  /** Applying a shortcut sets both dates; "Custom range" leaves them for the customer. */
   function applyPreset(id: StatementPresetId) {
     setPreset(id);
     const range = presetRange(id, today);
@@ -114,12 +98,6 @@ export default function Transactions() {
     }
   }
 
-  /*
-   * Editing a date by hand is what "custom" means.
-   *
-   * Without this the chip would keep claiming "Last 30 days" while the inputs said
-   * something else — the screen would be lying about what it is going to send.
-   */
   function editStart(value: string) {
     setStartDate(value);
     setPreset("custom");
@@ -135,26 +113,10 @@ export default function Transactions() {
 
   const [downloading, setDownloading] = useState(false);
 
-  /**
-   * Fetch the PDF and save it.
-   *
-   * Deliberately fetch-then-blob rather than pointing the browser at the URL: the
-   * endpoint requires the session cookie and returns JSON on error, so a plain
-   * navigation would either download an error document or leave the customer on a
-   * blank tab with no explanation.
-   */
   async function downloadStatement() {
     if (!period.ok) return;
     setDownloading(true);
     try {
-      /*
-       * Plain `YYYY-MM-DD`, not `toISOString()`.
-       *
-       * The old code sent a UTC instant built from the browser's local midnight, so
-       * the server received a moment that could belong to the day before or after the
-       * one the customer picked. Sending the calendar date lets the server apply Lagos
-       * day boundaries, which is what a Nigerian bank statement's days are.
-       */
       const res = await apiRequest(
         "GET",
         `/api/transactions/statement.pdf?startDate=${encodeURIComponent(startDate)}&endDate=${encodeURIComponent(endDate)}`,
@@ -185,8 +147,6 @@ export default function Transactions() {
       return res.json();
     },
     onSuccess: (data: any) => {
-      // The server echoes the period it actually issued, which is what to confirm —
-      // not what this screen believes it asked for.
       const label = data?.period?.label ? ` for ${data.period.label}` : "";
       toast({
         title: "Statement sent",
@@ -197,7 +157,6 @@ export default function Transactions() {
     onError: (e: any) => toast({ title: "Failed", description: toUserMessage(e, "load"), variant: "destructive" }),
   });
 
-  // ── Filter transactions ─────────────────────────────────────────
   const monthStart = startOfMonth(new Date(viewYear, viewMonth));
   const monthEnd   = endOfMonth(new Date(viewYear, viewMonth));
 
@@ -216,7 +175,6 @@ export default function Transactions() {
     });
   }, [transactions, viewYear, viewMonth, typeFilter, search]);
 
-  // ── Monthly summary ─────────────────────────────────────────────
   const summary = useMemo(() => {
     let inflow = 0, outflow = 0;
     filtered.forEach(t => {
@@ -233,7 +191,7 @@ export default function Transactions() {
     <Layout>
       <div className="max-w-2xl mx-auto pb-24 space-y-4">
 
-        {/* ── Header ── */}
+        {}
         <div className="flex items-center justify-between pt-1">
           <h1 className="text-xl font-bold">Transactions</h1>
           <button onClick={() => setShowStatement(true)}
@@ -243,7 +201,7 @@ export default function Transactions() {
           </button>
         </div>
 
-        {/* ── Month Navigator ── */}
+        {}
         <div className="flex items-center justify-between rounded-2xl border border-border bg-card px-4 py-3 shadow-sm">
           <button onClick={prevMonth} className="p-2 rounded-xl hover:bg-muted">
             <ChevronLeft className="w-5 h-5" />
@@ -258,7 +216,7 @@ export default function Transactions() {
           </button>
         </div>
 
-        {/* ── Monthly Summary Cards ── */}
+        {}
         <div className="grid grid-cols-3 gap-3">
           <div className="rounded-xl border border-border bg-card p-3 text-center">
             <div className="flex items-center justify-center gap-1 mb-1">
@@ -283,7 +241,7 @@ export default function Transactions() {
           </div>
         </div>
 
-        {/* ── Search + Filter ── */}
+        {}
         <div className="flex gap-2">
           <div className="relative flex-1">
             <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
@@ -310,7 +268,7 @@ export default function Transactions() {
           </div>
         </div>
 
-        {/* ── Transaction List ── */}
+        {}
         {isLoading ? (
           <div className="space-y-3">
             {[1,2,3,4,5].map(i => (
@@ -331,18 +289,16 @@ export default function Transactions() {
               const incoming = isIncoming(t);
               const amt = parseFloat(t.amount || "0");
               const date = t.createdAt ? new Date(t.createdAt) : null;
-              // `displayTitle` before `note`: the server cleans cable/electricity machine text on
-              // read and only sends it when it differs, so the existing chain is the normal path.
               const recipient = t.recipientName || t.displayTitle || t.note || typeLabel(t.type);
               const bank = t.recipientBank || "";
               return (
                 <div key={t.id || idx}
                   className={"flex items-center gap-3 px-4 py-3.5 " + (idx < filtered.length - 1 ? "border-b border-border/50" : "")}>
-                  {/* Icon */}
+                  {}
                   <div className={"w-10 h-10 rounded-xl flex items-center justify-center shrink-0 " + (incoming ? "bg-money-in-surface" : "bg-muted")}>
                     {typeIcon(t.type, incoming)}
                   </div>
-                  {/* Info */}
+                  {}
                   <div className="flex-1 min-w-0">
                     <p className="font-semibold text-sm truncate">{recipient}</p>
                     <div className="flex items-center gap-1.5 mt-0.5">
@@ -351,7 +307,7 @@ export default function Transactions() {
                     </div>
                     {date && <p className="text-micro text-muted-foreground/70 mt-0.5">{format(date, "d MMM, h:mm a")}</p>}
                   </div>
-                  {/* Amount + status */}
+                  {}
                   <div className="text-right shrink-0">
                     <p className={"font-bold text-sm " + (incoming ? "text-money-in" : "text-foreground")}>
                       {incoming ? "+" : "-"}{fmt(amt)}
@@ -367,7 +323,7 @@ export default function Transactions() {
         )}
       </div>
 
-      {/* ── Bank Statement Modal ── */}
+      {}
       {showStatement && (
         <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 p-4">
           <div className="w-full max-w-md bg-card rounded-2xl shadow-2xl overflow-hidden">
@@ -381,7 +337,7 @@ export default function Transactions() {
               </button>
             </div>
             <div className="p-5 space-y-4">
-              {/* Shortcuts, then the dates they fill in. */}
+              {}
               <div className="space-y-2">
                 <label className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">Period</label>
                 <div className="flex flex-wrap gap-2">
@@ -434,22 +390,13 @@ export default function Transactions() {
                 </div>
               </div>
 
-              {/*
-                The reason a range is refused, in the server's own words — the check is
-                the same function the API validates with, so the customer is not told
-                one thing here and another by the response.
-              */}
+              {}
               {periodProblem && (
                 <p data-testid="stmt-period-error" role="alert" className="text-xs font-medium text-destructive">
                   {periodProblem}
                 </p>
               )}
-              {/*
-                The destination is the account's registered address, shown but not
-                editable. It used to be a free-text field passed straight through to
-                the mailer, so an authenticated session could have a full statement —
-                balances, counterparties, account number — delivered anywhere.
-              */}
+              {}
               <div className="space-y-1.5">
                 <label className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">Delivered to</label>
                 <div className="flex h-11 items-center gap-2 rounded-xl border border-border bg-muted/40 px-3">

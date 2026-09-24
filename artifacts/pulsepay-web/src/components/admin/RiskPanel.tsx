@@ -1,23 +1,3 @@
-/**
- * Risk & High Spenders.
- * ─────────────────────────────────────────────────────────────────────────────
- * The queue of accounts that crossed a monitoring threshold, and the thresholds themselves.
- *
- * ── THE FILTER IS THE FEATURE ────────────────────────────────────────────────
- *
- * A threshold set at or below a customer's own tier ceiling flags them for using the allowance
- * they are entitled to — every single day. So the queue defaults to "unusual only": flags
- * carrying `atTierCeiling = false`, meaning the customer exceeded what their tier normally
- * permits rather than merely reaching it.
- *
- * Compliance owns the figures, not us, and they are configurable — so this cannot rely on any
- * particular number being safe. (They currently sit above Tier 2's limits, at ₦500,000 single
- * and ₦1,000,000 daily, but that is a setting and not a guarantee.) The filter is what keeps the
- * queue readable if they are ever lowered: a queue that opens onto mostly-compliant customers
- * stops being read, which costs more than having none, because it looks like coverage. The
- * "all flags" toggle is one click away for anyone who wants the full picture.
- */
-
 import { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { apiRequest } from "@/lib/queryClient";
@@ -62,7 +42,6 @@ export interface RiskSummary {
   };
 }
 
-/** Human labels for the five windows. Exported so a test can assert none is missing. */
 export const TRIGGER_LABELS: Record<string, string> = {
   naira_single: "Single transfer",
   naira_daily: "24-hour total",
@@ -84,7 +63,6 @@ const PAGE_SIZE = 25;
 export function RiskPanel({ active }: { active: boolean }) {
   const { toast } = useToast();
   const queryClient = useQueryClient();
-  // Defaults to the narrowed view. See the note at the top of this file.
   const [unusualOnly, setUnusualOnly] = useState(true);
   const [status, setStatus] = useState<"open" | "reviewed" | "all">("open");
   const [offset, setOffset] = useState(0);
@@ -112,8 +90,6 @@ export function RiskPanel({ active }: { active: boolean }) {
     mutationFn: async (ids: number[]) =>
       (await apiRequest("POST", `/api/admin/risk/high-spenders/review`, { ids, note: note || undefined })).json(),
     onSuccess: (res: any) => {
-      // Both keys, because the header counts and the sidebar badge read the summary while the
-      // list reads its own query — invalidating one would leave the other stale.
       queryClient.invalidateQueries({ queryKey: ["/api/admin/risk/high-spenders"] });
       queryClient.invalidateQueries({ queryKey: ["/api/admin/risk/summary"] });
       setSelected(new Set());
@@ -132,7 +108,6 @@ export function RiskPanel({ active }: { active: boolean }) {
       return next;
     });
 
-  /** Any filter change resets paging and the selection, which no longer refers to what is shown. */
   const applyFilter = (fn: () => void) => {
     fn();
     setOffset(0);
@@ -172,10 +147,7 @@ export function RiskPanel({ active }: { active: boolean }) {
         </Card>
       </div>
 
-      {/*
-        The active thresholds, shown rather than left in the source. They are configurable now,
-        so "flagged against what?" cannot be answered by reading the code.
-      */}
+      {}
       {summary?.thresholds && (
         <Card>
           <CardContent className="p-4 text-xs text-muted-foreground space-y-1">
@@ -235,11 +207,7 @@ export function RiskPanel({ active }: { active: boolean }) {
         </div>
       )}
 
-      {/*
-        Rendered rather than falling back to an empty list. A failed request that shows
-        "no flagged accounts" reports a pass for a control that could not run — the same
-        mistake SecurityEventLog documents having made.
-      */}
+      {}
       {isError && (
         <Card className="border-destructive/40">
           <CardContent className="p-4 text-sm">
@@ -286,10 +254,6 @@ export function RiskPanel({ active }: { active: boolean }) {
                 threshold {formatAmount(flag.currency, flag.thresholdAmount)}
               </span>
               {flag.atTierCeiling ? (
-                /*
-                  The label that stops this queue becoming noise: this customer stayed inside the
-                  allowance their tier grants. Large, not unusual.
-                */
                 <span className="px-2 py-0.5 rounded-full bg-muted text-muted-foreground">
                   within tier allowance
                 </span>

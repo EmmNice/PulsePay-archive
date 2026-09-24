@@ -10,53 +10,15 @@ import { apiRequest } from "@/lib/queryClient";
 import { toUserMessage } from "@/lib/errors";
 import { AlertTriangle, Loader2, Power, ShieldAlert } from "lucide-react";
 
-/**
- * Kill Switches — the operator controls for turning parts of PulsePay off.
- *
- * ## Why this file exists
- *
- * The tab was a shell. `Admin.tsx` declared `"controls"` in its tab union, listed it in the
- * System group as "Kill Switches", gated it to super-admins, fired `GET /api/admin/controls`
- * when it opened and defined a mutation for `PATCH /api/admin/controls/:key` — and rendered
- * **no JSX at all**. So the request was made on every visit and the answer thrown away, and the
- * tab showed an empty page. The backend has been complete the whole time: key-validated,
- * type-validated, super-admin-only and audited.
- *
- * That is worse than a missing feature. These switches are what you reach for when something is
- * actively going wrong — a provider outage, a fraud wave, a bad deploy — and discovering they
- * have no UI is a discovery made at the worst possible moment.
- *
- * ## Why every control shows its DEFAULT
- *
- * `GET /api/admin/controls` returns rows from `bank_controls`, and a key that has never been
- * written has no row. Rendering a missing boolean as "off" would be a lie in the most dangerous
- * direction: `transfers_enabled` defaults to TRUE, so an unseeded key would display as
- * "transfers disabled" while transfers ran normally. Each control therefore carries its
- * server-side default here, and an unset key renders that value marked "default".
- *
- * The defaults MUST stay in step with `DEFAULTS` in api-server/src/controls.ts. They are
- * duplicated because the API does not expose them; a test asserts the two lists agree.
- *
- * ## Why the consequence is written next to each switch
- *
- * A toggle labelled `cable_enabled` tells an operator what it is called, not what happens. Each
- * one says which customer action stops working, because the cost of guessing here is either an
- * outage nobody intended or a hesitation during one that is real.
- */
-
 type ControlType = "boolean" | "number" | "string";
 
 interface ControlSpec {
   key: string;
   label: string;
   type: ControlType;
-  /** Server-side default from api-server/src/controls.ts. */
   fallback: boolean | number | string;
-  /** What actually happens. Written for somebody acting under pressure. */
   effect: string;
-  /** Naira-denominated, so the input can show a ₦ and format the figure. */
   naira?: boolean;
-  /** Turning this OFF (or ON, for maintenance_mode) stops customers doing something. */
   destructive?: boolean;
 }
 
@@ -88,46 +50,12 @@ export const CONTROL_GROUPS: ControlGroup[] = [
         effect: "Off: cable subscriptions are refused before any debit." },
       { key: "virtual_cards_enabled", label: "Virtual cards", type: "boolean", fallback: true, destructive: true,
         effect: "Off: no new cards can be created. Cards already issued keep working." },
-      /*
-       * The only switch in this panel that ships OFF, and the only one an operator should
-       * not turn on to unblock a customer. Naira card funding never reached the issuer —
-       * it debited the wallet and credited a figure the card provider does not hold — so
-       * turning this on re-opens a defect that costs customers money. See
-       * docs/incident-2026-09-09-ngn-card-unbacked-balance.md.
-       */
-      /*
-       * Still defaults OFF, matching the server default. The funding path now genuinely calls
-       * the card provider, but that has only been proven in the provider's sandbox — not yet
-       * end-to-end through the deployed system. The operator who opens this is the one
-       * accepting that risk, so the switch must not arrive already open.
-       */
       { key: "ngn_card_money_movement_enabled", label: "Naira card top-ups and withdrawals", type: "boolean", fallback: false, destructive: true,
         effect: "OFF until naira card funding has been verified end-to-end on the deployed system. The funding path now does reach the card provider, but that has only been proven in the provider's sandbox. Cards stay viewable and can still be frozen." },
-      /*
-       * On. The issuer has confirmed USD cards are network-tokenised for Apple Pay and Google Pay,
-       * so eligible cardholders see the manual-provisioning guide and the activation code is
-       * delivered by SMS and email. Kept as a switch so it can be turned off instantly if
-       * tokenisation ever regresses — turning it off only hides the guidance and strands nothing.
-       */
       { key: "wallet_provisioning_enabled", label: "Add to Apple Pay / Google Pay guidance", type: "boolean", fallback: true, destructive: false,
         effect: "On: eligible USD cards show step-by-step guidance for adding the card to a phone wallet (manual entry — there is no one-tap button), and the verification code is sent by SMS and email. Off: the guidance is hidden. Verve cards never show it." },
       { key: "vault_enabled", label: "Pulse Vault", type: "boolean", fallback: true, destructive: true,
         effect: "Off: no new vaults. Existing vaults still mature and can still be withdrawn — never trap a customer's savings." },
-      /*
-       * Ships OFF, and unlike the switches above it has never been on. Three things must be
-       * true before an operator opens it, and two of them fail in a way that looks like a
-       * customer problem rather than a configuration problem:
-       *
-       *   1. SUREGIFTS_PUBLIC_KEY / SUREGIFTS_SECRET_KEY are set.
-       *   2. Our egress IP is on the provider's allowed-IP list. A correct key pair still
-       *      gets a 401 from an unlisted IP, so this failure is indistinguishable from bad
-       *      credentials from the outside.
-       *   3. The `voucher_orders` table exists — the boot migration is deliberately
-       *      non-fatal, so a failed migration leaves the rest of the bank running and this
-       *      product is the only thing that would break.
-       *
-       * Readiness reports all three under `suregifts`; check it there before flipping this.
-       */
       { key: "vouchers_enabled", label: "PulseGifts gift cards", type: "boolean", fallback: false, destructive: true,
         effect: "OFF until the gift-card provider is live: keys set, our egress IP on their allowed-IP list, and the voucher table migrated — check Readiness first. Off: no new gift-card purchases are accepted, before any debit. Gift cards already bought stay visible and their codes stay revealable — never strand something a customer has paid for." },
     ],
@@ -224,7 +152,6 @@ export const CONTROL_GROUPS: ControlGroup[] = [
   },
 ];
 
-/** Every key this panel manages, in display order. Exported for the parity test. */
 export const MANAGED_CONTROL_KEYS = CONTROL_GROUPS.flatMap((g) => g.items.map((i) => i.key));
 
 interface ControlRow {
@@ -232,7 +159,6 @@ interface ControlRow {
   value: unknown;
 }
 
-/** `bank_controls.value` is text; a stored boolean arrives as "true"/"false". */
 function coerce(raw: unknown, type: ControlType, fallback: boolean | number | string) {
   if (raw === undefined || raw === null || raw === "") return fallback;
   if (type === "boolean") return raw === true || raw === "true" || raw === 1 || raw === "1";
@@ -252,7 +178,6 @@ export default function KillSwitchPanel() {
     queryKey: ["/api/admin/controls"],
   });
 
-  /** Current server value per key, or undefined when the key has never been written. */
   const stored = useMemo(() => {
     const m = new Map<string, unknown>();
     for (const c of Array.isArray(controls) ? controls : []) m.set(c.key, c.value);
@@ -263,11 +188,6 @@ export default function KillSwitchPanel() {
     mutationFn: ({ key, value }: { key: string; value: boolean | number | string }) =>
       apiRequest("PATCH", `/api/admin/controls/${key}`, { value }).then((r) => r.json()),
     onSuccess: (_d, vars) => {
-      /*
-       * Invalidate, not refetch: the customer-facing service flags are read through the same
-       * controls on the server, and an operator who has just disabled a product must see the new
-       * state reflected here rather than the value they were looking at when they clicked.
-       */
       queryClient.invalidateQueries({ queryKey: ["/api/admin/controls"] });
       setDrafts((d) => {
         const next = { ...d };
@@ -383,12 +303,6 @@ export default function KillSwitchPanel() {
                           const raw = draft ?? String(current);
                           if (spec.type === "number") {
                             const n = Number(raw.replace(/,/g, ""));
-                            /*
-                             * Blocked here as well as on the server, so a typo becomes a message
-                             * rather than a 400 the operator has to interpret. `parseFloat` would
-                             * accept "50abc" as 50 — `Number` refuses it, which is what we want for
-                             * a value that prices real transactions.
-                             */
                             if (!Number.isFinite(n)) {
                               toast({
                                 title: "Not a number",

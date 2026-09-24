@@ -1,6 +1,5 @@
 import React from "react";
 
-
 import { Layout } from "@/components/Layout";
 import {
   LOCK_OPTIONS,
@@ -9,19 +8,6 @@ import {
   type LockMode as LockModeT,
 } from "./lockPolicy";
 
-/**
- * App lock settings screen. The policy it edits is defined in ./lockPolicy.ts
- * and consumed by the app-lock gate in App.tsx.
- *
- * Moved out of pages/Settings.tsx into Security centre. The summary label used
- * to be duplicated as a second inline map in Settings with a DIFFERENT default
- * ("5min" there vs "immediately" here), so the row could claim "Locks after 5
- * mins" while the screen itself showed "Immediately" selected. There is now one
- * source for both the options and the summary text.
- */
-
-// The policy now lives in lockPolicy.ts, imported by both this screen and the
-// gate in App.tsx. Re-exported here so existing importers keep working.
 export {
   LOCK_MODE_STORAGE_KEY,
   lockModeSummary,
@@ -33,21 +19,10 @@ export function AppLockSettingsScreen({ onBack }: { onBack: () => void }) {
 
   function select(v: LockModeT) {
     setMode(v);
-    // writeLockMode also notifies a mounted gate, which previously kept using the
-    // old policy until the next route change or reload.
     writeLockMode(v);
   }
 
   return (
-    /*
-     * `onBack` goes to Layout rather than to a button drawn here.
-     *
-     * This screen used to render its own arrow directly under Layout's header
-     * chevron — two back controls, a few pixels apart, doing the same thing. The
-     * step lives in SecurityCenter's component state, so the chevron's default
-     * `window.history.back()` would leave the security area entirely; handing it
-     * `onBack` is what makes the single remaining control correct.
-     */
     <Layout onBack={onBack}>
       <div className="max-w-md mx-auto pb-10">
         <div className="flex items-center gap-3 px-1 pt-2 pb-4">
@@ -61,7 +36,7 @@ export function AppLockSettingsScreen({ onBack }: { onBack: () => void }) {
             <span className="font-semibold text-foreground">Immediately</span> for maximum security.
           </p>
 
-          {/* Warning for "never" */}
+          {}
           {mode === "never" && (
             <div className="flex gap-3 p-4 rounded-2xl bg-warning-surface border border-warning/20">
               <svg className="w-5 h-5 text-warning mt-0.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">

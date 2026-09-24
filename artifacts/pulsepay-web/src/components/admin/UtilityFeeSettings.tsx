@@ -1,37 +1,3 @@
-/**
- * Per-biller utility convenience fees.
- *
- * ## Why this screen exists
- *
- * There used to be ONE flat fee, `utility_convenience_fee`, applied to electricity and cable
- * alike — `computeUtilityConvenienceFee()` took no arguments and both purchase routes called
- * it identically. So "₦200 on DSTV, ₦100 on Startimes, nothing on electricity" could not be
- * expressed at all.
- *
- * This edits `vas_convenience_fees`, which is per biller. One rule, deliberately:
- * **the fee is the value recorded for that exact biller, and an empty box means no fee.**
- * There is no flat fallback and no per-kind default, because a precedence ladder between two
- * settings is exactly how the previous pricing bug happened — an operator read two controls
- * as one and typed a fee into a discount table.
- *
- * ## Why the master switch is ALSO here
- *
- * It is still owned by Kill Switches — that tab is where you go to stop things during an
- * incident, and it must keep working. But it is mirrored here, operable, because the split cost
- * a real operator a real afternoon:
- *
- *   > "I have set the DStv fee and it's still not appearing."
- *
- * They had. ₦200 against DSTV, saved, correct. `vas_convenience_fee_enabled` was still false,
- * so `computeUtilityConvenienceFee` returned 0 and the checkout sheet said "Service fee: Free" —
- * which is indistinguishable, from the outside, from a fee that was never configured. Two
- * settings that must agree, on two different tabs, with only one of them where the work happens.
- *
- * A banner pointing at the other tab was the previous mitigation and it was not enough: it
- * still asks somebody to leave the screen they are working on, find a toggle in a list of
- * toggles, and come back. The switch is three lines of state. Putting it where the amounts are
- * turns "why is nothing charged?" into a question the screen answers before it is asked.
- */
 import { memo, useCallback, useMemo, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 
@@ -42,15 +8,7 @@ import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useToast } from "@/hooks/use-toast";
 
-/** The control this panel owns. */
 export const UTILITY_FEES_KEY = "vas_convenience_fees";
-/**
- * The master switch. Owned by Kill Switches, mirrored here.
- *
- * Both panels PATCH the same control, so whichever one you use, the other reflects it on its
- * next read. There is no second source of truth — see the note at the top of this file for why
- * it is worth operating from two places.
- */
 export const MASTER_SWITCH_KEY = "vas_convenience_fee_enabled";
 
 const CABLE_BILLERS = ["DSTV", "GOTV", "Startimes"] as const;
@@ -63,15 +21,6 @@ interface ControlRow {
   value: string;
 }
 
-/**
- * One grid of biller fee inputs.
- *
- * Declared at MODULE level and memoised. A component declared inside a render body gets a new
- * identity every render, which React reads as a different element type — it remounts the whole
- * subtree and destroys the focused input on every keystroke. That is the exact bug that closed
- * the keyboard on this tab, and `admin-discount-inputs-keep-focus.test.ts` now forbids it
- * repo-wide.
- */
 const FeeGrid = memo(function FeeGrid({
   kind,
   billers,
@@ -83,7 +32,6 @@ const FeeGrid = memo(function FeeGrid({
   billers: readonly string[];
   valueFor: (kind: "cable" | "electricity", biller: string) => string;
   setValue: (kind: "cable" | "electricity", biller: string, value: string) => void;
-  /** What checkout will actually add, master switch included. */
   effectiveFor: (kind: "cable" | "electricity", biller: string) => number;
 }) {
   return (
@@ -106,11 +54,7 @@ const FeeGrid = memo(function FeeGrid({
               ₦
             </span>
           </div>
-          {/*
-            Shown only when the box and the checkout disagree — i.e. an amount is typed but the
-            master switch is off. Printing "charging ₦200" under a box that says 200 would be
-            noise; printing "charging ₦0" under one that says 200 is the whole answer.
-          */}
+          {}
           {(() => {
             const typed = valueFor(kind, biller).trim();
             if (typed === "") return null;
@@ -145,7 +89,6 @@ export function UtilityFeeSettings() {
     [controls],
   );
 
-  /** The stored table, tolerating a malformed value as "nothing configured". */
   const stored = useMemo<FeeTable>(() => {
     const raw = controls.find((c) => c.key === UTILITY_FEES_KEY)?.value;
     if (!raw) return {};
@@ -157,10 +100,6 @@ export function UtilityFeeSettings() {
     }
   }, [controls]);
 
-  /*
-   * Both callbacks are `useCallback`-wrapped so `FeeGrid`'s memo actually bites — a fresh
-   * `onChange` identity each render would make its props compare unequal every time.
-   */
   const valueFor = useCallback(
     (kind: "cable" | "electricity", biller: string): string => {
       const id = `${kind}.${biller}`;
@@ -203,11 +142,6 @@ export function UtilityFeeSettings() {
   });
 
   const submit = () => {
-    /*
-     * Rebuilt from what is on screen, so clearing a box REMOVES the fee rather than leaving
-     * the previous value behind. An empty box means "no fee", and that has to be expressible
-     * — otherwise a fee can be added but never taken away.
-     */
     const next: FeeTable = {};
     const add = (kind: "cable" | "electricity", billers: readonly string[]) => {
       const table: Record<string, number> = {};
@@ -215,8 +149,6 @@ export function UtilityFeeSettings() {
         const raw = valueFor(kind, biller).trim();
         if (raw === "") continue;
         const n = Number(raw);
-        // Zero is KEPT: "explicitly free" is a legitimate thing to record, and it is
-        // different from "not configured".
         if (Number.isFinite(n) && n >= 0) table[biller] = n;
       }
       if (Object.keys(table).length > 0) next[kind] = table;
@@ -226,13 +158,6 @@ export function UtilityFeeSettings() {
     save.mutate(next);
   };
 
-  /**
-   * Flip the master switch from this panel.
-   *
-   * Separate mutation from `save` deliberately: turning charging on is not the same action as
-   * editing an amount, and bundling them would mean a operator who only wanted to correct a
-   * typo could not do so without also deciding whether to start charging.
-   */
   const toggleMaster = useMutation({
     mutationFn: async (next: boolean) => {
       const r = await apiRequest("PATCH", `/api/admin/controls/${MASTER_SWITCH_KEY}`, {
@@ -259,14 +184,6 @@ export function UtilityFeeSettings() {
 
   const dirty = draft !== null && Object.keys(draft).length > 0;
 
-  /**
-   * What a customer is actually charged for this biller, right now.
-   *
-   * Deliberately mirrors `computeUtilityConvenienceFee`: the master switch forces zero
-   * regardless of what is stored. This is the number the operator came to the screen to find
-   * out, and computing it here rather than describing it in prose is what makes "I set it and
-   * it's not appearing" answerable at a glance.
-   */
   const effectiveFor = useCallback(
     (kind: "cable" | "electricity", biller: string): number => {
       if (!masterOn) return 0;
@@ -278,7 +195,6 @@ export function UtilityFeeSettings() {
     [masterOn, valueFor],
   );
 
-  /** Billers that have an amount recorded but are charging nothing because the switch is off. */
   const suppressed = useMemo(() => {
     if (masterOn) return [];
     const out: string[] = [];
@@ -315,16 +231,8 @@ export function UtilityFeeSettings() {
         that is how electricity carries none.
       </p>
 
-      {/*
-        The master switch lives elsewhere, so say so rather than letting somebody fill this in
-        and wonder why nothing is charged. A fee editor that silently does nothing is the same
-        trap as the discount boxes that were removed from this tab.
-      */}
-      {/*
-        The switch, not a signpost to it.
-        See the note at the top of this file: pointing at another tab is what produced "I have
-        set the DStv fee and it's still not appearing."
-      */}
+      {}
+      {}
       <div
         className={`mb-4 flex flex-wrap items-center justify-between gap-3 rounded-md border p-3 ${
           masterOn ? "border-border bg-muted/30" : "border-warning/40 bg-warning/10"
@@ -344,10 +252,7 @@ export function UtilityFeeSettings() {
               </>
             ) : suppressed.length > 0 ? (
               <>
-                {/*
-                  Naming the billers is the point. "A switch is off somewhere" is a puzzle;
-                  "DSTV is set to ₦200 and charging ₦0" is a fact an operator can act on.
-                */}
+                {}
                 <span className="font-medium text-foreground">
                   {suppressed.join(", ")}
                 </span>{" "}

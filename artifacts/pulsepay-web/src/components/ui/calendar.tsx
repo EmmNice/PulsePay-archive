@@ -52,8 +52,6 @@ function Calendar({
         ...classNames,
       }}
       components={{
-        // react-day-picker v9 replaced the separate IconLeft/IconRight slots
-        // with a single Chevron component that receives an `orientation`.
         Chevron: ({ className, orientation, ...props }) =>
           orientation === "left" ? (
             <ChevronLeft className={cn("h-4 w-4", className)} {...props} />

@@ -1,11 +1,3 @@
-/**
- * PulseGifts on the web: the rules, the double-tap replies, and the page wiring.
- *
- * Three kinds of assertion, and the file says which is which because that is the honest measure of what
- * it proves: **behavioural** for the pure functions, **source-text** for page wiring (most suites here
- * work that way), and **parity** against the mobile module, which is the only defence against two hand-
- * written copies of the same rules drifting.
- */
 import { describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -26,7 +18,6 @@ const WEB = join(__dirname, "..");
 const MOBILE = join(__dirname, "..", "..", "..", "pulsepay-mobile");
 const read = (p: string) => readFileSync(p, "utf8");
 
-/** Comments and imports stripped, so prose describing a rule cannot satisfy a test looking for it. */
 const codeOnly = (t: string) =>
   t
     .replace(/\/\*[\s\S]*?\*\//g, "")
@@ -50,12 +41,10 @@ describe("the amount picker matches what the product accepts", () => {
   });
 
   it("keeps free entry for a range card", () => {
-    // A customer who wants ₦7,500 must not be pushed to ₦5,000 by the UI.
     expect(amountOptionsFor(RANGED).allowsCustomAmount).toBe(true);
   });
 
   it("never suggests an amount outside the range", () => {
-    // A ₦500 chip on a card with a ₦1,000 minimum is a button that always fails.
     const p = amountOptionsFor({ ...RANGED, minValue: 5000, maxValue: 20_000 });
     for (const v of p.options) {
       expect(v).toBeGreaterThanOrEqual(5000);
@@ -74,10 +63,6 @@ describe("the amount picker matches what the product accepts", () => {
 });
 
 describe("the double-tap replies say the right thing", () => {
-  /*
-   * THE case this suite exists for. A 409 from this endpoint has two unrelated senses, and the
-   * idempotency one must never read as "try again".
-   */
   it("maps every code the middleware actually emits", () => {
     for (const code of ["REQUEST_IN_PROGRESS", "PAYMENT_OUTCOME_UNCONFIRMED", "DUPLICATE_TRANSACTION"]) {
       const d = describeIdempotencyConflict(code);
@@ -87,11 +72,6 @@ describe("the double-tap replies say the right thing", () => {
   });
 
   it("recognises PAYMENT_OUTCOME_UNCONFIRMED, which a substring heuristic would have missed", () => {
-    /*
-     * The first implementation matched on "INDETERMINATE", and the middleware's code for that state is
-     * `PAYMENT_OUTCOME_UNCONFIRMED` — so the case that matters MOST (a previous attempt that died after
-     * the money moved) would have fallen through to the generic "your card is on its way" copy.
-     */
     const d = describeIdempotencyConflict("PAYMENT_OUTCOME_UNCONFIRMED");
     expect(d?.title).toBe("We are confirming this");
     expect(d?.message).toMatch(/not been charged twice|charged twice/i);
@@ -102,7 +82,6 @@ describe("the double-tap replies say the right thing", () => {
   });
 
   it("returns null for anything that is not an idempotency conflict", () => {
-    // So the caller falls through to reading the body, where a real refund reply lives.
     for (const code of ["WRONG_PIN", "INSUFFICIENT_FUNDS", "", null, undefined, "SOMETHING_NEW"]) {
       expect(describeIdempotencyConflict(code as string | null | undefined)).toBeNull();
     }
@@ -127,7 +106,6 @@ describe("the purchase outcome", () => {
   });
 
   it("treats an unknown status as pending, never issued", () => {
-    // Defaulting to issued would send somebody to a reveal for a code that does not exist.
     expect(describeVoucherPurchase({ status: "weird" }).outcome).toBe("pending");
     expect(describeVoucherPurchase(null).canViewCode).toBe(false);
   });
@@ -158,7 +136,6 @@ describe("status copy and the code", () => {
     expect(shouldShowBalance({ id: 1, faceValue: "5000.00", balance: "2500.00" })).toBe(true);
     expect(shouldShowBalance({ id: 1, faceValue: "5000.00", balance: "5000.00" })).toBe(false);
     expect(shouldShowBalance({ id: 1, faceValue: "5000.00", balance: null })).toBe(false);
-    // Zero is a fully redeemed card and worth saying.
     expect(shouldShowBalance({ id: 1, faceValue: "5000.00", balance: "0.00" })).toBe(true);
   });
 
@@ -171,10 +148,6 @@ describe("status copy and the code", () => {
 
 describe("the purchase page follows the bill-page shape", () => {
   it("has the 'pin' step whose absence was a bug on the bill pages", () => {
-    /*
-     * `POST /api/vouchers/purchase` is guarded by `requirePinForDebit`, so a request without a PIN is
-     * refused — and on Airtime that refusal was being rendered as a failed receipt.
-     */
     expect(BUY).toMatch(/"pin"/);
     expect(BUY).toContain("PinVerifyModal");
   });
@@ -190,13 +163,11 @@ describe("the purchase page follows the bill-page shape", () => {
   });
 
   it("mints ONE idempotency key per visit", () => {
-    // Regenerating per attempt turns a retry after a timeout into paying twice for one code.
     expect(BUY).toContain("useState(() => newIdempotencyKey())");
     expect(BUY.match(/newIdempotencyKey\(\)/g) ?? []).toHaveLength(1);
   });
 
   it("checks the idempotency conflict BEFORE the refunded branch", () => {
-    // Both are 409 and only one of them must not offer another attempt.
     expect(BUY.indexOf("describeIdempotencyConflict")).toBeLessThan(BUY.indexOf('e.status === 409'));
   });
 
@@ -207,10 +178,6 @@ describe("the purchase page follows the bill-page shape", () => {
   });
 
   it("states the funding source and the exact figure on the review step", () => {
-    /*
-     * A customer authorising a debit should not have to infer which balance it leaves. There is exactly
-     * one — the main PulsePay wallet — and the figure shown is the one the request carries.
-     */
     expect(BUY).toContain('label="Paying from" value="PulsePay wallet"');
     expect(BUY).toContain('label="Amount to be deducted"');
   });
@@ -232,14 +199,6 @@ describe("the reveal treats the code as a bearer credential", () => {
   });
 
   it("never puts the code in the query cache", () => {
-    /*
-     * The cache is shared, inspectable and persisted; `query-cache-leak.test.ts` exists because per-user
-     * secrets landing in it is a known failure in this app.
-     *
-     * Asserted as "the revealed value lives in component state, and no query key mentions it" rather than
-     * by proximity matching — a nearby identifier such as `revealable` makes a distance-based regex fire
-     * on correct code, which is a test that fails for the wrong reason.
-     */
     expect(DETAIL).toMatch(/const \[reveal, setReveal\] = useState/);
     for (const key of [...DETAIL.matchAll(/queryKey:\s*\[([^\]]*)\]/g)].map((m) => m[1])) {
       expect(key, `query key mentions the reveal: ${key}`).not.toMatch(/reveal/i);
@@ -247,12 +206,10 @@ describe("the reveal treats the code as a bearer credential", () => {
   });
 
   it("is a POST", () => {
-    // It carries a PIN and must never be cached or land in browser history.
     expect(DETAIL).toContain('method: "POST"');
   });
 
   it("copies the ungrouped code", () => {
-    // A code pasted with spaces in it does not work, and the customer cannot tell why.
     expect(DETAIL).toContain("copyValue={reveal.code}");
     expect(DETAIL).toContain("display={groupVoucherCode(reveal.code)}");
   });
@@ -268,10 +225,6 @@ describe("the reveal treats the code as a bearer credential", () => {
 
 describe("routing and navigation", () => {
   it("declares the specific gift-card paths BEFORE the hub", () => {
-    /*
-     * wouter matches in order. With the hub first, `/gift-cards/buy/SGF_4` would render the list and the
-     * customer would be bounced back from the amount picker they just opened.
-     */
     const buy = APP.indexOf('path="/gift-cards/buy/:code"');
     const detail = APP.indexOf('path="/gift-cards/:id"');
     const hub = APP.indexOf('path="/gift-cards"');
@@ -286,7 +239,6 @@ describe("routing and navigation", () => {
   });
 
   it("lights the Services tab on the sub-paths too", () => {
-    // `activeTabFor` returns null when nothing matches, so the whole tab bar would look inactive.
     expect(NAV).toContain('p.startsWith("/gift-cards/")');
   });
 
@@ -295,11 +247,6 @@ describe("routing and navigation", () => {
   });
 
   it("does not add a sixth primary tab", () => {
-    /*
-     * Services owns this destination; the tab bar stays at five. Sliced to the array's own closing
-     * bracket rather than to the next named export — the looser slice ran past `PRIMARY_TABS` into
-     * `SERVICE_GROUPS`, where `/gift-cards` correctly appears, so it failed on a healthy file.
-     */
     const start = NAV.indexOf("PRIMARY_TABS");
     const tabs = NAV.slice(start, NAV.indexOf("\n];", start));
     expect(tabs).toContain("PRIMARY_TABS");
@@ -308,27 +255,16 @@ describe("routing and navigation", () => {
 });
 
 describe("the unavailable state is not a dead end", () => {
-  /*
-   * Both of these shipped wrong and were caught on a real phone rather than by a test, which is why they
-   * are pinned here now.
-   */
   it("offers a way to actually try again", () => {
-    /*
-     * The first version said "please try again in a few minutes" and gave no control to do it — the only
-     * route back was to leave the screen and re-enter. Copy that instructs a customer to do something must
-     * come with the means to do it.
-     */
     expect(HUB).toContain("catalogueQ.refetch()");
     expect(HUB).toMatch(/Try again/);
   });
 
   it("does not head the section 'Choose a gift card' when there is nothing to choose", () => {
-    // A heading that contradicts the only thing under it is worse than no heading.
     expect(HUB).toMatch(/!catalogueUnavailable && \(\s*<h2/);
   });
 
   it("says what the product is, so the screen is not blank", () => {
-    // A dead end with one grey card reads as a broken app rather than a supplier being briefly away.
     const block = HUB.slice(HUB.indexOf("catalogueUnavailable && active.length === 0"));
     expect(block).toContain("PULSEGIFTS_NAME");
     expect(block).toMatch(/straight from your\s*\n?\s*PulsePay wallet/);
@@ -344,17 +280,11 @@ describe("the unavailable state is not a dead end", () => {
   });
 
   it("does not take the whole page over when the customer already owns cards", () => {
-    /*
-     * Two distinct states, not one. Somebody's own gift cards are why they opened the page and those still
-     * work — a full-height "unavailable" panel would push their property down the view in order to
-     * announce that BUYING is off, which is not what they came for.
-     */
     expect(HUB).toContain("catalogueUnavailable && active.length === 0");
     expect(HUB).toContain("catalogueUnavailable && active.length > 0");
 
     const compact = HUB.slice(HUB.indexOf("catalogueUnavailable && active.length > 0"));
     expect(compact).toContain("Buying is unavailable right now");
-    // And it must reassure them about what they hold, since that is the thing at stake.
     expect(compact).toMatch(/codes still work/);
   });
 
@@ -371,7 +301,6 @@ describe("the provider is never named to a customer", () => {
   });
 
   it("and no euphemism stands in for it", () => {
-    // `no-vendor-names-in-ui` bans these too: they disclose the relationship without disclosing anything.
     for (const src of [HUB, BUY, DETAIL]) {
       expect(src).not.toMatch(/our provider|our partner|third[- ]party|banking partner/i);
     }
@@ -379,11 +308,6 @@ describe("the provider is never named to a customer", () => {
 });
 
 describe("web and mobile agree on the rules", () => {
-  /*
-   * The two modules are hand-written copies — separate packages, no shared import path for pure logic,
-   * the same arrangement `WebauthnScope` and `TxnBiometricScope` already live with. Copying is
-   * acceptable; DRIFT is not, so the exported surface is compared.
-   */
   const webSrc = read(join(WEB, "lib", "giftCards.ts"));
   const mobileSrc = read(join(MOBILE, "lib", "voucherLogic.ts"));
 

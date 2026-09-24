@@ -20,38 +20,14 @@ import { Loader2, Zap, ChevronLeft, ArrowRight } from "lucide-react";
 import { toUserMessage } from "@/lib/errors";
 import { DISCOS as SHARED_DISCOS } from "@workspace/nigeria";
 
-/*
- * The DISCO list comes from `@workspace/nigeria` now. It used to be declared here,
- * and it was WRONG in a way that cost customers money.
- *
- * These ids are sent to the payment provider and used to build the product key
- * `${disco}:${type}`. This page was sending its own display labels — "IKEDC (Ikeja)",
- * "EKEDC (Eko)" — which shared NOT ONE VALUE with the eight ids the server's product
- * map is keyed on. The route's schema accepted any string, so the wallet was debited
- * and the impossibility surfaced only at delivery.
- *
- * It also offered Jos and Kaduna, which PulsePay cannot vend to, and left out Benin,
- * which it can.
- */
 const DISCOS = SHARED_DISCOS.map((d) => ({
   id: d.id,
-  // The short code is what a Nigerian customer scans for, so it stays the headline;
-  // the coverage hint from the shared list becomes the subtitle.
   label: d.label,
   subtitle: d.hint,
 }));
 
 const QUICK_AMOUNTS = [1000, 2000, 3000, 5000, 10000, 20000];
 
-/*
- * `"pin"` was missing from this union, and that absence WAS the bug.
- *
- * This endpoint is guarded by `requirePinForDebit`, so it refuses any request
- * without a `pin`. The page went straight from `review` to `processing` to
- * `mutate()`, so the server answered "Your transaction PIN is required." every
- * time and the page rendered it as a FAILED RECEIPT — a receipt for a payment
- * that never left the browser. `Transfer.tsx` has always had this step.
- */
 type ElectricityStep = "provider" | "meter" | "amount" | "review" | "pin" | "processing" | "result";
 
 export default function Electricity() {
@@ -61,40 +37,25 @@ export default function Electricity() {
   const [, navigate] = useLocation();
   const [showDuplicateModal, setShowDuplicateModal] = useState(false);
 
-  // PIN step-up. See the note above the step union for why this was missing.
   const [pinError, setPinError] = useState<string | null>(null);
   const [pinAttemptsLeft, setPinAttemptsLeft] = useState<number | null>(null);
   const [showPinSetup, setShowPinSetup] = useState(false);
 
-  // Step state
   const [step, setStep] = useState<ElectricityStep>("provider");
 
-  // Form state
   const [selectedDisco, setSelectedDisco] = useState("");
   const [meterNumber, setMeterNumber] = useState("");
   const [meterType, setMeterType] = useState<"prepaid" | "postpaid">("prepaid");
-  /*
-   * Who the meter belongs to, checked BEFORE the debit. Web had no such check, so a mistyped
-   * digit sent money to a stranger's meter with nothing to recover it — utility payments are not
-   * reversible. See components/CustomerVerifyField.tsx.
-   */
   const [verifiedName, setVerifiedName] = useState<string | null>(null);
   const [verifyState, setVerifyState] = useState<VerifyStateKind>("idle");
   const [rawAmount, setRawAmount] = useState("");
 
-  // Result
   const [receiptData, setReceiptData] = useState<UnifiedReceiptProps | null>(null);
 
-  // Validation
   const [validationError, setValidationError] = useState("");
 
   const balance = parseFloat(wallet?.balance ?? "0");
   const numericAmount = parseFloat(rawAmount.replace(/,/g, "")) || 0;
-  /*
-   * The per-disco convenience fee, which this page never showed, and affordability against the
-   * PAYABLE rather than the amount typed. See pages/CableTV.tsx for the full account — the two
-   * pages had the identical gap because each hand-rolled its own `insufficient` in naira floats.
-   */
   const utilityFee = useUtilityFee("electricity", selectedDisco || null);
   const payable = numericAmount > 0 ? utilityTotal(numericAmount, utilityFee.fee) : null;
   const affordability = checkAffordability(payable, wallet?.balance);
@@ -107,8 +68,6 @@ export default function Electricity() {
         meterNumber,
         type: meterType,
         amount: String(numericAmount),
-        // Sent WITH the debit, never verified separately: one attempt spent per
-        // real attempt.
         ...(auth.pin ? { pin: auth.pin } : {}),
         ...(auth.webauthnAuthorization ? { webauthnAuthorization: auth.webauthnAuthorization } : {}),
       });
@@ -139,11 +98,6 @@ export default function Electricity() {
         setStep("review");
         return;
       }
-      /*
-       * PIN problems keep the customer on the keypad with the reason on it. A
-       * mistyped PIN is not a failed payment — nothing was debited — so issuing a
-       * failure receipt for it would be wrong as well as alarming.
-       */
       const pinCode = e instanceof ApiError ? e.code : undefined;
       if (pinCode === "WRONG_PIN" || pinCode === "PIN_REQUIRED") {
         setPinError(toUserMessage(e, "bill"));
@@ -162,7 +116,6 @@ export default function Electricity() {
         toast({ title: "Account locked", description: toUserMessage(e, "bill"), variant: "destructive" });
         return;
       }
-      // Show failed receipt
       setReceiptData({
         status: "failed",
         type: "electricity",
@@ -199,12 +152,6 @@ export default function Electricity() {
     setRawAmount(clean ? Number(clean).toLocaleString() : "");
   }
 
-  /**
-   * Review → PIN. Deliberately does NOT submit.
-   *
-   * A customer with no PIN is sent to set one rather than to a keypad the server
-   * must refuse — the same branch `Transfer.tsx` takes.
-   */
   function handleSubmit() {
     setPinError(null);
     setPinAttemptsLeft(null);
@@ -215,14 +162,12 @@ export default function Electricity() {
     setStep("pin");
   }
 
-  /** Authorise and pay in one request. */
   function submitPayment(pin?: string, webauthnAuthorization?: string) {
     setPinError(null);
     setStep("processing");
     mutation.mutate({ pin, webauthnAuthorization });
   }
 
-  // RESULT STEP
   if (step === "result" && receiptData) {
     return (
       <Layout>
@@ -231,7 +176,6 @@ export default function Electricity() {
     );
   }
 
-  // PROCESSING STEP
   if (step === "processing") {
     return (
       <Layout>
@@ -255,7 +199,7 @@ export default function Electricity() {
     <Layout>
       <div className="max-w-md mx-auto pb-10">
 
-        {/* Back button */}
+        {}
         {step !== "provider" && (
           <button
             onClick={goBack}
@@ -266,7 +210,7 @@ export default function Electricity() {
           </button>
         )}
 
-        {/* Balance */}
+        {}
         <div className="flex items-center justify-between bg-warning-surface border border-warning/20 rounded-2xl px-4 py-3 mb-6">
           <div>
             <p className="text-xs text-muted-foreground">Available Balance</p>
@@ -277,7 +221,7 @@ export default function Electricity() {
           </div>
         </div>
 
-        {/* STEP: PROVIDER */}
+        {}
         {step === "provider" && (
           <div className="space-y-5">
             <div>
@@ -302,7 +246,7 @@ export default function Electricity() {
           </div>
         )}
 
-        {/* STEP: METER */}
+        {}
         {step === "meter" && (
           <div className="space-y-5">
             <div>
@@ -310,7 +254,7 @@ export default function Electricity() {
               <p className="text-sm text-muted-foreground mt-0.5">{selectedDisco}</p>
             </div>
 
-            {/* Meter type toggle */}
+            {}
             <div>
               <label className="text-sm font-semibold text-foreground mb-1.5 block">Meter Type</label>
               <div className="grid grid-cols-2 gap-2.5">
@@ -329,7 +273,7 @@ export default function Electricity() {
               </div>
             </div>
 
-            {/* Meter number, with the holder's name resolved before any money moves. */}
+            {}
             <CustomerVerifyField
               label="Meter Number"
               placeholder="e.g. 4502234512"
@@ -344,11 +288,6 @@ export default function Electricity() {
 
             <Button
               className="w-full h-12 rounded-xl font-bold"
-              /*
-                Blocked while a check is in flight or the meter was not found. Deliberately NOT
-                blocked when verification is merely unavailable — a biller outage must not stop
-                every electricity payment on the platform. See verifyBlocksPayment.
-              */
               disabled={meterNumber.length < 10 || verifyBlocksPayment(verifyState)}
               onClick={() => {
                 if (meterNumber.length < 10) {
@@ -365,7 +304,7 @@ export default function Electricity() {
           </div>
         )}
 
-        {/* STEP: AMOUNT */}
+        {}
         {step === "amount" && (
           <div className="space-y-5">
             <div>
@@ -400,13 +339,7 @@ export default function Electricity() {
               </div>
             </div>
 
-            {/*
-              Itemised, so the convenience fee is visible rather than a surprise on the receipt.
-              
-              This showed a single "Total" equal to the amount typed, while the server adds a
-              per-disco fee and debits `amount + fee` in one operation — so the figure here was
-              lower than the debit whenever a fee was configured. Same gap as the cable page had.
-            */}
+            {}
             {numericAmount > 0 && (
               <div className="bg-muted/40 border border-border/50 rounded-2xl p-4 space-y-1.5">
                 <div className="flex justify-between">
@@ -463,7 +396,6 @@ export default function Electricity() {
 
             <Button
               className="w-full h-12 rounded-xl font-bold"
-              // A payment whose total we cannot state must not be taken. `loading` is not a blocker.
               disabled={insufficient || utilityFee.unavailable || numericAmount < 500}
               onClick={() => {
                 if (numericAmount < 500) {
@@ -480,7 +412,7 @@ export default function Electricity() {
           </div>
         )}
 
-        {/* STEP: REVIEW */}
+        {}
         {step === "review" && (
           <div className="space-y-5">
             <div>
@@ -525,7 +457,7 @@ export default function Electricity() {
         )}
       </div>
 
-      {/* No PIN yet — offer to set one instead of a keypad the server must refuse. */}
+      {}
       {showPinSetup && (
         <PinSetupModal
           open={showPinSetup}
@@ -540,8 +472,7 @@ export default function Electricity() {
         />
       )}
 
-      {/* The step-up itself. Closing it returns to review with the details intact —
-          nothing has been sent, so nothing is half-done. */}
+      {}
       {step === "pin" && (
         <PinVerifyModal
           open={true}

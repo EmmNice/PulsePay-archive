@@ -1,12 +1,3 @@
-/**
- * Shapes returned by the support case API.
- *
- * Mirrors what the server sends deliberately rather than reusing the database
- * row types: the customer endpoints return a narrowed view (no internal status, no
- * assignee, no internal notes) and the client should not be able to reference a
- * field the API does not send.
- */
-
 export type CustomerTicketStep =
   | "submitted"
   | "under_review"
@@ -59,12 +50,6 @@ export interface SupportTicket {
   closedAt: string | null;
   canReopen: boolean;
   reopensRemaining: number;
-  /*
-   * `assistantAvailable` is gone from here and from the server DTO. It gated an "Ask PulsePay
-   * Support" box that posted to a route returning HTTP 410, plus a "Talk to a human" button
-   * asking for the agent every case is already routed to on creation. A case is a record you
-   * follow; the conversation lives in the assistant, which has its own handoff.
-   */
   transaction: AttachedTransaction | null;
 }
 

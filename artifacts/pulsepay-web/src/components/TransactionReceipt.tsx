@@ -16,7 +16,6 @@ interface TxReceiptProps {
   onOpenChange: (open: boolean) => void;
 }
 
-// Human-readable transaction type labels (bank-grade wording)
 const TX_TYPE_LABELS: Record<string, string> = {
   credit:           "System Adjustment",
   debit:            "Balance Adjustment",
@@ -49,8 +48,6 @@ function getTxIcon(type: string) {
   return Receipt;
 }
 
-// Strips legacy "admin credit:" / "admin debit:" internal prefixes from notes
-// so only the human-readable narrative is shown to customers.
 function getTxLabel(note: string | null, type: string): string {
   if (note) {
     const n = note.toLowerCase();
@@ -81,9 +78,6 @@ export function TransactionReceipt({ tx, open, onOpenChange }: TxReceiptProps) {
       .then(() => {
         toast({ title: `${what} copied`, description: text });
       })
-      // No .catch() here meant a rejected copy became an unhandled rejection, and the
-      // customer got no feedback at all. The value goes in the description either way, so
-      // it can be selected by hand when the clipboard is unavailable.
       .catch(() => {
         toast({ title: `Could not copy ${what}`, description: text, variant: "destructive" });
       });
@@ -115,20 +109,7 @@ export function TransactionReceipt({ tx, open, onOpenChange }: TxReceiptProps) {
       >
         <SheetTitle className="sr-only">Transaction Receipt</SheetTitle>
 
-        {/*
-          ── THE WATERMARK ───────────────────────────────────────────────────────────
-          
-          Requested on all transaction receipts. This sheet is the web equivalent of the mobile
-          transaction-detail receipt, and it is the surface a customer screenshots when support asks
-          them to prove a payment — so it needs the mark for the same reason the exported PDF does.
-          
-          `overflow-hidden` on the sheet above is what keeps a rotated 190px mark inside the rounded
-          top corners instead of bleeding over them.
-          
-          Every sibling below carries `relative z-10`: an absolutely positioned element paints above
-          its static siblings whatever the source order, so without it the mark would tint the amount
-          rather than sit behind it.
-        */}
+        {}
         <div
           aria-hidden="true"
           className="pointer-events-none absolute inset-0 z-0 grid place-items-center opacity-[0.10] text-foreground"
@@ -144,17 +125,7 @@ export function TransactionReceipt({ tx, open, onOpenChange }: TxReceiptProps) {
           }`}>
             <Icon className={`w-8 h-8 ${isCredit ? "text-money-in" : "text-muted-foreground"}`} />
           </div>
-          {/*
-            The sign is its own element with its own tracking, for the reason `ReceiptCard.tsx` on
-            mobile documents at length: a minus set immediately before ₦ welds onto the naira sign's
-            crossbars and the amount renders looking STRUCK THROUGH. It was reported three times
-            there before the cause was found, and the same defect was live on the printable web
-            receipt until the document was rendered and looked at.
-
-            Monospace makes it less likely here — each glyph gets its own cell — but `tracking-tight`
-            is pulling in the wrong direction and "less likely" is not a property worth relying on
-            for an amount on a receipt. `tracking-normal` plus a small explicit gap costs nothing.
-          */}
+          {}
           <p className={`text-3xl font-bold font-mono tracking-tight ${isCredit ? "text-money-in" : "text-foreground"}`}>
             <span className="tracking-normal mr-1">{isCredit ? "+" : "−"}</span>
             ₦{Number(tx.amount).toLocaleString("en-NG")}

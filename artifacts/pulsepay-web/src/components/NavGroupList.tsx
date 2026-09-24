@@ -4,14 +4,6 @@ import { ChevronRight } from "lucide-react";
 import { Card } from "@/components/ui/card";
 import type { NavGroup, NavItem } from "@/lib/navigation";
 
-/**
- * Grouped list rows for the hub pages (Services, My account).
- *
- * Both hubs render the same shape, so they share one component — otherwise the
- * two menus drift apart in padding, icon size and row height, which is exactly
- * what made the old More/Profile pair look like two different products.
- */
-
 function NavRow({ item, testIdPrefix }: { item: NavItem; testIdPrefix: string }) {
   const Icon = item.icon;
   return (

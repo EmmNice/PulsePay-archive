@@ -1,30 +1,3 @@
-/**
- * Correcting the name or date of birth on the account.
- * ─────────────────────────────────────────────────────────────────────────────
- * ## Why this is its own page
- *
- * The form used to sit two thirds of the way down Personal details, under the identity rows, behind a
- * heading — "Something wrong here?" — that only makes sense once you have already scrolled past the
- * thing that is wrong. Personal details is a page customers open to check their own phone number, so a
- * request that a person reviews over three days was parked behind one nobody scrolls.
- *
- * It is now a Services entry, alongside the other things a customer ASKS PulsePay to do and then waits
- * for an answer on: a limit upgrade, a broadband subscription, a support case. A correction to the
- * name on a bank account is exactly that shape — a request with a review and an outcome, not a setting
- * you toggle.
- *
- * Personal details still SHOWS the name and now carries a row pointing here, which it has to: somebody
- * who opens that page BECAUSE their name is wrong is looking at the wrong name right now, and a page
- * that displays the problem while offering no way to report it would be worse than the buried card was.
- *
- * ## Parity with mobile
- *
- * `app/name-change.tsx` in the mobile app is the same screen with the same two sections in the same
- * order, and the logic under both is the parity-pinned pair in `features/profile/changeRequestLogic.ts`
- * / `lib/changeRequestLogic.ts`. Keeping the two apps structurally the same is what makes those parity
- * tests mean anything.
- */
-
 import { useState } from "react";
 import { Layout } from "@/components/Layout";
 import { useAuth } from "@/hooks/use-auth";
@@ -64,20 +37,13 @@ export default function NameChange() {
   return (
     <Layout title="Name and date of birth">
       <div className="px-4 pb-8 max-w-lg mx-auto">
-        {/*
-          Said once, at the top. On Personal details this context came from the surrounding identity
-          rows; on a page of its own it has to be stated, or the customer meets a form with no idea
-          that a person reads it or how long that takes.
-        */}
+        {}
         <p className="text-sm text-muted-foreground mb-4">
           Your name and date of birth are on your bank account, so a person checks every change.
           Nothing changes until it is approved.
         </p>
 
-        {/*
-          The normal path. `allowNameEdit` below is the support exception rather than the only door —
-          see features/profile/changeRequestLogic.ts for why that order was backwards.
-        */}
+        {}
         <ChangeRequestCard
           current={{
             firstName: user?.firstName ?? null,
@@ -85,15 +51,10 @@ export default function NameChange() {
             lastName: user?.lastName ?? null,
             dateOfBirth: (user as any)?.dateOfBirth ?? null,
           }}
-          /*
-           * The pending-name columns, passed in rather than re-queried: this page already holds the
-           * auth user, and a second source for "what is this customer's name" is how the header and
-           * the card end up disagreeing.
-           */
           scheduledNameSource={user as any}
         />
 
-        {/* Name edit — the one-time unlock an admin can still grant directly. */}
+        {}
         {allowNameEdit && (
           <div className="rounded-2xl border border-primary/30 bg-primary/5 dark:bg-primary/10 overflow-hidden mb-4">
             <button className="w-full flex items-center justify-between px-5 py-4"

@@ -34,29 +34,6 @@ import { ChangePasswordForm } from "@/features/security/ChangePasswordForm";
 import { PasskeyScreen } from "@/features/security/PasskeyScreen";
 import { isWebauthnSupported } from "@/lib/webauthn";
 
-/**
- * Security centre.
- *
- * Shows the customer their real security posture, built only from state the
- * backend actually reports:
- *   - active sessions from GET /api/sessions, revocable individually or in bulk
- *   - whether a transfer PIN is set, from the user record
- *   - identity verification tier, from the user record
- *
- * This page is the SINGLE home for account security. The PIN, password,
- * biometric and app-lock controls used to live inside pages/Settings.tsx, and
- * this page merely deep-linked to bare /settings — where the security accordion
- * was collapsed and the password form hidden, so "Password" led nowhere
- * obvious. They now live here.
- *
- * Controls that PulsePay does not yet implement — trusted-device pinning,
- * per-device push approval, 2FA — remain deliberately absent rather than shown
- * as inert toggles. A security screen that displays a protection the customer
- * does not actually have is worse than one that omits it. Biometric and app
- * lock are shown because they are real client-side protections enforced by the
- * app-lock gate, and are labelled honestly about that scope.
- */
-
 type SecurityScreen = "main" | "pin" | "biometric" | "app-lock" | "passkey";
 
 type SessionRow = {
@@ -68,7 +45,6 @@ type SessionRow = {
   isCurrent: boolean;
 };
 
-/** Coarse device class from the user-agent string, for the row icon only. */
 function deviceIcon(ua: string | null) {
   const s = (ua ?? "").toLowerCase();
   if (/iphone|android|mobile/.test(s)) return Smartphone;
@@ -76,7 +52,6 @@ function deviceIcon(ua: string | null) {
   return Monitor;
 }
 
-/** A readable device name. Falls back to "Unknown device", never invents one. */
 function deviceName(ua: string | null): string {
   const s = ua ?? "";
   if (!s) return "Unknown device";
@@ -112,8 +87,6 @@ export default function SecurityCenter() {
   const [screen, setScreen] = useState<SecurityScreen>("main");
   const [showPasswordForm, setShowPasswordForm] = useState(false);
 
-  // An administrator can force a PIN reset. That gate used to live in Settings;
-  // it belongs with the PIN flow, which is now here.
   useEffect(() => {
     if ((user as any)?.forcesPinReset) setScreen("pin");
   }, [(user as any)?.forcesPinReset]);
@@ -152,24 +125,11 @@ export default function SecurityCenter() {
       toast({ title: "Could not sign out other devices", description: toUserMessage(e, "auth"), variant: "destructive" }),
   });
 
-  // GET /api/auth/user returns `hasPin: !!user.transferPinHash` (see
-  // routes.ts). This page previously checked `transferPin`/`hasTransferPin`,
-  // neither of which is in the payload, so the badge below always read
-  // "Not set" even for customers who had a PIN.
   const hasPin = Boolean((user as any)?.hasPin);
   const kycTier = (user as any)?.kycTier ?? 0;
   const isLocalAuth = user?.authProvider !== "replit";
   const others = (sessions ?? []).filter((s) => !s.isCurrent);
   const biometricOn = isBiometricEnabled();
-  /**
-   * Whether a face check could restore access to this account.
-   *
-   * `faceOnFile` means a reference photo was captured and attested during identity
-   * verification (Method 1). A verified BVN or NIN is enough on its own (Method 2),
-   * because the identity provider holds the reference face. Either satisfies it — which
-   * mirrors `resolveMethod` on the server, so the badge cannot promise a recovery route
-   * the server would refuse.
-   */
   const faceRecoveryAvailable = Boolean(
     (user as any)?.faceOnFile || (user as any)?.bvnOnFile || (user as any)?.ninOnFile,
   );
@@ -182,7 +142,7 @@ export default function SecurityCenter() {
   return (
     <Layout title="Security centre">
       <div className="mx-auto w-full max-w-lg space-y-5">
-        {/* Posture summary — only checks we can actually evaluate. */}
+        {}
         <Card className="px-card py-card">
           <div className="flex items-start gap-3">
             <span
@@ -206,8 +166,7 @@ export default function SecurityCenter() {
                     ? "Set a transfer PIN so nobody else can move your money."
                     : "Verify your identity to protect your account and raise your limits."}
               </p>
-              {/* Contextual prompt, not a menu entry — only rendered while the
-                  gap is real. */}
+              {}
               {!hasPin ? (
                 <Button
                   variant="outline"
@@ -229,7 +188,7 @@ export default function SecurityCenter() {
           </div>
         </Card>
 
-        {/* Controls that genuinely exist today. */}
+        {}
         <section aria-labelledby="sec-controls">
           <SectionHeader id="sec-controls" title="Sign-in and authorisation" className="mb-2 px-1" />
           <Card className="overflow-hidden p-0">
@@ -252,8 +211,7 @@ export default function SecurityCenter() {
                 <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
               </button>
 
-              {/* Password — local-auth accounts only. OIDC-authenticated accounts have
-                  no PulsePay password to change. */}
+              {}
               {isLocalAuth && (
                 <div>
                   <button
@@ -305,12 +263,7 @@ export default function SecurityCenter() {
                     Face ID or fingerprint, in the mobile app
                   </span>
                 </span>
-                {/*
-                 * "Saved" rather than "Enabled": the toggle records an intent for
-                 * the native apps and protects nothing on the web, so a success
-                 * badge here would overstate the customer's actual posture — the
-                 * exact failure this page exists to avoid.
-                 */}
+                {}
                 {biometricOn && <Badge variant="muted">Saved</Badge>}
                 <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
               </button>
@@ -330,17 +283,7 @@ export default function SecurityCenter() {
                 <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
               </button>
 
-              {/*
-                Passkey step-up for the transaction PIN — the WEB equivalent
-                of the mobile Face ID/fingerprint row above. Deliberately its
-                own row rather than folded into "Biometric login": that one
-                is a stored PREFERENCE with no effect on web (see
-                BiometricScreen); this one is a real credential the customer
-                registers here, on THIS browser, to skip typing the PIN on
-                transfers, card funding, card reveal and card termination.
-                Hidden entirely when the browser has no WebAuthn support —
-                offering a row that cannot work is worse than not showing it.
-              */}
+              {}
               {isWebauthnSupported() && (
                 <button
                   onClick={() => setScreen("passkey")}
@@ -360,19 +303,7 @@ export default function SecurityCenter() {
                 </button>
               )}
 
-              {/*
-                Face verification — status only, deliberately not a control.
-                
-                There is nothing for the customer to switch on: whether it is available
-                depends on what the identity provider attested when they verified their
-                BVN, and the check itself only ever runs when they are locked out. So
-                this row exists to answer one question before they need the answer —
-                "if I get locked out, can I get back in?" — which is precisely the
-                thing they cannot find out at the moment it matters.
-                
-                It shows the negative case too. A customer whose only route back is a
-                password reset should know that now, not at 2am on a locked account.
-              */}
+              {}
               <div
                 className="flex w-full items-center gap-3.5 px-card py-3.5 text-left"
                 data-testid="row-face-verification"
@@ -398,15 +329,12 @@ export default function SecurityCenter() {
                 )}
               </div>
 
-              {/* Identity verification is intentionally NOT a row here. My
-                  account → Identity verification is its one menu home; a second
-                  row would be a third route to /kyc. The posture card above
-                  prompts for it when it is actually outstanding. */}
+              {}
             </div>
           </Card>
         </section>
 
-        {/* Active sessions */}
+        {}
         <section aria-labelledby="sec-devices">
           <SectionHeader
             id="sec-devices"

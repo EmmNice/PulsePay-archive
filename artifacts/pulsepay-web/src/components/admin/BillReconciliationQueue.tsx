@@ -1,37 +1,3 @@
-/**
- * Bills whose money may be in the wrong place.
- * ─────────────────────────────────────────────────────────────────────────────
- * ## Why this screen had to exist before the auto-refund could be removed
- *
- * Both bill reconcilers used to settle an unconfirmed vend by refunding it after thirty minutes.
- * That was wrong — a 9PSB vend takes 18-45 seconds and succeeds, so a vend we stopped waiting for
- * may well have been delivered, and refunding it hands the customer both the service and their
- * money while our float pays for it.
- *
- * But it did have one property the platform relied on: it left no unresolved rows. Removing it means
- * rows now stop and WAIT for a person. Without somewhere to see them, that would trade a silent
- * wrong answer for a silent absence of one, which is no better for the customer whose money is held.
- *
- * ## Two lists, because they are different problems
- *
- *   Awaiting reconciliation — we do not know what happened. The provider has not answered. The
- *                            customer's payment is held and their app correctly says "in progress".
- *                            This is the state the auto-refund used to hide.
- *
- *   Discrepancies          — we DO know, and the two sides disagree. Money is already in the wrong
- *                            place; the entry says which way and by how much.
- *
- * A screen showing only the second would report "nothing wrong" for a payment held for a day.
- *
- * ## This screen reports. It does not fix.
- *
- * There is deliberately no resolve button, no refund button and no requery button. The fault being
- * recovered from here was an automated process deciding, on no evidence, what a provider had done. A
- * console that could act on the same absence of evidence would be the same mistake with a nicer
- * interface. Remediation goes through the existing dual-controlled balance adjustment, which needs a
- * second approver and is audited.
- */
-
 import { useQuery } from "@tanstack/react-query";
 import { apiRequest } from "@/lib/queryClient";
 import { AlertTriangle, Clock, Inbox, ShieldAlert } from "lucide-react";
@@ -70,14 +36,6 @@ export interface BillReconciliationPayload {
   coverage: { note: string };
 }
 
-/**
- * A readable heading per class, and a one-line statement of who is out of pocket.
- *
- * The direction matters more than the name. "Provider failed, we recorded success" is a sentence an
- * operator has to translate; "the customer is owed money" is one they can act on. Exported so a test
- * can assert every kind the server can emit has a label here — an unlabelled kind would render as a
- * raw enum, which is exactly the sort of thing that makes a queue look broken and get ignored.
- */
 export const EXCEPTION_LABELS: Record<string, { title: string; who: string }> = {
   PROVIDER_SUCCESS_LEDGER_UNKNOWN: {
     title: "Provider delivered, we have not recorded it",
@@ -104,7 +62,6 @@ export const EXCEPTION_LABELS: Record<string, { title: string; who: string }> = 
 export function labelFor(kind: string): { title: string; who: string } {
   return (
     EXCEPTION_LABELS[kind] ?? {
-      // Legible rather than a raw enum, if the server ever grows a class the console has not learned.
       title: kind.replace(/_/g, " ").toLowerCase(),
       who: "Check the detail below.",
     }
@@ -139,10 +96,7 @@ export function BillReconciliationQueue({ active }: { active: boolean }) {
         data-testid="bill-recon-error"
       >
         <p className="text-sm font-semibold">Could not read bill reconciliation state.</p>
-        {/*
-          Said plainly, because the wrong inference here is expensive. A failed read is not an
-          all-clear, and an operator who takes a blank screen as "nothing outstanding" stops looking.
-        */}
+        {}
         <p className="text-xs text-muted-foreground mt-1">
           This is a failed read, not an all-clear. Do not treat it as "nothing outstanding".
         </p>
@@ -155,7 +109,7 @@ export function BillReconciliationQueue({ active }: { active: boolean }) {
 
   return (
     <div className="space-y-4" data-testid="bill-reconciliation-queue">
-      {/* ── Awaiting reconciliation ─────────────────────────────────────────── */}
+      {}
       <section
         className="rounded-xl border border-border/60 bg-card p-4 space-y-3"
         data-testid="bill-recon-awaiting"
@@ -205,11 +159,7 @@ export function BillReconciliationQueue({ active }: { active: boolean }) {
                   Provider reference {r.providerReference ?? "—"} · provider says{" "}
                   {r.providerStatus ?? "nothing yet"} · our status {r.status}
                 </p>
-                {/*
-                  The requery count is what distinguishes "asked once and gave up" from "asked forty
-                  times and the provider still will not say" — different situations needing different
-                  responses, and previously indistinguishable.
-                */}
+                {}
                 <p className="text-caption text-muted-foreground">
                   Started {wat(r.createdAt)} · {r.requeryAttempts} requer
                   {r.requeryAttempts === 1 ? "y" : "ies"} · last asked {wat(r.lastRequeryAt)}
@@ -220,7 +170,7 @@ export function BillReconciliationQueue({ active }: { active: boolean }) {
         )}
       </section>
 
-      {/* ── Discrepancies ──────────────────────────────────────────────────── */}
+      {}
       <section
         className="rounded-xl border border-border/60 bg-card p-4 space-y-3"
         data-testid="bill-recon-exceptions"
@@ -274,11 +224,7 @@ export function BillReconciliationQueue({ active }: { active: boolean }) {
           </ul>
         )}
 
-        {/*
-          The coverage note comes from the server rather than being written here, so the limitation
-          travels with the data. An operator reading a clean float report needs to know that two of
-          the five checks depend on a figure 9PSB never sends.
-        */}
+        {}
         <div className="pt-3 border-t border-border/60 flex items-start gap-2">
           <AlertTriangle className="w-3.5 h-3.5 mt-0.5 shrink-0 text-muted-foreground" />
           <p className="text-caption text-muted-foreground">{data.coverage.note}</p>
@@ -294,5 +240,4 @@ export function BillReconciliationQueue({ active }: { active: boolean }) {
   );
 }
 
-/** Kept for parity with the other admin panels, which are imported both ways. */
 export default BillReconciliationQueue;

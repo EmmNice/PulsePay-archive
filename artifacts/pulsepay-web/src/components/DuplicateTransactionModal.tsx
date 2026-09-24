@@ -22,7 +22,7 @@ export function DuplicateTransactionModal({
   return (
     <Dialog open={open} onOpenChange={onClose}>
       <DialogContent className="max-w-sm mx-auto rounded-3xl border-0 shadow-2xl p-0 overflow-hidden" data-testid="modal-duplicate-transaction">
-        {/* Premium colored header */}
+        {}
         <div className="bg-warning px-6 pt-8 pb-10 text-warning-foreground text-center">
           <div className="w-16 h-16 bg-warning-foreground/20 rounded-2xl flex items-center justify-center mx-auto mb-4">
             <AlertTriangle className="w-9 h-9" />
@@ -35,7 +35,7 @@ export function DuplicateTransactionModal({
           <p className="text-warning-foreground/80 text-sm mt-1">This looks like a repeated payment</p>
         </div>
 
-        {/* Body */}
+        {}
         <div className="px-6 py-6 space-y-5 -mt-4 bg-card rounded-t-3xl">
           <DialogDescription className="text-sm leading-relaxed text-center text-muted-foreground">
             An <strong>identical transaction</strong> was detected within the last{" "}

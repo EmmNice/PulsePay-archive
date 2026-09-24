@@ -8,14 +8,6 @@ import { Layout } from "@/components/Layout";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
 
-/**
- * Transfer PIN management.
- *
- * Moved verbatim out of pages/Settings.tsx so that Security centre is the only
- * place in the product that owns PIN, password and device security. The logic
- * is unchanged — only its home moved.
- */
-
 function PinDots({ filled, total = 4 }: { filled: number; total?: number }) {
   return (
     <div className="flex gap-5 justify-center my-10 select-none" aria-hidden>
@@ -132,7 +124,6 @@ export function PinScreen({ onBack, user }: { onBack: () => void; user: any }) {
   const maxLen = isOtpPhase ? 6 : 4;
   const meta = PIN_META[phase];
 
-  // Ref snapshot so async callbacks always get latest state
   const snap = useRef({ phase, entry, firstEntry, oldPin, savedOtp });
   snap.current = { phase, entry, firstEntry, oldPin, savedOtp };
 
@@ -215,14 +206,11 @@ export function PinScreen({ onBack, user }: { onBack: () => void; user: any }) {
     }
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Auto-advance when entry reaches required length
   useEffect(() => {
     if (entry.length === maxLen && !isLoading) {
       const t = setTimeout(() => advance(entry), 220);
       return () => clearTimeout(t);
     }
-    // No timer scheduled on this path — return an explicit no-cleanup value so
-    // every branch returns consistently (noImplicitReturns).
     return undefined;
   }, [entry, maxLen, isLoading]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -284,17 +272,9 @@ export function PinScreen({ onBack, user }: { onBack: () => void; user: any }) {
   const isForceSetup = forceReset && (phase === "enter-new" || phase === "confirm-new");
 
   return (
-    /*
-     * See AppLockScreen for why the arrow is Layout's and not this screen's.
-     *
-     * `hideBack` rather than a missing `onBack`: omitting the handler does not hide
-     * the arrow, it falls back to `window.history.back()`. During a forced setup
-     * that would hand the customer the exact escape the old conditional button was
-     * written to deny — leaving without a PIN.
-     */
     <Layout onBack={onBack} hideBack={isForceSetup}>
       <div className="max-w-md mx-auto flex flex-col min-h-[80vh]">
-        {/* Header */}
+        {}
         <div className="flex items-center gap-3 px-1 pt-2 pb-4">
           <div>
             <h1 className="text-lg font-bold text-foreground">{meta.title}</h1>
@@ -302,7 +282,7 @@ export function PinScreen({ onBack, user }: { onBack: () => void; user: any }) {
           </div>
         </div>
 
-        {/* Force-reset banner */}
+        {}
         {isForceSetup && (
           <motion.div
             initial={{ opacity: 0, y: -8 }}
@@ -314,14 +294,14 @@ export function PinScreen({ onBack, user }: { onBack: () => void; user: any }) {
           </motion.div>
         )}
 
-        {/* Dots indicator */}
+        {}
         <div className="flex-1 flex flex-col items-center pt-4">
           {isOtpPhase
             ? <OtpDots filled={entry.length} />
             : <PinDots filled={entry.length} />
           }
 
-          {/* Error */}
+          {}
           <AnimatePresence>
             {error && (
               <motion.p
@@ -335,17 +315,17 @@ export function PinScreen({ onBack, user }: { onBack: () => void; user: any }) {
             )}
           </AnimatePresence>
 
-          {/* Loading spinner */}
+          {}
           {isLoading && (
             <div className="flex items-center justify-center mb-4">
               <Loader2 className="w-5 h-5 animate-spin text-muted-foreground" />
             </div>
           )}
 
-          {/* Keypad */}
+          {}
           <NumKeypad onDigit={addDigit} onDelete={delDigit} disabled={isLoading} />
 
-          {/* Forgot PIN link (only during enter-old phase) */}
+          {}
           {phase === "enter-old" && (
             <button
               onClick={sendForgotOtp}
@@ -357,7 +337,7 @@ export function PinScreen({ onBack, user }: { onBack: () => void; user: any }) {
             </button>
           )}
 
-          {/* Resend OTP (only during enter-otp phase) */}
+          {}
           {phase === "enter-otp" && (
             <button
               onClick={sendForgotOtp}

@@ -23,54 +23,19 @@ const NETWORKS = [
   { id: "MTN", label: "MTN", color: "#FFC003", bg: "#FFF8DC" },
   { id: "Glo", label: "Glo", color: "#008751", bg: "#E8F5E9" },
   { id: "Airtel", label: "Airtel", color: "#E40000", bg: "#FFEBEE" },
-  /* `id` is the backend enum value and must stay "9mobile"; the label is what
-     the customer reads, and 9mobile has rebranded to T2. */
   { id: "9mobile", label: "T2", color: "#FF6B00", bg: "#FFF0E6" },
 ];
 
-/*
- * `detectNetwork` now comes from @workspace/nigeria.
- *
- * This file and Airtime.tsx each carried a byte-identical copy of the table, and both
- * were missing MTN's 0810 and 0814, Glo's 0811 and several Airtel ranges — so customers
- * on those prefixes got no detection at all. The mobile app had no copy whatsoever,
- * which is what produced the chip/plan mismatch reported there. One table, one set of
- * tests, three consumers.
- */
-
-/**
- * The catalogue comes from the provider, per phone number.
- *
- * A hardcoded DATA_PLANS constant used to live here: five MTN bundles at prices
- * that were stale, with locally-invented ids ("mtn-3") that meant nothing to 9PSB
- * and so could never have completed a purchase. The mobile app carried a different
- * hardcoded list again, with different ids and different prices.
- *
- * 9PSB keys its catalogue on the MSISDN because it derives the network from it, so
- * the plans shown are the plans this number can genuinely buy — and the price the
- * customer is charged is re-derived server-side from the same catalogue.
- */
 interface LivePlan {
   planId: string;
   size: string;
-  /** The size alone — "135MB" — for the tile title. */
   headline: string;
-  /** The provider's extra wording, if any. */
   detail: string | null;
   validity: string;
   days: number | null;
-  /** The provider's FACE VALUE. The server prices the debit from this. */
   price: number;
-  /**
-   * What the wallet is actually DEBITED, after the admin discount
-   * (`data_commission_percent` and/or the flat per-plan rule). Added by
-   * GET /api/data/plans so the screen shows the same number the server charges.
-   * Absent on an older server — fall back to `price`.
-   */
   payable?: number;
-  /** The saving in naira (`price - payable`), for the "Save …" badge. */
   discount?: number;
-  /** The percentage, when the discount came from `data_commission_percent`. */
   discountPercent?: number | null;
   cadence: "daily" | "weekly" | "monthly" | "extended";
   bucket: string;
@@ -89,29 +54,9 @@ interface PlanCatalogue {
   reason?: string;
   network: string | null;
   plans: LivePlan[];
-  /** Duration groups, ordered, empties already removed. Server-supplied. */
   buckets?: PlanBucket[];
 }
 
-/*
- * The groups are no longer defined here.
- *
- * They were a client-side `CADENCE_SECTIONS` constant, duplicated in the mobile app, and
- * built on `cadence` — which lumps 1-, 2- and 3-day plans into one "daily" bucket, so
- * "1 day" and "2 days" could not be offered separately. They also rendered all at once,
- * which on a Glo catalogue is several screens of tiles. The server now supplies the
- * groups (`catalogue.buckets`), so both clients show the same names in the same order.
- */
-
-/*
- * `"pin"` was missing from this union, and that absence WAS the bug.
- *
- * This endpoint is guarded by `requirePinForDebit`, so it refuses any request
- * without a `pin`. The page went straight from `review` to `processing` to
- * `mutate()`, so the server answered "Your transaction PIN is required." every
- * time and the page rendered it as a FAILED RECEIPT — a receipt for a payment
- * that never left the browser. `Transfer.tsx` has always had this step.
- */
 type DataStep = "network" | "details" | "review" | "pin" | "processing" | "result";
 
 export default function DataTopup() {
@@ -121,33 +66,22 @@ export default function DataTopup() {
   const [, navigate] = useLocation();
   const [showDuplicateModal, setShowDuplicateModal] = useState(false);
 
-  // PIN step-up. See the note above the step union for why this was missing.
   const [pinError, setPinError] = useState<string | null>(null);
   const [pinAttemptsLeft, setPinAttemptsLeft] = useState<number | null>(null);
   const [showPinSetup, setShowPinSetup] = useState(false);
 
-  // Step state
   const [step, setStep] = useState<DataStep>("network");
 
-  // Form state
   const [selectedNetwork, setSelectedNetwork] = useState("");
   const [phoneNumber, setPhoneNumber] = useState("");
   const [selectedPlan, setSelectedPlan] = useState("");
-  /** Which duration group is open. Set from the catalogue's own groups. */
 
-  // Result
   const [receiptData, setReceiptData] = useState<UnifiedReceiptProps | null>(null);
 
-  // Validation
   const [validationError, setValidationError] = useState("");
 
   const balance = parseFloat(wallet?.balance ?? "0");
 
-  /*
-   * Only ask once the number is plausibly complete. Nigerian MSISDNs are 11
-   * digits; querying on every keystroke would hammer the provider and show a
-   * catalogue for the wrong network halfway through typing.
-   */
   const digits = phoneNumber.replace(/\D/g, "");
   const phoneReady = digits.length >= 11;
 
@@ -159,23 +93,16 @@ export default function DataTopup() {
 
   const plans = catalogue?.available ? catalogue.plans : [];
   const chosenPlan = plans.find((p: LivePlan) => p.planId === selectedPlan);
-  // Checked against what is actually DEBITED (payable), not the struck-through face value.
   const insufficient = chosenPlan ? (chosenPlan.payable ?? chosenPlan.price) > balance : false;
 
   const buckets = catalogue?.buckets ?? [];
-  /** Default to the first group, and follow the catalogue when the number changes. */
 
   const mutation = useMutation({
     mutationFn: async (auth: { pin?: string; webauthnAuthorization?: string } = {}) => {
-      // No `amount`: the server reads the price from the provider's catalogue for
-      // this number. Sending it was the pricing hole, and the field being required
-      // while this caller omitted it is what broke every web data purchase.
       const res = await apiRequest("POST", "/api/data/topup", {
         network: selectedNetwork,
         phoneNumber,
         planId: selectedPlan,
-        // Sent WITH the debit, never verified separately: one attempt spent per
-        // real attempt.
         ...(auth.pin ? { pin: auth.pin } : {}),
         ...(auth.webauthnAuthorization ? { webauthnAuthorization: auth.webauthnAuthorization } : {}),
       });
@@ -204,11 +131,6 @@ export default function DataTopup() {
         setStep("review");
         return;
       }
-      /*
-       * PIN problems keep the customer on the keypad with the reason on it. A
-       * mistyped PIN is not a failed payment — nothing was debited — so issuing a
-       * failure receipt for it would be wrong as well as alarming.
-       */
       const pinCode = e instanceof ApiError ? e.code : undefined;
       if (pinCode === "WRONG_PIN" || pinCode === "PIN_REQUIRED") {
         setPinError(toUserMessage(e, "bill"));
@@ -258,12 +180,6 @@ export default function DataTopup() {
     if (idx > 0) setStep(stepOrder[idx - 1]);
   }
 
-  /**
-   * Review → PIN. Deliberately does NOT submit.
-   *
-   * A customer with no PIN is sent to set one rather than to a keypad the server
-   * must refuse — the same branch `Transfer.tsx` takes.
-   */
   function handleSubmit() {
     setPinError(null);
     setPinAttemptsLeft(null);
@@ -274,14 +190,12 @@ export default function DataTopup() {
     setStep("pin");
   }
 
-  /** Authorise and pay in one request. */
   function submitPayment(pin?: string, webauthnAuthorization?: string) {
     setPinError(null);
     setStep("processing");
     mutation.mutate({ pin, webauthnAuthorization });
   }
 
-  // RESULT STEP
   if (step === "result" && receiptData) {
     return (
       <Layout>
@@ -290,7 +204,6 @@ export default function DataTopup() {
     );
   }
 
-  // PROCESSING STEP
   if (step === "processing") {
     return (
       <Layout>
@@ -314,7 +227,7 @@ export default function DataTopup() {
     <Layout>
       <div className="max-w-md mx-auto pb-10">
 
-        {/* Back button */}
+        {}
         {step !== "network" && (
           <button
             onClick={goBack}
@@ -325,7 +238,7 @@ export default function DataTopup() {
           </button>
         )}
 
-        {/* Balance pill */}
+        {}
         <div className="flex items-center justify-between bg-primary/8 border border-primary/20 rounded-2xl px-4 py-3 mb-6">
           <div>
             <p className="text-xs text-muted-foreground">Available Balance</p>
@@ -338,7 +251,7 @@ export default function DataTopup() {
           </div>
         </div>
 
-        {/* STEP: NETWORK */}
+        {}
         {step === "network" && (
           <div className="space-y-5">
             <div>
@@ -354,7 +267,7 @@ export default function DataTopup() {
                   onClick={() => { setSelectedNetwork(n.id); setSelectedPlan(""); setStep("details"); }}
                   className="flex flex-col items-center gap-2 p-5 rounded-2xl border-2 border-border/50 bg-card hover:border-primary/40 hover:shadow-md transition-all active:scale-95"
                 >
-                  {/* The carrier's own mark, not its initial. See NetworkLogo.tsx. */}
+                  {}
                   <NetworkLogo network={n.id} className="w-12 h-12 rounded-full" />
                   <span className="text-sm font-bold text-foreground">{n.label}</span>
                 </button>
@@ -363,7 +276,7 @@ export default function DataTopup() {
           </div>
         )}
 
-        {/* STEP: DETAILS */}
+        {}
         {step === "details" && (
           <div className="space-y-5">
             <div>
@@ -371,7 +284,7 @@ export default function DataTopup() {
               <p className="text-sm text-muted-foreground mt-0.5">Enter phone number and select a plan</p>
             </div>
 
-            {/* Network badge */}
+            {}
             <div className="flex items-center gap-2">
               {NETWORKS.filter(n => n.id === selectedNetwork).map(n => (
                 <span key={n.id} className="inline-flex items-center gap-1.5 pl-1 pr-3 py-1 rounded-full text-xs font-bold" style={{ backgroundColor: n.bg, color: n.color }}>
@@ -381,7 +294,7 @@ export default function DataTopup() {
               ))}
             </div>
 
-            {/* Phone number */}
+            {}
             <div>
               <label className="text-sm font-semibold text-foreground mb-1.5 block">Phone Number</label>
               <Input
@@ -401,14 +314,7 @@ export default function DataTopup() {
               />
             </div>
 
-            {/*
-              * Plans, grouped by how long they last.
-              *
-              * A flat grid of every bundle a network sells is unusable — MTN alone
-              * returns dozens. Daily / Weekly / Monthly is how a customer actually
-              * decides, and the grouping is derived from the provider's own validity
-              * string rather than invented here.
-              */}
+            {}
             <div>
               <div className="flex items-baseline justify-between mb-3">
                 <p className="text-xs font-semibold text-muted-foreground uppercase tracking-widest">
@@ -431,7 +337,7 @@ export default function DataTopup() {
 
               {phoneReady && plansLoading && (
                 <div className="grid grid-cols-2 gap-2.5">
-                  {/* Skeletons sized like the real tiles, so the grid does not jump. */}
+                  {}
                   {[0, 1, 2, 3].map(i => (
                     <div key={i} className="p-3.5 rounded-2xl border-2 border-border/40 bg-card">
                       <div className="h-5 w-16 rounded bg-muted animate-pulse" />
@@ -442,14 +348,7 @@ export default function DataTopup() {
                 </div>
               )}
 
-              {/*
-                * Honest unavailability.
-                *
-                * When the provider catalogue cannot be reached, this says so instead
-                * of falling back to a stale hardcoded list. Showing prices we cannot
-                * honour is how a customer gets debited for a bundle that never
-                * arrives.
-                */}
+              {}
               {phoneReady && !plansLoading && !catalogue?.available && (
                 <div className="rounded-2xl border border-warning/40 bg-warning/5 p-4">
                   <p className="text-sm font-semibold text-foreground">Data plans unavailable</p>
@@ -459,17 +358,7 @@ export default function DataTopup() {
                 </div>
               )}
 
-              {/*
-                ── The bundle picker ────────────────────────────────────────────
-                A dropdown that opens a dialog, matching the mobile app.
-
-                This was an inline duration-chip row plus every plan for that group rendered
-                underneath. On a long catalogue (MTN monthly is ~30 bundles) that pushed the
-                commit button below the fold, which is what the owner reported on mobile as
-                "nowhere to pay". Both clients now use the same interaction: one fixed-height
-                dropdown, with the groups as a FILTER inside — see
-                components/DataBundlePicker.tsx and the mobile DataBundleSheet.
-              */}
+              {}
               {phoneReady && !plansLoading && catalogue?.available && (
                 <DataBundlePicker
                   plans={plans}
@@ -480,7 +369,7 @@ export default function DataTopup() {
               )}
             </div>
 
-            {/* Summary */}
+            {}
             {chosenPlan && (
               <div className="bg-muted/40 border border-border/50 rounded-2xl p-4 space-y-2">
                 <div className="flex justify-between text-sm">
@@ -513,7 +402,7 @@ export default function DataTopup() {
           </div>
         )}
 
-        {/* STEP: REVIEW */}
+        {}
         {step === "review" && (
           <div className="space-y-5">
             <div>
@@ -560,7 +449,7 @@ export default function DataTopup() {
         )}
       </div>
 
-      {/* No PIN yet — offer to set one instead of a keypad the server must refuse. */}
+      {}
       {showPinSetup && (
         <PinSetupModal
           open={showPinSetup}
@@ -575,8 +464,7 @@ export default function DataTopup() {
         />
       )}
 
-      {/* The step-up itself. Closing it returns to review with the details intact —
-          nothing has been sent, so nothing is half-done. */}
+      {}
       {step === "pin" && (
         <PinVerifyModal
           open={true}

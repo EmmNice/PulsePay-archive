@@ -1,14 +1,3 @@
-/**
- * The web receipt was a `.txt` file.
- *
- * `UnifiedReceipt`'s Download button wrote `PulsePay-<ref>.txt` — plain text with
- * box-drawing characters for a border. Nobody disputing a payment or filing an expense claim
- * is asked for a `.txt`, and it renders as broken boxes in any non-monospaced viewer.
- *
- * The mobile app had the same defect (`Share.share({ message })`) and that is what the
- * customer reported. These assertions cover the same properties as the mobile receipt test,
- * because the two documents have to stay recognisably the same artifact.
- */
 import { describe, expect, it } from "vitest";
 
 import {
@@ -45,8 +34,6 @@ describe("the document carries the money and the reference", () => {
   });
 
   it("drops rows with no value instead of printing a blank", () => {
-    // The old text receipt filtered nulls with `.filter(Boolean)`; the table has to do the
-    // same or every optional field leaves an empty row.
     const out = buildReceiptHtml(BASE);
     expect(out).not.toContain(">Fee<");
   });
@@ -76,8 +63,6 @@ describe("it does not claim a payment that did not happen", () => {
 
 describe("customer-supplied text cannot break the document", () => {
   it("escapes markup in a narration", () => {
-    // Receipts get forwarded, so the payer's narration is attacker-controlled from the
-    // recipient's point of view.
     const out = buildReceiptHtml({
       ...BASE,
       rows: [{ label: "Narration", value: "</style><script>alert(1)</script>" }],
@@ -120,8 +105,6 @@ describe("timestamps", () => {
 
 describe("the document is self-contained", () => {
   it("references no remote asset", () => {
-    // It must render identically when printed offline; a remote webfont produces a reflowed
-    // or blank page on the one occasion somebody needs the receipt.
     const out = buildReceiptHtml(BASE);
     expect(out).not.toMatch(/https?:\/\//);
     expect(out).not.toMatch(/<link\b/);
@@ -133,8 +116,6 @@ describe("the document is self-contained", () => {
   });
 
   it("forces colour printing, so the status is not lost as grey", () => {
-    // Browsers strip background colours when printing by default, which would turn the
-    // status pill into an unreadable outline.
     expect(buildReceiptHtml(BASE)).toMatch(/print-color-adjust:\s*exact/);
   });
 });
@@ -153,8 +134,6 @@ describe("the .txt download is gone", () => {
   });
 
   it("tells the customer when printing could not start", () => {
-    // A Download button that silently does nothing is the complaint being fixed, not an
-    // improvement on it.
     const fs = require("node:fs") as typeof import("node:fs");
     const path = require("node:path") as typeof import("node:path");
     const src = fs.readFileSync(

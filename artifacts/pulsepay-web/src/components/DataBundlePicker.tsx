@@ -2,30 +2,6 @@ import { useMemo, useState } from "react";
 import { ChevronDown, X, CheckCircle2 } from "lucide-react";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 
-/**
- * Pick a data bundle from a dialog, instead of scrolling every plan inline.
- *
- * ## Why this exists on web too
- *
- * The mobile screen had a wall of plan tiles: MTN's monthly bucket is ~30 bundles, so the
- * list ran for screenfuls and pushed the pay button below the fold — reported as "look at
- * data, nowhere to pay". Mobile moved to a dropdown + sheet
- * (`pulsepay-mobile/components/DataBundleSheet.tsx`) and the owner asked for the two
- * clients to match, so this is the browser half of the same interaction.
- *
- * It is a deliberate mirror, not a shared component: the two apps cannot share React
- * Native and DOM components, so what is shared is the CONTRACT — the same server-priced
- * fields, the same "All + duration" filter, the same "Save …" wording. `network-and-data-plans.test.ts`
- * asserts both clients read the server's `catalogue.buckets` rather than inventing groups.
- *
- * ## Prices here are the SERVER's
- *
- * `payable` is what the wallet is debited (the admin's `data_commission_percent` and any
- * flat per-plan rule already applied by `GET /api/data/plans`); `price` is the face value it
- * is struck through against. This component never computes a discount — doing that on the
- * client is how a screen promises a saving the debit does not honour.
- */
-
 export interface PickerPlan {
   planId: string;
   size: string;
@@ -33,7 +9,6 @@ export interface PickerPlan {
   detail: string | null;
   validity: string;
   price: number;
-  /** What the wallet is actually debited. Absent on an older server — falls back to `price`. */
   payable?: number;
   discount?: number;
   discountPercent?: number | null;
@@ -46,7 +21,6 @@ export interface PickerBucket {
   count: number;
 }
 
-/** The discounted price and the saving, exactly as the server priced them. */
 export function planPricing(p: PickerPlan): { payable: number; saved: number; badge: string | null } {
   const payable = p.payable ?? p.price;
   const saved = p.discount ?? Math.max(0, p.price - payable);
@@ -59,7 +33,6 @@ export function planPricing(p: PickerPlan): { payable: number; saved: number; ba
   return { payable, saved, badge };
 }
 
-/** One line of summary for the closed dropdown, e.g. "1.5GB · 30 Days". */
 export function describePlan(p: PickerPlan | undefined): string | null {
   if (!p) return null;
   return `${p.headline} · ${p.validity}`;
@@ -79,10 +52,6 @@ export function DataBundlePicker({
   disabled?: boolean;
 }) {
   const [open, setOpen] = useState(false);
-  /*
-   * `null` means "All". Local to the picker: it is a view filter, not part of the purchase,
-   * so it must not leak into the form being filled in.
-   */
   const [filter, setFilter] = useState<string | null>(null);
 
   const chosen = plans.find((p) => p.planId === selectedPlanId);
@@ -93,7 +62,7 @@ export function DataBundlePicker({
 
   return (
     <>
-      {/* The closed dropdown — one fixed-height row, whatever the catalogue size. */}
+      {}
       <button
         type="button"
         disabled={disabled}
@@ -145,11 +114,7 @@ export function DataBundlePicker({
             </button>
           </div>
 
-          {/*
-            Duration filter. "All" first and selected by default, so a customer who already
-            knows the bundle they want does not have to guess which group the provider filed
-            it under.
-          */}
+          {}
           {buckets.length > 0 && (
             <div className="px-5 pb-3 flex flex-wrap gap-2">
               {[{ id: null as string | null, label: "All", count: plans.length }, ...buckets].map((b) => {
