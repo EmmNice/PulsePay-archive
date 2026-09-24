@@ -1,28 +1,3 @@
-/**
- * The bridge that re-points the existing `/api/admin/*` console onto the standalone staff identity.
- *
- * ## Why a bridge rather than a rewrite of every route
- *
- * The admin console has a large surface of route handlers that were written against the old model:
- * they call `getUserId(req)` to learn who the acting administrator is, and the role gates check a
- * flags object shaped like a `users` row (`isSuperAdmin`, `isFinanceAdmin`, …). Rewriting all of
- * them would be a huge, risky change for no behavioural gain.
- *
- * Instead this bridge authenticates the STAFF session and presents it to those handlers in the
- * shape they already expect:
- *
- *   - `req.staff`      the real staff identity (id, staffId, roles, email, …).
- *   - `req.localUser`  `{ id: <staff account id> }`, so `getUserId(req)` returns the staff account
- *                      id — the acting administrator, now a staff identity rather than a customer.
- *   - `req.staffFlags` a `users`-row-shaped boolean projection of the staff roles, so the existing
- *                      role predicates (`u => u.isSuperAdmin || u.isFinanceAdmin`) and
- *                      `hasPermission(u, …)` keep working UNCHANGED, but now sourced from the staff
- *                      account's roles rather than from customer columns.
- *
- * There is no `users` lookup and no customer session anywhere in here. A customer — however they are
- * authenticated on the consumer side — presents no staff session, so `authenticateStaffAdmin`
- * returns null and the console refuses them.
- */
 import type { Request, Response } from "express";
 
 import { getClientIp, logSecurityEvent } from "../securityTelemetry";
@@ -38,7 +13,6 @@ import { resolveStaffSession } from "./staffGate";
 import { clearStaffSessionCookie, readStaffSessionForRequest, touchStaffSessionCookie } from "./staff-session";
 import { normaliseRoles, type StaffRole } from "./staffPermissions";
 
-/** A `users`-row-shaped view of staff roles, so the legacy role predicates read it unchanged. */
 export interface StaffAdminFlags {
   id: string;
   isAdmin: boolean;
@@ -52,14 +26,11 @@ export interface StaffAdminFlags {
 export function flagsFromStaffRoles(id: string, roles: readonly StaffRole[]): StaffAdminFlags {
   return {
     id,
-    // Any staff role at all means "is an administrator" for the base gate. A bare admin with no
-    // sub-role maps to no specific role, exactly as the old bare `isAdmin` did.
     isAdmin: roles.length > 0,
     isSuperAdmin: roles.includes("super_admin"),
     isFinanceAdmin: roles.includes("finance"),
     isComplianceAdmin: roles.includes("compliance"),
     isSupportAdmin: roles.includes("support"),
-    // Card administration is expressed through the technical bundle, matching rolesForUser().
     isCardAdmin: roles.includes("technical"),
   };
 }
@@ -73,24 +44,11 @@ declare global {
   }
 }
 
-/**
- * Authenticate the acting administrator from their STAFF session, and present it to the legacy
- * console handlers. Returns the identity, or null after having written the refusal response.
- *
- * Idempotent: once `req.staff` is populated (e.g. the base gate already ran), it is reused without
- * a second database read, so mounting both `isAdminMiddleware` and a role gate costs one lookup.
- */
 export async function authenticateStaffAdmin(req: Request, res: Response): Promise<StaffIdentity | null> {
   if (req.staff) return req.staff;
 
   const session = resolveStaffSession(req);
   if (!session) {
-    /*
-     * No usable staff session. A binding change (address or browser) is reported at high severity
-     * because it is not an ordinary timeout, and the cookie is cleared so the console stops
-     * retrying a credential that can never work again. Everything else is a routine "not signed
-     * in". Both are audited via logSecurityEvent, preserving the telemetry the old gate produced.
-     */
     const cookie = readStaffSessionForRequest(req);
     const bindingChanged = !cookie.ok && (cookie.reason === "ip_changed" || cookie.reason === "user_agent_changed");
     if (bindingChanged) clearStaffSessionCookie(res);
@@ -120,8 +78,6 @@ export async function authenticateStaffAdmin(req: Request, res: Response): Promi
 
   const access = staffConsoleAccess(account);
   if (!access.ok) {
-    // A suspended or removed account presenting a still-valid cookie. Revoke it and audit — this is
-    // a real termination, not a drift.
     clearStaffSessionCookie(res);
     logSecurityEvent("admin_forbidden", {
       userId: session.staffAccountId,
@@ -138,22 +94,11 @@ export async function authenticateStaffAdmin(req: Request, res: Response): Promi
   const roles = normaliseRoles(identity.roles);
   req.staff = identity;
   req.staffFlags = flagsFromStaffRoles(identity.id, roles);
-  // So getUserId(req) returns the acting staff account id for audit attribution downstream.
   (req as any).localUser = { id: identity.id, staffId: identity.staffId, email: identity.email };
 
-  /*
-   * The address changed and the session was honoured anyway (observe mode). Recorded, not refused —
-   * carrier NAT reassigns a mobile operator's address constantly. Severity is low for a rotation
-   * within the same network and high for a move to a different one, matching the old gate.
-   */
   if (session.fromCookie && session.cookieClaim?.ok && session.cookieClaim.ipDrift && session.cookieClaim.claim) {
     const observedIp = req.ip ?? "unknown";
     const issuedIp = session.cookieClaim.claim.ip;
-    /*
-     * Record at most one row per (session, address). A mobile operator clicking through the console
-     * makes dozens of calls from the same rotated address; without this each one wrote an identical
-     * row and flooded the alert channel — the exact regression admin-alert-noise guards against.
-     */
     if (shouldRecordAdminIpDrift(identity.id, session.cookieClaim.claim.verifiedAt, observedIp)) {
       const routine = sameAdminNetwork(issuedIp, observedIp);
       logSecurityEvent("admin_session_ip_drift", {
@@ -168,14 +113,12 @@ export async function authenticateStaffAdmin(req: Request, res: Response): Promi
     }
   }
 
-  // Real activity advances the idle window (cookie sessions only; a status poll must not).
   if (session.fromCookie && session.cookieClaim?.ok && session.cookieClaim.claim) {
     touchStaffSessionCookie(res, session.cookieClaim.claim);
   }
   return identity;
 }
 
-/** Convenience for logging the acting staff id + client ip together. */
 export function actingStaffLabel(req: Request): string {
   return `${req.staff?.staffId ?? "unknown"}@${getClientIp(req)}`;
 }

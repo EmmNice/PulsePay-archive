@@ -13,7 +13,7 @@ const FX = fs.readFileSync(
 );
 
 const stripComments = (s: string): string =>
-  s.replace(/\/\*[\s\S]*?\*\//g, " ").replace(/^\s*\/\/.*$/gm, " ");
+  s.replace(/^[ \t]*\/\*[\s\S]*?\*\//gm, " ").replace(/^\s*\/\/.*$/gm, " ");
 
 const ADMIN_CODE = stripComments(ADMIN);
 

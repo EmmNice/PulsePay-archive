@@ -163,40 +163,14 @@ class TabErrorBoundary extends Component<{ label: string; children: ReactNode },
 type SupportSubTab = "public" | "live-chat";
 type ChatTicketFilter = "all" | "open" | "pending" | "resolved" | "reopened";
 
-/**
- * Naira for the admin summary cards.
- *
- * ## Why this exists
- *
- * The revenue cards were formatted `₦${(value / 1000).toFixed(2)}k` unconditionally. Real
- * gross fees of ₦61.32 therefore rendered as **₦0.06k** — a number that looks like a
- * placeholder, on the one screen whose entire job is to state what the platform earned.
- * Reported as "make sure the revenue is actually real, not mock"; the figure was real, the
- * formatting made it unbelievable.
- *
- * So the unit follows the magnitude: exact kobo below a thousand, because early revenue is
- * genuinely small and rounding it to nothing is worse than a long string; `k` and `m` above
- * that, where the digits stop carrying information.
- */
 function adminMoney(value: number): string {
   if (!Number.isFinite(value)) return "₦0.00";
   const abs = Math.abs(value);
   if (abs >= 1_000_000) return `₦${(value / 1_000_000).toFixed(2)}m`;
   if (abs >= 10_000) return `₦${(value / 1_000).toFixed(1)}k`;
-  // Grouped and to the kobo. ₦61.32 reads as ₦61.32.
   return `₦${value.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 }
 
-/**
- * Exact naira for the customer record desk — never abbreviated.
- *
- * `adminMoney` collapses magnitude to `k`/`m` because summary cards trade precision for
- * scannability. The opposite is true where an operator is about to move a specific
- * customer's money: a wallet shown as "₦1.2m" beside a debit field is how you approve the
- * wrong figure. Every balance, adjustment and ledger amount on the control desk therefore
- * renders in full, grouped, always to the kobo — `₦4,036.00`, not `₦4,036` and not `₦4.0k`.
- * Accepts the string amounts the API returns (wallet.balance, tx.amount) or a number.
- */
 function nairaExact(value: string | number | null | undefined): string {
   const n = typeof value === "number" ? value : parseFloat(String(value ?? ""));
   if (!Number.isFinite(n)) return "₦0.00";
@@ -223,14 +197,6 @@ function StatCard({ icon: Icon, label, value, color, sub, trend }: { icon: any; 
   );
 }
 
-// ── Admin Profile Settings Panel ─────────────────────────────────────────────
-/**
- * Change your own staff password.
- *
- * Requires the current password as a step-up, and posts to /api/staff/auth/change-password — the
- * standalone staff identity, not the customer auth stack. This is how a staff member replaces a
- * bootstrap/invite password with their own, in the console, without env vars.
- */
 function StaffPasswordCard() {
   const { toast } = useToast();
   const [current, setCurrent] = useState("");
@@ -294,7 +260,6 @@ function StaffPasswordCard() {
   );
 }
 
-// ── Gateway Inflow Tracking Panel ────────────────────────────────────────────
 function GatewayInflowPanel() {
   const [days, setDays] = useState(30);
   const { data, isLoading, refetch } = useQuery<any>({
@@ -362,15 +327,12 @@ function GatewayInflowPanel() {
   );
 }
 
-// ── Float Monitor Panel (Super Admin) ────────────────────────────────────────
 function FloatMonitorPanel() {
   const { toast } = useToast();
   const { data, isLoading, refetch } = useQuery<any>({
     queryKey: ["/api/admin/provider-float"],
     staleTime: 60_000,
   });
-  // Off by default. A positive value turns the low-balance watch on; 0 keeps it quiet — see the
-  // note by the input and the server-side control for why the USD wallet float alarm is opt-in.
   const [threshold, setThreshold] = React.useState("0");
   const [saving, setSaving] = React.useState(false);
 
@@ -420,12 +382,7 @@ function FloatMonitorPanel() {
             </div>
           )}
 
-          {/*
-            What this panel is, and what it is NOT — because the "USD float" number here read as an
-            alarm when it is normally $0 by design. Virtual card balances (naira and USD alike) are
-            held at the issuer (Swerv), not in these wallet totals, and are shown in the Cards
-            section. These figures are customer WALLET holdings and the last 30 days of wallet flow.
-          */}
+          {}
           <div className="bg-info/60 border border-info/60 rounded-xl p-3">
             <p className="text-xs text-info">
               These are customer <span className="font-semibold">wallet</span> balances and 30-day wallet flow.
@@ -449,7 +406,7 @@ function FloatMonitorPanel() {
               </div>
             ))}
           </div>
-          {/* Alert threshold configuration */}
+          {}
           <div className="border border-border/50 rounded-xl p-3 space-y-2">
             <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">USD Wallet Float Alert (optional)</p>
             <div className="flex gap-2">
@@ -479,7 +436,6 @@ function FloatMonitorPanel() {
   );
 }
 
-// ── Reconciliation Panel (Super Admin) ───────────────────────────────────────
 function ReconciliationPanel() {
   const { data: reports = [], isLoading, refetch } = useQuery<any[]>({
     queryKey: ["/api/admin/reconciliation"],
@@ -545,7 +501,6 @@ function ReconciliationPanel() {
   );
 }
 
-// ── Velocity Limits Panel (Super Admin) ──────────────────────────────────────
 function VelocityLimitsPanel() {
   const { toast } = useToast();
   const { data: velLimits = [], isLoading: velLoading, refetch: velRefetch } = useQuery<any[]>({
@@ -643,7 +598,6 @@ function StatusBadge({ status }: { status: string }) {
   );
 }
 
-// ── Image utilities ───────────────────────────────────────────────────────────
 function readFileAsDataURL(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -654,7 +608,6 @@ function readFileAsDataURL(file: File): Promise<string> {
 }
 
 async function compressImageToBase64(file: File, maxWidth = 1400, quality = 0.85): Promise<string> {
-  // Try canvas compression; fall back to raw FileReader if anything goes wrong
   try {
     return await new Promise<string>((resolve, reject) => {
       const img = new Image();
@@ -681,12 +634,10 @@ async function compressImageToBase64(file: File, maxWidth = 1400, quality = 0.85
       img.src = url;
     });
   } catch {
-    // Canvas failed (sandbox, CORS, etc.) — read raw bytes instead
     return readFileAsDataURL(file);
   }
 }
 
-// ── Banners Tab Component ─────────────────────────────────────────────────────
 function BannersTab({ banners, bannersLoading, newBanner, setNewBanner, createBannerMutation, activateBannerMutation, deactivateBannersMutation, deleteBannerMutation }: {
   banners: any[] | undefined;
   bannersLoading: boolean;
@@ -700,14 +651,6 @@ function BannersTab({ banners, bannersLoading, newBanner, setNewBanner, createBa
   const { toast } = useToast();
   const [compressing, setCompressing] = useState(false);
 
-  /*
-   * The destinations a banner may open, fetched rather than compiled in.
-   *
-   * The server serves the same array it validates writes against, so this dropdown cannot offer an
-   * option that saving would reject, and a destination retired on the server disappears from the
-   * picker on the next load instead of failing at save time. That is the whole reason it is an
-   * endpoint and not a constant in this bundle.
-   */
   const { data: destinationsPayload, isLoading: destinationsLoading } = useQuery<{
     destinations: Array<{ id: string; label: string; group: string; requiresKyc?: boolean; entersCardSection?: boolean }>;
   }>({
@@ -717,7 +660,6 @@ function BannersTab({ banners, bannersLoading, newBanner, setNewBanner, createBa
       if (!r.ok) throw new Error("Could not load banner destinations");
       return r.json();
     },
-    // Reference data — it only changes when the app ships a new screen.
     staleTime: 10 * 60 * 1000,
   });
   const bannerDestinations = destinationsPayload?.destinations;
@@ -754,11 +696,11 @@ function BannersTab({ banners, bannersLoading, newBanner, setNewBanner, createBa
         <p className="text-sm text-muted-foreground">Upload promo images shown to all users on the dashboard.</p>
       </div>
 
-      {/* Upload form */}
+      {}
       <div className="bg-card border border-border/60 rounded-2xl p-5 space-y-4">
         <h3 className="font-semibold">Upload New Banner</h3>
 
-        {/* Image area */}
+        {}
         {newBanner.previewUrl ? (
           <div className="relative rounded-xl overflow-hidden border border-border/40">
             <img src={newBanner.previewUrl} alt="Banner preview" className="w-full object-cover" style={{ maxHeight: 200 }} />
@@ -802,22 +744,13 @@ function BannersTab({ banners, bannersLoading, newBanner, setNewBanner, createBa
           data-testid="input-banner-file"
         />
 
-        {/* Optional CTA */}
+        {}
         <div className="grid grid-cols-2 gap-3">
           <div>
             <label className="text-xs font-medium text-muted-foreground mb-1 block">Link Text <span className="font-normal opacity-60">(optional)</span></label>
             <Input value={newBanner.ctaText} onChange={e => setNewBanner((b: any) => ({ ...b, ctaText: e.target.value }))} placeholder="e.g. Learn More" data-testid="input-banner-cta" />
           </div>
-          {/*
-            Where the banner appears.
-
-            Two independent surfaces: the dashboard carousel, and the Support Centre's
-            notice area — which is what replaced a hardcoded "scheduled maintenance"
-            card in the app. Posting a support notice no longer needs a release.
-
-            Activating one only deactivates its OWN placement, so a security notice on
-            Support does not silently take a marketing promo off the home screen.
-          */}
+          {}
           <div>
             <label className="text-xs font-medium text-muted-foreground mb-1 block">Where it appears</label>
             <select
@@ -830,20 +763,7 @@ function BannersTab({ banners, bannersLoading, newBanner, setNewBanner, createBa
               <option value="support">Support Centre notice</option>
             </select>
           </div>
-          {/*
-            ── WHERE THE BANNER GOES ──────────────────────────────────────────────
-            
-            This was a single free-text "Link URL" box, and the app did exactly one thing with
-            whatever went in it: `Linking.openURL(ctaUrl)`. So there was no way to send a customer
-            to Airtime, Cards or Vault — and an operator who typed `/airtime`, the obvious thing to
-            try, published a banner whose button silently did nothing.
-            
-            Now the type is chosen first and the second field follows from it. Internal destinations
-            come from a CLOSED list served by the server (`/api/admin/banner-destinations`), which is
-            the same array that validates the write — so an option cannot be offered here that saving
-            would reject, and a retired destination disappears from the picker rather than failing at
-            save time. There is deliberately no way to type an internal route by hand.
-          */}
+          {}
           <div>
             <label className="text-xs font-medium text-muted-foreground mb-1 block">When tapped</label>
             <select
@@ -869,10 +789,7 @@ function BannersTab({ banners, bannersLoading, newBanner, setNewBanner, createBa
                 disabled={destinationsLoading}
               >
                 <option value="">{destinationsLoading ? "Loading…" : "Choose a screen…"}</option>
-                {/*
-                  Grouped, because a flat list of thirty-odd entries is not navigable. The groups come
-                  from the server's own catalogue so they cannot drift from it either.
-                */}
+                {}
                 {Object.entries(
                   (bannerDestinations ?? []).reduce((acc: Record<string, any[]>, d: any) => {
                     (acc[d.group] ||= []).push(d);
@@ -886,12 +803,7 @@ function BannersTab({ banners, bannersLoading, newBanner, setNewBanner, createBa
                   </optgroup>
                 ))}
               </select>
-              {/*
-                Preview + the guard warning. An operator choosing "Create a new card" should know the
-                customer will meet the card PIN and a KYC check on arrival — not because the banner
-                enforces either (it does not, and must not), but because a campaign that lands on a
-                gate is a campaign with a worse conversion rate than expected.
-              */}
+              {}
               {(() => {
                 const chosen = (bannerDestinations ?? []).find((d: any) => d.id === newBanner.ctaDestination);
                 if (!chosen) return null;
@@ -928,8 +840,6 @@ function BannersTab({ banners, bannersLoading, newBanner, setNewBanner, createBa
               ctaText: newBanner.ctaText,
               placement: newBanner.placement,
               ctaType: newBanner.ctaType,
-              // Only the field the chosen type actually uses. Sending both would let a stale value
-              // from a type the operator switched away from reach the server.
               ...(newBanner.ctaType === "screen" ? { ctaDestination: newBanner.ctaDestination } : {}),
               ...(newBanner.ctaType === "url" ? { ctaUrl: newBanner.ctaUrl } : {}),
             });
@@ -942,7 +852,7 @@ function BannersTab({ banners, bannersLoading, newBanner, setNewBanner, createBa
         </Button>
       </div>
 
-      {/* Existing banners */}
+      {}
       {bannersLoading ? (
         <div className="space-y-3">{[...Array(2)].map((_, i) => <Skeleton key={i} className="h-32 rounded-2xl" />)}</div>
       ) : (banners ?? []).length === 0 ? (
@@ -960,7 +870,7 @@ function BannersTab({ banners, bannersLoading, newBanner, setNewBanner, createBa
           </div>
           {banners!.map((banner: any) => (
             <div key={banner.id} className={`bg-card border rounded-2xl overflow-hidden ${banner.isActive ? "border-success ring-1 ring-success/30" : "border-border/60"}`} data-testid={`banner-row-${banner.id}`}>
-              {/* Thumbnail */}
+              {}
               {banner.imageUrl ? (
                 <img src={banner.imageUrl} alt="Banner" className="w-full object-cover" style={{ maxHeight: 140, minHeight: 80 }} />
               ) : (
@@ -968,7 +878,7 @@ function BannersTab({ banners, bannersLoading, newBanner, setNewBanner, createBa
                   <p className="text-white font-bold text-sm px-4 text-center">{banner.title}</p>
                 </div>
               )}
-              {/* Actions */}
+              {}
               <div className="px-4 py-3 flex items-center justify-between bg-muted/30">
                 <div className="flex items-center gap-2">
                   {banner.isActive ? (
@@ -997,7 +907,6 @@ function BannersTab({ banners, bannersLoading, newBanner, setNewBanner, createBa
   );
 }
 
-// ── KYC Review Panel ──────────────────────────────────────────────────────────
 function KycReviewPanel({ pendingKyc, onRefresh, isSuperAdmin }: { pendingKyc: any[]; onRefresh: () => void; isSuperAdmin: boolean }) {
   const { toast } = useToast();
   const [selected, setSelected] = React.useState<any | null>(null);
@@ -1019,13 +928,6 @@ function KycReviewPanel({ pendingKyc, onRefresh, isSuperAdmin }: { pendingKyc: a
     } finally { setLoadingDoc(false); }
   };
 
-  /*
-   * The bank's tier, re-read live on request.
-   *
-   * The queue already carries a stored mirror of it, so the reviewer sees the comparison without
-   * waiting on the provider. This is for when they want to confirm it right now — typically just
-   * before approving.
-   */
   const [tierInfo, setTierInfo] = React.useState<any | null>(null);
   const [checkingTier, setCheckingTier] = React.useState(false);
 
@@ -1051,7 +953,6 @@ function KycReviewPanel({ pendingKyc, onRefresh, isSuperAdmin }: { pendingKyc: a
     if (u.kycDocPath) loadDoc(u.id);
   };
 
-  /** Set when the server refuses an approval because the bank has not reached tier 2. */
   const [orderBlocked, setOrderBlocked] = React.useState<any | null>(null);
 
   const handleReview = async (action: "APPROVE" | "REJECT", overrideOrder = false) => {
@@ -1074,20 +975,11 @@ function KycReviewPanel({ pendingKyc, onRefresh, isSuperAdmin }: { pendingKyc: a
       const r = await apiRequest("POST", "/api/admin/kyc/review", {
         userId: selected.id,
         action,
-        /*
-         * The reason field doubles as the override reason. An override without one is refused
-         * server-side, and a forced out-of-order grant is the decision an audit asks about later.
-         */
         reason: action === "REJECT" || overrideOrder ? rejectReason.trim() : undefined,
         ...(overrideOrder ? { overrideTierOrder: true } : {}),
       });
       const d = await r.json();
       if (!r.ok) {
-        /*
-         * The ordering refusal is not a failure the reviewer caused, and it is not permanent — it
-         * clears once the bank completes tier 2. So it is surfaced as its own state with the
-         * override offered from there, rather than as a generic error toast.
-         */
         if (d?.code === "TIER_ORDER_NOT_MET") {
           setOrderBlocked(d);
           toast({
@@ -1099,11 +991,6 @@ function KycReviewPanel({ pendingKyc, onRefresh, isSuperAdmin }: { pendingKyc: a
         }
         throw new Error(d.message);
       }
-      /*
-       * On approval, say what did NOT change as well as what did. "Upgraded to Tier 3" alone reads
-       * as though the account is a tier 3 account everywhere — but this raises OUR limits only,
-       * and the bank's caps are what apply to money in the account.
-       */
       const bank = d?.providerTier;
       toast({
         title: action === "APPROVE" ? "✅ Tier 3 approved here" : "❌ KYC Rejected",
@@ -1144,7 +1031,7 @@ function KycReviewPanel({ pendingKyc, onRefresh, isSuperAdmin }: { pendingKyc: a
         </div>
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-          {/* ── Left: Pending list ── */}
+          {}
           <div className="space-y-2">
             <p className="text-xs font-bold text-muted-foreground uppercase tracking-wide px-1">
               {pendingKyc.length} pending review{pendingKyc.length !== 1 ? "s" : ""}
@@ -1178,7 +1065,7 @@ function KycReviewPanel({ pendingKyc, onRefresh, isSuperAdmin }: { pendingKyc: a
             ))}
           </div>
 
-          {/* ── Right: Review panel ── */}
+          {}
           <div className="space-y-3">
             {!selected ? (
               <div className="h-full min-h-[300px] flex flex-col items-center justify-center text-center p-8 border border-dashed border-border/60 rounded-2xl">
@@ -1188,7 +1075,7 @@ function KycReviewPanel({ pendingKyc, onRefresh, isSuperAdmin }: { pendingKyc: a
               </div>
             ) : (
               <div className="bg-card border border-border/60 rounded-2xl overflow-hidden">
-                {/* Header */}
+                {}
                 <div className="px-5 py-4 border-b border-border/50 flex items-center gap-3">
                   <div className="w-10 h-10 rounded-xl bg-primary/10 flex items-center justify-center">
                     <UserCheck className="w-5 h-5 text-primary" />
@@ -1203,7 +1090,7 @@ function KycReviewPanel({ pendingKyc, onRefresh, isSuperAdmin }: { pendingKyc: a
                 </div>
 
                 <div className="p-4 space-y-4">
-                  {/* User details */}
+                  {}
                   <div className="grid grid-cols-2 gap-2 text-xs">
                     {[
                       { label: "User ID", value: selected.id },
@@ -1218,15 +1105,7 @@ function KycReviewPanel({ pendingKyc, onRefresh, isSuperAdmin }: { pendingKyc: a
                     ))}
                   </div>
 
-                  {/*
-                    ── What the bank has this wallet on ──────────────────────────────
-                    Approving here raises OUR limits. It does not move the bank's, and the bank's
-                    caps are what apply to money in the account — so a reviewer needs to see the
-                    two tiers side by side before deciding, not infer that they agree.
-
-                    `detail` and the state both come from the server so this screen and the
-                    compliance record cannot describe the same gap differently.
-                  */}
+                  {}
                   {(() => {
                     const t = tierInfo ?? selected.providerTier;
                     if (!t) return null;
@@ -1262,20 +1141,13 @@ function KycReviewPanel({ pendingKyc, onRefresh, isSuperAdmin }: { pendingKyc: a
                           {selected.kycTier}
                         </p>
                         <p className="mt-1 text-muted-foreground">{t.detail}</p>
-                        {/*
-                          Stated BEFORE the reviewer presses Approve. Being refused after the round
-                          trip is how an operator learns to reach straight for the override.
-                        */}
+                        {}
                         {t.tier3Allowed === false && (
                           <p className="mt-1 font-semibold" data-testid={`tier3-blocked-${selected.id}`}>
                             Tier 3 cannot be granted yet — {t.tier3Blocker}
                           </p>
                         )}
-                        {/*
-                          Whether a real upgrade request was ever submitted. Null is the state every
-                          tier-3 customer was in: nobody had asked the bank, and nothing on the
-                          customer's record could reveal it.
-                        */}
+                        {}
                         {!tierInfo && (
                           <p className="mt-1 text-muted-foreground">
                             {t.requestedTier
@@ -1289,7 +1161,7 @@ function KycReviewPanel({ pendingKyc, onRefresh, isSuperAdmin }: { pendingKyc: a
                     );
                   })()}
 
-                  {/* Document viewer */}
+                  {}
                   <div className="space-y-2">
                     <p className="text-xs font-bold text-muted-foreground uppercase tracking-wide">Uploaded Document</p>
                     {!selected.kycDocPath ? (
@@ -1305,7 +1177,7 @@ function KycReviewPanel({ pendingKyc, onRefresh, isSuperAdmin }: { pendingKyc: a
                       </div>
                     ) : docUrl ? (
                       <div className="space-y-2">
-                        {/* Try to embed image/PDF inline */}
+                        {}
                         {(selected.kycDocPath.endsWith(".jpg") || selected.kycDocPath.endsWith(".jpeg") || selected.kycDocPath.endsWith(".png") || selected.kycDocPath.endsWith(".webp")) ? (
                           <img
                             src={docUrl}
@@ -1319,9 +1191,7 @@ function KycReviewPanel({ pendingKyc, onRefresh, isSuperAdmin }: { pendingKyc: a
                               <FileDown className="w-5 h-5 text-primary" />
                             </div>
                             <div>
-                              {/* Documents are now stored as `kyc-docs/<userId>/<uuid>.pdf`.
-                                  Show the filename only — the prefix is storage
-                                  bookkeeping and pushes the useful part off-screen. */}
+                              {}
                               <p className="text-sm font-medium break-all">{selected.kycDocPath.split("/").pop()}</p>
                               <p className="text-xs text-muted-foreground">PDF or unsupported format</p>
                             </div>
@@ -1348,13 +1218,7 @@ function KycReviewPanel({ pendingKyc, onRefresh, isSuperAdmin }: { pendingKyc: a
                     )}
                   </div>
 
-                  {/*
-                    ── Approve refused because tier 2 is not complete at the bank ──────────
-                    The application stays PENDING_REVIEW and nothing was written: the customer has
-                    done nothing wrong and their document is still valid, so this is a wait rather
-                    than a rejection. The override lives here, directly under the reason it exists,
-                    and it reuses the note field below — which the server requires.
-                  */}
+                  {}
                   {orderBlocked && (
                     <div
                       className="rounded-xl p-3 border bg-warning-surface border-warning space-y-2"
@@ -1379,7 +1243,7 @@ function KycReviewPanel({ pendingKyc, onRefresh, isSuperAdmin }: { pendingKyc: a
                     </div>
                   )}
 
-                  {/* Approve / Reject actions */}
+                  {}
                   <div className="border-t border-border/50 pt-4 space-y-3">
                     <p className="text-xs font-bold text-muted-foreground uppercase tracking-wide">Review Decision</p>
                     <Button
@@ -1426,18 +1290,12 @@ function KycReviewPanel({ pendingKyc, onRefresh, isSuperAdmin }: { pendingKyc: a
   );
 }
 
-// ── Admin helper: frontend action logger ────────────────────────────────────
 async function logAdminAction(action: string, category: string, targetId?: string, details?: Record<string, unknown>) {
   try {
     await apiRequest("POST", "/api/admin/audit-log/client", { action, category, targetId, details });
-  } catch (_) {} // silent — audit log failure should never block UI
+  } catch (_) {}
 }
 
-// ── Landing Page Emails Panel (read-only notice board) ───────────────────────
-// Non-logged-in visitors who message us from the landing page are delivered
-// straight to the support@pulsepay.com.ng inbox — the team replies from there.
-// This panel is just a heads-up list so admins know an email arrived and can
-// attend to the person quickly. It is intentionally NOT a reply thread.
 function GuestChatPanel() {
   const [threads, setThreads] = React.useState<any[]>([]);
   const [selected, setSelected] = React.useState<string | null>(null);
@@ -1468,7 +1326,7 @@ function GuestChatPanel() {
 
   return (
     <div className="space-y-4">
-      {/* Info banner */}
+      {}
       <div className="flex items-start gap-3 rounded-xl border border-primary/20 bg-primary/5 px-4 py-3">
         <Mail className="w-5 h-5 text-primary shrink-0 mt-0.5" />
         <div>
@@ -1481,7 +1339,7 @@ function GuestChatPanel() {
       </div>
 
       <div className="flex gap-4 h-[65vh]">
-        {/* Notice list */}
+        {}
         <div className="w-72 shrink-0 border border-border rounded-xl bg-card overflow-y-auto">
           <div className="px-4 py-3 border-b border-border flex items-center justify-between">
             <h3 className="font-bold text-sm text-foreground">Inbox Alerts</h3>
@@ -1503,7 +1361,7 @@ function GuestChatPanel() {
           ))}
         </div>
 
-        {/* Notice detail (read-only) */}
+        {}
         <div className="flex-1 flex flex-col border border-border rounded-xl bg-card overflow-hidden">
           {!selectedThread ? (
             <div className="flex-1 flex items-center justify-center text-muted-foreground text-sm">Select an email alert to read it</div>
@@ -1537,7 +1395,6 @@ function GuestChatPanel() {
   );
 }
 
-// ── Audit Log Panel ───────────────────────────────────────────────────────────
 function AuditLogPanel({ apiBase }: { apiBase: string }) {
   const [logs, setLogs] = React.useState<any[]>([]);
   const [loading, setLoading] = React.useState(true);
@@ -1557,23 +1414,6 @@ function AuditLogPanel({ apiBase }: { apiBase: string }) {
 
   const categories = ["ALL","USERS","TRANSACTIONS","CONTROLS","SECURITY","CHAT","CARDS","NOTIFICATIONS","KYC"];
   const filtered = category === "ALL" ? logs : logs.filter(l => l.category === category);
-  /*
-   * ── Deliberately NOT tokenised. Do not "fix" these to design tokens. ──────────
-   *
-   * These eight are CATEGORY colours, not status colours, and the token palette models
-   * status. It offers one blue (`info`), one green, one orange, one amber, one red, one
-   * coral — and `--accent` is hue 9, the same as `--primary-surface`, so it cannot separate
-   * anything from `primary` either.
-   *
-   * Eight categories therefore cannot be given eight distinct token colours. A tokenising
-   * pass did exactly that and collapsed NOTIFICATIONS onto USERS (both `info`) and KYC onto
-   * CONTROLS (both `warning`), which defeats the only purpose a category badge has: letting
-   * an operator scan the audit log and tell the rows apart at a glance.
-   *
-   * So the raw palette stays here, and these count against `design-baseline.json` as
-   * accepted violations rather than being quietly made worse. If the design system ever
-   * grows a categorical scale, this is its first caller.
-   */
   const categoryColors: Record<string,string> = {
     USERS: "bg-blue-100 text-blue-700", TRANSACTIONS: "bg-emerald-100 text-emerald-700",
     CONTROLS: "bg-amber-100 text-amber-700", SECURITY: "bg-red-100 text-red-700",
@@ -1616,11 +1456,6 @@ function AuditLogPanel({ apiBase }: { apiBase: string }) {
             </thead>
             <tbody className="divide-y divide-border/40">
               {filtered.map((log: any) => {
-                /*
-                 * The endpoint returns snake_case keys with `timestamp` (not `createdAt`) and
-                 * `log_id`/`target_user_id`. Reading camelCase here is what showed "Invalid Date"
-                 * and blank Admin/Role on every row while Action (no underscore) rendered fine.
-                 */
                 const when = log.timestamp ? new Date(log.timestamp) : null;
                 const admin = log.admin_email?.split("@")[0] || log.admin_id || "—";
                 const role = String(log.admin_role || "").replace(/_/g, " ") || "—";
@@ -1650,21 +1485,6 @@ function AuditLogPanel({ apiBase }: { apiBase: string }) {
 }
 
 
-/**
- * The two things 9PSB are waiting on from us, made clickable.
- *
- * Both exist because the answer could not be produced any other way:
- *
- * - **Gender probe.** 9PSB asked for "the payload and response body" for the gender
- *   rejection, and there is no response body — our own code refuses first, so the
- *   request is never sent and neither side has the artefact. This sends one
- *   deliberately. If 9PSB accept it, the field is not mandatory and we can stop
- *   stranding customers whose BVN record has no gender.
- * - **Webhook credential.** The password has to be created somewhere. Typing one by
- *   hand produces something guessable, and pasting it through a chat or an AI session
- *   puts it in a transcript that outlives the secret. Generated server-side with
- *   crypto.randomBytes, shown once, stored nowhere.
- */
 function PsbIntegrationPanel() {
   const [probeInput, setProbeInput] = React.useState({
     bvn: "",
@@ -1673,9 +1493,7 @@ function PsbIntegrationPanel() {
     lastName: "",
     otherNames: "",
     email: "",
-    /** "" omits the field entirely; otherwise the literal value to send. */
     gender: "",
-    /** Send `gender` as a JSON number rather than a string. */
     genderAsNumber: true,
   });
   const [probeResult, setProbeResult] = React.useState<any>(null);
@@ -1696,7 +1514,6 @@ function PsbIntegrationPanel() {
     setPayloadBusy(true);
     setPayloadError(null);
     setPayloadResult(null);
-    // Blank means "my own account", which is also the only case shown unmasked.
     const target = payloadUserId.trim() || adminUser?.id || "";
     if (!target) {
       setPayloadError("Could not determine your user id — enter one explicitly.");
@@ -1723,7 +1540,6 @@ function PsbIntegrationPanel() {
       setCopied(label);
       setTimeout(() => setCopied((c) => (c === label ? null : c)), 2000);
     } catch {
-      /* clipboard blocked — the value is on screen to select manually */
     }
   };
 
@@ -1732,12 +1548,6 @@ function PsbIntegrationPanel() {
     setProbeError(null);
     setProbeResult(null);
     try {
-      /*
-        * `gender` is converted to a real JSON number when asked for, because that is the
-        * distinction being tested: `{"gender":0}` and `{"gender":"0"}` are different
-        * requests, and sending the string when we meant the number would answer the
-        * wrong question. An empty selection omits the key altogether.
-        */
       const { genderAsNumber, gender, ...rest } = probeInput;
       const payload: Record<string, unknown> = { ...rest };
       if (gender !== "") payload.gender = genderAsNumber ? Number(gender) : gender;
@@ -1777,7 +1587,7 @@ function PsbIntegrationPanel() {
         </p>
       </div>
 
-      {/* ── 1. Webhook credential ─────────────────────────────────────────── */}
+      {}
       <div className="bg-card border border-border/60 rounded-2xl p-5 space-y-4">
         <div>
           <h3 className="text-base font-bold text-foreground">Webhook credential (their item 6)</h3>
@@ -1850,7 +1660,7 @@ function PsbIntegrationPanel() {
         )}
       </div>
 
-      {/* ── 2. The real payload for a real account ────────────────────────── */}
+      {}
       <div className="bg-card border border-border/60 rounded-2xl p-5 space-y-4">
         <div>
           <h3 className="text-base font-bold text-foreground">
@@ -1956,7 +1766,7 @@ function PsbIntegrationPanel() {
         )}
       </div>
 
-      {/* ── 3. Gender probe ───────────────────────────────────────────────── */}
+      {}
       <div className="bg-card border border-border/60 rounded-2xl p-5 space-y-4">
         <div>
           <h3 className="text-base font-bold text-foreground">
@@ -1981,13 +1791,7 @@ function PsbIntegrationPanel() {
           </p>
         </div>
 
-        {/*
-          * The variable under test. 9PSB have now confirmed gender IS mandatory, so the
-          * question changed: it is no longer "is the field required" but "which VALUES do
-          * you actually accept". Their spec says 0 = Male, 1 = Female — and if their
-          * validator uses a falsy check, the integer 0 reads as absent and every male
-          * customer is rejected. Run all three and compare.
-          */}
+        {}
         <div className="space-y-2">
           <span className="text-xs font-semibold text-foreground">Gender value to send</span>
           <div className="flex flex-wrap gap-2">
@@ -2042,13 +1846,7 @@ function PsbIntegrationPanel() {
           disabled={probeBusy}
           className="px-4 py-2 rounded-xl bg-primary-fill text-primary-foreground text-sm font-semibold disabled:opacity-50"
         >
-          {/*
-            * The label names what will actually be sent. It read "Send gender-less
-            * open_wallet" after the value selector was added, which was left over from
-            * when the probe could only omit the field — so the button contradicted the
-            * selector directly above it and an operator could not tell what they were
-            * about to do.
-            */}
+          {}
           {probeBusy
             ? "Sending to 9PSB…"
             : probeInput.gender === ""
@@ -2128,8 +1926,6 @@ export default function Admin() {
   const { toast } = useToast();
   useAdminInactivityLogout();
 
-  // Theme is fully controlled by the ThemeToggle in the admin header.
-  // Admin defaults to light mode on first visit if no preference is saved.
   useEffect(() => {
     const saved = localStorage.getItem("pulsepay-theme");
     if (!saved) {
@@ -2138,27 +1934,8 @@ export default function Admin() {
     }
   }, []);
 
-  // ── Admin session guard ─────────────────────────────────────────────────
-  // We use the /api/admin/session endpoint instead of just useAuth because:
-  //  1. useAuth relies on OIDC, which is not configured on this deployment (Railway)
-  //  2. /api/admin/session checks both the DB-level admin flag AND the OTP verified flag
-  //  3. This correctly handles the Vercel→Railway cross-origin session cookie flow
   const [adminSessionState, setAdminSessionState] = React.useState<"checking" | "ok" | "redirect">("checking");
-  /**
-   * The signed-in officer's staffing record, for the identity badge.
-   *
-   * Null until the session check answers, and null for an admin who has no staffing record yet — the
-   * badge then renders nothing rather than a placeholder, because a visible gap is something somebody
-   * fixes and "—" is something everybody ignores.
-   */
   const [staffIdentity, setStaffIdentity] = React.useState<{
-    /**
-     * The staff ACCOUNT id — what the server records as the acting officer.
-     *
-     * Distinct from `staffId`, which is the human-readable badge ("PP0405"). Every admin write is
-     * attributed to this, so it is also what the console has to compare against to know which queue
-     * items are its own.
-     */
     accountId: string | null;
     staffId: string | null;
     fullName: string | null;
@@ -2171,14 +1948,7 @@ export default function Admin() {
     let cancelled = false;
     const checkSession = async () => {
       try {
-        // The signed bearer token carries identity across origins. The `?userId=`
-        // form this used required no authentication on the server side.
-        // The signed STAFF bearer carries identity across origins (Safari drops the cookie).
         const staffToken = sessionStorage.getItem("staffToken") || "";
-        /*
-         * `${API_BASE}`, not a hardcoded host — resolves same-origin, cross-origin, and the env
-         * override in one place, so a preview build checks its own backend, not production.
-         */
         const r = await fetch(`${API_BASE}/api/admin/session`, {
           credentials: "include",
           headers: staffToken ? { "X-Staff-Token": staffToken } : {},
@@ -2187,13 +1957,6 @@ export default function Admin() {
         if (cancelled) return;
         if (data.ok) {
           setAdminSessionState("ok");
-          /*
-           * The staffing identity rides along on the session check.
-           *
-           * No second request: this is the one call the console already makes on mount, so the badge
-           * cannot show a stale staff ID after signing in as somebody else — which a separately
-           * cached query could.
-           */
           setStaffIdentity({
             accountId: typeof data.userId === "string" ? data.userId : null,
             staffId: typeof data.staffId === "string" ? data.staffId : null,
@@ -2213,21 +1976,9 @@ export default function Admin() {
     return () => { cancelled = true; };
   }, []);
 
-  // NOTE: All session guard checks have been moved BELOW all hook declarations.
-  // Placing early returns here (before useState/useQuery below) would violate
-  // React's Rules of Hooks — hooks must be called unconditionally on every render.
 
   const [tab, setTab] = useState<AdminTab>("overview");
 
-  /**
-   * Pending confirmation for a consequential admin action.
-   *
-   * These were previously native `window.confirm()` calls. For the refund
-   * decisions in particular that was the wrong control: the amount could not be
-   * emphasised, the dialog was OS-styled rather than product-styled, and the
-   * default-focused button meant a stray Enter keypress could approve a credit
-   * to a customer wallet.
-   */
   const [confirmAction, setConfirmAction] = useState<
     | { kind: "flagRefund"; id: number }
     | { kind: "approveRefund"; id: number; amount: number }
@@ -2239,21 +1990,11 @@ export default function Admin() {
   const [search, setSearch] = useState("");
   const [adminMembersSearch, setAdminMembersSearch] = useState("");
   const [inviteEmail, setInviteEmail] = useState("");
-  // Staff roles (the new standalone identity vocabulary). Least-privilege default.
   const [inviteRole, setInviteRole] = useState<string>("support");
-  /*
-   * The staffing details, set by the ISSUING super-admin rather than collected on the acceptance form.
-   *
-   * A staffing record is issued by the organisation: somebody choosing their own department on a signup
-   * page is not a control, and department is what a compliance export groups by. Both are required —
-   * the server refuses an invitation without them, so an admin can never come into existence with no
-   * staff record and therefore no attributable identity in the audit trail.
-   */
   const [inviteFullName, setInviteFullName] = useState("");
   const [inviteDepartment, setInviteDepartment] = useState("");
   const [cardSupportUserId, setCardSupportUserId] = useState("");
   const [cardSupportUserInput, setCardSupportUserInput] = useState("");
-  // Card compliance dashboard state
   const [cardSearchType, setCardSearchType] = useState<"userId" | "txId" | "rrn">("userId");
   const [cardSearchQuery, setCardSearchQuery] = useState("");
   const [cardSearchTriggered, setCardSearchTriggered] = useState("");
@@ -2280,7 +2021,6 @@ export default function Admin() {
   const [notifType, setNotifType] = useState<"info" | "success" | "warning" | "alert">("info");
   const [notifImageUrl, setNotifImageUrl] = useState("");
   const [notifLinkUrl, setNotifLinkUrl] = useState("");
-  // ── Rich broadcast composer ─────────────────────────────────────────────────
   const [notifCategory, setNotifCategory] = useState<"MONEY" | "SECURITY" | "ACCOUNT" | "NEWS">("NEWS");
   const [notifIcon, setNotifIcon] = useState("gift");
   const [notifSummary, setNotifSummary] = useState("");
@@ -2289,7 +2029,6 @@ export default function Admin() {
   const [notifActionLabel, setNotifActionLabel] = useState("");
   const [notifInApp, setNotifInApp] = useState(true);
   const [notifPush, setNotifPush] = useState(true);
-  // Audience filters. Empty string means "no filter", which is why these are strings.
   const [audTiers, setAudTiers] = useState<number[]>([]);
   const [audMinBalance, setAudMinBalance] = useState("");
   const [audMaxBalance, setAudMaxBalance] = useState("");
@@ -2303,54 +2042,16 @@ export default function Admin() {
   const [showAdminConfirm, setShowAdminConfirm] = useState(false);
   const [adminAction, setAdminAction] = useState<"grant" | "revoke">("grant");
   const [searchResultUser, setSearchResultUser] = useState<any | null>(null);
-  /*
-   * ── ROLES COME FROM THE STAFF SESSION ───────────────────────────────────────
-   *
-   * These four booleans gate the entire sidebar, and they used to be read off `useAuth()`, i.e. off
-   * `GET /api/auth/user` — a CUSTOMER endpoint, behind the customer session gate, serving a `users`
-   * row.
-   *
-   * The console no longer has a customer session. The staff-identity cutover moved admin login to
-   * `/api/staff/auth/*` and stopped every admin route reading the `users` table, which was right — but
-   * this line was left pointing at the old source. So `/api/auth/user` answered 401, `useAuth()`
-   * returned null (it maps 401 to "nobody" without surfacing an error), all four flags went false,
-   * and every role-gated tab silently vanished: Cards, Bill catalogue, Kill switches, Fraud, Risk,
-   * Compliance, Email, Staff members. A super admin was left with only the ungated tabs and a badge
-   * reading "Administrator", which looks exactly like things having been deleted.
-   *
-   * `/api/admin/session` — already fetched above, on mount, for the session guard — returns the real
-   * `staff_accounts.roles`. Deriving from it is also the only version of this that cannot drift from
-   * the server: the mapping below is `flagsFromStaffRoles` in `staff/staffAdminBridge.ts`, role for
-   * role, and the nav's `isSuperAdmin || isCardAdmin` expressions then match `requireAdminRole`'s
-   * predicates exactly.
-   *
-   * Note `isCardAdmin` is the **technical** role, not a "cards" role. Guessing `includes("cards")`
-   * here would leave Card Support hidden for the people whose job it is.
-   */
   const staffRoles = staffIdentity.roles;
   const isSuperAdmin = staffRoles.includes("super_admin");
   const isCardAdmin = staffRoles.includes("technical");
   const isComplianceAdmin = staffRoles.includes("compliance");
-  /*
-   * Needed for the Inbound Log tab, which is the one Email screen a Support Admin can reach —
-   * `email.inbound.read` is held by the support role, while every other Email permission is
-   * super-admin only. See the gating note on the Email tabs.
-   */
   const isSupportAdmin = staffRoles.includes("support");
-  /**
-   * The category Compose should open with, set by "Compose to this audience" on the Audiences screen.
-   *
-   * Held here rather than in a URL parameter because the admin console is a single page with a `tab`
-   * state, and threading one screen's intent through the router would mean a reload could resurrect a
-   * category an operator did not just pick.
-   */
   const [emailComposeCategory, setEmailComposeCategory] = useState<string | undefined>(undefined);
   const SUPER_ADMIN_ID = "61070832";
 
-  // ── In-admin navigation depth tracker ─────────────────────────
   const [historyDepth, setHistoryDepth] = useState(0);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
-  /** The transaction whose forensic trace is open, if any. Drilled into from the transactions tab. */
   const [traceTxId, setTraceTxId] = useState<number | null>(null);
 
   const { data: stats, isLoading: statsLoading } = useQuery<{
@@ -2404,12 +2105,6 @@ export default function Admin() {
     onError: (e: any) => toast({ title: "Could not update refund", description: e.message, variant: "destructive" }),
   });
 
-  /*
-   * Record-only reconciliation for a stuck pending transfer whose customer was already made
-   * whole elsewhere. Moves NO money — it only marks the row failed/refunded so it leaves the
-   * review queue. Its own dialog (not the shared ConfirmDialog) because it needs a mandatory
-   * reason AND an explicit acknowledgement before it can run.
-   */
   const [resolveTransfer, setResolveTransfer] = useState<{ id: number; name?: string; amount?: number } | null>(null);
   const [resolveReason, setResolveReason] = useState("");
   const [resolveAck, setResolveAck] = useState(false);
@@ -2428,13 +2123,6 @@ export default function Admin() {
     onError: (e: any) => toast({ title: "Could not reconcile", description: e.message, variant: "destructive" }),
   });
 
-  /*
-   * The old support queue query lived here, fetching /api/admin/support whenever
-   * the Support tab opened. Nothing rendered it: the tab renders <SupportCenter />,
-   * and supportMsgs only fed filteredMsgs / openCount / resolvedCount, none of
-   * which appeared in any JSX. So every visit to Support made a request to a
-   * replaced table and threw the answer away. Removed with the endpoint.
-   */
   const { data: controls, isLoading: controlsLoading, refetch: refetchControls } = useQuery<any[]>({
     queryKey: ["/api/admin/controls"],
     enabled: tab === "controls",
@@ -2460,13 +2148,6 @@ export default function Admin() {
     enabled: tab === "cards-settings" && isSuperAdmin,
   });
 
-  /**
-   * The FX conversion ledger.
-   *
-   * Each row carries the rate the conversion was EXECUTED at, read from the
-   * snapshot stored on the transaction rather than recomputed at the current
-   * rate — so changing the rate below does not silently restate history.
-   */
   const { data: fxConversions, isLoading: fxConversionsLoading } = useQuery<{
     conversions: Array<{
       id: number;
@@ -2489,33 +2170,12 @@ export default function Admin() {
     enabled: tab === "cards-settings" && isSuperAdmin,
   });
 
-  /*
-   * Draft state for the FX inputs.
-   *
-   * Uncontrolled-until-edited: an input bound directly to the query data resets
-   * whatever the admin is typing every time the query refetches, which for a rate
-   * field means a half-typed number can be submitted.
-   */
   const [fxDraft, setFxDraft] = useState<Record<string, string>>({});
   const fxSetting = (key: string) => (cardSettingsData ?? []).find((s: any) => s.key === key);
   const fxValue = (key: string) => fxDraft[key] ?? fxSetting(key)?.value ?? "";
   const fxBaseNum = parseFloat(fxValue("fx_base_rate")) || 0;
   const fxMarkupNum = parseFloat(fxValue("fx_markup_rate")) || 0;
   const fxEffective = fxBaseNum * (1 + fxMarkupNum);
-  /*
-   * ── THE WITHDRAWAL DIRECTION, WHICH INHERITS WHEN UNSET ─────────────────────
-   *
-   * The inheritance rule is the server's (`getFxConfig` in cards/fx.ts), and this mirrors it so the
-   * panel can state what is IN EFFECT rather than only what is stored. A blank withdrawal field
-   * does not mean "no rate", and an operator who read it that way would either set a redundant
-   * value or believe withdrawals were unpriced.
-   *
-   * Each key falls back independently, matching the server: setting only the rate and inheriting
-   * the spread is a complete configuration.
-   *
-   * `Number.isFinite` rather than `|| 0`, because a withdrawal spread of exactly 0 is a legitimate
-   * setting — it passes the wholesale rate through — and `|| 0` cannot tell that from unset.
-   */
   const fxWithdrawalBaseRaw = parseFloat(fxValue("fx_withdrawal_base_rate"));
   const fxWithdrawalMarkupRaw = parseFloat(fxValue("fx_withdrawal_markup_rate"));
   const fxWithdrawalBaseSet = Number.isFinite(fxWithdrawalBaseRaw) && fxWithdrawalBaseRaw > 0;
@@ -2523,32 +2183,8 @@ export default function Admin() {
   const fxWithdrawalInherited = !fxWithdrawalBaseSet && !fxWithdrawalMarkupSet;
   const fxWithdrawalBaseNum = fxWithdrawalBaseSet ? fxWithdrawalBaseRaw : fxBaseNum;
   const fxWithdrawalMarkupNum = fxWithdrawalMarkupSet ? fxWithdrawalMarkupRaw : fxMarkupNum;
-  /*
-   * What a customer RECEIVES per dollar: the fee is deducted from the proceeds rather than folded
-   * into the rate, so this is `rate × (1 − spread)` and not `rate × (1 + spread)`. Getting that
-   * sign wrong is the easiest way to make this panel disagree with `quoteUsdToNgn`.
-   */
   const fxWithdrawalEffective = fxWithdrawalBaseNum * (1 - fxWithdrawalMarkupNum);
 
-  /*
-   * ── THE DEAD CARD-SUPPORT CODE THAT USED TO SIT HERE IS GONE ────────────────
-   *
-   * Five queries and two mutations — `cardSupportCards`, `cardSupportTxs`, `cardSearchResults`,
-   * `cardDisputesData`, `initiateChargebackMutation` and `cardReversalMutation` — were declared here
-   * and rendered by NOTHING. They had been written for a per-customer card screen that was never
-   * built, so the capability existed in the bundle, ran on no page, and made the Cards tab look
-   * wired when it was not.
-   *
-   * `components/admin/CardSupportPanel.tsx` now does this job properly and owns its own queries, so
-   * keeping these would be two implementations of one screen, one of them unreachable. They were
-   * also the reason `tab === "cards"` still appeared in this file after the tab was split three ways,
-   * which is how the compiler found them.
-   *
-   * The chargeback CREATE mutation went with them: raising a dispute belongs on the dispute console,
-   * which is still not built, and a button that existed nowhere was not protecting anybody. The GET
-   * list endpoint is recorded in the wiring audit's OPS_ONLY for the same reason — open disputes for
-   * a customer DO surface, in Card Support, via the search response.
-   */
 
   const cardSettingMutation = useMutation({
     mutationFn: ({ key, value }: { key: string; value: string }) =>
@@ -2557,33 +2193,15 @@ export default function Admin() {
     onError: (e: any) => toast({ title: "Error", description: e.message || "Failed", variant: "destructive" }),
   });
 
-  /*
-   * There is no purge mutation, and no endpoint behind it.
-   *
-   * `DELETE /api/admin/users/bulk-delete` and the "Purge Non-Admin Users" button that called it
-   * are both gone. A one-click, irreversible "delete every customer and their transactions" is a
-   * mis-click away from ending the business, and a confirmation dialog does not make owning that
-   * button reasonable. Removing only the button would have left the route reachable by anybody
-   * with an admin session — see the note in api-server routes.ts for why erasure belongs in the
-   * account lifecycle instead.
-   */
 
   const { data: revenueAnalytics, isLoading: revenueLoading } = useQuery<{
     daily: Array<{ date: string; volume: number; count: number }>;
     services: Array<{ name: string; volume: number }>;
-    /*
-     * `totalProfit` and `totalProviderCost` are computed by the server and were missing from
-     * this type, so they were silently dropped and never rendered. The tab therefore showed
-     * gross fees under a label that reads like earnings, while the real margin — which the
-     * endpoint already returns — was discarded on arrival.
-     */
     summary: {
       totalVolume: number;
       totalCount: number;
       totalRevenue: number;
-      /** Cost of revenue, derived so gross − cost === profit. */
       totalProviderCost: number;
-      /** Raw total handed to providers, pass-throughs included. Not the cost of revenue. */
       providerSettlement: number;
       totalProfit: number;
       avgTransaction: number;
@@ -2594,19 +2212,6 @@ export default function Admin() {
     staleTime: 5 * 60 * 1000,
   });
 
-  /*
-   * The financial position: customer money and PulsePay's money, kept apart.
-   *
-   * `financialPosition()` was fully built, finance-gated and correct, and nothing in the
-   * console called it. So the only money figures an operator could see were the 30-day
-   * revenue ones — and the single most important number in a wallet business, how much
-   * customer float is being held, appeared nowhere at all.
-   *
-   * Every figure arrives with the SQL that produced it (`source`) and a note explaining what
-   * it is and is not. That is rendered rather than dropped: a money screen whose numbers
-   * cannot be traced is a screen people stop trusting, which is how the question "is this
-   * revenue even real" gets asked in the first place.
-   */
   const { data: position, isLoading: positionLoading } = useQuery<{
     customerFunds: Record<string, any>;
     platformIncome: Record<string, any>;
@@ -2624,14 +2229,6 @@ export default function Admin() {
     retry: false,
   });
 
-  /*
-   * The fee ledger rows themselves.
-   *
-   * Also orphaned: `/api/admin/revenue` returned the most recent 200 `platform_revenue` rows
-   * and nothing called it, so the only way to see the individual fees behind the totals was to
-   * query the database. Those rows are the most direct possible answer to "is this revenue
-   * real" — each one is a fee that was charged, what it was for, and when.
-   */
   const { data: ledger } = useQuery<{
     rows: Array<{ id: number; type: string; amount: string; description: string | null; createdAt: string | null }>;
     totalRowCount: number;
@@ -2647,25 +2244,6 @@ export default function Admin() {
     retry: false,
   });
 
-  /*
-   * The outstanding fraud count, for the tab badge.
-   *
-   * Not gated on `tab === "fraud"`, for the same reason as the security-event count below: a
-   * badge whose only job is to tell an operator that somebody is blocked and waiting is
-   * useless if it only appears once they have already opened the screen.
-   *
-   * Compliance-gated on the server, so this is only fetched for an admin who can act on it —
-   * otherwise every support admin would get a 404 on every page load.
-   */
-  /*
-   * At page level, not inside RiskPanel, so the badge is live while another tab is open — the
-   * same reasoning as the support and fraud counts. A queue you have to open to discover is a
-   * queue people wait in.
-   *
-   * Counts `openUnusual`, not `open`: the shipped naira thresholds match Tier 2's own limits, so
-   * `open` includes every compliant power user and a badge showing it would read as an alarm
-   * that never clears — which trains people to ignore the badge.
-   */
   const { data: riskSummary } = useQuery<{ openUnusual: number }>({
     queryKey: ["/api/admin/risk/summary"],
     queryFn: async () => (await apiRequest("GET", `/api/admin/risk/summary`)).json(),
@@ -2684,15 +2262,6 @@ export default function Admin() {
     retry: false,
   });
 
-  /*
-   * Only the outstanding COUNT is fetched here. The list itself moved into
-   * `SecurityEventLog`, which owns its own filter, pagination and selection state.
-   *
-   * Deliberately NOT gated on `tab === "security"`, unlike every other query in this file.
-   * The point of the badge is to tell an operator that something needs attention while they
-   * are looking at a different tab — which is the job the emailed alerts were doing. A count
-   * that only loads once you are already on the page cannot do it.
-   */
   const { data: securitySummary } = useQuery<SecurityEventSummary>({
     queryKey: ["/api/admin/security-events/summary"],
     queryFn: async () =>
@@ -2704,7 +2273,6 @@ export default function Admin() {
   const [verifyResult, setVerifyResult] = useState<any>(null);
   const [verifyLoading, setVerifyLoading] = useState(false);
 
-  // ── Temporary Invite Links ──────────────────────────────────────────────
   const [inviteName, setInviteName] = useState("");
   const [inviteHours, setInviteHours] = useState("4");
   const [generatedUrl, setGeneratedUrl] = useState<string | null>(null);
@@ -2740,8 +2308,6 @@ export default function Admin() {
         setCopiedInvite(true);
         setTimeout(() => setCopiedInvite(false), 2000);
       })
-      // The URL is rendered on screen beside this button, so there is something to fall
-      // back to; what mattered was not leaving a rejected promise unhandled.
       .catch(() => {});
   };
 
@@ -2784,17 +2350,6 @@ export default function Admin() {
     onError: (e: any) => toast({ title: "Error", description: e.message || "Failed", variant: "destructive" }),
   });
 
-  /**
-   * Banner mutations refresh BOTH the admin list and the customer-facing
-   * active-banner query.
-   *
-   * These previously only called refetchBanners(), which refreshes
-   * ["/api/admin/banners"]. Nothing invalidated
-   * ["/api/marketing/active-banners"], so an admin who published, activated or
-   * deleted a banner kept seeing the old one on their own customer dashboard
-   * until that query's stale window expired — making it look as though the
-   * change had not applied.
-   */
   const refreshBanners = () => {
     refetchBanners();
     queryClient.invalidateQueries({ queryKey: ["/api/marketing/active-banners"] });
@@ -2836,7 +2391,6 @@ export default function Admin() {
     onError: () => toast({ title: "Error", description: "Could not update role.", variant: "destructive" }),
   });
 
-  // Admin: fetch all sent notifications for management
   const { data: adminNotifList = [], refetch: refetchAdminNotifs } = useQuery<any[]>({
     queryKey: ["/api/admin/notifications/list"],
     queryFn: async () => {
@@ -2861,18 +2415,9 @@ export default function Admin() {
     },
   });
 
-  // ── Admin Disputes ─────────────────────────────────────────────────────────
 
 
 
-  /**
-   * Count the audience before sending to it.
-   *
-   * Explicitly a button rather than a live query on every keystroke. The count is a database
-   * scan over the customer table, and firing it per character would make composing a broadcast
-   * the most expensive thing the admin console does. It also makes previewing a deliberate act,
-   * which is the point — an audience nobody previewed is an audience nobody checked.
-   */
   const previewAudienceMutation = useMutation({
     mutationFn: async () => {
       const res = await apiRequest("POST", "/api/admin/notifications/audience", {
@@ -2888,8 +2433,6 @@ export default function Admin() {
       setAudPreview({ total: data.total, description: data.description });
     },
     onError: (e: any) => {
-      // Shown inline rather than as a toast: an inverted balance range is a filter mistake, and
-      // the message belongs next to the filters that caused it.
       setAudPreview(null);
       setAudPreviewError(e?.message || "Could not count this audience.");
     },
@@ -2904,8 +2447,6 @@ export default function Admin() {
       const count = data?.sent ?? 1;
       toast({
         title: "✅ Broadcast dispatched",
-        // Names the audience, not just the count. "Delivered to 4,812 users" does not tell an
-        // admin whether it went to the group they meant.
         description: `${count} recipient${count !== 1 ? "s" : ""}${data?.audience ? ` — ${data.audience}` : ""}.`,
       });
       setNotifTitle(""); setNotifBody(""); setNotifUserId(""); setNotifUserSearch(""); setNotifTarget("all"); setNotifType("info");
@@ -2924,18 +2465,9 @@ export default function Admin() {
     enabled: isSuperAdmin && tab === "admin-members",
   });
 
-  // ── Pricing Tiers & Referrals ───────────────────────────────────────────────
   const [editingTier, setEditingTier] = useState<any>(null);
   const [showTierForm, setShowTierForm] = useState(false);
   const [tierForm, setTierForm] = useState({ label: "", minAmount: "", maxAmount: "", standardFee: "", tokenFee: "", sortOrder: "0", isActive: true });
-  /*
-   * Per-bracket price being typed, keyed by bracket id.
-   *
-   * The brackets themselves are fixed — the operator's job on this screen is to enter the PRICE for
-   * each amount range, so the price is edited in place on the row rather than by opening a form that
-   * also exposes the boundaries. An absent entry means "not being edited", so the row falls back to
-   * the stored value and a save posts only what changed.
-   */
   const [bracketPrice, setBracketPrice] = useState<Record<number, string>>({});
   const [tokenAdjustUserId, setTokenAdjustUserId] = useState("");
   const [tokenAdjustDelta, setTokenAdjustDelta] = useState("");
@@ -2953,30 +2485,10 @@ export default function Admin() {
     refetchInterval: tab === "pricing" ? 30000 : false,
   });
 
-  /* ── Referrals tab ──────────────────────────────────────────────────────────
-   * The queue of cash rewards awaiting a payout decision, plus the code search
-   * that resolves a referral code to the customer who owns it.
-   */
   const [referralStatusFilter, setReferralStatusFilter] = useState<string>("earned");
   const [referralCodeQuery, setReferralCodeQuery] = useState("");
   const [referralCodeSubmitted, setReferralCodeSubmitted] = useState("");
   const [referralRejectId, setReferralRejectId] = useState<number | null>(null);
-  /*
-   * Drafts for the three editable referral amounts.
-   *
-   * `null` means "not being edited", so the input shows the live server value and the
-   * Save button is not offered. Holding a draft string rather than seeding state from the
-   * query avoids the usual trap of a field that stops tracking the server once loaded —
-   * and it means a value changed by another admin appears immediately unless this admin
-   * is mid-edit.
-   */
-  /*
-   * A revealed contact, held only in memory and only for the customer it was revealed for.
-   *
-   * Keyed by user id so switching to another customer cannot show the previous one's
-   * details, and never written to storage: the whole point is that seeing this is a
-   * deliberate, recorded act rather than something that lingers.
-   */
   const [revealedContact, setRevealedContact] = useState<{
     userId: string;
     phone: string | null;
@@ -3069,8 +2581,6 @@ export default function Admin() {
     onError: (e: any) => toast({ title: "Error", description: e.message, variant: "destructive" }),
   });
 
-  /* The auto-payout switch is just a bank_control, so it reuses the existing
-   * super-admin-guarded PATCH /api/admin/controls/:key route. */
   const referralControlMutation = useMutation({
     mutationFn: async ({ key, value }: { key: string; value: string }) => {
       const r = await apiRequest("PATCH", `/api/admin/controls/${key}`, { value });
@@ -3089,8 +2599,6 @@ export default function Admin() {
   });
   const updateTierMutation = useMutation({
     mutationFn: async ({ id, data }: { id: number; data: any }) => { const r = await apiRequest("PATCH", `/api/admin/pricing-tiers/${id}`, data); return r.json(); },
-    // Clear the in-progress edits so each row falls back to the freshly stored price and the Save
-    // buttons settle back to disabled, rather than staying lit against a value already saved.
     onSuccess: () => { refetchPricingTiers(); setEditingTier(null); setBracketPrice({}); toast({ title: "Price updated" }); },
     onError: (e: any) => toast({ title: "Error", description: e.message, variant: "destructive" }),
   });
@@ -3117,10 +2625,6 @@ export default function Admin() {
   async function handleSendInvite(e: React.FormEvent) {
     e.preventDefault();
     setInviteError(""); setInviteSuccess("");
-    /*
-     * All three required before anything is sent. The server refuses an incomplete invitation, and
-     * finding that out after pressing the button teaches nothing — the disabled state does.
-     */
     if (!inviteEmail || !inviteFullName.trim() || !inviteDepartment) return;
     setInviteLoading(true);
     try {
@@ -3142,15 +2646,7 @@ export default function Admin() {
     }
   }
 
-  // ── User Detail Panel ─────────────────────────────────────────
   const [selectedUserId, setSelectedUserId] = useState<string | null>(null);
-  /*
-   * ── The Account Controls desk ──────────────────────────────────────────────
-   *
-   * `lookupAccount` is what the agent types; `lookupSubmitted` is what has actually been
-   * asked for. Kept apart on purpose: resolving on every keystroke would fire nine requests
-   * on the way to a ten-digit number, and the ninth is somebody else's account.
-   */
   const [lookupAccount, setLookupAccount] = useState("");
   const [lookupSubmitted, setLookupSubmitted] = useState("");
   const [balanceAmount, setBalanceAmount] = useState("");
@@ -3159,26 +2655,7 @@ export default function Admin() {
   const [creditType, setCreditType] = useState<"System Adjustment" | "Promotional Incentive" | "Reversal Settlement">("System Adjustment");
   const [showBalanceConfirm, setShowBalanceConfirm] = useState(false);
   const [showSuspendConfirm, setShowSuspendConfirm] = useState(false);
-  /*
-   * Which section of the customer control desk is showing. The desk carries the most
-   * destructive controls in the console — wallet debits, suspension, PND, PIN reset — and
-   * stacking them in one scroll meant an operator hunting for "grant name edit" scrolled
-   * past "debit wallet". Splitting into four named tabs keeps each class of action on its
-   * own surface: read the record, move money, restrict, or toggle features — one intent at
-   * a time. Only used by the Account Controls view (withControls); the Users directory and
-   * Customer 360 render the same record read-only and never see these tabs.
-   */
   const [custTab, setCustTab] = useState<"profile-kyc" | "financial" | "security" | "features">("profile-kyc");
-  /*
-   * A single confirm gate for the control desk's direct actions.
-   *
-   * Every button here changes a real customer's account — grant name edit, override a KYC
-   * tier, force a PIN reset, clear a device binding, re-enable services. They used to fire
-   * on the first click, so a mis-tap on the wrong customer's record took effect with nothing
-   * to catch it. Rather than a bespoke dialog per button, one gate holds the action to run
-   * and the warning to show; `askConfirm` opens it and `ConfirmDialog` renders it. Cancel is
-   * the default-focused, safe path.
-   */
   const [deskConfirm, setDeskConfirm] = useState<
     | null
     | {
@@ -3190,7 +2667,6 @@ export default function Admin() {
       }
   >(null);
   const askConfirm = (cfg: NonNullable<typeof deskConfirm>) => setDeskConfirm(cfg);
-  // Audit reason for the account-level card freeze/unfreeze control (min 5 chars, server-enforced).
   const [cardFreezeReason, setCardFreezeReason] = useState("");
   const [restrictionReason, setRestrictionReason] = useState("");
   const [showEditProfile, setShowEditProfile] = useState(false);
@@ -3219,14 +2695,6 @@ export default function Admin() {
     enabled: !!selectedUserId,
   });
 
-  /*
-   * The customer's virtual cards, for the Card Access control on the Security tab.
-   *
-   * Cards are NOT part of the /details payload (they are card-admin scoped and fetched
-   * separately), so this is its own query. It gives the desk the current freeze state —
-   * how many cards exist, how many are frozen, and how many were frozen by an admin — so
-   * the operator can see what a freeze/unfreeze will actually touch before acting.
-   */
   const { data: userCards, refetch: refetchUserCards } = useQuery<any[]>({
     queryKey: ["/api/admin/users", selectedUserId, "cards"],
     queryFn: async () => {
@@ -3237,25 +2705,6 @@ export default function Admin() {
     enabled: !!selectedUserId,
   });
 
-  /*
-   * Load the customer's REAL service permissions into the Access Control boxes.
-   *
-   * ## The bug this fixes
-   *
-   * `permissions` was initialised to all-`true` and never hydrated from the loaded
-   * customer. So the six Access Control checkboxes showed every service ticked for every
-   * customer, including ones who had been restricted — and because the Save button posts
-   * that same object to `PATCH /api/admin/users/:id/permissions`, an admin who opened a
-   * restricted account and pressed Save silently **re-enabled every service** for them.
-   * Nothing warned them, and the restriction reason went along for the ride.
-   *
-   * It was the only genuinely fabricated data in the admin panel, and it wrote to a live
-   * endpoint, which is the combination that makes it worth fixing first.
-   *
-   * `!== false` rather than a plain read, because the columns default to true in the
-   * schema and an older row may have nulls: absent means allowed, which is what the
-   * server itself assumes.
-   */
   const detailUser = userDetail?.user;
   useEffect(() => {
     if (!detailUser) return;
@@ -3279,14 +2728,6 @@ export default function Admin() {
     detailUser?.restrictionReason,
   ]);
 
-  /*
-   * ── Admin passkeys ─────────────────────────────────────────────────────────
-   *
-   * Enrolment has to live inside the console, behind a session that is already
-   * two-factor complete. That is also the bootstrap: the first key is registered while
-   * OTP still works for this account, and admin_webauthn_required is only switched on
-   * once every administrator holds one.
-   */
   const { data: passkeyData, refetch: refetchPasskeys } = useQuery<{ credentials: any[]; secondFactor: string; enforcementOn: boolean }>({
     queryKey: ["/api/staff/webauthn/credentials"],
     queryFn: async () => {
@@ -3339,14 +2780,6 @@ export default function Admin() {
     onError: (e: any) => toast({ title: "Not removed", description: e.message, variant: "destructive" }),
   });
 
-  /*
-   * ── Dual-control queue ─────────────────────────────────────────────────────
-   *
-   * Money-moving actions now answer 202 with an approvalId instead of taking effect,
-   * and a second administrator has to approve them. Without this panel the drafts
-   * would be invisible and the only observable effect of the control would be that
-   * balance adjustments appeared to fail.
-   */
   const { data: pendingActions = [], refetch: refetchPendingActions } = useQuery<any[]>({
     queryKey: ["/api/admin/pending-actions"],
     queryFn: async () => {
@@ -3354,7 +2787,6 @@ export default function Admin() {
       if (!res.ok) throw new Error("Failed to load approvals");
       return res.json();
     },
-    // Polled, because the whole point is that somebody else is waiting on you.
     refetchInterval: 30_000,
   });
 
@@ -3378,11 +2810,6 @@ export default function Admin() {
     onError: (e: any) => toast({ title: "Not done", description: e.message, variant: "destructive" }),
   });
 
-  /*
-   * A 202 is NOT success. Returning it through onSuccess unexamined is how a console
-   * ends up telling an operator the customer was credited when the request is in fact
-   * sitting in a queue waiting for a colleague.
-   */
   const describeDualControl = async (res: Response): Promise<boolean> => {
     if (res.status !== 202) return false;
     const body = await res.json().catch(() => ({} as any));
@@ -3400,8 +2827,6 @@ export default function Admin() {
       return { res, awaitingApproval: await describeDualControl(res) };
     },
     onSuccess: ({ awaitingApproval }) => {
-      // Clear the form either way: the amount is now recorded on the draft, and leaving
-      // it in the box invites a second, duplicate submission.
       if (awaitingApproval) { setBalanceAmount(""); setBalanceNote(""); return; }
       refetchUserDetail();
       queryClient.invalidateQueries({ queryKey: ["/api/admin/users"] });
@@ -3444,11 +2869,6 @@ export default function Admin() {
     onError: () => toast({ title: "Error", description: "Failed to update transaction.", variant: "destructive" }),
   });
 
-  /*
-   * The Users tab used to jump straight into a specific live-chat room. Chat rooms
-   * are no longer the unit of support — cases are — so this opens the Support
-   * Center, where the customer's cases can be found by searching their email.
-   */
   const openUserSupport = () => navigateToTab("support");
 
   const [suspendReason, setSuspendReason] = useState("");
@@ -3470,22 +2890,6 @@ export default function Admin() {
 
   const [pndReason, setPndReason] = useState("");
 
-  /**
-   * Post No Debit.
-   *
-   * Deliberately a separate control from Suspend rather than a mode of it. Suspension blocks
-   * roughly seventy routes including reading a balance and downloading a statement, and it
-   * revokes every live session — right for "this account should not be used at all", wrong for
-   * an investigation, where the customer still needs to see their own history and still needs
-   * to receive their salary.
-   *
-   * PND stops one thing: money leaving. Wallet debits are refused, the customer's cards are
-   * frozen (a funded card spends at any merchant without touching PulsePay), and inbound
-   * deposits are held in escrow rather than bounced back to the sender.
-   *
-   * Lifting requires a second approver; applying does not. `describeDualControl` surfaces that
-   * the same way the suspend control does.
-   */
   const pndMutation = useMutation({
     mutationFn: async ({ userId, restricted, reason }: { userId: string; restricted: boolean; reason: string }) => {
       const res = await apiRequest("PATCH", `/api/admin/users/${userId}/pnd`, { restricted, reason });
@@ -3499,8 +2903,6 @@ export default function Admin() {
       const cards = body?.cardsAffected ?? 0;
       toast({
         title: restricted ? "Post No Debit applied" : "Post No Debit lifted",
-        // Names what actually changed. A bare "done" leaves the officer unsure whether the
-        // cards were caught, which is the half that is easy to miss.
         description: restricted
           ? `Outgoing payments blocked, incoming deposits held in escrow${cards ? `, ${cards} card(s) frozen` : ""}. No action needed at 9PSB.`
           : `Outgoing payments restored${cards ? `, ${cards} card(s) unfrozen` : ""}.`,
@@ -3597,14 +2999,6 @@ export default function Admin() {
     onError: (e: any) => toast({ title: "Error", description: e.message || "Failed to update KYC tier.", variant: "destructive" }),
   });
 
-  /*
-   * Reveal a customer's masked contact details.
-   *
-   * The server masks phone numbers and account numbers on every admin read; this is the
-   * only way to obtain a full one, it re-checks the administrator's OWN password, and it
-   * writes an unmask event naming who looked at whose record. The result is held in memory
-   * for this customer only and is never persisted.
-   */
   const revealContactMutation = useMutation({
     mutationFn: async () => {
       const r = await apiRequest("POST", `/api/admin/users/${selectedUserId}/reveal-contact`, {
@@ -3681,7 +3075,6 @@ export default function Admin() {
   };
 
   const handleSuspendClick = () => {
-    // Suspension locks a customer out entirely; it demands the same 8-char audit reason as PND.
     if (suspendReason.trim().length < 8) return;
     setShowSuspendConfirm(true);
   };
@@ -3691,22 +3084,9 @@ export default function Admin() {
     suspendMutation.mutate({ userId: userDetail?.user?.id, suspend: true, reason: suspendReason || undefined });
   };
 
-  // ── Admin Live Chat state ────────────────────────────────────
-  /*
-   * The acting officer, from the STAFF session — same reason as the role flags above.
-   *
-   * This was `user?.id`, which is now always empty on the admin origin, and it is passed to the
-   * Support Center and the AI Support Centre. Empty meant nothing could match
-   * `claimed_by_admin_id`, so the "Mine" badge never appeared on a handoff the reader had claimed
-   * themselves — a quiet wrongness rather than an error, which is the kind that survives.
-   */
   const adminUserId = staffIdentity.accountId || "";
   const adminName = staffIdentity.fullName || "Admin";
 
-  /*
-   * Tab and user navigation. These were interleaved with the removed live-chat
-   * client; they belong to the admin shell and are still used by every tab.
-   */
   const navigateToTab = (newTab: AdminTab) => {
     window.history.pushState({ adminNav: true, tab: newTab, userId: null, traceTxId: null }, "");
     setHistoryDepth(d => d + 1);
@@ -3721,20 +3101,9 @@ export default function Admin() {
     setHistoryDepth(d => d + 1);
     setSelectedUserId(userId);
     setTraceTxId(null);
-    // Drop any revealed details when moving to another customer. Keyed state would make
-    // this unnecessary, but clearing it means a revealed value cannot outlive the reason
-    // it was revealed for.
     setRevealedContact(null);
   };
 
-  /*
-   * Drill into one transaction's forensic trace.
-   *
-   * A history entry rather than a modal, so the browser Back button leaves the trace instead of
-   * leaving the admin console — and so the URL carries `?trace=<id>`, which means an operator
-   * can paste the exact transaction under investigation into a support ticket. A colleague
-   * opening that link lands on the same evidence rather than on "find transaction 84213".
-   */
   const navigateToTrace = (txId: number) => {
     const url = `${window.location.pathname}?trace=${txId}`;
     window.history.pushState({ adminNav: true, tab: "transactions", userId: null, traceTxId: txId }, "", url);
@@ -3744,19 +3113,6 @@ export default function Admin() {
     setTraceTxId(txId);
   };
 
-  /*
-   * Restore state when the browser goes back.
-   *
-   * WITHOUT THIS, BACK DID NOTHING. `navigateToTab` and `navigateToUser` have always pushed
-   * history entries and `navigateBack` has always called `history.back()`, but no listener
-   * existed anywhere in the web app — so the entry popped, wouter saw no path change (every
-   * pushState passed the same URL), React state was untouched, and the operator stayed exactly
-   * where they were while `historyDepth` climbed forever. The in-console Back button and the
-   * hardware/browser Back button were both inert.
-   *
-   * Reading `event.state` rather than tracking our own stack, because the browser is the only
-   * thing that knows where Back actually leads once the operator has used it more than once.
-   */
   useEffect(() => {
     const onPopState = (event: PopStateEvent) => {
       const state = (event.state ?? null) as
@@ -3764,11 +3120,6 @@ export default function Admin() {
         | null;
       setRevealedContact(null);
       if (!state?.adminNav) {
-        /*
-         * The entry that predates the console's own navigation. That was the landing view, so
-         * restore it — including depth 0, which is what re-hides the Back button. Guessing
-         * `d - 1` here would leave a Back button that goes nowhere.
-         */
         setHistoryDepth(0);
         setTab("overview");
         setSelectedUserId(null);
@@ -3784,10 +3135,6 @@ export default function Admin() {
     return () => window.removeEventListener("popstate", onPopState);
   }, []);
 
-  /*
-   * Open the trace named in the URL on first paint, so `?trace=<id>` is a shareable link into a
-   * specific investigation and not just something this page happens to write.
-   */
   useEffect(() => {
     const requested = Number(new URLSearchParams(window.location.search).get("trace"));
     if (Number.isInteger(requested) && requested > 0) {
@@ -3802,17 +3149,10 @@ export default function Admin() {
 
   const canGoBack = historyDepth > 0;
 
-  /*
-   * The admin live-chat client lived here: a WebSocket hook, room list, message
-   * state, typing indicators, unread counters and the send handler, all feeding
-   * the Live Chat panel. Support is case-based now — the Support Center reads and
-   * writes through the ticket API — so none of it had a consumer left.
-   */
 
   const filterText = search.toLowerCase();
   const adminUsers = (allUsers ?? []).filter(u => u.isAdmin || u.id === SUPER_ADMIN_ID);
 
-  // Admin Members search: find user by exact email or partial match
   const adminMembersSearchResult = adminMembersSearch.trim() 
     ? (allUsers ?? []).find(u => u.email?.toLowerCase() === adminMembersSearch.toLowerCase())
     : null;
@@ -3822,29 +3162,11 @@ export default function Admin() {
     refetchInterval: tab === "kyc" ? 15000 : 60000,
   });
 
-  /*
-   * Badge count for Limit Upgrade Requests.
-   *
-   * Polled here rather than only inside the panel so the number is visible from any tab — a
-   * queue whose count only appears once you open it is a queue nobody knows is waiting. Shares
-   * the query key with the panel, so opening the tab costs no extra request.
-   */
   const { data: pendingLimitUpgrades = [] } = useQuery<any[]>({
     queryKey: ["/api/admin/limit-upgrade-requests"],
     refetchInterval: tab === "limit-upgrades" ? 15000 : 60000,
   });
 
-  /*
-   * Badge count for Personal Detail Requests.
-   *
-   * The same reasoning as the limit-upgrade badge above, and it was learned the hard way: this queue
-   * had no count and no sidebar entry, because it rendered inside KYC Review. A customer asked for a
-   * name change and it was reported as "not showing in the admin panel" - the request was there, on a
-   * screen nobody had a reason to open.
-   *
-   * Gated on the role that can actually read it. The route is compliance-only, so polling it as a
-   * support admin would be a 401 on every tab in the console.
-   */
   const { data: profileChangeSummary } = useQuery<{ requests: any[]; count: number }>({
     queryKey: ["/api/admin/profile-change-requests"],
     queryFn: async () => (await apiRequest("GET", "/api/admin/profile-change-requests")).json(),
@@ -3853,17 +3175,6 @@ export default function Admin() {
   });
   const profileChangeCount = profileChangeSummary?.count;
 
-  /*
-   * Badge count for Bill Reconciliation.
-   *
-   * Super-admin only, matching the route: every row is money that may be owed in one direction or the
-   * other, with the amount and direction spelled out.
-   *
-   * The badge counts BOTH lists. A row awaiting reconciliation is not yet a known loss, but it is a
-   * customer's payment being held - and the whole reason this screen exists is that those rows used
-   * to be resolved automatically with the customer's money. A badge that counted only confirmed
-   * discrepancies would show zero on the day the change shipped.
-   */
   const { data: billReconSummary } = useQuery<{
     awaitingReconciliation?: { count?: number };
     exceptions?: { counts?: Record<string, number> };
@@ -3877,7 +3188,6 @@ export default function Admin() {
     (billReconSummary?.awaitingReconciliation?.count ?? 0) +
     (billReconSummary?.exceptions?.counts?.TOTAL ?? 0);
 
-  /* Badge count for the Support Center tab: open cases across every source. */
   const { data: supportQueueSummary } = useQuery<{ counts?: { open?: number } }>({
     queryKey: ["/api/admin/support/tickets", "counts"],
     queryFn: async () => {
@@ -3888,13 +3198,6 @@ export default function Admin() {
   });
   const supportOpenCount = supportQueueSummary?.counts?.open;
 
-  /*
-   * Badge count for the AI Support Centre tab: customers waiting to speak to a person.
-   *
-   * Polled from the nav rather than only inside the panel, because somebody waiting to talk to
-   * a human needs to be visible to an operator who is looking at a different tab. A queue you
-   * have to open to discover is a queue people wait in.
-   */
   const { data: handoffSummary } = useQuery<{ counts?: Record<string, number> }>({
     queryKey: ["/api/admin/support/handoffs", "counts"],
     queryFn: async () => {
@@ -3908,92 +3211,21 @@ export default function Admin() {
   const tabs: { key: AdminTab; label: string; icon: any; count?: number }[] = [
     { key: "overview", label: "Overview", icon: LayoutDashboard },
     { key: "users", label: "Users", icon: Users, count: stats?.totalUsers },
-    /*
-     * A separate desk, not a sub-view of Users.
-     *
-     * Restricting a customer and browsing customers are different jobs done with different
-     * intent, and they were the same screen. Keyed by account number because that is what a
-     * customer reads out on the phone.
-     */
-    /*
-     * Customer 360 — find a customer by any identifier (never a card number) and see the
-     * whole record: KYC, wallet, cards, transactions, cases, fraud and security. This is
-     * the read surface; Account Controls below is where a record is acted on.
-     */
     { key: "customer-360", label: "Customer 360", icon: User },
     { key: "customer-controls", label: "Account Controls", icon: SlidersHorizontal },
     ...(isSuperAdmin ? [{ key: "admin-members" as const, label: "Admin Members", icon: Crown, count: adminUsers.length }] : []),
     { key: "transactions", label: "Transactions", icon: ArrowLeftRight, count: stats?.totalTransactions },
-    /*
-     * Bill Reconciliation. Super-admin only, matching its route.
-     *
-     * This tab is the precondition for the bill reconcilers no longer auto-refunding an unconfirmed
-     * vend. That auto-refund was wrong, but it did leave no unresolved rows; without a screen, removing
-     * it would trade a silent wrong answer for a silent absence of one.
-     */
     ...(isSuperAdmin
       ? [{ key: "bill-reconciliation" as const, label: "Bill Reconciliation", icon: ScaleIcon, count: billReconCount || undefined }]
       : []),
     { key: "kyc", label: "KYC Review", icon: ShieldCheck, count: pendingKyc.length || undefined },
-    /*
-     * Its own tab, having previously been a section at the bottom of KYC Review.
-     *
-     * The old arrangement had a real argument behind it: approving a change to the name on a bank
-     * account is the same job as reading somebody's identity documents, done by the same reviewer
-     * under the same role, so one place for identity work seemed better than two queues to remember.
-     *
-     * That argument was falsified by use. A customer submitted a name change and reported it as
-     * missing from the admin panel. It was not missing - it was on a screen with no entry in the
-     * sidebar, no badge, and no reason for anyone to open it that day. A queue that is only reachable
-     * by knowing where it is buried is one nobody works, and the cost of being wrong here is a
-     * customer waiting indefinitely for a correction to their own name.
-     */
     ...(isSuperAdmin || isComplianceAdmin
       ? [{ key: "profile-changes" as const, label: "Personal Detail Requests", icon: UserCog, count: profileChangeCount || undefined }]
       : []),
-    /*
-     * Its own tab rather than a section of KYC Review.
-     *
-     * The two look similar — both read a document and decide — but they are different jobs with
-     * different consequences. KYC Review grants a tier against a published limit table; this
-     * grants ONE customer a ceiling nobody else has. Burying it under another queue's heading
-     * would make the larger of the two decisions the less visible one.
-     */
     { key: "limit-upgrades", label: "Limit Upgrade Requests", icon: TrendingUp, count: pendingLimitUpgrades.length || undefined },
     { key: "support", label: "Support Center", icon: HeadphonesIcon, count: supportOpenCount },
-    /*
-     * A separate tab from Support Center, on purpose. A case is a record somebody follows; a
-     * handoff is a live conversation waiting for a person. They were beginning to blur, and
-     * one queue holding both meant a complaint and a request to talk looked identical while
-     * needing completely different responses.
-     */
     { key: "support-ai", label: "AI Support Centre", icon: Bot, count: handoffWaitingCount },
     ...(isSuperAdmin ? [{ key: "controls" as const, label: "Kill Switches", icon: SlidersHorizontal }] : []),
-    /*
-     * ── THREE CARD SCREENS, NOT ONE ─────────────────────────────────────────────
-     *
-     * This was a single `cards` tab holding seven unrelated things: the stuck-withdrawal queue,
-     * inbound funding reconciliation, the per-customer support desk, balance-drift reconciliation,
-     * the FX rate, card pricing and declined transactions. Reported as everything being "stack
-     * inside there which does not make sense and may look uncomfortable for staff" — correctly. An
-     * agent answering a call about one charge had to scroll past two reconciliation tables and a
-     * rate editor to reach the only panel they wanted.
-     *
-     * They are split by JOB, because different people do them:
-     *   Card Support    — one customer, one charge. Support/card admins.
-     *   Card Operations — the queues where money is currently in neither place. Card admins.
-     *   Card Settings   — FX rate, pricing, declined-transaction diagnostics. Super admin only,
-     *                     matching the server gating on those routes.
-     *
-     * The label used to switch between "Card Settings" and "Card Support" depending on the role,
-     * which was a hint that one tab was doing two jobs.
-     *
-     * ── AND IT FIXES A REAL BUG ─────────────────────────────────────────────────
-     *
-     * The tab was offered to `isCardAdmin`, labelled "Card Support" — and its entire body was
-     * wrapped in `tab === "cards" && isSuperAdmin`. So a card admin clicked "Card Support" and got
-     * a blank page. The support desk was invisible to precisely the staff it was built for.
-     */
     ...(isSuperAdmin || isCardAdmin
       ? [
           { key: "cards-support" as const, label: "Card Support", icon: CreditCard },
@@ -4004,23 +3236,7 @@ export default function Admin() {
     { key: "banners", label: "Banners", icon: Megaphone },
     { key: "brands", label: "Brand Logos", icon: ImageIcon },
     { key: "notifications", label: "Notifications", icon: Bell },
-    /* Super-admin only, matching the server: every /api/admin/email-broadcasts route is
-       super-admin gated, so offering the tab to anyone else would render a screen whose every
-       request 404s. See the gating note on those routes. */
     ...(isSuperAdmin ? [{ key: "email-broadcast" as const, label: "Email Broadcast", icon: Mail }] : []),
-    /*
-     * ── The Email module ──────────────────────────────────────────────────────
-     *
-     * Gated to match the SERVER, tab by tab, because a nav item visible to a role the API refuses
-     * renders a screen whose every request 404s — which reads as a broken console rather than as a
-     * permission boundary.
-     *
-     *   Compose / Campaigns / Audiences / Subscribers → email.campaigns.send / .read,
-     *     held only by super_admin, so these are super-admin only here.
-     *   Inbound Log → email.inbound.read, which SUPPORT also holds. So a support admin sees that one
-     *     screen and none of the others, which is the separation the permissions express: reading what
-     *     a customer sent must not imply the ability to mail the entire user base.
-     */
     ...(isSuperAdmin
       ? [
           { key: "bill-catalogue" as const, label: "Bill catalogue", icon: Layers },
@@ -4035,41 +3251,21 @@ export default function Admin() {
       : []),
     { key: "audit", label: "Audit Log", icon: ClipboardList },
     { key: "revenue", label: "Revenue", icon: BarChart3 },
-    /* Bill margins. Was buried inside "Brand Logos" under System, which is why it
-       was reported as missing — see components/admin/BillerPricingPanel.tsx. */
     { key: "biller-pricing", label: "Biller Pricing", icon: Percent },
     ...(isSuperAdmin
       ? [{
           key: "security" as const,
           label: "Security",
           icon: ShieldCheck,
-          // Unacknowledged high/critical only. See the summary endpoint for why `low` is
-          // excluded: a badge that is permanently on is a badge nobody reads.
           count: securitySummary?.needsAttention || undefined,
         }]
       : []),
     ...(isSuperAdmin ? [{ key: "audit-log" as const, label: "Audit Trail", icon: Clock }] : []),
-    // Super-admin only: the gender probe talks to the provider and the credential
-    // generator produces a secret. Neither belongs on a general admin's screen.
     ...(isSuperAdmin ? [{ key: "psb-integration" as const, label: "9PSB Integration", icon: Link2 }] : []),
-    /*
-     * Visible to every admin, not only to those who can approve. The person who
-     * raised a draft needs to see that it is still waiting, or they will assume the
-     * console is broken and try again.
-     */
     { key: "approvals", label: "Approvals", icon: ShieldCheck, count: openApprovalCount || undefined },
     ...(isSuperAdmin ? [{ key: "pricing" as const, label: "Pricing & Referrals", icon: DollarSign }] : []),
-    // Referral payouts move real money, so the queue is visible to any admin but
-    // the Approve/Reject actions are finance-admin-gated on the server.
     { key: "referrals", label: "Referrals", icon: Gift, count: referralSummary?.counts?.earned || undefined },
     ...(isSuperAdmin || isComplianceAdmin ? [{ key: "compliance" as const, label: "Compliance", icon: ShieldAlert }] : []),
-    /*
-     * The fraud queue, with the outstanding count on the tab.
-     *
-     * The badge is the point: the engine can BLOCK a payment, and until this existed there
-     * was no screen on which that appeared. An operator has to be able to see that somebody
-     * is waiting without going looking for it.
-     */
     ...(isSuperAdmin || isComplianceAdmin
       ? [{ key: "fraud" as const, label: "Fraud", icon: ShieldAlert, count: fraudSummary?.totals?.awaitingReview }]
       : []),
@@ -4081,19 +3277,6 @@ export default function Admin() {
     ...(isSuperAdmin ? [{ key: "str-report" as const, label: "STR Reports", icon: AlertOctagon }] : []),
   ];
 
-  // Grouped navigation for sidebar display
-  /*
-   * Resolve the typed account number to a customer, then let the existing detail query do
-   * the rest.
-   *
-   * Two steps rather than one endpoint returning everything: `/customers/by-account` gives
-   * back only an id, and `/users/:id/details` is the already-audited read that every other
-   * part of this console uses. A second endpoint returning its own copy of a customer would
-   * be a second place for the masking rules to be got wrong.
-   *
-   * `retry: false` because the two failures here are "not ten digits" and "no such
-   * account", and retrying either just delays telling the agent.
-   */
   const lookupQuery = useQuery<{ userId: string }>({
     queryKey: ["/api/admin/customers/by-account", lookupSubmitted],
     queryFn: async () => {
@@ -4109,12 +3292,6 @@ export default function Admin() {
     retry: false,
   });
 
-  /*
-   * Point the shared detail query at whoever was resolved.
-   *
-   * Written into `selectedUserId` rather than held separately so the desk and the directory
-   * drive the SAME record — which is what makes one set of controls correct for both.
-   */
   const resolvedLookupUserId = lookupQuery.data?.userId;
   useEffect(() => {
     if (resolvedLookupUserId) setSelectedUserId(resolvedLookupUserId);
@@ -4123,30 +3300,15 @@ export default function Admin() {
   const submitLookup = () => {
     const digits = lookupAccount.replace(/\D/g, "");
     if (digits.length !== 10) return;
-    // Clear any previously opened customer first, so a failed lookup cannot leave the
-    // previous customer's controls on screen under a new account number.
     setSelectedUserId(null);
     setLookupSubmitted(digits);
   };
 
-  /*
-   * The customer record. One renderer, two places it is reached from.
-   *
-   * `withControls` is the whole point: the Users directory shows the record, the Account
-   * Controls desk shows the record AND the actions. Rendering the record twice — once per
-   * tab — would mean two copies of the masking, the reveal step-up and the super-admin
-   * guards, and the copy that forgot one would be the bug.
-   */
   const renderCustomerDetail = (withControls: boolean) => {
-    /*
-     * Guarded here rather than at each call site. Both callers already check, but this
-     * function reads `userDetail.user` about forty times and a null slipping through would
-     * blank the whole console rather than the one card.
-     */
     if (!userDetail) return null;
     return (
                     <div className={withControls ? "space-y-4" : "grid grid-cols-1 lg:grid-cols-3 gap-4"}>
-                      {/* User profile card */}
+                      {}
                       <div className="bg-card border border-border/60 rounded-2xl p-6 space-y-4 shadow-e1">
                         <div className="text-center">
                           {userDetail.user?.profileImageUrl ? (
@@ -4158,12 +3320,7 @@ export default function Admin() {
                           )}
                           <p className="font-bold">{userDetail.user?.firstName} {userDetail.user?.lastName}</p>
                           <p className="text-xs text-muted-foreground">{userDetail.user?.email}</p>
-                          {/*
-                            The phone arrives already masked from the server — this is not a
-                            client-side mask, which would be theatre. Revealing it is an
-                            explicit action that re-checks this admin's own password and is
-                            recorded as an unmask event against the customer's record.
-                          */}
+                          {}
                           {(userDetail.user as any)?.phone && (
                             <p className="text-xs text-muted-foreground" data-testid="text-customer-phone">
                               {revealedContact?.userId === selectedUserId && revealedContact.phone
@@ -4187,16 +3344,7 @@ export default function Admin() {
                           )}
                         </div>
 
-                        {/*
-                          Reveal masked contact details — mounted here, beside its trigger, so it
-                          works from every place this record renders (Users, Customer 360 and the
-                          Account Controls desk). It previously lived only in the Users tab body, so
-                          the button did nothing on the other two screens.
-
-                          A step-up, not a mere confirmation: the phone and account number are masked
-                          by the SERVER on every admin read, and this asks for the administrator's own
-                          password because the session is the thing most likely to be lying.
-                        */}
+                        {}
                         <AlertDialog open={showRevealDialog} onOpenChange={(open) => { if (!open) { setShowRevealDialog(false); setRevealPassword(""); } }}>
                           <AlertDialogContent>
                             <AlertDialogHeader>
@@ -4239,7 +3387,7 @@ export default function Admin() {
                           </AlertDialogContent>
                         </AlertDialog>
 
-                        {/* The shared confirm gate for this desk's direct actions. */}
+                        {}
                         <ConfirmDialog
                           open={deskConfirm !== null}
                           onOpenChange={(open) => { if (!open) setDeskConfirm(null); }}
@@ -4250,7 +3398,7 @@ export default function Admin() {
                           onConfirm={() => { deskConfirm?.run(); setDeskConfirm(null); }}
                         />
 
-                        {/* Control-desk tab bar — one class of action per surface. */}
+                        {}
                         {withControls && (
                           <div className="border-t border-border/50 pt-3">
                             <div className="flex flex-wrap gap-1" role="tablist" aria-label="Customer record sections">
@@ -4275,21 +3423,10 @@ export default function Admin() {
                           </div>
                         )}
 
-                        {/*
-                          Everything that CHANGES the customer lives behind `withControls`.
-
-                          The Users tab is a directory — somewhere to find a customer and read their
-                          record. It is not somewhere to restrict one. Mixing the two meant the most
-                          destructive controls in the console sat one click from a browse, on the screen
-                          an admin opens most often and with the least intent.
-
-                          So the same record renders in both places and only the Account Controls desk
-                          renders the actions. One implementation, because two would drift and the
-                          laxer one would win.
-                        */}
+                        {}
                         {withControls && (
                           <>
-                          {/* Name edit permission — admin grants user the ability to update their own name */}
+                          {}
                           {custTab === "profile-kyc" && userDetail.user?.id !== SUPER_ADMIN_ID && (
                             <div className="border-t border-border/50 pt-4">
                               <p className="text-xs font-bold text-muted-foreground uppercase tracking-wide mb-2">Name Edit Permission</p>
@@ -4343,21 +3480,7 @@ export default function Admin() {
                                 <p className="text-2xl font-bold" data-testid="admin-wallet-balance">{nairaExact(userDetail.wallet.balance)}</p>
                               </div>
                               <div className="space-y-2">
-                                {/*
-                                  The shared amount field — see components/CurrencyInput.tsx.
-
-                                  The highest-consequence amount input in the product: it credits
-                                  or debits a real customer's wallet, and it sat directly beneath
-                                  that customer's balance rendered WITH separators while the field
-                                  itself could not show them, because `type="number"` blanks any
-                                  value containing a comma. An operator reading "₦1,250,000.00"
-                                  above and typing `125000` below had nothing in the field to help
-                                  them notice the missing zero.
-
-                                  The words preview matters more here than anywhere: it is the only
-                                  thing on the panel that states the amount in a form a wrong digit
-                                  cannot hide in.
-                                */}
+                                {}
                                 <CurrencyInput
                                   placeholder="Enter amount"
                                   value={balanceAmount}
@@ -4382,12 +3505,7 @@ export default function Admin() {
                                     <option value="Reversal Settlement">Reversal Settlement</option>
                                   </select>
                                 )}
-                                {/*
-                                  Narrative is mandatory, not a fallback. A manual credit or debit
-                                  is the one wallet movement with no upstream transaction to explain
-                                  it, so the reason an operator types here is the entire audit trail.
-                                  Gated at 3+ chars and surfaced again in the confirm step.
-                                */}
+                                {}
                                 <Input placeholder="Narrative / audit reason (required)" value={balanceNote} onChange={(e) => setBalanceNote(e.target.value)} className="text-sm" data-testid="admin-balance-note" />
                                 <Button onClick={handleBalanceSubmit} disabled={!(balanceAmount && parseFloat(balanceAmount) > 0) || balanceNote.trim().length < 3 || balanceMutation.isPending} className="w-full" data-testid="admin-balance-submit">{balanceMutation.isPending ? "Updating..." : `${balanceMode === "credit" ? "Credit" : "Debit"} Wallet`}</Button>
                                 {balanceNote.trim().length < 3 && (balanceAmount && parseFloat(balanceAmount) > 0) ? (
@@ -4397,15 +3515,7 @@ export default function Admin() {
                             </div>
                           )}
 
-                          {/*
-                            Balance Confirmation Dialog.
-
-                            The second step states the arithmetic the operator is about to commit:
-                            the balance it starts from, the signed adjustment, and the balance it
-                            lands on — each in full kobo precision so a mistyped figure shows up as
-                            an implausible result rather than hiding behind an abbreviation. The
-                            narrative captured in the form is echoed back as the audit reason.
-                          */}
+                          {}
                           <AlertDialog open={showBalanceConfirm} onOpenChange={setShowBalanceConfirm}>
                             <AlertDialogContent>
                               <AlertDialogHeader>
@@ -4473,11 +3583,7 @@ export default function Admin() {
                                 })} disabled={suspendMutation.isPending} data-testid="admin-unsuspend-btn"><Undo2 className="w-3.5 h-3.5 mr-1" /> {suspendMutation.isPending ? "Reinstating..." : "Reinstate"}</Button>
                               )}
 
-                              {/*
-                                Post No Debit — the proportionate control next to the blunt one.
-                                Money in, no money out: wallet debits refused, cards frozen,
-                                inbound deposits held in escrow instead of bounced.
-                              */}
+                              {}
                               <div className="mt-4 pt-4 border-t border-border/50 space-y-2">
                                 {!userDetail.user?.pndRestrictedAt ? (
                                   <>
@@ -4552,10 +3658,7 @@ export default function Admin() {
                                       <Undo2 className="w-3.5 h-3.5 mr-1" />
                                       {pndMutation.isPending ? "Lifting..." : "Lift Post No Debit"}
                                     </Button>
-                                    {/*
-                                      Stated up front rather than discovered on click. Lifting needs a
-                                      second approver; applying does not, because applying protects.
-                                    */}
+                                    {}
                                     <p className="text-caption text-muted-foreground">
                                       Lifting requires approval from a second compliance admin.
                                     </p>
@@ -4565,7 +3668,7 @@ export default function Admin() {
                             </div>
                           )}
 
-                          {/* Suspend Confirmation Dialog */}
+                          {}
                           <AlertDialog open={showSuspendConfirm} onOpenChange={setShowSuspendConfirm}>
                             <AlertDialogContent>
                               <AlertDialogHeader>
@@ -4589,7 +3692,7 @@ export default function Admin() {
                             </AlertDialogContent>
                           </AlertDialog>
 
-                          {/* PIN Management — always visible for non-super-admin users */}
+                          {}
                           {custTab === "security" && userDetail.user?.id !== SUPER_ADMIN_ID && (
                             <div className="border-t border-border/50 pt-4 space-y-2">
                               <p className="text-xs font-bold text-muted-foreground uppercase tracking-wide">PIN Management</p>
@@ -4610,7 +3713,7 @@ export default function Admin() {
                             </div>
                           )}
 
-                          {/* Security Locks — PIN lockout and login block */}
+                          {}
                           {custTab === "security" && userDetail.user?.id !== SUPER_ADMIN_ID && (userDetail.user?.isManuallyLocked || (userDetail.user?.accountLockedUntil && new Date(userDetail.user.accountLockedUntil) > new Date()) || userDetail.user?.isLoginBlocked) && (
                             <div className="border-t border-border/50 pt-4 space-y-2">
                               <p className="text-xs font-bold text-muted-foreground uppercase tracking-wide">Security Locks</p>
@@ -4637,7 +3740,7 @@ export default function Admin() {
                             </div>
                           )}
 
-                          {/* CBN Device Binding Override */}
+                          {}
                           {custTab === "security" && userDetail.user?.id !== SUPER_ADMIN_ID && (userDetail.user?.boundDeviceId || userDetail.user?.accountState === "PENDING_REACTIVATION") && (
                             <div className="border-t border-border/50 pt-4 space-y-2">
                               <p className="text-xs font-bold text-muted-foreground uppercase tracking-wide">Device Binding (CBN)</p>
@@ -4675,8 +3778,7 @@ export default function Admin() {
                             </div>
                           )}
 
-                          {/* Card Access — freeze/unfreeze all of the customer's cards via the
-                              enforced issuer-confirmed lifecycle, not a decorative flag. */}
+                          {}
                           {custTab === "security" && userDetail.user?.id !== SUPER_ADMIN_ID && (
                             <div className="border-t border-border/50 pt-4 space-y-2">
                               <p className="text-xs font-bold text-muted-foreground uppercase tracking-wide">Card Access</p>
@@ -4743,7 +3845,7 @@ export default function Admin() {
                             </div>
                           )}
 
-                          {/* KYC Tier Override */}
+                          {}
                           {custTab === "profile-kyc" && (
                           <div className="border-t border-border/50 pt-4 space-y-2">
                             <p className="text-xs font-bold text-muted-foreground uppercase tracking-wide">KYC Tier Override</p>
@@ -4773,7 +3875,7 @@ export default function Admin() {
                           </div>
                           )}
 
-                          {/* RBAC Role Assignments — super-admin only */}
+                          {}
                           {custTab === "features" && isSuperAdmin && userDetail.user?.id !== SUPER_ADMIN_ID && userDetail.user?.isAdmin && (
                             <div className="border-t border-border/50 pt-4">
                               <h4 className="text-sm font-bold mb-3">Role Permissions (RBAC)</h4>
@@ -4811,7 +3913,7 @@ export default function Admin() {
                             </div>
                           )}
 
-                          {/* Access Control Section */}
+                          {}
                           {custTab === "features" && userDetail.user?.id !== SUPER_ADMIN_ID && (
                             <div className="border-t border-border/50 pt-4">
                               <h4 className="text-sm font-bold mb-3">Access Control</h4>
@@ -4854,10 +3956,7 @@ export default function Admin() {
                           )}
                           </>
                         )}
-                        {/*
-                          The way through to the actions, rather than a dead end. An agent who has found
-                          the right customer here should not have to re-find them by account number.
-                        */}
+                        {}
                         {!withControls && userDetail.user?.id !== SUPER_ADMIN_ID && (
                           <div className="border-t border-border/50 pt-4 space-y-2">
                             <p className="text-xs font-bold text-muted-foreground uppercase tracking-wide">Manage this customer</p>
@@ -4877,8 +3976,7 @@ export default function Admin() {
                         )}
                       </div>
 
-                      {/* Transactions — always beside the read-only record; on the control desk it
-                          is the ledger under the Financial Operations tab. */}
+                      {}
                       {(!withControls || custTab === "financial") && (
                       <div className="lg:col-span-2 bg-card border border-border/60 rounded-2xl p-6">
                         <h3 className="font-bold mb-4">Transaction Ledger ({userDetail.transactions?.length || 0})</h3>
@@ -4916,40 +4014,16 @@ export default function Admin() {
   };
 
   const navGroups: { label: string; items: typeof tabs }[] = [
-    /*
-     * The sidebar is organised around the operational workflow of a banking ops desk, not
-     * around which table a screen happens to read. A staff member starts from a customer, a
-     * transaction, a case, a card or a reference and moves to the related records, so the
-     * groups are named for those jobs.
-     *
-     * Every declared tab must appear in exactly one group — admin-tabs-are-reachable.test.ts
-     * fails if a tab is declared but named by no group (which is how a screen ends up reachable
-     * only by restoring a URL). Empty groups are dropped by the filter below, so role-gated tabs
-     * that are absent for this admin simply collapse their heading.
-     */
     { label: "Dashboard", items: tabs.filter(t => t.key === "overview") },
-    // Customers — find a customer, work their record, and the customer-lifecycle queues.
     { label: "Customers", items: tabs.filter(t => ["customer-360", "customer-controls", "users", "kyc", "profile-changes", "limit-upgrades"].includes(t.key)) },
     { label: "Transactions", items: tabs.filter(t => ["transactions"].includes(t.key)) },
-    // Cases & Disputes — reported transactions and the live-handoff queue, kept distinct from chat.
     { label: "Cases & Disputes", items: tabs.filter(t => ["support", "support-ai"].includes(t.key)) },
-    // Fraud & Security — the dedicated investigation and monitoring surfaces.
     { label: "Fraud & Security", items: tabs.filter(t => ["fraud", "risk", "security", "compliance", "tx-monitor", "doc-vault", "str-report"].includes(t.key)) },
-    // Cards — the support desk, the operational queues, and the configuration, in that order:
-    // most-used first, and the one that changes pricing last.
     { label: "Cards", items: tabs.filter(t => ["cards-support", "cards-ops", "cards-settings"].includes(t.key)) },
-    // Refunds & Approvals — the money-correction dual-control workflow (refunds, reversals,
-    // balance adjustments, restrictions) all land here for a second pair of eyes.
     { label: "Refunds & Approvals", items: tabs.filter(t => ["approvals"].includes(t.key)) },
-    // Providers & Reconciliation — partner-bank/provider integration and vend reconciliation.
     { label: "Providers & Reconciliation", items: tabs.filter(t => ["bill-reconciliation", "psb-integration", "biller-pricing"].includes(t.key)) },
     { label: "Finance", items: tabs.filter(t => ["revenue", "pricing", "referrals"].includes(t.key)) },
-    /*
-     * EMAIL is its own group: the five screens are one workflow — compose, watch it go out, check
-     * who it reached, manage consent, read what came back.
-     */
     { label: "Email", items: tabs.filter(t => ["email-compose", "email-campaigns", "email-audiences", "email-subscribers", "email-inbound", "email-broadcast"].includes(t.key)) },
-    // Audit — the immutable trails, given their own heading rather than buried under System.
     { label: "Audit", items: tabs.filter(t => ["audit", "audit-log"].includes(t.key)) },
     { label: "Staff & System", items: tabs.filter(t => ["admin-members", "controls", "banners", "brands", "notifications", "bill-catalogue"].includes(t.key)) },
   ].filter(g => g.items.length > 0);
@@ -4961,7 +4035,6 @@ export default function Admin() {
     !search || t.type?.toLowerCase().includes(filterText) || t.note?.toLowerCase().includes(filterText)
   );
 
-  // ── Session guard — placed here so ALL hooks above are always called first ──
   if (adminSessionState === "checking" || authLoading) {
     return (
       <div className="flex items-center justify-center min-h-screen bg-[#0a0a12]">
@@ -4979,24 +4052,18 @@ export default function Admin() {
   }
 
   return (
-    /*
-     * `admin-theme` re-declares the brand tokens as indigo/slate (see index.css).
-     * The customer app is Pulse Coral; the admin console deliberately is not, so
-     * staff can never mistake an internal screen for a customer one. Scoping it
-     * at the root means every admin screen inherits it with no per-screen work.
-     */
     <div className="admin-theme min-h-screen bg-sidebar">
     <div className="flex min-h-screen">
-      {/* Mobile sidebar overlay */}
+      {}
       {mobileSidebarOpen && (
         <div className="fixed inset-0 z-40 lg:hidden" onClick={() => setMobileSidebarOpen(false)}>
           <div className="absolute inset-0 bg-black/60 backdrop-blur-sm" />
         </div>
       )}
 
-      {/* Sidebar — permanent on desktop, slide-over on mobile */}
+      {}
       <aside className={`fixed inset-y-0 left-0 z-50 lg:static lg:z-auto flex flex-col w-[260px] shrink-0 border-r border-sidebar-border bg-sidebar transform transition-transform duration-200 ease-in-out ${mobileSidebarOpen ? "translate-x-0" : "-translate-x-full lg:translate-x-0"}`}>
-        {/* Logo area */}
+        {}
         <div className="px-5 py-5 border-b border-sidebar-border">
           <div className="flex items-center gap-3">
             <div className="w-9 h-9 rounded-xl bg-sidebar-primary flex items-center justify-center shadow-sm shrink-0">
@@ -5006,7 +4073,7 @@ export default function Admin() {
               <p className="text-sm font-bold text-sidebar-foreground">PulsePay</p>
               <p className="text-micro font-bold text-sidebar-primary uppercase tracking-[0.12em]">Admin Console</p>
             </div>
-            {/* Mobile close button */}
+            {}
             <button onClick={() => setMobileSidebarOpen(false)} className="lg:hidden ml-auto p-1.5 rounded-lg text-sidebar-foreground/60 hover:text-sidebar-foreground hover:bg-sidebar-accent transition-colors">
               <X className="w-4 h-4" />
             </button>
@@ -5017,7 +4084,7 @@ export default function Admin() {
           </div>
         </div>
 
-        {/* Grouped Nav */}
+        {}
         <nav className="flex-1 flex flex-col gap-1 px-3 py-3 overflow-y-auto scrollbar-hide">
           {navGroups.map((group) => (
             <div key={group.label} className="mb-1">
@@ -5046,7 +4113,7 @@ export default function Admin() {
           ))}
         </nav>
 
-        {/* Bottom user/actions */}
+        {}
         <div className="border-t border-sidebar-border px-3 py-3 space-y-1">
           <button
             onClick={() => logout()}
@@ -5054,8 +4121,7 @@ export default function Admin() {
           >
             <LogOut className="w-4 h-4" /> Sign out
           </button>
-          {/* Tapping your identity opens your Profile / Account page — standard placement, away from
-              the customer screens. */}
+          {}
           <button
             type="button"
             onClick={() => { navigateToTab("profile"); setMobileSidebarOpen(false); }}
@@ -5072,19 +4138,12 @@ export default function Admin() {
             <div className="flex-1 min-w-0">
               <div className="flex items-center gap-1">
                 <p className="text-xs font-bold text-sidebar-foreground truncate">
-                  {/*
-                    The STAFFING name in preference to the profile first name.
-
-                    `user.firstName` is the customer-facing profile name and the operator can edit it;
-                    the staffing name is the one an audit line resolves to. Showing the staffing name
-                    here means the console names the officer the same way the trail does — otherwise
-                    somebody comparing a log entry to the console sees two different people.
-                  */}
+                  {}
                   {staffIdentity.fullName || user?.firstName || "Admin"}
                 </p>
                 {isSuperAdmin && <Crown className="w-3 h-3 text-warning shrink-0" />}
               </div>
-              {/* The staff ID above the email: it is the identifier that matters here. */}
+              {}
               {staffIdentity.staffId && (
                 <p
                   className="text-micro font-mono text-sidebar-foreground/70 truncate"
@@ -5096,20 +4155,19 @@ export default function Admin() {
                     : ""}
                 </p>
               )}
-              {/* The STAFF account's corporate email — not a customer profile email, which could be
-                  a stale consumer session on the shared API domain. */}
+              {}
               <p className="text-micro text-sidebar-foreground/50 truncate">{staffIdentity.email || user?.email}</p>
             </div>
           </button>
         </div>
       </aside>
 
-      {/* Main content */}
+      {}
       <main className="flex-1 min-w-0 flex flex-col bg-admin-content text-admin-content-foreground">
-        {/* Top header bar */}
+        {}
         <div className="flex items-center justify-between px-4 lg:px-6 py-3.5 border-b border-admin-header-border bg-admin-header/95 backdrop-blur-sm shrink-0">
           <div className="flex items-center gap-3">
-            {/* Mobile hamburger */}
+            {}
             <button
               onClick={() => setMobileSidebarOpen(true)}
               className="lg:hidden p-2 -ml-2 rounded-lg text-muted-foreground hover:bg-muted hover:text-foreground transition-colors"
@@ -5123,20 +4181,7 @@ export default function Admin() {
             </div>
           </div>
           <div className="flex items-center gap-2.5">
-            {/*
-              ── The acting officer's identity ──────────────────────────────────
-              Name and staff ID, in the top bar, on every screen of the console.
-
-              It is here rather than only in the sidebar because of what it is for: every action taken
-              in this console is written to the audit trail under this staff ID, and the person taking
-              the action should be able to see which identity they are acting as without navigating
-              anywhere. That matters most in the case it is designed for — a shared workstation, or an
-              operator who has two accounts — where acting as the wrong identity is silent and
-              permanent in an append-only table.
-
-              Renders nothing at all when there is no staffing record, rather than a dash. A missing
-              badge is a gap somebody notices and completes; a placeholder is furniture.
-            */}
+            {}
             {staffIdentity.staffId && (
               <div
                 className="hidden md:flex flex-col items-end leading-tight px-2.5 py-1 rounded-lg bg-muted/60 border border-border/60"
@@ -5174,25 +4219,17 @@ export default function Admin() {
           </div>
         </div>
 
-        {/* Scrollable content area */}
+        {}
         <div className="flex-1 overflow-y-auto p-4 lg:p-6 space-y-5 bg-admin-content">
 
-        {/* Tab content */}
+        {}
         {tab === "profile" && (
           <div className="space-y-4 max-w-2xl">
-              {/* ── Your passkeys ──
-                  On the staff Profile page, and for every admin rather than only super-admins,
-                  because every admin has to enrol before passkey enforcement can be switched on.
-                  The Profile page is opened from the identity card and is not role-gated, so a
-                  screen only super-admins can reach would make enrolment impossible. */}
-              {/*
-                Your own staff record, beside your sign-in keys and for the same reason: every admin needs
-                it, so it cannot live on a tab only super admins can reach. Read-only, with one action —
-                ask for a name correction. See MyStaffProfile.
-              */}
+              {}
+              {}
               <MyStaffProfile active={tab === "profile"} />
   
-              {/* ── Security ── change password, sign-in keys (2FA). Every staff member can reach it. */}
+              {}
               <h2 className="text-xs font-bold uppercase tracking-wide text-muted-foreground pt-2">Security</h2>
               <StaffPasswordCard />
   
@@ -5261,7 +4298,7 @@ export default function Admin() {
 
         {tab === "overview" && (
           <div className="space-y-4">
-            {/* Stats grid */}
+            {}
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
               {statsLoading ? (
                 <>
@@ -5277,7 +4314,7 @@ export default function Admin() {
               )}
             </div>
 
-            {/* Quick stats */}
+            {}
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
               <div className="bg-card border border-border/60 rounded-2xl p-6 shadow-e1">
                 <h3 className="font-bold flex items-center gap-2 mb-4"><Users className="w-4 h-4" /> Recent Users</h3>
@@ -5354,10 +4391,7 @@ export default function Admin() {
               </Button>
             </div>
 
-            {/*
-              The reveal step-up dialog is mounted inside `renderCustomerDetail`, beside its
-              trigger, so it works from every screen that shows the record — not only here.
-            */}
+            {}
 
             {selectedUserId ? (
               <div className="space-y-4">
@@ -5400,13 +4434,7 @@ export default function Admin() {
           </div>
         )}
 
-        {/*
-          ── Account Controls ──────────────────────────────────────────────────
-          The desk. An agent has a customer on the phone reading out their account number;
-          this is where that number becomes a record they can act on. Deliberately the only
-          place in the console where a customer can be restricted, credited, suspended or
-          unlocked — see `renderCustomerDetail` for why that is one implementation.
-        */}
+        {}
         {tab === "customer-controls" && (
           <div className="space-y-4">
             <div className="bg-card border border-border/60 rounded-2xl p-6 shadow-e1">
@@ -5428,11 +4456,6 @@ export default function Admin() {
                   <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
                   <Input
                     value={lookupAccount}
-                    /*
-                     * Digits only, capped at ten. A pasted "0123 456 789" or an account number
-                     * copied out of an email with a stray space should just work — an agent
-                     * retyping a number they already have is how the wrong one gets typed.
-                     */
                     onChange={(e) => setLookupAccount(e.target.value.replace(/\D/g, "").slice(0, 10))}
                     onKeyDown={(e) => { if (e.key === "Enter") submitLookup(); }}
                     placeholder="10-digit account number"
@@ -5451,7 +4474,7 @@ export default function Admin() {
                 </Button>
               </div>
 
-              {/* Progress against the ten digits, so "Open record" being disabled is explained. */}
+              {}
               {lookupAccount.length > 0 && lookupAccount.length < 10 && (
                 <p className="text-xs text-muted-foreground mt-2">
                   {10 - lookupAccount.length} more digit{10 - lookupAccount.length === 1 ? "" : "s"} needed.
@@ -5496,12 +4519,7 @@ export default function Admin() {
           </div>
         )}
 
-        {/*
-          ── Fraud ─────────────────────────────────────────────────────────────
-          The operator side of fraud/engine.ts, which scores every payment and can refuse one
-          outright. All three endpoints existed and were correct; nothing called them, so a
-          customer could be declined for suspected fraud and no screen showed it.
-        */}
+        {}
         {tab === "fraud" && (isSuperAdmin || isComplianceAdmin) && (
           <FraudQueue active={tab === "fraud"} />
         )}
@@ -5510,11 +4528,7 @@ export default function Admin() {
           <RiskPanel active={tab === "risk"} />
         )}
 
-        {/*
-          The trace replaces the transactions list rather than sitting above it. An investigator
-          reading a trace is doing one thing, and a 6,000-row list underneath it is 6,000 chances
-          to lose their place.
-        */}
+        {}
         {tab === "transactions" && traceTxId !== null && (
           <TransactionTrace
             txId={traceTxId}
@@ -5627,11 +4641,7 @@ export default function Admin() {
                         <p className={`text-sm font-bold ${isIncoming ? "text-success" : ""}`}>{isIncoming ? "+" : "−"}₦{Number(tx.amount).toLocaleString()}</p>
                         <StatusBadge status={tx.status} />
                       </div>
-                      {/*
-                        On every row, not only the failed ones. "It says completed but the money
-                        never arrived" is the commonest dispute there is, and a trace button that
-                        only appears on rows already known to be wrong cannot answer it.
-                      */}
+                      {}
                       <Button size="sm" variant="ghost" className="text-xs shrink-0 gap-1"
                         onClick={() => navigateToTrace(Number(tx.id))}
                         data-testid={`btn-trace-tx-${tx.id}`}>
@@ -5645,14 +4655,7 @@ export default function Admin() {
           </div>
         )}
 
-        {/*
-          One Support Center. This replaced four panels that lived here: the
-          Support tab (public web-form messages plus a live-chat sub-tab), the
-          Live Chat tab, Landing Emails (read-only, answered by mailto) and
-          Disputes. Each had its own queue, its own status words and no view of
-          the others, so a complaint and the conversation about it could not be
-          read together.
-        */}
+        {}
         {tab === "customer-360" && (
           <CustomerProfile onOpenCase={() => navigateToTab("support")} onOpenTrace={navigateToTrace} />
         )}
@@ -5661,54 +4664,21 @@ export default function Admin() {
         {tab === "admin-members" && (
           isSuperAdmin ? (
             <div className="space-y-4">
-              {/*
-                The signed-in officer's own staff identity — read-only, sourced from /api/staff/me.
-                This replaced an editable profile card wired to the OIDC user (empty on this
-                deployment, so it rendered "?"/"—"/blank/"Admin") whose Save hit PATCH
-                /api/auth/profile — a route that answers STAFF_NAME_LOCKED for any admin. A name is
-                an assignment the organisation makes; a super admin edits it on the staff roll below.
-              */}
+              {}
               <MyStaffProfile active={tab === "admin-members"} />
 
-              {/*
-                ── The staffing roll ─────────────────────────────────────────────
-                Above the privilege list on purpose. This is the record every audit line resolves to,
-                and the list below it is about who currently HOLDS admin rights — related, and not the
-                same question. The roll is also where the records the migration backfilled get their
-                department set, which nothing else can do.
-              */}
-              {/*
-                ── SUPER ADMIN ONLY, IN THE UI AS WELL AS ON THE SERVER ───────────
-                Every route behind this panel — GET /api/admin/staff and both PATCHes — is already
-                `isSuperAdminMiddleware`, so a non-super-admin could never actually change a
-                department. But the panel was rendered for every admin, which meant an ordinary
-                admin saw their own record with an "Edit" button and a department picker that
-                403s on save.
-
-                That is worse than it sounds. A control that looks available and always fails
-                teaches an operator that the console is broken, and it advertises an action the
-                organisation has decided is not theirs to take. A department is a staffing fact
-                issued BY the organisation — somebody putting themselves in "EXECUTIVE" is not a
-                control — so the affordance should not be there at all.
-
-                Gated in the UI as well as the API, deliberately. The server check is the one that
-                enforces it; this one is what stops the console making a promise it will not keep.
-              */}
+              {}
+              {}
               {isSuperAdmin && (
                 <div className="bg-card border border-border/60 rounded-2xl p-5 shadow-e1">
                   <TabErrorBoundary label="Admin staff records">
-                    {/*
-                      The staff roll IS the management surface now: it lists staff accounts and lets a
-                      super admin edit the name/department, change roles, and suspend/restore console
-                      access — all on /api/staff/accounts. A name correction is an inline edit here, so
-                      the old name-change request queue is gone.
-                    */}
+                    {}
                     <AdminStaffRoll active={tab === "admin-members"} />
                   </TabErrorBoundary>
                 </div>
               )}
 
-              {/* ── Invite New Admin ── */}
+              {}
               <div className="bg-card border border-border/60 rounded-2xl overflow-hidden">
                 <div className="p-5 border-b border-border/50">
                   <h2 className="font-bold text-base">Invite New Admin</h2>
@@ -5728,11 +4698,7 @@ export default function Admin() {
                         data-testid="input-invite-email"
                       />
                     </div>
-                    {/*
-                      The staffing name the audit trail will resolve to. Not the same thing as the
-                      profile name the invitee types when they accept — that is theirs to change, and
-                      this is not.
-                    */}
+                    {}
                     <input
                       type="text"
                       required
@@ -5742,11 +4708,7 @@ export default function Admin() {
                       className="flex-1 px-3 py-2.5 rounded-xl border border-border bg-background text-sm focus:outline-none focus:ring-2 focus:ring-primary/30"
                       data-testid="input-invite-full-name"
                     />
-                    {/*
-                      A closed list, matching ASSIGNABLE_DEPARTMENTS on the server. Free text produces
-                      "Compliance", "compliance" and "Comp." in one column inside a month, and a
-                      compliance export grouped by department then under-reports all of them.
-                    */}
+                    {}
                     <select
                       required
                       value={inviteDepartment}
@@ -5792,7 +4754,7 @@ export default function Admin() {
                   {inviteError && <p className="text-xs text-destructive font-medium flex items-center gap-1.5"><AlertCircle className="w-3.5 h-3.5" />{inviteError}</p>}
                 </div>
 
-                {/* Pending invitations list */}
+                {}
                 {adminInvitesList.filter(i => !i.acceptedAt && new Date(i.expiresAt) > new Date()).length > 0 && (
                   <div className="border-t border-border/50">
                     <div className="px-5 py-3 border-b border-border/30">
@@ -5827,7 +4789,7 @@ export default function Admin() {
             </div>
           ) : (
             <div className="space-y-4">
-              {/* Your own staff identity, read-only (see MyStaffProfile). */}
+              {}
               <MyStaffProfile active={tab === "admin-members"} />
               <div className="bg-muted/40 border border-border/50 rounded-2xl p-5 flex items-start gap-4">
                 <div className="w-10 h-10 rounded-xl bg-warning-surface flex items-center justify-center shrink-0">
@@ -5842,31 +4804,14 @@ export default function Admin() {
           )
         )}
 
-        {/*
-          ── Brand Logos Tab ──
-          Biller logos and card-merchant brands. Both are "is this the right logo?",
-          and until this existed the resolver's `review_needed` flag was set by the
-          server and read by nobody.
-        */}
+        {}
         {tab === "brands" && <BrandsPanel />}
         {tab === "biller-pricing" && <BillerPricingPanel />}
-        {/*
-          The Kill Switches tab. It was a shell: the tab existed, the query fired on every visit
-          and the mutation was defined, and NOTHING was rendered — so an operator reaching for
-          these during an incident found an empty page. The backend was complete throughout.
-        */}
+        {}
         {tab === "controls" && <KillSwitchPanel />}
         {tab === "email-broadcast" && <EmailBroadcastPanel />}
-        {/*
-         * The Email module. Each is wrapped by the existing TabErrorBoundary via the same mechanism as
-         * every other tab body, so a render failure in one screen cannot blank the console.
-         */}
-        {/*
-         * `emailComposeCategory` carries the "Compose to this audience" deep link. It is cleared when
-         * Compose is left, so returning to it later does not silently re-apply a category chosen for a
-         * different send — a stale category on a screen that mails every customer is worth this much
-         * care.
-         */}
+        {}
+        {}
         {tab === "bill-catalogue" && <BillCatalogue />}
         {tab === "email-compose" && <EmailCompose initialCategory={emailComposeCategory} />}
         {tab === "email-campaigns" && (
@@ -5880,7 +4825,7 @@ export default function Admin() {
         {tab === "email-subscribers" && <EmailSubscribers />}
         {tab === "email-inbound" && <EmailInboundLog />}
 
-        {/* ── Marketing Banners Tab ── */}
+        {}
         {tab === "banners" && (
           <BannersTab
             banners={banners}
@@ -5894,7 +4839,7 @@ export default function Admin() {
           />
         )}
 
-        {/* ── Revenue Analytics Tab ── */}
+        {}
         {tab === "revenue" && (
           <TabErrorBoundary label="Revenue Analytics">
           <div className="space-y-5">
@@ -5921,15 +4866,8 @@ export default function Admin() {
               </div>
             ) : revenueAnalytics ? (
               <>
-                {/* Summary cards */}
-                {/*
-                  Gross fees, cost of revenue and net profit are shown TOGETHER, because the three
-                  only mean anything as a set: gross − cost = profit, and that identity now holds by
-                  construction on the server (cost is derived from net margin, not summed from
-                  `wholesale_cost`, which mixes in pass-through bill face values). Showing gross and
-                  profit without the cost between them was how a ₦983 "loss" could be inferred from
-                  two numbers that were each individually right.
-                */}
+                {}
+                {}
                 <div className="grid grid-cols-2 lg:grid-cols-6 gap-3">
                   {[
                     { label: "30-Day Volume", value: adminMoney(revenueAnalytics.summary.totalVolume), icon: TrendingUp, color: "text-info", hint: "Completed transactions. Internal transfers counted once, not on both sides." },
@@ -5950,13 +4888,7 @@ export default function Admin() {
                   ))}
                 </div>
 
-                {/*
-                  ── The financial position ─────────────────────────────────────
-                  Customer money and PulsePay's money, kept apart. The cards above are
-                  30-day activity; this is the balance-sheet view, and it is the only place
-                  the customer float appears — the single most important number in a wallet
-                  business, which the console did not show at all.
-                */}
+                {}
                 {positionLoading ? (
                   <Skeleton className="h-40 rounded-2xl" />
                 ) : position ? (
@@ -6001,12 +4933,6 @@ export default function Admin() {
                                 <div
                                   key={label as string}
                                   className="flex items-baseline justify-between gap-3 px-3 py-2 rounded-lg bg-muted/50"
-                                  /*
-                                    The provenance, on hover. Every figure carries the SQL that
-                                    produced it and a note about what it is not — that is why
-                                    `financialPosition` returns them, and dropping them would
-                                    turn a traceable number back into an assertion.
-                                  */
                                   title={`${(figure as any).note ?? ""}\n\n${(figure as any).source ?? ""}`}
                                 >
                                   <span className="text-xs text-muted-foreground">{label as string}</span>
@@ -6020,11 +4946,7 @@ export default function Admin() {
                       ))}
                     </div>
 
-                    {/*
-                      Loss-making operations, if any. A fee structure that costs more than it
-                      earns hides comfortably inside a positive total, so the count is stated
-                      rather than left to be inferred.
-                    */}
+                    {}
                     {typeof position.platformIncome?.lossMakingRows?.value === "number" &&
                       position.platformIncome.lossMakingRows.value > 0 && (
                         <div
@@ -6044,13 +4966,7 @@ export default function Admin() {
                   </div>
                 ) : null}
 
-                {/*
-                  ── The fee ledger itself ──────────────────────────────────────
-                  The individual rows behind every number above. This is the answer to "is the
-                  revenue real": each line is a fee that was charged, with what it was for and
-                  when. `/api/admin/revenue` returned these and nothing called it, so the only
-                  way to see the underlying rows was to query the database.
-                */}
+                {}
                 {ledger && ledger.rows.length > 0 && (
                   <div className="bg-card border border-border/60 rounded-2xl p-5 shadow-e1" data-testid="fee-ledger">
                     <h3 className="font-semibold text-sm">Recent fees</h3>
@@ -6083,7 +4999,7 @@ export default function Admin() {
                   </div>
                 )}
 
-                {/* Daily volume area chart */}
+                {}
                 <div className="bg-card border border-border/60 rounded-2xl p-5 shadow-e1">
                   <h3 className="font-semibold text-sm mb-4">Daily Transaction Volume</h3>
                   <ResponsiveContainer width="100%" height={220}>
@@ -6107,7 +5023,7 @@ export default function Admin() {
                   </ResponsiveContainer>
                 </div>
 
-                {/* Service breakdown bar chart */}
+                {}
                 {revenueAnalytics.services.length > 0 && (
                   <div className="bg-card border border-border/60 rounded-2xl p-5 shadow-e1">
                     <h3 className="font-semibold text-sm mb-4">Volume by Service</h3>
@@ -6128,7 +5044,7 @@ export default function Admin() {
                       </BarChart>
                     </ResponsiveContainer>
 
-                    {/* Service breakdown table */}
+                    {}
                     <div className="mt-4 space-y-2">
                       {revenueAnalytics.services.map((svc, i) => {
                         const pct = revenueAnalytics.summary.totalVolume > 0
@@ -6156,16 +5072,16 @@ export default function Admin() {
               </>
             ) : null}
 
-            {/* ── Gateway Inflow Tracking ── */}
+            {}
             <GatewayInflowPanel />
 
-            {/* ── Provider Float Monitor ── */}
+            {}
             {isSuperAdmin && <FloatMonitorPanel />}
           </div>
           </TabErrorBoundary>
         )}
 
-        {/* ── Audit Trails Tab ── */}
+        {}
         {tab === "security" && (
           <div className="space-y-6">
             <div>
@@ -6173,7 +5089,7 @@ export default function Admin() {
               <p className="text-sm text-muted-foreground">Security events, verification suite, and threat intelligence.</p>
             </div>
 
-            {/* ── Access Invites (super-admin only) ── */}
+            {}
             {isSuperAdmin && (
               <div className="bg-card border border-border/50 rounded-2xl p-5 shadow-e1 space-y-5">
                 <div>
@@ -6184,7 +5100,7 @@ export default function Admin() {
                   <p className="text-xs text-muted-foreground mt-0.5 select-none">Generate secure, time-limited links for private stakeholder testing. Each link locks to the first device that opens it.</p>
                 </div>
 
-                {/* Generator form */}
+                {}
                 <div className="space-y-3">
                   <div className="grid grid-cols-1 sm:grid-cols-[1fr_auto_auto] gap-2.5 items-end">
                     <div className="space-y-1.5">
@@ -6224,7 +5140,7 @@ export default function Admin() {
                     </Button>
                   </div>
 
-                  {/* Generated URL output */}
+                  {}
                   {generatedUrl && (
                     <div className="flex items-center gap-2 p-3 rounded-xl bg-muted border border-border">
                       <input
@@ -6245,7 +5161,7 @@ export default function Admin() {
                   )}
                 </div>
 
-                {/* Existing invites list */}
+                {}
                 {(tempInvites ?? []).length > 0 && (
                   <div className="space-y-2">
                     <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide select-none">Recent Invites</p>
@@ -6281,7 +5197,7 @@ export default function Admin() {
               </div>
             )}
 
-            {/* Verification Suite */}
+            {}
             <div className="bg-card border border-border/50 rounded-2xl p-5 space-y-4 shadow-e1">
               <div className="flex items-center justify-between gap-4">
                 <div>
@@ -6330,7 +5246,7 @@ export default function Admin() {
               )}
             </div>
 
-            {/* 22-Point Audit Suite */}
+            {}
             <div className="bg-card border border-border/50 rounded-2xl p-5 space-y-4 shadow-e1">
               <div className="flex items-center justify-between gap-4">
                 <div>
@@ -6351,7 +5267,7 @@ export default function Admin() {
               </div>
               {auditSuiteResult && (
                 <div className="space-y-3">
-                  {/* Summary bar */}
+                  {}
                   <div className="flex items-center gap-3 flex-wrap text-xs font-semibold">
                     {auditSuiteResult.summary.critical > 0 && (
                       <span className="flex items-center gap-1 text-destructive">
@@ -6380,13 +5296,11 @@ export default function Admin() {
                       {auditSuiteResult.summary.passed}/{auditSuiteResult.summary.total} checks · {auditSuiteResult.environment} · {formatDate(auditSuiteResult.runAt, "HH:mm:ss")}
                     </span>
                   </div>
-                  {/* Findings grouped by severity */}
+                  {}
                   {(["critical","high","medium","low"] as const).map(sev => {
                     const sevFindings = auditSuiteResult.findings.filter((f: any) => !f.passed && f.severity === sev);
                     if (!sevFindings.length) return null;
                     const sevColors: Record<string, string> = {
-                      // Four severities, four distinct styles — `pending` (amber) keeps medium
-                      // apart from high (`warning`, orange), as the original yellow did.
                       critical: "bg-destructive-surface border-destructive",
                       high: "bg-warning-surface border-warning",
                       medium: "bg-pending-surface border-pending",
@@ -6413,7 +5327,7 @@ export default function Admin() {
                       </div>
                     );
                   })}
-                  {/* Passed checks (collapsed list) */}
+                  {}
                   <details className="group">
                     <summary className="text-xs text-muted-foreground cursor-pointer hover:text-foreground select-none">
                       Show {auditSuiteResult.findings.filter((f: any) => f.passed).length} passed checks
@@ -6434,7 +5348,7 @@ export default function Admin() {
               )}
             </div>
 
-            {/* The queue that replaces the emailed alerts — see SecurityEventLog.tsx */}
+            {}
             <SecurityEventLog active={tab === "security"} />
           </div>
         )}
@@ -6446,7 +5360,7 @@ export default function Admin() {
               <p className="text-sm text-muted-foreground">Push a message to one user or everyone.</p>
             </div>
 
-            {/* Target selector */}
+            {}
             <div className="bg-card border border-border/50 rounded-2xl p-5 space-y-4 shadow-e1">
               <div>
                 <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wider mb-2">Recipient</p>
@@ -6510,7 +5424,7 @@ export default function Admin() {
                 </div>
               )}
 
-              {/* Type */}
+              {}
               <div>
                 <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wider mb-2">Type</p>
                 <div className="flex flex-wrap gap-2">
@@ -6532,7 +5446,7 @@ export default function Admin() {
                 </div>
               </div>
 
-              {/* Title */}
+              {}
               <div className="space-y-1.5">
                 <label className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">Title</label>
                 <Input
@@ -6544,7 +5458,7 @@ export default function Admin() {
                 />
               </div>
 
-              {/* Body */}
+              {}
               <div className="space-y-1.5">
                 <label className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">Message</label>
                 <textarea
@@ -6558,7 +5472,7 @@ export default function Admin() {
                 <p className="text-micro text-muted-foreground text-right">{notifBody.length}/500</p>
               </div>
 
-              {/* Banner image — turns this into a rich big-picture push (like the big apps). */}
+              {}
               <div className="space-y-1.5">
                 <label className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">
                   Banner image <span className="normal-case text-micro font-normal">(optional · https link to a PNG/JPG)</span>
@@ -6583,7 +5497,7 @@ export default function Admin() {
                 </p>
               </div>
 
-              {/* Where a tap lands. */}
+              {}
               <div className="space-y-1.5">
                 <label className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">
                   Opens on tap <span className="normal-case text-micro font-normal">(optional · defaults to Home)</span>
@@ -6596,7 +5510,7 @@ export default function Admin() {
                 />
               </div>
 
-              {/* ── Category & icon ─────────────────────────────────────── */}
+              {}
               <div className="grid grid-cols-2 gap-3 mb-4">
                 <div>
                   <label className="block text-xs font-semibold text-muted-foreground uppercase tracking-wide mb-2">Feed category</label>
@@ -6611,11 +5525,7 @@ export default function Admin() {
                     <option value="ACCOUNT">Account</option>
                     <option value="NEWS">News</option>
                   </select>
-                  {/*
-                    Stated because it is not obvious: without an explicit category every
-                    broadcast lands under Account, since the clients derive the tab from `type`
-                    and every broadcast is `info`.
-                  */}
+                  {}
                   <p className="text-caption text-muted-foreground mt-1">Which tab this appears under in the app.</p>
                 </div>
                 <div>
@@ -6645,7 +5555,7 @@ export default function Admin() {
                 <p className="text-caption text-muted-foreground mt-1">Falls back to the message body when empty.</p>
               </div>
 
-              {/* ── Call to action ──────────────────────────────────────── */}
+              {}
               <div className="mb-4 p-3 rounded-xl border border-border/60 space-y-3">
                 <label className="block text-xs font-semibold text-muted-foreground uppercase tracking-wide">Call-to-action button</label>
                 <select
@@ -6683,7 +5593,7 @@ export default function Admin() {
                 )}
               </div>
 
-              {/* ── Delivery ────────────────────────────────────────────── */}
+              {}
               <div className="mb-4 flex flex-wrap gap-4 text-sm">
                 <label className="flex items-center gap-2 cursor-pointer">
                   <input type="checkbox" checked={notifInApp} onChange={(e) => setNotifInApp(e.target.checked)} data-testid="notif-delivery-inapp" />
@@ -6701,7 +5611,7 @@ export default function Admin() {
                 )}
               </div>
 
-              {/* ── Audience ────────────────────────────────────────────── */}
+              {}
               {notifTarget === "all" && (
                 <div className="mb-4 p-3 rounded-xl border border-border/60 space-y-3">
                   <label className="block text-xs font-semibold text-muted-foreground uppercase tracking-wide">Audience</label>
@@ -6770,12 +5680,6 @@ export default function Admin() {
                   const image = notifImageUrl.trim();
                   if (image && !image.startsWith("https://")) { toast({ title: "Banner image must be an https link.", variant: "destructive" }); return; }
                   if (!notifInApp && !notifPush) { toast({ title: "Choose at least one delivery method.", variant: "destructive" }); return; }
-                  /*
-                   * A CTA needs both halves. The server refuses this too, but catching it here
-                   * saves a round trip and, more importantly, names which half is missing — a
-                   * target with no label renders no button at all, so the mistake is otherwise
-                   * invisible after a successful send.
-                   */
                   if (notifActionType !== "NONE" && (!notifActionTarget.trim() || !notifActionLabel.trim())) {
                     toast({ title: "A call-to-action needs both a destination and a button label.", variant: "destructive" });
                     return;
@@ -6816,7 +5720,7 @@ export default function Admin() {
               </Button>
             </div>
 
-            {/* ── Sent Notifications History (Admin Delete) ── */}
+            {}
             <div className="bg-card border border-border/50 rounded-2xl overflow-hidden">
               <div className="flex items-center justify-between px-5 py-4 border-b border-border/50">
                 <div>
@@ -6872,19 +5776,19 @@ export default function Admin() {
           </div>
         )}
 
-        {/* ── Admin Audit Log ─────────────────────────────────────────────── */}
+        {}
         {tab === "audit-log" && (
           <AuditLogPanel apiBase={API_BASE} />
         )}
 
-        {/* ── 9PSB integration diagnostics ────────────────────────────────── */}
+        {}
         {tab === "psb-integration" && (
           <TabErrorBoundary label="9PSB Integration">
             <PsbIntegrationPanel />
           </TabErrorBoundary>
         )}
 
-        {/* ── Dual-control approvals ── */}
+        {}
         {tab === "approvals" && (
           <TabErrorBoundary label="Approvals">
             <div className="space-y-4">
@@ -6925,8 +5829,7 @@ export default function Admin() {
                           </span>
                         </div>
 
-                        {/* What is actually being approved. A queue that shows only the
-                            action name turns the second pair of eyes into a click. */}
+                        {}
                         <div className="rounded-lg bg-muted/50 p-3 space-y-1">
                           {Object.keys(values).length === 0
                             ? <p className="text-micro text-muted-foreground">No parameters.</p>
@@ -6957,8 +5860,6 @@ export default function Admin() {
                             <Button
                               size="sm"
                               className="flex-1"
-                              // Disabled rather than hidden: the drafter should see that
-                              // approval exists and that it is not theirs to give.
                               disabled={a.isOwnRequest || decideApprovalMutation.isPending}
                               onClick={() => decideApprovalMutation.mutate({ id: a.id, decision: "approve" })}
                               data-testid={`approval-approve-${a.id}`}
@@ -6992,30 +5893,11 @@ export default function Admin() {
         )}
 
 
-        {/* ── Dispute Detail Sidebar ── */}
-        {/*
-          The dispute detail sidebar lived here. Disputes are support cases now:
-          existing rows were migrated into support_tickets and are worked in the
-          Support Center, which shows the transaction, the customer, the
-          conversation and the audit timeline in one place instead of a
-          notes-and-status drawer.
-        */}
-        {/* ── Pricing Tiers & Referrals Tab ── */}
-        {/*
-          USD CARD FX.
-
-          This tab had a query and a save mutation wired up and no JSX at all, so
-          "Card Settings" rendered an empty page — the FX rate was only editable by
-          hand in the database, which is why the customer-facing screen could not
-          be trusted to display it.
-        */}
-        {/*
-          ── CARD SUPPORT ────────────────────────────────────────────────────────
-          
-          One customer, one charge — and nothing else on the screen. Available to card admins as well
-          as super admins, which is the point: the old combined tab was offered to card admins and
-          then rendered nothing for them, so the desk was invisible to the staff who use it.
-        */}
+        {}
+        {}
+        {}
+        {}
+        {}
         {tab === "cards-support" && (isSuperAdmin || isCardAdmin) && (
           <div className="space-y-6">
             <div>
@@ -7029,12 +5911,7 @@ export default function Admin() {
           </div>
         )}
 
-        {/*
-          ── CARD OPERATIONS ─────────────────────────────────────────────────────
-          
-          The queues, in the order money is most at risk. Every block here is a list that renders
-          nothing when it is empty, so a quiet day is a short screen.
-        */}
+        {}
         {tab === "cards-ops" && (isSuperAdmin || isCardAdmin) && (
           <div className="space-y-6">
             <div>
@@ -7044,61 +5921,18 @@ export default function Admin() {
                 it. Read-only apart from approving a reversal the server has already derived.
               </p>
             </div>
-            {/*
-              ── STUCK WITHDRAWALS FIRST ─────────────────────────────────────────
-              
-              Above FX deliberately. Everything else on this tab is configuration; this is the only
-              block where each row is a customer whose money is currently in neither their card nor
-              their wallet, and it renders nothing at all when the queue is empty.
-              
-              It is here because the sweeper that produces these rows credits nothing by design, and
-              the server function listing them — `withdrawalsNeedingReview()` — had no route and no
-              caller for as long as it existed. Its docblock called it "withdrawals an operator needs
-              to look at" and the sweeper's comment said they "surface in the operator queue". There
-              was no operator queue, so a card debited with no wallet credit was resolvable only by
-              somebody noticing in the database. See components/admin/CardWithdrawalReviewQueue.tsx.
-            */}
+            {}
             <CardWithdrawalReviewQueue active={tab === "cards-ops"} />
 
-            {/*
-              Money coming IN, checked against 9PSB's own ledger.
-
-              Placed beside the card-withdrawal queue because it answers the mirror-image question and
-              the same operators handle both: card withdrawals are "we debited the card, did the wallet
-              get credited?", this is "the bank says money arrived, did we credit it at all?".
-
-              Inbound funding had no reconciliation of any kind — a lost webhook meant money in the
-              customer's 9PSB wallet, absent from our ledger, discovered by nobody. 9PSB's authoritative
-              list was already implemented and had zero callers. See
-              components/admin/InboundFundingReconciliation.tsx for why it reports and does not credit.
-            */}
+            {}
             <InboundFundingReconciliation active={tab === "cards-ops"} />
 
-            {/*
-              Card money integrity: the issuer's balance against ours, unresolved fundings, provider
-              events we could not match, and any reversal awaiting a decision.
-
-              Four tables recorded all of this and NOTHING could read them — the drift detector found
-              the ₦2,998 unbacked balance on its first production run and the only person who saw it
-              was whoever ran the SQL. Read-only apart from approving a reversal the server has
-              already derived from the ledger; there is deliberately no way to type a card balance.
-              See components/admin/CardReconciliationPanel.tsx.
-            */}
+            {}
             <CardReconciliationPanel active={tab === "cards-ops"} />
           </div>
         )}
 
-        {/*
-          ── CARD SETTINGS ───────────────────────────────────────────────────────
-          
-          Configuration only, and super-admin only — which matches the server: every route behind
-          these controls is super-admin gated, so showing them to anyone else would render a screen
-          whose every request 404s.
-          
-          Separated from the queues above because they are different jobs on different days. Changing
-          the FX rate re-prices every future conversion; it does not belong on the screen somebody
-          opens twenty times a shift to answer calls.
-        */}
+        {}
         {tab === "cards-settings" && isSuperAdmin && (
           <div className="space-y-6">
             <div>
@@ -7114,7 +5948,7 @@ export default function Admin() {
               </div>
             ) : (
               <>
-                {/* Effective rate summary — what a customer actually sees */}
+                {}
                 <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
                   <div className="bg-card border border-border/60 rounded-2xl p-4">
                     <p className="text-micro font-bold text-muted-foreground uppercase tracking-wide mb-1">Wholesale Rate</p>
@@ -7146,7 +5980,7 @@ export default function Admin() {
                   </div>
                 </div>
 
-                {/* Worked example, so a slipped decimal is obvious before saving */}
+                {}
                 <div className="bg-muted/40 border border-border/60 rounded-2xl px-5 py-4">
                   <p className="text-micro font-bold text-muted-foreground uppercase tracking-wide mb-2">Preview</p>
                   <div className="flex flex-wrap gap-x-6 gap-y-1 text-sm">
@@ -7159,24 +5993,14 @@ export default function Admin() {
                   </div>
                 </div>
 
-                {/* Editable settings */}
+                {}
                 <div className="bg-card border border-border/60 rounded-2xl overflow-hidden shadow-e1">
                   <div className="p-5 border-b border-border/60">
                     <h3 className="font-bold">FX Configuration</h3>
                     <p className="text-xs text-muted-foreground mt-0.5">
                       Values are validated server-side. The spread is a fraction — 0.015 means 1.5%.
                     </p>
-                    {/*
-                      Funding and withdrawal are separate trades, so they have separate rates.
-                      Funding BUYS dollars at whatever the market asks; withdrawal SELLS dollars
-                      PulsePay already holds. One spread priced one direction correctly and the
-                      other by accident.
-
-                      Both withdrawal fields are optional and INHERIT the funding values when left
-                      blank, which is why the panel states what is in effect rather than only what
-                      is stored — an operator reading a blank field needs to know it is not "no
-                      rate".
-                    */}
+                    {}
                     <p className="text-xs text-muted-foreground mt-2 tabular-nums">
                       In effect now: funding{" "}
                       <strong>
@@ -7280,17 +6104,7 @@ export default function Admin() {
                   </div>
                 </div>
 
-                {/*
-                  Card prices. Same `card_settings` table, PATCH route and server-side
-                  validation as the FX keys above.
-
-                  Editable because a price is a commercial decision, not a code constant.
-                  These were compiled in, so dropping the USD card from $3 to $2 meant a
-                  deploy — and the figure was read from the constant in five separate places
-                  (the pricing endpoint, the creation charge, the card-side ledger row, the
-                  maintenance cron and its statement note), so a partial change would have
-                  shown the customer one price and debited another.
-                */}
+                {}
                 <div className="bg-card border border-border/60 rounded-2xl overflow-hidden shadow-e1">
                   <div className="p-5 border-b border-border/60">
                     <h3 className="font-bold">Card Pricing</h3>
@@ -7365,11 +6179,7 @@ export default function Admin() {
                   </div>
                 </div>
 
-                {/*
-                  Declined-transaction handling. Same `card_settings` table, same PATCH
-                  route and same server-side validation as the FX keys above — this panel
-                  is separate only because the settings answer a different question.
-                */}
+                {}
                 <div className="bg-card border border-border/60 rounded-2xl overflow-hidden shadow-e1">
                   <div className="p-5 border-b border-border/60">
                     <h3 className="font-bold">Declined Card Transactions</h3>
@@ -7455,7 +6265,7 @@ export default function Admin() {
                   </div>
                 </div>
 
-                {/* FX revenue + conversion ledger */}
+                {}
                 <div className="bg-card border border-border/60 rounded-2xl overflow-hidden shadow-e1">
                   <div className="p-5 border-b border-border/60 flex items-center justify-between flex-wrap gap-3">
                     <div>
@@ -7550,17 +6360,7 @@ export default function Admin() {
               <p className="text-sm text-muted-foreground">Manage dynamic transfer fee tiers and the referral reward program.</p>
             </div>
 
-            {/*
-              Referral programme overview.
-
-              An earlier version of these cards read `referralData.tokensAwarded` and
-              `referralData.budgetCap`, which `GET /api/admin/referrals` does not return —
-              so they always showed 0 and a hardcoded cap. They are back, now bound to
-              `referralData.summary` (the server-computed `getReferralSummary`), so every
-              figure here is real: earned/paid counts, naira outstanding and credited, the
-              live reward amount, and the true budget spent against its cap. Every value
-              carries an explicit text colour so it cannot inherit its way to invisible.
-            */}
+            {}
             {(() => {
               const s = referralData?.summary;
               const cap = Number(s?.budgetCapNgn ?? 0);
@@ -7579,21 +6379,7 @@ export default function Admin() {
                     </span>
                   </div>
 
-                  {/*
-                    ── THE FIGURE IS SIZED FOR THE NARROWEST CARD IT LIVES IN ──────────
-                    
-                    Reported with a screenshot: "₦1,000,000" in the Budget left card ran past the card's
-                    right edge on a phone. These are `grid-cols-2` on mobile, so each card is roughly
-                    half the viewport less padding — about 160pt — and a ten-character figure at
-                    `text-2xl` with `tabular-nums` (which makes every digit the width of the widest one)
-                    simply does not fit.
-                    
-                    `text-lg` until `sm`, and all four are changed together because they are read as a
-                    set: shrinking only the one that overflowed today would leave them mismatched and
-                    would break again at ₦10,000,000. `whitespace-nowrap` because a money figure broken
-                    across two lines is worse than a smaller one — "₦1,000," above "000" is not a number
-                    anybody can read at a glance.
-                  */}
+                  {}
                   <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
                     <div className="rounded-xl bg-muted/40 border border-border/50 p-4">
                       <p className="text-micro font-bold text-muted-foreground uppercase tracking-wide mb-1">Awaiting payout</p>
@@ -7617,7 +6403,7 @@ export default function Admin() {
                     </div>
                   </div>
 
-                  {/* Budget consumed — a real bar from spent/cap, not a hardcoded denominator. */}
+                  {}
                   <div>
                     <div className="flex items-center justify-between text-micro text-muted-foreground mb-1.5">
                       <span>Budget used</span>
@@ -7640,17 +6426,12 @@ export default function Admin() {
               );
             })()}
 
-            {/* Pricing Tiers */}
+            {}
             <div className="bg-card border border-border/60 rounded-2xl overflow-hidden shadow-e1">
               <div className="p-5 border-b border-border/60 flex items-center justify-between">
                 <div>
                   <h3 className="font-bold">Transfer Pricing Brackets</h3>
-                  {/*
-                    Says what these are AND what they are not. The previous heading, "Transfer Fee
-                    Tiers", read as customer tiers — as though a bracket described the sender rather
-                    than the amount. It does not: the only question a bracket answers is how much is
-                    being sent, and therefore which price applies.
-                  */}
+                  {}
                   <p className="text-xs text-muted-foreground mt-0.5">
                     Fixed amount brackets — enter the price you charge for each. These are
                     <span className="font-semibold"> amount brackets, not customer tiers</span>: the bracket is chosen
@@ -7666,7 +6447,7 @@ export default function Admin() {
                 </button>
               </div>
 
-              {/* Add/Edit form */}
+              {}
               {(showTierForm || editingTier) && (
                 <div className="p-5 border-b border-border/60 bg-muted/30">
                   <p className="text-xs font-bold text-muted-foreground uppercase tracking-wide mb-3">{editingTier ? "Edit Tier" : "New Tier"}</p>
@@ -7687,14 +6468,7 @@ export default function Admin() {
                       <label className="text-micro font-bold text-muted-foreground uppercase">Standard Fee (₦)</label>
                       <input type="number" value={tierForm.standardFee} onChange={e => setTierForm(f => ({ ...f, standardFee: e.target.value }))} placeholder="50" className="w-full mt-1 h-9 rounded-lg border border-input bg-background px-3 text-sm focus:outline-none focus:ring-2 focus:ring-ring/40" />
                     </div>
-                    {/*
-                      There is no Token Fee field any more, and that is deliberate.
-                      It is the price a redeemed free-transfer token charges, whose whole purpose is
-                      break-even — so it IS the 9PSB cost for the bracket, and the server derives it.
-                      As a form field it was the one operators found confusing, and it was also the one
-                      that could be typed into a loss (a ₦25 token fee once sat on a band reaching
-                      ₦50,000, where 9PSB charge ₦40).
-                    */}
+                    {}
                     <div>
                       <label className="text-micro font-bold text-muted-foreground uppercase">Sort Order</label>
                       <input type="number" value={tierForm.sortOrder} onChange={e => setTierForm(f => ({ ...f, sortOrder: e.target.value }))} className="w-full mt-1 h-9 rounded-lg border border-input bg-background px-3 text-sm focus:outline-none focus:ring-2 focus:ring-ring/40" />
@@ -7712,7 +6486,6 @@ export default function Admin() {
                     <button
                       disabled={createTierMutation.isPending || updateTierMutation.isPending}
                       onClick={() => {
-                        // No tokenFee: the server derives it from the bracket's provider cost.
                         const payload = { label: tierForm.label, minAmount: parseFloat(tierForm.minAmount), maxAmount: tierForm.maxAmount ? parseFloat(tierForm.maxAmount) : null, standardFee: parseFloat(tierForm.standardFee), sortOrder: parseInt(tierForm.sortOrder), isActive: tierForm.isActive };
                         if (editingTier) updateTierMutation.mutate({ id: editingTier.id, data: payload });
                         else createTierMutation.mutate(payload);
@@ -7725,28 +6498,12 @@ export default function Admin() {
                 </div>
               )}
 
-              {/* Tiers table */}
+              {}
               {pricingTiers.length === 0 ? (
                 <div className="p-8 text-center text-muted-foreground"><DollarSign className="w-8 h-8 mx-auto mb-2 opacity-30" /><p className="text-sm">No pricing tiers configured.</p></div>
               ) : (
                 <div className="divide-y divide-border/40">
-                  {/*
-                    ── EACH ROW STACKS ON A NARROW SCREEN ──────────────────────────────
-                    Reported with a screenshot taken on a phone: the bracket label had collapsed to
-                    one word per line ("₦0 –" / "₦9,999") and collided with the range beneath it,
-                    while the price control kept its full width. The row was `flex items-center` with
-                    no breakpoint, so the label column — `flex-1 min-w-0` — was the only thing that
-                    could give, and the admin console is genuinely used on a handset.
-
-                    `flex-col` until `sm`, so on a phone the bracket sits on its own line above a
-                    full-width price control and nothing has to wrap at all.
-
-                    The separate range line under the label is also GONE: the label IS the range now
-                    ("₦0 – ₦9,999"), so it printed the same figures a second time using the stored
-                    `.99` bounds, which read as a different and slightly wrong number. That
-                    duplication was most of what made this list look garbled. The exact bounds are
-                    still where they matter — the API returns them and the edit form shows them.
-                  */}
+                  {}
                   {pricingTiers.map((tier: any) => (
                     <div key={tier.id} className="flex flex-col sm:flex-row sm:items-center gap-3 p-4 hover:bg-muted/20 transition-colors">
                       <div className="flex-1 min-w-0">
@@ -7755,13 +6512,7 @@ export default function Admin() {
                           {!tier.isActive && <span className="text-micro bg-muted text-muted-foreground px-1.5 py-0.5 rounded-full font-bold">Inactive</span>}
                         </div>
                       </div>
-                      {/*
-                        The price, editable where it is read.
-                        This is the one thing the operator sets per bracket, so it is an input on the
-                        row rather than something reached by opening a form that also exposes the
-                        boundaries — the boundaries are fixed, and a form that invites editing them is
-                        how gaps and overlaps get introduced.
-                      */}
+                      {}
                       <div className="flex items-center gap-2 sm:shrink-0">
                         <div className="w-full sm:w-auto sm:text-right">
                           <label className="text-micro font-bold text-muted-foreground uppercase block">Your price (₦)</label>
@@ -7781,7 +6532,6 @@ export default function Admin() {
                               }
                               onClick={() => updateTierMutation.mutate({
                                 id: tier.id,
-                                // Only the price. The bracket's range is not the operator's to change here.
                                 data: { standardFee: parseFloat(bracketPrice[tier.id]!) },
                               })}
                               className="px-3 h-9 rounded-lg bg-primary-fill text-primary-foreground text-xs font-semibold hover:opacity-90 disabled:opacity-40"
@@ -7790,13 +6540,8 @@ export default function Admin() {
                               Save
                             </button>
                           </div>
-                          {/*
-                            What 9PSB take from this bracket, stated next to the price being set. The
-                            server refuses a price below it, but an operator should be able to see the
-                            floor before they hit it rather than discovering it as a rejection.
-                          */}
-                          {/* `whitespace-nowrap` so this never breaks into "you keep ₦" / "40" — the
-                              wrap that made the previous screenshot look like two collided sentences. */}
+                          {}
+                          {}
                           <p className="text-micro text-muted-foreground mt-1 whitespace-nowrap">
                             9PSB cost ₦{parseFloat(tier.tokenFee).toLocaleString()} · you keep ₦{Math.max(0, parseFloat(tier.standardFee) - parseFloat(tier.tokenFee)).toLocaleString()}
                           </p>
@@ -7812,7 +6557,7 @@ export default function Admin() {
               )}
             </div>
 
-            {/* Token Adjustment */}
+            {}
             <div className="bg-card border border-border/60 rounded-2xl p-5 shadow-e1">
               <h3 className="font-bold mb-1">Manual Token Adjustment</h3>
               <p className="text-xs text-muted-foreground mb-4">Add or remove free-transfer tokens from a user. Use positive delta to add, negative to remove.</p>
@@ -7839,7 +6584,7 @@ export default function Admin() {
               </button>
             </div>
 
-            {/* Recent Referrals Table */}
+            {}
             <div className="bg-card border border-border/60 rounded-2xl overflow-hidden">
               <div className="p-5 border-b border-border/60">
                 <h3 className="font-bold">Recent Referrals</h3>
@@ -7867,11 +6612,7 @@ export default function Admin() {
           </div>
         )}
 
-        {/* ── Referrals Tab ─────────────────────────────────────────────────
-          * Everyone who registered with someone's referral code, the ₦500-a-side
-          * cash rewards they generated, and the two-step control over when that
-          * money actually moves.
-          */}
+        {}
         {tab === "referrals" && (
           <TabErrorBoundary label="Referrals">
             <div className="space-y-4" data-testid="admin-referrals-tab">
@@ -7883,7 +6624,7 @@ export default function Admin() {
                 </p>
               </div>
 
-              {/* ── Summary ── */}
+              {}
               <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
                 {[
                   { label: "Awaiting payout", value: String(referralSummary?.counts?.earned ?? 0), sub: `₦${Number(referralSummary?.outstandingNgn ?? 0).toLocaleString()} owed`, tone: "text-warning" },
@@ -7899,15 +6640,7 @@ export default function Admin() {
                 ))}
               </div>
 
-              {/*
-                ── The programme's master switch ──
-
-                Distinct from auto-payout below, and the distinction matters: this decides
-                whether there is a promotion at all, while auto-payout only decides whether
-                an earned reward waits for approval. OFF stops both halves — nothing new is
-                earned and nothing already earned can be paid, by anyone, including the
-                batch route and auto-payout.
-              */}
+              {}
               <div
                 className={`rounded-2xl p-4 flex items-start justify-between gap-4 border ${
                   referralSummary?.programmeEnabled === false
@@ -7954,14 +6687,7 @@ export default function Admin() {
                 </button>
               </div>
 
-              {/*
-                ── Editable amounts ──
-
-                Both are `bank_controls`, so they go through the same super-admin-guarded,
-                validated, audit-logged PATCH the toggles use. The reward is frozen onto a
-                referral row at the moment it is earned, so changing it here re-prices
-                future referrals only — an already-promised reward is never rewritten.
-              */}
+              {}
               <div className="bg-card border border-border/60 rounded-2xl p-4 space-y-3">
                 <div>
                   <p className="text-sm font-bold">Amounts</p>
@@ -8028,8 +6754,7 @@ export default function Admin() {
                           data-testid={field.testid}
                         />
                         <p className="text-micro text-muted-foreground">{field.hint}</p>
-                        {/* Only offered once the value actually differs, so there is no
-                            button that silently re-saves the same number. */}
+                        {}
                         {dirty && (
                           <div className="flex gap-2">
                             <Button
@@ -8051,7 +6776,7 @@ export default function Admin() {
                 </div>
               </div>
 
-              {/* ── Auto-payout toggle ── */}
+              {}
               <div className="bg-card border border-border/60 rounded-2xl p-4 flex items-start justify-between gap-4">
                 <div className="min-w-0">
                   <p className="text-sm font-bold">Automatic payout</p>
@@ -8080,7 +6805,7 @@ export default function Admin() {
                 </button>
               </div>
 
-              {/* ── Code search ── */}
+              {}
               <div className="bg-card border border-border/60 rounded-2xl p-4 space-y-3">
                 <div>
                   <p className="text-sm font-bold">Find a referral code's owner</p>
@@ -8142,7 +6867,7 @@ export default function Admin() {
                 )}
               </div>
 
-              {/* ── Queue ── */}
+              {}
               <div className="flex flex-wrap items-center gap-2">
                 {["earned", "pending", "paid", "rejected", "completed", "all"].map((s) => (
                   <button
@@ -8255,7 +6980,7 @@ export default function Admin() {
                 </div>
               )}
 
-              {/* Rejection reason prompt — a reason is mandatory server-side. */}
+              {}
               {/* eslint-disable-next-line -- placed with the referrals dialogs; see reveal dialog below the users tab */}
               <AlertDialog open={referralRejectId !== null} onOpenChange={(open) => { if (!open) setReferralRejectId(null); }}>
                 <AlertDialogContent>
@@ -8291,35 +7016,35 @@ export default function Admin() {
           </TabErrorBoundary>
         )}
 
-        {/* ── Compliance Tab ── */}
+        {}
         {tab === "compliance" && isSuperAdmin && (
           <TabErrorBoundary label="Compliance">
             <ComplianceTab isSuperAdmin={isSuperAdmin} />
           </TabErrorBoundary>
         )}
 
-        {/* ── Transaction Monitoring Tab ── */}
+        {}
         {tab === "tx-monitor" && isSuperAdmin && (
           <TabErrorBoundary label="Transaction Monitoring">
             <TxMonitorTab />
           </TabErrorBoundary>
         )}
 
-        {/* ── Document Vault Tab ── */}
+        {}
         {tab === "doc-vault" && isSuperAdmin && (
           <TabErrorBoundary label="Document Vault">
             <DocVaultTab isSuperAdmin={isSuperAdmin} />
           </TabErrorBoundary>
         )}
 
-        {/* ── STR Report Tab ── */}
+        {}
         {tab === "str-report" && isSuperAdmin && (
           <TabErrorBoundary label="STR Reports">
             <StrReportTab />
           </TabErrorBoundary>
         )}
 
-        {/* ── KYC Review Tab ── */}
+        {}
         {tab === "kyc" && (
           <div className="space-y-6">
             <TabErrorBoundary label="KYC Review">
@@ -8392,11 +7117,9 @@ export default function Admin() {
                 {(auditTrails ?? []).map((trail: any) => {
                   let parsedDetails: Record<string, any> | null = null;
                   try { parsedDetails = trail.details ? JSON.parse(trail.details) : null; } catch {}
-                  // Show "Name (email)" when both are resolved; fall back to "System Administrator"
                   const actorDisplay = trail.actorName
                     ? `${trail.actorName}${trail.actorEmail ? ` (${trail.actorEmail})` : ""}`
                     : "System Administrator";
-                  // Fields already scrubbed server-side; keep client-side guard in sync
                   const STRIP_KEYS = ["userId", "adminId", "targetId", "reviewedBy", "updatedBy"];
                   return (
                     <div key={trail.id} className="bg-card border border-border/50 rounded-xl px-4 py-3 flex items-start gap-3 select-none" data-testid={`audit-row-${trail.id}`}>
@@ -8432,7 +7155,7 @@ export default function Admin() {
         </div>
       </main>
 
-      {/* Admin Role Confirmation Modal */}
+      {}
       {showAdminConfirm && selectedUserForAdmin && (
         <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
           <div className="bg-card border border-border rounded-2xl p-6 max-w-sm w-full space-y-4">
@@ -8458,12 +7181,7 @@ export default function Admin() {
         </div>
       )}
 
-      {/*
-        Record-only reconciliation for a stuck pending transfer. Its own dialog because it
-        demands more than a yes/no: a typed audit reason and an explicit acknowledgement that
-        the transfer failed AND the customer was already made whole. Both are also enforced by
-        the server. The copy states plainly that no money moves.
-      */}
+      {}
       <AlertDialog
         open={resolveTransfer !== null}
         onOpenChange={(o) => { if (!o) { setResolveTransfer(null); setResolveReason(""); setResolveAck(false); } }}
@@ -8525,9 +7243,7 @@ export default function Admin() {
         </AlertDialogContent>
       </AlertDialog>
 
-      {/* Confirmation for consequential admin actions. Replaces the native
-          window.confirm() dialogs, which could not emphasise the amount and
-          defaulted focus onto the confirming button. */}
+      {}
       <ConfirmDialog
         open={confirmAction !== null}
         onOpenChange={(o) => !o && setConfirmAction(null)}
@@ -8593,5 +7309,3 @@ export default function Admin() {
     </div>
   );
 }
-
-

@@ -6,7 +6,7 @@ const ADMIN = path.resolve(process.cwd(), "src/pages/Admin.tsx");
 const SRC = fs.readFileSync(ADMIN, "utf8");
 
 const stripComments = (s: string): string =>
-  s.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+  s.replace(/^[ \t]*\/\*[\s\S]*?\*\//gm, "").replace(/^\s*\/\/.*$/gm, "");
 
 const CODE = stripComments(SRC);
 
