@@ -1,19 +1,3 @@
-/**
- * The drift detector and the reversal machinery must agree about the same ledger.
- *
- * ## The disagreement this closes
- *
- * `computeUnbackedRefund` excludes rows carrying `reversed_at` — a reversed movement is no longer
- * part of the history. `ledgerFigures`, which produces the drift detector's "what our own ledger
- * implies" figure, did not exclude them.
- *
- * So on 2026-09-10 the approved ₦2,998 reversal stamped card ledger rows 28–32, bringing the
- * naira card's real position to ₦1 stored against ₦1 at the issuer — and the detector went on
- * reporting a ₦2,998 discrepancy for a card that no longer had one.
- *
- * A detector that keeps reporting a resolved incident is worse than one that misses it, because
- * operators learn to close its findings without reading them.
- */
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { PGlite } from "@electric-sql/pglite";
 import { drizzle } from "drizzle-orm/pglite";
@@ -72,10 +56,6 @@ describe("the derived ledger figure", () => {
   });
 
   it("drops to ₦1 once the unbacked rows are stamped reversed", async () => {
-    /*
-     * Exactly what `executeApprovedReversal` does: stamps the rows it counted, deletes nothing.
-     * The remaining ₦1 is the credit the issuer really made, which keeps its own row.
-     */
     await client.exec(
       `UPDATE card_transactions SET reversed_at = now() WHERE id IN (28,29,30,31,32)`,
     );
@@ -110,12 +90,6 @@ describe("the derived ledger figure", () => {
   });
 
   it("removes a duplicated provider credit once it is stamped", async () => {
-    /*
-     * The other thing 2026-09-10 produced: a replayed funding wrote a second $1.00 row because
-     * the dedupe compared the wrong field. Stamping the duplicate must take it out of the derived
-     * figure — otherwise the only remedy would be deleting a ledger row, which this codebase does
-     * not do to records of money movement.
-     */
     await client.exec(
       `INSERT INTO card_transactions (id, card_id, user_id, amount, currency, type, status, provider_ref)
        VALUES (35, '${CARD}', 'u', '1', 'NGN', 'CREDIT', 'SUCCESS', 'ref_real')`,

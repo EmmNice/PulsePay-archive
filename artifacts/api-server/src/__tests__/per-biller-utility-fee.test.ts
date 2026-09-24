@@ -1,21 +1,3 @@
-/**
- * The utility convenience fee, per biller.
- *
- * ## Why this replaced a single flat fee
- *
- * `computeUtilityConvenienceFee()` took no arguments, and both the cable and the electricity
- * route called it identically — so one figure applied to both products. "₦200 on DSTV, ₦100
- * on Startimes, nothing on electricity" was not expressible at all.
- *
- * The replacement has exactly one rule: **the fee is the value recorded for that exact
- * biller, and no entry means no fee.** No flat fallback, no per-kind default, no precedence
- * ladder. That austerity is deliberate — a ladder between two settings is precisely how the
- * previous pricing bug happened, where an operator read a discount table and a fee control as
- * one thing and typed ₦200 into the wrong one.
- *
- * These tests pin the rule, the sign, and the fact that a broken config charges NOTHING
- * rather than guessing.
- */
 import { describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -28,7 +10,6 @@ const { MANDATE_MIN_HEADROOM_NGN } = await import("../subscriptions/mandate.js")
 
 const SRC = join(import.meta.dirname, "..");
 
-/** Strip comments, so a source assertion checks code and not the docblock describing it. */
 const codeOnly = (s: string): string =>
   s.replace(/\/\*[\s\S]*?\*\//g, " ").replace(/(^|[^:])\/\/.*$/gm, "$1");
 
@@ -44,22 +25,15 @@ describe("the fee is per biller", () => {
   });
 
   it("charges nothing for electricity when its table is empty", () => {
-    // The exact requirement: a fee on TV, none on electricity.
     expect(feeForBiller(TABLE, "electricity", "IKEJA")).toBe(0);
     expect(feeForBiller(TABLE, "electricity", "EKO")).toBe(0);
   });
 
   it("charges nothing for a cable biller with no entry", () => {
-    // No entry means no fee. There is deliberately no flat fallback to inherit.
     expect(feeForBiller(TABLE, "cable", "SomeNewTV")).toBe(0);
   });
 
   it("matches a biller id however it is spelled", () => {
-    /*
-     * The same biller arrives as `DSTV`, `dstv` and `Star Times` from different directions —
-     * the client enum, the ledger, and the provider. A fee that silently stopped applying
-     * because of capitalisation would be a pricing bug nobody could see.
-     */
     expect(feeForBiller(TABLE, "cable", "dstv")).toBe(200);
     expect(feeForBiller(TABLE, "cable", "  DSTV  ")).toBe(200);
     expect(feeForBiller(parseUtilityFees('{"cable":{"Star-Times":100}}'), "cable", "startimes")).toBe(100);
@@ -74,10 +48,6 @@ describe("the fee is per biller", () => {
 
 describe("parseUtilityFees never invents a charge", () => {
   it("treats malformed JSON as no fees", () => {
-    /*
-     * A fee that appears because JSON broke is money taken from a customer nobody
-     * configured. Every failure path returns an empty table rather than a default figure.
-     */
     expect(parseUtilityFees("{not json")).toEqual({});
     expect(parseUtilityFees("[]")).toEqual({});
     expect(parseUtilityFees("null")).toEqual({});
@@ -86,8 +56,6 @@ describe("parseUtilityFees never invents a charge", () => {
   });
 
   it("drops a negative, because a negative fee would be a discount", () => {
-    // Utility routes only ever ADD. Conflating the two directions is the bug this area was
-    // fixed for; a negative must not survive parsing.
     const parsed = parseUtilityFees('{"cable":{"DSTV":-200,"GOTV":150}}');
     expect(parsed.cable).toEqual({ GOTV: 150 });
   });
@@ -110,12 +78,6 @@ describe("parseUtilityFees never invents a charge", () => {
 });
 
 describe("the write path is strict where the read path is lenient", () => {
-  /*
-   * `parseUtilityFees` tolerating junk is right at READ time — a broken config must not
-   * invent a charge. But that same tolerance means a typo saved through the admin endpoint
-   * would be accepted, shown back as saved, and silently stop charging every configured fee.
-   * The failure would be invisible until somebody noticed the revenue had gone.
-   */
   it("refuses invalid JSON", () => {
     const result = validateControlValue("vas_convenience_fees", "{nope");
     expect(result.ok).toBe(false);
@@ -130,7 +92,6 @@ describe("the write path is strict where the read path is lenient", () => {
   it("refuses a negative with an explanation of why", () => {
     const result = validateControlValue("vas_convenience_fees", '{"cable":{"DSTV":-200}}');
     expect(result.ok).toBe(false);
-    // The message has to teach the distinction, or the operator just tries again.
     if (!result.ok) expect(result.error).toMatch(/discount/i);
   });
 
@@ -144,23 +105,12 @@ describe("the write path is strict where the read path is lenient", () => {
     expect(validateControlValue("vas_convenience_fees", "{}").ok).toBe(true);
   });
 
-  /*
-   * The upper bound, coupled to the subscription mandate headroom.
-   *
-   * This fee is added to every charge, including a subscription's automated debit. A
-   * subscription's authorised ceiling is `amount + max(10%, ₦MANDATE_MIN_HEADROOM_NGN)`, and
-   * the flat floor is the only part guaranteed present on a small subscription — so a fee above
-   * it can push a fee-bearing subscription past what its owner authorised and suspend it on the
-   * next cycle. The write path caps the fee against the SAME constant the headroom is built
-   * from, so the two cannot drift.
-   */
   it("refuses a fee above the mandate headroom floor, with the reason", () => {
     const over = MANDATE_MIN_HEADROOM_NGN + 1;
     const result = validateControlValue("vas_convenience_fees", `{"cable":{"DSTV":${over}}}`);
     expect(result.ok).toBe(false);
     if (!result.ok) {
       expect(result.error).toContain(String(MANDATE_MIN_HEADROOM_NGN));
-      // The message must connect the fee to the subscription it would break.
       expect(result.error).toMatch(/subscription/i);
     }
   });
@@ -174,11 +124,6 @@ describe("the write path is strict where the read path is lenient", () => {
   });
 
   it("is bounded by the mandate constant itself, not a re-typed number", () => {
-    /*
-     * Guards the coupling: the cap must be the imported `MANDATE_MIN_HEADROOM_NGN`, so raising
-     * the headroom raises the cap. A hardcoded literal here would be a second source of truth
-     * that silently disagrees the day the headroom changes.
-     */
     const controls = codeOnly(readFileSync(join(SRC, "controls.ts"), "utf8"));
     expect(controls).toContain("MANDATE_MIN_HEADROOM_NGN");
     expect(controls).toMatch(/n > MANDATE_MIN_HEADROOM_NGN/);
@@ -187,11 +132,6 @@ describe("the write path is strict where the read path is lenient", () => {
 
 describe("the routes ask for the fee per biller", () => {
   const routesRaw = readFileSync(join(SRC, "routes", "routes.ts"), "utf8");
-  /*
-   * Comments stripped before asserting. The docblocks around this code necessarily WRITE OUT
-   * the call being described, so a naive match on the source text finds prose and fails on a
-   * correct file — which is exactly what happened when this was first written.
-   */
   const routes = routesRaw.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/[^\n]*/g, "");
 
   it("cable passes its provider", () => {
@@ -203,16 +143,10 @@ describe("the routes ask for the fee per biller", () => {
   });
 
   it("no call site asks for a fee without saying which biller", () => {
-    // A no-argument call would be the old all-or-nothing behaviour creeping back.
     expect(routes).not.toMatch(/computeUtilityConvenienceFee\(\s*\)/);
   });
 
   it("the customer endpoint requires both kind and biller", () => {
-    /*
-     * Defaulting either one would answer a question the caller did not ask — "the cable fee"
-     * when they meant electricity — and this endpoint exists precisely so the number it
-     * returns is the number that will be debited.
-     */
     const handler = routes.slice(
       routes.indexOf('app.get("/api/bills/utility-fee"'),
       routes.indexOf('app.post("/api/bills/verify-customer"'),
@@ -225,11 +159,6 @@ describe("the routes ask for the fee per biller", () => {
 
 describe("the master switch still forces every fee to zero", () => {
   it("is checked before the table is consulted", () => {
-    /*
-     * One place to stop charging during an incident is worth keeping, and it must short-circuit
-     * — reading the table first and then discarding the result would still be correct, but the
-     * ordering is what makes the switch obviously authoritative to anyone reading the function.
-     */
     const fees = readFileSync(join(SRC, "fees.ts"), "utf8");
     const fn = fees.slice(fees.indexOf("export async function computeUtilityConvenienceFee"));
     const body = fn.slice(0, fn.indexOf("\n}"));
@@ -244,18 +173,11 @@ describe("the migration carries the old flat fee forward without changing a pric
   const migration = readFileSync(join(SRC, "migrate_per_biller_fees.ts"), "utf8");
 
   it("copies the legacy value to every biller when it was enabled", () => {
-    // A migration of a pricing control must not change any price. The operator narrows it
-    // afterwards, deliberately.
     expect(migration).toContain("CABLE_BILLERS.map");
     expect(migration).toContain("DISCOS.map");
   });
 
   it("writes nothing when the legacy fee was disabled", () => {
-    /*
-     * Seeding figures behind a switch that is off would mean flipping the master switch later
-     * starts charging fees for billers nobody chose — the opposite of the explicitness this
-     * change exists for.
-     */
     expect(migration).toContain("if (!enabled)");
   });
 
@@ -264,7 +186,6 @@ describe("the migration carries the old flat fee forward without changing a pric
   });
 
   it("leaves an unparseable value alone rather than replacing it", () => {
-    // It is already inert on every read path; overwriting would destroy what somebody typed.
     expect(migration).toContain("left untouched");
   });
 });

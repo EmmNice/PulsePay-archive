@@ -1,13 +1,3 @@
-/**
- * The sweep that applies due name changes. Executed, against a real query planner.
- *
- * The pure logic is covered in nameChangeSchedule.test.ts. What needs a database is
- * everything about the *pass*: that it selects only due rows, that its guarded UPDATE
- * cannot clobber a newer schedule, that one failing customer does not block the rest, and
- * that the card re-sync is enqueued only after the name is actually written. None of those
- * are visible to TypeScript and none of them are visible in a source-level assertion.
- */
-
 import { describe, it, expect, beforeAll, beforeEach, afterAll, vi } from "vitest";
 import { PGlite } from "@electric-sql/pglite";
 import { drizzle } from "drizzle-orm/pglite";
@@ -55,7 +45,6 @@ afterAll(async () => {
   await client.close();
 });
 
-/** Ada, with a change to Adaeze Okafor armed for `effectiveAt`. */
 const arm = (id: string, effectiveAt: string) =>
   client.query(
     `INSERT INTO users (id, first_name, middle_name, last_name, kyc_tier,
@@ -80,9 +69,7 @@ describe("only due changes are applied", () => {
     const row = await nameOf("u1");
     expect(row.first_name).toBe("Adaeze");
     expect(row.last_name).toBe("Okafor");
-    // The cleared middle name is applied, not left behind.
     expect(row.middle_name).toBeNull();
-    // And the schedule is gone, which is what stops it re-firing.
     expect(row.pending_name_effective_at).toBeNull();
   });
 
@@ -103,11 +90,6 @@ describe("only due changes are applied", () => {
   });
 
   it("a change that was due days ago still lands", async () => {
-    /*
-     * The property that makes this restart-proof, and the reason it is a sweep rather than
-     * a one-hour setTimeout: a deploy during the wait must not turn the change into a
-     * silent no-op that the customer discovers from a statement.
-     */
     await arm("late", "2026-08-25T10:00:00.000Z");
     const out = await promoteDueNameChanges({ db: testDb as any, now: NOW });
     expect(out.promoted).toBe(1);
@@ -120,11 +102,6 @@ describe("the change is announced and re-synced only after it is written", () =>
     await arm("u1", "2026-09-01T14:00:00.000Z");
     const notified: any[] = [];
     const resynced: any[] = [];
-    /*
-     * Both callbacks read the row back. If they were invoked before the UPDATE, they would
-     * see 'Ada' — which is exactly the bug that made the enqueue move out of the approval
-     * handler, and it is invisible unless something checks the row at that moment.
-     */
     await promoteDueNameChanges({
       db: testDb as any,
       now: NOW,
@@ -156,10 +133,6 @@ describe("the change is announced and re-synced only after it is written", () =>
   });
 
   it("applies the name even if the re-sync throws", async () => {
-    /*
-     * A queue write failing must not roll the name back — the customer was told an hour ago
-     * that it would land now. The next card sync pass picks the row up anyway.
-     */
     await arm("u1", "2026-09-01T14:00:00.000Z");
     await promoteDueNameChanges({
       db: testDb as any,
@@ -186,7 +159,6 @@ describe("one bad row does not stop the pass", () => {
       },
     });
 
-    // All three names are written; only the notification failed.
     expect((await nameOf("good1")).first_name).toBe("Adaeze");
     expect((await nameOf("good2")).first_name).toBe("Adaeze");
     expect((await nameOf("bad")).first_name).toBe("Adaeze");
@@ -196,16 +168,6 @@ describe("one bad row does not stop the pass", () => {
 
 describe("the wallet name is left to 9PSB", () => {
   it("does not write a locally composed name over the account-name-enquiry column", async () => {
-    /*
-     * This sweep used to compose `First Last` into `virtual_accounts.account_name`. The intent
-     * was right — that column is what a payer sees before sending money — but the value could
-     * only ever be wrong: the enquiry is answered by 9PSB, who compose the name themselves and
-     * have no rename call, so our version disagrees with the bank in wording and word order.
-     *
-     * This is the self-serve path. Nobody has sent 9PSB an ID and authorisation letter, so they
-     * still hold the old name, and that IS what a payer will be shown. Leaving the column alone
-     * is the honest behaviour; the alternative shows the customer a name payers will not see.
-     */
     await client.exec(`
       CREATE TABLE IF NOT EXISTS virtual_accounts (
         id serial PRIMARY KEY,
@@ -237,12 +199,9 @@ describe("the wallet name is left to 9PSB", () => {
     });
 
     expect(out.promoted).toBe(1);
-    // The name the customer is called did change.
     expect((await nameOf("u1")).first_name).toBe("Adaeze");
-    // The name the bank answers with did not.
     const va: any = await client.query(`SELECT account_name FROM virtual_accounts WHERE user_id = 'u1'`);
     expect(va.rows[0].account_name).toBe("PULSEPAY/OBI ADA");
-    // And the divergence is reported rather than assumed away.
     expect(stale).toContain("virtual_accounts.account_name");
   });
 
@@ -260,11 +219,6 @@ describe("the wallet name is left to 9PSB", () => {
 
 describe("a corrupt schedule is cleared, not applied", () => {
   it("never writes an empty name onto a live account", async () => {
-    /*
-     * An effective time with no name. Promoting it would leave a customer with no first
-     * name — which breaks the card KYC sync (it hard-refuses an empty name) and every
-     * statement header. Cleared and reported instead.
-     */
     await client.exec(`
       INSERT INTO users (id, first_name, last_name, pending_name_effective_at)
       VALUES ('corrupt', 'Ada', 'Obi', '2026-09-01T14:00:00.000Z')
@@ -281,7 +235,6 @@ describe("a corrupt schedule is cleared, not applied", () => {
     const row = await nameOf("corrupt");
     expect(row.first_name).toBe("Ada");
     expect(row.last_name).toBe("Obi");
-    // Cleared, so the pass does not pick this row up again every two minutes for ever.
     expect(row.pending_name_effective_at).toBeNull();
   });
 
@@ -298,23 +251,8 @@ describe("a corrupt schedule is cleared, not applied", () => {
 
 describe("a newer schedule is not clobbered by an older pass", () => {
   it("skips the row when the effective time changed underneath it", async () => {
-    /*
-     * The race: the pass selects a due row, and before it writes, the customer arms a NEW
-     * change with a later effective time. The guarded UPDATE matches on the effective time
-     * that was read, so the stale write finds no row and the newer intention survives.
-     *
-     * Without the guard the customer's most recent name change would be silently replaced
-     * by the one they had already superseded.
-     */
     await arm("racer", "2026-09-01T14:00:00.000Z");
 
-    /*
-     * The race has to be built deliberately: the row is re-armed AFTER the pass has read
-     * it, which cannot happen by ordering statements in a test. So `select` is stubbed to
-     * hand back the row as it was, while the table already holds the newer schedule —
-     * exactly the state the pass is in at the moment it issues its UPDATE. `update` is the
-     * real one, because the guarded WHERE clause is the thing under test.
-     */
     const staleRow = {
       id: "racer",
       kycTier: 2,
@@ -333,7 +271,6 @@ describe("a newer schedule is not clobbered by an older pass", () => {
       },
     });
 
-    // The customer re-arms: a different name, an hour later.
     await client.query(
       `UPDATE users SET pending_first_name = 'Chidinma', pending_last_name = 'Eze',
          pending_name_effective_at = '2026-09-01T16:00:00.000Z' WHERE id = 'racer'`,
@@ -346,12 +283,10 @@ describe("a newer schedule is not clobbered by an older pass", () => {
       notify: (i) => void notified.push(i),
     });
 
-    // The stale write matched no row, so nothing was applied and nothing was announced.
     expect(out.promoted).toBe(0);
     expect(notified).toHaveLength(0);
     const row = await nameOf("racer");
     expect(row.first_name).toBe("Ada");
-    // Crucially, the customer's NEWER intention is still armed and intact.
     expect(row.pending_name_effective_at).not.toBeNull();
     const still: any = await client.query(
       `SELECT pending_first_name FROM users WHERE id = 'racer'`,
@@ -365,9 +300,7 @@ describe("a newer schedule is not clobbered by an older pass", () => {
       `UPDATE users SET pending_first_name = 'Chidinma', pending_last_name = 'Eze',
          pending_name_effective_at = '2026-09-01T16:00:00.000Z' WHERE id = 'racer'`,
     );
-    // Nothing at 15:00…
     expect((await promoteDueNameChanges({ db: testDb as any, now: NOW })).promoted).toBe(0);
-    // …and the right thing at 16:00.
     const later = await promoteDueNameChanges({
       db: testDb as any,
       now: new Date("2026-09-01T16:00:00.000Z"),

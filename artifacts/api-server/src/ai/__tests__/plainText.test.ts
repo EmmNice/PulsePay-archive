@@ -1,11 +1,3 @@
-/**
- * No asterisks in a customer's chat bubble.
- *
- * Reported twice. The support chat renders plain text, and the model was replying in markdown, so a
- * customer asking how to pay for electricity read "1. **Choose your distribution company**" with the
- * markers visible. The prompt now forbids markdown as well, but the prompt is a request; this is the
- * guarantee, and these tests are what stop it eroding.
- */
 import { describe, expect, it } from "vitest";
 
 import { toPlainText } from "../plainText.js";
@@ -49,14 +41,12 @@ describe("toPlainText", () => {
   });
 
   it("leaves the handover sentinel intact and detectable", () => {
-    // The route decides escalation with /\[HANDOVER\]\s*$/i, so this must survive verbatim.
     const out = toPlainText("I am transferring you to a live support specialist.\n\n**[HANDOVER]**");
     expect(out.endsWith("[HANDOVER]")).toBe(true);
     expect(/\[HANDOVER\]\s*$/i.test(out)).toBe(true);
   });
 
   it("does not eat arithmetic or a lone asterisk mid-sentence", () => {
-    // A stray marker must still never reach the customer, but nothing else should be swallowed with it.
     expect(toPlainText("2 * 200 = 400")).toBe("2  200 = 400");
     expect(toPlainText("no markers here at all")).toBe("no markers here at all");
   });

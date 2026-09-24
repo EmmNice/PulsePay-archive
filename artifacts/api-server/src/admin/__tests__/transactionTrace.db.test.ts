@@ -1,24 +1,3 @@
-/**
- * The trace, against a real Postgres.
- * ─────────────────────────────────────────────────────────────────────────────
- * The source assertions in transactionTrace.test.ts prove the module contains no write. They
- * cannot prove the module FINDS anything — and a forensic tool that silently correlates nothing
- * is worse than no tool, because it renders a confident empty page and an investigator concludes
- * the provider never acknowledged a payment it in fact confirmed.
- *
- * So the correlation is exercised for real. PGlite is Postgres compiled to WASM running
- * in-process, the same harness refund-exactly-once.db.test.ts uses.
- *
- * The load-bearing case is the RENAMED webhook row. On a failure path the handler renames
- * `event_ref` to `released:<epochMs>:<ref>` to release the dedupe mutex, so the provider's retry
- * is not answered "duplicate, success" and the money silently dropped. A trace matching the raw
- * column finds nothing for exactly the transactions most likely to be disputed. That is the bug
- * this module exists to not have, and only a real query can show it does not.
- *
- * The other load-bearing case is the negative one: after a trace runs, every balance and every
- * ledger row is byte-identical. That is the "no unauthorized wallet adjustment" requirement,
- * asserted against the database rather than against the source text.
- */
 import { describe, it, expect, beforeAll, beforeEach, vi } from "vitest";
 import { PGlite } from "@electric-sql/pglite";
 import { drizzle } from "drizzle-orm/pglite";
@@ -43,11 +22,6 @@ const { traceTransaction } = await import("../transactionTrace");
 const REF = "PSB-SESSION-90210";
 
 beforeAll(async () => {
-  /*
-   * Literal DDL rather than a schema push, mirroring the other .db tests: a divergence between
-   * a migration and the model then fails HERE rather than in production. Every column the module
-   * selects is present, because `db.select()` with no projection asks for all of them.
-   */
   await client.exec(`
     CREATE TABLE users (
       id varchar PRIMARY KEY,
@@ -265,7 +239,6 @@ beforeAll(async () => {
   `);
 });
 
-/** Rebuild a known world before each test, so no test depends on another's rows. */
 beforeEach(async () => {
   await client.exec(`
     TRUNCATE users, wallets, transactions, bank_transfers, webhook_logs, webhook_queue,
@@ -277,7 +250,6 @@ beforeEach(async () => {
   `);
 });
 
-/** A completed outbound transfer whose webhook row was renamed by the mutex release. */
 async function seedTransferWithReleasedWebhook() {
   await client.exec(`
     INSERT INTO transactions
@@ -295,11 +267,6 @@ async function seedTransferWithReleasedWebhook() {
 
 describe("a renamed webhook row is still found", () => {
   it("matches the released:<ts>: form and reports the underlying reference", async () => {
-    /*
-     * The whole reason this module exists. `released:<epochMs>:<ref>` is a deliberate rename on
-     * the failure path — so a naive equality match on event_ref returns nothing for precisely the
-     * failed transactions a customer disputes.
-     */
     await seedTransferWithReleasedWebhook();
     const trace = (await traceTransaction(5001))!;
     expect(trace.webhooks).toHaveLength(1);
@@ -318,8 +285,6 @@ describe("a renamed webhook row is still found", () => {
   });
 
   it("does not drag in an unrelated reference that merely shares a prefix", async () => {
-    // A substring search would match this. The trace must not attribute another customer's
-    // webhook to this transaction.
     await seedTransferWithReleasedWebhook();
     await client.exec(
       `INSERT INTO webhook_logs (provider, event_ref, status) VALUES ('psb', '${REF}-OTHER', 'processed');`,
@@ -370,11 +335,6 @@ describe("authenticated 9PSB reversal evidence is distinguished from matching re
 
 describe("a transfer the provider never acknowledged is still correlated", () => {
   beforeEach(async () => {
-    /*
-     * Null gateway_reference: the provider returned nothing, so there is no reference to join on
-     * — and this is the transfer somebody disputes. Correlated by wallet and amount, and LABELLED
-     * as probable, because a silent wrong match in evidence is worse than a flagged guess.
-     */
     await client.exec(`
       INSERT INTO transactions (id, from_wallet_id, amount, type, direction, status, created_at)
         VALUES (5002, 1, 50000.00, 'transfer', 'DEBIT', 'pending', '2026-09-02 09:00:00');
@@ -397,10 +357,6 @@ describe("a transfer the provider never acknowledged is still correlated", () =>
   });
 
   it("reports the provider leg as unknown rather than as never called", async () => {
-    /*
-     * There is a transfer row, so it was dispatched — but with no reference we cannot say the
-     * provider received it. "Never called" here would invite a refund for money in flight.
-     */
     const step = (await traceTransaction(5002))!.timeline.find((s) => s.stage === "provider_called")!;
     expect(step.detail).toMatch(/never dispatched, or the response was lost/);
   });
@@ -432,11 +388,6 @@ describe("the card leg is joined by its hard link", () => {
   });
 
   it("returns the raw provider payload, which only the card table holds", async () => {
-    /*
-     * The one place in this database with a full provider body. The bank side has none — no
-     * payload column on webhook_logs and a trimmed, header-redacted queue payload — which is why
-     * the trace states that absence instead of showing an empty box.
-     */
     const trace = (await traceTransaction(5003))!;
     expect(trace.cardWebhookEvents).toHaveLength(1);
     expect((trace.cardWebhookEvents[0] as any).raw_payload).toEqual({ amount: "25.00", currency: "USD" });
@@ -448,10 +399,6 @@ describe("the card leg is joined by its hard link", () => {
   });
 
   it("still renders if card_webhook_events has not been migrated yet", async () => {
-    /*
-     * The table is created by migrate_security. A trace opened on an environment that has not run
-     * it must still answer, because the wallet-side evidence is the part somebody is disputing.
-     */
     await client.exec("ALTER TABLE card_webhook_events RENAME TO card_webhook_events_hidden;");
     try {
       const trace = await traceTransaction(5003);
@@ -466,10 +413,6 @@ describe("the card leg is joined by its hard link", () => {
 
 describe("money held in suspense is surfaced", () => {
   it("finds the quarantine row for the same provider reference", async () => {
-    /*
-     * Real money that arrived and could not be attributed to one customer. "Where is my deposit?"
-     * is unanswerable without this, and the row is the answer: held, not credited to anyone.
-     */
     await client.exec(`
       INSERT INTO transactions (id, gateway_transaction_reference, to_wallet_id, amount, type, direction, status)
         VALUES (5004, '${REF}', 1, 30000.00, 'topup', 'CREDIT', 'pending');
@@ -484,11 +427,6 @@ describe("money held in suspense is surfaced", () => {
 
 describe("idempotency keys are corroborating evidence, and labelled as probable", () => {
   it("matches on the owning customer and the stored response body", async () => {
-    /*
-     * There is no foreign key from an idempotency key to a transaction — the only link is the
-     * serialised HTTP response. Presented as corroboration rather than a join, because a false
-     * match would attribute somebody else's request to this transaction.
-     */
     await seedTransferWithReleasedWebhook();
     await client.exec(`
       INSERT INTO idempotency_keys (user_id, scope, request_key, state, response_status, response_body)
@@ -511,10 +449,6 @@ describe("the actions offered match the transfer's actual state", () => {
       "/api/admin/transfers/4102/requery",
     );
 
-    /*
-     * Once completed, the endpoint would answer "already completed" — offering the button anyway
-     * teaches an operator that the trace's buttons do not mean anything.
-     */
     await client.exec("UPDATE bank_transfers SET status = 'completed' WHERE id = 4102;");
     const done = (await traceTransaction(5001))!;
     expect(done.availableActions.map((a) => a.action)).not.toContain("requery_provider");
@@ -544,12 +478,6 @@ describe("the actions offered match the transfer's actual state", () => {
   });
 
   it("advertises only endpoints that the server actually registers", async () => {
-    /*
-     * The point of `availableActions` being served rather than hardcoded in the console is that
-     * ONE place knows which endpoint owns which transition. This asserts that place is right —
-     * an action naming an endpoint that does not exist is a button that always fails, and it
-     * would fail at the moment somebody is trying to fix a customer's money.
-     */
     await seedTransferWithReleasedWebhook();
     await client.exec(
       "UPDATE bank_transfers SET status = 'failed', refund_status = 'REQUESTED' WHERE id = 4102;",
@@ -564,7 +492,6 @@ describe("the actions offered match the transfer's actual state", () => {
       (m) => `${m[1]!.toUpperCase()} ${m[2]!}`,
     );
 
-    // Collapse the concrete ids back to :params so a literal endpoint can be compared to a route.
     const asRoutePattern = (method: string, endpoint: string) =>
       `${method} ` +
       endpoint
@@ -595,10 +522,6 @@ describe("the actions offered match the transfer's actual state", () => {
 });
 
 describe("tracing changes nothing", () => {
-  /**
-   * Every row that represents money or a settlement state, as a comparable snapshot.
-   * `ORDER BY id` so the comparison is about content, not row order.
-   */
   const snapshot = async () => {
     const q = async (sql: string) => (await client.query(sql)).rows;
     return {
@@ -614,12 +537,6 @@ describe("tracing changes nothing", () => {
   };
 
   it("leaves every balance, ledger row and settlement state byte-identical", async () => {
-    /*
-     * The "no unauthorized wallet adjustment" requirement, asserted against the database rather
-     * than the source. A trace can be opened by any finance admin, repeatedly, on any
-     * transaction — so if it could nudge a single figure it would be the least controlled
-     * money-moving path in the platform.
-     */
     await seedTransferWithReleasedWebhook();
     const before = await snapshot();
     await traceTransaction(5001);
@@ -627,7 +544,6 @@ describe("tracing changes nothing", () => {
   });
 
   it("stays inert across repeated traces, including the CSV path", async () => {
-    // Idempotence is not the point — INERTNESS is. Ten reads must equal zero writes.
     await seedTransferWithReleasedWebhook();
     const before = await snapshot();
     for (let i = 0; i < 10; i++) await traceTransaction(5001);
@@ -644,11 +560,6 @@ describe("tracing changes nothing", () => {
 
 describe("both time zones are rendered, from the same instant", () => {
   it("gives UTC and WAT for the ledger row", async () => {
-    /*
-     * The ledger stores UTC and every human in a Nigerian dispute works in WAT. A page where one
-     * value is UTC and the customer's screenshot is WAT is an hour-long argument about whether
-     * two events are the same event.
-     */
     await seedTransferWithReleasedWebhook();
     const trace = (await traceTransaction(5001))!;
     expect(trace.ledger.createdAtUtc).toBe("2026-09-01T10:00:00.000Z");
@@ -656,20 +567,7 @@ describe("both time zones are rendered, from the same instant", () => {
   });
 });
 
-
-/**
- * The bill leg.
- * ─────────────────────────────────────────────────────────────────────────────
- * A bill dispute asks a question no other panel here could answer: what we charged the customer and
- * what the provider charged us are recorded in two different tables by two different code paths, and
- * every disagreement worth having is between those two numbers.
- *
- * Each of these queries is individually guarded so one failed lookup cannot cost the operator the
- * whole page. That guard is also a hazard — a broken query returns "nothing found", which reads
- * exactly like "nothing happened" — so these tests exist to prove each lookup really executes.
- */
 describe("the bill leg", () => {
-  /** A refunded airtime vend that VTpass says it delivered: the worst case, and a real one. */
   async function seedRefundedBill() {
     await client.exec(`
       INSERT INTO transactions
@@ -693,9 +591,7 @@ describe("the bill leg", () => {
     await seedRefundedBill();
     const bill = (await traceTransaction(7001))!.billReconciliation!;
     expect(bill).toBeTruthy();
-    // The provider's own words, verbatim — not our interpretation of them.
     expect(bill.providerStatus).toBe("delivered");
-    // And our interpretation, which is what the customer was shown.
     expect(bill.pulsepayStatus).toBe("refunded");
     expect(bill.provider).toBe("vtpass");
     expect(bill.providerReference).toBe("202609070837VTA0000000106");
@@ -706,11 +602,6 @@ describe("the bill leg", () => {
   });
 
   it("finds the provider cost in platform_revenue, keyed by the id as text", async () => {
-    /*
-     * The lookup that was originally written against a table that does not exist. `reference_id` is
-     * text and the transaction id is an integer, so this only works with the cast — and because the
-     * query is guarded, getting it wrong would have looked like "the provider charged us nothing".
-     */
     await seedRefundedBill();
     const bill = (await traceTransaction(7001))!.billReconciliation!;
     expect(bill.providerCost).toBeTruthy();
@@ -730,10 +621,6 @@ describe("the bill leg", () => {
   });
 
   it("ignores revenue rows that are not provider costs", async () => {
-    /*
-     * `platform_revenue` is shared by transfer margins, FX spreads and vault penalties. Reading a
-     * transfer margin as a bill's wholesale cost would invent a float charge that never happened.
-     */
     await client.exec(`
       INSERT INTO transactions (id, from_wallet_id, amount, type, direction, status, bill_provider, created_at)
         VALUES (7101, 1, 500.00, 'data', 'DEBIT', 'completed', 'vtpass', now());
@@ -745,11 +632,6 @@ describe("the bill leg", () => {
   });
 
   it("says WHY a 9PSB vend has no cost, instead of leaving it blank", async () => {
-    /*
-     * The most consequential sentence in this panel. 9PSB VAS never reports what a vend cost, so an
-     * empty figure is the norm for the primary provider — and an operator who reads the blank as zero
-     * concludes our float is intact and closes a genuine loss.
-     */
     await client.exec(`
       INSERT INTO transactions (id, from_wallet_id, amount, type, direction, status, bill_provider, created_at)
         VALUES (7201, 1, 500.00, 'airtime', 'DEBIT', 'processing', 'psb', now());
@@ -761,10 +643,6 @@ describe("the bill leg", () => {
   });
 
   it("finds the refund credit through the REFUND- reference", async () => {
-    /*
-     * The refund is its own ledger row carrying `REFUND-<id>`, which is also the partial unique index
-     * that makes a refund exactly-once. So finding it is the same lookup that guarantees it is single.
-     */
     await seedRefundedBill();
     const bill = (await traceTransaction(7001))!.billReconciliation!;
     expect(bill.refundLeg).toBeTruthy();
@@ -782,10 +660,6 @@ describe("the bill leg", () => {
   });
 
   it("shows the disagreement the reconciliation queue would show, for this row only", async () => {
-    /*
-     * The same detector, scoped — not a second copy of it. A trace that said "clean" for a row the
-     * queue was flagging would discredit both, and an operator cannot tell which one to believe.
-     */
     await seedRefundedBill();
     await client.exec(`
       INSERT INTO transactions (id, gateway_transaction_reference, from_wallet_id, amount, type,
@@ -794,7 +668,6 @@ describe("the bill leg", () => {
     `);
     const bill = (await traceTransaction(7001))!.billReconciliation!;
     expect(bill.exceptions.map((e) => e.kind)).toContain("REFUNDED_BUT_PROVIDER_DELIVERED");
-    // Scoped: the other equally-broken row is NOT reported on this transaction's trace.
     for (const e of bill.exceptions) expect(e.transactionId).toBe(7001);
   });
 
@@ -810,20 +683,11 @@ describe("the bill leg", () => {
   });
 
   it("is absent entirely on a transaction that is not a bill", async () => {
-    /*
-     * Null rather than a shell of empty fields. A populated-looking panel of dashes on a transfer
-     * would suggest a bill whose provider details had gone missing, which is a different and much
-     * more alarming claim than "this was never a bill".
-     */
     await seedTransferWithReleasedWebhook();
     expect((await traceTransaction(5001))!.billReconciliation).toBeNull();
   });
 
   it("is absent on the refund credit itself", async () => {
-    /*
-     * The `bill_refund` row carries the `REFUND-<id>` reference the bill panel looks up. Treating it
-     * as a bill would give the refund its own panel pointing at the debit's provider reference.
-     */
     await seedRefundedBill();
     expect((await traceTransaction(7002))!.billReconciliation).toBeNull();
   });

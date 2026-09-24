@@ -1,43 +1,3 @@
-/**
- * Replaying provider events that arrived before PulsePay had somewhere to put them.
- *
- * ## The defect this closes
- *
- * `POST /cards` returns, PulsePay INSERTs into `virtual_cards`, and the provider fires
- * `card.created` plus a `card.transaction` for the creation minimum. Those two things race, and
- * the webhook can win. When it did, the handler looked the card up, did not find it, and
- * returned `ignored` — a terminal status with no retry and nothing reading it.
- *
- * MEASURED, from `card_webhook_events` in production:
- *
- *   card_19LrkAY4mmCYwPAJ6qzz (USD)  webhook 17:19:35.283   row 17:19:35.369   webhook won by  86 ms  → DROPPED
- *   card_nHfPo6M13UmSuaT7hR8f (NGN)  webhook 19:32:42.182   row 19:32:41.967   row won by     214 ms  → recorded
- *
- * The USD card is $1.00 short in its ledger to this day and the NGN card is not. Identical
- * provider behaviour, opposite accounting outcome, decided by network timing. That is the
- * non-determinism this module removes.
- *
- * ## Why replay rather than "write the ledger row at creation"
- *
- * Recording the creation minimum ourselves at `POST /cards` time would look simpler and would
- * be wrong twice over. First, the provider's response to `POST /cards` does not carry the
- * funding transaction's id or reference, so the row would have no `provider_ref` — and
- * `provider_ref` is exactly what stops the webhook that follows from crediting the same dollar
- * again. Second, it would create a SECOND path that writes card credits, when the whole lesson
- * of this incident is that two paths for one movement is how the currencies drifted apart.
- *
- * So there stays exactly one writer — the webhook — and this module makes sure it gets a second
- * chance. Both currencies then take the same path for the same event, which is what
- * "deterministic" means here.
- *
- * ## Why it cannot double-credit
- *
- * Replay calls the same `processSwervEvent` with the same stored payload, and every money-moving
- * handler is already keyed on the provider's own identifier: `handleCardTransaction` returns
- * early when a row with that `provider_ref` exists, and `handleCardUpdated` refuses a balance
- * whose event time is older than `balance_synced_at`. Replaying a row that has since been
- * processed by a provider retry is therefore a no-op, not a second credit.
- */
 import { sql } from "drizzle-orm";
 import { db } from "../db";
 import {
@@ -65,14 +25,6 @@ interface DeferredRow {
   deferred_attempts: number;
 }
 
-/**
- * Replay every deferred event whose retry is due.
- *
- * Claims each row by bumping `deferred_attempts` with a compare-and-set on the value it read,
- * so two concurrent sweeps cannot both replay the same event. Same technique as the funding
- * reconciler's `attempts` guard, for the same reason: this runs on a schedule and more than one
- * instance may be up.
- */
 export async function replayDeferredCardEvents(): Promise<DeferredReplaySummary> {
   const summary: DeferredReplaySummary = {
     examined: 0,
@@ -95,7 +47,6 @@ export async function replayDeferredCardEvents(): Promise<DeferredReplaySummary>
   for (const row of rows) {
     summary.examined += 1;
     try {
-      // ── Claim, so a concurrent sweep cannot replay this same event ─────────
       const claim: any = await db.execute(sql`
         UPDATE card_webhook_events
         SET deferred_attempts = deferred_attempts + 1,
@@ -105,15 +56,6 @@ export async function replayDeferredCardEvents(): Promise<DeferredReplaySummary>
       `);
       if ((claim.rows ?? claim ?? []).length === 0) continue;
 
-      /*
-       * Out of attempts. Give up LOUDLY.
-       *
-       * At this point either the card genuinely belongs to somebody else's environment sharing
-       * this provider business — the ordinary case, and harmless — or a real provider money
-       * movement exists that PulsePay has no record of. This code cannot tell those apart, so
-       * it says so and leaves the drift detector as the backstop. It does NOT invent a ledger
-       * row for a card it cannot identify.
-       */
       if (row.deferred_attempts + 1 > DEFERRED_EVENT_MAX_ATTEMPTS) {
         await finishEvent(
           row.event_key,
@@ -137,7 +79,6 @@ export async function replayDeferredCardEvents(): Promise<DeferredReplaySummary>
         continue;
       }
 
-      // ── Try again, through the SAME dispatcher the live webhook uses ───────
       const outcome = await processSwervEvent(row.event_type, row.raw_payload ?? {});
       if (outcome.status === "deferred") {
         summary.stillWaiting += 1;

@@ -1,18 +1,3 @@
-/**
- * Recoverable debts: raising them, recovering them in instalments, and the restriction that
- * applies while one is outstanding.
- *
- * Real Postgres (PGlite), because the guarantees under test ARE database constraints:
- * `UNIQUE (source, source_ref)` is what makes "posted exactly once" true of a redelivered
- * reversal, and the guarded `outstanding_ngn >= amount` update is what stops two concurrent
- * credits recovering the same instalment twice. Asserting those against a fake would test
- * the fake.
- *
- * The through-line in every assertion: **money is never created and never quietly lost.**
- * A debt is recovered, partially recovered and left visible, or written off by a named
- * human — there is no fourth outcome.
- */
-
 import { describe, it, expect, beforeAll, beforeEach, vi } from "vitest";
 import { PGlite } from "@electric-sql/pglite";
 import { drizzle } from "drizzle-orm/pglite";
@@ -34,7 +19,6 @@ const obligations = await import("../obligations.js");
 
 const USER = "user-1";
 const OTHER = "user-2";
-/** $3 at ₦1,650 less the 1.5% conversion fee. */
 const DEBT_NGN = 4875.75;
 const RATE = 1650;
 
@@ -153,8 +137,6 @@ beforeEach(async () => {
   vi.spyOn(console, "error").mockImplementation(() => {});
 });
 
-// ── Raising and recovering ───────────────────────────────────────────────────
-
 describe("raising a debt for a reversed withdrawal", () => {
   it("recovers it in full immediately when the funds are there", async () => {
     await setBalance(10000);
@@ -173,7 +155,6 @@ describe("raising a debt for a reversed withdrawal", () => {
   });
 
   it("writes a ledger row that says exactly why the debit happened", async () => {
-    // "Never debit a wallet without recording exactly why the debit occurred."
     await setBalance(10000);
     await obligations.raiseAndRecoverObligation(reversal());
 
@@ -182,11 +163,8 @@ describe("raising a debt for a reversed withdrawal", () => {
     );
     expect(parseFloat(String(txn.amount))).toBe(DEBT_NGN);
     expect(txn.direction).toBe("DEBIT");
-    // The note carries the reason verbatim, so the statement line explains itself without
-    // a lookup.
     expect(String(txn.note)).toContain("Recovery of reversed card withdrawal");
     expect(String(txn.note)).toContain("reversed by issuer");
-    // Traceable back to the obligation, and out to the provider's reference.
     expect(String(txn.note)).toMatch(/obligation #\d+/);
     expect(txn.gateway_transaction_reference).toBe("swerv_ref_1");
   });
@@ -200,7 +178,6 @@ describe("raising a debt for a reversed withdrawal", () => {
     expect(recoveries).toHaveLength(1);
     expect(recoveries[0].source).toBe("NGN_WALLET");
     expect(parseFloat(String(recoveries[0].amountNgn))).toBe(DEBT_NGN);
-    // Linked to the wallet ledger row — the other end of the audit trail.
     expect(recoveries[0].transactionId).not.toBeNull();
   });
 
@@ -211,7 +188,6 @@ describe("raising a debt for a reversed withdrawal", () => {
     expect(result.recoveredNgn).toBe(1000);
     expect(result.outstandingNgn).toBe(DEBT_NGN - 1000);
     expect(result.settled).toBe(false);
-    // Drained, never negative. No overdraft is invented.
     expect(await balance()).toBe(0);
 
     const [row] = await rows("SELECT * FROM card_obligations");
@@ -237,8 +213,6 @@ describe("raising a debt for a reversed withdrawal", () => {
   });
 });
 
-// ── Exactly once ─────────────────────────────────────────────────────────────
-
 describe("posted exactly once", () => {
   it("raises one debt when the reversal is delivered twice", async () => {
     await setBalance(10000);
@@ -249,7 +223,6 @@ describe("posted exactly once", () => {
     expect(second.raised).toBe(false);
     expect(second.recoveredNgn).toBe(0);
     expect(await rows("SELECT * FROM card_obligations")).toHaveLength(1);
-    // Debited once, not twice.
     expect(await balance()).toBe(10000 - DEBT_NGN);
   });
 
@@ -274,14 +247,11 @@ describe("posted exactly once", () => {
     await obligations.raiseAndRecoverObligation(reversal());
     await setBalance(1000);
     await Promise.all([obligations.recoverObligations(USER), obligations.recoverObligations(USER)]);
-    // ₦1,000 was available and ₦1,000 was taken — not ₦2,000.
     expect(await balance()).toBe(0);
     const [row] = await rows("SELECT * FROM card_obligations");
     expect(parseFloat(String(row.recovered_ngn))).toBe(1000);
   });
 });
-
-// ── Recovery as money arrives ────────────────────────────────────────────────
 
 describe("recovering against incoming funds", () => {
   it("settles the debt in instalments as money arrives", async () => {
@@ -297,7 +267,6 @@ describe("recovering against incoming funds", () => {
     expect(r.recoveredNgn).toBe(DEBT_NGN - 2000);
     expect(r.outstandingNgn).toBe(0);
 
-    // Three lines for three movements, so each debit is separately explainable.
     const [row] = await rows("SELECT * FROM card_obligations");
     expect(row.status).toBe("SETTLED");
     const recoveries = await obligations.recoveriesFor(Number(row.id));
@@ -319,29 +288,18 @@ describe("recovering against incoming funds", () => {
     await setBalance(500);
     const r = await obligations.recoverObligations(USER);
 
-    // The ₦500 goes to the older debt, not to whichever debt it happens to close. Closing
-    // the newer one would optimise for "debts settled" over "oldest debt first", which is
-    // not a goal and would look arbitrary on a statement.
     expect(r.recoveredNgn).toBe(500);
     const older = await rows(`SELECT * FROM card_obligations WHERE source_ref = 'older'`);
     expect(parseFloat(String(older[0].recovered_ngn))).toBe(500);
     const newer = await rows(`SELECT * FROM card_obligations WHERE source_ref = 'newer'`);
     expect(parseFloat(String(newer[0].recovered_ngn))).toBe(0);
-    // Either way the total owed falls by exactly what was available.
     expect(await obligations.outstandingNgnFor(USER)).toBe(50000 + 500 - 500);
   });
 
   it("continues to the next debt after fully settling one, rather than stopping", async () => {
-    /*
-     * Deliberately different from `feeRecovery`, which breaks at the first row it cannot
-     * cover because its rows are uniform fees. Debts here are arbitrary amounts, so
-     * stopping after the first would leave a settleable debt unsettled — and the
-     * instruction is to recover whatever is available.
-     */
     await obligations.raiseAndRecoverObligation(reversal({ sourceRef: "first", amountNgn: 1000 }));
     await obligations.raiseAndRecoverObligation(reversal({ sourceRef: "second", amountNgn: 1000 }));
 
-    // Enough to clear the first and half of the second.
     await setBalance(1500);
     const r = await obligations.recoverObligations(USER);
 
@@ -369,16 +327,8 @@ describe("recovering against incoming funds", () => {
   });
 });
 
-// ── The recovery order ───────────────────────────────────────────────────────
-
 describe("recovery draws on the naira wallet, and only the naira wallet", () => {
   it("recovers from the NGN wallet, which is where the money was credited", async () => {
-    /*
-     * A settled decision, not a limitation. PulsePay keeps USD on the card inside the Cards
-     * section and does not have a per-user USD wallet, so the naira wallet is the correct
-     * and only source: the withdrawal credited it after conversion, so the naira IS the
-     * debt, and recovering it undoes exactly what was done.
-     */
     await setBalance(10000);
     const result = await obligations.raiseAndRecoverObligation(reversal());
     expect(result.drawnFrom).toEqual(["NGN_WALLET"]);
@@ -389,15 +339,6 @@ describe("recovery draws on the naira wallet, and only the naira wallet", () => 
   });
 
   it("never touches the card balance", async () => {
-    /*
-     * The card balance is the PROVIDER's figure, not a fund PulsePay can spend. A reversal
-     * has just returned the withdrawn value to the card at Swerv, so debiting it here would
-     * leave our balance disagreeing with Swerv's — and making them agree would mean
-     * withdrawing from the card again, which is the operation that just reversed.
-     *
-     * Asserted against a card row so this cannot regress into "recover from wherever there
-     * is USD", which looks reasonable and quietly desynchronises the card.
-     */
     await client.exec(`
       CREATE TABLE IF NOT EXISTS virtual_cards (
         id serial PRIMARY KEY, user_id varchar NOT NULL, card_id text NOT NULL UNIQUE,
@@ -408,7 +349,6 @@ describe("recovery draws on the naira wallet, and only the naira wallet", () => 
       INSERT INTO virtual_cards (user_id, card_id, currency, balance)
         VALUES ('${USER}', 'card_1', 'USD', '25.00');
     `);
-    // No naira at all, so recovery has nothing to take — and must not reach for the $25.
     await obligations.raiseAndRecoverObligation(reversal());
 
     const [card] = await rows(`SELECT balance FROM virtual_cards WHERE card_id = 'card_1'`);
@@ -417,19 +357,11 @@ describe("recovery draws on the naira wallet, and only the naira wallet", () => 
   });
 
   it("recovers at the rate the original credit used, not a current one", async () => {
-    /*
-     * The debt is the naira actually credited. Recomputing it from the USD at some later
-     * rate would turn a provider's reversal into an FX trade against a customer who did
-     * nothing wrong — the same reason cards/reversal.ts uses the historical rate.
-     */
     await setBalance(10000);
     await obligations.raiseAndRecoverObligation(reversal({ amountNgn: DEBT_NGN, fxBaseRate: 900 }));
-    // ₦4,875.75 is taken — not $3 × 900 = ₦2,700, and not $3 × today's rate.
     expect(await balance()).toBe(10000 - DEBT_NGN);
   });
 });
-
-// ── The restriction ──────────────────────────────────────────────────────────
 
 describe("the financial-recovery restriction", () => {
   it("is on while a debt is outstanding and off the moment it is settled", async () => {
@@ -444,8 +376,6 @@ describe("the financial-recovery restriction", () => {
     await obligations.recoverObligations(USER);
 
     state = await obligations.recoveryRestrictionFor(USER);
-    // Derived from the debt, not a stored flag — so it lifts with no cleanup step that
-    // could fail and leave someone locked out of their own money.
     expect(state.restricted).toBe(false);
     expect(state.outstandingNgn).toBe(0);
   });
@@ -464,9 +394,6 @@ describe("the financial-recovery restriction", () => {
   });
 
   it("fails open, so a database problem cannot strand someone who owes nothing", async () => {
-    // This gate protects PulsePay's recovery position, not the customer's money, and the
-    // KYC, compliance, PIN and fraud gates all still stand in front of every route it is
-    // applied to.
     await client.exec(`DROP TABLE card_obligations`);
     expect((await obligations.recoveryRestrictionFor(USER)).restricted).toBe(false);
   });
@@ -541,8 +468,6 @@ describe("the binding guard inside debitWallet", () => {
   });
 });
 
-// ── Write-off ────────────────────────────────────────────────────────────────
-
 describe("writing a debt off", () => {
   it("requires a named actor and a reason, and lifts the restriction", async () => {
     await obligations.raiseAndRecoverObligation(reversal());
@@ -558,7 +483,6 @@ describe("writing a debt off", () => {
     const [after] = await rows("SELECT * FROM card_obligations");
     expect(after.status).toBe("WRITTEN_OFF");
     expect(after.written_off_by).toBe("admin-7");
-    // The original reason is kept and the write-off appended — the record is never replaced.
     expect(String(after.reason)).toContain("reversed by issuer");
     expect(String(after.reason)).toContain("written off: Swerv confirmed");
     expect((await obligations.recoveryRestrictionFor(USER)).restricted).toBe(false);
@@ -592,8 +516,6 @@ describe("writing a debt off", () => {
   });
 });
 
-// ── Reads ────────────────────────────────────────────────────────────────────
-
 describe("what the customer and the operator can see", () => {
   it("reports the total owed", async () => {
     await obligations.raiseAndRecoverObligation(reversal({ sourceRef: "a", amountNgn: 1000 }));
@@ -619,7 +541,6 @@ describe("what the customer and the operator can see", () => {
     await obligations.raiseAndRecoverObligation(reversal({ userId: USER, sourceRef: "a" }));
     await obligations.raiseAndRecoverObligation(reversal({ userId: OTHER, sourceRef: "b" }));
     const all = await obligations.allOutstandingObligations();
-    // OTHER has ₦50,000 and settles immediately; USER has nothing and stays outstanding.
     expect(all.map((o) => o.userId)).toEqual([USER]);
   });
 });

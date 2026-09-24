@@ -1,21 +1,3 @@
-/**
- * A payment grant authorises THIS payment, not any payment of its kind.
- *
- * ## What was missing
- *
- * `consumeTxnBiometricGrant` checked the scope ("a transfer"), the device and the
- * expiry. It did not check the amount, so the figure the customer approved with their
- * face and the figure that actually left the wallet were two separate facts and nothing
- * compared them. Inside the 90-second window, a request reaching the debit route with a
- * different amount was honoured: a transfer had been authorised, and a transfer is what
- * arrived.
- *
- * Face ID proves the customer is present. It does not prove they consented to a number
- * they were never shown. Binding the amount is what closes that gap, and these tests
- * pin it — including the compatibility case, because a grant with no amount must keep
- * behaving exactly as it did before rather than refusing every payment from a shipped
- * app build.
- */
 import { describe, it, expect } from "vitest";
 
 process.env.DATABASE_URL ??= "postgres://unused:unused@127.0.0.1:5432/unused";
@@ -49,8 +31,6 @@ describe("a grant bound to an amount", () => {
   });
 
   it("refuses a request that omits the amount entirely", () => {
-    // Otherwise the check would be optional from the caller's side, and leaving the
-    // field out would be the way round it.
     const s = holder();
     const { nonce } = issueTxnBiometricGrant(s, "transfer", "device-1", new Date(), 5000);
     const result = consumeTxnBiometricGrant(s, nonce, "transfer", "device-1", new Date(), null);
@@ -59,10 +39,6 @@ describe("a grant bound to an amount", () => {
   });
 
   it("still burns the grant on an amount mismatch", () => {
-    /*
-     * Single-use has to mean single-ATTEMPT, or an attacker could walk the amount up
-     * against one live grant until something was accepted.
-     */
     const s = holder();
     const { nonce } = issueTxnBiometricGrant(s, "transfer", "device-1", new Date(), 100);
     expect(consumeTxnBiometricGrant(s, nonce, "transfer", "device-1", new Date(), 999).ok).toBe(false);
@@ -73,8 +49,6 @@ describe("a grant bound to an amount", () => {
   });
 
   it("tolerates floating-point noise, because the two sides arrive by different routes", () => {
-    // 1000.1 + 0.2 is not 1000.3 in IEEE 754. Comparing raw doubles would refuse a
-    // perfectly legitimate payment for a reason no log would explain.
     const s = holder();
     const { nonce } = issueTxnBiometricGrant(s, "transfer", "device-1", new Date(), 1000.3);
     const result = consumeTxnBiometricGrant(
@@ -99,11 +73,6 @@ describe("a grant bound to an amount", () => {
 
 describe("compatibility: a grant with no amount", () => {
   it("behaves exactly as it did before — the amount is not compared", () => {
-    /*
-     * Required, not merely convenient. `card_reveal` and `card_terminate` move no
-     * value, and a shipped app build that authorises without sending an amount must
-     * keep working rather than lose biometric payments to a server deploy.
-     */
     const s = holder();
     const { nonce } = issueTxnBiometricGrant(s, "card_reveal", "device-1");
     const result = consumeTxnBiometricGrant(s, nonce, "card_reveal", "device-1");
@@ -172,8 +141,6 @@ describe("the existing guarantees are unchanged", () => {
   });
 
   it("checks the amount LAST, so a scope or device failure is still reported as such", () => {
-    // The reasons drive the audit trail. A device mismatch reported as an amount
-    // problem would hide the more serious of the two.
     const s = holder();
     const { nonce } = issueTxnBiometricGrant(s, "transfer", "device-1", new Date(), 100);
     const result = consumeTxnBiometricGrant(s, nonce, "card_fund", "device-1", new Date(), 999);

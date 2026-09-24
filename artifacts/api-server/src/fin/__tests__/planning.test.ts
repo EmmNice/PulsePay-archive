@@ -1,22 +1,3 @@
-/**
- * The planning layer, and the lines it must not cross.
- *
- * ## What is actually being tested
- *
- * Not that the arithmetic works — that part is easy and mostly obvious. What matters is
- * the set of situations in which these functions must REFUSE to produce a number:
- *
- *   · two payments are not a recurring bill
- *   · four days of history is not a daily spending rate
- *   · a projection with no measured rate underneath it is not a projection
- *   · a health dimension that cannot be measured is not a zero
- *
- * Each of those is a place where returning something plausible would be easy and would
- * make the feature look better. A confident figure with nothing behind it is the specific
- * failure this whole module was written to avoid, so most of the assertions below check for
- * `null` rather than for a value.
- */
-
 import { describe, it, expect } from "vitest";
 
 import { detectRecurring, upcomingCommitments, MIN_OCCURRENCES } from "../recurring.js";
@@ -33,7 +14,6 @@ import { buildHealthIndicator, weakestDimension, INDICATOR_DISCLOSURE } from "..
 const DAY = 86_400_000;
 const NOW = new Date("2026-08-20T12:00:00Z");
 
-/** A debit to a named payee, `daysAgo` before NOW. */
 function debit(daysAgo: number, amount: number, counterparty: string, type = "bank_transfer") {
   return {
     amount,
@@ -47,12 +27,6 @@ function debit(daysAgo: number, amount: number, counterparty: string, type = "ba
 
 describe("a pattern is only called recurring when the data shows a rhythm", () => {
   it("needs three occurrences, not two", () => {
-    /*
-     * Two payments are one interval, and a single interval cannot be checked for
-     * regularity — so calling it "monthly" would assert a cadence that has never been
-     * observed twice. Two similar payments to the same place are also just a coincidence
-     * often enough to matter.
-     */
     expect(MIN_OCCURRENCES).toBe(3);
     const two = detectRecurring([debit(60, 150_000, "LANDLORD"), debit(30, 150_000, "LANDLORD")], NOW);
     expect(two).toEqual([]);
@@ -67,8 +41,6 @@ describe("a pattern is only called recurring when the data shows a rhythm", () =
   });
 
   it("tolerates a price rise, because it is still the same commitment", () => {
-    // Grouping on the amount would split a rent increase into two patterns of two
-    // occurrences each, and then report neither.
     const found = detectRecurring(
       [debit(90, 150_000, "LANDLORD"), debit(60, 155_000, "LANDLORD"), debit(30, 160_000, "LANDLORD")],
       NOW,
@@ -78,11 +50,6 @@ describe("a pattern is only called recurring when the data shows a rhythm", () =
   });
 
   it("refuses wildly different amounts to the same person", () => {
-    /*
-     * Three transfers of ₦2,000, ₦5,000 and ₦180,000 are a friend you sometimes send money
-     * to, not a subscription. Calling that recurring would put ₦180,000 into somebody's
-     * committed outgoings.
-     */
     const found = detectRecurring(
       [debit(60, 2_000, "CHIDI"), debit(30, 5_000, "CHIDI"), debit(1, 180_000, "CHIDI")],
       NOW,
@@ -91,10 +58,6 @@ describe("a pattern is only called recurring when the data shows a rhythm", () =
   });
 
   it("refuses a set of intervals that is not actually regular", () => {
-    /*
-     * 7, 7 and 60 days averages to 25 and would be reported as monthly — which is true of
-     * none of the four payments observed. Every interval has to fit, not just the mean.
-     */
     const found = detectRecurring(
       [debit(74, 5_000, "GYM"), debit(14, 5_000, "GYM"), debit(7, 5_000, "GYM"), debit(0, 5_000, "GYM")],
       NOW,
@@ -103,8 +66,6 @@ describe("a pattern is only called recurring when the data shows a rhythm", () =
   });
 
   it("gives no expected date for an irregular rhythm", () => {
-    // An average of a scattered set is not a date, and putting one there would turn "you
-    // pay this every few weeks" into a diary entry.
     const found = detectRecurring(
       [debit(50, 5_000, "SHOP"), debit(30, 5_000, "SHOP"), debit(3, 5_000, "SHOP")],
       NOW,
@@ -115,8 +76,6 @@ describe("a pattern is only called recurring when the data shows a rhythm", () =
   });
 
   it("will not invent a payee", () => {
-    // "You spend about ₦20,000 every month on something" is not information anybody can act
-    // on, so a pattern with nothing identifiable at the other end is not reported at all.
     const found = detectRecurring(
       [
         { amount: 20_000, type: "transfer_out", direction: "DEBIT", createdAt: new Date(NOW.getTime() - 90 * DAY) },
@@ -129,11 +88,6 @@ describe("a pattern is only called recurring when the data shows a rhythm", () =
   });
 
   it("leaves fees out of the customer's commitments", () => {
-    /*
-     * A monthly card maintenance fee is genuinely recurring, but it is not a bill the
-     * customer pays to anyone or can plan around, so listing it among their commitments is
-     * noise dressed as insight.
-     */
     const found = detectRecurring(
       [
         debit(90, 1_000, "PulsePay", "card_maintenance_fee"),
@@ -185,11 +139,6 @@ describe("scheduled payments are facts, and are filtered accordingly", () => {
   });
 
   it("KEEPS a past-due instruction, which is the most urgent kind", () => {
-    /*
-     * The biller retries, so the money is still expected to leave — and somebody planning
-     * their month needs to know that more urgently than they need to know about a payment
-     * that is merely upcoming.
-     */
     const out = upcomingCommitments(
       [{ name: "Rent", amount: "150000", nextPaymentDate: at(-4), status: "PAST_DUE" }],
       NOW,
@@ -210,10 +159,6 @@ describe("scheduled payments are facts, and are filtered accordingly", () => {
 
 describe("a daily rate is measured, or it is not reported", () => {
   it("refuses to compute one from a few days of history", () => {
-    /*
-     * Under a fortnight, one large purchase dominates: a single ₦80,000 transfer inside four
-     * days reads as ₦20,000 a day, which would then be projected across the whole month.
-     */
     expect(MIN_RUN_RATE_DAYS).toBe(14);
     const rate = dailyRunRate([debit(3, 80_000, "SHOP")], NOW);
     expect(rate.perDay).toBeNull();
@@ -227,18 +172,6 @@ describe("a daily rate is measured, or it is not reported", () => {
   });
 
   it("counts EVERYTHING in the rate used for projections", () => {
-    /*
-     * The rate this reports used to exclude anything at or above four times the median
-     * transaction. Rendering a realistic prompt showed what that does: with frequent small
-     * airtime top-ups the median was ₦2,500, so the threshold landed at ₦10,000 and the rent,
-     * the electricity bill and both large transfers were all discarded. The rate came out at
-     * ₦1,088 a day against ₦660,650 of actual spending, and every figure built on it — the
-     * month-end projection, the affordability verdict, the days-of-cover score — was wrong by
-     * an order of magnitude.
-     *
-     * The error direction is what makes it serious: an over-optimistic projection tells
-     * somebody they have money they do not have.
-     */
     const ordinary = Array.from({ length: 20 }, (_, i) => debit(i + 1, 1_000, "SHOP", "airtime"));
     const withRent = [...ordinary, debit(10, 200_000, "LANDLORD")];
 
@@ -249,8 +182,6 @@ describe("a daily rate is measured, or it is not reported", () => {
   });
 
   it("reports what an ordinary day costs as a SEPARATE figure", () => {
-    // "What does a normal day cost me" is a real question, and rent is not part of the
-    // answer. It is reported under its own name and never used to project a balance.
     const spends = [
       ...Array.from({ length: 20 }, (_, i) => debit(i + 1, 4_000, "SHOP", "airtime")),
       debit(10, 40_000, "LANDLORD"),
@@ -261,11 +192,6 @@ describe("a daily rate is measured, or it is not reported", () => {
   });
 
   it("suppresses the ordinary-day figure when trimming removed most of the spending", () => {
-    /*
-     * With one huge payment among many tiny ones, what survives the trim is not "an ordinary
-     * day" — it is the airtime. Reporting nothing beats reporting a figure that describes
-     * almost none of the customer's money.
-     */
     const spends = [
       ...Array.from({ length: 20 }, (_, i) => debit(i + 1, 1_000, "SHOP", "airtime")),
       debit(10, 200_000, "LANDLORD"),
@@ -291,11 +217,6 @@ describe("can I afford this", () => {
   });
 
   it("does not call a purchase affordable just because the balance covers it", () => {
-    /*
-     * The entire point of the feature. A balance of ₦150,000 covers a ₦100,000 purchase, but
-     * ₦100,000 of rent is due in five days, so answering "yes, your balance is ₦150,000"
-     * would be true and useless.
-     */
     const a = assessAffordability({ amount: 100_000, cashFlow: cash(150_000) });
     expect(a.verdict).toBe("not-without-going-short");
     expect(a.committedBeforeMonthEnd).toBe(100_000);
@@ -303,10 +224,6 @@ describe("can I afford this", () => {
   });
 
   it("distinguishes comfortable from tight using the customer's own spending", () => {
-    /*
-     * A fixed naira floor cannot work: ₦20,000 left over is a fortnight of slack for one
-     * customer and two days for another. The yardstick is what THEY spend in a week.
-     */
     const tight = assessAffordability({ amount: 100_000, cashFlow: cash(230_000) });
     const comfortable = assessAffordability({ amount: 100_000, cashFlow: cash(600_000) });
     expect(tight.verdict).toBe("tight");
@@ -315,8 +232,6 @@ describe("can I afford this", () => {
   });
 
   it("returns every figure behind the verdict, so the reasoning can be disputed", () => {
-    // The customer knows things about their month that the ledger does not. A conclusion
-    // they cannot inspect is one they cannot overrule.
     const a = assessAffordability({ amount: 50_000, cashFlow: cash(400_000) });
     expect(a.balance).toBe(400_000);
     expect(a.expectedOrdinarySpend).toBeGreaterThan(0);
@@ -346,8 +261,6 @@ describe("can I afford this", () => {
   });
 
   it("counts only the commitments that fall inside the rest of the month", () => {
-    // A payment due on the 4th of next month is real and is listed, but subtracting it from
-    // this month's projection would understate what the customer has.
     const nextMonth = upcomingCommitments(
       [{ name: "Later", amount: "90000", nextPaymentDate: new Date(NOW.getTime() + 30 * DAY), status: "ACTIVE" }],
       NOW,
@@ -380,11 +293,6 @@ describe("a savings target, costed", () => {
   });
 
   it("says nothing about achievability when no surplus has been measured", () => {
-    /*
-     * The arithmetic is always right and always worth giving. Whether the customer can
-     * manage it is a separate claim that needs evidence, and answering it from nothing would
-     * be the most confident-sounding guess in the module.
-     */
     const plan = planSavings({ target: 1_000_000, months: 6 });
     expect(plan.fitsCurrentSurplus).toBeNull();
     expect(plan.shortfallPerMonth).toBeNull();
@@ -413,11 +321,6 @@ describe("the health indicator shows its workings and is not a credit score", ()
   });
 
   it("says what it is not, in the text that travels with the figure", () => {
-    /*
-     * A number out of 100 next to the word "score" in a fintech app will be read as a credit
-     * score whatever the intention. The disclosure is part of the returned object, and is
-     * rendered into the prompt, precisely so it cannot be left behind.
-     */
     const h = buildHealthIndicator({
       cashFlow,
       monthlyIncome: 500_000,
@@ -430,7 +333,6 @@ describe("the health indicator shows its workings and is not a credit score", ()
   });
 
   it("explains every dimension with the figures it came from", () => {
-    // "Your financial health is 64/100" cannot be argued with, acted on or checked.
     const h = buildHealthIndicator({
       cashFlow,
       monthlyIncome: 500_000,
@@ -447,11 +349,6 @@ describe("the health indicator shows its workings and is not a credit score", ()
   });
 
   it("skips what it cannot measure instead of scoring it zero", () => {
-    /*
-     * A customer with three weeks of history has no measurable savings rate. Scoring that as
-     * zero reports somebody as unhealthy for being new; defaulting it to the middle invents
-     * evidence. Both are worse than saying so.
-     */
     const thin = buildCashFlow({
       balance: 5_000,
       transactions: [debit(2, 500, "SHOP", "airtime")],
@@ -477,7 +374,7 @@ describe("the health indicator shows its workings and is not a credit score", ()
       cashFlow,
       monthlyIncome: 500_000,
       monthlySpend: 300_000,
-      monthlySpendHistory: [], // consistency cannot be measured from nothing
+      monthlySpendHistory: [],
       recurring: [],
     });
     expect(h.dimensionsMeasured).toBe(h.dimensions.length);

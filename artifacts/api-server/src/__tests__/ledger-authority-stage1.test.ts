@@ -1,27 +1,3 @@
-/**
- * PHASE 2, STAGE 1 — a customer balance cannot change without a matching journal entry.
- * ═════════════════════════════════════════════════════════════════════════════════════
- *
- * The claim being replaced is an enumeration: 21 call sites, 13 debits and 8 credits, each verified
- * to write a `transactions` row inside the same transaction as the balance change. That is true, and
- * it is refutable by a 22nd site written by somebody who has not read the file. A constraint is not.
- *
- * What this suite has to establish, in order of how easy it would be to get wrong:
- *
- *   1. ENFORCE mode actually REFUSES. A constraint that reports is not a constraint.
- *   2. REPORT mode actually COMMITS. During the compatibility period this must be observationally
- *      invisible to a money path — if it can fail a payment, installing it is not safe.
- *   3. A legitimate transaction that updates ONE WALLET TWICE does not trip it. This is the case the
- *      obvious implementation gets wrong: a deferred constraint trigger fires once per statement, so
- *      such a transaction queues two firings whose NEW values are both intermediate, and comparing an
- *      intermediate balance against the final journal position reports a violation on a wallet that
- *      is perfectly consistent. `vault/settle.ts` does exactly this — it credits a matured deposit at
- *      line 154 and debits a break penalty at line 195, same wallet, one transaction.
- *   4. It does not fire on foreign-currency wallets, which have no NGN journal position at all.
- *
- * Genuine concurrency is proved separately against a real multi-connection PostgreSQL; PGlite is a
- * single connection. What is proved here is every non-concurrent half.
- */
 import { describe, it, expect, beforeAll, beforeEach, vi } from "vitest";
 import { PGlite } from "@electric-sql/pglite";
 import { drizzle } from "drizzle-orm/pglite";
@@ -110,7 +86,6 @@ beforeEach(async () => {
   await setMode("REPORT");
 });
 
-/** A wallet the journal knows about: created at zero, funded through a real row. */
 async function openWallet(balance: number, currency = "NGN"): Promise<number> {
   const r = await client.query<{ id: number }>(
     `INSERT INTO wallets (user_id, balance, currency) VALUES ('u1', 0.00, $1) RETURNING id`,
@@ -132,12 +107,6 @@ async function openWallet(balance: number, currency = "NGN"): Promise<number> {
   return w;
 }
 
-/**
- * A wallet with a stored balance the journal knows nothing about.
- *
- * This is the pre-stage-1 world: a balance that exists without journalled history behind it. Only
- * creatable under REPORT, which is itself the point of stage 1.
- */
 async function seedWallet(balance: string): Promise<number> {
   const r = await client.query<{ id: number }>(
     `INSERT INTO wallets (user_id, balance) VALUES ('u1', $1::numeric) RETURNING id`,
@@ -146,7 +115,6 @@ async function seedWallet(balance: string): Promise<number> {
   return r.rows[0]!.id;
 }
 
-/** Move a balance with the poster disabled — i.e. exactly the fault being made impossible. */
 async function moveBalanceWithoutJournal(wallet: number, newBalance: number) {
   await client.exec(`DROP TRIGGER IF EXISTS transactions_post_to_ledger ON transactions`);
   try {
@@ -165,10 +133,6 @@ async function moveBalanceWithoutJournal(wallet: number, newBalance: number) {
 async function violations() {
   return authorityViolations(q);
 }
-
-// ═════════════════════════════════════════════════════════════════════════════════════
-// The legitimate paths must be untouched. If this section fails, nothing else matters.
-// ═════════════════════════════════════════════════════════════════════════════════════
 
 describe("a legitimate money movement is unaffected", () => {
   for (const mode of ["REPORT", "ENFORCE"] as const) {
@@ -190,17 +154,10 @@ describe("a legitimate money movement is unaffected", () => {
     });
 
     it(`a transaction that updates ONE wallet TWICE does not trip in ${mode} mode`, async () => {
-      /*
-       * The vault/settle.ts shape: credit the matured gross, then debit the break penalty, same
-       * wallet, one transaction. Two statements means two firings of a deferred constraint trigger,
-       * each carrying an intermediate NEW. An implementation that trusted NEW.balance would report a
-       * violation here on a wallet that is exactly right.
-       */
       await setMode(mode);
       const w = await openWallet(0);
 
       await client.query("BEGIN");
-      // Leg 1: matured gross of ₦5,000 credited.
       await client.query(
         `INSERT INTO transactions
            (to_wallet_id, amount, type, status, available_balance_before, available_balance_after, direction)
@@ -208,7 +165,6 @@ describe("a legitimate money movement is unaffected", () => {
         [w],
       );
       await client.query(`UPDATE wallets SET balance = 5000.00 WHERE id = $1`, [w]);
-      // Leg 2: ₦200 break penalty debited from the same wallet, same transaction.
       await client.query(
         `INSERT INTO transactions
            (from_wallet_id, amount, type, status, available_balance_before, available_balance_after, direction)
@@ -254,7 +210,6 @@ describe("a legitimate money movement is unaffected", () => {
     });
 
     it(`creating a wallet at zero raises nothing in ${mode} mode`, async () => {
-      // The trigger fires on INSERT too, and a new wallet has no journal account at all.
       await setMode(mode);
       await client.query(`INSERT INTO wallets (user_id, balance) VALUES ('fresh', 0.00)`);
       expect(await violations()).toEqual([]);
@@ -262,16 +217,8 @@ describe("a legitimate money movement is unaffected", () => {
   }
 });
 
-// ═════════════════════════════════════════════════════════════════════════════════════
-// ENFORCE must refuse. REPORT must not.
-// ═════════════════════════════════════════════════════════════════════════════════════
-
 describe("a balance moved without the journal", () => {
   it("is RECORDED and COMMITTED in REPORT mode", async () => {
-    /*
-     * REPORT mode must be observationally invisible to a money path. If installing this constraint
-     * could fail a payment, installing it is not a safe first stage.
-     */
     await setMode("REPORT");
     const w = await openWallet(1000);
     await moveBalanceWithoutJournal(w, 9999);
@@ -280,7 +227,7 @@ describe("a balance moved without the journal", () => {
       `SELECT balance FROM wallets WHERE id = $1`,
       [w],
     );
-    expect(stored.rows[0]!.balance).toBe("9999.00"); // committed
+    expect(stored.rows[0]!.balance).toBe("9999.00");
 
     const found = await violations();
     expect(found).toHaveLength(1);
@@ -300,18 +247,15 @@ describe("a balance moved without the journal", () => {
       /balance .* does not match its journal position/i,
     );
 
-    // The money did not move.
     const stored = await client.query<{ balance: string }>(
       `SELECT balance FROM wallets WHERE id = $1`,
       [w],
     );
     expect(stored.rows[0]!.balance).toBe("1000.00");
-    // And nothing was recorded, because there is nothing to report about a refused write.
     expect(await violations()).toEqual([]);
   });
 
   it("is refused in ENFORCE mode even when the shortfall creates money", async () => {
-    // The direction that matters most: a credit with no journal entry invents customer money.
     await setMode("ENFORCE");
     const w = await openWallet(0);
     await expect(moveBalanceWithoutJournal(w, 50000)).rejects.toThrow(/does not match/i);
@@ -332,27 +276,21 @@ describe("a balance moved without the journal", () => {
     const found = await violations();
     expect(found).toHaveLength(1);
     expect(found[0]!.occurrences).toBe(3);
-    expect(found[0]!.storedMinor).toBe(400000); // refreshed to what is true now
+    expect(found[0]!.storedMinor).toBe(400000);
   });
 
   it("clears the violation once the wallet is reconciled", async () => {
-    /*
-     * A violation is a live worklist entry, not history: once the journal and the balance agree the
-     * row must go, or an operator is chasing a discrepancy that no longer exists.
-     */
     await setMode("REPORT");
     const w = await openWallet(1000);
     await moveBalanceWithoutJournal(w, 2000);
     expect(await violations()).toHaveLength(1);
 
-    // Post the missing ₦1,000 through a real row, which is what a correction looks like.
     await client.query(
       `INSERT INTO transactions
          (to_wallet_id, amount, type, status, available_balance_before, available_balance_after, direction)
        VALUES ($1, 1000.00, 'credit', 'completed', 1000.00, 2000.00, 'CREDIT')`,
       [w],
     );
-    // Touch the row so the constraint re-evaluates.
     await client.query(`UPDATE wallets SET balance = 2000.00 WHERE id = $1`, [w]);
 
     expect(await violations()).toEqual([]);
@@ -369,17 +307,6 @@ describe("a balance moved without the journal", () => {
     expect(describeVerification(v)).toMatch(/balanceWithoutJournal=1 wallet/);
   });
 });
-
-// ═════════════════════════════════════════════════════════════════════════════════════
-// Scope
-// ═════════════════════════════════════════════════════════════════════════════════════
-
-// ═════════════════════════════════════════════════════════════════════════════════════
-// The authoritative balance calculation — the middle box of the target state.
-//   immutable journal → authoritative balance calculation/verification → spend authorization
-// Nothing authorises against it yet. These prove the arithmetic is right BEFORE stage 3 makes it
-// binding, so the flip is a change of authority and not a change of authority plus new maths.
-// ═════════════════════════════════════════════════════════════════════════════════════
 
 describe("the journal-derived balance", () => {
   async function journalBalance(w: number) {
@@ -399,7 +326,6 @@ describe("the journal-derived balance", () => {
       `INSERT INTO wallets (user_id, balance) VALUES ('nobody', 0.00) RETURNING id`,
     );
     const b = await journalBalance(r.rows[0]!.id);
-    // Not null, not an error — an absent account is a zero position.
     expect(b).toEqual({ cached: 0, recomputed: 0 });
   });
 
@@ -411,10 +337,6 @@ describe("the journal-derived balance", () => {
   });
 
   it("tracks a long series of credits and debits exactly", async () => {
-    /*
-     * The arithmetic that stage 3 will authorise against, checked over enough movements that a sign
-     * error or an off-by-one in the direction handling could not survive.
-     */
     const w = await openWallet(0);
     let balance = 0;
     const deltas = [5000, -1200, -800, 10000, -50, -9999, 3333, -1, -2, 400];
@@ -445,7 +367,6 @@ describe("the journal-derived balance", () => {
     const b = await journalBalance(w);
     expect(b.cached).toBe(Math.round(balance * 100));
     expect(b.recomputed).toBe(Math.round(balance * 100));
-    // And the projection still agrees, which is stage 1's whole claim.
     expect((await verifyLedger(q)).walletDisagreements).toEqual([]);
   });
 
@@ -457,11 +378,6 @@ describe("the journal-derived balance", () => {
   });
 
   it("detects a tampered maintained position by rebuilding from the entries", async () => {
-    /*
-     * The reason two functions exist. The fast path is a maintained number; if it drifts from the
-     * immutable entries, an authorization reading it would be authorising against fiction. Ground
-     * truth is the entries, and it must be possible to say so per wallet.
-     */
     const w = await openWallet(1000);
     await client.query(
       `UPDATE ledger_account_balances SET balance_minor = 999999
@@ -470,20 +386,15 @@ describe("the journal-derived balance", () => {
     );
 
     const b = await journalBalance(w);
-    expect(b.cached).toBe(999999); // the lie
-    expect(b.recomputed).toBe(100000); // the truth, from the append-only entries
+    expect(b.cached).toBe(999999);
+    expect(b.recomputed).toBe(100000);
 
     const { journalWalletBalance } = await import("../migrate_ledger_authority.js");
     expect((await journalWalletBalance(w)).agrees).toBe(false);
-    // And the fleet-level check catches it too.
     expect((await verifyLedger(q)).cacheDisagreements.length).toBeGreaterThan(0);
   });
 
   it("is not consulted by any money path yet", async () => {
-    /*
-     * Stage 1 does not move authority, and that is worth pinning rather than trusting: if a debit
-     * started depending on this function, the flip would already have happened by accident.
-     */
     const src = await import("node:fs/promises");
     const storage = await src.readFile(new URL("../storage.ts", import.meta.url), "utf8");
     expect(storage).not.toMatch(/ledger_wallet_balance_minor/);
@@ -491,20 +402,7 @@ describe("the journal-derived balance", () => {
   });
 });
 
-// ═════════════════════════════════════════════════════════════════════════════════════
-// THE ROOT CAUSE OF THE REPRODUCED check_violation.
-//
-// A legitimate payment failed because `check_violation` was raised INSIDE the customer's money
-// transaction: the backfill had created `liability:wallet:N` with allow_negative = false while the
-// poster passed true, and `ledger_account_id` returns early for an existing code and silently
-// discards the flag — so it was decided by whichever ran first.
-//
-// Making the two callers agree fixed that instance. These prove the CAUSE is gone: the flag is no
-// longer read for customer accounts at all, so creation order cannot affect whether money moves.
-// ═════════════════════════════════════════════════════════════════════════════════════
-
 describe("the mirror cannot fail a money path, whatever the account flag says", () => {
-  /** Create the customer account the way the backfill used to: strict. */
   async function seedStrictCustomerAccount(walletId: number) {
     await client.query(
       `INSERT INTO ledger_accounts (code, name, type, currency, normal_side, allow_negative, owner_kind, owner_ref)
@@ -522,15 +420,10 @@ describe("the mirror cannot fail a money path, whatever the account flag says", 
   }
 
   it("does not refuse a debit on a STRICT customer account in REPORT mode", async () => {
-    /*
-     * The exact reproduction, with the flag left in the state that used to break it. The wallet has
-     * ₦150 the journal cannot account for — an unjournalled credit — and then spends ₦150. The
-     * derived position goes to −₦150. Before the fix this raised and the payment failed.
-     */
     await setMode("REPORT");
     const w = await seedWallet("150.00");
     await seedStrictCustomerAccount(w);
-    expect(await accountFlag(w)).toBe(false); // strict, as the backfill used to create it
+    expect(await accountFlag(w)).toBe(false);
 
     await expect(
       client.query(
@@ -543,24 +436,15 @@ describe("the mirror cannot fail a money path, whatever the account flag says", 
 
     await client.query(`UPDATE wallets SET balance = 0.00 WHERE id = $1`, [w]);
 
-    // The movement was recorded, the book still balances, and the negative position is REPORTED.
     const v = await verifyLedger(q);
     expect(v.trialBalanceMinor).toBe(0);
     expect(v.negativeCustomerBalances).toEqual([
       { code: `liability:wallet:${w}`, balanceMinor: -15000 },
     ]);
-    // Reported as a discrepancy — which is the correct outcome, rather than a failed payment.
     expect(v.balanced).toBe(false);
   });
 
   it("refuses the same debit in ENFORCE mode, because then the journal IS the authority", async () => {
-    /*
-     * Stage 3 behaviour: the same account, the same movement, the opposite and correct answer.
-     *
-     * The divergent state is created under REPORT and the switch is flipped afterwards, which is
-     * also the only order that is possible — under ENFORCE, stage 1's own constraint refuses to
-     * create a balance the journal cannot account for, which is exactly what it is for.
-     */
     await setMode("REPORT");
     const w = await seedWallet("150.00");
     await seedStrictCustomerAccount(w);
@@ -577,11 +461,6 @@ describe("the mirror cannot fail a money path, whatever the account flag says", 
   });
 
   it("gives the same answer for a PERMISSIVE customer account, so creation order cannot matter", async () => {
-    /*
-     * The heart of it. Two wallets, identical movements, opposite `allow_negative` flags — which is
-     * exactly the divergence the two callers used to produce. The outcome must be identical, because
-     * the flag is no longer consulted for customer accounts.
-     */
     await setMode("REPORT");
     const strict = await seedWallet("150.00");
     await seedStrictCustomerAccount(strict);
@@ -605,18 +484,12 @@ describe("the mirror cannot fail a money path, whatever the account flag says", 
       await client.query(`UPDATE wallets SET balance = 0.00 WHERE id = $1`, [w]);
     }
 
-    // Both posted, both negative, neither refused.
     const v = await verifyLedger(q);
     expect(v.negativeCustomerBalances.map((n) => n.balanceMinor)).toEqual([-15000, -15000]);
     expect(v.trialBalanceMinor).toBe(0);
   });
 
   it("still refuses a negative PLATFORM account marked strict, in either mode", async () => {
-    /*
-     * Unchanged, and it should be: a strict platform account holds no customer's money, so refusing
-     * is a deliberate statement about that account rather than a payment failure. None of the seeded
-     * platform accounts is strict today.
-     */
     for (const mode of ["REPORT", "ENFORCE"] as const) {
       await setMode(mode);
       await client.query(
@@ -652,10 +525,6 @@ describe("the mirror cannot fail a money path, whatever the account flag says", 
 
 describe("scope of the constraint", () => {
   it("ignores a non-NGN wallet, which has no NGN journal position", async () => {
-    /*
-     * The journal is NGN-only. Checking a USD wallet against `liability:wallet:N` would compare a
-     * dollar balance to zero and refuse every foreign-currency movement.
-     */
     await setMode("ENFORCE");
     const usd = await openWallet(0, "USD");
     await client.query(`UPDATE wallets SET balance = 250.00 WHERE id = $1`, [usd]);
@@ -668,7 +537,6 @@ describe("scope of the constraint", () => {
   });
 
   it("defaults to REPORT, so installing the migration cannot refuse a payment", async () => {
-    // The install-time default is the safety property: a deploy must not start refusing money.
     await client.exec(`DELETE FROM ledger_authority_config`);
     for (const cmd of LEDGER_AUTHORITY_DDL) await client.exec(cmd);
     const r = await client.query<{ mode: string }>(
@@ -678,7 +546,6 @@ describe("scope of the constraint", () => {
   });
 
   it("treats a missing config row as REPORT rather than as ENFORCE", async () => {
-    // Fail towards not blocking money. An absent setting must never mean "refuse".
     await client.exec(`DELETE FROM ledger_authority_config`);
     const w = await openWallet(1000);
     await expect(moveBalanceWithoutJournal(w, 2000)).resolves.toBeUndefined();

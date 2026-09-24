@@ -1,31 +1,3 @@
-/**
- * A parked payment key is released once its money has a known outcome.
- * ─────────────────────────────────────────────────────────────────────────────
- * ## The defect
- *
- * `bindMoneyInFlight` parks a key as `indeterminate` when a connection drops after the
- * debit, so a retry cannot charge twice. Right trade. Three comments then described the
- * block as temporary — "we are checking on this payment", "refused until reconciliation
- * settles it", "surfaces the backlog for reconciliation".
- *
- * Nothing settled it:
- *
- *   • `claimKey` checks `indeterminate` BEFORE the derived-key age-out, so the 120-second
- *     TTL never applied to a parked key.
- *   • `purgeExpiredIdempotencyKeys` deletes `completed` rows only — and had no caller.
- *   • No reconciler, admin route or job touched `idempotency_keys` at all.
- *
- * Bill routes use derived keys (`auto:<hash of network, phone, amount>`), so the effect was:
- * one dropped connection permanently blocked that exact purchase, even after the bill
- * reconciler had refunded the customer. The money was fine. The customer was stuck for ever.
- *
- * ## What makes release safe
- *
- * The key exists to stop a retry duplicating a payment whose outcome is UNKNOWN. Once the
- * bound transaction is `completed`, `refunded` or `failed`, that ambiguity is gone and a
- * retry is a genuinely new purchase. A transaction still `processing` keeps the key parked,
- * which is the case where a retry really could pay twice.
- */
 import { describe, it, expect, beforeAll, beforeEach, afterAll, vi } from "vitest";
 import { PGlite } from "@electric-sql/pglite";
 import { drizzle } from "drizzle-orm/pglite";
@@ -148,12 +120,10 @@ describe("a parked key is released once the outcome is known", () => {
 
     expect(r.released).toBe(0);
     expect(r.stillInFlight).toBe(1);
-    // Still blocking, which is correct: a retry here really could pay twice.
     expect(await keyState(keyId)).toBe("indeterminate");
   });
 
   it("does not treat an unknown status as terminal", async () => {
-    // The cost of being wrong here is a double debit, so the list is closed.
     await seedTx(8123, "some_status_this_module_has_never_heard_of");
     const keyId = await seedKey({ state: "indeterminate", moneyRef: "bill.airtime:tx=8123" });
 
@@ -173,7 +143,6 @@ describe("a parked key is released once the outcome is known", () => {
   });
 
   it("leaves a binding naming a missing transaction parked", async () => {
-    // Releasing on a transaction we cannot find would be guessing.
     const keyId = await seedKey({ state: "indeterminate", moneyRef: "bill.airtime:tx=999999" });
 
     const r = await reconcileBoundIdempotencyKeys();
@@ -194,11 +163,6 @@ describe("a parked key is released once the outcome is known", () => {
 
 describe("a crashed handler becomes visible", () => {
   it("promotes a stale bound in_progress row so it is counted and releasable", async () => {
-    /*
-     * A process death leaves `in_progress`, which claimKey deliberately never ages out and
-     * countIndeterminateKeys does not match — so the customer was blocked and the ops
-     * surface reported zero. This is the reader `money_ref` never had.
-     */
     await seedTx(8123, "completed");
     const keyId = await seedKey({
       state: "in_progress",
@@ -209,7 +173,6 @@ describe("a crashed handler becomes visible", () => {
     const r = await reconcileBoundIdempotencyKeys();
 
     expect(r.promoted).toBe(1);
-    // Promoted and then released in the same pass, because the outcome is already known.
     expect(r.released).toBe(1);
     expect(await keyState(keyId)).toBeNull();
   });
@@ -229,8 +192,6 @@ describe("a crashed handler becomes visible", () => {
   });
 
   it("does not promote an UNBOUND in_progress row however old", async () => {
-    // No declaration that money moved — promoting it would invent an unreconciled payment
-    // out of an ordinary slow request.
     const keyId = await seedKey({ state: "in_progress", moneyRef: null, ageMinutes: 600 });
 
     const r = await reconcileBoundIdempotencyKeys();
@@ -241,13 +202,6 @@ describe("a crashed handler becomes visible", () => {
 });
 
 describe("the customer can transact again after the reconciler runs", () => {
-  /**
-   * The end-to-end property, through the real middleware rather than its internals: an
-   * identical purchase is refused while the outcome is unknown, and allowed once it is not.
-   *
-   * This is the test that would have failed before the reconciler existed — the second
-   * attempt stayed 409 for ever.
-   */
   it("refuses the identical purchase while parked, and allows it after release", async () => {
     const express = (await import("express")).default;
     const { idempotent, fingerprintOf, bindMoneyInFlight } = await import("../idempotency.js");
@@ -266,8 +220,6 @@ describe("the customer can transact again after the reconciler runs", () => {
       async (req: any, res) => {
         debits += 1;
         await bindMoneyInFlight(req, "bill.airtime:tx=8123");
-        // Stand in for a slow 9PSB vend on the first call, so the client can abort and the
-        // REAL middleware parks the key — rather than this test guessing the derived key.
         if (hang) await new Promise((r) => setTimeout(r, 3000));
         res.status(201).json({ ok: true });
       },
@@ -289,7 +241,6 @@ describe("the customer can transact again after the reconciler runs", () => {
     try {
       await seedTx(8123, "processing");
 
-      // 1. The customer's phone drops mid-vend. The real middleware parks the key.
       const ctrl = new AbortController();
       setTimeout(() => ctrl.abort(), 300);
       await fetch(`http://127.0.0.1:${port}/airtime`, {
@@ -307,22 +258,17 @@ describe("the customer can transact again after the reconciler runs", () => {
       expect(parked.rows[0]!.state).toBe("indeterminate");
       expect(parked.rows[0]!.money_ref).toBe("bill.airtime:tx=8123");
 
-      // 2. While the vend is still in flight, the identical purchase is refused — and this
-      //    is the state that used to be PERMANENT.
       hang = false;
       expect(await post()).toBe(409);
       expect(debits).toBe(1);
 
-      // A reconcile pass changes nothing while the outcome is unknown.
       await reconcileBoundIdempotencyKeys();
       expect(await post()).toBe(409);
       expect(debits).toBe(1);
 
-      // 3. The bill reconciler settles it — refunded, so the customer has their money back.
       await client.query(`UPDATE transactions SET status = 'refunded' WHERE id = 8123`);
       await reconcileBoundIdempotencyKeys();
 
-      // 4. Now the same purchase is genuinely a NEW purchase, and goes through.
       expect(await post()).toBe(201);
       expect(debits).toBe(2);
     } finally {
@@ -339,7 +285,6 @@ describe("the manual escape hatch", () => {
   });
 
   it("refuses to release a key that is not parked", async () => {
-    // It must not be usable to clear a key protecting a live request.
     const live = await seedKey({ state: "in_progress", moneyRef: "bill.airtime:tx=1" });
     expect(await releaseParkedIdempotencyKey(live)).toBe(false);
     expect(await keyState(live)).toBe("in_progress");
@@ -357,7 +302,6 @@ describe("the binding parser refuses to guess", () => {
   });
 
   it("returns null for anything it does not recognise", () => {
-    // A wrong id here would release the wrong customer's key.
     for (const bad of [null, undefined, "", "bill.airtime", "tx=", "tx=abc", "tx=-1", "tx=0"]) {
       expect(transactionIdFromMoneyRef(bad as any)).toBeNull();
     }

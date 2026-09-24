@@ -1,30 +1,3 @@
-/**
- * The ₦2,998 reversal: what it may pay, and why it cannot pay it twice.
- *
- * ## Why the pure function gets most of the attention
- *
- * `computeUnbackedRefund` decides how much customer money moves. Nothing else in the card code
- * has that property, so every branch of it is driven directly with the real incident's figures
- * rather than through a route.
- *
- * THE REAL CARD, `card_nHfPo6M13UmSuaT7hR8f` (production, captured 2026-09-09):
- *
- *   card_transactions          wallet transactions
- *   10  FEE    −2500           116  DEBIT   2500   issuance fee
- *   11  CREDIT     1  ref_7kc… 150  DEBIT   2000   fund
- *   28  CREDIT  2000  ref NULL 151  CREDIT  2000   withdraw
- *   29  DEBIT   2000  ref NULL 152  CREDIT     2   withdraw
- *   30  DEBIT      2  ref NULL 153  DEBIT   2000   fund
- *   31  CREDIT  2000  ref NULL 154  DEBIT   1000   fund
- *   32  CREDIT  1000  ref NULL
- *
- *   card ledger route:  (2000+2000+1000) − (2000+2) = 2998
- *   wallet route:       (2000+2000+1000) − (2000+2) = 2998
- *
- * Row 11 is EXCLUDED because it carries `ref_7kcASUy5w6Pzhu9yngx7` — the issuer really does hold
- * that ₦1, and `total_funded: 1` at the provider confirms it. The FEE row is excluded because
- * the fee bought an issued, active card.
- */
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { PGlite } from "@electric-sql/pglite";
 import { drizzle } from "drizzle-orm/pglite";
@@ -56,7 +29,6 @@ const { computeUnbackedRefund, executeApprovedReversal, proposeReversal } = awai
 const CARD = "card_nHfPo6M13UmSuaT7hR8f";
 const USER = "user-godson";
 
-/** The production ledger, as captured. `ref` null means the issuer was never told. */
 const REAL_LEDGER = [
   { id: 10, type: "FEE", amount: -2500, status: "SUCCESS", providerRef: null, reversedAt: null },
   { id: 11, type: "CREDIT", amount: 1, status: "SUCCESS", providerRef: "ref_7kcASUy5w6Pzhu9yngx7", reversedAt: null },
@@ -93,10 +65,6 @@ describe("computeUnbackedRefund on the real incident", () => {
   });
 
   it("excludes the ₦1 the issuer really holds, because that row has a provider reference", () => {
-    /*
-     * The whole discrimination in one assertion. If `provider_ref` were ignored the figure would
-     * be ₦2,999 and PulsePay would refund a naira the issuer is genuinely holding.
-     */
     const basis = computeUnbackedRefund({ ledger: REAL_LEDGER, wallet: REAL_WALLET });
     expect(basis.cardTransactionIds).not.toContain(11);
     expect(basis.cardTransactionIds).toEqual([28, 29, 30, 31, 32]);
@@ -112,7 +80,6 @@ describe("computeUnbackedRefund on the real incident", () => {
     const half = REAL_LEDGER.map((r) =>
       r.id === 32 ? { ...r, reversedAt: new Date("2026-09-10T00:00:00Z") } : r,
     );
-    // ₦1,000 already dealt with, so ₦1,998 of card-ledger exposure remains.
     expect(computeUnbackedRefund({ ledger: half, wallet: REAL_WALLET }).fromCardLedger).toBe(1998);
   });
 
@@ -125,11 +92,6 @@ describe("computeUnbackedRefund on the real incident", () => {
   });
 
   it("refuses to offer anything when the two routes disagree", () => {
-    /*
-     * A disagreement means one of the two ledgers is not describing what this code thinks it is.
-     * The safe answer is to stop, not to quietly settle on the smaller number — so `routesAgree`
-     * is false and execution refuses on it.
-     */
     const basis = computeUnbackedRefund({
       ledger: REAL_LEDGER,
       wallet: [...REAL_WALLET, { id: 200, type: "card_funding", amount: 5000, status: "completed" }],
@@ -139,10 +101,6 @@ describe("computeUnbackedRefund on the real incident", () => {
   });
 
   it("never returns a negative figure, however the ledger reads", () => {
-    /*
-     * More withdrawn than unbackedly funded would mean the customer is ahead. There is nothing to
-     * refund, and a negative return value is one sign-flip away from being a DEBIT.
-     */
     const overdrawn = [
       { id: 1, type: "CREDIT", amount: 100, status: "SUCCESS", providerRef: null, reversedAt: null },
       { id: 2, type: "DEBIT", amount: 900, status: "SUCCESS", providerRef: null, reversedAt: null },
@@ -167,8 +125,6 @@ describe("computeUnbackedRefund on the real incident", () => {
     expect(basis.cardTransactionIds).toEqual([]);
   });
 });
-
-// ── The executor, against a real database ────────────────────────────────────
 
 async function resetDb() {
   await client.exec(`
@@ -361,10 +317,6 @@ describe("executing an approved reversal", () => {
   });
 
   it("is safe under concurrency — two simultaneous executions pay once", async () => {
-    /*
-     * The claim is `SET status='EXECUTING' WHERE status='APPROVED'`, so only one UPDATE can
-     * match. This is the guarantee that a double-clicked admin button pays a customer once.
-     */
     const id = await propose();
     await approve(id);
     const [a, b] = await Promise.all([
@@ -385,7 +337,6 @@ describe("executing an approved reversal", () => {
     );
     expect(stamped.rows.map((r: any) => r.id)).toEqual([28, 29, 30, 31, 32]);
 
-    // The issuer-backed ₦1 and the fee are untouched, and NOTHING was deleted.
     const all = await client.query(`SELECT count(*)::int AS n FROM card_transactions`);
     expect((all.rows[0] as any).n).toBe(7);
   });
@@ -399,11 +350,6 @@ describe("executing an approved reversal", () => {
   });
 
   it("REFUSES when the approved amount now exceeds what is refundable", async () => {
-    /*
-     * The approved figure is a ceiling, not an instruction. Here a withdrawal lands between
-     * approval and execution, so less is owed than was approved — and the recomputation inside
-     * the transaction catches it rather than overpaying.
-     */
     const id = await propose();
     await approve(id);
     await client.exec(
@@ -425,7 +371,6 @@ describe("executing an approved reversal", () => {
   it("REFUSES when the two ledgers no longer agree", async () => {
     const id = await propose();
     await approve(id);
-    // A funding appears on the wallet side only — the ledgers now describe different things.
     await client.exec(
       `INSERT INTO transactions (from_wallet_id, to_wallet_id, amount, type, direction, note)
        VALUES (9, NULL, '7000', 'card_funding', 'DEBIT', 'Fund NGN card ···0296')`,
@@ -440,22 +385,6 @@ describe("executing an approved reversal", () => {
   });
 
   it("pays the right card when the wallet also funds a DIFFERENT card", async () => {
-    /*
-     * ── THE CASE EVERY OTHER TEST IN THIS FILE MISSED ────────────────────────
-     *
-     * Every fixture above puts one card on the wallet, so a query that forgot to filter by card
-     * still produced the right answer. The real wallet funds two — a naira card and a dollar one
-     * — and `executeApprovedReversal` recomputed the basis with the TYPE filter but no CARD
-     * filter, summing the dollar card's ₦11,000 of fundings into a figure meant to describe the
-     * naira card alone.
-     *
-     * OBSERVED IN PRODUCTION 2026-09-10: proposed at ₦2,998 by both routes, approved, then
-     * declined at execution with LEDGERS_DISAGREE. Nothing was paid and nothing was stamped, so
-     * the guard held — but the disagreement was manufactured by the duplicated query rather than
-     * by the ledger.
-     *
-     * The fix is one shared predicate. This test is what stops it drifting apart again.
-     */
     await client.exec(`
       INSERT INTO virtual_cards (user_id, card_id, masked_number, currency, balance, provider)
         VALUES ('${USER}', 'card_theUsdOne', '539983******6637', 'USD', '2.34', 'swerv');
@@ -468,7 +397,6 @@ describe("executing an approved reversal", () => {
 
     const id = await propose();
     const row = await reversalRow(id);
-    // Still the naira card's figure, from both routes, despite the dollar card's rows existing.
     expect(Number(row.from_card_ledger)).toBe(2998);
     expect(Number(row.from_wallet_ledger)).toBe(2998);
     expect(row.routes_agree).toBe(true);
@@ -481,7 +409,6 @@ describe("executing an approved reversal", () => {
     expect(outcome.credited).toBe(2998);
     expect(await walletBalance()).toBe(3082 + 2998);
 
-    // And the OTHER card's ledger is untouched — it had no rows, and gains none.
     const other = await client.query(
       `SELECT count(*)::int AS n FROM card_transactions WHERE card_id = 'card_theUsdOne'`,
     );
@@ -496,10 +423,6 @@ describe("executing an approved reversal", () => {
   });
 
   it("the database itself rejects an amount above the refundable ceiling", async () => {
-    /*
-     * Belt and braces: even if every code path were bypassed, `card_ledger_reversals` will not
-     * store a row that pays more than the derivation allows.
-     */
     await expect(
       client.exec(
         `INSERT INTO card_ledger_reversals
@@ -518,7 +441,7 @@ describe("executing an approved reversal", () => {
     const executed = securityEvents.find((e) => e.type === "card_ledger_reversal_executed");
     expect(executed).toBeDefined();
     expect(executed!.details).toContain("2998");
-    expect(executed!.details).toContain("admin-1"); // approver
-    expect(executed!.details).toContain("admin-2"); // executor
+    expect(executed!.details).toContain("admin-1");
+    expect(executed!.details).toContain("admin-2");
   });
 });

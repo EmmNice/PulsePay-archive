@@ -1,12 +1,3 @@
-/**
- * PulsePay Security Verification Suite
- * Internal programmatic tests validating key security properties.
- * Exposed via GET /api/admin/security/verify (super-admin only).
- *
- * These are runtime integration checks — NOT unit tests.
- * They query the live DB to verify invariants hold.
- */
-
 import { db } from "./db";
 import { users, sessions } from "@workspace/db";
 import { wallets, transactions } from "@workspace/db";
@@ -18,13 +9,6 @@ export interface VerificationResult {
   details: string;
 }
 
-/**
- * IDOR check: verify that wallet ownership is always enforced.
- * Scans for any transaction where the fromWalletId does not belong
- * to the same user as the toWalletId (self-transfers are expected,
- * but cross-user ownership must be validated at the route layer).
- * Here we verify the DB constraint: every wallet has exactly one owner.
- */
 async function checkIDORInvariant(): Promise<VerificationResult> {
   try {
     const result = await db.execute(sql`
@@ -47,10 +31,6 @@ async function checkIDORInvariant(): Promise<VerificationResult> {
   }
 }
 
-/**
- * Privilege escalation check: verify no regular user has isSuperAdmin=true
- * that isn't in the known SUPER_ADMIN_ID list.
- */
 async function checkPrivilegeEscalation(): Promise<VerificationResult> {
   try {
     const SUPER_ADMIN_ID = process.env.ADMIN_USER_ID || "61070832";
@@ -72,10 +52,6 @@ async function checkPrivilegeEscalation(): Promise<VerificationResult> {
   }
 }
 
-/**
- * RBAC check: verify that isAdmin users also have the base admin flag set,
- * and that no financeAdmin/supportAdmin has isSuperAdmin without isAdmin.
- */
 async function checkRBACConsistency(): Promise<VerificationResult> {
   try {
     const problematic = await db.execute(sql`
@@ -99,10 +75,6 @@ async function checkRBACConsistency(): Promise<VerificationResult> {
   }
 }
 
-/**
- * Session integrity check: verify that expired sessions don't outnumber
- * active sessions by an extreme margin (potential replay accumulation).
- */
 async function checkSessionIntegrity(): Promise<VerificationResult> {
   try {
     const result = await db.execute(sql`
@@ -115,7 +87,7 @@ async function checkSessionIntegrity(): Promise<VerificationResult> {
     const active = parseInt(row?.active ?? "0");
     const expired = parseInt(row?.expired ?? "0");
     const ratio = active > 0 ? expired / active : expired;
-    const passed = ratio < 10; // flag if expired > 10x active
+    const passed = ratio < 10;
     return {
       check: "Session integrity: expired vs active ratio",
       passed,
@@ -128,9 +100,6 @@ async function checkSessionIntegrity(): Promise<VerificationResult> {
   }
 }
 
-/**
- * Transaction integrity: verify no transaction has a negative amount stored.
- */
 async function checkTransactionAmountIntegrity(): Promise<VerificationResult> {
   try {
     const result = await db.execute(sql`
@@ -149,9 +118,6 @@ async function checkTransactionAmountIntegrity(): Promise<VerificationResult> {
   }
 }
 
-/**
- * Wallet balance integrity: verify no wallet has a negative balance.
- */
 async function checkWalletBalanceIntegrity(): Promise<VerificationResult> {
   try {
     const result = await db.execute(sql`
@@ -170,9 +136,6 @@ async function checkWalletBalanceIntegrity(): Promise<VerificationResult> {
   }
 }
 
-/**
- * Webhook idempotency: verify the unique index on webhook_logs exists.
- */
 async function checkWebhookIdempotency(): Promise<VerificationResult> {
   try {
     const result = await db.execute(sql`
@@ -192,9 +155,6 @@ async function checkWebhookIdempotency(): Promise<VerificationResult> {
   }
 }
 
-/**
- * Run the full verification suite and return results.
- */
 export async function runVerificationSuite(): Promise<{
   passed: number;
   failed: number;

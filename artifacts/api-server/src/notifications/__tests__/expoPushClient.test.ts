@@ -4,13 +4,6 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { chunk, getPushReceipts, sendPushNotifications, type ExpoMessage } from "../expoPushClient";
 import { MAX_MESSAGES_PER_SEND, MAX_TICKETS_PER_RECEIPT_QUERY } from "../config";
 
-/**
- * Driven against a real HTTP server rather than a stubbed `fetch`, matching
- * session-regeneration-mechanism.test.ts. It exercises the actual request the client
- * builds — method, headers, JSON body, chunk boundaries — which a stub would only
- * assert about.
- */
-
 process.env.DATABASE_URL ??= "postgres://unused:unused@127.0.0.1:5432/unused";
 
 interface Received {
@@ -21,7 +14,6 @@ interface Received {
 
 let server: http.Server;
 let received: Received[] = [];
-/** Queue of responses; when empty, 200 with an echo of one ok ticket per message. */
 let responses: { status: number; body: unknown }[] = [];
 const saved = process.env.EXPO_ACCESS_TOKEN;
 
@@ -95,11 +87,6 @@ describe("chunk", () => {
 });
 
 describe("sending", () => {
-  /*
-   * Exceeding 100 is a 400 for the WHOLE request, so an over-long array loses every
-   * message in it rather than the surplus. That makes this boundary the difference
-   * between all notifications arriving and none.
-   */
   it("never puts more than 100 messages in one request", async () => {
     const messages = Array.from({ length: 250 }, (_, i) => message(i));
     const tickets = await sendPushNotifications(messages);
@@ -110,7 +97,6 @@ describe("sending", () => {
     }
     expect((received[0].body as unknown[]).length).toBe(100);
     expect((received[2].body as unknown[]).length).toBe(50);
-    // One ticket per message, so the caller can align them positionally.
     expect(tickets).toHaveLength(250);
   });
 
@@ -132,15 +118,9 @@ describe("sending", () => {
 
     process.env.EXPO_ACCESS_TOKEN = "  secret-token  ";
     await sendPushNotifications([message(2)]);
-    // Trimmed, because a pasted value arrives with whitespace.
     expect(received[1].auth).toBe("Bearer secret-token");
   });
 
-  /*
-   * A failed chunk must yield error tickets for its whole slice rather than a shorter
-   * array. A short array silently misaligns every ticket after the gap, which
-   * attributes failures — and token disabling — to the wrong devices.
-   */
   it("keeps the ticket array aligned when a chunk fails outright", async () => {
     responses = [{ status: 400, body: { errors: [{ code: "BAD" }] } }];
     const messages = Array.from({ length: 150 }, (_, i) => message(i));
@@ -155,7 +135,6 @@ describe("sending", () => {
   it("does not retry a 400", async () => {
     responses = [{ status: 400, body: { errors: [] } }];
     await sendPushNotifications([message(1)]);
-    // One attempt only; repeating a malformed request cannot help.
     expect(received).toHaveLength(1);
   });
 
@@ -186,10 +165,6 @@ describe("sending", () => {
   });
 
   it("treats an undocumented 200 body as transient and retries it", async () => {
-    /*
-     * In practice this is a proxy or gateway page rather than Expo, so it is retried.
-     * One malformed response followed by a good one must therefore still succeed.
-     */
     responses = [{ status: 200, body: "not the documented shape" }];
     const tickets = await sendPushNotifications([message(1)]);
 
@@ -198,7 +173,6 @@ describe("sending", () => {
   });
 
   it("degrades to an error ticket rather than throwing when every attempt fails", async () => {
-    // Enough to exhaust the retries, so the failure has to be reported not raised.
     responses = Array.from({ length: 6 }, () => ({
       status: 200,
       body: "not the documented shape",
@@ -246,10 +220,6 @@ describe("receipts", () => {
 
     expect(receipts["tk-1"].status).toBe("ok");
     expect(receipts["tk-2"].status).toBe("error");
-    /*
-     * Absent, not errored. Expo omits tickets it has no answer for yet, and reading
-     * that as a failure would disable a live device on the strength of silence.
-     */
     expect(receipts["tk-3"]).toBeUndefined();
   });
 
@@ -260,8 +230,6 @@ describe("receipts", () => {
 
   it("returns nothing rather than inventing errors when the query fails", async () => {
     responses = [{ status: 400, body: { errors: [] } }];
-    // An unresolved ticket is retried next sweep; a synthetic error would disable
-    // tokens because of a network fault.
     expect(await getPushReceipts(["tk-1"])).toEqual({});
   });
 });

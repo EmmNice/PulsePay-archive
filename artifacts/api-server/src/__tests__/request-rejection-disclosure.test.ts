@@ -1,39 +1,3 @@
-/**
- * A rejected request must not describe the inside of the system.
- *
- * ## What was wrong
- *
- * There was no error-handling middleware in the application at all. Anything that
- * reached `next(err)` — rather than being caught by a route's own `try/catch` — fell
- * through to Express's built-in `finalhandler`. The body-size limits are exactly that
- * kind of failure: `express.json({ limit })` rejects an oversized body from
- * middleware, before any route runs, so nothing could catch it.
- *
- * `finalhandler` puts `err.stack` in the response body whenever Express believes it is
- * not in production, and Express decides that by comparing `NODE_ENV` against the
- * literal `"production"` WITHOUT trimming. Measured against this app before the fix:
- *
- *     NODE_ENV="development"  → 413 text/html, full stack, absolute paths
- *     NODE_ENV="production "  → 413 text/html, full stack, absolute paths
- *     NODE_ENV="production"   → 413 text/html, "Payload Too Large"
- *
- * The middle line is why this was a real finding and not a theoretical one:
- * `readiness.ts` carries a `nodeEnvHasStrayWhitespace` check precisely because this
- * deployment has run with `"production "`. A control whose correctness depends on an
- * environment variable being byte-exact is a control that has already been observed
- * failing. The leaked stack names the dependency tree and the container's absolute
- * paths — the map of the inside of the system that `internalError` exists to withhold
- * — and it was reachable by posting a large body to any endpoint.
- *
- * ## What these tests do
- *
- * They stand up a real Express app with the SAME parser configuration the application
- * uses and post real oversized and malformed bodies over a real socket. The property
- * under test is what crosses the wire, so asserting it against a mocked `res` would be
- * asserting the mock. `NODE_ENV` is set to the leaky values on purpose: the handler has
- * to hold regardless of it, which is the whole point of not depending on it.
- */
-
 import { describe, it, expect, afterEach } from "vitest";
 import express from "express";
 import type { AddressInfo } from "node:net";
@@ -41,15 +5,6 @@ import type { Server } from "node:http";
 
 const { terminalErrorHandler } = await import("../http-errors");
 
-/*
- * The limits are read out of app.ts's SOURCE rather than imported from it.
- *
- * Importing `app.ts` runs the module: it constructs the database pool and kicks off the
- * boot IIFE with every migration in it. Hard-coding the numbers here instead would let
- * the test drift from production silently — a tightened limit would keep passing against
- * the old value. `security-hardening-batch2.test.ts` reads them the same way for the
- * same reason, so this test exercises the real configuration.
- */
 const appSource = (await import("node:fs")).readFileSync(
   (await import("node:path")).join(__dirname, "..", "app.ts"),
   "utf8",
@@ -76,10 +31,6 @@ afterEach(() => {
   while (servers.length) servers.pop()?.close();
 });
 
-/**
- * An app mirroring the production middleware order: the large-body parser for the
- * exempt routes first, then the default parser, then a route, then the handler last.
- */
 function buildApp(opts: { withHandler: boolean }) {
   const app = express();
   app.use([...LARGE_JSON_ROUTES], express.json({ limit: LARGE_JSON_LIMIT }));
@@ -107,10 +58,8 @@ async function post(
   return { status: res.status, contentType: res.headers.get("content-type") ?? "", text: await res.text() };
 }
 
-/** A JSON body comfortably over the 512kb default limit. */
 const OVERSIZED = JSON.stringify({ pad: "x".repeat(700 * 1024) });
 
-/** Matches a V8 stack frame, and the absolute paths a leak would carry. */
 const looksLikeStack = (s: string) => /\bat \S+ \(/.test(s) || s.includes("/node_modules/");
 
 describe("an oversized body is refused as JSON, with no stack, whatever NODE_ENV says", () => {
@@ -130,7 +79,6 @@ describe("an oversized body is refused as JSON, with no stack, whatever NODE_ENV
 
       const body = JSON.parse(res.text);
       expect(body.code).toBe("PAYLOAD_TOO_LARGE");
-      // Wording a customer can act on, naming no internals.
       expect(body.message).toMatch(/too large/i);
       expect(body).not.toHaveProperty("stack");
     } finally {
@@ -139,12 +87,6 @@ describe("an oversized body is refused as JSON, with no stack, whatever NODE_ENV
   });
 
   it("without the handler, the same request leaks a stack — the negative control", async () => {
-    /*
-     * The reason this test exists rather than just the one above: an assertion that
-     * something is absent proves nothing unless it would have been present. This pins
-     * that the handler is what removes the stack, so deleting the `app.use` would fail
-     * the suite rather than quietly restoring the leak.
-     */
     const previous = process.env.NODE_ENV;
     process.env.NODE_ENV = "development";
     try {
@@ -173,13 +115,6 @@ describe("the limits themselves still behave", () => {
   });
 
   it("still accepts a base64 selfie on the exempt KYC route", async () => {
-    /*
-     * The exemption exists because `/api/kyc/tier1` carries the liveness selfie as
-     * base64, which inflates by 4/3 — ~4 MB for a 3 MB image. If the ordering of the
-     * two parsers ever flipped, the default 512kb parser would consume the request
-     * first and this would 413: body-parser sets `req._body` once it has parsed, and
-     * later parsers skip an already-parsed request.
-     */
     const selfie = JSON.stringify({ image: "A".repeat(2 * 1024 * 1024) });
     const res = await post(buildApp({ withHandler: true }), "/api/kyc/tier1", selfie);
 
@@ -188,7 +123,6 @@ describe("the limits themselves still behave", () => {
   });
 
   it("refuses an oversized body even on the exempt route", async () => {
-    // Exempt is not unlimited — 6mb, so a 9 MB body is still refused.
     const huge = JSON.stringify({ image: "A".repeat(9 * 1024 * 1024) });
     const res = await post(buildApp({ withHandler: true }), "/api/kyc/tier1", huge);
 
@@ -205,25 +139,10 @@ describe("other pre-handler rejections", () => {
     expect(res.contentType).toContain("application/json");
     const body = JSON.parse(res.text);
     expect(body.code).toBe("MALFORMED_JSON");
-    // body-parser's own words name the position and a fragment of the input.
     expect(res.text).not.toMatch(/Unexpected end of JSON|position \d+/);
     expect(looksLikeStack(res.text)).toBe(false);
   });
 
-  /*
-   * The remaining body-parser rejection types, driven directly.
-   *
-   * `entity.too.large` and `entity.parse.failed` are provoked end-to-end above, because
-   * those are the two a real client actually hits. The rest are mapped defensively and
-   * are awkward to provoke over a socket — whether a given body-parser version raises
-   * `charset.unsupported` or simply declines to parse is a detail of that library, and a
-   * test that depended on it would be testing body-parser rather than this handler.
-   *
-   * So they are asserted at the seam that matters: given an error carrying that `type`,
-   * the handler answers a specific status and code and never echoes the message. Driving
-   * the function directly is the honest way to state that, rather than implying an
-   * end-to-end path that does not exist.
-   */
   const mapped: Array<[string, number, string]> = [
     ["entity.too.large", 413, "PAYLOAD_TOO_LARGE"],
     ["entity.parse.failed", 400, "MALFORMED_JSON"],
@@ -263,11 +182,6 @@ describe("other pre-handler rejections", () => {
   });
 
   it("maps a multer upload limit to 413 rather than a 500", () => {
-    /*
-     * Multer reports size limits with a `code`, not a `type`, so a document upload that
-     * was too large fell through to the generic branch and became a 500 — telling the
-     * customer something broke rather than that their file was too big.
-     */
     const err: any = new Error("File too large");
     err.code = "LIMIT_FILE_SIZE";
 
@@ -287,11 +201,6 @@ describe("other pre-handler rejections", () => {
   });
 
   it("delegates to Express once the headers are already out", () => {
-    /*
-     * Writing a second status would throw, and a JSON body appended to a
-     * partially-streamed response would corrupt it. The only correct move is to hand
-     * back so Express destroys the connection — and the failure must still be logged.
-     */
     let delegated: unknown = null;
     const err = new Error("failed mid-stream");
     const res: any = {
@@ -306,12 +215,6 @@ describe("other pre-handler rejections", () => {
   });
 
   it("turns a genuine throw into a generic 500 that names nothing", async () => {
-    /*
-     * A synchronous throw in a handler reaches the terminal handler too, and must be
-     * treated as `internalError` does: logged in full, answered with nothing. The
-     * planted message carries an internal IP and a Postgres port precisely so its
-     * absence from the body is meaningful.
-     */
     const previous = process.env.NODE_ENV;
     process.env.NODE_ENV = "development";
     try {
@@ -342,21 +245,11 @@ describe("the handler is wired in, and wired in last", () => {
     const mounted = app.indexOf("app.use(terminalErrorHandler)");
     expect(mounted, "terminalErrorHandler is not mounted in app.ts").toBeGreaterThan(-1);
 
-    /*
-     * Error-handling middleware is reached via next(err) regardless of position, but
-     * registering it after every route and after the static handler is what keeps that
-     * true as routes are added — and it must come after the `/api` 404 catch-all, or an
-     * unknown API path would be answered by the error handler instead.
-     */
     expect(mounted).toBeGreaterThan(app.indexOf("serveStatic(app)"));
     expect(mounted).toBeGreaterThan(app.indexOf('app.use("/api", (_req, res)'));
   });
 
   it("takes four arguments, or Express treats it as ordinary middleware", () => {
-    /*
-     * The classic silent failure: a 3-argument function is registered happily and never
-     * invoked for an error, so the leak returns with no visible change.
-     */
     expect(terminalErrorHandler.length).toBe(4);
   });
 });

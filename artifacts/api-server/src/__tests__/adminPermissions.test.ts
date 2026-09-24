@@ -1,12 +1,3 @@
-/**
- * Permission-based admin authorization: ROLE → PERMISSION → ACTION.
- *
- * Behavioural, not source-matching — every assertion calls the real functions, because the
- * question that matters is what the authorization layer ANSWERS.
- *
- * The properties worth pinning are the ones a privilege-escalation bug is a wrong answer to:
- * who holds what, who may change it, and what can never be granted or removed.
- */
 import { describe, expect, it } from "vitest";
 import {
   ADMIN_PERMISSIONS,
@@ -36,8 +27,6 @@ describe("the catalogue is coherent", () => {
   });
 
   it("every role's permissions are real permissions", () => {
-    // A typo in ROLE_PERMISSIONS would otherwise silently grant nothing, which is the
-    // failure mode that looks like a working control.
     for (const [role, perms] of Object.entries(ROLE_PERMISSIONS)) {
       for (const p of perms) {
         expect(isAdminPermission(p), `${role} lists unknown permission ${p}`).toBe(true);
@@ -55,12 +44,6 @@ describe("the catalogue is coherent", () => {
 
 describe("escalation permissions belong to the Super Admin alone", () => {
   it("no other role can hold them, whatever the table says", () => {
-    /*
-     * THE central guard. `admins.manage`, `roles.manage`, `security.manage` and
-     * `system.config.manage` can each be used to acquire more power, so a role holding one has
-     * a two-step path to full authority. `permissionsForUser` strips them from every non-super
-     * role, so even a mistaken future edit to ROLE_PERMISSIONS cannot grant them.
-     */
     for (const user of [FINANCE, COMPLIANCE, SUPPORT, PLAIN_ADMIN]) {
       for (const p of SUPER_ADMIN_ONLY_PERMISSIONS) {
         expect(hasPermission(user, p), `${user.id} must not hold ${p}`).toBe(false);
@@ -74,10 +57,6 @@ describe("escalation permissions belong to the Super Admin alone", () => {
 
 describe("roles carry only what they should", () => {
   it("a bare isAdmin flag grants NO permissions", () => {
-    /*
-     * A flag every administrator holds distinguishes nobody. Treating it as a role would hand
-     * every admin the union of everything it implied — which is the model this replaces.
-     */
     expect(rolesForUser(PLAIN_ADMIN)).toEqual([]);
     expect(permissionsForUser(PLAIN_ADMIN).size).toBe(0);
   });
@@ -94,11 +73,6 @@ describe("roles carry only what they should", () => {
   });
 
   it("only compliance (and super) may change a KYC tier", () => {
-    /*
-     * Raising a tier raises money/velocity limits. This was previously reachable behind the
-     * generic admin gate — the permission model is what makes that a table fact rather than
-     * something to re-discover by reading route middleware.
-     */
     expect(hasPermission(COMPLIANCE, "kyc.tier.change")).toBe(true);
     expect(hasPermission(SUPER, "kyc.tier.change")).toBe(true);
     expect(hasPermission(FINANCE, "kyc.tier.change")).toBe(false);
@@ -120,11 +94,6 @@ describe("roles carry only what they should", () => {
 
 describe("privilege escalation is refused", () => {
   it("nobody edits their own roles — not even the Super Admin", () => {
-    /*
-     * An actor who can grant themselves a role does not need any other check to be wrong. The
-     * Super Admin already holds everything, so this costs them nothing and removes the whole
-     * class of self-promotion bug.
-     */
     expect(() =>
       assertRoleChangeAllowed({
         actor: SUPER,
@@ -158,7 +127,6 @@ describe("privilege escalation is refused", () => {
   });
 
   it("a Super Admin CAN promote somebody else", () => {
-    // The control must not be so tight that the owner cannot delegate.
     expect(() =>
       assertRoleChangeAllowed({
         actor: SUPER,
@@ -183,11 +151,6 @@ describe("privilege escalation is refused", () => {
 
 describe("the last Super Admin cannot be removed", () => {
   it("refuses to demote the only one", () => {
-    /*
-     * Unrecoverable without the ADMIN_USER_ID bootstrap identity, and a platform whose only
-     * route back into its own admin console is an environment variable is one bad deploy from
-     * being locked out.
-     */
     expect(() =>
       assertNotLastSuperAdmin({
         target: { isSuperAdmin: true },
@@ -266,7 +229,6 @@ describe("authority is describable, for the console and for audit", () => {
     expect(d.roles).toContain("finance");
     expect(d.permissions).toContain("refunds.approve");
     expect([...d.permissions]).toEqual([...d.permissions].sort());
-    // And it never reports an escalation permission for a non-super role.
     for (const p of SUPER_ADMIN_ONLY_PERMISSIONS) expect(d.permissions).not.toContain(p);
   });
 

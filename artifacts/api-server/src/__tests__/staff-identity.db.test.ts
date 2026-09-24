@@ -1,21 +1,3 @@
-/**
- * The standalone staff identity, against a real Postgres planner (pglite).
- *
- * ## Why this database has NO `users` table
- *
- * That absence is the test. The schema below creates only the `staff_*` tables — there is no
- * customer table in this database at all — and every staff operation still works: create an
- * account, verify a password, read roles, suspend, count super-admins. If any part of staff
- * authentication reached into `users`, these tests would fail with a missing-relation error. They
- * pass, which is the proof that the staff identity is genuinely independent of the customer table.
- *
- * Properties proven here:
- *   1. A staff member can exist without a customer account.       (no users table, account works)
- *   4. A person can independently hold both identities.           (staff row has no user linkage)
- *   5. Staff suspension immediately prevents staff access.        (re-read → staffConsoleAccess)
- *   6. Customer wallet/KYC state has no effect on staff auth.     (there is no customer state here)
- *   3. Staff permissions come only from the staff role system.    (roles → permissions)
- */
 import { describe, it, expect, beforeAll, beforeEach, vi } from "vitest";
 import { PGlite } from "@electric-sql/pglite";
 import { drizzle } from "drizzle-orm/pglite";
@@ -38,7 +20,6 @@ const staffAccounts = await import("../staff/staffAccounts");
 const { permissionsForRoles } = await import("../staff/staffPermissions");
 
 beforeAll(async () => {
-  // Create ONLY the staff tables — deliberately no `users` table exists in this database.
   for (const sql of staffIdentityCommands()) {
     await client.exec(sql);
   }
@@ -62,13 +43,11 @@ describe("a staff account exists without any customer account (properties 1 & 6)
 
     expect(created.staffId).toMatch(/^PP\d{4}$/);
     expect(created.status).toBe("ACTIVE");
-    // Email is stored lower-cased so lookup is case-insensitive.
     expect(created.email).toBe("finance.lead@pulsepay.com.ng");
 
     const byEmail = await staffAccounts.getStaffAccountByEmail("finance.lead@pulsepay.com.ng");
     expect(byEmail?.id).toBe(created.id);
 
-    // Password verifies against the stored bcrypt hash; a wrong one does not.
     expect(await staffAccounts.verifyPassword("correct horse battery", byEmail!.passwordHash)).toBe(true);
     expect(await staffAccounts.verifyPassword("wrong", byEmail!.passwordHash)).toBe(false);
   });
@@ -101,7 +80,7 @@ describe("staff permissions come only from the staff role system (property 3)", 
 
     const perms = permissionsForRoles(identity.roles);
     expect(perms.has("customers.read")).toBe(true);
-    expect(perms.has("refunds.approve")).toBe(false); // support is not finance
+    expect(perms.has("refunds.approve")).toBe(false);
   });
 });
 
@@ -118,7 +97,6 @@ describe("editing a staff record (name/department) and roles are separate, audit
     const after = await staffAccounts.getStaffAccountById(acct.id);
     expect(after?.fullName).toBe("Correct Name");
     expect(after?.department).toBe("COMPLIANCE");
-    // Roles are untouched by a profile edit — privilege changes go through setStaffRoles only.
     expect(staffAccounts.toStaffIdentity(after!).roles).toEqual(["support"]);
   });
 
@@ -149,7 +127,6 @@ describe("suspension immediately prevents staff access (property 5)", () => {
 
     await staffAccounts.setStaffStatus(acct.id, "SUSPENDED", { reason: "offboarding", byStaffId: "PP0001" });
 
-    // The gate re-reads the row every request; here we simulate that next read.
     const reread = await staffAccounts.getStaffAccountById(acct.id);
     const decision = staffAccounts.staffConsoleAccess(reread);
     expect(decision.ok).toBe(false);
@@ -160,8 +137,6 @@ describe("suspension immediately prevents staff access (property 5)", () => {
 
 describe("dual, independent identities (property 4)", () => {
   it("the staff row carries no link to any customer identity", async () => {
-    // A person whose customer email happens to be the same string still has a staff identity that
-    // is a wholly separate row with no user_id — there is no column to point at a customer with.
     const acct = await staffAccounts.createStaffAccount({
       email: "jane@pulsepay.com.ng",
       fullName: "Jane Doe",
@@ -194,10 +169,8 @@ describe("dual, independent identities (property 4)", () => {
       password: "bosspass67890",
     });
 
-    // Excluding A, there is one other active super-admin (B).
     expect(await staffAccounts.countOtherActiveSuperAdmins(a.id)).toBe(1);
 
-    // Suspend B → excluding A, there are now zero others: demoting A must be refused upstream.
     await staffAccounts.setStaffStatus(b.id, "SUSPENDED");
     expect(await staffAccounts.countOtherActiveSuperAdmins(a.id)).toBe(0);
   });

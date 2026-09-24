@@ -1,41 +1,3 @@
-/**
- * Two ways a request could be mistaken for a different one.
- *
- * ## 1. Session fixation on every path that logs someone in
- *
- * `/api/auth/login`, `/api/auth/verify-otp` and the test-mode verification all did
- *
- *     req.session.userId = user.id;
- *
- * on whatever session id the request arrived with. A session id that existed
- * before the caller proved who they were was promoted to an authenticated one, so
- * anything able to plant a cookie on a victim's browser — a shared or kiosk
- * machine, a subdomain script, a MITM on a non-HTTPS hop — ended up holding a
- * valid session for whoever logged in next.
- *
- * It became more than theoretical when the reactivation flow started writing a
- * pre-auth marker into the session: from that point an unauthenticated caller can
- * legitimately hold a PulsePay session cookie, so "no session exists before login"
- * stopped being true. The reactivation route already regenerated; the three routes
- * that actually log people in did not.
- *
- * ## 2. One junk field defeated replay protection on every bill route
- *
- * The four bill routes run on SERVER-DERIVED idempotency keys — the client sends
- * no Idempotency-Key, so the key is `"auto:" + hash(fingerprint)` and the
- * 120-second window on it is the only thing stopping a double vend.
- *
- * `paymentFingerprint` built that fingerprint from the WHOLE request body minus
- * four credential fields. So adding a field the handler never reads changed the
- * hash, changed the key, and removed the dedupe:
- *
- *     { network, phoneNumber, amount, "_": 1 }
- *     { network, phoneNumber, amount, "_": 2 }
- *
- * Worse on `bill.data`, where `amount` is accepted and then ignored because the
- * price comes from the provider catalogue: two identical purchases of the same plan
- * sent with `amount: "1"` and `amount: "2"` were one payment with two fingerprints.
- */
 import fs from "fs";
 import path from "path";
 
@@ -59,22 +21,11 @@ const idempotency = read("idempotency.ts");
 describe("every path that authenticates a session issues a new id", () => {
   it("regenerates before assigning userId, on every authenticating path", () => {
     const assignments = [...auth.matchAll(/req\.session\.userId = /g)].map((m) => m.index!);
-    /*
-     * login, signup verify-otp, test-mode verify, reactivate, biometric login.
-     *
-     * The count is asserted deliberately rather than derived. It is the thing that
-     * makes a NEW authentication path impossible to add without reading this test —
-     * which is how biometric quick sign-in (the fifth) came to be checked here at
-     * all. If this number needs changing, a path that creates a logged-in session
-     * has just been added, and the loop below is what it has to satisfy.
-     */
     expect(assignments).toHaveLength(5);
 
     const regenerations = [...auth.matchAll(/regenerateSession\(req\)/g)].map((m) => m.index!);
     expect(regenerations).toHaveLength(5);
 
-    // Each assignment must be preceded by a regeneration that is nearer to it than
-    // the previous assignment is — i.e. one regeneration per authentication.
     for (const at of assignments) {
       const nearest = regenerations.filter((r) => r < at).pop();
       expect(nearest, `no regeneration before assignment at ${at}`).toBeDefined();
@@ -88,7 +39,6 @@ describe("every path that authenticates a session issues a new id", () => {
   it("treats a failed regeneration as a failed login, not a silent pass", () => {
     const failures = [...auth.matchAll(/regenerated !== "ok"/g)];
     expect(failures.length).toBeGreaterThanOrEqual(3);
-    // Each guard answers 503 rather than continuing with the old session id.
     const at = auth.indexOf('regenerated !== "ok"');
     expect(auth.slice(at, at + 220)).toContain("res.status(503)");
   });
@@ -98,7 +48,6 @@ describe("every path that authenticates a session issues a new id", () => {
     const body = auth.slice(at, auth.indexOf("\n}", at));
     expect(body).toContain("setTimeout");
     expect(body).toContain('resolve("timeout")');
-    // A store without regenerate() must not break login outright.
     expect(body).toContain('typeof req.session?.regenerate !== "function"');
   });
 });
@@ -141,11 +90,6 @@ describe("the payment fingerprint is an allowlist", () => {
   });
 
   it("excludes amount from the data-bundle fingerprint, because the server prices it", () => {
-    /*
-     * `bill.data` accepts `amount` and ignores it — the price comes from
-     * resolveDataPlan. Leaving it in the fingerprint meant one purchase could wear
-     * as many identities as the caller cared to invent.
-     */
     const decl = routes.split("\n").find((l) => l.includes('idempotent("bill.data"'));
     expect(decl).toBeTruthy();
     expect(decl).toContain('"planId"');

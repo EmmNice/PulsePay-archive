@@ -1,15 +1,3 @@
-/**
- * The support assistant's memory.
- *
- * A customer described their problem, was asked the same question twice, and was finally told
- * "this is the start of our conversation on my end" after five exchanges. The clients had been
- * sending the whole thread all along; the route accepted it, capped it, and then passed only the
- * newest sentence to the model.
- *
- * The repair half of these tests matters as much as the memory half: the turns are client-supplied,
- * and Bedrock Converse rejects a conversation whose roles do not alternate starting with `user`. A
- * naive `[...history, message]` would have turned an amnesic assistant into an unavailable one.
- */
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 
 import { AIProviderFactory } from "../AIProviderFactory.js";
@@ -59,15 +47,11 @@ describe("conversationFor", () => {
     ).toEqual([
       { role: "user", text: "I am having issue send money" },
       { role: "assistant", text: "Can you tell me what's happening?" },
-      // The customer's last history turn and the new message are both theirs, so they arrive as one
-      // turn. See the merge test below for why they are joined rather than one being dropped.
       { role: "user", text: "It says user not found\n\nWhen I try to confirm transfer" },
     ]);
   });
 
   it("merges consecutive turns from the same side rather than dropping one", () => {
-    // A send that failed leaves the customer's turn with no assistant turn after it. Dropping
-    // either message would lose something the customer actually said.
     const messages = conversationFor({
       history: [
         { role: "user", text: "first thing" },
@@ -80,7 +64,6 @@ describe("conversationFor", () => {
   });
 
   it("never lets the conversation begin with an assistant turn", () => {
-    // Converse requires the first turn to be the user's, and answers ValidationException otherwise.
     const messages = conversationFor({
       history: [{ role: "assistant", text: "Hi Godson, I'm ready to help." }],
       message: "I am having issue send money",
@@ -109,7 +92,6 @@ describe("conversationFor", () => {
   });
 
   it("drops empty turns, which Converse rejects as empty content", () => {
-    // The client's inline handoff card is a message with no text of its own.
     const messages = conversationFor({
       history: [
         { role: "user", text: "real" },

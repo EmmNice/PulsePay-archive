@@ -6,22 +6,6 @@ import { S3Adapter, resetS3Client } from "../adapters/S3Adapter.js";
 import { StorageError } from "../types/IStorageProvider.js";
 import { resetProviderFailures, recentProviderFailures } from "../../providerDiag.js";
 
-/**
- * Exercises the REAL @aws-sdk/client-s3 against a local server that speaks enough
- * of the S3 REST protocol to answer it.
- *
- * The unit tests mock S3Adapter's methods, which proves the logic AROUND storage
- * and nothing about whether the SDK is wired up correctly. That is the half that
- * actually breaks: a wrong command shape, credentials that never reach the
- * signer, path-style addressing that puts the bucket in the wrong place, or an
- * error class that is not recognised. None of those are visible until a real
- * request is made, and on this platform the first real request carries a
- * customer's passport.
- *
- * A stub rather than a mock of the SDK: requests are genuinely signed, sent over
- * TCP, and parsed by the SDK's own response handlers.
- */
-
 interface Stored {
   body: Buffer;
   contentType: string;
@@ -29,7 +13,6 @@ interface Stored {
 }
 
 const objects = new Map<string, Stored>();
-/** Set to force a specific S3 error for the next request. */
 let forceError: { status: number; code: string } | null = null;
 const seen: Array<{ method: string; url: string; headers: http.IncomingHttpHeaders }> = [];
 
@@ -52,7 +35,6 @@ beforeAll(async () => {
       return s3Error(res, status, code, `stubbed ${code}`);
     }
 
-    // Path-style addressing: /<bucket>/<key...>
     const [, bucket, ...keyParts] = (req.url ?? "").split("?")[0].split("/");
     const key = keyParts.join("/");
 
@@ -170,14 +152,11 @@ describe("S3Adapter against a real S3 wire protocol", () => {
       body: Buffer.from("x"),
       contentType: "image/jpeg",
     });
-    // The SDK appends its own ?x-id= marker, so compare the path only.
     const url = seen.find((r) => r.method === "PUT")?.url ?? "";
     expect(url.split("?")[0]).toBe("/test-bucket/kyc-docs/u/a.jpg");
   });
 
   it("preserves the full key including slashes, rather than flattening it", async () => {
-    // If the key were basenamed anywhere in the chain, every customer's document
-    // would collide in one namespace.
     const s3 = new S3Adapter();
     await s3.put({ key: "kyc-docs/user_a/same.jpg", body: Buffer.from("A"), contentType: "image/jpeg" });
     await s3.put({ key: "kyc-docs/user_b/same.jpg", body: Buffer.from("B"), contentType: "image/jpeg" });
@@ -190,17 +169,10 @@ describe("S3Adapter against a real S3 wire protocol", () => {
   });
 
   it("does not record a missing object as a provider failure", async () => {
-    // A 404 is an expected outcome. Recording it would fill the 25-entry
-    // diagnostics ring with noise and push out the failures that matter.
     await new S3Adapter().get("kyc-docs/absent.jpg");
     expect(recentProviderFailures()).toHaveLength(0);
   });
 
-  /*
-   * These four used to collapse into one message about IAM policy, which pointed a
-   * real diagnosis at the wrong thing: the live failure was a mismatched key pair
-   * and the advice was to edit a policy that was already correct.
-   */
   it("blames the key pair, not IAM, when the signature does not match", async () => {
     forceError = { status: 403, code: "SignatureDoesNotMatch" };
     const err = await new S3Adapter()
@@ -234,7 +206,6 @@ describe("S3Adapter against a real S3 wire protocol", () => {
     const err = await new S3Adapter()
       .put({ key: "k.jpg", body: Buffer.from("x"), contentType: "image/jpeg" })
       .catch((e) => e);
-    // The fixture sets AWS_ACCESS_KEY_ID + AWS_SECRET_ACCESS_KEY.
     expect(err.message).toMatch(/AWS_\* \(standard\)/);
   });
 
@@ -294,8 +265,6 @@ describe("S3Adapter against a real S3 wire protocol", () => {
   });
 
   it("rebuilds its client when the bucket changes, instead of serving a stale one", async () => {
-    // The client is cached per-process; a cache keyed on nothing would keep
-    // writing to the previous bucket after a config change.
     const s3 = new S3Adapter();
     await s3.put({ key: "a.jpg", body: Buffer.from("first"), contentType: "image/jpeg" });
     process.env.KYC_S3_BUCKET = "wrong-bucket";

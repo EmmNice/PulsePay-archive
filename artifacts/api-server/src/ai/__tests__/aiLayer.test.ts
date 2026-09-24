@@ -16,7 +16,6 @@ import {
 import type { AIHealth, AIStructuredResponse, AITextRequest, AITextResponse } from "../types/dtos.js";
 import type { IAIProvider } from "../types/IAIProvider.js";
 
-/** Records what it was asked and answers however the test tells it to. */
 class StubProvider implements IAIProvider {
   readonly providerName = "bedrock" as const;
   lastRequest: AITextRequest | null = null;
@@ -99,12 +98,6 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-/**
- * Provider selection and model routing.
- *
- * The whole point of the layer is that these are configuration decisions. If a
- * model id or provider can only be changed in code, the abstraction is decorative.
- */
 describe("aiConfig", () => {
   it("honours an explicit AI_PROVIDER", () => {
     process.env.AI_PROVIDER = "gemini";
@@ -133,8 +126,6 @@ describe("aiConfig", () => {
   });
 
   it("prefers a provider-specific model id over the generic one", () => {
-    // Matters during the transition, when both providers are configured at once
-    // and a Gemini model id must not be sent to Bedrock.
     process.env.AI_PROVIDER = "bedrock";
     process.env.FIN_AI_MODEL = "generic";
     process.env.BEDROCK_FIN_AI_MODEL = "bedrock-specific";
@@ -149,18 +140,12 @@ describe("aiConfig", () => {
   });
 
   it("defaults to geo-prefixed Bedrock ids, because bare foundation ids are rejected on-demand", () => {
-    // Claude 4+ ids raise ValidationException without a us./eu./apac. prefix,
-    // which surfaces as MODEL_UNAVAILABLE rather than anything that names the
-    // real cause. A bare default would break every deployment that sets only
-    // credentials.
     process.env.AI_PROVIDER = "bedrock";
     expect(aiConfig.modelFor("general")).toMatch(/^(us|eu|au|jp|global)\./);
     expect(aiConfig.modelFor("fin")).toMatch(/^(us|eu|au|jp|global)\./);
   });
 
   it("accepts AWS_BEDROCK_MODEL_ID as one id for both tasks", () => {
-    // The obvious first assumption when wiring up Bedrock. Honoured rather than
-    // silently ignored.
     process.env.AI_PROVIDER = "bedrock";
     process.env.AWS_BEDROCK_MODEL_ID = "us.anthropic.claude-sonnet-4-6";
     expect(aiConfig.modelFor("general")).toBe("us.anthropic.claude-sonnet-4-6");
@@ -176,8 +161,6 @@ describe("aiConfig", () => {
   });
 
   it("does not apply the Bedrock single-id variable to Gemini", () => {
-    // AWS_BEDROCK_MODEL_ID is vendor-named; leaking it into the Gemini adapter
-    // would send an Anthropic id to Google.
     process.env.AWS_BEDROCK_MODEL_ID = "us.anthropic.claude-sonnet-4-6";
     expect(aiConfig.modelFor("fin", "gemini")).toBe("gemini-2.5-flash");
   });
@@ -204,8 +187,6 @@ describe("aiConfig", () => {
 
 describe("AIService.askGeneralAssistant", () => {
   it("passes the system prompt separately from the customer's message", async () => {
-    // Concatenating them is what the previous implementation did; it puts the
-    // customer's text in the same block as the rules meant to constrain it.
     const stub = new StubProvider({ reply: "Transfers to other banks cost ₦10." });
     process.env.AI_PROVIDER = "bedrock";
     AIProviderFactory.override("bedrock", stub);
@@ -214,8 +195,6 @@ describe("AIService.askGeneralAssistant", () => {
 
     expect(result.degraded).toBe(false);
     expect(result.reply).toContain("₦10");
-    // The assistant identifies as PulsePay Support. PulseAssist is the engine name and
-    // is deliberately forbidden in replies — see the prompt.
     expect(stub.lastRequest?.systemPrompt).toContain("PulsePay Support");
     expect(stub.lastRequest?.messages).toEqual([
       { role: "user", text: "What are transfer fees?" },
@@ -235,11 +214,7 @@ describe("AIService.askGeneralAssistant", () => {
     expect(result.degraded).toBe(true);
     expect(result.reason).toBe("RATE_LIMITED");
     expect(result.reply).not.toMatch(/throttl/i);
-    // The fallback names the escalation button that sits directly beneath this message.
     expect(result.reply).toMatch(/talk to a human/i);
-    // It must NOT say "live chat". This assertion used to require that wording, which was
-    // wrong: the customer reading the fallback IS in the live chat. Pointing them at it is a
-    // dead end handed over at the exact moment the assistant has already failed them.
     expect(result.reply).not.toMatch(/live chat/i);
   });
 
@@ -282,15 +257,11 @@ describe("AIService.analyzeFinancialData", () => {
 
     expect(result.degraded).toBe(false);
     expect(stub.lastRequest?.task).toBe("fin");
-    // "Electricity", not `electricity`: the prompt now carries the sayable label, and the
-    // rule immediately below it forbids Fin from ever printing the underscored key.
     expect(stub.lastRequest?.systemPrompt).toContain("Electricity");
     expect(stub.lastRequest?.systemPrompt).toContain("2,500.00");
   });
 
   it("answers with the customer's real figures when no model is reachable", async () => {
-    // The numbers are computed by PulsePay, so a model outage costs the phrasing,
-    // not the answer.
     process.env.AI_PROVIDER = "bedrock";
     AIProviderFactory.override(
       "bedrock",
@@ -302,8 +273,6 @@ describe("AIService.analyzeFinancialData", () => {
     expect(result.degraded).toBe(true);
     expect(result.reason).toBe("MODEL_UNAVAILABLE");
     expect(result.reply).toContain("2,500.00");
-    // The degraded reply is this same block shown verbatim to the customer, which is
-    // exactly why it may not contain a schema name.
     expect(result.reply).toContain("Electricity");
     expect(result.reply).not.toContain("utility_convenience_fee");
     expect(result.reply).not.toMatch(/no such model/);
@@ -341,13 +310,6 @@ describe("AIService.analyzeFinancialData", () => {
   });
 
   it("keeps only the last few history turns", async () => {
-    /*
-     * The bound grew from 6 to 12 when Fin conversations began persisting across
-     * sessions. Six was too short once a thread survived a refresh: a follow-up
-     * like "and last month?" several exchanges later had nothing to bind to. Still
-     * bounded, because the financial context block is already substantial and an
-     * unbounded thread would push it out of the window.
-     */
     const stub = new StubProvider();
     process.env.AI_PROVIDER = "bedrock";
     AIProviderFactory.override("bedrock", stub);
@@ -358,19 +320,11 @@ describe("AIService.analyzeFinancialData", () => {
       history: Array.from({ length: 20 }, (_, i) => ({ role: "user" as const, text: `turn ${i}` })),
     });
 
-    // 12 history turns plus the new message.
     expect(stub.lastRequest!.messages.length).toBe(13);
     expect(stub.lastRequest!.messages.at(-1)!.text).toBe("and now?");
   });
 });
 
-/**
- * Redaction.
- *
- * The prompt builders only assemble named non-sensitive fields, but transaction
- * notes and chat messages are customer-authored free text. A customer who types
- * their card number into a note must not have it forwarded to a third-party model.
- */
 describe("redactForModel", () => {
   it("removes a card number but keeps the last four", () => {
     const { text, redactions } = redactForModel("my card 4111111111111111 was charged");
@@ -436,7 +390,6 @@ describe("redactForModel", () => {
 
 describe("buildFinancialContext", () => {
   it("excludes internal movements from income and expenses", () => {
-    // Funding a card from the wallet is not spending — the money is still theirs.
     const ctx = buildFinancialContext({
       balance: 1000,
       periodLabel: "Last 30 days",
@@ -446,10 +399,6 @@ describe("buildFinancialContext", () => {
       ],
     });
     expect(ctx.totalExpenses).toBe(200);
-    // `label` is the sayable name and `count` is how many transactions made up the total.
-    // Both were added when categorisation moved into fin/categorise.ts: the breakdown used
-    // to print the raw `transactions.type`, which is how `utility_convenience_fee` reached
-    // a customer as though it were a word.
     expect(ctx.spendingByCategory).toEqual([
       { category: "electricity", label: "Electricity", total: 200, count: 1 },
     ]);
@@ -481,17 +430,6 @@ describe("buildFinancialContext", () => {
   });
 
   it("counts nothing for a row whose outcome is not recorded", () => {
-    /*
-     * The two fixtures above used to carry no `status` at all, and were counted anyway,
-     * because the settled-status check lived in the SQL of the one route that calls this.
-     * The totals now apply it themselves (`netMoneyFlow`), which is deliberate: this
-     * function is shared with `/api/money/summary`, and a total that depends on its caller
-     * having filtered correctly is a total that will eventually be wrong for one of them.
-     *
-     * A row with no status is NOT settled. An unknown outcome must never be reported as
-     * money spent — that is the same rule `isSettled` has always stated, now enforced where
-     * the arithmetic happens rather than upstream of it.
-     */
     const ctx = buildFinancialContext({
       balance: 0,
       periodLabel: "p",
@@ -511,7 +449,6 @@ describe("buildFinancialContext", () => {
   });
 
   it("carries no field beyond the documented shape", () => {
-    // A schema change must not widen what reaches the model by accident.
     const ctx = buildFinancialContext({
       balance: 10,
       periodLabel: "p",
@@ -521,40 +458,18 @@ describe("buildFinancialContext", () => {
           type: "transfer",
           status: "completed",
           createdAt: new Date("2026-08-10"),
-          // Fields a real row carries that must never be forwarded.
           ...({ recipientAccountNumber: "0123456789", pinHash: "$2b$10$abcdef" } as any),
         },
       ],
     });
-    /*
-     * `counterparty` was added deliberately, and this list is the gate it had to pass.
-     *
-     * It exists because Fin was asked "Who did I sent to?" and answered "no recipient
-     * name is stored against that transaction" — untrue; the name was in
-     * `bank_transfers` and simply had no field to travel in.
-     *
-     * What it may hold is a display NAME, optionally with the institution — both of
-     * which the customer already reads on their own receipt and statement. It may never
-     * hold the counterparty's account number, phone, email, id or balance.
-     * `sanitiseCounterparty` enforces that mechanically; the two assertions below prove
-     * this test still catches a widening rather than just having been updated to agree
-     * with the code.
-     */
     expect(Object.keys(ctx.recentTransactions[0]).sort()).toEqual(
       ["amount", "counterparty", "date", "direction", "label", "note", "status", "type"],
     );
-    // The row above carries recipientAccountNumber and pinHash. Neither may appear
-    // anywhere in the serialised context, under any key.
     expect(JSON.stringify(ctx)).not.toContain("0123456789");
     expect(JSON.stringify(ctx)).not.toContain("$2b$10$");
   });
 
   it("does not turn an account number on the row into a counterparty", () => {
-    /*
-     * The adjacent failure mode to the one above: not a stray key, but a legitimate key
-     * carrying an illegitimate value. If a future caller passes the whole row through as
-     * the counterparty label, the sanitiser must still refuse the digits.
-     */
     const ctx = buildFinancialContext({
       balance: 10,
       periodLabel: "p",
@@ -618,18 +533,6 @@ describe("parseJsonPayload", () => {
   });
 });
 
-
-/**
- * Bedrock credential resolution, and the near-miss that took PulseAssist down.
- *
- * These are regression tests for a real production outage, not hypotheticals. The
- * live deployment had `AI_BEDROCK_REGION`, `AI_PROVIDER`, both Bedrock model ids and
- * `AWS_SECRET_ACCESS_KEY` all set correctly — and `AWS_ACCESS_KEY` instead of
- * `AWS_ACCESS_KEY_ID`. The pair never completed, Bedrock reported itself
- * unconfigured, and every AI reply fell back to "temporarily unavailable" with
- * nothing in the config to suggest why. Scanning the variable list gave no hint,
- * because the name looks right.
- */
 describe("Bedrock credential resolution", () => {
   beforeEach(() => {
     process.env.AI_PROVIDER = "bedrock";
@@ -652,9 +555,6 @@ describe("Bedrock credential resolution", () => {
   it("accepts the legacy AWS_ACCESS_KEY spelling rather than silently failing", () => {
     process.env.AWS_ACCESS_KEY = "AKIAEXAMPLE";
     process.env.AWS_SECRET_ACCESS_KEY = "secret";
-    // Older AWS SDKs and boto accepted this name, so it is what people type from
-    // memory. Credentials are passed to the client explicitly, so honouring it costs
-    // nothing and removes a failure whose only symptom is silence.
     expect(aiConfig.bedrock.configured).toBe(true);
     expect(aiConfig.bedrock.accessKeyId).toBe("AKIAEXAMPLE");
   });
@@ -676,7 +576,6 @@ describe("Bedrock credential resolution", () => {
   it("trims whitespace, because Railway values are pasted by hand", () => {
     process.env.AWS_ACCESS_KEY_ID = "  AKIAEXAMPLE  ";
     process.env.AWS_SECRET_ACCESS_KEY = "secret";
-    // A trailing space produces an opaque 401 that looks like a revoked credential.
     expect(aiConfig.bedrock.accessKeyId).toBe("AKIAEXAMPLE");
   });
 
@@ -703,8 +602,6 @@ describe("credential diagnostics", () => {
 
   it("points at the near-miss when only the secret resolves", () => {
     process.env.AWS_SECRET_ACCESS_KEY = "secret";
-    // The hint has to volunteer the likely cause. "Both are required" alone sends the
-    // operator to re-check a variable that is already correct.
     expect(aiConfig.credentialDiagnostics.hint).toMatch(/AWS_ACCESS_KEY instead of AWS_ACCESS_KEY_ID/);
   });
 
@@ -714,8 +611,6 @@ describe("credential diagnostics", () => {
     const diag = aiConfig.credentialDiagnostics;
     expect(diag.present.AWS_ACCESS_KEY_ID).toBe(true);
     expect(diag.present.AWS_SECRET_ACCESS_KEY).toBe(true);
-    // The whole point of returning booleans. This endpoint is admin-reachable, and a
-    // diagnostic that leaks the credential it is diagnosing is not a diagnostic.
     const serialised = JSON.stringify(diag);
     expect(serialised).not.toContain("AKIASECRETVALUE");
     expect(serialised).not.toContain("shhh");

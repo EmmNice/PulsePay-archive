@@ -1,24 +1,5 @@
 import { pool } from "./db.js";
 
-/**
- * Creates the unified support case tables and carries the four previous support
- * systems into them.
- *
- * Support was `support_messages` (public web form), `chat_rooms`/`chat_messages`
- * (live chat, already called "tickets" in the admin UI), `guest_support_messages`
- * (landing page, read-only in admin) and `disputes` (transaction complaints,
- * admin-created, with its own uppercase status vocabulary). Nothing joined them,
- * so a customer's complaint and the conversation about it lived in different
- * places and no screen could show both.
- *
- * Existing records are migrated rather than dropped. A customer who filed a
- * complaint last week must still be able to find it, and an agent must not lose
- * the history behind a case that is still open. The old tables are left in place:
- * this migration only reads them, so a rollback is a deploy, not a restore.
- *
- * Idempotent. Every insert is guarded by a NOT EXISTS on the legacy id recorded in
- * the ticket's timeline, so repeated startups migrate nothing twice.
- */
 export async function runSupportTicketMigration(): Promise<{
   created: boolean;
   migratedSupportMessages: number;
@@ -26,20 +7,6 @@ export async function runSupportTicketMigration(): Promise<{
   migratedGuestThreads: number;
   migratedDisputes: number;
 }> {
-  /*
-   * Schema first, in its own transaction.
-   *
-   * The first version of this ran the DDL and every backfill inside one
-   * transaction, with each legacy read wrapped in a JS `.catch()`. That looked
-   * safe and was not: in Postgres a failed statement aborts the whole
-   * transaction, so catching the error in JavaScript changes nothing — every
-   * later statement, including COMMIT, fails too. One wrong column name in an
-   * optional read (guest_support_messages stores guest_name, not name) silently
-   * rolled back the table creation, and the support API answered 500 with the
-   * tables absent. Splitting them means a legacy source that cannot be read costs
-   * only that source.
-   */
-  /** Counted at function scope so a failed backfill still reports what landed. */
   const migrated = {
     migratedSupportMessages: 0,
     migratedChatRooms: 0,
@@ -132,22 +99,12 @@ export async function runSupportTicketMigration(): Promise<{
     throw err;
   }
 
-  // ── Backfill ────────────────────────────────────────────────────────────
-  // Each source in its own transaction, so one unreadable legacy table cannot
-  // abort the others or the schema above.
   try {
     await client.query("BEGIN");
 
-    /*
-     * References for migrated rows are derived from the legacy id rather than
-     * random, so re-running cannot mint a second reference for the same case and
-     * an agent can trace a ticket back to where it came from.
-     */
     const legacyReference = (prefix: string, id: string | number) =>
       `PP-${prefix}${String(id).replace(/\D/g, "").slice(-5).padStart(5, "0")}`;
 
-
-    /** Insert a ticket plus its provenance event, skipping rows already carried. */
     async function migrateOne(params: {
       legacyKind: string;
       legacyId: string | number;
@@ -226,7 +183,6 @@ export async function runSupportTicketMigration(): Promise<{
       return ticketId;
     }
 
-    // ── support_messages: the public web form ────────────────────────────────
     const { rows: supportRows } = await client.query<any>(
       `SELECT id, user_id, name, email, phone, subject, message, status, created_at
          FROM support_messages ORDER BY id`,
@@ -243,7 +199,6 @@ export async function runSupportTicketMigration(): Promise<{
         issueType: "question",
         subject: row.subject || "Support request",
         description: row.message || "(no message)",
-        // open → still being worked; anything else in the old vocabulary meant done.
         status: String(row.status).toLowerCase() === "open" ? "RECEIVED" : "CLOSED",
         contactName: row.name ?? null,
         contactEmail: row.email ?? null,
@@ -253,7 +208,6 @@ export async function runSupportTicketMigration(): Promise<{
       if (created) migrated.migratedSupportMessages++;
     }
 
-    // ── chat_rooms: live chat threads, with their messages ──────────────────
     const { rows: roomRows } = await client.query<any>(
       `SELECT id, user_id, status, mode, title, created_at FROM chat_rooms ORDER BY id`,
     );
@@ -282,8 +236,6 @@ export async function runSupportTicketMigration(): Promise<{
       });
 
       if (ticketId) {
-        // Replay the conversation so the case opens with its full history rather
-        // than a stub pointing at a table nobody reads any more.
         for (const m of msgs) {
           const authorType = m.sender_id === "ai" || m.sender_id === "ai-assistant"
             ? "ai"
@@ -292,7 +244,6 @@ export async function runSupportTicketMigration(): Promise<{
               : m.is_admin
                 ? "agent"
                 : "customer";
-          // The first customer message is already the description.
           if (m === firstCustomer) continue;
           await client.query(
             `INSERT INTO support_ticket_messages
@@ -305,7 +256,6 @@ export async function runSupportTicketMigration(): Promise<{
       }
     }
 
-    // ── guest_support_messages: landing-page visitors ───────────────────────
     const { rows: guestRows } = await client.query<any>(
       `SELECT session_id,
               MIN(created_at) AS created_at,
@@ -335,7 +285,6 @@ export async function runSupportTicketMigration(): Promise<{
       if (created) migrated.migratedGuestThreads++;
     }
 
-    // ── disputes: transaction complaints ────────────────────────────────────
     const { rows: disputeRows } = await client.query<any>(
       `SELECT id, transaction_ref, transaction_type, amount, user_id, issue_type,
               status, user_comment, admin_notes, recipient_name, created_at
@@ -347,8 +296,6 @@ export async function runSupportTicketMigration(): Promise<{
       const ticketId = await migrateOne({
         legacyKind: "dispute",
         legacyId: String(row.id),
-        // Disputes have uuid ids with no digits to key on, so fall back to a
-        // stable hash of the transaction reference.
         reference: legacyReference("4", `${row.transaction_ref}`.replace(/\D/g, "") || Date.now()),
         userId: row.user_id ?? null,
         source: "transaction",
@@ -378,8 +325,6 @@ export async function runSupportTicketMigration(): Promise<{
     return { created: true, ...migrated };
   } catch (err) {
     await client.query("ROLLBACK");
-    // The schema is committed and new tickets work; only the carry-across of
-    // historical cases failed, so report it loudly rather than failing boot.
     console.error("[SupportMigration] backfill failed:", (err as Error)?.message);
     return { created: true, ...migrated };
   } finally {

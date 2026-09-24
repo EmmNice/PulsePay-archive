@@ -1,26 +1,3 @@
-/**
- * The WebSocket endpoint for a live support conversation.
- *
- * ## What this does and, more importantly, what it does not
- *
- * It DELIVERS. A client connects, says how much of the conversation it already has, and is sent the
- * rest as it happens. It accepts exactly two frames from a client — a keepalive ping and a resume
- * request — and **no message can be sent over this socket.** Sending is a normal authenticated POST.
- *
- * That is not an oversight. The previous live chat on this server was deleted because it "accepted
- * connections and relayed messages between users and admins" with nothing checked per message, and
- * the replacement was chosen for being "authenticated per request" with "an auditable trail". Keeping
- * writes on HTTP means every message a customer or an agent sends is still authorised, rate-limited,
- * idempotent and audited by the same code that would handle it if this socket did not exist. The
- * socket can go down and the conversation still works, just without the immediacy.
- *
- * ## Recovery
- *
- * A connection carries a cursor rather than a subscription. `sinceSeq` on connect and on resume is
- * read against the database, so a client that was offline for a minute, or connected to an instance
- * that has since been redeployed, receives precisely what it missed in the order it happened. There
- * is no in-memory backlog to lose.
- */
 import type { IncomingMessage, Server } from "http";
 import type { Duplex } from "stream";
 
@@ -31,17 +8,8 @@ import { pumpSocket, startChatListener, subscribe, type ChatSocket, type ServerF
 import { sessionById } from "./store.js";
 import { consumeTicket } from "./ticket.js";
 
-/** The one path this server answers on. */
 export const LIVE_CHAT_SOCKET_PATH = "/api/support/chat/socket";
 
-/**
- * How often the server pings, and how long a silent client is given.
- *
- * A support chat sits idle for minutes at a time, and something between the client and here —
- * a mobile network, a proxy — will drop an idle TCP connection without telling either end. The ping
- * keeps it warm and, when it is already gone, is how we find out rather than holding a dead socket
- * and believing the customer is connected.
- */
 const HEARTBEAT_MS = 25_000;
 
 function reject(socket: Duplex, status: number, reason: string): void {
@@ -49,14 +17,6 @@ function reject(socket: Duplex, status: number, reason: string): void {
   socket.destroy();
 }
 
-/**
- * Authorise a handshake.
- *
- * The ticket already proves who this is — it was minted on a request that carried real credentials.
- * What is re-checked here is whether they may see THIS conversation, now: a customer may only open
- * their own, and a staff account must still be allowed into the console, so that suspending somebody
- * closes the door on a chat they were about to join rather than only on the next page load.
- */
 async function authorise(
   ticket: string | undefined,
 ): Promise<{ sessionId: number; kind: "customer" | "staff"; subject: string } | null> {
@@ -79,7 +39,6 @@ async function authorise(
 let attached = false;
 
 export function attachLiveChatSockets(httpServer: Server): void {
-  // Idempotent: registering two upgrade handlers would answer one handshake twice.
   if (attached) return;
   attached = true;
 
@@ -94,14 +53,6 @@ export function attachLiveChatSockets(httpServer: Server): void {
       return;
     }
 
-    /*
-     * Only this path. Anything else is refused rather than left hanging — an unanswered upgrade
-     * leaks the socket until a timeout somewhere else closes it.
-     *
-     * If a second WebSocket endpoint is ever added to this server, it must share this handler: the
-     * `upgrade` event has no routing, so two independent handlers would each try to answer every
-     * handshake.
-     */
     if (url.pathname !== LIVE_CHAT_SOCKET_PATH) {
       reject(socket, 404, "Not Found");
       return;
@@ -110,7 +61,6 @@ export function attachLiveChatSockets(httpServer: Server): void {
     void authorise(url.searchParams.get("ticket") ?? undefined)
       .then((authorised) => {
         if (!authorised) {
-          // No detail: a handshake is not a place to help somebody find out how close they got.
           reject(socket, 401, "Unauthorized");
           return;
         }
@@ -128,7 +78,6 @@ export function attachLiveChatSockets(httpServer: Server): void {
       });
   });
 
-  // The listener is what makes a message written on another instance arrive here.
   void startChatListener();
 
   console.log(`[LiveChat] socket endpoint ready at ${LIVE_CHAT_SOCKET_PATH}`);
@@ -148,7 +97,6 @@ async function onConnection(
   }
 
   const send = (frame: ServerFrame) => {
-    // readyState is checked because a frame can be queued for a socket that closed a moment ago.
     if (ws.readyState === ws.OPEN) {
       try {
         ws.send(JSON.stringify(frame));
@@ -176,14 +124,8 @@ async function onConnection(
     serverTime: new Date().toISOString(),
   });
 
-  // Whatever happened while they were away, before anything new arrives.
   await pumpSocket(chatSocket);
 
-  /*
-   * Liveness. `alive` is set by the pong; a socket that misses one whole interval is assumed gone and
-   * terminated, which releases the subscription. Without this, a phone that went into a tunnel stays
-   * registered as a live watcher for as long as the process runs.
-   */
   let alive = true;
   ws.on("pong", () => {
     alive = true;
@@ -210,7 +152,6 @@ async function onConnection(
     }
 
     if (frame.t === "ping") {
-      // An application-level ping too, because a browser cannot send a protocol ping itself.
       alive = true;
       send({ t: "pong" });
       return;
@@ -225,10 +166,6 @@ async function onConnection(
       return;
     }
 
-    /*
-     * Anything else is ignored, including anything that looks like a message to send. See the header:
-     * writes do not happen here. Answering with an error would invite a client to try harder.
-     */
   });
 
   const cleanup = () => {

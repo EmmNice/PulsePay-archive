@@ -1,27 +1,3 @@
-/**
- * Admin-initiated reversal of a card debit or fee.
- *
- * ## The bug this replaces
- *
- * The route used to decide whether a transaction was reversible with a plain
- * SELECT and an `if (tx.type === "REVERSAL")` check, then credit the wallet and
- * insert a new REVERSAL row — with nothing atomic tying those steps together.
- *
- * Two admins reversing the same transaction at once, or one admin double-
- * clicking the "Reverse" button, both read "not yet reversed" before either had
- * recorded anything, both credited the wallet, and both inserted a REVERSAL
- * row: one original debit, refunded twice.
- *
- * ## The fix
- *
- * `reversedAt` on card_transactions is the claim (see migrate_card_fx.ts for
- * the column). The transaction that performs the reversal opens with a
- * conditional UPDATE guarded by `reversed_at IS NULL` — exactly one caller can
- * win it. The loser sees zero affected rows and returns before any money
- * moves. The claim, the wallet credit and the new REVERSAL row are all in the
- * same transaction, so a failure at any step rolls back the claim too — it can
- * never succeed while the credit silently does not happen.
- */
 import { and, eq, sql } from "drizzle-orm";
 import { cardTransactions, transactions, wallets } from "@workspace/db";
 
@@ -40,7 +16,6 @@ export type ReversalResult =
   | { ok: true; amountNgn: number; userId: string }
   | { ok: false; failure: ReversalFailure };
 
-/** Reverse one card DEBIT or FEE, crediting the customer's wallet. */
 export async function reverseCardTransaction(params: {
   txId: number;
   adminId: string;
@@ -54,13 +29,6 @@ export async function reverseCardTransaction(params: {
   if (tx.type !== "DEBIT" && tx.type !== "FEE") return { ok: false, failure: { code: "NOT_REVERSIBLE" } };
   if (tx.reversedAt) return { ok: false, failure: { code: "ALREADY_REVERSED" } };
 
-  /*
-   * Reverse at the rate the ORIGINAL transaction happened at, falling back to
-   * the current wholesale rate for rows written before the rate was recorded.
-   * Reversing a conversion at TODAY's rate instead would hand back a different
-   * amount of naira than the customer paid — a small unintended FX trade in
-   * whichever direction the rate had moved since.
-   */
   const historicalRate = tx.fxBaseRate ? parseFloat(tx.fxBaseRate) : null;
   const reversalRate = historicalRate ?? (await cardFx.getFxConfig(db)).baseRate;
   const amountNgn =

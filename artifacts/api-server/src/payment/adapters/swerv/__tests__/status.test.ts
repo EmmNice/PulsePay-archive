@@ -1,12 +1,3 @@
-/**
- * Mapping Swerv's two-field card state onto PulsePay's status vocabulary.
- *
- * The case that motivates the whole module: Swerv reports a frozen card as
- * `status: "ACTIVE"` with `freeze: true`. A naive read of `status` alone therefore
- * calls a frozen card spendable — and `isUsable` allows exactly `"active"`, so that
- * mistake would let PulsePay fund and transact on a card the issuer is blocking.
- */
-
 import { describe, it, expect } from "vitest";
 import {
   intendedStatusAfter,
@@ -29,7 +20,6 @@ const card = (over: Partial<SwervVirtualCard> = {}): SwervVirtualCard => ({
 
 describe("the freeze boolean is authoritative for frozen-ness", () => {
   it("maps ACTIVE + freeze:true to frozen, not active", () => {
-    // This is the whole reason mapSwervCardStatus exists.
     expect(mapSwervCardStatus(card({ status: "ACTIVE", freeze: true }))).toBe("frozen");
   });
 
@@ -42,7 +32,6 @@ describe("the freeze boolean is authoritative for frozen-ness", () => {
   });
 
   it("honours an issuer-reported frozen status even when freeze is false", () => {
-    // The two fields disagreeing is resolved in the protective direction.
     expect(mapSwervCardStatus(card({ status: "BLOCKED", freeze: false }))).toBe("frozen");
     expect(mapSwervCardStatus(card({ status: "SUSPENDED", freeze: false }))).toBe("frozen");
   });
@@ -50,8 +39,6 @@ describe("the freeze boolean is authoritative for frozen-ness", () => {
 
 describe("termination outranks everything", () => {
   it("maps a terminated card to terminated even when freeze is true", () => {
-    // Reporting it as frozen would offer the customer an Unfreeze button for a
-    // card that no longer exists.
     expect(mapSwervCardStatus(card({ status: "TERMINATED", freeze: true }))).toBe("terminated");
   });
 
@@ -89,7 +76,6 @@ describe("unknown vocabulary is never guessed", () => {
   );
 
   it("still reports frozen for an unknown status when freeze is true", () => {
-    // The boolean is unambiguous even when the status string is not.
     expect(mapSwervCardStatus(card({ status: "WOBBLE", freeze: true }))).toBe("frozen");
   });
 
@@ -110,8 +96,6 @@ describe("intendedStatusAfter", () => {
 
 describe("transaction status mapping", () => {
   it("maps Swerv's REVERSE spelling to REVERSED", () => {
-    // Swerv spells it REVERSE, not REVERSED. A `=== "REVERSED"` check against the
-    // raw value would never fire, and a reversal would be recorded as a success.
     expect(mapSwervTransactionStatus("REVERSE")).toBe("REVERSED");
     expect(mapSwervTransactionStatus("REVERSED")).toBe("REVERSED");
     expect(mapSwervTransactionStatus("reversal")).toBe("REVERSED");
@@ -128,16 +112,12 @@ describe("transaction status mapping", () => {
   });
 
   it("distinguishes DECLINED from FAILED rather than collapsing them", () => {
-    // A decline is the issuer refusing a good request; a failure is the request
-    // not completing. They need different customer messaging and different
-    // reconciliation treatment.
     expect(mapSwervTransactionStatus("DECLINED")).not.toBe(
       mapSwervTransactionStatus("FAILED"),
     );
   });
 
   it("maps anything unrecognised to UNKNOWN, never to SUCCESS", () => {
-    // A transaction wrongly recorded as SUCCESS is a ledger entry nobody revisits.
     for (const raw of ["WOBBLE", "", undefined, null, 5]) {
       expect(mapSwervTransactionStatus(raw)).toBe("UNKNOWN");
     }
@@ -169,7 +149,6 @@ describe("transaction type mapping", () => {
   });
 
   it("maps ordinary card spend to DEBIT", () => {
-    // "Transaction" is Swerv's label for normal spend, with that exact casing.
     expect(mapSwervTransactionType("DEBIT", "Transaction")).toBe("DEBIT");
   });
 
@@ -179,12 +158,10 @@ describe("transaction type mapping", () => {
   });
 
   it("defaults an entirely unknown pairing to DEBIT", () => {
-    // Understating the balance is safer than inventing spendable funds.
     expect(mapSwervTransactionType(undefined, undefined)).toBe("DEBIT");
     expect(mapSwervTransactionType("WOBBLE", "WOBBLE")).toBe("DEBIT");
   });
 });
-
 
 describe("the provisioning status is modelled locally", () => {
   it("names 'pending' as a first-class local status", async () => {
@@ -201,15 +178,10 @@ describe("the provisioning status is modelled locally", () => {
     expect(isProvisioningStatus("pending")).toBe(true);
     expect(isProvisioningStatus("active")).toBe(false);
 
-    // Deliberately NOT one of the *_pending states: those drive the reconciler's
-    // "re-issue the operation" retry, and a provisioning card has no operation to
-    // re-issue.
     expect(isPendingStatus("pending")).toBe(false);
 
-    // A card that is not finished being issued must not be spendable.
     expect(isUsable("pending")).toBe(false);
 
-    // Matches what both clients already render, instead of "Unknown".
     expect(customerLabel("pending")).toBe("Activating…");
     expect(customerStatusMessage("pending")).toMatch(/activat/i);
   });

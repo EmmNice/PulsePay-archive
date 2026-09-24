@@ -1,20 +1,3 @@
-/**
- * The transactional sender identity, and the guard on who may be mailed.
- * ─────────────────────────────────────────────────────────────────────────────
- * Two properties are pinned here, and both are about a default rather than a
- * feature:
- *
- *  1. A caller that says nothing about its identity sends from no-reply@ with a
- *     Reply-To that a human reads. The point of testing the DEFAULT is that the
- *     bug this replaced was not "someone chose the wrong From" — it was that
- *     there was only one From and it was the support team's own mailbox, so
- *     every automated message invited a reply into a queue that expected
- *     tickets. A new alert added later inherits the right identity by doing
- *     nothing, and that is the behaviour worth locking down.
- *
- *  2. A non-production deployment cannot mail a real customer by accident.
- */
-
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { resolveDelivery, sandboxSubject } from "../delivery.js";
 import {
@@ -26,7 +9,6 @@ import { sendEmail } from "../send.js";
 
 const SAVED = { ...process.env };
 
-/** The JSON body of the single POST the adapter made. */
 function sentBody(fetchMock: any): any {
   expect(fetchMock).toHaveBeenCalledTimes(1);
   return JSON.parse(fetchMock.mock.calls[0][1].body);
@@ -46,9 +28,6 @@ beforeEach(() => {
     if (key.startsWith("EMAIL_") || key === "SUPPORT_EMAIL") delete process.env[key];
   }
   process.env.RESEND_API_KEY = "re_test_key";
-  // The suite runs with NODE_ENV=test, which resolves to delivery mode `test`.
-  // Stated rather than assumed: if that ever changes, these cases fail loudly
-  // instead of silently exercising the sandbox path.
   expect(emailConfig.deliveryMode).toBe("test");
 });
 
@@ -59,15 +38,6 @@ afterEach(() => {
 
 describe("transactional sender identity", () => {
   it("sends from no-reply with NO reply address at all", async () => {
-    /*
-     * This asserted `reply_to === DEFAULT_SUPPORT_ADDRESS`, and that behaviour was removed
-     * deliberately. Defaulting the header made every automated alert repliable straight into
-     * the support queue, so system notifications arrived as replies among real tickets.
-     *
-     * Automated mail is now genuinely no-reply. The route to a human is the "Email us" and
-     * "Support" links in the footer of the branded shell — on every template, and a deliberate
-     * click rather than a reflex. See `email/send.ts` for the accepted cost.
-     */
     const fetchMock = okFetch();
     vi.stubGlobal("fetch", fetchMock);
 
@@ -80,10 +50,6 @@ describe("transactional sender identity", () => {
   });
 
   it("never puts the support address in the Reply-To of system mail", async () => {
-    /*
-     * The regression guard, kept separate because it is the thing the owner reported: a
-     * customer could hit Reply on an account notification and reach support.
-     */
     process.env.SUPPORT_EMAIL = "care@pulsepay.com.ng";
     process.env.EMAIL_REPLY_TO = "help@pulsepay.com.ng";
     const fetchMock = okFetch();
@@ -98,11 +64,6 @@ describe("transactional sender identity", () => {
   });
 
   it("still honours a Reply-To the caller sets explicitly", async () => {
-    /*
-     * Support correspondence must keep working: `support/notify.ts` passes `replyTo` so a
-     * customer can answer a ticket, and `support/inboundEmail.ts` threads the reply back onto
-     * the case. Removing the DEFAULT must not remove the capability.
-     */
     const fetchMock = okFetch();
     vi.stubGlobal("fetch", fetchMock);
 
@@ -117,11 +78,6 @@ describe("transactional sender identity", () => {
   });
 
   it("does NOT fall back to EMAIL_FROM for system mail", async () => {
-    /*
-     * The regression that matters. Every existing deployment sets EMAIL_FROM to the
-     * administrative mailbox, so a `transactionalFrom` that chained to `from` would
-     * make this change a no-op in production while passing every other test here.
-     */
     process.env.EMAIL_FROM = "PulsePay <info@pulsepay.com.ng>";
     const fetchMock = okFetch();
     vi.stubGlobal("fetch", fetchMock);
@@ -152,11 +108,6 @@ describe("transactional sender identity", () => {
   });
 
   it("honours EMAIL_FROM_TRANSACTIONAL for the sender", async () => {
-    /*
-     * `EMAIL_REPLY_TO` is no longer applied as a header — it remains the deployment's human
-     * mailbox, used by the support layer and by the email self-test, which needs an address an
-     * operator can actually open. Asserted on the config getter below rather than here.
-     */
     process.env.EMAIL_FROM_TRANSACTIONAL = "PulsePay <notifications@pulsepay.com.ng>";
     process.env.EMAIL_REPLY_TO = "help@pulsepay.com.ng";
     const fetchMock = okFetch();
@@ -182,11 +133,6 @@ describe("transactional sender identity", () => {
 
 describe("delivery mode resolution", () => {
   it("treats staging as sandbox even though NODE_ENV says production", () => {
-    /*
-     * Railway sets NODE_ENV=production on every deployment including staging, so
-     * NODE_ENV alone cannot distinguish them. Without the explicit override a
-     * staging rehearsal mails real customers.
-     */
     process.env.NODE_ENV = "production";
     process.env.EMAIL_DELIVERY_MODE = "sandbox";
     expect(emailConfig.deliveryMode).toBe("sandbox");

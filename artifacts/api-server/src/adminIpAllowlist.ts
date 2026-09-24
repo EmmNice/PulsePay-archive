@@ -1,63 +1,9 @@
-/**
- * Network-level admission control for the admin console.
- *
- * ── Why this exists ─────────────────────────────────────────────────────────────
- *
- * Everything else guarding /api/admin — the password, the second factor, the session
- * binding, the roles — answers "is this the right person?". None of them answer "should
- * this request have been able to reach us at all?". Today the admin API is reachable
- * from any address on the internet, so a stolen password plus a stolen OTP is a
- * complete compromise from anywhere. This narrows the set of places from which that
- * attempt can even be made.
- *
- * ── Why it is off unless configured ─────────────────────────────────────────────
- *
- * The allowlist is a deployment fact — corporate egress addresses, or the exit range of
- * a ZTNA gateway — that cannot be committed to a repository and is wrong in every other
- * environment. Shipping it enabled with a guessed default would lock the operator out
- * of their own console on the next deploy, so it is enabled explicitly:
- *
- *   ADMIN_IP_ALLOWLIST_ENABLED=true
- *   ADMIN_ALLOWED_IPS=203.0.113.7,198.51.100.0/24,2001:db8::/32
- *
- * ── Why it fails closed ─────────────────────────────────────────────────────────
- *
- * Enabled with an empty list is a 503, not a silent no-op. A control that switches
- * itself off when misconfigured is worse than one switched off deliberately: the
- * operator believes the console is IP-restricted when it is open to everyone, and the
- * only evidence is a warning line nobody reads. The same reasoning was applied to the
- * webhook allowlist in security.ts.
- *
- * ── Why CIDR and not a list of addresses ────────────────────────────────────────
- *
- * Real egress is a range. An office NATs through a /29, a ZTNA gateway publishes a /24,
- * and a control that demands every address be enumerated by hand gets abandoned the
- * first time it blocks a legitimate admin — which makes the strictness self-defeating.
- *
- * ── What this is NOT ────────────────────────────────────────────────────────────
- *
- * This is application-layer filtering. It stops requests after TLS termination, which
- * means the admin API is still listening on the public internet and still reachable by
- * anything that can spoof its way past the proxy's own IP resolution. The requirement
- * to "block public internet exposure completely" is met at the infrastructure layer —
- * a WAF rule, a security group, or a private-only load balancer with ZTNA in front —
- * and this middleware is the in-application backstop for when that is misconfigured,
- * not a replacement for it.
- */
-
 import type { Request, Response, NextFunction } from "express";
 
 export type AllowlistEntry =
   | { kind: "exact"; value: string }
   | { kind: "cidr"; base: bigint; bits: number; family: 4 | 6; text: string };
 
-/**
- * Strip the IPv4-mapped IPv6 prefix.
- *
- * Node reports an IPv4 client as `::ffff:203.0.113.7` when the listening socket is
- * dual-stack, so an allowlist written the obvious way — plain dotted quads — would
- * match nothing at all on exactly the deployments that need it most.
- */
 export function normaliseIp(raw: string | undefined | null): string {
   const ip = (raw ?? "").trim();
   if (!ip) return "";
@@ -79,8 +25,6 @@ function ipv4ToBigInt(ip: string): bigint | null {
 }
 
 function ipv6ToBigInt(ip: string): bigint | null {
-  // An embedded IPv4 tail (`::ffff:1.2.3.4`, `64:ff9b::1.2.3.4`) is rewritten to two
-  // hextets first, so the rest of this function only has to handle hex groups.
   let text = ip;
   const tail = /(\d{1,3}(?:\.\d{1,3}){3})$/.exec(text);
   if (tail) {
@@ -118,14 +62,6 @@ function toBigInt(ip: string): { value: bigint; family: 4 | 6 } | null {
   return v4 === null ? null : { value: v4, family: 4 };
 }
 
-/**
- * Parse `ADMIN_ALLOWED_IPS` into matchable entries.
- *
- * Unparseable entries are dropped rather than throwing: one typo in a comma-separated
- * environment variable must not take the API down at boot. It also must not silently
- * widen the allowlist, and it cannot — a dropped entry matches nothing, so the failure
- * mode is a locked-out admin, which is noticed immediately and safely.
- */
 export function parseAllowlist(raw: string | undefined): { entries: AllowlistEntry[]; invalid: string[] } {
   const entries: AllowlistEntry[] = [];
   const invalid: string[] = [];
@@ -146,8 +82,6 @@ export function parseAllowlist(raw: string | undefined): { entries: AllowlistEnt
       continue;
     }
     const hostBits = BigInt(width - bits);
-    // Normalise to the network address so 203.0.113.5/24 behaves as 203.0.113.0/24
-    // rather than never matching.
     const base = (parsed.value >> hostBits) << hostBits;
     entries.push({ kind: "cidr", base, bits, family: parsed.family, text: token });
   }
@@ -155,7 +89,6 @@ export function parseAllowlist(raw: string | undefined): { entries: AllowlistEnt
   return { entries, invalid };
 }
 
-/** Does this client address fall inside the allowlist? */
 export function ipAllowed(clientIp: string, entries: AllowlistEntry[]): boolean {
   const ip = normaliseIp(clientIp);
   if (!ip) return false;
@@ -175,14 +108,9 @@ export function ipAllowed(clientIp: string, entries: AllowlistEntry[]): boolean 
 }
 
 export interface AdminIpAllowlistOptions {
-  /** Records the refusal. Injected so this module needs no telemetry import. */
   onRefused?: (details: { ip: string; path: string }) => void;
 }
 
-/**
- * Express middleware. Reads its configuration per request so a rotation of the
- * environment does not require a restart, and so tests can vary it.
- */
 export function adminIpAllowlist(options: AdminIpAllowlistOptions = {}) {
   return function adminIpAllowlistMiddleware(req: Request, res: Response, next: NextFunction): void {
     if (process.env.ADMIN_IP_ALLOWLIST_ENABLED !== "true") return next();
@@ -203,21 +131,10 @@ export function adminIpAllowlist(options: AdminIpAllowlistOptions = {}) {
       return;
     }
 
-    /*
-     * `req.ip`, never the left-most X-Forwarded-For entry. The proxy APPENDS to that
-     * header, so its first element is whatever the caller sent — using it would let any
-     * client name an allowlisted office address and walk straight through. `req.ip`
-     * counts back from the right using the `trust proxy` depth set in app.ts.
-     */
     const clientIp = normaliseIp(req.ip);
     if (ipAllowed(clientIp, entries)) return next();
 
     options.onRefused?.({ ip: clientIp || "unknown", path: req.originalUrl || req.path });
-    /*
-     * 404, matching the admin gate. A 403 here would confirm to an unrecognised
-     * network that this host serves an admin API and that the only thing between them
-     * and it is an address check — which is precisely the map an attacker is drawing.
-     */
     res.status(404).json({ message: "Not found" });
   };
 }

@@ -53,9 +53,6 @@ describe("parsing ADMIN_ALLOWED_IPS", () => {
   });
 
   it("normalises a range written from a host address", () => {
-    // 203.0.113.37/24 is how an operator actually types it: the address they were
-    // given, with the mask they were told. Treating that as "no addresses match"
-    // would be technically defensible and practically useless.
     const { entries } = parseAllowlist("203.0.113.37/24");
     expect(ipAllowed("203.0.113.1", entries)).toBe(true);
     expect(ipAllowed("203.0.113.254", entries)).toBe(true);
@@ -68,7 +65,6 @@ describe("parsing ADMIN_ALLOWED_IPS", () => {
   });
 
   it("never widens the allowlist through a malformed entry", () => {
-    // The failure mode of a typo must be a locked-out admin, not an open door.
     const { entries } = parseAllowlist("garbage/24");
     expect(entries).toEqual([]);
     expect(ipAllowed("203.0.113.7", entries)).toBe(false);
@@ -85,8 +81,6 @@ describe("matching a client address", () => {
   it("unwraps the IPv4-mapped IPv6 form Node reports on a dual-stack socket", () => {
     expect(normaliseIp("::ffff:203.0.113.7")).toBe("203.0.113.7");
     const { entries } = parseAllowlist("203.0.113.7");
-    // Without the unwrap this is the case that silently blocks every legitimate
-    // admin on an IPv6-enabled host.
     expect(ipAllowed("::ffff:203.0.113.7", entries)).toBe(true);
   });
 
@@ -118,8 +112,6 @@ describe("matching a client address", () => {
   });
 
   it("does not let an IPv4 address fall inside an IPv6 range", () => {
-    // Both are integers underneath; comparing them without checking the family is a
-    // real way to accidentally allow the entire IPv4 internet.
     const { entries } = parseAllowlist("::/0");
     expect(ipAllowed("203.0.113.7", entries)).toBe(false);
   });
@@ -147,12 +139,6 @@ describe("the middleware", () => {
   });
 
   it("fails CLOSED when enabled with no list", () => {
-    /*
-     * The alternative — log a warning and continue — means an operator who switched
-     * the control on believes the console is address-restricted while it is open to
-     * the internet. A 503 is loud, immediate, and fixed by supplying the list or
-     * unsetting the flag.
-     */
     process.env.ADMIN_IP_ALLOWLIST_ENABLED = "true";
     process.env.ADMIN_ALLOWED_IPS = "";
     const r = run("203.0.113.7");
@@ -175,8 +161,6 @@ describe("the middleware", () => {
   });
 
   it("answers an unrecognised address with 404, not 403", () => {
-    // A 403 confirms that this host serves an admin API and that the only obstacle is
-    // an address check. That is the map an attacker is trying to draw.
     process.env.ADMIN_IP_ALLOWLIST_ENABLED = "true";
     process.env.ADMIN_ALLOWED_IPS = "203.0.113.7";
     const r = run("8.8.8.8");
@@ -206,19 +190,13 @@ describe("the allowlist cannot be talked past with a header", () => {
   const security = readFileSync(join(__dirname, "../security.ts"), "utf8");
 
   it("derives the client address from req.ip only", () => {
-    // The proxy APPENDS to X-Forwarded-For, so its left-most element is caller-supplied:
-    // trusting it would let anyone claim an allowlisted office address.
     expect(source).toContain("normaliseIp(req.ip)");
-    // The code shape, not the phrase: the reasoning above appears in this file's own
-    // comments, and an assertion on the word would fail on the explanation of the fix.
     expect(source).not.toMatch(/req\.headers\[["']x-forwarded-for/i);
   });
 
   it("keys the admin brute-force block on req.ip too", () => {
     const at = security.indexOf("export function adminIpBlockCheck");
     const body = security.slice(at, security.indexOf("\n}", at));
-    // This read the left-most X-Forwarded-For, so an attacker could present a new key
-    // per attempt and never accumulate a count.
     expect(body).not.toMatch(/req\.headers\[["']x-forwarded-for/i);
     expect(body).toContain("req.ip");
   });
@@ -249,20 +227,6 @@ describe("it is mounted where refusals are still recorded", () => {
   });
 });
 
-
-/*
- * ── Against a real Express stack ────────────────────────────────────────────────
- *
- * The tests above call the middleware with a hand-made request object, which proves the
- * matching logic but assumes `req.ip` resolves the way I claim. That resolution is the
- * whole security argument — "the caller cannot name an allowlisted address" — and it is
- * a property of Express's `trust proxy` setting, not of this module. So it is tested
- * through a real app, over a real socket.
- *
- * `http.request` rather than `fetch`: Node's fetch honours the proxy environment
- * variables, and in a sandbox that has one it will happily return a response that did
- * not come from the server under test. That very nearly went into this file as proof.
- */
 import express from "express";
 import http from "node:http";
 
@@ -283,7 +247,6 @@ describe("trust-proxy resolution, over a socket", () => {
 
   beforeEach(async () => {
     const app = express();
-    // Exactly the production setting from app.ts.
     app.set("trust proxy", 1);
     app.use("/api/admin", adminIpAllowlist());
     app.get("/api/admin/stats", (_req, res) => { res.status(200).json({ ok: true }); });
@@ -299,19 +262,11 @@ describe("trust-proxy resolution, over a socket", () => {
   });
 
   it("admits the address the proxy appended", async () => {
-    // One real hop: the proxy appends the true client address, so it is last.
     process.env.ADMIN_ALLOWED_IPS = "198.51.100.5";
     expect(await get(port, { "X-Forwarded-For": "198.51.100.5" })).toBe(200);
   });
 
   it("ignores an address the CALLER put in front of the proxy's entry", async () => {
-    /*
-     * This is the attack the control has to survive. The caller sends
-     * `X-Forwarded-For: 203.0.113.99` claiming to be head office; the proxy appends the
-     * real client, giving `203.0.113.99, 198.51.100.5`. A left-most read admits them.
-     * With trust proxy = 1 Express counts back from the right, so the allowlisted value
-     * the caller supplied is never consulted.
-     */
     process.env.ADMIN_ALLOWED_IPS = "203.0.113.99";
     expect(await get(port, { "X-Forwarded-For": "203.0.113.99, 198.51.100.5" })).toBe(404);
   });
@@ -323,13 +278,10 @@ describe("trust-proxy resolution, over a socket", () => {
 
   it("blocks a direct connection from an address outside the list", async () => {
     process.env.ADMIN_ALLOWED_IPS = "198.51.100.0/24";
-    // No XFF at all: req.ip is the socket address, which is loopback here.
     expect(await get(port, {})).toBe(404);
   });
 
   it("admits a loopback client when loopback is allowlisted, in either notation", async () => {
-    // Node reports loopback as ::ffff:127.0.0.1 or ::1 depending on the socket; both
-    // must work or the control is unusable on half of all hosts.
     process.env.ADMIN_ALLOWED_IPS = "127.0.0.1,::1";
     expect(await get(port, {})).toBe(200);
   });

@@ -1,11 +1,3 @@
-/**
- * Staff authorization comes ONLY from the staff identity's role array.
- *
- * These tests pin the property the overhaul is built on: a staff member's permissions are a
- * function of `staff_accounts.roles` and nothing else. There is no customer row, no privilege
- * boolean, and no other input to the derivation — so no customer state can widen or narrow what a
- * staff member may do. (Property 3, and the foundation of property 6.)
- */
 import { describe, it, expect } from "vitest";
 
 import {
@@ -55,8 +47,8 @@ describe("staff permissions are derived only from roles", () => {
 
   it("multiple roles union their permissions", () => {
     const perms = permissionsForRoles(["finance", "support"]);
-    expect(perms.has("refunds.approve")).toBe(true); // from finance
-    expect(perms.has("email.inbound.read")).toBe(true); // from support
+    expect(perms.has("refunds.approve")).toBe(true);
+    expect(perms.has("email.inbound.read")).toBe(true);
   });
 
   it("an empty role set grants nothing", () => {
@@ -65,11 +57,10 @@ describe("staff permissions are derived only from roles", () => {
   });
 
   it("normaliseRoles drops unknown/garbage values rather than granting on them", () => {
-    // A hand-edited row, a customer flag string, an object — none become a role.
     const roles = normaliseRoles(["finance", "is_admin", "customer", { role: "super_admin" }, "finance"]);
     expect(roles).toEqual(["finance"]);
     expect(normaliseRoles(null)).toEqual([]);
-    expect(normaliseRoles("super_admin")).toEqual([]); // a bare string is not an array
+    expect(normaliseRoles("super_admin")).toEqual([]);
   });
 
   it("isStaffRole only accepts catalogue roles", () => {
@@ -114,8 +105,6 @@ describe("escalation guards", () => {
   });
 
   it("only a super admin can create another super admin", () => {
-    // Give a hypothetical non-super actor roles.manage would still be impossible, but assert the
-    // dedicated super-creation guard using a super actor succeeds and a downgrade path is blocked.
     expect(() =>
       assertStaffRoleChangeAllowed({
         ...superActor,
@@ -136,7 +125,6 @@ describe("escalation guards", () => {
       }),
     ).toThrow(/last super administrator/);
 
-    // With another super admin remaining, the same change is allowed.
     expect(() =>
       assertNotLastSuperAdmin({
         targetRoles: ["super_admin"],

@@ -1,12 +1,3 @@
-/**
- * Airtime vends on Flutterwave with NO admin setup.
- *
- * Airtime is not a catalogue product — the customer types an amount and the network is the only
- * variable, and Flutterwave's biller/item codes for the four Nigerian networks are fixed. So they
- * are built into `flutterwave-bills.ts` rather than requiring an operator to seed a product map:
- * "on airtime I don't need to set any setting for it." This pins the codes (verified against
- * Flutterwave's own `/v3/bill-categories`) and that the resolver falls back to them for airtime.
- */
 import { describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -20,8 +11,6 @@ const codeOnly = SRC.replace(/^[ \t]*\/\*[\s\S]*?\*\//gm, " ").replace(/^[ \t]*\
 
 describe("airtime needs no configuration to vend on Flutterwave", () => {
   it("has built-in codes for all four Nigerian networks, matching the enum the client sends", () => {
-    // The client sends MTN | Glo | Airtel | 9mobile; the table is keyed UPPERCASE for a
-    // case-insensitive match.
     expect(DEFAULT_AIRTIME_CODES.MTN).toBe("BIL099:AT099");
     expect(DEFAULT_AIRTIME_CODES.GLO).toBe("BIL102:AT102");
     expect(DEFAULT_AIRTIME_CODES.AIRTEL).toBe("BIL100:AT100");
@@ -35,11 +24,8 @@ describe("airtime needs no configuration to vend on Flutterwave", () => {
   });
 
   it("the resolver falls back to the built-in codes for airtime, case-insensitively", () => {
-    // The stored product map is checked FIRST (an operator override wins), then airtime falls back
-    // to the built-in table — so a missing/empty map still vends airtime.
     expect(codeOnly).toMatch(/kind === "airtime"/);
     expect(codeOnly).toMatch(/DEFAULT_AIRTIME_CODES\[productKey\.trim\(\)\.toUpperCase\(\)\]/);
-    // Fallback, not replacement: the map lookup still happens before it.
     expect(codeOnly.indexOf("map[kind]?.[productKey]")).toBeLessThan(
       codeOnly.indexOf("DEFAULT_AIRTIME_CODES[productKey"),
     );

@@ -1,36 +1,3 @@
-/**
- * Money that arrives and cannot be attributed is HELD, and money that arrives twice is
- * credited once.
- *
- * ## What was wrong
- *
- * Three separate holes in the one pipeline that turns a provider notification into a
- * wallet credit, all of them in the failure paths rather than the happy path — which is
- * why they survived:
- *
- *  1. **Unattributable credits were dropped.** When a destination NUBAN matched no active
- *     account, or matched several, the handler marked its webhook row `failed` with the
- *     reason "unattributable" and returned. The amount had been confirmed by the provider,
- *     so the money had genuinely left the sender's account — and then existed nowhere on
- *     this platform. No list, no alert, nothing to answer "where is my deposit?" with.
- *
- *  2. **A broken database read as "already processed".** The `catch` around the
- *     idempotency mutex insert had no condition. A connection drop was indistinguishable
- *     from a duplicate reference, so the event was acked, the provider stopped retrying,
- *     and the deposit was lost — or worse, processing continued with no mutex held.
- *
- *  3. **A credited deposit could retry for ever.** Losing the race to the credit-marker
- *     unique index threw, which was recorded as a generic exception, which RELEASES the
- *     mutex reference so the provider retries. It then raced and lost again. An unbounded
- *     loop over money that had been correctly credited all along.
- *
- * ## Why these drive the real handler
- *
- * All three are properties of `handleInboundWebhook`'s control flow — which branch runs,
- * in what order, and what it leaves behind in the database. Asserting on source text
- * would prove the code was written, not that it works. So these run the actual handler,
- * with a stub provider, against a real PostgreSQL (PGlite), and then inspect the rows.
- */
 import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from "vitest";
 import { PGlite } from "@electric-sql/pglite";
 import { drizzle } from "drizzle-orm/pglite";
@@ -48,10 +15,7 @@ vi.mock("../db", () => ({
   pool: {},
 }));
 
-// Fees are an admin-configurable lookup that would need its own tables; inbound fee is 0
-// by default in production anyway, so it is stubbed to keep this test about attribution.
 vi.mock("../fees", () => ({ computeInboundFee: async () => 0 }));
-// Notifications reach out to email/push. Not what is under test.
 vi.mock("../notifications", () => ({
   createNotification: async () => undefined,
   notifyUser: async () => undefined,
@@ -68,19 +32,10 @@ import type {
 
 const OWNER = "user-owner";
 const OTHER = "user-other";
-/** A NUBAN legitimately held by one customer. */
 const OWNED_NUMBER = "1100072516";
-/** The shared collection account from the incident: two active rows, no single owner. */
 const CONTESTED_NUMBER = "9098115792";
-/** A number this platform has never issued. */
 const UNKNOWN_NUMBER = "0000000000";
 
-/**
- * A minimal provider that always authenticates and always confirms.
- *
- * Deliberately permissive: the checks under test are the ones AFTER authentication and
- * confirmation, and a stub that could fail those would mask them.
- */
 function stubProvider(evt: Partial<NormalizedInboundEvent> & { providerRef: string }): {
   provider: InboundWebhookProvider;
   confirmAmount: { value: string | undefined };
@@ -102,7 +57,6 @@ function stubProvider(evt: Partial<NormalizedInboundEvent> & { providerRef: stri
   return { provider, confirmAmount };
 }
 
-/** Express request/response doubles, plus a promise that settles when the ack is sent. */
 function fakeExchange() {
   let resolveAck: () => void;
   const acked = new Promise<void>((r) => {
@@ -127,19 +81,10 @@ function fakeExchange() {
   return { req, res, acked };
 }
 
-/**
- * Run the handler and wait for the ASYNC block to finish.
- *
- * The handler acks first and credits in a `setImmediate`, which is what makes it survive
- * 9PSB's aggressive retry timeouts. Tests therefore have to wait past the ack, not for it
- * — asserting straight after `handleInboundWebhook` resolves would inspect the database
- * before any of the work under test had run.
- */
 async function deliver(provider: InboundWebhookProvider) {
   const { req, res, acked } = fakeExchange();
   await handleInboundWebhook(provider, req, res);
   await acked.catch(() => {});
-  // Two macrotask turns: one to let setImmediate fire, one for the awaits inside it.
   for (let i = 0; i < 8; i++) await new Promise((r) => setImmediate(r));
   return res;
 }
@@ -153,10 +98,6 @@ async function balanceOf(userId: string): Promise<string> {
 }
 
 beforeAll(async () => {
-  /*
-   * Hand-written DDL, matching the model, because the schema package's migrations need a
-   * live pool. Only the tables this pipeline touches.
-   */
   await client.exec(`
     CREATE TABLE users (
       id varchar PRIMARY KEY,
@@ -312,7 +253,6 @@ describe("a credit that CAN be attributed is credited exactly once", () => {
 
     expect(res.statusCode).toBe(200);
     expect(await balanceOf(OWNER)).toBe("6000.00");
-    // Untouched — attribution went to exactly one wallet.
     expect(await balanceOf(OTHER)).toBe("2000.00");
 
     const log = await client.query<{ status: string }>(`SELECT status FROM webhook_logs WHERE event_ref = 'NIP-OK-1'`);
@@ -320,42 +260,23 @@ describe("a credit that CAN be attributed is credited exactly once", () => {
     expect(await storage.listQuarantinedCredits()).toHaveLength(0);
   });
 
-  /*
-   * ── Post No Debit: inbound money is HELD, not banked and not refused ────────
-   *
-   * Crediting a PND'd wallet would be defensible — the outbound block would freeze the
-   * money there — and it is the wrong call. Once money is in the spendable balance it is
-   * commingled, and a later lawful payout, card auto-debit or maintenance fee would draw
-   * against funds that may have to be returned to the sender. Unpicking whose naira was
-   * whose after the fact is exactly the problem a suspense register exists to prevent.
-   */
   it("holds an inbound credit in escrow instead of crediting a PND'd wallet", async () => {
     await client.exec(`UPDATE users SET pnd_restricted_at = now() WHERE id = '${OWNER}'`);
     const { provider } = stubProvider({ providerRef: "NIP-PND-1", accountNumber: OWNED_NUMBER, amount: "5000" });
 
     const res = await deliver(provider);
 
-    // Acked, so the provider stops retrying — the money IS recorded, just not banked.
     expect(res.statusCode).toBe(200);
     expect(await balanceOf(OWNER)).toBe("1000.00");
 
     const held = await storage.listQuarantinedCredits();
     expect(held).toHaveLength(1);
     expect(held[0].reason).toBe("pnd_restricted");
-    // The GROSS amount. No inbound fee is taken on money we are not crediting — charging a
-    // fee to hold somebody's own funds would be indefensible, and would need reversing on
-    // release.
     expect(Number(held[0].amount)).toBe(5000);
-    // Attributable, so releasing it later is an action that already exists.
     expect(held[0].accountNumber).toBe(OWNED_NUMBER);
   });
 
   it("marks the webhook skipped rather than failed, so it is not redelivered forever", async () => {
-    /*
-     * The opposite choice from the unattributable branch, which releases the ref precisely
-     * so the provider tries again. Here the money is durably in escrow, so there is nothing
-     * to retry and the ref stays locked.
-     */
     await client.exec(`UPDATE users SET pnd_restricted_at = now() WHERE id = '${OWNER}'`);
     const { provider } = stubProvider({ providerRef: "NIP-PND-2", accountNumber: OWNED_NUMBER, amount: "5000" });
     await deliver(provider);
@@ -384,40 +305,17 @@ describe("a credit that CAN be attributed is credited exactly once", () => {
     const second = stubProvider({ providerRef: "NIP-DUP-1", accountNumber: OWNED_NUMBER, amount: "5000" });
     const res = await deliver(second.provider);
 
-    // Acked as success — 9PSB §9a requires that for a duplicate — but no second credit.
     expect(res.statusCode).toBe(200);
     expect(await balanceOf(OWNER)).toBe("6000.00");
 
-    /*
-     * And the redelivery is now RECORDED. `webhook_replay_attempt` existed in the event
-     * vocabulary and had never once been raised, so there was no data on how often
-     * providers re-send settled events — the only thing that distinguishes a normal retry
-     * from someone replaying a captured webhook at us.
-     */
     const replay = await client.query<{ type: string; severity: string }>(
       `SELECT type, severity FROM security_events WHERE type = 'webhook_replay_attempt'`,
     );
     expect(replay.rows).toHaveLength(1);
-    /*
-     * Low, forced down from the type's "high" default. At high this emails the
-     * administrator on every provider retry, which teaches whoever reads those emails to
-     * filter them — including the ones that matter.
-     */
     expect(replay.rows[0].severity).toBe("low");
   });
 
   it("a credit already applied by another path is settled, not retried for ever", async () => {
-    /*
-     * The card redirect-callback path got there first: the marker exists, but this
-     * delivery's `already` SELECT is a read and cannot see a concurrent writer, so the
-     * insert is what discovers it.
-     *
-     * Simulated by pre-inserting the marker AND removing the row the SELECT would find —
-     * impossible to do honestly, so instead the marker is inserted and the credit is
-     * expected to be refused by the unique index. Before this change that refusal threw,
-     * was logged as a generic exception, and RELEASED the mutex ref, so the provider
-     * retried into the same race indefinitely.
-     */
     const ref = "NIP-RACE-1";
     const marker = creditNoteTag({ kind: "bank_credit", provider: "psb", reference: ref });
     await client.query(
@@ -430,9 +328,7 @@ describe("a credit that CAN be attributed is credited exactly once", () => {
     const { provider } = stubProvider({ providerRef: ref, accountNumber: OWNED_NUMBER, amount: "5000" });
     await deliver(provider);
 
-    // No second credit...
     expect(await balanceOf(OWNER)).toBe(balanceBefore);
-    // ...and the reference stays LOCKED, which is what ends the retry loop.
     const log = await client.query<{ status: string; event_ref: string }>(
       `SELECT status, event_ref FROM webhook_logs WHERE event_ref = $1`,
       [ref],
@@ -456,11 +352,9 @@ describe("a credit that CANNOT be attributed is quarantined, not dropped", () =>
     });
     await deliver(provider);
 
-    // Nobody was credited.
     expect(await balanceOf(OWNER)).toBe("1000.00");
     expect(await balanceOf(OTHER)).toBe("2000.00");
 
-    // But the money is on a list, with everything needed to trace it.
     const held = await storage.listQuarantinedCredits();
     expect(held).toHaveLength(1);
     expect(held[0].amount).toBe("19000.00");
@@ -470,7 +364,6 @@ describe("a credit that CANNOT be attributed is quarantined, not dropped", () =>
     expect(held[0].senderBank).toBe("GTBank");
     expect(held[0].providerRef).toBe("NIP-UNKNOWN-1");
 
-    // And a human was paged.
     const alert = await client.query<{ severity: string; details: string }>(
       `SELECT severity, details FROM security_events WHERE type = 'inbound_credit_quarantined'`,
     );
@@ -480,11 +373,6 @@ describe("a credit that CANNOT be attributed is quarantined, not dropped", () =>
   });
 
   it("holds a credit to a number two customers claim, and says it was AMBIGUOUS", async () => {
-    /*
-     * The incident's data: two active rows on one number. Inserted directly because the
-     * unique index this change adds makes it unreachable going forward — but every
-     * database that had the defect already contains rows like these.
-     */
     await client.exec(`
       INSERT INTO virtual_accounts (user_id, account_reference, account_name, account_number, bank_name, provider)
       VALUES ('${OWNER}', 'REF-SHARED-1', 'PP / ADA OBI',   '${CONTESTED_NUMBER}', 'Wema Bank (Dev)', 'psb'),
@@ -498,11 +386,6 @@ describe("a credit that CANNOT be attributed is quarantined, not dropped", () =>
     });
     await deliver(provider);
 
-    /*
-     * Neither claimant was credited. This is the entire point: picking "the first matching
-     * row" would have paid one of them with the other's money, and clawing that back means
-     * taking money off somebody who did nothing wrong.
-     */
     expect(await balanceOf(OWNER)).toBe("1000.00");
     expect(await balanceOf(OTHER)).toBe("2000.00");
 
@@ -517,11 +400,6 @@ describe("a credit that CANNOT be attributed is quarantined, not dropped", () =>
       stubProvider({ providerRef: "NIP-RETRY-1", accountNumber: UNKNOWN_NUMBER, amount: "750" }).provider;
 
     await deliver(make());
-    /*
-     * The failed reference is renamed out of the way on purpose: leaving it locked would
-     * answer the provider's retry with "duplicate, success" and the deposit would be
-     * dropped permanently. Renaming keeps the audit row while freeing the ref.
-     */
     const released = await client.query<{ event_ref: string; status: string }>(
       `SELECT event_ref, status FROM webhook_logs WHERE status = 'failed'`,
     );
@@ -531,12 +409,10 @@ describe("a credit that CANNOT be attributed is quarantined, not dropped", () =>
     await deliver(make());
     await deliver(make());
 
-    // One row, three sightings — not three rows for an operator to pay three times.
     const held = await storage.listQuarantinedCredits();
     expect(held).toHaveLength(1);
     expect(held[0].attempts).toBe(3);
 
-    // And exactly one page, on the first sighting.
     const alerts = await client.query<{ n: number | string }>(
       `SELECT COUNT(*) AS n FROM security_events WHERE type = 'inbound_credit_quarantined'`,
     );
@@ -544,12 +420,6 @@ describe("a credit that CANNOT be attributed is quarantined, not dropped", () =>
   });
 
   it("never quarantines a credit the provider would not confirm an amount for", async () => {
-    /*
-     * An unpriced inflow is NOT the same as an unattributable one, and must not land on
-     * the reconciliation queue as though somebody could act on it. There is no
-     * authoritative figure, so there is nothing to hold: it is refused earlier, before
-     * attribution is even attempted.
-     */
     const { provider, confirmAmount } = stubProvider({
       providerRef: "NIP-NOAMT-1",
       accountNumber: UNKNOWN_NUMBER,
@@ -567,15 +437,6 @@ describe("a credit that CANNOT be attributed is quarantined, not dropped", () =>
 
 describe("a broken mutex is not mistaken for a duplicate", () => {
   it("answers 500 and credits nothing when the idempotency claim fails for a non-duplicate reason", async () => {
-    /*
-     * The `catch` around the mutex insert used to have no condition, so ANY failure —
-     * database unreachable, connection killed mid-statement, a column missing after a bad
-     * deploy — was read as "already processed". The event was then acked, the provider
-     * stopped retrying, and the deposit was silently lost.
-     *
-     * Simulated by dropping the table the mutex lives in, which produces exactly the
-     * shape of failure that matters: a real error that is NOT SQLSTATE 23505.
-     */
     await client.exec(`ALTER TABLE webhook_logs RENAME TO webhook_logs_hidden;`);
     try {
       const { provider } = stubProvider({
@@ -585,11 +446,6 @@ describe("a broken mutex is not mistaken for a duplicate", () => {
       });
       const res = await deliver(provider);
 
-      /*
-       * 500, not 200. The provider retries — 9PSB up to 5 times — which is precisely the
-       * behaviour wanted while our database is unwell: nothing credited, nothing acked,
-       * and the event comes back when we are healthy.
-       */
       expect(res.statusCode).toBe(500);
       expect(await balanceOf(OWNER)).toBe("1000.00");
       const credits = await client.query<{ n: number | string }>(`SELECT COUNT(*) AS n FROM transactions`);

@@ -1,26 +1,8 @@
-/**
- * The one decision in the gift-card product that can lose money: when to refund.
- *
- * ## Why this suite is shaped around refusals rather than successes
- *
- * A voucher code is a bearer instrument. The moment the provider mints one it is spendable, whether or
- * not we managed to read the response. So the two errors are not symmetric:
- *
- *   · Refund a voucher that EXISTS → the customer keeps a spendable code and gets the money back.
- *     Unrecoverable, and invisible until the float is reconciled.
- *   · Fail to refund a voucher that does NOT exist → the customer is short until a human looks.
- *     Recoverable, and it sits in a queue with an alert on it.
- *
- * Every test below is therefore about the first kind. `creditWallet` is a TRIPWIRE, not a fake: on the
- * verdicts that must not refund it throws, so reaching a refund fails the test loudly instead of
- * quietly asserting a call count that someone could later relax.
- */
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
 process.env.DATABASE_URL ??= "postgres://unused:unused@127.0.0.1:5432/unused";
 process.env.KYC_ENCRYPTION_KEY ??= "a".repeat(64);
 
-/** `db.update(x).set(y).where(z)` — enough for the transaction status writes in settle.ts. */
 const txWrites: Array<Record<string, unknown>> = [];
 vi.mock("../db", () => ({
   db: {
@@ -36,12 +18,6 @@ vi.mock("../db", () => ({
   pool: { query: async () => ({ rows: [{ t: "voucher_orders" }] }) },
 }));
 
-/**
- * The tripwire. Tests that legitimately refund replace it per-case.
- *
- * Typed `any` deliberately: the default implementation only ever throws, which TypeScript infers as
- * `Promise<never>` and then refuses to let a test reassign to a function that returns a value.
- */
 let creditWallet: any = vi.fn(async () => {
   throw new Error("REFUNDED ON A VERDICT THAT MUST NOT REFUND");
 });
@@ -113,10 +89,6 @@ function verdict(v: string, extra: Record<string, unknown> = {}) {
 
 describe("the verdicts that must never move money", () => {
   it.each(["PENDING", "INDETERMINATE"])("does not refund on %s", async (v) => {
-    /*
-     * The core safety property. Both verdicts mean the order may be real and unfinished, so the money
-     * stays exactly where it is. `creditWallet` throws if reached.
-     */
     const out = await applyVoucherVerdict({ ...base, classification: verdict(v) });
     expect(out.outcome).toBe(v === "PENDING" ? "pending" : "held");
     expect(creditWallet).not.toHaveBeenCalled();
@@ -125,10 +97,6 @@ describe("the verdicts that must never move money", () => {
   });
 
   it("stamps the requery bookkeeping even when nothing else changes", async () => {
-    /*
-     * Not cosmetic. The sweep orders by `last_requery_at NULLS FIRST`, so a row examined and left
-     * unstamped is picked first again next pass, for ever, starving every other pending order behind it.
-     */
     await applyVoucherVerdict({ ...base, classification: verdict("PENDING") });
     expect(store.bumpVoucherRequery).toHaveBeenCalledWith(
       expect.objectContaining({ orderId: 7 }),
@@ -136,7 +104,6 @@ describe("the verdicts that must never move money", () => {
   });
 
   it("does not mark the transaction completed while the outcome is unknown", async () => {
-    // A `completed` transaction is swept by nothing. Leaving it `processing` is what keeps it findable.
     await applyVoucherVerdict({ ...base, classification: verdict("INDETERMINATE") });
     expect(txWrites.some((w) => w.status === "completed")).toBe(false);
   });
@@ -152,10 +119,6 @@ describe("the verdicts that do refund", () => {
     expect((out as any).refunded).toBe(true);
     expect(creditWallet).toHaveBeenCalledTimes(1);
 
-    /*
-     * `REFUND-<txId>` is not a label — it is the value the partial unique index
-     * `uniq_bill_refund_ref` enforces, which is what stops a second credit at the database.
-     */
     const [walletId, amount, , type, opts] = (creditWallet as any).mock.calls[0];
     expect(walletId).toBe(3);
     expect(amount).toBe(5000);
@@ -164,11 +127,6 @@ describe("the verdicts that do refund", () => {
   });
 
   it("claims the row conditionally from 'processing' before crediting", async () => {
-    /*
-     * The race guard. A sweep, a webhook and a request can all decide the same row failed. Only the
-     * caller whose conditional UPDATE matched may credit — an unconditional write would silently
-     * delete the exactly-once guarantee.
-     */
     creditWallet = vi.fn(async () => ({}) as any);
     await applyVoucherVerdict({ ...base, classification: verdict("FAILED") });
     expect(claimBillRefund).toHaveBeenCalledWith(
@@ -177,18 +135,13 @@ describe("the verdicts that do refund", () => {
   });
 
   it("does NOT credit when it loses the claim race", async () => {
-    // Somebody else owns the refund. Crediting anyway is the double-refund this guard exists for.
     claimBillRefund = vi.fn(async () => false);
     const out = await applyVoucherVerdict({ ...base, classification: verdict("FAILED") });
     expect(creditWallet).not.toHaveBeenCalled();
-    expect((out as any).refunded).toBe(true); // the winner is doing it
+    expect((out as any).refunded).toBe(true);
   });
 
   it("reports refunded=false and escalates when the credit itself fails", async () => {
-    /*
-     * The only voucher outcome where a customer is genuinely out of pocket, so it is the only one that
-     * must page somebody. A silent false here would be a lost refund with a cheerful log line.
-     */
     creditWallet = vi.fn(async () => {
       throw new Error("db down");
     });
@@ -200,10 +153,6 @@ describe("the verdicts that do refund", () => {
   });
 
   it("does not invent a wallet when the transaction has none", async () => {
-    /*
-     * A null source wallet cannot be guessed — picking one would be inventing a destination for real
-     * money. It escalates instead.
-     */
     const out = await applyVoucherVerdict({ ...base, walletId: null, classification: verdict("FAILED") });
     expect(creditWallet).not.toHaveBeenCalled();
     expect((out as any).refunded).toBe(false);
@@ -213,7 +162,6 @@ describe("the verdicts that do refund", () => {
   it("keeps a successful refund at low severity, because it is self-correcting", async () => {
     creditWallet = vi.fn(async () => ({}) as any);
     await applyVoucherVerdict({ ...base, classification: verdict("FAILED") });
-    // `undefined` means "use the type's default", which is `low` for this event.
     expect(events.find((e) => e.type === "voucher_auto_refunded")?.severity).toBeUndefined();
   });
 });
@@ -244,17 +192,12 @@ describe("ISSUED stores the voucher and closes the transaction", () => {
   });
 
   it("never refunds an issued voucher", async () => {
-    // The tripwire is still armed here, which is the point.
     const out = await applyVoucherVerdict({ ...base, classification: issued() });
     expect(out.outcome).toBe("issued");
     expect(creditWallet).not.toHaveBeenCalled();
   });
 
   it("holds rather than issuing when ISSUED arrives with no readable code", async () => {
-    /*
-     * The classifier promises a code before returning ISSUED. This is the belt-and-braces: indexing
-     * `[0]` blindly would throw AFTER the debit, on the one path where everything went right.
-     */
     const out = await applyVoucherVerdict({
       ...base,
       classification: verdict("ISSUED", { order: { status: "COMPLETED", vouchers: [] } }),
@@ -265,7 +208,6 @@ describe("ISSUED stores the voucher and closes the transaction", () => {
   });
 
   it("is idempotent when another path already stored the voucher", async () => {
-    // A sweep and a webhook can both arrive with the same code. The second must not be an error.
     store.markVoucherIssued.mockResolvedValue(false as never);
     const out = await applyVoucherVerdict({ ...base, classification: issued() });
     expect(out.outcome).toBe("issued");
@@ -274,10 +216,6 @@ describe("ISSUED stores the voucher and closes the transaction", () => {
 
 describe("float exhaustion is everybody's problem, not this customer's", () => {
   it("raises a critical alert and still refunds the customer in front of us", async () => {
-    /*
-     * `02` means OUR prepaid float is empty. Two separate duties: refund this person (nothing was
-     * minted, so it is safe), and page an operator because every subsequent purchase fails identically.
-     */
     creditWallet = vi.fn(async () => ({}) as any);
     const out = await applyVoucherVerdict({
       ...base,
@@ -292,7 +230,6 @@ describe("float exhaustion is everybody's problem, not this customer's", () => {
   });
 
   it("does not raise the float alarm for ordinary refusals", async () => {
-    // An alarm that fires on every declined purchase is an alarm that gets muted.
     creditWallet = vi.fn(async () => ({}) as any);
     await applyVoucherVerdict({ ...base, classification: verdict("FAILED") });
     expect(events.find((e) => e.type === "voucher_float_exhausted")).toBeUndefined();

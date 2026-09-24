@@ -1,21 +1,3 @@
-/**
- * WebAuthn/Passkey authorisation of the transaction PIN — the web equivalent
- * of `biometricPin.ts`'s mobile Face ID / fingerprint flow.
- *
- * See webauthn.ts for the design. The short version: registering a passkey
- * requires the current transaction PIN (verified through the real
- * `checkPinForDebit` gate); a verified assertion afterwards produces a
- * single-use, scoped, 90-second grant that `pinGate.checkPinForDebit` accepts
- * as an alternative to the PIN, on the identical terms as a mobile biometric
- * grant — checked after the lockout, after the "no PIN configured" refusal,
- * never touching the attempt counter.
- *
- * These tests focus on the grant lifecycle (issue/consume — pure, no DB) and
- * the properties provable without a browser's WebAuthn implementation, plus
- * source assertions for the parts that call into `@simplewebauthn/server`
- * (registration/assertion verification itself is that library's own tested
- * surface, not something to re-verify here).
- */
 import { describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -40,8 +22,6 @@ function stripComments(text: string): string {
 
 describe("scope", () => {
   it("matches the mobile scope set — transfer, card_fund, card_withdraw, card_create, card_reveal, card_terminate", () => {
-    // `card_create` joined when card issuance gained a PIN gate. Web needs it too, or the passkey
-    // step-up on the create dialog mints a grant the server refuses to recognise.
     expect(WEBAUTHN_SCOPES).toEqual(["transfer", "card_fund", "card_withdraw", "card_create", "card_reveal", "card_terminate", "voucher_purchase", "voucher_reveal"]);
   });
 
@@ -122,17 +102,6 @@ describe("issueWebauthnGrant / consumeWebauthnGrant — the round trip", () => {
 
 describe("consumeWebauthnGrant does not depend on a device id — unlike the mobile biometric grant", () => {
   it("has a 3-argument signature (session, nonce, scope) plus optional now — no deviceId parameter", () => {
-    /*
-     * Deliberate difference from `consumeTxnBiometricGrant`, which re-checks a
-     * device id because the mobile TOKEN that produced the grant is
-     * device-bound. A WebAuthn assertion is already bound to the specific
-     * credential (and therefore, transitively, the specific
-     * authenticator/browser) by the cryptographic signature itself — that
-     * binding is what `completeAuthorization`'s call into
-     * `verifyAuthenticationResponse` already enforces, so re-checking a
-     * separate device id at grant-consumption time would be redundant, not
-     * additive.
-     */
     expect(consumeWebauthnGrant.length).toBeLessThanOrEqual(4);
   });
 });
@@ -246,8 +215,6 @@ describe("money-moving routes accept the webauthn grant on the same terms as the
   });
 
   it("card fund and card reveal get it for free via requirePinForDebit, without a per-route change", () => {
-    // requirePinForDebit's own body wires both consumers; the route
-    // registrations for fund/reveal need nothing beyond the middleware itself.
     const pinGate = stripComments(read("pinGate.ts"));
     const middlewareFn = pinGate.slice(pinGate.indexOf("export function requirePinForDebit"));
     expect(middlewareFn).toContain("consumeBiometricAuthorization(req, scope)");

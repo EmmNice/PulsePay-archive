@@ -1,25 +1,3 @@
-/**
- * Limit-upgrade submit + review, against a real Postgres.
- *
- * ## Why this file exists
- *
- * The Ultimate-tier request flow — submit, and the admin approve/reject — had ZERO database-level
- * coverage. The existing `premiumVipLimits.test.ts` is pure-function assertions plus source-text
- * greps. That gap is exactly how the two things this file pins went unnoticed:
- *
- *   1. `submitLimitUpgradeRequest` guarantees at most one open request per customer by INSERTing and
- *      catching a 23505 from `limit_upgrade_requests_one_open_idx`. That is a PARTIAL UNIQUE index
- *      (`WHERE status = 'PENDING_VIP_REVIEW'`). Whether it actually refuses the second row is a
- *      property of Postgres, not of the TypeScript — and the index was missing from the drizzle
- *      schema, so a `drizzle push` environment had no such guard at all. This test builds the table
- *      from the drizzle-declared shape and proves the second submit is refused.
- *   2. `reviewLimitUpgradeRequest` writes the grant onto the user AND the decision onto the request
- *      in ONE transaction. This proves an APPROVE raises the ceiling columns and a REJECT records a
- *      reason, both under the `FOR UPDATE` re-check.
- *
- * PGlite is real Postgres compiled to WASM in-process — the same harness `refund-exactly-once`
- * and `transfer-auto-reversal` use, for the same reason.
- */
 import { describe, it, expect, beforeAll, beforeEach, afterAll, vi } from "vitest";
 import { PGlite } from "@electric-sql/pglite";
 import { drizzle } from "drizzle-orm/pglite";
@@ -42,11 +20,6 @@ const { submitLimitUpgradeRequest, reviewLimitUpgradeRequest } = await import(".
 const USER = "user-vip-1";
 
 beforeAll(async () => {
-  /*
-   * The columns submit/review touch on `users`, plus the request table and — critically — the
-   * PARTIAL UNIQUE index the once-open guarantee rests on. SQL comments only inside this template
-   * (a backtick would end the string).
-   */
   await client.exec(`
     CREATE TABLE users (
       id                             varchar PRIMARY KEY,
@@ -136,7 +109,6 @@ describe("the one-open-request guarantee is the index, not the code", () => {
     const second = await submitLimitUpgradeRequest(submitInput);
     expect(second).toMatchObject({ ok: false, code: "ALREADY_PENDING" });
 
-    // Exactly one row — the second insert was refused by the index, not swallowed.
     const count = await client.query<{ n: string }>(
       `SELECT count(*)::text AS n FROM limit_upgrade_requests`,
     );
@@ -148,7 +120,6 @@ describe("the one-open-request guarantee is the index, not the code", () => {
     const first = await submitLimitUpgradeRequest(submitInput);
     expect(first.ok).toBe(true);
 
-    // Reject it — the row leaves PENDING, so the partial index no longer covers it.
     await reviewLimitUpgradeRequest({
       requestId: (first as { requestId: number }).requestId,
       action: "REJECT",
@@ -177,13 +148,11 @@ describe("review writes the grant and the decision in one transaction", () => {
     const result = await reviewLimitUpgradeRequest({ requestId, action: "APPROVE", adminId: "admin-a" });
     expect(result).toEqual({ ok: true, action: "APPROVE", userId: USER });
 
-    // The grant is on the USER — this is what the money path reads via premiumVipGrantFrom.
     const grant = await userGrant();
     expect(Number(grant.premium_vip_daily_ngn)).toBe(5_000_000);
     expect(grant.premium_vip_balance_uncapped).toBe(true);
     expect(grant.premium_vip_granted_by).toBe("admin-a");
 
-    // And frozen onto the request row as an audit record.
     const req = await client.query<{ status: string; granted_daily_ngn: string | null }>(
       `SELECT status, granted_daily_ngn FROM limit_upgrade_requests WHERE id = $1`,
       [requestId],
@@ -225,7 +194,6 @@ describe("review writes the grant and the decision in one transaction", () => {
     ).toMatchObject({ ok: false, code: "REASON_REQUIRED" });
 
     await reviewLimitUpgradeRequest({ requestId, action: "APPROVE", adminId: "admin-a" });
-    // A second decision on the same request must not overwrite the first.
     expect(
       await reviewLimitUpgradeRequest({ requestId, action: "REJECT", adminId: "admin-b", reason: "changed mind" }),
     ).toMatchObject({ ok: false, code: "NOT_PENDING" });
@@ -235,7 +203,6 @@ describe("review writes the grant and the decision in one transaction", () => {
     await seedUser({ kycTier: 3 });
     const { requestId } = (await submitLimitUpgradeRequest(submitInput)) as { requestId: number };
 
-    // Compliance demotes the account while the request sits in the queue.
     await client.query(`UPDATE users SET kyc_tier = 1 WHERE id = $1`, [USER]);
 
     const result = await reviewLimitUpgradeRequest({ requestId, action: "APPROVE", adminId: "admin-a" });

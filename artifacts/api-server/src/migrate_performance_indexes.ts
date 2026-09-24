@@ -1,52 +1,9 @@
-/**
- * The indexes the hot read paths need.
- *
- * ## Why these were missing
- *
- * ~60 tables are declared and only 17 had any index. The gap mattered most on
- * `transactions`, which is the largest table and sits on the two hottest customer reads
- * (history and the money summary) — it had nothing beyond its primary key and a unique on
- * `wallet_transaction_reference`. Every ledger read was therefore a sequential scan plus an
- * in-memory sort, and the web client was polling it every 8 seconds.
- *
- * A `.references()` foreign key does NOT create an index in PostgreSQL. That is the trap
- * behind most of the others: `notifications.user_id`, `bank_transfers.user_id`,
- * `virtual_cards.user_id` and `active_sessions.user_id` all look indexed in the schema and
- * are not.
- *
- * ## Why a migration and not `drizzle-kit push`
- *
- * Deploys do not run push, so an index that exists only in `lib/db/schema.ts` does not
- * exist in production. Same reasoning as every other `migrate_*.ts` here.
- *
- * ## CREATE INDEX CONCURRENTLY, and what it costs
- *
- * A plain `CREATE INDEX` takes an ACCESS EXCLUSIVE lock, blocking every read AND write to
- * the table for the duration of the build. On `transactions` in production that is an
- * outage of the entire product for as long as the build takes.
- *
- * `CONCURRENTLY` avoids the lock. The trade-offs it brings, all of which are handled below:
- *
- *   - It cannot run inside a transaction block. Each statement is therefore issued on its
- *     own, and `pool.query` does not wrap them.
- *   - It can leave an INVALID index behind if it fails midway. An invalid index is not used
- *     by the planner but does slow writes, so the next boot must clean it up rather than
- *     skip it — `IF NOT EXISTS` alone would see the invalid index and do nothing, leaving
- *     the table permanently unindexed and slightly slower. Step 1 drops invalid ones first.
- *   - It is slower and does two passes over the table. Acceptable: it runs once, at boot,
- *     while the previous release is still serving.
- *
- * Every statement is idempotent, so this is safe on a fresh database, a partially-indexed
- * one, or one where it has already run.
- */
 import { pool } from "./db.js";
 
 interface PerformanceIndex {
   name: string;
   table: string;
-  /** The full CREATE statement, minus IF NOT EXISTS handling. */
   definition: string;
-  /** What gets slower without it. Printed when the index is created. */
   serves: string;
 }
 
@@ -125,7 +82,6 @@ export const PERFORMANCE_INDEXES: readonly PerformanceIndex[] = [
   },
 ] as const;
 
-/** Minimal surface, so the whole pass can run against a throwaway Postgres in tests. */
 export interface IndexQueryable {
   query<T = any>(sql: string, params?: unknown[]): Promise<{ rows: T[] }>;
 }
@@ -133,11 +89,8 @@ export interface IndexQueryable {
 export interface IndexMigrationResult {
   created: string[];
   alreadyPresent: string[];
-  /** Indexes that could not be built. Named so the failure is actionable. */
   failed: { name: string; reason: string }[];
-  /** Invalid leftovers from a previous interrupted run, dropped before rebuilding. */
   droppedInvalid: string[];
-  /** Tables that do not exist yet — not an error on a partially-migrated database. */
   skippedMissingTable: string[];
 }
 
@@ -152,15 +105,6 @@ export async function ensurePerformanceIndexes(
     skippedMissingTable: [],
   };
 
-  /*
-   * ── 1. Clear out invalid indexes from an interrupted previous run ──────────
-   *
-   * `CREATE INDEX CONCURRENTLY` that fails leaves the index present but INVALID. The
-   * planner will not use it, yet every write still maintains it — the worst of both. And
-   * because it EXISTS, an `IF NOT EXISTS` retry would silently do nothing, so the table
-   * would stay unindexed for ever with no error anywhere. Dropping first is what makes the
-   * retry actually retry.
-   */
   const invalid = await q
     .query<{ indexname: string }>(
       `SELECT c.relname AS indexname
@@ -177,11 +121,9 @@ export async function ensurePerformanceIndexes(
       await q.query(`DROP INDEX IF EXISTS ${row.indexname};`);
       result.droppedInvalid.push(row.indexname);
     } catch {
-      /* Reported by the create step below if it still cannot proceed. */
     }
   }
 
-  // ── 2. Which tables actually exist, and which indexes are already there ────
   const { rows: existing } = await q.query<{ indexname: string }>(
     `SELECT indexname FROM pg_indexes WHERE indexname = ANY($1::text[]);`,
     [PERFORMANCE_INDEXES.map((i) => i.name)],
@@ -196,7 +138,6 @@ export async function ensurePerformanceIndexes(
   );
   const tableExists = new Set(tables.map((r) => r.table_name));
 
-  // ── 3. Build the missing ones, one statement at a time ────────────────────
   for (const idx of PERFORMANCE_INDEXES) {
     if (present.has(idx.name)) {
       result.alreadyPresent.push(idx.name);
@@ -207,18 +148,9 @@ export async function ensurePerformanceIndexes(
       continue;
     }
     try {
-      /*
-       * CONCURRENTLY cannot run inside a transaction block, so this must be its own
-       * statement — never batched with others and never inside `db.transaction`.
-       */
       await q.query(`CREATE INDEX CONCURRENTLY IF NOT EXISTS ${idx.name} ${idx.definition};`);
       result.created.push(idx.name);
     } catch (err: any) {
-      /*
-       * Recorded rather than thrown. A missing index is a slow product, not a broken one —
-       * refusing to boot over it would turn a performance problem into an outage. The
-       * summary below is loud, and `verify:performance-indexes` exits non-zero.
-       */
       result.failed.push({ name: idx.name, reason: String(err?.message ?? err) });
     }
   }

@@ -1,37 +1,3 @@
-/**
- * The page a customer sees after pressing unsubscribe.
- * ─────────────────────────────────────────────────────────────────────────────
- * ## Why this exists
- *
- * `POST /api/email/unsubscribe/:token` existed and worked; there was no GET, so a customer who opened
- * the `List-Unsubscribe` URL in a browser — by long-pressing it, copying it, or using a client that
- * navigates rather than posting — got a **404**. Somebody who has just asked to stop receiving mail
- * and been shown a Not Found page reasonably concludes it failed, and their next move is the spam
- * button. That suppresses the address AND damages the sending domain's reputation for every other
- * customer, so the missing page had a cost well beyond the one person.
- *
- * ## Why the GET only confirms
- *
- * It must not perform the opt-out. Link scanners, corporate mail gateways and preview panes fetch
- * every URL in a message; a GET that unsubscribed would opt customers out of mail they never opened.
- * So the GET renders a button and the button POSTs — which is also exactly what RFC 8058 one-click
- * does from the mail client's own chrome, so both paths converge on the same handler.
- *
- * ## It discloses nothing
- *
- * No address, no name, no indication of whether the token is valid — an invalid token renders the
- * identical page. The token is the only credential (an unsubscribe has to work for somebody who
- * cannot sign in), so a page that distinguished "unknown token" from "valid token" would be an oracle
- * for probing them.
- *
- * ## Why the markup is hand-written here rather than reusing the email components
- *
- * Because this is a WEB page, and the email components are built for the opposite constraints —
- * table-based layout, inline styles only, no media queries in `<head>` that matter, no JavaScript.
- * Reusing them would mean shipping Outlook conditionals and `role="presentation"` tables to a
- * browser. It uses the same TOKENS, so it looks like the email it came from without pretending to be
- * one.
- */
 import { EMAIL_BRAND, FONT, RADIUS, SURFACE, TEXT } from "./theme.js";
 import { escapeHtml, OPERATING_COMPANY } from "./components.js";
 
@@ -39,11 +5,6 @@ export function unsubscribeLandingHtml(opts: { token: string; state: "confirm" |
   const { token, state } = opts;
   const done = state === "done";
 
-  /*
-   * The form POSTs to the same URL. No JavaScript: this page has to work in a stripped-down in-app
-   * browser, and a customer trying to leave a mailing list should not be blocked by a script failing
-   * to load. A plain form submit is the most compatible thing there is.
-   */
   const action = `/api/email/unsubscribe/${encodeURIComponent(token)}`;
 
   const body = done

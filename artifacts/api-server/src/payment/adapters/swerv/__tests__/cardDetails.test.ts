@@ -1,17 +1,3 @@
-/**
- * Swerv's AES card-details envelope.
- *
- * The scheme is fixed by Swerv's documentation: AES-128-CBC/PKCS7, key = the first
- * LAST 16 characters of the Business ID, IV = the FIRST 16. These tests encrypt with
- * that exact scheme and assert we can open it — but see `encryptAsSwerv`: doing only
- * that proved the module agreed with itself, and it agreed with itself while being
- * wrong. The real-envelope test is the one that anchors this to Swerv.
- *
- * They also pin the handling rules, which matter as much as the cryptography: a PAN
- * and a CVV come out of this function, and nothing in the module may put either
- * into a log line, an error message or a thrown stack.
- */
-
 import { describe, it, expect } from "vitest";
 import { createCipheriv } from "node:crypto";
 import {
@@ -23,28 +9,11 @@ import {
   splitExpiry,
 } from "../cardDetails.js";
 
-/** A realistic Swerv business id: 26 characters, so key and IV overlap by six. */
 const BUSINESS_ID = "bus_mviuNSMKi74vTY8yvfP6nQ";
 
 const PAN = "5412750112345678";
 const CVV = "123";
 
-/**
- * Encrypt exactly as Swerv actually does, so the test proves interoperability.
- *
- * ── WHY THIS ORIENTATION IS WRITTEN OUT AGAIN HERE ──────────────────────────
- *
- * This helper had key and IV the other way round — the same way round as the module it tests. Both
- * were wrong, and because they were wrong TOGETHER every test passed: encrypting and decrypting with
- * a swapped pair is self-consistent, so the suite proved only that the module agreed with itself.
- *
- * Against a real envelope from an ACTIVE sandbox card it failed outright with `bad decrypt`, and the
- * correct orientation — key from the LAST 16 characters, IV from the FIRST 16 — opened it first try.
- *
- * The lesson is in `opens a REAL envelope from Swerv` below: a fixture built by the code under test
- * cannot establish an external contract, however many cases it covers. That test uses ciphertext this
- * repository did not produce, which is the only kind that can.
- */
 function encryptAsSwerv(payload: unknown, businessId = BUSINESS_ID): string {
   const key = Buffer.from(businessId.slice(-16), "utf8");
   const iv = Buffer.from(businessId.slice(0, 16), "utf8");
@@ -74,7 +43,6 @@ describe("decrypting a well-formed envelope", () => {
   });
 
   it("accepts a hex-encoded envelope as well as base64", () => {
-    // Key from the LAST 16, IV from the FIRST 16 — Swerv's real orientation.
     const key = Buffer.from(BUSINESS_ID.slice(-16), "utf8");
     const iv = Buffer.from(BUSINESS_ID.slice(0, 16), "utf8");
     const cipher = createCipheriv("aes-128-cbc", key, iv);
@@ -128,8 +96,6 @@ describe("failing closed", () => {
   });
 
   it("refuses a business id shorter than 16 characters", () => {
-    // Padding a short id would build a key that decrypts nothing while looking
-    // like it worked.
     const envelope = encryptAsSwerv({ card_number: PAN });
     try {
       decryptCardDetails(envelope, "bus_short");
@@ -168,7 +134,6 @@ describe("failing closed", () => {
   });
 
   it("rejects a payload that decrypts to something that is not JSON", () => {
-    // Key from the LAST 16, IV from the FIRST 16 — Swerv's real orientation.
     const key = Buffer.from(BUSINESS_ID.slice(-16), "utf8");
     const iv = Buffer.from(BUSINESS_ID.slice(0, 16), "utf8");
     const cipher = createCipheriv("aes-128-cbc", key, iv);
@@ -193,7 +158,6 @@ describe("failing closed", () => {
     } catch (e) {
       const err = e as SwervCardDetailsError;
       expect(err.reason).toBe("no_recognised_fields");
-      // Key names are safe to report and are what a mapping fix needs.
       expect(err.message).toContain("something_else");
     }
   });
@@ -271,37 +235,12 @@ describe("splitExpiry", () => {
   });
 
   it("returns nothing for a shape it does not recognise, rather than guessing", () => {
-    // A wrong expiry printed on a card face makes the card look broken to the
-    // customer and to the merchant, so silence is better than a guess.
     for (const bad of ["", "December 2028", "next year", "12/28/2028", undefined]) {
       expect(splitExpiry(bad as string | undefined)).toBeUndefined();
     }
   });
 });
 
-
-/**
- * The only test here that could have caught the swapped key and IV.
- * ─────────────────────────────────────────────────────────────────────────────
- * Every other test in this file builds its ciphertext with `encryptAsSwerv`, and that helper had the
- * same orientation as the module it tests. Both were wrong, together — so the suite was fully green
- * while card reveal could not have worked for a single customer. A fixture produced by the code under
- * test cannot establish an external contract, no matter how many cases it enumerates.
- *
- * The ciphertext below is real. It came from `GET /cards/{id}` for an ACTIVE Mastercard in Swerv's
- * sandbox, and this repository did not generate it — which is precisely what gives it authority. The
- * business id is the one that envelope was encrypted against.
- *
- * Two properties are asserted:
- *
- *   1. It opens, and yields the expected PAN, CVV and expiry.
- *   2. It does NOT open with the orientation reversed — so a future edit that swaps them back fails
- *      here rather than silently returning to a state where nobody can see their card number.
- *
- * On disclosure: this is a sandbox test card. The PAN is a Mastercard test range (`5555…`), it has no
- * funds behind it and it cannot authorise anything. A real PAN would never be committed, which is why
- * every other test in this file uses a synthetic one.
- */
 describe("interoperability with Swerv, proven against ciphertext we did not produce", () => {
   const REAL_BUSINESS_ID = "bsn_bRExxYoM6NwPq5BRKkc9";
   const REAL_ENVELOPE =
@@ -317,30 +256,16 @@ describe("interoperability with Swerv, proven against ciphertext we did not prod
   });
 
   it("is a Mastercard PAN, which is the network that card was issued on", () => {
-    /*
-     * A quiet end-to-end confirmation that the network choice reaches the provider: the card was
-     * requested as MASTERCARD and the PAN Swerv returned is in a Mastercard range.
-     */
     const { pan } = decryptCardDetails(REAL_ENVELOPE, REAL_BUSINESS_ID);
     expect(pan?.startsWith("5")).toBe(true);
   });
 
   it("does NOT open with the key and IV the other way round", () => {
-    /*
-     * The regression guard. Reversing them is exactly the mistake that shipped, and it is invisible to
-     * every self-encrypted test in this file — so it has to be caught here or not at all.
-     */
     const reversed = REAL_BUSINESS_ID.slice(-16) + REAL_BUSINESS_ID.slice(0, 16);
     expect(() => decryptCardDetails(REAL_ENVELOPE, reversed)).toThrow(SwervCardDetailsError);
   });
 
   it("accepts a 24-character business id, which is the real length", () => {
-    /*
-     * Swerv business ids are `bsn_` plus 20 characters. The key and IV windows therefore OVERLAP by
-     * eight, which looks wrong and is their scheme. A diagnostic elsewhere demanded 32 characters and
-     * so warned about every correctly configured account — worth an assertion so the real length is
-     * recorded as normal.
-     */
     expect(REAL_BUSINESS_ID).toHaveLength(24);
     expect(() => decryptCardDetails(REAL_ENVELOPE, REAL_BUSINESS_ID)).not.toThrow();
   });

@@ -1,46 +1,8 @@
-/**
- * A `skipped` card-KYC row must not be a life sentence.
- *
- * ## The defect, found on a live customer
- *
- * `card_kyc_sync` for a real tier-2 customer:
- *
- *     status  = skipped
- *     tier    = 2
- *     error   = identity_simulated: identityStatus is SIMULATED — the identity was never
- *               checked against the provider
- *
- * She had been granted a sandbox identity, so the sync correctly refused to assert to a licensed card
- * issuer that PulsePay had verified her. She was later reconciled against 9PSB and is now genuinely
- * `VERIFIED` — and the row stayed `skipped`. `provider_customers` had no entry for her at all: no
- * issuer customer, no card, and nothing in the system was ever going to try again. From her side, Card
- * KYC in the admin panel simply showed nothing, for ever.
- *
- * Two mechanisms combined to strand it, each defensible alone:
- *
- *   - `retryCardKycNow` moves rows `IN ('pending', 'failed')`. A skipped row is not in that set.
- *   - `enqueueCardKycSync` is `ON CONFLICT (user_id, provider, tier) DO NOTHING`, so calling it again
- *     after the upgrade changed nothing whatsoever.
- *
- * `syncOne`'s own documentation already promised the missing behaviour — "the document has to be
- * verified first, and only then will this tier be re-queued" — and no code re-queued it.
- *
- * ## Why this test needs a real database
- *
- * The two conditions that decide a revival are both SQL-shaped and invisible to a source assertion:
- * which `status` values an UPDATE reaches, and whether a prefix match on `last_error` selects the
- * right rows. The original bug WAS a WHERE clause. A test that reads the source would have passed
- * against the broken version, because the broken version looked entirely reasonable.
- *
- * PGlite rather than a live server: this needs real SQL semantics, not a real deployment.
- */
-
 import { describe, it, expect, beforeAll, beforeEach, vi } from "vitest";
 import { PGlite } from "@electric-sql/pglite";
 import { drizzle } from "drizzle-orm/pglite";
 
 process.env.DATABASE_URL ??= "postgres://unused:unused@127.0.0.1:5432/unused";
-// A configured issuer, so `enqueueCardKycSync` writes `pending` rather than `skipped`.
 process.env.SWERV_API_KEY ??= "test-key";
 process.env.SWERV_BASE_URL ??= "https://swerv.test";
 
@@ -56,11 +18,6 @@ vi.mock("../db", () => ({
   pool: {},
 }));
 
-/*
- * The issuer is never called by these tests — every case stops at the queue row — but the module
- * resolves an issuer at import time, so it is stubbed to keep the test hermetic and to make it
- * obvious that a revival submits nothing by itself. Submission is the drainer's job.
- */
 vi.mock("../cards/issuer", () => ({
   cardIssuerName: () => "swerv",
   cardIssuingConfigured: () => true,
@@ -69,12 +26,6 @@ vi.mock("../cards/issuer", () => ({
   },
 }));
 
-/*
- * Only `decryptPii`, and only so the seeded document number is readable without a key.
- * `buildVerifiedProfile` refuses tier 2 outright when it cannot read a stored identity document, and
- * that refusal is a real one — it is just not the refusal under test here. Everything else in `../kyc`
- * is left intact.
- */
 vi.mock("../kyc", async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   decryptPii: (value: string) => String(value).replace(/^plain:/, ""),
@@ -103,7 +54,6 @@ async function seedUser(patch: Record<string, unknown> = {}) {
     state: "Lagos",
     postal_code: "101241",
     kyc_id_type: "NIN",
-    // Readable through the stubbed `decryptPii`. Tier 2 refuses without a stored document.
     bvn_encrypted: "plain:22222222222",
     nin_encrypted: "plain:11111111111",
     ...patch,
@@ -134,12 +84,6 @@ const rowState = async (tier = 2) => {
 };
 
 beforeAll(async () => {
-  /*
-   * Only the columns these two functions touch. A faithful copy of the whole `users` table would be
-   * a hundred columns of noise and would drift from the real schema anyway; what matters here is the
-   * status transitions, and `buildVerifiedProfile` is exercised against real values for the fields it
-   * actually reads.
-   */
   await client.exec(`
     CREATE TABLE users (
       id text PRIMARY KEY,
@@ -194,11 +138,6 @@ describe("the reported customer", () => {
     "identity_simulated: identityStatus is SIMULATED — the identity was never checked against the provider";
 
   it("stays skipped while the identity is still simulated", async () => {
-    /*
-     * The refusal must keep holding while its cause holds. This is the direction that protects the
-     * licensed issuer: PulsePay does not assert a verification it has not performed, and a revival
-     * mechanism that ignores that would be worse than the stranding it fixes.
-     */
     await seedUser({ identity_status: "SIMULATED" });
     await seedRow({ status: "skipped", lastError: SIMULATED_SKIP });
 
@@ -207,7 +146,6 @@ describe("the reported customer", () => {
   });
 
   it("is revived once the identity is genuinely verified", async () => {
-    // Her actual situation after the 9PSB reconciliation.
     await seedUser({ identity_status: "VERIFIED" });
     await seedRow({ status: "skipped", lastError: SIMULATED_SKIP });
 
@@ -215,33 +153,21 @@ describe("the reported customer", () => {
     const row = await rowState();
     expect(row?.status).toBe("pending");
     expect(row?.due).toBe(true);
-    // The reason is cleared: keeping it would leave the card screen quoting a refusal that no longer applies.
     expect(row?.last_error).toBeNull();
   });
 
   it("is not revived by a second enqueue, which is what made this invisible", async () => {
-    /*
-     * Pinning the mechanism that hid the bug. `ON CONFLICT DO NOTHING` means the obvious fix — "just
-     * queue it again" — silently does nothing at all, which is why the row survived several upgrade
-     * paths untouched.
-     */
     await seedUser({ identity_status: "VERIFIED" });
     await seedRow({ status: "skipped", lastError: SIMULATED_SKIP });
 
     await enqueueCardKycSync({ userId: USER, tier: 2, reason: "test_reenqueue" });
     expect((await rowState())?.status).toBe("skipped");
 
-    // Only the revival moves it.
     await retryCardKycNow(USER, "test");
     expect((await rowState())?.status).toBe("pending");
   });
 
   it("resets attempts, because the row never spent them on the provider", async () => {
-    /*
-     * A skip happens BEFORE the issuer is called. Carrying a count from some unrelated earlier failure
-     * would shorten the retry budget for what is effectively a first submission, and could abandon it
-     * on its first real attempt.
-     */
     await seedUser({ identity_status: "VERIFIED" });
     await seedRow({ status: "skipped", lastError: SIMULATED_SKIP, attempts: 9 });
 
@@ -252,13 +178,6 @@ describe("the reported customer", () => {
 
 describe("what must never be revived", () => {
   it("leaves an issuer-side identity collision alone", async () => {
-    /*
-     * "BVN has been used by another customer" is recorded WITHOUT a refusal prefix, because it comes
-     * from the provider rather than from `buildVerifiedProfile`. It needs an operator to free the
-     * duplicate registration; reviving it would loop the row through skip → revive → skip on every
-     * profile save, re-hitting the provider each time, and would bury the one message that tells a
-     * human what to do.
-     */
     await seedUser({ identity_status: "VERIFIED" });
     await seedRow({
       status: "skipped",
@@ -271,7 +190,6 @@ describe("what must never be revived", () => {
   });
 
   it("leaves the issuer's own document validation refusal alone", async () => {
-    // Also provider-worded and also prefix-free, for the same reason.
     await seedUser({ identity_status: "VERIFIED" });
     await seedRow({
       status: "skipped",
@@ -283,7 +201,6 @@ describe("what must never be revived", () => {
   });
 
   it("leaves a row skipped for an unconfigured issuer alone", async () => {
-    // "swerv is not configured" is an environment fact, not a customer one, and carries no prefix.
     await seedUser({ identity_status: "VERIFIED" });
     await seedRow({ status: "skipped", lastError: "swerv is not configured" });
 
@@ -291,10 +208,6 @@ describe("what must never be revived", () => {
   });
 
   it("does not touch synced, pending, failed or abandoned rows", async () => {
-    /*
-     * A revived `synced` row would re-submit KYC that the issuer has already accepted; a revived
-     * `abandoned` row would erase the state an operator is meant to act on.
-     */
     await seedUser({ identity_status: "VERIFIED" });
     for (const [tier, status] of [[1, "synced"], [2, "pending"], [3, "abandoned"]] as const) {
       await seedRow({ status, tier, lastError: "identity_simulated: stale reason" });
@@ -307,10 +220,6 @@ describe("what must never be revived", () => {
   });
 
   it("refuses when the tier on the row was never actually granted", async () => {
-    /*
-     * Both conditions are required, not either: the reason is revivable AND the check that produced it
-     * now passes. A tier-3 row for a tier-2 customer must stay put however old its reason is.
-     */
     await seedUser({ identity_status: "VERIFIED", kyc_tier: 2 });
     await seedRow({ status: "skipped", tier: 3, lastError: "tier_not_reached: user is at tier 1" });
 
@@ -342,7 +251,6 @@ describe("retryCardKycNow still does its original job", () => {
   });
 
   it("survives a user who does not exist, without throwing", async () => {
-    // It runs on response paths whose real job is something else; it must never be able to fail one.
     await expect(retryCardKycNow("nobody", "test")).resolves.toBeUndefined();
     await expect(reviveSkippedCardKycSync("nobody", "test")).resolves.toBe(0);
   });

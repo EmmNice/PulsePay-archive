@@ -1,29 +1,3 @@
-/*
- * Amazon's RDS certificate authorities. GENERATED FILE — do not edit by hand.
- *
- *   source:    https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem
- *   retrieved: 2026-08-16
- *   contains:  108 certificates
- *   refresh:   node scripts/update-rds-ca-bundle.mjs
- *
- * WHY THIS IS IN THE REPOSITORY
- *
- * Node's default trust store does not include the RDS authorities, because they are
- * Amazon's own private CAs rather than public web ones. So asking Node to verify an RDS
- * server certificate without supplying these fails with "self-signed certificate in
- * certificate chain" — which sounds like a broken certificate and is really just a
- * missing trust anchor.
- *
- * That left verification depending on an operator pasting a PEM file into an environment
- * variable correctly. It was not pasted correctly, and the failure mode was not a warning
- * but a dead deployment: every connection failed, every startup migration failed, the
- * process exited before its healthcheck could answer, and the platform quietly kept
- * serving the previous release. Vendoring the bundle removes the human step, so a
- * verified connection is what you get by default and by accident is no longer possible.
- *
- * Verified by execution against the live endpoint: with these certificates the handshake
- * reports authorized=true over TLSv1.3.
- */
 export const RDS_CA_BUNDLE = `
 -----BEGIN CERTIFICATE-----
 MIID/jCCAuagAwIBAgIQdOCSuA9psBpQd8EI368/0DANBgkqhkiG9w0BAQsFADCB

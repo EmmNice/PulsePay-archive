@@ -2,11 +2,6 @@ import { describe, expect, it } from "vitest";
 
 import { classifyQuery } from "../customerLookupQuery.js";
 
-/**
- * The lookup routing is pure, so it is tested without a database. These pin the rule
- * that an operator can paste ANY identifier and the right families get searched — and,
- * critically, that a 10-digit string resolves as an account number (a prefix must not).
- */
 describe("classifyQuery", () => {
   it("recognises an email", () => {
     const p = classifyQuery("ada@example.com");

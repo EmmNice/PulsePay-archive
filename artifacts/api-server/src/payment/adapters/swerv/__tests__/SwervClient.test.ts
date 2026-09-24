@@ -1,18 +1,3 @@
-/**
- * Swerv HTTP client: authentication lifecycle, transport failures, error mapping.
- *
- * The token handling carries most of the risk here, for three reasons the tests
- * mirror directly:
- *
- *   - `expires_at` is nullable in Swerv's spec, so the client cannot simply trust
- *     it. Trusting a null would treat the token as immortal; re-authenticating on
- *     every call would hammer a rate-limited endpoint.
- *   - a refresh must be single-flight, because a card creation, a webhook and the
- *     reconciler can all discover an expired token in the same tick.
- *   - a 401 is recoverable exactly once. Retrying repeatedly turns a genuinely
- *     wrong secret key into an infinite loop against the provider.
- */
-
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { SwervClient, SwervApiError, toPaymentError } from "../SwervClient.js";
 import {
@@ -29,7 +14,6 @@ import {
 const BUSINESS_ID = "bus_mviuNSMKi74vTY8yvfP6nQ";
 const SECRET_KEY = "sk_test_swerv_secret";
 
-/** A queue-driven fetch double so each test states the exact exchange it expects. */
 function mockFetch(
   responses: Array<{ status?: number; body?: unknown; throws?: Error }>,
 ) {
@@ -73,8 +57,6 @@ afterEach(() => {
   delete process.env.SWERV_BASE_URL;
   delete process.env.SWERV_REQUEST_TIMEOUT_MS;
 });
-
-// ── Authentication ───────────────────────────────────────────────────────────
 
 describe("authentication", () => {
   it("authenticates with HTTP Basic over businessId:secretKey", async () => {
@@ -127,12 +109,10 @@ describe("token caching", () => {
     await client.request("GET", "/cards/b");
     await client.request("GET", "/cards/c");
 
-    // 1 auth + 3 reads, not 3 auths.
     expect(fn).toHaveBeenCalledTimes(4);
   });
 
   it("collapses concurrent refreshes into a single /auth call", async () => {
-    // Without single-flight this is N auth calls against a rate-limited endpoint.
     const { fn } = mockFetch([
       { body: tokenBody(Math.floor(Date.now() / 1000) + 3600) },
       { body: { ok: true } },
@@ -150,7 +130,6 @@ describe("token caching", () => {
   });
 
   it("re-authenticates once a cached token passes its refresh margin", async () => {
-    // expires_at only 10s away is inside the 60s margin, so it must not be reused.
     const { fn } = mockFetch([
       { body: tokenBody(Math.floor(Date.now() / 1000) + 10) },
       { body: { id: "a" } },
@@ -166,9 +145,6 @@ describe("token caching", () => {
   });
 
   it("applies the confirmed one-hour TTL when expires_at is null", async () => {
-    // Swerv confirmed a one-hour access-token lifetime (2026-08-31). The spec types
-    // `expires_at` as nullable, so this is the provider's stated figure applied when
-    // the field is absent — not a guess about an unknown.
     mockFetch([{ body: tokenBody(null) }, { body: { ok: true } }]);
     await client.request("GET", "/cards");
 
@@ -197,7 +173,6 @@ describe("token caching", () => {
   });
 
   it("tolerates expires_at expressed in milliseconds", async () => {
-    // A ms value read as seconds would look like a date in 1970.
     mockFetch([{ body: tokenBody(Date.now() + 30 * 60 * 1000) }, { body: { ok: true } }]);
     await client.request("GET", "/cards");
     expect(client.describeToken().expiresInMs).toBeGreaterThan(20 * 60 * 1000);
@@ -229,10 +204,10 @@ describe("token caching", () => {
 describe("401 recovery", () => {
   it("discards the token and retries the original call exactly once", async () => {
     const { fn } = mockFetch([
-      { body: tokenBody(Math.floor(Date.now() / 1000) + 3600) }, // auth
-      { status: 401, body: { message: "expired" } },             // call → 401
-      { body: tokenBody(Math.floor(Date.now() / 1000) + 3600) }, // re-auth
-      { body: { id: "card_1" } },                                // retry succeeds
+      { body: tokenBody(Math.floor(Date.now() / 1000) + 3600) },
+      { status: 401, body: { message: "expired" } },
+      { body: tokenBody(Math.floor(Date.now() / 1000) + 3600) },
+      { body: { id: "card_1" } },
     ]);
 
     const result = await client.request<{ id: string }>("GET", "/cards/card_1");
@@ -242,7 +217,6 @@ describe("401 recovery", () => {
   });
 
   it("does not retry a second time when the credentials are genuinely wrong", async () => {
-    // The failure mode this guards: an infinite loop against the provider.
     const { fn } = mockFetch([
       { body: tokenBody(null) },
       { status: 401, body: { message: "unauthorized" } },
@@ -251,14 +225,12 @@ describe("401 recovery", () => {
     ]);
 
     await expect(client.request("GET", "/cards")).rejects.toBeInstanceOf(SwervApiError);
-    // auth, call, re-auth, retry — and then it stops.
     expect(fn).toHaveBeenCalledTimes(4);
   });
 
   it("treats a 401 from /auth itself as terminal", async () => {
     const { fn } = mockFetch([{ status: 401, body: { message: "bad credentials" } }]);
     await expect(client.request("GET", "/cards")).rejects.toBeTruthy();
-    // No retry loop on the authentication call.
     expect(fn).toHaveBeenCalledTimes(1);
   });
 
@@ -271,8 +243,6 @@ describe("401 recovery", () => {
     expect(fn).toHaveBeenCalledTimes(2);
   });
 });
-
-// ── Transport ────────────────────────────────────────────────────────────────
 
 describe("transport", () => {
   it("classifies an abort as a TimeoutError, whose outcome is unknown", async () => {
@@ -309,7 +279,6 @@ describe("transport", () => {
 
   it("honours SWERV_REQUEST_TIMEOUT_MS", () => {
     process.env.SWERV_REQUEST_TIMEOUT_MS = "1234";
-    // Read through the config the client uses, so the wiring is what is asserted.
     expect(new SwervClient().configured).toBe(true);
   });
 
@@ -369,8 +338,6 @@ describe("transport", () => {
   });
 });
 
-// ── Error mapping ────────────────────────────────────────────────────────────
-
 describe("toPaymentError maps by HTTP status, not by message text", () => {
   const make = (status: number, message = "provider said no") =>
     new SwervApiError({ message, status, operation: "POST /cards" });
@@ -391,8 +358,6 @@ describe("toPaymentError maps by HTTP status, not by message text", () => {
   });
 
   it("does NOT mark a rejected card creation retryable", async () => {
-    // Retrying a creation rejected on contract grounds is how you end up with
-    // duplicate cards and duplicate issuance fees.
     const mapped = toPaymentError(make(400), "createVirtualCard");
     expect(mapped.retryable).toBe(false);
   });
@@ -409,8 +374,6 @@ describe("toPaymentError maps by HTTP status, not by message text", () => {
   });
 
   it("classifies a 403 for an unverified customer correctly despite neutral wording", () => {
-    // The generic string-scanning classifier would read this as a generic outage
-    // and retry it.
     const mapped = toPaymentError(make(403, "customer is not eligible"), "createVirtualCard");
     expect(mapped).toBeInstanceOf(AuthenticationError);
     expect(mapped.retryable).toBe(false);
@@ -464,21 +427,6 @@ describe("credentials never leak into errors", () => {
 });
 
 describe("a 500 that is really a credential failure", () => {
-  /*
-   * Verified against both live hosts: an unauthenticated `POST /api/v1/auth` answers
-   *
-   *     HTTP/2 500
-   *     {"message":"failed to authenticate"}
-   *
-   * Every other authentication failure in this codebase is a 401. Because this one arrives as a 5xx,
-   * the default branch classified it as `ProviderUnavailableError` — which is RETRYABLE. So the most
-   * likely setup mistake there is, a wrong `SWERV_BUSINESS_ID` or `SWERV_SECRET_KEY`, made the client
-   * back off and retry, and told the operator that Swerv was down.
-   *
-   * They would then wait out an outage that was not happening while the fix was two environment
-   * variables. This integration has already lost an afternoon to that exact shape of misdiagnosis
-   * with another provider, which is why it is pinned rather than left as a comment.
-   */
   it("is an AuthenticationError, not an outage", () => {
     const err = new SwervApiError({ message: "failed to authenticate", status: 500, operation: "POST /auth" });
     const mapped = toPaymentError(err, "auth");
@@ -487,22 +435,13 @@ describe("a 500 that is really a credential failure", () => {
   });
 
   it("names the two variables to check, so the message is actionable", () => {
-    /*
-     * The point of reclassifying it. "Swerv is unavailable" sends somebody to a status page; naming
-     * the variables sends them to the thing that is actually wrong.
-     */
     const mapped = toPaymentError(new SwervApiError({ message: "failed to authenticate", status: 500, operation: "POST /auth" }), "auth");
     expect(mapped.message).toContain("SWERV_BUSINESS_ID");
     expect(mapped.message).toContain("SWERV_SECRET_KEY");
-    // And that a sandbox key against the live host looks identical, which is the other easy mistake.
     expect(mapped.message).toContain("SWERV_BASE_URL");
   });
 
   it("leaves a genuine 500 retryable", () => {
-    /*
-     * The guard is deliberately narrow. Reclassifying every 5xx would mean a real Swerv outage
-     * reported as bad credentials, and the retry that would have ridden it out never happening.
-     */
     for (const body of ["internal server error", "upstream timeout", "something broke"]) {
       const mapped = toPaymentError(new SwervApiError({ message: body, status: 500, operation: "POST /cards" }), "createCard");
       expect(mapped, body).toBeInstanceOf(ProviderUnavailableError);

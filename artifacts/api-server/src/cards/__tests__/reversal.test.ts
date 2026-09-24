@@ -1,20 +1,3 @@
-/**
- * A card debit must never be reversed twice.
- *
- * ## The bug this replaces
- *
- * The admin reversal route decided whether a transaction was reversible with a
- * plain SELECT and an `if (tx.type === "REVERSAL")` check, then credited the
- * wallet and inserted a new REVERSAL row — with nothing atomic tying those
- * steps together. Two admins reversing the same transaction at once, or one
- * admin double-clicking "Reverse", both read "not yet reversed" before either
- * had recorded anything: one original debit, refunded twice.
- *
- * `cards/reversal.ts` fixes this with an atomic claim — a conditional UPDATE
- * on `reversed_at IS NULL`, inside the same transaction as the wallet credit.
- * This test proves the race is closed against a real Postgres transaction
- * (PGlite), not by reading the source for the right statement order.
- */
 import { describe, it, expect, beforeAll, beforeEach, afterAll, vi } from "vitest";
 import { PGlite } from "@electric-sql/pglite";
 import { drizzle } from "drizzle-orm/pglite";
@@ -169,13 +152,10 @@ describe("the race this closes", () => {
     const succeeded = results.filter((r) => r.ok);
     const failed = results.filter((r) => !r.ok);
 
-    // Exactly one wins — this is the assertion that would fail against the old
-    // unguarded read-then-write under real concurrency.
     expect(succeeded.length).toBe(1);
     expect(failed.length).toBe(1);
     expect((failed[0] as any).failure.code).toBe("ALREADY_REVERSED");
 
-    // The wallet was credited exactly once.
     expect(await walletBalance()).toBe(2000);
     expect(await reversalRowCount()).toBe(1);
   });
@@ -202,7 +182,6 @@ describe("the race this closes", () => {
     expect(second.ok).toBe(false);
     if (second.ok) throw new Error("expected failure");
     expect(second.failure.code).toBe("ALREADY_REVERSED");
-    // Only the first reversal's credit landed.
     expect(await walletBalance()).toBe(2000);
   });
 
@@ -251,14 +230,12 @@ describe("the race this closes", () => {
         VALUES ('${CARD}', '${USER}', '10.00', 'USD', 'DEBIT', 'SUCCESS', '1700.0000')
         RETURNING id
     `);
-    // A different "current" rate on file — must not be used, since a historical
-    // snapshot is present.
     await client.query(`INSERT INTO card_settings (key, value) VALUES ('fx_base_rate', '2000')`);
 
     const result = await reversal.reverseCardTransaction({ txId: row.rows[0].id, adminId: ADMIN_A, reason: "x" });
     expect(result.ok).toBe(true);
     if (!result.ok) throw new Error("expected success");
-    expect(result.amountNgn).toBe(17000); // 10 * 1700, not 10 * 2000
+    expect(result.amountNgn).toBe(17000);
   });
 
   it("falls back to the current wholesale rate when no historical snapshot exists", async () => {
@@ -272,6 +249,6 @@ describe("the race this closes", () => {
     const result = await reversal.reverseCardTransaction({ txId: row.rows[0].id, adminId: ADMIN_A, reason: "x" });
     expect(result.ok).toBe(true);
     if (!result.ok) throw new Error("expected success");
-    expect(result.amountNgn).toBe(9000); // 5 * 1800
+    expect(result.amountNgn).toBe(9000);
   });
 });

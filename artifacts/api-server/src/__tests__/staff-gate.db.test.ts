@@ -1,15 +1,3 @@
-/**
- * The staff gate, exercised against a real Postgres planner (pglite) with NO `users` table.
- *
- * Properties proven here:
- *   2. A customer cannot access the staff console — a request with no staff credential (or with a
- *      customer/admin credential the gate does not read) is refused.
- *   5. Suspension prevents access on the very next request the gate handles.
- *   7. The gate populates only `req.staff` and never a customer identity (`req.user`), and reading
- *      the staff credential requires the staff cookie/token specifically — a customer or admin
- *      credential contributes nothing.
- *   + permission enforcement: a role that lacks a permission is refused by requireStaffPermission.
- */
 import { describe, it, expect, beforeAll, beforeEach, vi } from "vitest";
 import { PGlite } from "@electric-sql/pglite";
 import { drizzle } from "drizzle-orm/pglite";
@@ -43,7 +31,6 @@ beforeEach(async () => {
   );
 });
 
-/** A minimal Express-like req/res pair capturing the response. */
 function fakeReqRes(headers: Record<string, string> = {}, cookies: Record<string, string> = {}) {
   const req: any = { ip: "1.2.3.4", path: "/api/staff/accounts", headers: { "user-agent": "test", ...headers }, cookies };
   const res: any = {
@@ -89,7 +76,6 @@ describe("staff gate accepts a valid staff credential (property 7: staff identit
     expect(nexted).toBe(true);
     expect(req.staff?.id).toBe(acct.id);
     expect(req.staff?.roles).toEqual(["finance"]);
-    // No customer identity is ever established by the staff gate.
     expect(req.user).toBeUndefined();
   });
 });
@@ -108,7 +94,6 @@ describe("a customer cannot access the staff console (property 2)", () => {
 
   it("ignores a customer session cookie and an admin token — neither is a staff credential", async () => {
     const acct = await activeFinanceStaff();
-    // A customer session cookie and an admin bearer are present, but no staff cookie/token.
     const { req, res } = fakeReqRes(
       { "x-admin-token": "some-admin-token", "x-user-id": acct.id },
       { pulse_user_session: "customer-session-value", connect_sid: "abc" },
@@ -128,7 +113,6 @@ describe("suspension prevents access at the gate immediately (property 5)", () =
     const acct = await activeFinanceStaff();
     const token = issueStaffToken(acct.id)!;
 
-    // First request: allowed.
     {
       const { req, res } = fakeReqRes({ "x-staff-token": token });
       let ok = false;
@@ -138,7 +122,6 @@ describe("suspension prevents access at the gate immediately (property 5)", () =
       expect(ok).toBe(true);
     }
 
-    // Suspend, then reuse the SAME token — the gate re-reads the row and refuses.
     await staffAccounts.setStaffStatus(acct.id, "SUSPENDED", { reason: "test" });
     {
       const { req, res } = fakeReqRes({ "x-staff-token": token });
@@ -160,7 +143,6 @@ describe("permission enforcement", () => {
     await staffGate(req, res, () => {});
     expect(req.staff?.roles).toEqual(["finance"]);
 
-    // Finance can read transactions but cannot manage admins (super-only escalation permission).
     const allow = requireStaffPermission("transactions.read");
     let allowed = false;
     allow(req, res, () => {

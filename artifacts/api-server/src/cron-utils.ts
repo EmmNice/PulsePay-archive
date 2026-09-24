@@ -1,12 +1,3 @@
-/**
- * Cron job utilities with timeout guards and error isolation.
- * Ensures background jobs never crash or freeze the main event loop.
- */
-
-/**
- * Execute an async function with timeout guard.
- * Returns gracefully if operation exceeds timeout.
- */
 export async function executeWithTimeout<T>(
   fn: () => Promise<T>,
   timeoutMs: number,
@@ -42,10 +33,6 @@ export async function executeWithTimeout<T>(
   });
 }
 
-/**
- * Execute batch of operations with per-item timeout.
- * Isolates failures so one slow item doesn't block others.
- */
 export async function executeBatchWithTimeouts<T, R>(
   items: T[],
   fn: (item: T) => Promise<R>,
@@ -78,10 +65,6 @@ export async function executeBatchWithTimeouts<T, R>(
   return { success, failed, errors };
 }
 
-/**
- * Safely schedule a cron job with error isolation.
- * Job failures never crash the server or block the event loop.
- */
 export function scheduleCronJob(
   name: string,
   intervalMs: number,
@@ -95,7 +78,7 @@ export function scheduleCronJob(
 
       await executeWithTimeout(
         fn,
-        60_000, // 60-second max for any cron job
+        60_000,
         name
       );
 
@@ -107,7 +90,7 @@ export function scheduleCronJob(
   };
 
   if (runOnBoot) {
-    setImmediate(() => wrapFn()); // Don't block on boot
+    setImmediate(() => wrapFn());
   }
 
   setInterval(wrapFn, intervalMs);

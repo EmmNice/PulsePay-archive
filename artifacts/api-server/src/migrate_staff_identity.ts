@@ -1,29 +1,3 @@
-/**
- * The standalone staff identity — tables, and the first super-admin.
- * ─────────────────────────────────────────────────────────────────────────────
- * Creates `staff_accounts` and its satellites (`staff_webauthn_credentials`,
- * `staff_webauthn_challenges`, `staff_invites`, `staff_audit_logs`). None of them reference
- * `users`: a staff account is not a customer, so there is deliberately no `user_id` column and no
- * foreign key across the boundary.
- *
- * ## Idempotent, like every migration here
- *
- * `CREATE TABLE IF NOT EXISTS` and `CREATE INDEX IF NOT EXISTS` throughout, so running it on every
- * boot does nothing after the first time.
- *
- * ## The bootstrap is the interesting half
- *
- * A brand-new staff table has nobody in it, and the console is now reachable only by a staff
- * account — so without a seed there is no way to sign in and create the first one. `STAFF_BOOTSTRAP_EMAIL`
- * closes that gap: if it is set and no staff account exists for it, one is created as a super-admin.
- *
- *   - with `STAFF_BOOTSTRAP_PASSWORD` set → created ACTIVE with that password, ready to sign in;
- *   - without it → created INVITED, and a super-admin invite must set the password (PR 2).
- *
- * The seed is a one-time event: once the account exists the block is skipped, so leaving the env
- * vars in place is harmless. It creates NOTHING on the customer side — no wallet, no KYC, no
- * `users` row — which is the entire point.
- */
 import { pool } from "./db";
 import {
   createStaffAccount,
@@ -58,8 +32,6 @@ export function staffIdentityCommands(): string[] {
     );
     `,
     `CREATE UNIQUE INDEX IF NOT EXISTS staff_accounts_staff_id_idx ON staff_accounts (staff_id);`,
-    // Case-insensitive uniqueness is enforced by storing the address already lower-cased; the
-    // unique index then guarantees one row per address.
     `CREATE UNIQUE INDEX IF NOT EXISTS staff_accounts_email_idx ON staff_accounts (email);`,
     `CREATE INDEX IF NOT EXISTS staff_accounts_status_idx ON staff_accounts (status);`,
 
@@ -142,14 +114,6 @@ export async function runStaffIdentityMigration(): Promise<StaffIdentityMigratio
   return { tablesEnsured: commands.length, bootstrapped };
 }
 
-/**
- * Seed the first super-admin from the environment, once.
- *
- * Returns what it did so the boot log is honest about whether a seed happened. Failure is
- * swallowed and logged rather than crashing the boot — a mistyped bootstrap variable must not take
- * the platform down, and every other route to a super-admin (an existing account, a future invite)
- * is unaffected by this block not running.
- */
 async function bootstrapFirstSuperAdmin(): Promise<StaffIdentityMigrationResult["bootstrapped"]> {
   const email = normaliseEmail(process.env.STAFF_BOOTSTRAP_EMAIL);
   if (!email) return "not_configured";

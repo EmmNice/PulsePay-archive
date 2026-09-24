@@ -1,29 +1,3 @@
-/**
- * Create the QR acceptance tables.
- *
- * WHY THIS IS A MIGRATION AND NOT JUST A MODEL
- * ─────────────────────────────────────────────────────────────────────────────
- * Deploys do not run `drizzle-kit push`. A table that exists only in
- * `lib/db/src/schema/schema.ts` does not exist in production, so the first
- * merchant registration would 500 on "relation does not exist" — after 9PSB had
- * already created the merchant on their side. That is the worst ordering
- * available: their records would hold a merchantNo that ours have no row for,
- * and because `qr/merchant` has no "get merchant" counterpart, recovering the
- * identifier would mean asking 9PSB by hand. The DDL has to be ensured at boot.
- *
- * WHAT THE UNIQUE INDEXES ARE DEFENDING
- * ─────────────────────────────────────────────────────────────────────────────
- * `qr_codes.sub_merchant_no` is the key an inbound QR payment is attributed by.
- * If two rows could share one, a scanned or settled code would resolve to two
- * different users and the only safe response would be to refuse — the same dead
- * end as an ambiguous account number on an inbound credit. The uniqueness is
- * what keeps attribution decidable, so it belongs in the database rather than in
- * whichever code path happens to insert.
- *
- * `qr_merchants.user_id` is unique for a related reason: a second registration
- * would split one user's codes across two 9PSB merchant identities with nothing
- * to say which is authoritative.
- */
 import { pool } from "./db.js";
 
 export function qrCommands(): string[] {
@@ -70,10 +44,6 @@ export function qrCommands(): string[] {
     );
     `,
 
-    /*
-     * The attribution key. See the header note — this is the index that makes
-     * "who owns this scanned code?" answerable with one row instead of two.
-     */
     `CREATE UNIQUE INDEX IF NOT EXISTS qr_codes_sub_merchant_no_idx ON qr_codes (sub_merchant_no);`,
     `CREATE INDEX IF NOT EXISTS qr_codes_user_idx ON qr_codes (user_id);`,
     `CREATE INDEX IF NOT EXISTS qr_codes_merchant_no_idx ON qr_codes (merchant_no);`,

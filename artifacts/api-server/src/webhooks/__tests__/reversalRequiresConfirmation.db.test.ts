@@ -1,39 +1,3 @@
-/**
- * A reversal notification is not permission to return money. A TSQ is.
- * ─────────────────────────────────────────────────────────────────────────────
- * ## What was wrong
- *
- * `PsbInboundWebhook.confirm()` answered every reversal with a bare
- * `{ confirmed: true, message: "reversal recorded for refund approval" }`, and the
- * handler did not even call it — the reversal branch went straight to
- * `applyPayoutReversal`. So the complete chain of custody for returning a customer's
- * money was:
- *
- *   1. an inbound HTTP request
- *   2. carrying the correct Basic Auth password
- *   3. naming a payout reference
- *
- * No signature, no timestamp, no nonce, and no question put to 9PSB. Anyone holding
- * that one static shared credential could name a payout that had ALREADY been
- * delivered to its beneficiary and have its value credited back to the sender's
- * wallet. The money leaves to the beneficiary and comes back to the customer: a double
- * spend, initiated by a single HTTP call.
- *
- * ## The rule now enforced
- *
- * `DisbursementResult` already stated it: "Only FAILED authorises a reversal; only
- * SUCCESS authorises completion." A §8 TSQ is run, and:
- *
- *   FAILED             → apply the reversal
- *   SUCCESS            → REFUSE, loudly. The callback contradicts the provider.
- *   PENDING/PROCESSING → throw. Indeterminate is not "no": released and replayable.
- *
- * ## And the reference
- *
- * The fallback idempotency key was `rvsl:${Date.now()}` — unique per DELIVERY, which is
- * the exact inverse of what an idempotency key is for. Now a digest of the payload's
- * identifying fields, so 9PSB's ten retries collapse to one event.
- */
 import { describe, it, expect, beforeAll, beforeEach, afterAll, vi } from "vitest";
 import { PGlite } from "@electric-sql/pglite";
 import { drizzle } from "drizzle-orm/pglite";
@@ -62,11 +26,6 @@ vi.mock("../../notifications", () => ({
 }));
 vi.mock("../../notifications/notifyUser", () => ({ notifyUser: async () => undefined }));
 
-/**
- * The TSQ. This is the authority the whole file is about, so it is the one thing
- * stubbed — everything else runs for real, including `autoReverseFailedTransfer` and the
- * ledger writes it makes.
- */
 const getDisbursementStatus = vi.fn();
 vi.mock("../../psb-transfers", () => ({
   getDisbursementStatus,
@@ -82,7 +41,6 @@ const provider = new PsbInboundWebhook();
 const USER = "u-ada";
 const PAYOUT_REF = "DCB063302906562011000";
 
-/** 9PSB's documented LONG-shape reversal body. */
 const reversalPayload = (over: Record<string, unknown> = {}) => ({
   transaction: { externalreference: PAYOUT_REF },
   narration: `RVSL-Trf virtual test/${PAYOUT_REF}`,
@@ -233,7 +191,6 @@ afterAll(async () => {
   await client.close();
 });
 
-/** A pending outbound payout of ₦5,000 + ₦50 fee, as the reversal will name. */
 async function seedPendingPayout() {
   await client.exec(`
     INSERT INTO bank_transfers
@@ -276,7 +233,6 @@ describe("a TSQ-confirmed failure is returned", () => {
     expect(getDisbursementStatus).toHaveBeenCalledWith(PAYOUT_REF);
     const t = await transferRow(1);
     expect(t.status).toBe("failed");
-    // The customer gets principal + fee back.
     expect(await balanceOf(USER)).toBe("6050.00");
   });
 
@@ -313,18 +269,11 @@ describe("a reversal the provider contradicts is REFUSED", () => {
     await handleInboundWebhook(provider, req, res);
     await settle();
 
-    // No money moved, and the transfer was not walked backwards.
     expect(await balanceOf(USER)).toBe("1000.00");
     expect((await transferRow(1)).status).toBe("pending");
   });
 
   it("pages ONCE across the provider's ten retries, not ten times", async () => {
-    /*
-     * The refusal path releases the idempotency ref by design, so 9PSB redeliver the same
-     * notification and the queue row is independently replayable — previously raising a
-     * fresh CRITICAL email each pass. This is the alert that may mean somebody is using our
-     * webhook credential to pull money out; twenty copies is how it gets filtered away.
-     */
     await seedPendingPayout();
     getDisbursementStatus.mockResolvedValue({
       status: "SUCCESS",
@@ -340,7 +289,6 @@ describe("a reversal the provider contradicts is REFUSED", () => {
     }
 
     expect(await events("transfer_reversal_unconfirmed")).toHaveLength(1);
-    // And still no money moved, on any of the five.
     expect(await balanceOf(USER)).toBe("1000.00");
   });
 
@@ -366,7 +314,6 @@ describe("a reversal the provider contradicts is REFUSED", () => {
 
   it("refuses a reversal that names no reference at all", async () => {
     await seedPendingPayout();
-    // No externalreference, no "/" in the narration, no orderref.
     const { req, res } = reqRes(
       reversalPayload({ transaction: {}, narration: "RVSL no reference here" }),
     );
@@ -374,7 +321,6 @@ describe("a reversal the provider contradicts is REFUSED", () => {
     await settle();
 
     expect(await balanceOf(USER)).toBe("1000.00");
-    // Never asked the provider, because there was nothing to ask about.
     expect(getDisbursementStatus).not.toHaveBeenCalled();
     expect(await events("transfer_reversal_unconfirmed")).toHaveLength(1);
   });
@@ -416,7 +362,6 @@ describe("an indeterminate TSQ decides nothing", () => {
     expect(released).toHaveLength(1);
     expect(released[0]!.status).toBe("failed");
 
-    // 9PSB retries; by now their TSQ has caught up and reports the failure.
     getDisbursementStatus.mockResolvedValue({
       status: "FAILED",
       transactionReference: PAYOUT_REF,
@@ -445,7 +390,6 @@ describe("an indeterminate TSQ decides nothing", () => {
 
 describe("a confirmed reversal we cannot attribute leaves an exception", () => {
   it("records a critical unmatched-reversal event and credits nobody", async () => {
-    // No bank_transfers row seeded — the payout is not ours.
     getDisbursementStatus.mockResolvedValue({
       status: "FAILED",
       transactionReference: PAYOUT_REF,

@@ -1,37 +1,5 @@
-/**
- * Email templates, and the send function every feature calls.
- *
- * ── TRANSPORT MOVED OUT ──────────────────────────────────────────────────────
- *
- * This file used to BE the Resend integration: it held the API key, the
- * api.resend.com URL and the vendor's field names. It now holds only PulsePay's
- * own content, and re-exports the transport from `email/`, which routes through
- * whichever provider `EMAIL_PROVIDER` names.
- *
- * The re-export is not laziness — it is what keeps the change safe. Around thirty
- * call sites import `sendEmail` from here, several inside database transactions.
- * Preserving the import path and the never-throw contract means none of them had
- * to be touched, so none of them could be broken.
- *
- * New code should import from `./email/send` directly. Nothing here is
- * provider-specific any more.
- */
-
-/*
- * The masking helper, imported rather than reimplemented.
- *
- * It already existed in `piiMask.ts` and these templates were not using it — two of them printed a
- * recipient's full NUBAN into an email body. One definition means the last-four rule is the same
- * here as it is in the admin console.
- */
 import { maskAccountNumber } from "./piiMask.js";
 import { isNotABankName } from "./transfers/bankName.js";
-/*
- * The design system. Templates in this file compose these rather than opening tables and choosing
- * paddings — see the docblock at the top of `email/components.ts` for the four defects that motivated
- * it (nothing responsive, `inline-flex` in nine templates, no button primitive, eleven ad-hoc panel
- * palettes for four semantic states).
- */
 import { EMAIL_BRAND as EMAIL_BRAND_TOKENS, type ToneName } from "./email/theme.js";
 import {
   amountPanel,
@@ -64,185 +32,23 @@ export {
 } from "./email/send";
 export type { OutboundEmail, SendResult } from "./email/types";
 
-/*
- * `emailConfigured` (a module-load boolean constant) is deliberately GONE.
- *
- * It captured `!!RESEND_API_KEY` at import time, so it reported the environment as
- * it was at boot and no test could exercise the unconfigured path without
- * reimporting the module. Its two readers now call `emailDeliverable()`, which
- * asks the active provider.
- */
-
-// ─── Brand ────────────────────────────────────────────────────────────────────
-/**
- * PulsePay brand colours for email.
- *
- * Email HTML cannot use CSS custom properties — Outlook and Gmail both strip or
- * ignore them, and there is no stylesheet to resolve them against anyway — so
- * these are literal hexes by necessity. They are collected here rather than
- * inlined so that "retheme the brand" is one edit instead of a search for every
- * occurrence: this file previously carried the old blue `#0052FF` in fourteen
- * separate places, and every transactional email PulsePay sent was still on an
- * identity the product had abandoned.
- *
- * MUST stay in step with `--primary` and friends in
- * artifacts/pulsepay-web/src/index.css. If the brand moves, move it there first.
- */
-/*
- * Exported, because keeping it private is what let the brand drift.
- *
- * The comment above records that the old blue `#0052FF` was cleaned out of fourteen places
- * — and indigo `#4F46E5` then survived in six more, including four inside THIS file and the
- * device-verification OTP email in device-auth.ts, which is customer-facing and rendered a
- * purple masthead with a different wordmark. A module that cannot import the palette writes
- * its own hexes, and the next retheme misses it exactly as this one did.
- */
-/*
- * ── THE PALETTE NOW LIVES IN `email/theme.ts`, AND IS RE-EXPORTED HERE ─────────
- *
- * Re-exported rather than moved outright, because `EMAIL_BRAND` is imported from `./email` by
- * `device-auth.ts`, `support/notify.ts`, `routes.ts` and `brand-consistency.test.ts` — and that test
- * exists precisely because a module which cannot import the palette writes its own hexes instead.
- * Breaking those four imports to tidy a file would recreate the drift the palette was centralised
- * to stop.
- *
- * `theme.ts` now also holds the type scale, the spacing steps, the four semantic tones and the
- * layout widths — the values that were literals repeated across 46 templates, and the actual reason
- * eleven emails looked like eleven products. A colour is easy to centralise because it has an
- * obvious name; a padding is not, so nobody did.
- */
 export { EMAIL_BRAND } from "./email/theme.js";
 
-/** Local alias, so the ~80 existing `BRAND.x` references are untouched. */
 const BRAND = EMAIL_BRAND_TOKENS;
 
-/*
- * `BRAND_MARK_URL` IS GONE.
- *
- * It pointed at a hosted PNG for a masthead that was reverted to live type two changes ago — see
- * the note on the lock-up in `components.ts` for why an `<img>` was the wrong trade for
- * transactional mail. Nothing has referenced it since; the only mention left in the repository was a
- * test asserting a body does NOT contain it. A dead constant naming a remote image asset, sitting in
- * the template layer, is an invitation to reintroduce exactly the dependency that was removed.
- */
-
-/*
- * ── `emailLockup` AND `preheaderBlock` MOVED TO `email/components.ts` ──────────
- *
- * Both were only ever called by the shell, and the shell is now `components.shell`. Left here they
- * would be two dead private functions emitting a masthead and a preheader that nothing renders —
- * which is exactly how a second, divergent masthead gets introduced by someone who finds the local
- * one first.
- *
- * The reasoning they carried is preserved at the new definitions, because it is the kind that gets
- * re-litigated: the wordmark is set in TYPE rather than shipped as an `<img>` (Gmail and Outlook
- * block remote images for a first-time sender, so a logo image is precisely what a new customer does
- * NOT see, and a security email must survive images-off), and `bgcolor` is duplicated as an
- * attribute because Outlook renders through Word and drops `background` from a cell's style.
- */
-
-/**
- * The message shell — now `components.shell`, which is RESPONSIVE.
- * ─────────────────────────────────────────────────────────────────────────────
- * ## What this replaced, and why it was the biggest defect in the layer
- *
- * The body of this function used to be the whole shell, and it opened with
- * `<table width="540">`. There were no media queries anywhere in the email layer — `grep "@media"`
- * over this file returned nothing — while a `viewport` meta tag sat in the head with nothing
- * responsive to act on.
- *
- * A fixed 540px table in a 360px viewport does not reflow. The client either scales the entire
- * message down, which renders 14px body copy at around 9px, or lets it scroll sideways. That was
- * every PulsePay email, on every phone, and phones are where most of them are read.
- *
- * `shell()` is fluid — `width="100%"` with `max-width:600px` — with an Outlook conditional supplying
- * the fixed table that Outlook needs because it does not support `max-width`, and a media query that
- * narrows the gutters and steps the type down below 620px.
- *
- * ## Kept as a wrapper rather than replaced at 44 call sites
- *
- * Deliberate. Every template already calls `emailWrapper(content, preheader)` and passes `<tr>` rows,
- * which is exactly `shell()`'s contract — so one edit here makes all 44 of them responsive at once,
- * with no change to any template and nothing for a reviewer to check per template. Rewriting 44 call
- * sites to say `shell` instead would be a large diff that changes no behaviour.
- *
- * `unsubscribeMailto` is threaded through for the broadcast templates, which are the only mail
- * allowed to carry an unsubscribe control.
- */
 function emailWrapper(content: string, preheader?: string, unsubscribeMailto?: string): string {
   return shell(content, { preheader, unsubscribeMailto });
 }
 
-/**
- * The headline amount panel.
- *
- * `solid` MUST be a plain colour, and a gradient goes in `gradient`. That separation is
- * not stylistic: the text on this panel is `#ffffff`, and Outlook renders HTML through
- * Word, which does not support `linear-gradient` at all. A single `background:
- * linear-gradient(...)` therefore resolves to no background — white text on the white
- * card, and the amount, the single most important thing in a transaction email,
- * disappears completely.
- *
- * Three templates (debit, credit and large-transaction alerts) were passing a gradient
- * as `color` into `background:` and would have done exactly that. `emailWrapper`'s
- * masthead already had this right — solid first, `background-image` second — and this
- * now matches it.
- */
 function amountBadge(label: string, amount: string, _solid?: string, _gradient?: string): string {
   return amountPanel(label, amount);
 }
 
-/**
- * One row of a details table. Label left, value right, hairline under.
- *
- * `mono` sets the value in a monospace face, for the strings a customer reads out or types back: a
- * reference, an account number, a token. Proportional digits make 1 and 7, and 0 and O, close
- * enough to misread down a phone line, and a reference read back wrongly is a support call that
- * goes nowhere.
- */
 function detailRow(label: string, value: string, mono = false): string {
-  /*
-   * `html: true` because ~30 existing call sites pass MARKUP as the value — a `statusPill(...)`, a
-   * `mailto:` anchor, a `<strong>`. Escaping it here would print the tags. The component escapes by
-   * default and this delegate opts out explicitly, which is the right way round: a new caller of
-   * `infoRow` is safe unless it says otherwise.
-   *
-   * ## `rawLabel`, and the bug that made it necessary
-   *
-   * The first version of this delegate let the component escape the LABEL while opting the value out.
-   * That double-escaped the labels that are already HTML: `detailRow("Date &amp; time", …)` became
-   * `Date &amp;amp; time`, so every receipt in production would have shown the customer the literal
-   * text "Date &amp; time". Caught by reading the rendered plain-text output, not by any assertion —
-   * which is the argument for rendering and looking.
-   *
-   * On a phone the two cells now stack into two lines (`.pp-rowlabel` / `.pp-rowvalue` in the media
-   * query) instead of squeezing a label and a right-aligned value into 360px, which is what made
-   * long references and bank names wrap mid-string.
-   */
   return infoRow(label, value, { mono, html: true, rawLabel: true });
 }
 
-
-/**
- * A small status pill: the one place a semantic colour is allowed.
- *
- * Green for money in, ink for money out, amber for pending, red for failed — as a 1px-bordered
- * tint, never a full-bleed slab. The distinction matters: a coloured PILL labels a fact, while a
- * coloured PANEL sets the mood of the whole message, and the panels were why fourteen different
- * emails looked like fourteen different products.
- */
 type PillTone = "credit" | "debit" | "pending" | "failed";
-/**
- * The receipt vocabulary mapped onto the shared tones.
- *
- * The four tone triples used to live in a private map inside this function, which is why a "failed"
- * PILL and a "failed" PANEL were different reds — the panels were hand-written per template. The
- * colours now come from `TONE` in `theme.ts` and are shared with `notice()`, so the two agree by
- * construction.
- *
- * The receipt-facing names are kept because they describe the LEDGER (money in, money out) rather
- * than a sentiment, and that distinction is the reason a successful debit is deliberately not red.
- */
 const PILL_TONES: Record<PillTone, ToneName> = {
   credit: "positive",
   debit: "neutral",
@@ -253,77 +59,16 @@ function statusPill(label: string, tone: PillTone): string {
   return pill(label, PILL_TONES[tone]);
 }
 
-/**
- * The reference a customer quotes back to support.
- * ─────────────────────────────────────────────────────────────────────────────
- * ## Why receipts needed one
- *
- * Almost none of these emails carried a reference. A customer ringing about "the transfer I sent on
- * Saturday" and an agent searching for it are doing two different jobs, and the only thing that
- * closes the gap is one short string on both sides.
- *
- * ## It is a FORMAT, not a new identifier
- *
- * The real reference wins whenever there is one — the wallet transaction reference, or the
- * provider's own — because that is the string already in the ledger, in the provider's logs and on
- * every reconciliation report. Minting a prettier parallel identifier would give support something
- * a customer can read out and nothing can be looked up by, which is worse than no reference at all.
- *
- * The `TXN-YYYYMMDD-NNNN` form is the FALLBACK for a row with no provider reference: internal
- * wallet-to-wallet transfers, fee lines, adjustments. It is derived from the transaction's own id,
- * so it is deterministic — the same transaction always produces the same reference, on the email,
- * in the app and on the receipt — and the id is recoverable from it, so support can find the row.
- * A random suffix would satisfy the format and be useless.
- */
-/*
- * Moved to `transactions/customerReference.ts` and re-exported here.
- *
- * The docblock above claims this reference is the same "on the email, in the app and on the
- * receipt". The app could not produce it while it lived in this module: `email.ts` reaches the
- * database layer, so nothing in the API layer could import it and no unit test could either —
- * the same reason `cards/issuerLedgerMatch.ts` and `inbound/psbLedgerEntry.ts` were extracted.
- * It is now shared with the transaction API, which is what makes the claim true.
- */
 export { customerReference } from "./transactions/customerReference.js";
-// Imported as well as re-exported: the three receipt builders below call it, and a bare
-// `export ... from` creates no local binding.
 import { customerReference } from "./transactions/customerReference.js";
 
-/**
- * The details every receipt shows, in one place.
- * ─────────────────────────────────────────────────────────────────────────────
- * Debits, credits and bill purchases were three unrelated tables. They listed different fields in
- * different orders, two printed a full account number, none carried a reference, and none offered
- * the receipt itself. A customer comparing a transfer receipt against a bill receipt could not tell
- * they came from the same company.
- *
- * This is the one shape. Rows a given receipt has no value for are dropped rather than shown empty,
- * so the order stays stable without every receipt having to carry every field.
- *
- * ## The account number is masked, always
- *
- * `maskAccountNumber` from piiMask.ts, which existed and was not being used here: two templates
- * printed the recipient's full NUBAN. An email sits in a mailbox for years, gets forwarded, and is
- * read on a screen in a public place — a full account number in one is a disclosure with no expiry.
- * The last four are what a customer needs to recognise which account they paid.
- */
 function receiptDetails(opts: {
   reference: string;
   when: string;
-  /** Beneficiary's full name, as the receiving institution holds it. */
   recipientName?: string | null;
-  /**
-   * "Recipient" for money out, "From" for money in.
-   *
-   * The row is the same row — the counterparty — and one neutral name would read wrongly in one
-   * direction. A credit receipt saying "Recipient: Ada" tells the customer they paid Ada when Ada
-   * paid them.
-   */
   recipientLabel?: string;
   recipientBank?: string | null;
-  /** Raw. Masked here, so no caller can forget to. */
   recipientAccountNumber?: string | null;
-  /** e.g. "Airtime — MTN", "Electricity — Ikeja Disco". */
   item?: string | null;
   note?: string | null;
   fee?: string | null;
@@ -332,36 +77,7 @@ function receiptDetails(opts: {
   balance?: string | null;
 }): string {
   const masked = maskAccountNumber(opts.recipientAccountNumber ?? null);
-  /*
-   * ── A RECEIPT WILL NOT PRINT AN ACCOUNT NUMBER AS A BANK ──────────────────────
-   *
-   * Every transfer made from the mobile app recorded the recipient's bank as their ACCOUNT NUMBER
-   * — see `transfers/bankName.ts`. This template rendered it faithfully, so the receipt read
-   *
-   *     Recipient bank    1100011303
-   *     Account number    ••••••1303
-   *
-   * which is how it was reported: the full NUBAN disclosed one row above the masking added to stop
-   * exactly that.
-   *
-   * The route no longer produces it. This guard is for the rows already written, which are settled
-   * records on financial rows and are not being rewritten to flatter today's code. Nothing obliges
-   * a receipt to keep printing a bad value, and the row is already optional here — so a bank name
-   * that contains no letters is dropped rather than shown. No bank row is honest; a wrong one is
-   * not, and this one leaked a number the next line is at pains to hide.
-   */
   const recipientBank = isNotABankName(opts.recipientBank) ? null : opts.recipientBank!;
-  /*
-   * ── THE ORDER IS THE POINT ────────────────────────────────────────────────────
-   *
-   * Reference used to be FIRST. It is a 36-character UUID that wraps onto three lines on
-   * a phone, so every receipt opened with a wall of hex above the facts the customer
-   * actually wanted — who, when, did it work. It is a lookup key: needed, and needed
-   * last.
-   *
-   * The order now reads the way somebody checks a receipt: WHO, then WHEN, then WHAT IT
-   * WAS FOR, then WHETHER IT WORKED, then the reference to quote if it did not.
-   */
   return `<table width="100%" cellpadding="0" cellspacing="0" border="0" role="presentation">${
     opts.recipientName ? detailRow(opts.recipientLabel ?? "Recipient", escapeHtml(opts.recipientName)) : ""
   }
@@ -374,92 +90,15 @@ function receiptDetails(opts: {
     ${detailRow("Status", statusPill(opts.status.label, opts.status.tone))}
     ${detailRow("Reference", escapeHtml(opts.reference), true)}
   </table>`;
-  /*
-   * ── AND THE WALLET BALANCE IS GONE ────────────────────────────────────────────
-   *
-   * `balance` and `balanceLabel` are still accepted so no caller breaks, and deliberately
-   * no longer rendered.
-   *
-   * Same reason it came off the in-app receipt and the exported PDF: a receipt is made to
-   * be forwarded. Emailing one to prove a ₦500 transfer was also telling the recipient
-   * what the sender had left in their wallet — and an email is the copy most likely to be
-   * forwarded, screenshotted or left open on a shared screen. The balance belongs in the
-   * app, behind authentication.
-   */
 }
 
-/**
- * Where a customer goes to get the receipt itself.
- *
- * A deep link into the transaction, NOT a document URL. The receipt names a beneficiary and an
- * account, so a link that renders it without a session is a standing disclosure sitting in an inbox
- * — the same reasoning that makes admin document links 60-second tokens. Behind the app's own
- * authentication it costs the customer one tap and discloses nothing.
- *
- * `https://` and not the custom scheme: the app claims these paths as App Links and Universal
- * Links, so this opens the app when it is installed and the web app when it is not. A
- * `pulsepay://` URL in an email body is a dead link on every desktop client.
- */
-/*
- * ── THE BUTTON SAYS WHAT IT DOES NOW ──────────────────────────────────────────────
- *
- * It read "Download PDF receipt" and it does not download a PDF. It opens
- * `/transaction/:id` behind authentication, where the customer taps "View full receipt"
- * and shares or downloads from there. So the button promised a file and delivered a sign-in
- * screen — which is the kind of small dishonesty that teaches customers to distrust the
- * rest of the message.
- *
- * The label is now "View receipt in PulsePay", which is exactly what happens.
- *
- * The LINK is deliberately unchanged, and this is the part worth defending. A receipt names
- * a beneficiary, an account number and an amount; a URL that renders it without a session
- * is a standing disclosure sitting in an inbox forever, and inboxes get forwarded, synced to
- * laptops and left open. The same reasoning governs the admin document tokens elsewhere in
- * this codebase, which last sixty seconds.
- *
- * If a real attachment is wanted later, the honest way is to attach the PDF to the email
- * itself — the customer's own verified address, no URL to leak — not to publish a link.
- */
-
-/**
- * Naira, for display.
- *
- * Exported so the subscription pre-debit sweep can use it for the PUSH body as well as the email.
- * The alternative was a fourth private copy of this one-liner — `routes.ts` already has its own
- * `formatAmount` doing the same job — and two formatters drifting would mean the email and the
- * push quoted the same figure differently, which is exactly the kind of detail that makes a
- * customer distrust both.
- */
 export function formatNaira(amount: number | string): string {
   return `₦${parseFloat(String(amount)).toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 }
 
-/**
- * A timestamp for a receipt row.
- *
- * Takes an optional instant, defaulting to now. It used to take none at all, which was fine while
- * every caller was describing something that had just happened — but a FORWARD-looking email (a
- * subscription renewing tomorrow) needs to state that date, and with no parameter the only options
- * were to format it inline at the call site or to print today's date under the label "Renews".
- */
 function formatDate(at: Date = new Date()): string {
   return at.toLocaleString("en-NG", { dateStyle: "medium", timeStyle: "short" });
 }
-
-/*
- * ── `actionButton` AND `receiptLink` WERE DELETED ──────────────────────────────────
- *
- * Both existed only to put a button in an email that navigated into the product, and on
- * instruction transactional mail no longer does that. Removed rather than left unused: a
- * helper called `actionButton` sitting in this file is an invitation for the next person to
- * add exactly the thing that was just taken out.
- *
- * The two links that remain are the two that ARE the function of their message — the
- * password-reset link and the admin invitation — plus `mailto:` addresses, which open a
- * mail client rather than a browser. `emailLinkPolicy.test.ts` states the rule.
- */
-
-// ─── Email Templates ──────────────────────────────────────────────────────────
 
 export function guestTicketAlertEmailHtml(opts: {
   fromEmail: string;
@@ -510,14 +149,6 @@ export function guestTicketAlertEmailHtml(opts: {
 }
 
 export function otpEmailHtml(firstName: string, code: string): string {
-  /*
-   * The code panel is now the shared `codePanel`, and the change is not cosmetic.
-   *
-   * This template set the digits in `font-family:monospace` — a bare keyword, which resolves to
-   * Courier and looked unrelated to every other PulsePay message — inside a `2px dashed` border that
-   * appeared nowhere else in the system. It is the one email whose entire job is to be read off one
-   * screen and typed into another, so legibility of the digits is the whole design.
-   */
   return emailWrapper(
     section(
       headline("Verify your email address") +
@@ -533,14 +164,6 @@ export function otpEmailHtml(firstName: string, code: string): string {
   );
 }
 
-/**
- * The code that lets a customer add their card to Apple Pay or Google Pay.
- *
- * Same code panel as the sign-in OTP, because the job is identical — read off one screen, typed
- * into another. Names Apple Pay / Google Pay (the customer's destination wallet) and nothing about
- * how the code reached us: this is a white-label product and the issuer is never named to a
- * customer. The code is delivered here and by SMS and is never stored on our side.
- */
 export function cardWalletActivationEmailHtml(firstName: string, code: string): string {
   return emailWrapper(
     section(
@@ -561,45 +184,9 @@ export function cardWalletActivationEmailHtml(firstName: string, code: string): 
   );
 }
 
-/**
- * Subject for the welcome email, exported so the sender does not carry its own copy.
- *
- * The body and the subject describe the same event and are changed together; keeping
- * the string here means a reworded welcome cannot end up under a stale subject line.
- */
 export const WELCOME_EMAIL_SUBJECT = "Welcome to PulsePay";
 
 export function welcomeEmailHtml(firstName: string): string {
-  /*
-   * ── THE FIRST MESSAGE A CUSTOMER EVER GETS FROM PULSEPAY ────────────────────
-   *
-   * Given its own attention because it sets the expectation every later email is read against, and
-   * because the previous version read like a product tour: four features in a bordered list, each
-   * with a benefit strapline, and an amber panel at the bottom. That is a SaaS onboarding email. A
-   * bank's first message says who it is, what has happened, and what the customer should do next —
-   * once.
-   *
-   * ## What changed, and why
-   *
-   *   • ONE next step, not four. The account exists; the thing standing between the customer and
-   *     using it is BVN verification, and everything else waits on that. Listing airtime discounts
-   *     beside it competes with the only instruction that matters.
-   *   • The feature list is gone. It was already carrying a scar — a comment records that its emoji
-   *     were blanked to `""` but the 40px icon column stayed, so every row sat indented past an
-   *     empty cell. Removed rather than realigned.
-   *   • `#f3f4f6` hairlines and `#FFFBEB` amber replaced by the shared tokens, so this email is the
-   *     same warm grey and the same single amber as every other.
-   *   • The name is ESCAPED. It was interpolated raw — the very first email PulsePay sends was the
-   *     one that would render a name containing `<` as markup.
-   *
-   * ## There is deliberately NO button
-   *
-   * The design brief asks for a prominent CTA "where required", and this is a case where the honest
-   * answer is that none is possible: `emailLinkPolicy` permits no link into the product, for the
-   * anti-phishing reason recorded there, and a welcome email is exactly the message a phishing kit
-   * imitates. So the next step is STATED rather than linked. That is a real constraint, not an
-   * omission, and it is the right trade for a first message from a financial institution.
-   */
   return emailWrapper(
     section(
       headline(`Welcome to PulsePay, ${firstName}`) +
@@ -624,18 +211,6 @@ export function welcomeEmailHtml(firstName: string): string {
 }
 
 export function passwordResetEmailHtml(firstName: string, resetLink: string): string {
-  /*
-   * The one button in the transactional set, and it now carries `bgcolor`.
-   *
-   * The hand-written anchor this replaces set `background:` in a style attribute only. Outlook renders
-   * through Word, which drops `background` from a table cell — so in Outlook this was white text on
-   * white, i.e. an invisible button, on the single email that exists to have its button pressed. The
-   * masthead had always duplicated the colour as a `bgcolor` ATTRIBUTE for exactly this reason; the
-   * buttons never did.
-   *
-   * The `→` glyph is gone with it. It was one of three different button treatments and the only one
-   * with a trailing arrow — and an arrow inside a label is a decoration a screen reader reads aloud.
-   */
   return emailWrapper(
     section(
       headline("Reset your password") +
@@ -653,73 +228,26 @@ export function passwordResetEmailHtml(firstName: string, resetLink: string): st
   );
 }
 
-/**
- * A paid bill: airtime, data, electricity, cable, card funding.
- *
- * ## `icon` was removed, not emptied
- *
- * The heading used to be `${icon} ${type} Payment Successful`, and every caller passed an
- * emoji — "⚡" for airtime, "📶" for data, "💡" for electricity, "📺" for cable, "💳" for
- * card funding. That is why the emoji sweep over these templates missed them: they were
- * never in this file. They were arguments, six of them, in `routes.ts`.
- *
- * The parameter is gone rather than defaulted to an empty string, so the template no
- * longer HAS a way to accept a glyph. A default would have left six call sites still
- * passing one and a seventh free to start.
- */
 export function billPaidEmailHtml(opts: {
   firstName: string;
   type: string;
   amount: number;
   description: string;
   newBalance: number;
-  /**
-   * The prepaid electricity token, when the provider returned one.
-   *
-   * Its own parameter, and rendered as its own block, because it used to be concatenated onto the
-   * end of the description: "Electricity Bill (IKEJA) for Meter: 1111111111111. Token:
-   * 26362054405982757802". That is the one string on the receipt the customer has to read digit by
-   * digit and type into a meter, and it was buried at the end of a sentence, in the same weight as
-   * the prose, wrapped across lines. The meter number and the token also ran together, so it was
-   * not obvious where one ended and the other began.
-   */
   token?: string | null;
 }): string {
   const { firstName, type, amount, description, newBalance } = opts;
-  /*
-   * Parsed rather than printed. The provider sends a labelled, pipe-joined string carrying a token
-   * and sometimes a bonus token — and sometimes a placeholder of all zeros. See electricityToken.ts.
-   */
   const tokenParts = parseMeterToken(opts.token);
   return emailWrapper(`
   <tr><td class="pp-gutter" style="padding:40px 40px 32px;">
     <p style="margin:0 0 4px;font-size:15px;color:#6b7280;">Hi ${firstName},</p>
-    <h1 style="margin:0 0 24px;font-size:22px;font-weight:700;color:${BRAND.ink};">${type} Payment Successful</h1>${/* Brand-coloured, unlike its neighbours: a successful bill payment has no
-          money-in/money-out polarity to signal, so this badge is PulsePay's own
-          accent rather than a semantic red or green. The red/green/purple badges
-          on the surrounding templates ARE semantic and are deliberately left. */
+    <h1 style="margin:0 0 24px;font-size:22px;font-weight:700;color:${BRAND.ink};">${type} Payment Successful</h1>${
       amountBadge("Amount Paid", formatNaira(amount), BRAND.coral)}${
-      /*
-       * The token, before the detail table rather than inside it.
-       *
-       * It is not a detail — it is the thing the customer opened this email to get, and the only
-       * part of it they have to transcribe by hand. Monospace so 0 and O, 1 and l are separable,
-       * and `word-break` so a twenty-digit token wraps predictably instead of overflowing a phone
-       * screen. Left exactly as the provider issued it: not grouped, not spaced, not truncated,
-       * because a meter keypad takes the digits and nothing else, and the app shows the same
-       * unbroken string.
-       */
       tokenParts.token
         ? `
     <div style="background:#FFF7ED;border:1px solid #FED7AA;border-radius:12px;padding:16px 20px;margin:0 0 20px;">
       <p style="margin:0 0 6px;font-size:12px;font-weight:700;letter-spacing:0.06em;text-transform:uppercase;color:#9A3412;">Your meter token</p>
       <p style="margin:0;font-family:'SFMono-Regular',Consolas,'Liberation Mono',Menlo,monospace;font-size:20px;font-weight:700;color:${BRAND.ink};word-break:break-all;line-height:1.4;">${tokenParts.token}</p>${
-            /*
-             * A bonus token gets its own labelled line rather than riding on the end of the first
-             * behind a pipe. It used to read "Token : … | BONUS : …" INSIDE a block already headed
-             * "Your meter token", so the label was duplicated, the pipe looked like noise, and a
-             * second number appeared that nothing explained.
-             */
             tokenParts.bonus
               ? `
       <p style="margin:12px 0 0;font-size:12px;font-weight:700;letter-spacing:0.06em;text-transform:uppercase;color:#9A3412;">Bonus token</p>
@@ -729,12 +257,7 @@ export function billPaidEmailHtml(opts: {
       <p style="margin:8px 0 0;font-size:12px;color:#9A3412;">Type ${tokenParts.bonus ? "these into your meter" : "this into your meter"} to load the units.</p>
     </div>`
         : tokenParts.placeholder
-          ? /*
-             * The provider answered with a placeholder — all zeros. Saying so is the only honest
-             * option: printing it would give the customer a number that fails at the meter with no
-             * explanation, and printing nothing at all would leave them wondering whether a token
-             * was ever coming.
-             */
+          ?
             `
     <div style="background:#FFF7ED;border:1px solid #FED7AA;border-radius:12px;padding:16px 20px;margin:0 0 20px;">
       <p style="margin:0 0 6px;font-size:12px;font-weight:700;letter-spacing:0.06em;text-transform:uppercase;color:#9A3412;">Your meter token</p>
@@ -752,29 +275,6 @@ export function billPaidEmailHtml(opts: {
   </td></tr>`);
 }
 
-/**
- * "Your subscription renews tomorrow and you are short."
- *
- * ## Why an email as well as a push
- *
- * This is the one subscription message that asks the customer to DO something before a deadline.
- * A push is an interruption that is easy to swipe away and impossible to find again; the email
- * survives in an inbox they can return to, and it is where the exact figures belong.
- *
- * ## Why it states the shortfall, not just the amount due
- *
- * "You are ₦1,500 short" is actionable. "Your ₦5,000 subscription is due" leaves the customer to
- * find their balance and do the subtraction, which is the step at which they give up. The
- * shortfall is computed by the sweep against the balance observed at that moment, so it can be
- * stale by the time it is read — which is why the copy frames it as "top up to at least" rather
- * than quoting it as their current balance.
- *
- * ## Why it names the retry window
- *
- * So the message is a warning rather than a threat. A customer who cannot top up today needs to
- * know the charge will be retried for 48 hours before anything stops, and that nothing is locked
- * or frozen if it fails — that reassurance is the difference between a nudge and a fright.
- */
 export function subscriptionTopUpEmailHtml(opts: {
   firstName: string;
   name: string;
@@ -788,8 +288,7 @@ export function subscriptionTopUpEmailHtml(opts: {
   return emailWrapper(`
   <tr><td class="pp-gutter" style="padding:40px 40px 32px;">
     <p style="margin:0 0 4px;font-size:15px;color:#6b7280;">Hi ${firstName},</p>
-    <h1 style="margin:0 0 24px;font-size:22px;font-weight:700;color:${BRAND.ink};">Top up for ${name}</h1>${/* Amber, not red: nothing has failed yet, and this is entirely avoidable. A red badge
-          for an upcoming charge reads as a decline that already happened. */
+    <h1 style="margin:0 0 24px;font-size:22px;font-weight:700;color:${BRAND.ink};">Top up for ${name}</h1>${
       amountBadge("Top up at least", formatNaira(shortfall), "#d97706")}
     <table width="100%" cellpadding="0" cellspacing="0">${detailRow("Subscription", name)}
       ${detailRow("Amount due", formatNaira(amount))}
@@ -807,20 +306,6 @@ export function subscriptionTopUpEmailHtml(opts: {
   </td></tr>`);
 }
 
-/**
- * "We stopped trying, and nothing is locked."
- *
- * ## Why the reassurance is the point of this email
- *
- * The brief is explicit that a failed subscription must NOT lock or freeze the account, and this
- * template is where that promise is actually kept in front of the customer. A message that says
- * only "payment failed" to somebody who banks on their phone invites the worst assumption — that
- * their account is restricted, that they owe something, that a debt is accruing. None of which is
- * true: one subscription stopped, and the wallet is untouched.
- *
- * So it states what happened, that the account is fine, and exactly how to restart. It asks for
- * nothing and threatens nothing.
- */
 export function subscriptionPausedEmailHtml(opts: {
   firstName: string;
   name: string;
@@ -832,8 +317,7 @@ export function subscriptionPausedEmailHtml(opts: {
   return emailWrapper(`
   <tr><td class="pp-gutter" style="padding:40px 40px 32px;">
     <p style="margin:0 0 4px;font-size:15px;color:#6b7280;">Hi ${firstName},</p>
-    <h1 style="margin:0 0 24px;font-size:22px;font-weight:700;color:${BRAND.ink};">${name} is paused</h1>${/* Muted grey, not red. Nothing has gone wrong with the account — a scheduled payment simply
-          stopped, and a red badge here would read as a decline or a penalty. */
+    <h1 style="margin:0 0 24px;font-size:22px;font-weight:700;color:${BRAND.ink};">${name} is paused</h1>${
       amountBadge("Could not collect", formatNaira(amount), "#6b7280")}
     <table width="100%" cellpadding="0" cellspacing="0">${detailRow("Subscription", name)}
       ${detailRow("Attempts made", String(attempts))}
@@ -851,13 +335,6 @@ export function subscriptionPausedEmailHtml(opts: {
   </td></tr>`);
 }
 
-/**
- * "Your account is now Premium VIP."
- *
- * States the two things that actually changed and nothing else. A customer who applied for a
- * higher ceiling wants the number, not congratulations — and quoting the figures here also
- * means the email is the record they can point at if a payment is later refused.
- */
 export function limitUpgradeApprovedEmailHtml(opts: {
   firstName: string;
   dailyNgn: number;
@@ -882,14 +359,6 @@ export function limitUpgradeApprovedEmailHtml(opts: {
   </td></tr>`);
 }
 
-/**
- * "We could not approve it this time."
- *
- * The reason is quoted verbatim because it is the only actionable part — "your request was
- * declined" with no explanation produces a support ticket and a reapplication that fails for
- * the same reason. It also states plainly that nothing about the existing account changed,
- * because a refusal on a limit request reads to many people as a restriction.
- */
 export function limitUpgradeRejectedEmailHtml(opts: { firstName: string; reason: string }): string {
   const { firstName, reason } = opts;
   return emailWrapper(`
@@ -908,18 +377,6 @@ export function limitUpgradeRejectedEmailHtml(opts: { firstName: string; reason:
   </td></tr>`);
 }
 
-/**
- * ── The three receipt families ───────────────────────────────────────────────
- *
- * Money out, money in, and a bill paid. All three now render the same block in the same order,
- * carry a reference, and offer the receipt — see `receiptDetails`. Before this they were three
- * unrelated tables with different fields, different orders and no reference on any of them.
- *
- * `transactionId` and `reference` are optional on every signature. Not every call site holds a
- * ledger row — several of these fire from a webhook that knows the amount and the counterparty and
- * nothing else — and refusing to send a receipt because the id was not to hand is a worse outcome
- * than a receipt whose reference is derived. `customerReference` handles both.
- */
 export function transferSentEmailHtml(opts: {
   firstName: string;
   amount: number;
@@ -946,11 +403,6 @@ export function transferSentEmailHtml(opts: {
     <p style="margin:16px 0 0;font-size:13px;color:#9ca3af;line-height:1.6;text-align:center;">If you did not authorise this transfer, contact support immediately.
     </p>
   </td></tr>`,
-    /*
-     * Escaped, like the body. The preheader is rendered HTML too — a hidden `<div>` in the same
-     * document — so a counterparty name containing a tag becomes markup there just as it would in
-     * the visible body. Easy to miss precisely because it is invisible.
-     */
     `${formatNaira(amount)} sent to ${escapeHtml(recipientName)}`,
   );
 }
@@ -981,7 +433,6 @@ export function transferReceivedEmailHtml(opts: {
       balance: formatNaira(newBalance),
     })}
   </td></tr>`,
-    // Escaped: the preheader is rendered HTML, just hidden. See transferSentEmailHtml.
     `${formatNaira(amount)} received from ${escapeHtml(senderName)}`,
   );
 }
@@ -1010,8 +461,6 @@ export function bankTransferEmailHtml(opts: {
       when: formatDate(),
       recipientName: accountName,
       recipientBank: bankName,
-      // Passed RAW and masked inside receiptDetails. This template used to print the full NUBAN,
-      // which is a permanent disclosure in a mailbox that gets forwarded and read over shoulders.
       recipientAccountNumber: accountNumber,
       note: narration,
       fee: formatNaira(fee),
@@ -1027,20 +476,11 @@ export function bankTransferEmailHtml(opts: {
     <p style="margin:16px 0 0;font-size:13px;color:#6b7280;line-height:1.6;text-align:center;">Transfers usually arrive within 5&ndash;10 minutes. Contact support if it has not arrived after 24 hours.
     </p>
   </td></tr>`,
-    /*
-     * Escaped: the preheader is rendered HTML, just hidden. See transferSentEmailHtml.
-     *
-     * Guarded the same way as the detail row, and it is the one place a leak would be MOST visible:
-     * the preheader is the grey line the mail client shows next to the subject in the inbox list,
-     * so an account number here is on screen without the email even being opened.
-     */
     isNotABankName(bankName)
       ? `${formatNaira(amount)} sent to ${escapeHtml(accountName)}`
       : `${formatNaira(amount)} sent to ${escapeHtml(accountName)} &middot; ${escapeHtml(bankName)}`,
   );
 }
-
-// ─── KYC Email Templates ──────────────────────────────────────────────────────
 
 export function bvnVerifiedEmailHtml(firstName: string): string {
   return emailWrapper(`
@@ -1129,14 +569,6 @@ export function kycApprovedEmailHtml(firstName: string): string {
   </td></tr>`);
 }
 
-/**
- * A personal-detail change request was approved and applied.
- *
- * `summary` is the field-by-field before and after, built by `summariseChanges`. Stating the
- * old value as well as the new one is the point: this email is the customer's only record
- * that their legal name on a bank account changed, and "your details were updated" tells
- * somebody nothing they could dispute if it were wrong.
- */
 export function profileChangeApprovedEmailHtml(firstName: string, summary: string): string {
   return emailWrapper(`
   <tr><td class="pp-gutter" style="padding:40px 40px 32px;">
@@ -1154,7 +586,6 @@ export function profileChangeApprovedEmailHtml(firstName: string, summary: strin
   </td></tr>`);
 }
 
-/** A personal-detail change request was refused. `reason` is mandatory upstream. */
 export function profileChangeRejectedEmailHtml(
   firstName: string,
   summary: string,
@@ -1194,8 +625,6 @@ export function kycRejectedEmailHtml(firstName: string, reason: string): string 
   </td></tr>`);
 }
 
-// ─── Financial Activity Email Templates ───────────────────────────────────────
-
 export function depositReceivedEmailHtml(opts: {
   firstName: string;
   amount: number;
@@ -1221,13 +650,6 @@ export function depositReceivedEmailHtml(opts: {
   </td></tr>`);
 }
 
-/**
- * A funding receipt, in the currency the card is held in.
- *
- * `currency` is required and is not defaulted. The badge and the balance row both read
- * `$${amount}`, so funding a NAIRA card told the customer it had been loaded with dollars —
- * see `moneyFormat.ts` for why the fix is a required parameter rather than an edited literal.
- */
 export function cardFundedEmailHtml(opts: {
   firstName: string;
   amount: number;
@@ -1253,7 +675,6 @@ export function cardFundedEmailHtml(opts: {
 export function cardSpendEmailHtml(opts: {
   firstName: string;
   amount: number;
-  /** The currency the issuer reported the charge in. Required, and never defaulted. */
   currency: string | null;
   merchant: string;
   cardLast4: string;
@@ -1276,20 +697,6 @@ export function cardSpendEmailHtml(opts: {
     </div>
   </td></tr>`);
 }
-
-// ─── Virtual Dollar Card Lifecycle ────────────────────────────────────────────
-//
-// Nothing in src/cards/** sent an email before these existed. A card was created,
-// failed to be created, or was frozen by our own protection logic, and the only
-// notification was a push — which reaches nobody who has not installed the mobile app,
-// and nobody whose token has been disabled. For a $3 purchase and a card the customer
-// may be relying on for a subscription, that was not enough.
-//
-// The card number is NEVER in an email. Only the last four, and even that is
-// belt-and-braces: full details are revealed in-app behind a PIN step-up
-// (POST /api/cards/:cardId/reveal), and an email is a plaintext copy sitting in an
-// inbox and on a mail server we do not control. Every template here says "in the app"
-// rather than carrying the value.
 
 export function cardCreatedEmailHtml(opts: {
   firstName: string;
@@ -1327,14 +734,6 @@ export function cardCreatedEmailHtml(opts: {
   );
 }
 
-/**
- * The card could not be created, and the money is back.
- *
- * The refund is the headline, not a footnote. A customer who has been debited ₦4,500 for
- * a card that does not exist has one question, and an email that leads with "we were
- * unable to complete your request" and mentions the money in the fourth paragraph is the
- * reason they open a support ticket anyway.
- */
 export function cardCreationFailedEmailHtml(opts: {
   firstName: string;
   refundedNgn: number;
@@ -1368,15 +767,6 @@ export function cardCreationFailedEmailHtml(opts: {
   );
 }
 
-/**
- * The card was frozen by our own protection logic.
- *
- * Names the remedy, not the mechanism. "Top up your card" is actionable; "protective
- * freeze triggered by a billable decline in a rolling 24-hour window" is not, and the
- * customer can do nothing with the threshold. It also has to be unmistakably clear that
- * the money is safe — a customer told their card is frozen assumes an account problem,
- * and the naira wallet is untouched.
- */
 export function cardFrozenEmailHtml(opts: {
   firstName: string;
   cardLast4: string;
@@ -1448,18 +838,6 @@ export function cardUnfrozenEmailHtml(opts: {
   );
 }
 
-/**
- * A declined payment that cost the customer a fee.
- *
- * Sent separately from the freeze notice, and both may arrive together. That is deliberate:
- * they answer different questions — "why did my payment fail and what did it cost me" and
- * "why has my card stopped working" — and merging them would bury the fee, which is the part
- * that appears on their statement and that they will otherwise dispute.
- *
- * When the wallet could not cover the fee it is stated as owed rather than quietly omitted.
- * A customer who discovers a debit they were never told about, taken from a top-up they made
- * days later, has been ambushed by their own bank.
- */
 export function cardDeclineFeeEmailHtml(opts: {
   firstName: string;
   cardLast4: string;
@@ -1486,12 +864,6 @@ export function cardDeclineFeeEmailHtml(opts: {
     </p>${amountBadge(charged ? "Decline Fee Charged" : "Decline Fee Owed", formatNaira(feeNgn), "#B91C1C", "linear-gradient(135deg,#B91C1C 0%,#ef4444 100%)")}
     <table width="100%" cellpadding="0" cellspacing="0">${merchant ? detailRow("Merchant", escapeHtml(merchant)) : ""}
       ${
-        /*
-         * `attemptedCurrency === "NGN" ? "₦" : "$"` is a two-way guess that resolves every
-         * third case — an unset currency, a EUR merchant charge, a blank string — to a dollar
-         * sign. The declined amount comes from the acquirer and is not restricted to the two
-         * currencies PulsePay issues in, so the "else" branch was the likeliest wrong one.
-         */
         attemptedAmount === null || attemptedAmount === undefined
           ? ""
           : detailRow("Attempted", formatMoney(attemptedAmount, attemptedCurrency))
@@ -1521,25 +893,6 @@ export function cardDeclineFeeEmailHtml(opts: {
   );
 }
 
-/**
- * The brand shell for an ad-hoc notice.
- * ─────────────────────────────────────────────────────────────────────────────
- * Nine call sites in routes.ts sent naked HTML — literally `<p>Hi there,</p><p>…</p>` with
- * no masthead, no card, no footer and no support link. Among them: the card maintenance
- * NSF ladder, which is the sequence that ends in a card being permanently terminated;
- * the card-issuer KYC decision; two business-verification decisions; and the device
- * compromise notice that tells a customer their cards have been frozen and their sessions
- * revoked.
- *
- * Those are the highest-stakes emails PulsePay sends, and they were the ones that looked
- * least like they came from a bank. An unstyled email announcing that your account has been
- * locked and asking you to sign in again is indistinguishable from a phishing attempt — so
- * the customer most in need of acting on it is the one most right to ignore it.
- *
- * `heading` is the subject, reused. The call sites do not carry a separate title, and
- * inventing one per site would be nine copy decisions made in a formatting change; using
- * the subject also means the headline and the inbox line cannot drift apart.
- */
 export function brandedNoticeEmailHtml(opts: {
   heading: string;
   bodyHtml: string;
@@ -1557,13 +910,6 @@ export function brandedNoticeEmailHtml(opts: {
   );
 }
 
-/**
- * First readable sentence of an HTML fragment, for the inbox preview.
- *
- * Crude by design — it handles the `<p>`/`<ul>` fragments these call sites actually pass and
- * nothing more. A real parser here would be a dependency and a new failure mode for a
- * preview line, and the fallback if it produces something odd is a slightly worse preview.
- */
 function stripTags(html: string): string {
   return html
     .replace(/<[^>]*>/g, " ")
@@ -1572,39 +918,6 @@ function stripTags(html: string): string {
     .trim();
 }
 
-/**
- * Turn an administrator's plain text into email HTML — escaped, never interpreted.
- *
- * ## This is the first email body built from RUNTIME input
- *
- * Every other template in this file is composed from server-controlled values: an amount, a card
- * status, a customer's own name. A broadcast body is typed by a person into a textarea, which makes
- * this the one place where the HTML of an outgoing email is decided by input rather than by code.
- *
- * That matters because the "no product links" rule is enforced ONLY by a source-scanning test
- * (`__tests__/emailLinkPolicy.test.ts` reads this file as text). A source scan cannot see runtime
- * input. If the composer accepted HTML, an admin could put `<a href="https://…">Click here to verify
- * your account</a>` into a message going to every customer, the policy test would still pass, and
- * the product would be teaching the exact habit that policy exists to prevent — while looking
- * indistinguishable from a phishing mail, because it would be one in every respect except who sent
- * it.
- *
- * So escaping is not defence against a hostile administrator, who has far worse options. It is what
- * makes the link policy true at runtime rather than only in the repository.
- *
- * ## A typed URL becomes visible text, deliberately
- *
- * `https://pulsepay.com.ng/cards` in the composer renders as those characters, not as an anchor. An
- * admin can still tell customers where to go; what they cannot do is give them something to click.
- * That is the same trade the policy already makes for receipts — the information stays, the button
- * goes.
- *
- * ## Formatting
- *
- * Blank lines separate paragraphs; single newlines become `<br>`. Nothing else — no bold, no
- * lists, no headings. A markup dialect here would need a parser, and a parser that turns text into
- * HTML is exactly the thing this function exists not to be.
- */
 export function broadcastBodyToHtml(bodyText: string): string {
   const escaped = bodyText
     .replace(/&/g, "&amp;")
@@ -1624,68 +937,16 @@ export function broadcastBodyToHtml(bodyText: string): string {
     .join("\n      ");
 }
 
-/**
- * An administrator's announcement to customers.
- *
- * Separate from `brandedNoticeEmailHtml`, which it otherwise resembles, for one reason: this is the
- * only template that must carry an unsubscribe route, and the shared footer must NOT grow one. A
- * transactional email has nothing to unsubscribe from — offering it on a debit alert would imply
- * that a customer can switch off the notice that their money moved, and `users.broadcastOptOutAt`
- * deliberately does not do that.
- *
- * The unsubscribe is a `mailto:`, which is the only kind of link the email policy permits besides
- * the two expiring token links. A hosted one-click unsubscribe URL would be the conventional
- * choice and is refused here: it is a product link, and a customer trained to click "unsubscribe"
- * in a PulsePay email is a customer trained to click a forged one. `List-Unsubscribe` is added as a
- * header by the outbox worker for broadcast rows, so mail clients that offer a native unsubscribe
- * control still get one — and that header is a mailto too.
- */
 export function broadcastEmailHtml(opts: {
   heading: string;
   bodyText: string;
-  /** The address a customer replies to in order to opt out. The fallback. */
   unsubscribeAddress: string;
-  /**
-   * A one-click unsubscribe URL for THIS recipient, if one could be signed.
-   *
-   * Preferred over the address when present. The owner asked for a standalone link twice, and the
-   * argument for allowing this one https link — the only one in the entire email layer besides the
-   * two expiring credential links — is set out in `email/broadcastUnsubscribe.ts`: clicking a forged
-   * copy of it does nothing worse than unsubscribing you, and Gmail/Yahoo one-click requires it.
-   *
-   * Optional, so a preview render (which has no recipient) and a deployment with no signing key both
-   * degrade to the mailto rather than emitting a link that 404s.
-   */
   unsubscribeUrl?: string | null;
   preheader?: string;
 }): string {
   const { heading, bodyText, unsubscribeAddress, unsubscribeUrl, preheader } = opts;
   const bodyHtml = broadcastBodyToHtml(bodyText);
 
-  /*
-   * ── THE UNSUBSCRIBE BLOCK THIS FUNCTION USED TO DRAW IS GONE ─────────────────
-   *
-   * It was a paragraph in the BODY, above the shared footer, which said: "You are receiving this
-   * announcement because you have a PulsePay account. To stop receiving announcements, email
-   * support@pulsepay.com.ng with the subject 'Unsubscribe'. Alerts about your account and your money
-   * will continue."
-   *
-   * Underneath it the shared footer then said "Questions? Email support@pulsepay.com.ng." So the
-   * support address was printed twice, three sentences apart, and on an announcement — where the
-   * body is often two lines — that made the footer most of the message. It is the reason this
-   * template looked untouched by the design work: the shell around it had changed, and the bulk of
-   * what was on screen had not.
-   *
-   * The route is not lost, it moved. `shell()` takes `unsubscribeMailto` and the footer renders a
-   * three-word `Unsubscribe` link in its legal part, so there is exactly one support address and one
-   * unsubscribe control in the message. `?subject=Unsubscribe` is preserved because the inbox that
-   * receives these filters on it.
-   *
-   * Passing it here is also what keeps the rule enforceable: the footer grows an unsubscribe ONLY
-   * when a caller asks for one, and this is the only caller that does. A receipt has nothing to
-   * unsubscribe from, and offering the control on one implies a customer can switch off being told
-   * their money moved.
-   */
   return emailWrapper(
     `
   <tr><td class="pp-gutter" style="padding:40px 40px 32px;">
@@ -1695,11 +956,6 @@ export function broadcastEmailHtml(opts: {
     </div>
   </td></tr>`,
     preheader ?? stripTags(bodyHtml).slice(0, 140),
-    /*
-     * The hosted link when we have one, the mailto otherwise. One control either way — the footer
-     * renders whatever this is as a single "Unsubscribe" word, so the customer's experience does not
-     * depend on which it turned out to be.
-     */
     unsubscribeUrl ?? `mailto:${unsubscribeAddress}?subject=Unsubscribe`,
   );
 }
@@ -1750,30 +1006,6 @@ export function reconciliationAlertEmailHtml(opts: {
 
 export function adminInviteEmailHtml(opts: { inviterName: string; email: string; role: string; inviteLink: string; expiresIn: string }): string {
   const { inviterName, email, role, inviteLink, expiresIn } = opts;
-  /*
-   * ── THE LAST TEMPLATE THAT HAND-ROLLED ITS OWN DOCUMENT ─────────────────────
-   *
-   * This was a complete second design system in one function, and it had drifted furthest of anything
-   * in the layer:
-   *
-   *   • A **navy `#1e2d4a` masthead** with a `Pulse<span>Pay</span>` wordmark whose span was
-   *     **periwinkle `#818cf8`** — both from a palette the product retired two rethemes ago. The
-   *     retired-colour sweep in `brand-consistency.test.ts` exempts `email.ts` so its own docblocks
-   *     can quote the old hexes, and that exemption is what let these survive as live CSS.
-   *   • A `.cta:hover{background:#4338ca}` — an indigo hover, from the same dead palette, in a
-   *     `<style>` block most clients strip and on a pseudo-class email clients do not support.
-   *   • Its own `-apple-system` font stack, its own `max-width:520px` (a third width), an `<h2>` as
-   *     the only heading, `#0f172a` for ink, and a third footer variant carrying none of the
-   *     anti-phishing wording every other email ends with.
-   *   • No preheader, so the inbox preview read "PulsePay" like everything else.
-   *
-   * Now the shared shell. The invitation link is one of the two anchors the link policy permits — it
-   * is the entire function of the message — and it goes through the shared button, so it finally
-   * carries `bgcolor` and is visible in Outlook.
-   *
-   * Every interpolated value is escaped. `inviterName` is an admin's display name and `email` is a
-   * typed address; both reached the markup raw.
-   */
   const roleName = role === "super_admin" ? "Super Administrator" : "Administrator";
   const roleBadge = role === "super_admin" ? "Super admin" : "Admin";
   return emailWrapper(
@@ -1912,8 +1144,6 @@ export function largeTxAlertEmailHtml(opts: { firstName: string; amount: number;
   </td></tr>`);
 }
 
-// ─── Account Statement Email Template ─────────────────────────────────────────
-
 export function accountStatementEmailHtml(opts: {
   firstName: string;
   monthName: string;
@@ -1932,14 +1162,12 @@ export function accountStatementEmailHtml(opts: {
 }): string {
   const { firstName, monthName, year, transactions: txns, walletId, accountEmail } = opts;
 
-  // Helper to format transaction type labels
   function formatTxType(type: string): string {
     return type
       .replace(/_/g, " ")
       .replace(/\b\w/g, (c) => c.toUpperCase());
   }
 
-  // Determine if a transaction is incoming (credit)
   function isCredit(t: typeof txns[number]): boolean {
     if (t.type === "topup" || t.type === "credit" || t.type === "deposit") return true;
     if (t.type === "transfer_in") return true;
@@ -1947,7 +1175,6 @@ export function accountStatementEmailHtml(opts: {
     return false;
   }
 
-  // Calculate totals
   let totalCredits = 0;
   let totalDebits = 0;
   txns.forEach((t) => {
@@ -1960,7 +1187,6 @@ export function accountStatementEmailHtml(opts: {
   });
   const netChange = totalCredits - totalDebits;
 
-  // Build transaction rows
   const rows = txns.map((t, i) => {
     const incoming = isCredit(t);
     const amt = parseFloat(String(t.amount));
@@ -2060,17 +1286,6 @@ export function accountStatementEmailHtml(opts: {
   return emailWrapper(content);
 }
 
-// sendEmailAsync now lives in email/send.ts and is re-exported at the top of this
-// file, so its import path is unchanged for existing callers.
-
-/**
- * Sent when a customer requests account closure.
- *
- * Deliberately framed around cancelling rather than confirming. Account closure is
- * a common objective for someone who has taken over a session, so the person most
- * in need of this email is the one who did NOT ask for it — which is why the
- * cancellation instruction is the most prominent thing in it.
- */
 export function accountClosureRequestedEmailHtml(firstName: string, effectiveDate: string): string {
   return emailWrapper(`
   <tr><td class="pp-gutter" style="padding:40px 40px;">
@@ -2097,32 +1312,13 @@ export function accountClosureRequestedEmailHtml(firstName: string, effectiveDat
   `);
 }
 
-/*
- * ── Vault withdrawal holds ───────────────────────────────────────────────────
- *
- * Three emails for one event, because a vault withdrawal is now three events.
- *
- * The FIRST is the important one, and it is the reason the thirty-minute hold exists at all. A
- * vault withdrawal used to be instantaneous, so the first a customer knew of one was their
- * balance — too late to do anything about it. This email arrives while the money is still
- * recoverable and tells them, in the subject line, that they can stop it. Everything about the
- * hold is worthless if this message is not read, which is why it leads with the cancellation and
- * not with the amount.
- *
- * The vault name is customer-entered free text and is escaped. It reaches the support inbox and
- * admin views, where unescaped markup from a database field is a stored-XSS delivery mechanism.
- */
-
-/** Sent the moment a withdrawal is requested, while it can still be called back. */
 export function vaultWithdrawalScheduledEmailHtml(opts: {
   firstName: string;
   vaultName: string;
   gross: number;
   penalty: number;
   net: number;
-  /** Minutes until the money lands, so the copy and the countdown in the app agree. */
   holdMinutes: number;
-  /** Localised arrival time, e.g. "14:35". Computed by the caller from `available_at`. */
   arrivesAt: string;
 }): string {
   const { firstName, vaultName, gross, penalty, net, holdMinutes, arrivesAt } = opts;
@@ -2153,7 +1349,6 @@ export function vaultWithdrawalScheduledEmailHtml(opts: {
   </td></tr>`);
 }
 
-/** Sent when the hold expires and the money actually lands. */
 export function vaultWithdrawalSettledEmailHtml(opts: {
   firstName: string;
   vaultName: string;
@@ -2181,12 +1376,10 @@ export function vaultWithdrawalSettledEmailHtml(opts: {
   </td></tr>`);
 }
 
-/** Sent when a payout is called back and the principal returns to the vault. */
 export function vaultWithdrawalCancelledEmailHtml(opts: {
   firstName: string;
   vaultName: string;
   gross: number;
-  /** True when support cancelled it rather than the customer, so the copy can say so. */
   bySupport?: boolean;
 }): string {
   const { firstName, vaultName, gross, bySupport } = opts;
@@ -2213,84 +1406,13 @@ export function vaultWithdrawalCancelledEmailHtml(opts: {
   </td></tr>`);
 }
 
-/**
- * Escape a value that is about to be interpolated into an email body.
- *
- * The customer's name and address come from the database, where they are whatever the customer
- * typed. Interpolating them raw into HTML lets a name containing `<img onerror=...>` become markup in
- * whatever renders the message — including the support inbox and any admin view that displays a sent
- * email.
- *
- * Now the shared implementation from `components.ts`, which had an identical private copy. Two
- * escapers is one escaper that can fall behind the other, and this one is a security control.
- */
 const escapeHtml = escapeHtmlShared;
 
-/**
- * The email that carries a Statement of Account.
- *
- * ## Why this replaced the old template
- *
- * `accountStatementEmailHtml` rebuilt the entire transaction list as an HTML table
- * from the same rows the PDF was rendering. Two consequences, both bad:
- *
- *   - The figures were formatted twice by two independent code paths, and the HTML
- *     one had no balance column. So the table in the email and the table in the
- *     attachment could disagree while both presented themselves as the statement.
- *   - The statement is a document with a verification code, a period, an opening and
- *     closing balance and a legal footing. An HTML table in an email body has none
- *     of that, and inviting a customer to read the email instead of the attachment
- *     invites them to rely on the copy that is not the statement.
- *
- * So this is a short covering note, and deliberately nothing more: who it is for,
- * what period the attachment covers, and which account. No balances, no totals and
- * no verification reference. Every one of those is the statement's own content, and
- * reprinting it in the body recreates the exact problem above — a second, unsigned,
- * unverifiable copy of the figures that can drift from the document a customer is
- * actually handing to a landlord or an embassy. The attachment is the statement.
- *
- * Inline styles, like the rest of the templates here: email clients strip `<style>`
- * blocks and have no flexbox.
- */
 export function statementDeliveryEmailHtml(opts: {
   customerName: string;
-  /**
-   * The period as a customer would say it: "August 2026" for a whole month, or
-   * "15 Mar 2026 – 20 Aug 2026" for a range they picked themselves. Built by
-   * `statementPeriodLabel` so the subject line, the body and the filename all agree.
-   */
   periodLabel: string;
   accountNumber: string | null;
 }): string {
-  /*
-   * ── THIS TEMPLATE BUILT ITS OWN SHELL, AND ITS OWN FOURTH FOOTER ─────────────
-   *
-   * It was a hand-rolled `<div>` document: a `#B44430` header bar of its own, a 560px card where
-   * every other message is 600px, `-apple-system` instead of the shared font stack, and a footer
-   * reading "PulsePay NG · RC: 9753253 / ENICEHQ, Abuja, Nigeria · info@pulsepay.com.ng ·
-   * pulsepay.com.ng".
-   *
-   * That footer is the reason this is being changed rather than left alone. It pointed customers at
-   * a DIFFERENT support address from every other email PulsePay sends, so "which address do I write
-   * to" had two answers depending on which message a customer happened to still have. `info@` is a
-   * real mailbox — `security-email-sender.test.ts` records that support staff work out of it — but
-   * one of the two had to be the published one, and the footer specification names `support@`.
-   *
-   * It also had no anti-phishing line at all. A statement email carries an attachment and names the
-   * customer's account number, which makes it the most worthwhile message in the set to forge, and
-   * it was the one message that never told the recipient what PulsePay would never ask them for.
-   *
-   * `premium-receipts.test.ts` already had this template on record as the one that "used to build
-   * its own" masthead and escaped a shared check by doing so. Same cause, one layer out.
-   *
-   * The RC number STAYS, and moves into the body rather than going with the footer. Dropping it was
-   * the first attempt and `statement-api-contract.test.ts` was right to fail it: "the registration
-   * number stays: it is what identifies the company". This is the covering note for a document a
-   * customer hands to a landlord or an embassy, so the registered identity is part of THIS message's
-   * purpose rather than boilerplate — which is exactly why it is template content and not something
-   * the global footer should carry on all 46 templates. The registered address does go, because
-   * `ISSUER` carries it on the PDF, which is the artefact a third party actually reads.
-   */
   return emailWrapper(
     `
   <tr><td class="pp-gutter" style="padding:40px 40px 32px;">

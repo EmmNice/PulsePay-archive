@@ -1,40 +1,3 @@
-/**
- * `synced_kyc_tier` must be the tier that was SENT, not the tier that was intended.
- *
- * ## The defect, caught in production a minute after it happened
- *
- * `syncOne` has two branches. With no issuer customer yet it calls `createCustomer`, which is handed
- * six fields — first name, last name, email, BVN, date of birth, phone. That is the tier-1 identity.
- * It carries no identity document and no address, because those are arguments to `submitCustomerKyc`,
- * which is the other branch.
- *
- * Both branches then ran the same unconditional write:
- *
- *     saveProviderCustomer({ ..., syncedKycTier: tier })
- *
- * So a TIER-2 row that took the CREATE path recorded "tier 2 has been delivered to the issuer", and
- * the queue row was marked `synced`, which is terminal. Observed on a live customer:
- *
- *     card_kyc_sync:      status = synced   operation = create_customer   tier = 2
- *     provider_customers: synced_kyc_tier = 2   status = PENDING (the issuer's own view)
- *     users:              street_address = ""   city = ""   postal_code = ""
- *
- * Her document and address were never sent, and because the row was `synced`, never would be. Card
- * eligibility keys on `synced_kyc_tier`, so the number that decides whether somebody may be issued a
- * card was a statement about an intention.
- *
- * It is the same shape as the placeholder-token bug fixed alongside it: the value recorded was the
- * value intended rather than the value that actually moved.
- *
- * ## Why a real database and a real drainer
- *
- * The claim is about what ends up in two tables after a provider call, and the fix depends on
- * `GREATEST` in the upsert and on which `status` the drainer writes. A source assertion cannot see
- * either. The issuer is faked — it is the one thing that genuinely cannot be exercised here — and
- * every call it receives is recorded, so the test can assert what was actually sent rather than
- * trusting the outcome.
- */
-
 import { describe, it, expect, beforeAll, beforeEach, vi } from "vitest";
 import { PGlite } from "@electric-sql/pglite";
 import { drizzle } from "drizzle-orm/pglite";
@@ -52,7 +15,6 @@ vi.mock("../db", () => ({
   pool: {},
 }));
 
-/** `providerCustomers` resolves its own handle; it must be the same in-memory database. */
 vi.mock("../db.js", () => ({
   get db() {
     return testDb;
@@ -60,13 +22,6 @@ vi.mock("../db.js", () => ({
   pool: {},
 }));
 
-/**
- * A fake issuer that records every call.
- *
- * `createCustomer` deliberately accepts only the tier-1 identity shape, mirroring the real adapter, so
- * the test can assert that a document and an address were never handed to it — which is the whole
- * reason a creation cannot be reported as a tier-2 delivery.
- */
 const issuer = vi.hoisted(() => ({
   creates: [] as Array<Record<string, unknown>>,
   submits: [] as Array<Record<string, unknown>>,
@@ -209,7 +164,6 @@ describe("a tier-2 row that has to create the customer first", () => {
 
     const stats = await drainCardKycSync();
 
-    // The creation happened, and it carried no document and no address, which is the point.
     expect(issuer.creates).toHaveLength(1);
     expect(issuer.submits).toHaveLength(0);
     expect(Object.keys(issuer.creates[0]!).sort()).toEqual(
@@ -222,10 +176,6 @@ describe("a tier-2 row that has to create the customer first", () => {
   });
 
   it("stays due instead of being closed as synced", async () => {
-    /*
-     * The half that made the false record permanent. `synced` is terminal — the drainer only reads
-     * `pending` and `failed` — so marking it synced meant the outstanding submission could never happen.
-     */
     await seedUser();
     await queueTier(2);
 
@@ -246,7 +196,6 @@ describe("a tier-2 row that has to create the customer first", () => {
 
     expect(issuer.creates).toHaveLength(1);
     expect(issuer.submits).toHaveLength(1);
-    // The submission carries what a creation could not.
     expect((issuer.submits[0] as any).customerId).toBe("cus_first");
     expect((issuer.submits[0] as any).profile.documentNumber).toBe("11111111111");
     expect((issuer.submits[0] as any).profile.address.postalCode).toBe("101241");
@@ -257,12 +206,6 @@ describe("a tier-2 row that has to create the customer first", () => {
   });
 
   it("spends an attempt, so a row that only ever creates cannot loop for ever", async () => {
-    /*
-     * Progress is credited by NOT applying backoff, and termination is guaranteed by spending the
-     * attempt anyway. Without this, a provider that minted a fresh customer id on every call — or a
-     * mapping write the next read could not see — would re-queue itself indefinitely and call the
-     * issuer once per pass.
-     */
     await seedUser();
     await queueTier(2);
 
@@ -273,10 +216,6 @@ describe("a tier-2 row that has to create the customer first", () => {
 
 describe("what must not change", () => {
   it("still reports a TIER 1 creation as synced, because that is the delivery", async () => {
-    /*
-     * The fix must not turn every creation into an outstanding submission. For a tier-1 row the
-     * creation IS the tier, and there is nothing further to send.
-     */
     await seedUser({ kyc_tier: 1 });
     await queueTier(1);
 
@@ -290,10 +229,6 @@ describe("what must not change", () => {
   });
 
   it("never lowers a tier already delivered", async () => {
-    /*
-     * `GREATEST` in the upsert, asserted rather than assumed: a tier-1 row draining after a genuine
-     * tier-2 submission must not rewrite the record down to 1 and re-open a closed verification.
-     */
     await seedUser();
     await client.query(
       `INSERT INTO provider_customers (user_id, provider, provider_customer_id, status, synced_kyc_tier)
@@ -308,10 +243,6 @@ describe("what must not change", () => {
   });
 
   it("reports a failed submission as failed, not as progress", async () => {
-    /*
-     * `advanced` means "the provider call succeeded but delivered a lower tier". A refused submission
-     * is a failure and must keep its backoff, or a broken profile would retry once per pass for ever.
-     */
     await seedUser();
     await client.query(
       `INSERT INTO provider_customers (user_id, provider, provider_customer_id, status, synced_kyc_tier)
@@ -327,7 +258,6 @@ describe("what must not change", () => {
     expect(stats.retried).toBe(1);
     const row = await queueRow();
     expect(row?.status).toBe("failed");
-    // Backed off, not due immediately.
     expect(row?.due).toBe(false);
     expect((await mapping())?.synced_kyc_tier).toBe(1);
   });

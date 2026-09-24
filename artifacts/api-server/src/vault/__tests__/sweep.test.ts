@@ -1,39 +1,3 @@
-/**
- * The vault maturity sweep must never mark a vault paid without paying it.
- *
- * ## The defect
- *
- * The sweep marked the vault complete with one statement and credited the wallet
- * with another. Anything that interrupted the process between them — a crash, a
- * deploy, a connection reset, a statement timeout — left `is_completed = true` with
- * no credit written. The selection query filters on `is_completed = false`, so that
- * row was then invisible to every future sweep: no retry, no error, no alert. The
- * customer's principal simply stopped existing.
- *
- * There was a compensating write (set it back to false on a credit error), which
- * narrowed the window but could not close it, because it was itself a separate
- * statement that could fail — and it was wrapped in `.catch(() => {})`, so when it
- * did fail it failed silently. A compensating action only recovers from errors the
- * process survives.
- *
- * ## What is asserted
- *
- * The invariant, not the implementation: **a completed vault and a credit either
- * both exist or neither does.** The tests establish that by failing the credit
- * deliberately — a NOT NULL violation on the ledger insert, and a `numeric`
- * overflow on the wallet update — and then checking that the vault is still open
- * and still due afterwards.
- *
- * A NEGATIVE CONTROL runs the old two-statement shape against the same fixture and
- * asserts that it DOES strand the money. Without it, a test that stopped exercising
- * the transaction boundary would still pass while protecting nothing.
- *
- * ## Why a real database
- *
- * The guarantee IS the transaction boundary. Mocking the query builder would assert
- * that we call the functions we already know we call; only a real Postgres can show
- * that a failed statement rolls its predecessors back.
- */
 import { describe, it, expect, beforeAll, beforeEach, afterAll, vi } from "vitest";
 import { PGlite } from "@electric-sql/pglite";
 import { drizzle } from "drizzle-orm/pglite";
@@ -112,7 +76,6 @@ postal_code                   varchar
 
 let walletId: number;
 
-/** A date comfortably in the past, so `lock_until <= now` is unambiguous. */
 function matured(): string {
   return new Date(Date.now() - 48 * 60 * 60 * 1000).toISOString();
 }
@@ -193,7 +156,6 @@ describe("a matured vault is paid out exactly once", () => {
 
     const row = await vaultRow(id);
     expect(row.is_completed).toBe(true);
-    // The lock is cleared too: a paid-out vault is not still locked.
     expect(row.is_locked).toBe(false);
 
     const credits = await maturityCredits();
@@ -201,7 +163,6 @@ describe("a matured vault is paid out exactly once", () => {
     expect(parseFloat(credits[0].amount)).toBe(PRINCIPAL);
     expect(credits[0].direction).toBe("CREDIT");
     expect(credits[0].to_wallet_id).toBe(walletId);
-    // Running-balance snapshot must reconcile with the wallet it produced.
     expect(parseFloat(credits[0].available_balance_before)).toBe(OPENING);
     expect(parseFloat(credits[0].available_balance_after)).toBe(OPENING + PRINCIPAL);
   });
@@ -211,7 +172,6 @@ describe("a matured vault is paid out exactly once", () => {
 
     const [a, b] = await Promise.all([sweepMaturedVaults(), sweepMaturedVaults()]);
 
-    // Exactly one of the two passes paid; the other found nothing to claim.
     expect(a.credited + b.credited).toBe(1);
     expect(await balance()).toBe(OPENING + PRINCIPAL);
     expect(await maturityCredits()).toHaveLength(1);
@@ -229,14 +189,6 @@ describe("a matured vault is paid out exactly once", () => {
 });
 
 describe("the atomicity guarantee", () => {
-  /**
-   * Force the ledger insert to fail after the claim and the wallet update have
-   * already happened inside the same transaction.
-   *
-   * A NOT NULL constraint on a column the sweep does not populate is the cleanest
-   * way to do that: it fails at exactly the right point, for a reason unrelated to
-   * the values under test, and it needs no interception of the driver.
-   */
   async function breakLedgerInserts(): Promise<void> {
     await client.exec(`ALTER TABLE transactions ADD COLUMN forced_failure text NOT NULL`);
   }
@@ -253,8 +205,6 @@ describe("the atomicity guarantee", () => {
       await repairLedgerInserts();
     }
 
-    // THE invariant. Before the fix this vault would be is_completed = true with no
-    // credit, and permanently invisible to the sweep's own selection query.
     const row = await vaultRow(id);
     expect(row.is_completed).toBe(false);
     expect(row.is_broken).toBe(false);
@@ -267,13 +217,11 @@ describe("the atomicity guarantee", () => {
     await breakLedgerInserts();
     try {
       const outcome = await sweepMaturedVaults();
-      // The batch reports the failure rather than swallowing it.
       expect(outcome).toMatchObject({ scanned: 1, credited: 0, failed: 1 });
     } finally {
       await repairLedgerInserts();
     }
 
-    // Recovery on the next pass, with no operator intervention.
     const retry = await sweepMaturedVaults();
     expect(retry).toMatchObject({ scanned: 1, credited: 1, failed: 0 });
     expect(await balance()).toBe(OPENING + PRINCIPAL);
@@ -281,14 +229,6 @@ describe("the atomicity guarantee", () => {
   });
 
   it("rolls back when the wallet update itself fails", async () => {
-    /*
-     * Fail the OTHER write in the transaction. The test above breaks the ledger
-     * insert; this one breaks the balance update, so the guarantee is shown to hold
-     * regardless of which statement gives way.
-     *
-     * A NOT VALID check constraint is the right tool: it does not scan the existing
-     * row (which already violates it), but it does enforce on the UPDATE.
-     */
     const id = await insertVault();
     await client.exec(`ALTER TABLE wallets ADD CONSTRAINT tmp_balance_cap CHECK (balance < 2000) NOT VALID`);
     try {
@@ -303,28 +243,17 @@ describe("the atomicity guarantee", () => {
   });
 
   it("NEGATIVE CONTROL: the old claim-then-credit shape does strand the money", async () => {
-    /*
-     * Reproduces the previous implementation against the same fixture: claim in one
-     * statement, credit in another. This test exists so that the assertions above
-     * cannot quietly stop testing anything — if someone reverts the sweep to two
-     * statements, the tests above fail and this one still passes, which is the
-     * signal that the boundary is what matters rather than the fixture.
-     */
     const id = await insertVault();
 
     await client.query(
       `UPDATE vault_savings SET is_completed = true WHERE id = $1 AND is_completed = false`,
       [id],
     );
-    // ── the crash happens here, between the two statements ──
-    // (no credit is written)
 
     const row = await vaultRow(id);
-    expect(row.is_completed).toBe(true); // marked paid…
-    expect(await balance()).toBe(OPENING); // …but never paid.
+    expect(row.is_completed).toBe(true);
+    expect(await balance()).toBe(OPENING);
 
-    // And the sweep's own selection can no longer see it, which is why there was no
-    // retry path: the money is unreachable without a manual database fix.
     const outcome = await sweepMaturedVaults();
     expect(outcome.scanned).toBe(0);
     expect(await balance()).toBe(OPENING);
@@ -340,7 +269,6 @@ describe("what the sweep does and does not pick up", () => {
   });
 
   it("ignores a vault with no lock date at all", async () => {
-    // A flexible vault never matures; it is withdrawn deliberately.
     await client.query(
       `INSERT INTO vault_savings (user_id, wallet_id, name, target_amount, saved_amount, lock_until, is_locked)
          VALUES ('${USER}', ${walletId}, 'Flexible', '1000.00', '500.00', NULL, false)`,
@@ -357,12 +285,6 @@ describe("what the sweep does and does not pick up", () => {
   });
 
   it("picks up a matured vault whose is_locked flag was cleared", async () => {
-    /*
-     * The old selection required `is_locked = true`, so a matured vault whose flag
-     * had been cleared for any reason was excluded from every sweep for ever — the
-     * same money-stranding failure by a different route. Maturity is a property of
-     * lock_until having passed, and that is what is tested now.
-     */
     const id = await insertVault({ isLocked: false });
     const outcome = await sweepMaturedVaults();
     expect(outcome.credited).toBe(1);
@@ -374,7 +296,6 @@ describe("what the sweep does and does not pick up", () => {
     const id = await insertVault({ saved: 0 });
     const outcome = await sweepMaturedVaults();
 
-    // Terminal, not skipped: there is nothing to pay and nothing to reconsider.
     expect(outcome.credited).toBe(0);
     expect(outcome.skipped).toBe(1);
     expect((await vaultRow(id)).is_completed).toBe(true);
@@ -383,11 +304,6 @@ describe("what the sweep does and does not pick up", () => {
   });
 
   it("creates a missing wallet rather than skipping the payout for ever", async () => {
-    /*
-     * The old code logged an error and skipped — every hour, indefinitely — when the
-     * owner had no wallet row. Wallets are created on demand everywhere else in this
-     * codebase, and a customer without one is not a reason to withhold their savings.
-     */
     await client.query(`INSERT INTO users (id) VALUES ('walletless')`);
     const id = await insertVault({ userId: "walletless" });
 
@@ -400,11 +316,6 @@ describe("what the sweep does and does not pick up", () => {
   });
 
   it("pays the other vaults when one of them fails", async () => {
-    /*
-     * One vault is made to fail by amount, using a constraint that rejects a single
-     * specific figure. Targeting one row is what makes this a test about batch
-     * isolation rather than about the whole pass dying.
-     */
     const POISON = 777.77;
     await client.exec(
       `ALTER TABLE transactions ADD CONSTRAINT tmp_reject_poison CHECK (amount <> ${POISON}) NOT VALID`,
@@ -419,7 +330,6 @@ describe("what the sweep does and does not pick up", () => {
       expect(outcome.credited).toBe(1);
       expect(outcome.failed).toBe(1);
       expect((await vaultRow(good)).is_completed).toBe(true);
-      // The failed one is untouched and still due — its claim rolled back with it.
       expect((await vaultRow(bad)).is_completed).toBe(false);
       expect(await balance()).toBe(OPENING + 5_000);
     } finally {

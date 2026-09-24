@@ -1,39 +1,3 @@
-/**
- * Three paths credit a card funding. All three must agree, and none may
- * credit twice.
- *
- * `POST /api/wallet/fund-card/verify`, `GET /api/flutterwave/callback` and the
- * Flutterwave webhook can each credit the same payment. They had drifted:
- *
- * 1. NO KYC BALANCE CAP on either of the first two. Both wrote
- *    `balance + amount` with a bare `WHERE id = <wallet>`. Every other credit
- *    path enforces the tier cap — `storage.creditWallet` folds it into the same
- *    locked UPDATE, the webhook resolves it with `balanceCapFor` and hard-fails
- *    on CAP_EXCEEDED, the internal transfer applies the recipient's. So a Tier 0
- *    wallet capped at ₦20,000 could be filled to ₦1,000,000 per funding, and the
- *    money was then spendable through routes that check the size of each payment
- *    but never where the balance came from.
- *
- * 2. NON-ATOMIC IDEMPOTENCY. All three did
- *    `SELECT id FROM transactions WHERE note = <marker>` and then INSERT. Under
- *    READ COMMITTED that is not exclusion: two paths both read "not credited" and
- *    both credit. The wallet row lock serialised the writes; both had already
- *    decided. The comment called it "atomic idempotency check + credit". The
- *    marker string was unified earlier, which fixed the *mismatch* between paths,
- *    not the *atomicity*.
- *
- * 3. NO INBOUND FEE on the redirect callback, so funding through the browser was
- *    free while funding through the webhook was not.
- *
- * 4. The redirect leaked the funding amount. `?success=card&amount=<n>` on an
- *    unauthenticated URL: a caller who learned somebody else's reference could not
- *    take the money (the beneficiary comes from the provider's verified metadata)
- *    but was told how much that person had just funded.
- *
- * The fix is a unique index on the credit marker plus routing all three through
- * `storage.creditWallet`. These tests exercise the real index against a real
- * Postgres and pin the call sites.
- */
 import fs from "fs";
 import path from "path";
 
@@ -143,8 +107,6 @@ describe("the unique index makes a second credit impossible", () => {
   });
 
   it("leaves ordinary narrations alone, which legitimately repeat", async () => {
-    // `note` is free text on normal transactions. Only the machine-generated
-    // `<kind>_ref:<reference>` markers are constrained.
     await insert("Paid Netflix subscription");
     await insert("Paid Netflix subscription");
     await insert("Transfer to John");
@@ -173,8 +135,6 @@ describe("the unique index makes a second credit impossible", () => {
 
 describe("pre-existing double credits are reported, not hidden", () => {
   it("counts markers that already appear twice", async () => {
-    // The migration checks this BEFORE creating the index, because an index cannot
-    // be created NOT VALID — it would fail the deploy on historical damage.
     const marker = creditNoteTag({ kind: "card_credit", provider: "flutterwave", reference: "DUPE" });
     await client.exec(`DROP INDEX IF EXISTS ${CREDIT_MARKER_INDEX.name};`);
     await insert(marker);
@@ -196,12 +156,6 @@ describe("all three credit paths go through storage.creditWallet with a cap", ()
   const verify = handler('app.post("/api/wallet/fund-card/verify"');
   const callback = handler('app.get("/api/flutterwave/callback"');
 
-  /*
-   * The cap is resolved by `balanceCapForWallet(db, wallet.id)`, not `balanceCapFor(kycTier)`.
-   * That is the grant-aware helper: it selects the customer's premium_vip_* columns and returns
-   * `undefined` (no ceiling) for an approved Ultimate customer, where the tier-only form capped
-   * them at the Tier 3 figure they no longer have. Same protection, now honouring the grant.
-   */
   it("fund-card/verify enforces the balance cap (grant-aware)", () => {
     expect(verify).toContain("capLimit");
     expect(verify).toContain("balanceCapForWallet(db, wallet.id)");
@@ -229,7 +183,6 @@ describe("all three credit paths go through storage.creditWallet with a cap", ()
 
   it("the redirect callback deducts the inbound fee, like the webhook", () => {
     expect(callback).toContain("computeInboundFee(amountNgn)");
-    // In integer kobo, not floats.
     expect(callback).toContain("subKobo(toKobo(amountNgn), toKobo(inboundFee))");
   });
 
@@ -245,9 +198,6 @@ describe("creditWallet derives its running balance in kobo", () => {
   const body = storage.slice(at, storage.indexOf("\n  }", at));
 
   it("no longer subtracts in floating point", () => {
-    // debitWallet was fixed for this and says so in a comment; its mirror image
-    // was not, so a credit could write a "before" that did not reconcile against
-    // the previous row's "after" by a kobo.
     expect(body).not.toContain("balanceAfter - amount");
     expect(body).toContain("subKobo(balanceAfterKobo, toKobo(amount.toFixed(2)))");
   });

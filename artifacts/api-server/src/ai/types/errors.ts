@@ -1,12 +1,3 @@
-/**
- * Unified AI error hierarchy.
- *
- * Provider-specific exceptions are mapped to one of these before they escape the
- * adapter layer, so features catch AI failures without knowing which provider
- * produced them. Mirrors payment/types/errors.ts deliberately: the two layers
- * have the same problem and should read the same way.
- */
-
 export type AIErrorCode =
   | "AUTHENTICATION_ERROR"
   | "RATE_LIMITED"
@@ -41,14 +32,12 @@ export class AIError extends Error {
   }
 }
 
-/** Credentials rejected: wrong key, expired key, missing IAM permission. */
 export class AIAuthenticationError extends AIError {
   constructor(provider: string, message: string, originalError?: unknown) {
     super({ code: "AUTHENTICATION_ERROR", provider, message, retryable: false, originalError });
   }
 }
 
-/** Throttled. Retryable with backoff. */
 export class AIRateLimitError extends AIError {
   constructor(provider: string, message: string, originalError?: unknown) {
     super({ code: "RATE_LIMITED", provider, message, retryable: true, originalError });
@@ -61,10 +50,6 @@ export class AITimeoutError extends AIError {
   }
 }
 
-/**
- * The requested model does not exist, is not enabled for this account, or is not
- * available in the configured region. Not retryable — the configuration is wrong.
- */
 export class AIModelUnavailableError extends AIError {
   constructor(provider: string, message: string, originalError?: unknown) {
     super({ code: "MODEL_UNAVAILABLE", provider, message, retryable: false, originalError });
@@ -77,49 +62,30 @@ export class AIProviderUnavailableError extends AIError {
   }
 }
 
-/**
- * The call succeeded but produced no usable text.
- *
- * Its own class because it is not an outage and callers routinely want to treat
- * it differently: reasoning models can spend their whole output budget on
- * internal tokens and finish with an empty completion, which is a prompt or
- * token-budget problem, not a provider problem.
- */
 export class AIEmptyResponseError extends AIError {
   constructor(provider: string, message: string, originalError?: unknown) {
     super({ code: "EMPTY_RESPONSE", provider, message, retryable: true, originalError });
   }
 }
 
-/** Structured output requested, but the model did not return parseable JSON. */
 export class AIMalformedResponseError extends AIError {
   constructor(provider: string, message: string, originalError?: unknown) {
     super({ code: "MALFORMED_RESPONSE", provider, message, retryable: true, originalError });
   }
 }
 
-/** No credentials configured for the selected provider. */
 export class AINotConfiguredError extends AIError {
   constructor(provider: string, message: string) {
     super({ code: "NOT_CONFIGURED", provider, message, retryable: false });
   }
 }
 
-/** The provider's safety filters blocked the request or the response. */
 export class AIContentFilteredError extends AIError {
   constructor(provider: string, message: string, originalError?: unknown) {
     super({ code: "CONTENT_FILTERED", provider, message, retryable: false, originalError });
   }
 }
 
-/**
- * Map an unknown provider exception onto the hierarchy.
- *
- * Deliberately matches on the provider's own error *names* first (AWS SDK sets
- * `name` to the service exception, e.g. ThrottlingException) and falls back to
- * message text, because message wording changes between SDK versions while the
- * exception names are part of the API contract.
- */
 export function classifyAIError(provider: string, err: unknown): AIError {
   if (err instanceof AIError) return err;
 
@@ -129,7 +95,6 @@ export function classifyAIError(provider: string, err: unknown): AIError {
   const lower = message.toLowerCase();
   const status = Number(anyErr?.$metadata?.httpStatusCode ?? anyErr?.status ?? 0);
 
-  // AWS SDK service exceptions, by name.
   if (/AccessDenied|UnrecognizedClient|InvalidSignature|Unauthorized|Forbidden/i.test(name)) {
     return new AIAuthenticationError(provider, message, err);
   }
@@ -140,9 +105,6 @@ export function classifyAIError(provider: string, err: unknown): AIError {
     return new AITimeoutError(provider, message, err);
   }
   if (/ResourceNotFound|ValidationException|ModelNotReady|ModelError/i.test(name)) {
-    // A Bedrock ValidationException on an inference call is almost always a bad
-    // or unentitled model id, which is a configuration fault, not a bad request
-    // from the customer.
     return new AIModelUnavailableError(provider, message, err);
   }
   if (/ServiceUnavailable|InternalServer|ServiceQuotaExceeded|ModelTimeout/i.test(name)) {
@@ -152,7 +114,6 @@ export function classifyAIError(provider: string, err: unknown): AIError {
     return new AIContentFilteredError(provider, message, err);
   }
 
-  // Generic HTTP status fallbacks (Gemini reports through plain errors).
   if (status === 401 || status === 403 || lower.includes("api key not valid") || lower.includes("api_key_invalid")) {
     return new AIAuthenticationError(provider, message, err);
   }

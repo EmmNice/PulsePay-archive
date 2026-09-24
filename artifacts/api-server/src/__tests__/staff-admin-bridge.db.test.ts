@@ -1,18 +1,3 @@
-/**
- * The staff→admin-console bridge, against a real Postgres planner (pglite), no `users` table.
- *
- * The bridge is how the existing `/api/admin/*` console handlers get re-pointed onto the staff
- * identity without rewriting each one: it authenticates the staff session and presents it as
- * `req.staff` / `req.staffFlags` / `req.localUser`, in the shape the legacy role predicates and
- * `getUserId` already read.
- *
- * Proven here:
- *   - a valid staff session is accepted and mapped to users-row-shaped flags derived ONLY from
- *     staff roles (property 3, and property 2's converse: staff DO get in);
- *   - `getUserId`-compatible `req.localUser.id` is the staff account id (audit attribution);
- *   - no staff session → refused (property 2: a customer, holding no staff session, cannot enter);
- *   - a suspended account is refused (property 5).
- */
 import { describe, it, expect, beforeAll, beforeEach, vi } from "vitest";
 import { PGlite } from "@electric-sql/pglite";
 import { drizzle } from "drizzle-orm/pglite";
@@ -92,7 +77,6 @@ describe("authenticateStaffAdmin", () => {
     const identity = await authenticateStaffAdmin(req, res);
     expect(identity?.id).toBe(acct.id);
     expect(req.staffFlags).toMatchObject({ isFinanceAdmin: true, isSuperAdmin: false });
-    // getUserId(req) reads req.localUser.id — it must be the staff account id.
     expect(req.localUser?.id).toBe(acct.id);
   });
 
@@ -105,9 +89,6 @@ describe("authenticateStaffAdmin", () => {
   });
 
   it("refuses a fully-authenticated CUSTOMER (session + bearer) with no staff session", async () => {
-    // Property 2, end to end: a customer who is signed in as a customer — cookie, session userId,
-    // req.user and a customer bearer — carries nothing the console gate reads. Only a staff session
-    // (staff cookie or X-Staff-Token) is accepted, and this request has none.
     const { req, res } = fakeReqRes({
       "x-user-id": "cust-123",
       authorization: "Bearer customer-access-token",

@@ -1,20 +1,3 @@
-/**
- * Staged onboarding: the rules that decide where a customer goes next.
- *
- * ## What these pin
- *
- * 1. EXISTING CUSTOMERS ARE NOT DRAGGED BACK THROUGH ONBOARDING. `onboarding_step`
- *    defaults to 'ACCOUNT'; without the backfill every existing customer would
- *    wake up at step one of a flow they finished months ago.
- * 2. THE STEP ORDER IS SERVER-ENFORCED. A client can post the steps in any order.
- * 3. A BVN-SOURCED DATE OF BIRTH IS NEVER OVERWRITTEN by a typed one — that would
- *    break the BVN match on every later provider call, silently.
- * 4. PHONE VERIFICATION FOLLOWS THE PROVIDER. Hard-requiring it with no SMS
- *    provider configured would lock out every new customer, because `sendSms()`
- *    returns silently without a key.
- * 5. THE NEXT ACTION IS RESOLVED IN ONE PLACE, so the dashboard cannot show "no
- *    account, no error, no call to action" all at once — which is what it did.
- */
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 
 process.env.DATABASE_URL ??= "postgres://unused:unused@127.0.0.1:5432/unused";
@@ -29,7 +12,6 @@ const {
 } = await import("../onboarding.js");
 const { normalizeNgPhone, isPlausibleEmail, CURRENT_TERMS_VERSION } = await import("../localAuth.js");
 
-/** A user row shaped like the real one, defaulting to a fresh registration. */
 function user(over: Record<string, unknown> = {}) {
   return {
     onboardingStep: "VERIFY",
@@ -66,9 +48,6 @@ afterEach(() => {
 
 describe("the step machine", () => {
   it("orders the steps", () => {
-    // Three stages that take input, plus the flag that unlocks the dashboard.
-    // PERSONAL and ADDRESS were merged: five short fields did not justify two
-    // screens, and COMPLETE takes no input at all.
     expect(ONBOARDING_STEPS).toEqual(["ACCOUNT", "VERIFY", "PROFILE", "COMPLETE"]);
     expect(stepIndex("ACCOUNT")).toBeLessThan(stepIndex("VERIFY"));
     expect(stepIndex("VERIFY")).toBeLessThan(stepIndex("PROFILE"));
@@ -76,22 +55,14 @@ describe("the step machine", () => {
   });
 
   it("maps the pre-merge steps forward instead of dropping customers to stage one", () => {
-    /*
-     * Someone part-way through onboarding has PERSONAL or ADDRESS on their row.
-     * Without the alias map, stepIndex would not recognise the value, return 0,
-     * and send a customer who had already verified both contacts back to the
-     * beginning — losing their place for no reason.
-     */
     expect(normaliseStep("PERSONAL")).toBe("PROFILE");
     expect(normaliseStep("ADDRESS")).toBe("PROFILE");
     expect(stepIndex("PERSONAL")).toBe(stepIndex("PROFILE"));
     expect(stepIndex("ADDRESS")).toBe(stepIndex("PROFILE"));
-    // And a legacy step is still not "finished".
     expect(onboardingComplete("ADDRESS")).toBe(false);
   });
 
   it("treats an unknown or missing step as the beginning, not as complete", () => {
-    // Failing open here would let an un-onboarded customer generate an account.
     expect(stepIndex(null)).toBe(0);
     expect(stepIndex(undefined)).toBe(0);
     expect(stepIndex("NONSENSE")).toBe(0);
@@ -116,7 +87,6 @@ describe("date of birth validation", () => {
   });
 
   it("rejects a date that does not exist", () => {
-    // Date() would roll 2023-02-30 forward to March and accept it.
     const r = validateDateOfBirth("2023-02-30");
     expect(r.ok).toBe(false);
     if (!r.ok) expect(r.message).toMatch(/does not exist/);
@@ -132,7 +102,6 @@ describe("date of birth validation", () => {
 
   it("counts age from the calendar, so a birthday later this year does not count", () => {
     const now = new Date();
-    // Exactly 18 years ago, plus a day — still 17.
     const almost = new Date(Date.UTC(now.getUTCFullYear() - 18, now.getUTCMonth(), now.getUTCDate() + 1));
     expect(validateDateOfBirth(almost.toISOString().slice(0, 10)).ok).toBe(false);
     const justTurned = new Date(Date.UTC(now.getUTCFullYear() - 18, now.getUTCMonth(), now.getUTCDate()));
@@ -155,11 +124,6 @@ describe("Nigerian phone normalisation", () => {
   });
 
   it("rejects what the old code accepted verbatim", () => {
-    /*
-     * Phone was stored with no validation at all, so "0801" and "" were valid
-     * customer phone numbers — and 9PSB needs a real one to open a wallet, so it
-     * surfaced much later as an unexplained provisioning failure.
-     */
     for (const bad of ["0801", "", "   ", "abcdefghijk", "0601234567", "080123456789", null, undefined]) {
       expect(normalizeNgPhone(bad), String(bad)).toBeNull();
     }
@@ -183,8 +147,6 @@ describe("email plausibility", () => {
 
 describe("terms consent", () => {
   it("has a version to record against", () => {
-    // A consent record without a version says the customer agreed to something,
-    // but not to what.
     expect(CURRENT_TERMS_VERSION).toMatch(/^\d{4}-\d{2}-\d{2}$/);
   });
 });
@@ -205,18 +167,11 @@ describe("buildOnboardingStatus — what the customer is told to do next", () =>
   });
 
   it("asks nothing of a grandfathered customer who predates these steps", () => {
-    /*
-     * Existing customers are backfilled to COMPLETE and genuinely have no date of
-     * birth or address on file. Listing those as missing is factually true and
-     * operationally wrong — a client rendering the list would nag someone who
-     * finished onboarding long before these steps existed.
-     */
     const s = buildOnboardingStatus(
       user({ onboardingStep: "COMPLETE", isVerified: true, dateOfBirth: null, gender: null, streetAddress: null }),
     );
     expect(s.complete).toBe(true);
     expect(s.missing).toEqual([]);
-    // The underlying facts are still reported, for anything that needs them.
     expect(s.personal.dateOfBirth).toBeNull();
     expect(s.address.street).toBeNull();
   });
@@ -263,12 +218,6 @@ describe("the single next action", () => {
   });
 
   it("offers a RETRY when provisioning failed, instead of hiding it", () => {
-    /*
-     * This is the case the dashboard handled worst: a Tier 1 customer whose
-     * provisioning failed saw no account number, no KYC banner (it hides above
-     * Tier 1) and no error — the API returned the reason and the client discarded
-     * it with `if (!r.ok) return null`.
-     */
     const s = buildOnboardingStatus(
       user({ ...onboarded, kycTier: 1, bvnVerified: true, walletProvisioningError: "9PSB: BVN mismatch" }),
     );
@@ -301,16 +250,6 @@ describe("phone verification is mandatory", () => {
   });
 
   it("is required even with no SMS provider configured", () => {
-    /*
-     * This used to be the opposite. Enforcement followed TERMII_API_KEY, because
-     * hard-requiring a code that could never be delivered would have locked out
-     * every new customer — sound reasoning, but it made an account-opening
-     * standard depend on an environment variable, so one build enforced two
-     * different rules depending on deployment.
-     *
-     * The delivery problem is now solved explicitly and visibly by
-     * SANDBOX_PHONE_OTP instead of by relaxing the requirement.
-     */
     delete process.env.TERMII_API_KEY;
     const s = buildOnboardingStatus(user({ isVerified: true }));
     expect(s.contact.phoneRequired).toBe(true);
@@ -320,7 +259,6 @@ describe("phone verification is mandatory", () => {
   it("still reports the true verification state either way", () => {
     delete process.env.TERMII_API_KEY;
     const s = buildOnboardingStatus(user({ isVerified: true, phoneVerified: false }));
-    // Not required, but not pretended to be verified either.
     expect(s.contact.phoneVerified).toBe(false);
   });
 });
@@ -349,26 +287,16 @@ describe("the migration must not drag existing customers back through onboarding
     const fs = require("fs") as typeof import("fs");
     const path = require("path") as typeof import("path");
     const src = fs.readFileSync(path.join(__dirname, "..", "migrate_onboarding.ts"), "utf8");
-    // Grandfathering to COMPLETE is right; asserting phone_verified would be a lie
-    // written into the compliance record.
     expect(src).not.toMatch(/SET[^;]*phone_verified\s*=\s*true/);
   });
 });
 
 describe("signup no longer destroys a pending registration", () => {
   it("resumes instead of deleting the user and their wallets", async () => {
-    /*
-     * The old branch ran `DELETE FROM wallets` then deleted the users row. With a
-     * five-step flow that is destructive: a customer who abandoned at the address
-     * step and came back would lose their verified email, verified phone and
-     * personal details, and restart at step one.
-     */
     const fs = await import("fs");
     const path = await import("path");
     const src = fs.readFileSync(path.join(__dirname, "..", "localAuth.ts"), "utf8");
     const signup = src.slice(src.indexOf('app.post("/api/auth/signup"'), src.indexOf('app.post("/api/auth/verify-otp"'));
-    // Comments are stripped: the docblock explaining the removal legitimately
-    // quotes the statement it removed.
     const code = signup.replace(/\/\*[\s\S]*?\*\//g, "").split("\n").map((l) => l.split("//")[0]).join("\n");
     expect(code).not.toMatch(/DELETE FROM wallets/);
     expect(code).not.toMatch(/db\.delete\(users\)/);
@@ -394,7 +322,6 @@ describe("signup no longer destroys a pending registration", () => {
     const signup = src.slice(src.indexOf('app.post("/api/auth/signup"'), src.indexOf('app.post("/api/auth/verify-otp"'));
     expect(signup).toMatch(/channel: "EMAIL"/);
     expect(signup).toMatch(/channel: "PHONE"/);
-    // The old single-code delivery must be gone.
     expect(signup).not.toMatch(/sendSms\(phone, smsOtp\(code\)\)/);
   });
 });

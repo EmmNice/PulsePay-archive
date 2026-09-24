@@ -1,10 +1,3 @@
-/**
- * Startup Environment Validation
- * Runs before any routes are registered.
- * In production: crashes the process with a clear log if critical vars are missing.
- * In development: warns but continues.
- */
-
 import { logger } from "./lib/logger";
 import { aiConfig } from "./ai/config/AIConfig";
 import { emailConfig } from "./email/config";
@@ -20,21 +13,9 @@ interface EnvCheck {
 }
 
 function check(): void {
-  // NOTE: deliberately reads the RAW value, unlike the trimmed `isProduction`
-  // helper in env.ts used by the security controls.
-  //
-  // A production run here calls process.exit(1) when SESSION_SECRET is missing or
-  // under 32 chars. Switching this to the trimmed comparison would turn an
-  // unrelated cleanup (NODE_ENV was "production " with a trailing space) into an
-  // immediate crash-loop on any deployment whose secret happens to be short —
-  // taking a working service down as a side effect of a config tidy-up.
-  //
-  // So fail-fast stays keyed to the literal value: it activates when the operator
-  // corrects NODE_ENV, which is a deliberate, observable action they control.
   const isProd = process.env.NODE_ENV === "production";
 
   const checks: EnvCheck[] = [
-    // ── Always required ──────────────────────────────────────────────────────
     {
       name: "DATABASE_URL or PRIMARY_DATABASE_URL",
       valid: () => !!(process.env.DATABASE_URL || process.env.PRIMARY_DATABASE_URL),
@@ -43,7 +24,6 @@ function check(): void {
       prodOnly: false,
     },
 
-    // ── Production critical ──────────────────────────────────────────────────
     {
       name: "SESSION_SECRET",
       valid: () => !!process.env.SESSION_SECRET && process.env.SESSION_SECRET.length >= 32,
@@ -66,7 +46,6 @@ function check(): void {
       prodOnly: true,
     },
 
-    // ── Production warnings ──────────────────────────────────────────────────
     {
       name: "FLW_SECRET_KEY",
       valid: () => !!process.env.FLW_SECRET_KEY,
@@ -89,14 +68,6 @@ function check(): void {
       prodOnly: true,
     },
     {
-      /*
-       * The card issuer, by role.
-       *
-       * This named the previous issuer's API key and said a missing one meant "virtual cards
-       * will run in mock mode" — untrue since fabrication became an explicit ALLOW_MOCK_CARDS
-       * opt-in. Missing credentials mean issuance FAILS, which is the safer behaviour and the
-       * opposite of what the warning claimed.
-       */
       name: "SWERV_BUSINESS_ID / SWERV_SECRET_KEY",
       valid: () => !!(process.env.SWERV_BUSINESS_ID && process.env.SWERV_SECRET_KEY),
       message:
@@ -106,12 +77,6 @@ function check(): void {
       prodOnly: true,
     },
     {
-      /*
-       * Provider-agnostic. Checking RESEND_API_KEY by name warned about a missing
-       * Resend credential even on a deployment that had deliberately moved to
-       * another provider, and stayed silent about the case that actually matters:
-       * EMAIL_PROVIDER naming a provider this build has no adapter for.
-       */
       name: "EMAIL_PROVIDER",
       valid: () => {
         const provider = activeEmailProvider();
@@ -127,13 +92,6 @@ function check(): void {
       prodOnly: true,
     } as EnvCheck,
     {
-      /*
-       * Provider-agnostic on purpose. This used to check GEMINI_API_KEY and warn
-       * that "AI support chat will be disabled", which stopped being true the
-       * moment a second provider existed: a deployment running on Bedrock would
-       * be warned about a missing key it does not use, and one with no provider
-       * at all would look fine as long as an unused Gemini key was present.
-       */
       name: "AI provider (AI_PROVIDER + credentials)",
       valid: () => aiConfig.bedrock.configured || aiConfig.gemini.configured,
       message:
@@ -149,19 +107,6 @@ function check(): void {
       severity: "warn",
       prodOnly: true,
     },
-    /*
-     * Document durability.
-     *
-     * `warn`, not `critical`, even though losing AML records is severe — a
-     * critical check calls process.exit(1) in production, and refusing to boot
-     * the whole platform (wallets, transfers, bills) because Tier 3 uploads are
-     * not durable would take down far more than it protects. It is also what
-     * `verify-bundle.mjs` runs into, which boots with NODE_ENV=production and no
-     * S3 variables at all.
-     *
-     * The loud version of this lives where it can be acted on: the readiness
-     * report marks it blocking, and computeSecurityConfig words it plainly.
-     */
     {
       name: "KYC_S3_BUCKET",
       valid: () => storageConfig.provider === "s3" && storageConfig.s3.configured,

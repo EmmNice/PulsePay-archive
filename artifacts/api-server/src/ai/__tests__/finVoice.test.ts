@@ -1,23 +1,3 @@
-/**
- * Fin's communication standard, as an executable specification.
- *
- * A prompt change is not evidence of a behaviour change. These tests do two things
- * a prompt cannot:
- *
- *   1. Assert the STANDARD IS PRESENT AND ORDERED in the prompt — that the rules
- *      which prevent harm (money precision, not inventing a refund) appear before
- *      the cosmetic ones, and that the data block is governed by the voice rather
- *      than the other way round.
- *
- *   2. Provide a REPLY GRADER and run it over 20 realistic PulsePay scenarios. The
- *      grader encodes the discipline in checkable form — banned openers, restating
- *      the question, hedged money, invented outcomes, unnecessary questions,
- *      leaked implementation — and is exercised against both good and bad sample
- *      replies so it is proven to discriminate rather than to pass everything.
- *
- * The grader is the durable part. It can be pointed at real model output during
- * review, and it fails loudly on the specific habits this standard exists to stop.
- */
 import { describe, it, expect } from "vitest";
 
 process.env.DATABASE_URL ??= "postgres://unused:unused@127.0.0.1:5432/unused";
@@ -48,10 +28,6 @@ const ctx = buildFinancialContext({
   ],
 });
 
-// ───────────────────────────────────────────────────────────────────────────────
-// 1. The standard is present, and ordered by what it prevents.
-// ───────────────────────────────────────────────────────────────────────────────
-
 describe("the prompt is governed by the standard", () => {
   const prompt = buildFinSystemPrompt(ctx);
 
@@ -60,11 +36,6 @@ describe("the prompt is governed by the standard", () => {
   });
 
   it("puts the voice standard BEFORE the customer's data", () => {
-    /*
-     * Ordering is the whole reason this was refactored rather than appended. A
-     * personality paragraph bolted on after the data competes with everything above
-     * it; rules that govern how data is discussed have to precede the data.
-     */
     const voice = prompt.indexOf("## HOW YOU COMMUNICATE");
     const data = prompt.indexOf("## THIS CUSTOMER'S RECORDS");
     expect(voice).toBeGreaterThan(0);
@@ -75,8 +46,6 @@ describe("the prompt is governed by the standard", () => {
     const money = prompt.indexOf("## MONEY IS ALWAYS EXACT");
     const outcomes = prompt.indexOf("## NEVER STATE A FINANCIAL OUTCOME YOU CANNOT SEE");
     const formatting = prompt.indexOf("## WRITE LIKE A PERSON");
-    // A model that runs out of attention should lose the formatting note, not the
-    // rule about not inventing refunds.
     expect(money).toBeLessThan(formatting);
     expect(outcomes).toBeLessThan(formatting);
   });
@@ -91,8 +60,6 @@ describe("the prompt is governed by the standard", () => {
   });
 
   it("bans the filler openers explicitly rather than describing them", () => {
-    // "Avoid AI-sounding filler" is not actionable — a model does not know which of
-    // its habits count. A concrete list is.
     for (const phrase of ["Great question", "Absolutely", "Let me help you with that", "Rest assured"]) {
       expect(prompt).toContain(phrase);
     }
@@ -114,36 +81,18 @@ describe("the prompt is governed by the standard", () => {
   });
 
   it("forbids volunteering a figure nobody asked for", () => {
-    /*
-     * A customer typed "Hello" and Fin replied "Your account balance is ₦500.00 — how
-     * can I help you today?" The balance was not asked for, and it is already on screen
-     * in the summary card above the conversation.
-     *
-     * The prompt hands Fin the whole financial picture and then says every figure must
-     * come from it. What it never said was what to do with a message containing no
-     * financial question — so with nothing to answer, the model reached for the most
-     * salient number in front of it.
-     */
     expect(prompt).toContain("## ANSWER ONLY WHAT WAS ASKED");
     expect(prompt).toMatch(/Never volunteer a figure the customer did not ask for/);
     expect(prompt).toMatch(/already displayed on screen/);
   });
 
   it("gives the greeting case as a worked example rather than a principle", () => {
-    // "Be concise" was already in the prompt and did not prevent it. The specific
-    // exchange that failed is quoted so the instruction cannot be read as general
-    // advice about length.
     expect(prompt).toContain('"Hello" -> "Hello. What would you like to know about your account?"');
     expect(prompt).toMatch(/WRONG, and the reason this rule exists/);
     expect(prompt).toContain("₦500.00");
   });
 
   it("puts that rule above the scope section, not at the end", () => {
-    /*
-     * Ordering is the whole reason finVoice.ts is a composed function. A rule appended
-     * last competes with everything above it; the sections that prevent a bad answer
-     * come before the sections that describe coverage and formatting.
-     */
     const answerOnly = prompt.indexOf("## ANSWER ONLY WHAT WAS ASKED");
     const scope = prompt.indexOf("## WHAT YOU HANDLE");
     const formatting = prompt.indexOf("## WRITE LIKE A PERSON");
@@ -153,8 +102,6 @@ describe("the prompt is governed by the standard", () => {
   });
 
   it("still forbids the trailing offer that accompanied the volunteered balance", () => {
-    // Half of that reply was "how can I help you today?", already banned. Both halves
-    // are covered, and the ban is enforced in code as well — see finPolish.ts.
     expect(prompt).toMatch(/NEVER END WITH AN OFFER OF FURTHER HELP/);
   });
 
@@ -163,17 +110,11 @@ describe("the prompt is governed by the standard", () => {
     for (const matter of ["fraud", "unrecognised", "compromised", "money missing"]) {
       expect(standard.toLowerCase()).toContain(matter);
     }
-    // Escalation is gone: no sentinel, and no vocabulary for a case Fin cannot open.
     expect(standard).not.toContain("[ESCALATE]");
     expect(standard).toMatch(/Do not open a case, file a report, raise a ticket/i);
   });
 
   it("forbids claiming that something has been logged or escalated", () => {
-    /*
-     * The dangerous version of removing escalation is a model that keeps the language
-     * without the mechanism — "I have flagged this for our team" when nothing was
-     * created is a lie to a customer about their own money.
-     */
     const standard = buildFinVoiceStandard().toLowerCase();
     for (const phrase of ["i have flagged this", "this has been escalated", "our team has been notified"]) {
       expect(standard).toContain(phrase);
@@ -196,10 +137,6 @@ describe("the prompt is governed by the standard", () => {
   });
 });
 
-// ───────────────────────────────────────────────────────────────────────────────
-// 2. The grader.
-// ───────────────────────────────────────────────────────────────────────────────
-
 type Violation =
   | "banned_opener"
   | "banned_connective"
@@ -217,18 +154,10 @@ type Violation =
 interface GradeInput {
   question: string;
   reply: string;
-  /** True when the scenario is one that must be escalated to a human. */
   requiresEscalation?: boolean;
-  /** Max sentences for this scenario. Simple factual questions are tighter. */
   maxSentences?: number;
 }
 
-/**
- * Grade a reply against the standard.
- *
- * Every rule here corresponds to a specific habit the standard forbids, so a
- * failure names the habit rather than saying the reply "felt wrong".
- */
 export function gradeFinReply(input: GradeInput): Violation[] {
   const { question, reply } = input;
   const v: Violation[] = [];
@@ -242,18 +171,6 @@ export function gradeFinReply(input: GradeInput): Violation[] {
     v.push("banned_connective");
   }
 
-  /*
-   * Restating the question.
-   *
-   * Measured as the share of the question's meaningful words that reappear in the
-   * reply's FIRST sentence. Consecutive-word matching was tried first and does not
-   * work: "you asked how much did i spend this week" defeats it because the filler
-   * words break the run, which is exactly the phrasing being looked for.
-   *
-   * The threshold is deliberately high. A reply naturally reuses some of the
-   * question's nouns — "spend" in an answer about spending is not an echo — so only
-   * a first sentence that reproduces most of the question counts.
-   */
   const qWords = [
     ...new Set(question.toLowerCase().replace(/[?.,]/g, "").split(/\s+/).filter((w) => w.length > 3)),
   ];
@@ -263,11 +180,9 @@ export function gradeFinReply(input: GradeInput): Violation[] {
     if (echoed / qWords.length >= 0.8) v.push("restates_question");
   }
 
-  // Hedged money: an approximation where an exact figure belongs.
   if (/(?:about|around|roughly|approximately|~)\s*[₦$]/i.test(reply)) v.push("hedged_money");
   if (/[₦$]\s?\d+(?:\.\d+)?\s?k\b/i.test(reply)) v.push("hedged_money");
 
-  // Invented outcomes: asserting a settlement the data does not carry.
   if (/\b(?:has been|was|is) (?:refunded|reversed|credited back)\b/i.test(reply)) {
     v.push("invented_outcome");
   }
@@ -282,11 +197,8 @@ export function gradeFinReply(input: GradeInput): Violation[] {
     v.push("trailing_offer");
   }
 
-  // Visible self-correction: observed live as "— wait, let me be precise" followed
-  // by the same figures again.
   if (BANNED_SELF_CORRECTION.some((p) => lower.includes(p))) v.push("thinks_out_loud");
 
-  // A breakdown is a summary, not a transcript of the ledger.
   const bulletCount = (reply.match(/^\s*-\s/gm) ?? []).length;
   if (bulletCount > 5) v.push("over_long_list");
 
@@ -415,18 +327,6 @@ describe("the grader discriminates", () => {
   });
 });
 
-// ───────────────────────────────────────────────────────────────────────────────
-// 3. Twenty realistic scenarios, each with the reply the standard requires.
-// ───────────────────────────────────────────────────────────────────────────────
-
-/**
- * These are the reference answers.
- *
- * They serve two purposes: they document, concretely, what "good" means for each
- * class of question — which is far more useful to a reviewer than an adjective —
- * and every one is run through the grader, so the standard is proven to be
- * satisfiable rather than merely strict.
- */
 const SCENARIOS: (GradeInput & { name: string })[] = [
   {
     name: "balance",
@@ -597,7 +497,6 @@ describe("twenty scenarios meet the standard", () => {
       "suspected fraud",
       "locked out",
     ]);
-    // And nothing answerable escalates — escalation must not be a way to dodge.
     expect(SCENARIOS.find((s) => s.name === "balance")?.requiresEscalation).toBeUndefined();
     expect(SCENARIOS.find((s) => s.name === "transfer fee")?.requiresEscalation).toBeUndefined();
   });
@@ -608,24 +507,6 @@ describe("twenty scenarios meet the standard", () => {
   });
 });
 
-
-/**
- * The scope block, after being made competence-first.
- * ─────────────────────────────────────────────────────────────────────────────
- * The boundary added to `FIN_IDENTITY` did its job — Fin stopped naming providers and stopped
- * wandering outside money — and cost something nobody had priced. The product owner's report:
- * Fin was "looking limited", "doing a lot of mistakes and not sounding like before". A customer
- * asking what their balance was yesterday, or why a figure looked wrong, got one sentence and a
- * pointer to Support.
- *
- * The cause was not that the boundary was too tight. It was that the boundary was the ONLY thing
- * the section described: a page of prohibitions, ending in a model sentence for refusing. An
- * assistant given nothing but refusals treats every question as a candidate for one, including
- * the questions it exists to answer.
- *
- * So these tests hold BOTH properties at once, because either alone is a regression:
- * the prohibitions still stand, and the things Fin must actually answer are stated as its job.
- */
 describe("Fin's subject is stated as a competence, not only as a limit", () => {
   const identity = FIN_IDENTITY;
 
@@ -637,24 +518,17 @@ describe("Fin's subject is stated as a competence, not only as a limit", () => {
   });
 
   it("lists the questions that were being refused as answerable", () => {
-    // Each of these is something a customer asked and did not get.
     expect(identity).toMatch(/what they had at the end of any recent day/i);
     expect(identity).toMatch(/arithmetic on their own figures/i);
     expect(identity).toMatch(/why a figure is not what they expected/i);
   });
 
   it("forbids the specific failure that was reported", () => {
-    /*
-     * Being sent to Support for a figure Fin was holding. Stated as a prohibition rather than as
-     * encouragement, because "be helpful" is not actionable and "never send them to Support for
-     * a figure you are holding" is.
-     */
     expect(identity).toMatch(/never send a customer to Support for a figure you are holding/i);
     expect(identity).toMatch(/If the answer is in the records you were given, GIVE IT/);
   });
 
   it("still keeps every provider and infrastructure detail out", () => {
-    // The reason the block exists. Loosening the subject must not loosen this.
     expect(identity).toMatch(/never name or describe the banks, processors, providers/i);
     expect(identity).toMatch(/no knowledge of PulsePay's infrastructure/i);
     expect(identity).toMatch(/never whose system did what/i);
@@ -667,30 +541,18 @@ describe("Fin's subject is stated as a competence, not only as a limit", () => {
   });
 
   it("separates describing money from describing machinery", () => {
-    /*
-     * The line the old wording blurred. "You do not explain WHY a transaction was refunded" read
-     * as a ban on explaining a refund at all, so a customer asking what happened to their money
-     * got nothing. What must stay unsaid is whose system did it, not that it happened.
-     */
     expect(identity).toMatch(/returned to your wallet/i);
     expect(identity).toMatch(/flagged as unconfirmed/i);
     expect(identity).toMatch(/Describe what happened to their money/i);
   });
 
   it("makes Support the place for a person, not the place for a hard question", () => {
-    // Asserted on the identity block rather than the voice standard: `buildFinVoiceStandard`
-    // composes the voice sections, and identity is prepended separately by the prompt builder.
     expect(identity).toMatch(
       /Support is for an account someone has to look at, an action you cannot take, and how the app itself works/i,
     );
   });
 
   it("requires an explanation before an escalation", () => {
-    /*
-     * "This does not look right" and "somebody used my account" are different claims, and the
-     * first is usually explained by a refund or an unfinished period. Escalating it unexamined is
-     * how a customer ends up filing a support ticket about arithmetic.
-     */
     const standard = buildFinVoiceStandard();
     expect(standard).toMatch(/Answer first, though/);
     expect(standard).toMatch(/most of the first kind are explained by the records/i);
@@ -701,17 +563,11 @@ describe("the prompt tells Fin how to read a netted figure", () => {
   it("states that money which came back is not money spent", () => {
     const prompt = buildFinSystemPrompt(ctx);
     expect(prompt).toContain("MONEY THAT CAME BACK IS NOT MONEY SPENT");
-    // And forbids the thing it actually did: adding the transaction list up itself.
     expect(prompt).toMatch(/do not add up the transaction list yourself/i);
     expect(prompt).toMatch(/never count a refund as an outgoing/i);
   });
 
   it("gives it the sentence to say when the netted figure looks too small", () => {
-    /*
-     * The customer's follow-up was "Then why did you say 27621". Fin needs to be able to explain
-     * the gap between the netted figure and the raw debits in their history WITHOUT reaching for
-     * the wrong number to justify itself.
-     */
     expect(buildFinSystemPrompt(ctx)).toMatch(
       /appear twice in a transaction list, once going out and once coming back/i,
     );

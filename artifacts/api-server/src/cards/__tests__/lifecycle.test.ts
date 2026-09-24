@@ -1,34 +1,3 @@
-/**
- * Card lifecycle ↔ the issuer synchronisation tests.
- *
- * ## The invariant under test
- *
- * PulsePay must never record a card state the issuer has not confirmed, and must
- * never leave a card usable when it does not know what the issuer thinks.
- *
- * That invariant was broken in four different ways before this module:
- *
- *  - the maintenance cron wrote `status: 'frozen'` and then called the issuer inside
- *    a `try` whose `catch` was a `console.error`, so a provider outage left the
- *    card recorded as frozen while it was still live at the issuer;
- *  - the PIN-lockout path froze the card with NO the issuer call whatsoever, so the
- *    card stayed spendable by the person who had just been guessing its PIN;
- *  - `POST /cards/:id/freeze` returned a bare 500 on provider failure, telling the
- *    customer nothing about whether their card was protected;
- *  - nothing recorded who asked, what was sent, or what came back.
- *
- * ## Only real provider operations
- *
- * The provider is stubbed at the adapter boundary, but the operations asserted
- * against are the ones that actually exist in the issuer's client:
- * `POST /cards/{id}/freeze`, `POST /cards/{id}/unfreeze`, `POST /cards/{id}/terminate`,
- * `GET /cards/{id}`. the issuer has no close/cancel/reactivate, which is why
- * termination is absorbing.
- *
- * PGlite is real Postgres, so the conditional updates and the append-only trigger
- * are enforced by an actual planner rather than by this test's own bookkeeping.
- */
-
 import { describe, it, expect, beforeAll, beforeEach, afterAll, vi } from "vitest";
 import { PGlite } from "@electric-sql/pglite";
 import { drizzle } from "drizzle-orm/pglite";
@@ -44,15 +13,12 @@ vi.mock("../../db", () => ({
   pool: {},
 }));
 
-/** Records every provider call so ordering and idempotency are observable. */
 const providerCalls: string[] = [];
 
-/** Controls what the stubbed provider does, per test. */
 const provider = {
   freezeShouldFail: false as false | "error" | "timeout",
   unfreezeShouldFail: false as false | "error" | "timeout",
   terminateShouldFail: false as false | "error" | "timeout",
-  /** What GET /cards/{id} reports. null = unreachable. */
   reportedStatus: "active" as string | null,
 };
 
@@ -92,7 +58,6 @@ vi.mock("../../card_provider_adapter", () => ({
   CARDS_ARE_FABRICATED: false,
 }));
 
-// Keep telemetry and compliance writes out of the way; they are exercised elsewhere.
 vi.mock("../../securityTelemetry", () => ({
   logSecurityEvent: vi.fn(),
   getClientIp: () => "127.0.0.1",
@@ -168,8 +133,6 @@ postal_code                   varchar
       created_at timestamp NOT NULL DEFAULT now()
     );
   `);
-  // Run the real migration so the sync columns, the lifecycle table and the
-  // append-only trigger are exactly what production gets.
   for (const statement of FRAUD_MIGRATION_STATEMENTS) {
     await client.query(statement);
   }
@@ -181,10 +144,6 @@ beforeEach(async () => {
   provider.unfreezeShouldFail = false;
   provider.terminateShouldFail = false;
   provider.reportedStatus = "active";
-  // The append-only trigger refuses DELETE — correctly, and it refuses TRUNCATE
-  // too. Disabling it explicitly for the reset is honest about what is happening;
-  // the trigger is proven to work in the final describe block and in
-  // fraud/__tests__/audit-immutability.test.ts.
   await client.exec(`
     ALTER TABLE card_lifecycle_events DISABLE TRIGGER card_lifecycle_events_append_only;
     DELETE FROM card_lifecycle_events;
@@ -210,8 +169,6 @@ async function events(): Promise<any[]> {
   return r.rows;
 }
 
-// ── Happy path ──────────────────────────────────────────────────────────────
-
 describe("freeze, when the issuer agrees", () => {
   it("blocks the card at the issuer and only then records FROZEN", async () => {
     const result = await lifecycle.transition({
@@ -221,7 +178,6 @@ describe("freeze, when the issuer agrees", () => {
     expect(result.ok).toBe(true);
     expect(result.status).toBe("frozen");
     expect(result.syncStatus).toBe("CONFIRMED");
-    // The exact operation that exists in the issuer.ts.
     expect(providerCalls).toEqual([`POST /cards/${CARD}/freeze`]);
 
     const card = await cardRow();
@@ -274,14 +230,11 @@ describe("freeze, when the issuer agrees", () => {
     expect(providerCalls).toEqual([`DELETE /cards/${CARD}`]);
     expect((await cardRow()).status).toBe("terminated");
 
-    // the issuer has no reactivate operation, so nothing may bring it back.
     await expect(
       lifecycle.transition({ cardId: CARD, action: "UNFREEZE", actorType: "ADMIN", actorId: "a1", overridePolicy: true }),
     ).rejects.toThrow(/terminated/i);
   });
 });
-
-// ── The part that was broken ────────────────────────────────────────────────
 
 describe("freeze, when the issuer FAILS — the card must still be protected", () => {
   it("does NOT claim FROZEN, and leaves the card unusable", async () => {
@@ -295,10 +248,8 @@ describe("freeze, when the issuer FAILS — the card must still be protected", (
     expect(result.syncStatus).toBe("FAILED");
 
     const card = await cardRow();
-    // The old cron wrote 'frozen' here. That was the lie.
     expect(card.status).toBe("freeze_pending");
     expect(card.status).not.toBe("frozen");
-    // And critically: the customer cannot spend on it.
     expect(isUsable(card.status)).toBe(false);
     expect(card.sync_status).toBe("FAILED");
     expect(card.sync_last_error).toMatch(/503/);
@@ -318,9 +269,6 @@ describe("freeze, when the issuer FAILS — the card must still be protected", (
   });
 
   it("treats a timeout as UNKNOWN, not as failure", async () => {
-    // A timeout means the provider MAY have blocked the card. Recording FAILED
-    // would imply it definitely did not, and a retry that assumed that could
-    // unblock a card that is legitimately blocked.
     provider.freezeShouldFail = "timeout";
     const result = await lifecycle.transition({ cardId: CARD, action: "FREEZE", actorType: "CUSTOMER", actorId: USER, reason: "CUSTOMER" });
 
@@ -343,8 +291,6 @@ describe("unfreeze, when the issuer FAILS — the card stays protected", () => {
     const card = await cardRow();
     expect(card.status).toBe("unfreeze_pending");
     expect(card.status).not.toBe("active");
-    // Failing safe: the customer retries rather than spending on a card the
-    // issuer may still have blocked.
     expect(isUsable(card.status)).toBe(false);
   });
 });
@@ -371,8 +317,6 @@ describe("terminate, when the issuer FAILS", () => {
   });
 });
 
-// ── Idempotency ─────────────────────────────────────────────────────────────
-
 describe("idempotency", () => {
   it("makes no second provider call when the card is already in the target state", async () => {
     await lifecycle.transition({ cardId: CARD, action: "FREEZE", actorType: "CUSTOMER", actorId: USER, reason: "CUSTOMER" });
@@ -392,8 +336,6 @@ describe("idempotency", () => {
     expect(providerCalls).toEqual([]);
   });
 });
-
-// ── Unfreeze policy ─────────────────────────────────────────────────────────
 
 describe("who may lift a freeze", () => {
   it("lets a customer undo their own freeze", () => {
@@ -415,7 +357,6 @@ describe("who may lift a freeze", () => {
     const result = await lifecycle.transition({ cardId: CARD, action: "UNFREEZE", actorType: "CUSTOMER", actorId: USER });
     expect(result.ok).toBe(false);
     expect(result.refusal?.code).toBe("UNFREEZE_REQUIRES_REVIEW");
-    // Nothing was asked of the issuer — the request never got that far.
     expect(providerCalls).toEqual([]);
     expect((await cardRow()).status).toBe("frozen");
   });
@@ -432,21 +373,17 @@ describe("who may lift a freeze", () => {
   });
 });
 
-// ── Reconciliation ──────────────────────────────────────────────────────────
-
 describe("reconciliation", () => {
   it("settles a pending freeze whose response was merely lost", async () => {
     provider.freezeShouldFail = "timeout";
     await lifecycle.transition({ cardId: CARD, action: "FREEZE", actorType: "CUSTOMER", actorId: USER, reason: "CUSTOMER" });
     expect((await cardRow()).status).toBe("freeze_pending");
 
-    // The block DID land; we just never saw the reply.
     provider.reportedStatus = "blocked";
     providerCalls.length = 0;
     const outcome = await lifecycle.reconcileCard(CARD);
 
     expect(outcome.result).toBe("settled");
-    // A status READ, and no second write.
     expect(providerCalls).toEqual([`GET /cards/${CARD}`]);
     const card = await cardRow();
     expect(card.status).toBe("frozen");
@@ -457,8 +394,8 @@ describe("reconciliation", () => {
     provider.freezeShouldFail = "error";
     await lifecycle.transition({ cardId: CARD, action: "FREEZE", actorType: "CUSTOMER", actorId: USER, reason: "CUSTOMER" });
 
-    provider.reportedStatus = "active"; // still not blocked
-    provider.freezeShouldFail = false;  // provider recovered
+    provider.reportedStatus = "active";
+    provider.freezeShouldFail = false;
     providerCalls.length = 0;
 
     const outcome = await lifecycle.retryPendingCard(CARD);
@@ -469,8 +406,6 @@ describe("reconciliation", () => {
   });
 
   it("follows the issuer when it disagrees with a settled state", async () => {
-    // The issuer blocked the card on their side. They are authoritative about
-    // their own card, so PulsePay must not keep showing it active.
     provider.reportedStatus = "blocked";
     const outcome = await lifecycle.reconcileCard(CARD);
 
@@ -491,11 +426,10 @@ describe("reconciliation", () => {
   it("leaves state alone when the provider is unreachable", async () => {
     provider.freezeShouldFail = "error";
     await lifecycle.transition({ cardId: CARD, action: "FREEZE", actorType: "CUSTOMER", actorId: USER, reason: "CUSTOMER" });
-    provider.reportedStatus = null; // getCard returns null
+    provider.reportedStatus = null;
 
     const outcome = await lifecycle.reconcileCard(CARD);
     expect(outcome.result).toBe("provider_unreachable");
-    // Still protected, still pending, retry pushed out.
     const card = await cardRow();
     expect(card.status).toBe("freeze_pending");
     expect(isUsable(card.status)).toBe(false);
@@ -505,22 +439,19 @@ describe("reconciliation", () => {
     provider.reportedStatus = "SOME_NEW_ISSUER_STATE";
     await lifecycle.reconcileCard(CARD);
     const card = await cardRow();
-    expect(card.status).toBe("active"); // unchanged
-    expect(card.provider_status).toBe("SOME_NEW_ISSUER_STATE"); // but recorded
+    expect(card.status).toBe("active");
+    expect(card.provider_status).toBe("SOME_NEW_ISSUER_STATE");
   });
 
   it("finds exactly the cards whose issuer state is unconfirmed", async () => {
     provider.freezeShouldFail = "error";
     await lifecycle.transition({ cardId: CARD, action: "FREEZE", actorType: "CUSTOMER", actorId: USER, reason: "CUSTOMER" });
-    // Backoff is in the future, so nothing is due yet.
     await client.exec(`UPDATE virtual_cards SET sync_next_retry_at = now() - interval '1 minute'`);
 
     const due = await lifecycle.findCardsNeedingSync(10);
     expect(due.map((c: any) => c.cardId)).toContain(CARD);
   });
 });
-
-// ── Cards the provider does not know about ──────────────────────────────────
 
 describe("mock and pre-issuance cards", () => {
   it("records SKIPPED rather than pretending the provider confirmed", async () => {
@@ -540,8 +471,6 @@ describe("mock and pre-issuance cards", () => {
   });
 });
 
-// ── Bulk protection ─────────────────────────────────────────────────────────
-
 describe("freezing every card for a user", () => {
   it("freezes all live cards and keeps going if one fails", async () => {
     await client.exec(`
@@ -554,7 +483,6 @@ describe("freezing every card for a user", () => {
       userId: USER, actorType: "ADMIN", actorId: "admin-1", reason: "DEVICE_COMPROMISE",
     });
 
-    // Two active cards frozen; the terminated one left alone.
     expect(results).toHaveLength(2);
     const r: any = await client.query(`SELECT card_id, status, freeze_reason FROM virtual_cards ORDER BY card_id`);
     const byId = new Map(r.rows.map((x: any) => [x.card_id, x]));
@@ -564,8 +492,6 @@ describe("freezing every card for a user", () => {
     expect((byId.get("card-3") as any).status).toBe("terminated");
   });
 });
-
-// ── The trail cannot be rewritten ───────────────────────────────────────────
 
 describe("the lifecycle trail is append-only", () => {
   it("refuses UPDATE and DELETE on card_lifecycle_events", async () => {

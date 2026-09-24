@@ -1,17 +1,3 @@
-/**
- * The CARD_BALANCE_DRIFT sweep — gather three balances per card, compare, record, alarm.
- *
- * The comparison itself lives in `cards/balanceDrift.ts`, which imports no database and is
- * where the rules are tested. This module is the I/O: which cards, which queries, and what a
- * finding turns into.
- *
- * ## What it will not do
- *
- * It writes no balance, moves no money, and resolves nothing. On a disagreement it records the
- * three figures exactly as observed and raises one alert. That restraint is the point — the
- * incident this exists for was caused by an automatic write that "corrected" a balance, and a
- * detector allowed to correct would be the same mistake wearing a different hat.
- */
 import { and, eq, isNotNull, isNull, ne, sql } from "drizzle-orm";
 
 import { cardBalanceDrift, cardTransactions, cardWithdrawals, virtualCards } from "@workspace/db";
@@ -31,35 +17,6 @@ export interface DriftSweepSummary {
   errors: number;
 }
 
-/**
- * The card ledger figure: settled `CREDIT` minus settled `DEBIT`.
- *
- * `FEE` and `REVERSAL` are excluded, and `cards/balanceDrift.ts` documents why at length —
- * briefly: fee rows in this schema do not record which side funded them, and reversal rows
- * return money to the wallet rather than to the card. Including either manufactures drift on
- * every card that has ever paid a fee.
- */
-/**
- * What this card's own movement history implies, in the card's currency.
- *
- * ## `reversed_at IS NULL` is load-bearing
- *
- * A REVERSED row is no longer part of the history, and that clause was missing — which made the
- * reversal machinery and this detector disagree about the same ledger. `computeUnbackedRefund`
- * excludes rows carrying `reversed_at`; this query counted them.
- *
- * So on 2026-09-10 the approved ₦2,998 reversal stamped rows 28–32, bringing the naira card's
- * real position to ₦1 stored against ₦1 at the issuer, and this sweep went on reporting a ₦2,998
- * discrepancy for a card that no longer had one. A detector that keeps reporting a resolved
- * incident is worse than one that misses it: operators learn to close its findings unread.
- *
- * ## Exported for its own test
- *
- * The alternative was reaching it through `sweepCardBalanceDrift`, which reads every
- * provider-backed card from the issuer — so testing one SQL clause would have meant standing up a
- * provider mock. This clause decides whether an approved reversal actually closes a finding, so
- * it gets a direct test: `__tests__/driftSweepLedger.db.test.ts`.
- */
 export async function ledgerFigures(cardId: string): Promise<{
   ledgerBalance: number;
   feeTotal: number;
@@ -88,7 +45,6 @@ export async function ledgerFigures(cardId: string): Promise<{
   };
 }
 
-/** Card-currency total of withdrawals we have authorised and the issuer has not settled. */
 async function pendingWithdrawalTotal(cardId: string): Promise<number> {
   const rows = await executeRows<{ total: string | null }>(sql`
     SELECT COALESCE(SUM(amount), 0) AS total
@@ -98,14 +54,6 @@ async function pendingWithdrawalTotal(cardId: string): Promise<number> {
   return Number(rows[0]?.total ?? 0);
 }
 
-/**
- * Record a finding, or re-observe an existing one.
- *
- * The unique partial index on `(card_id) WHERE status = 'OPEN'` is what makes this safe under
- * an overlapping sweep: `ON CONFLICT` updates the observation rather than inserting a second
- * incident. `first_detected_at` is therefore never moved — the age of a drift is part of how
- * serious it is.
- */
 async function recordDrift(args: {
   card: { cardId: string; userId: string; provider: string | null; currency: string | null; statusSyncedAt: Date | null };
   snapshot: CardBalanceSnapshot;
@@ -138,11 +86,6 @@ async function recordDrift(args: {
 
   if (inserted.length > 0) return { isNew: true };
 
-  /*
-   * An OPEN incident already exists. Refresh what we observed — the figures can legitimately
-   * move while a drift persists — and count the observation. `status` is untouched: only a
-   * human closes one of these.
-   */
   await db
     .update(cardBalanceDrift)
     .set({
@@ -164,12 +107,6 @@ async function recordDrift(args: {
   return { isNew: false };
 }
 
-/**
- * Compare every provider-backed card against its issuer.
- *
- * Terminated and archived cards are skipped: a terminated card's balance is not spendable and
- * the issuer may no longer report it, so a difference there is history rather than a finding.
- */
 export async function sweepCardBalanceDrift(): Promise<DriftSweepSummary> {
   const summary: DriftSweepSummary = {
     examined: 0,
@@ -202,11 +139,6 @@ export async function sweepCardBalanceDrift(): Promise<DriftSweepSummary> {
     summary.examined += 1;
     try {
       const currency = (card.currency ?? "USD").toUpperCase() === "NGN" ? "NGN" : "USD";
-      /*
-       * `getCard` returns null when the issuer could not be read, and the classifier treats
-       * that as PROVIDER_UNREADABLE rather than as zero. A failed read must never look like
-       * an empty card — that would raise a critical drift on every card during an outage.
-       */
       const issuer = await cardAdapter.getCard(card.cardId, currency, card.provider);
       const { ledgerBalance, feeTotal, ids } = await ledgerFigures(card.cardId);
 
@@ -230,11 +162,6 @@ export async function sweepCardBalanceDrift(): Promise<DriftSweepSummary> {
       summary.drifted += 1;
       const { isNew } = await recordDrift({ card: { ...card, currency: card.currency }, snapshot, verdict, relatedIds: ids });
 
-      /*
-       * Alarm once per incident, not once per observation. A five-minute sweep on an
-       * unresolved drift would otherwise raise 288 critical events a day for one fault, and
-       * an alert channel that repeats itself is one people learn to close.
-       */
       if (isNew) {
         logSecurityEvent("card_balance_drift", {
           userId: card.userId,

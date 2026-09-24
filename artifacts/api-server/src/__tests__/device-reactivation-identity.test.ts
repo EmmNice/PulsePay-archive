@@ -1,38 +1,3 @@
-/**
- * Device verification must not be completable without the password.
- *
- * THE FINDING
- * ─────────────────────────────────────────────────────────────────────────────
- * `POST /api/auth/reactivate` read the account to reactivate out of its own
- * request body:
- *
- *     const { userId, otp, deviceId } = req.body;
- *     const [user] = await db.select().from(users).where(eq(users.id, userId));
- *     const success = await completeReactivation(userId, otp.trim(), deviceId);
- *
- * There was no session check and no other proof of identity anywhere in the
- * handler. A user id is an identifier, not a secret — the 202 REQUIRES_REACTIVATION
- * response hands it out, and it appears elsewhere in the API — so the only thing
- * standing between a stranger and the account was the six-digit code. On success
- * the handler logs the caller in, rebinds the account to the caller's device and
- * deletes every other session, which is a complete takeover.
- *
- * The practical attack needed no password at all: anyone who could read the
- * customer's mailbox (a stale session on a shared machine, a forwarding rule, a
- * breached webmail password) could take the six digits from the email and post
- * them here. The whole point of this second factor is that it sits ON TOP of the
- * password; instead it had replaced it. This is the same mistake the admin OTP
- * routes made — see admin-auth-hardening.test.ts — in a customer-facing flow.
- *
- * The five-attempt cap in device-auth.ts did not compensate: every fresh login
- * mints a new code and resets the counter, so a stranger who can make the victim
- * log in repeatedly (or who simply waits for it) gets five fresh guesses each time,
- * and burning the code is itself a denial of service against the real owner.
- *
- * THE FIX THESE TESTS PIN
- * The password branch of /api/auth/login records the subject in the session; the
- * reactivate route reads it from there and never from the body.
- */
 import fs from "fs";
 import path from "path";
 
@@ -59,8 +24,6 @@ describe("resolveReactivationSubject", () => {
   });
 
   it("refuses a caller with no session at all — the original attack", () => {
-    // The attacker's request: correct user id, correct code, no password ever
-    // presented. Before the fix the user id came from the body and this succeeded.
     expect(resolveReactivationSubject(undefined, NOW)).toEqual({
       userId: null,
       reason: "absent",
@@ -69,7 +32,6 @@ describe("resolveReactivationSubject", () => {
   });
 
   it("refuses a session that was never through the reactivation branch", () => {
-    // An ordinary logged-in session is not a licence to rebind somebody's device.
     expect(resolveReactivationSubject({ userId: "user-1" } as any, NOW).userId).toBeNull();
   });
 
@@ -103,9 +65,6 @@ describe("resolveReactivationSubject", () => {
   });
 
   it("outlives the code itself, so the customer is told to log in again", () => {
-    // device-auth.ts gives the emailed code five minutes. The window here is
-    // longer on purpose: an expired code should produce "request a new one",
-    // not an unexplained 401 halfway through the flow.
     expect(REACTIVATION_CHALLENGE_TTL_MS).toBeGreaterThan(5 * 60 * 1000);
   });
 
@@ -130,13 +89,10 @@ describe("the reactivate route", () => {
 
   it("takes its subject from the session", () => {
     expect(body).toContain("resolveReactivationSubject(req.session)");
-    // and the DB lookup / OTP check use that subject, not anything from the body
     expect(body).toContain("const userId = subject.userId");
   });
 
   it("answers 401 with a code the clients can act on, not a 400", () => {
-    // 400 read as "wrong code, try again". This is "you have not logged in",
-    // and both clients need to send the customer back to the password screen.
     expect(body).toContain('code: "REACTIVATION_NOT_STARTED"');
     expect(body).toContain("res.status(401)");
   });
@@ -151,8 +107,6 @@ describe("the reactivate route", () => {
   });
 
   it("issues a new session id before promoting the session", () => {
-    // The marker is written to a session belonging to a caller who is not yet
-    // logged in. Promoting that same session id afterwards is session fixation.
     const regenerateAt = body.indexOf("regenerateSession(req)");
     const promoteAt = body.indexOf("req.session.userId = user.id");
     expect(regenerateAt).toBeGreaterThan(-1);
@@ -178,8 +132,6 @@ describe("only the password path can start a reactivation", () => {
     const loginAt = auth.indexOf('app.post("/api/auth/login"');
     const writeAt = auth.indexOf("session.pendingReactivation = ", loginAt);
     const window = auth.slice(writeAt, auth.indexOf('code: "REQUIRES_REACTIVATION"', writeAt));
-    // Without this the cookie may never reach the client and the customer gets a
-    // 401 on the next step with no way forward.
     expect(window).toContain("saveSession(req)");
     expect(window).toContain("res.status(503)");
   });

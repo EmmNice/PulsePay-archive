@@ -1,34 +1,5 @@
-/**
- * Device recognition, and the idle step-up on money-out.
- *
- * ## Device recognition
- *
- * The existing CBN binding (device-auth.ts) enforces one permitted device, and changing
- * it costs an OTP plus a ₦20,000 cap for 24 hours. Recognition answers a different and
- * softer question — "have we seen this device and this network before" — because a
- * customer opening a second browser deserves a verification step, not a spending cap.
- *
- * The hash exists because the client's own device id is a value the client chooses:
- * anyone replaying a captured login can send the same string. Mixing in headers the
- * client does not think to forge raises the cost of a replay from nothing to
- * "reproduce the victim's headers". It is not proof of a device — nothing available to
- * a web server is — and the tests below are written to that claim, not a stronger one.
- *
- * ## Idle step-up
- *
- * Five minutes of inactivity means the next payment needs the PIN again. Deliberately
- * NOT the session lifetime: destroying a session after five minutes would sign
- * customers out mid-task, and the honest consequence of that is people leaving the app
- * open and typing their password into whatever prompts them. Browsing stays available;
- * anything irreversible re-authorises.
- */
 import { describe, it, expect, vi } from "vitest";
 
-/*
- * security.ts reaches rateLimitStore.ts, which reaches db.ts, which refuses to load
- * without a connection string. Set it before the dynamic imports below — static
- * imports are hoisted above this assignment and would fail.
- */
 process.env.DATABASE_URL ??= "postgres://unused:unused@127.0.0.1:5432/unused";
 
 const {
@@ -58,40 +29,22 @@ describe("the device hash", () => {
   });
 
   it("changes when the user agent changes to a different browser, so a replayed id alone is not enough", () => {
-    /*
-     * The point of the whole exercise: a stolen device id presented from a different
-     * browser produces a different hash and meets the step-up.
-     */
     expect(computeDeviceHash({ ...base, userAgent: "curl/8.4.0" })).not.toBe(computeDeviceHash(base));
   });
 
   it("does NOT change when only the browser's version number changes", () => {
-    /*
-     * The bug this exists to prevent, reported as: log out, log back in on the SAME
-     * phone days later, and be asked for a new-device code anyway. Chrome on Android
-     * auto-updates in the background on its own schedule — the customer does nothing
-     * to cause this — and the version number is embedded in the raw UA string.
-     *
-     * `computeDeviceHash` used to fold in the raw header, so a version bump alone
-     * produced a different hash: the same physical phone looked unrecognised purely
-     * because its browser updated itself. This is the regression guard.
-     */
     const olderChrome = { ...base, userAgent: "Mozilla/5.0 (Linux; Android 13) Chrome/118.0.5993.111 Mobile Safari/537.36" };
     const newerChrome = { ...base, userAgent: "Mozilla/5.0 (Linux; Android 13) Chrome/124.0.6367.207 Mobile Safari/537.36" };
     expect(computeDeviceHash(olderChrome)).toBe(computeDeviceHash(newerChrome));
   });
 
   it("does NOT change when the underlying OS ships a point release", () => {
-    // iOS 17.0 → 17.4 is the same install, same device, same browser choice.
     const iosOld = { ...base, userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)" };
     const iosNew = { ...base, userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X)" };
     expect(computeDeviceHash(iosOld)).toBe(computeDeviceHash(iosNew));
   });
 
   it("STILL changes for a genuinely different browser on the same OS", () => {
-    // Switching from Chrome to Firefox on the same Android handset is a different
-    // browser profile and must still be caught — normalising away the version must
-    // not normalise away the identity of the browser itself.
     const chrome = { ...base, userAgent: "Mozilla/5.0 (Linux; Android 13) Chrome/124.0.0.0 Mobile Safari/537.36" };
     const firefox = { ...base, userAgent: "Mozilla/5.0 (Android 13; Mobile) Firefox/125.0" };
     expect(computeDeviceHash(chrome)).not.toBe(computeDeviceHash(firefox));
@@ -104,8 +57,6 @@ describe("the device hash", () => {
   });
 
   it("does not mistake Edge or Samsung Internet for Chrome, though both carry a chrome/safari token", () => {
-    // Both vendors include "Chrome" and "Safari" tokens in their UA for site
-    // compatibility. Matching on the first token found would misclassify them.
     const edge = { ...base, userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124.0.0.0 Safari/537.36 Edg/124.0.0.0" };
     const chrome = { ...base, userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124.0.0.0 Safari/537.36" };
     expect(computeDeviceHash(edge)).not.toBe(computeDeviceHash(chrome));
@@ -118,16 +69,12 @@ describe("the device hash", () => {
   });
 
   it("ignores the tail of accept-language, which varies with locale settings", () => {
-    // Only the primary language is significant; the q-weighted tail changes for
-    // reasons that have nothing to do with the device.
     expect(computeDeviceHash({ ...base, acceptLanguage: "en-NG,fr;q=0.4,de;q=0.1" })).toBe(
       computeDeviceHash(base),
     );
   });
 
   it("still produces a hash when the client sends no id", () => {
-    // An older client that omits deviceId must not crash the login path; it simply
-    // gets a hash derived from its headers.
     const hash = computeDeviceHash({ deviceId: null, userAgent: "UA", acceptLanguage: "en" });
     expect(hash).toMatch(/^[0-9a-f]{32}$/);
   });
@@ -149,9 +96,6 @@ describe("the IP prefix", () => {
   });
 
   it("treats two addresses in the same /24 as the same network", () => {
-    // Nigerian mobile data reassigns addresses constantly. Comparing full addresses
-    // would flag nearly every login, and a step-up that always fires is one people
-    // learn to click through without reading.
     expect(ipPrefix("102.89.34.17")).toBe(ipPrefix("102.89.34.200"));
   });
 
@@ -164,8 +108,6 @@ describe("the IP prefix", () => {
   });
 
   it("unwraps an IPv4-mapped IPv6 address", () => {
-    // ::ffff:1.2.3.4 is an IPv4 address wearing a hat; treating it as IPv6 would make
-    // the same device look like it had changed network.
     expect(ipPrefix("::ffff:102.89.34.17")).toBe("102.89.34.0/24");
   });
 
@@ -196,30 +138,15 @@ describe("the known-device set", () => {
     let stored: string | null = null;
     for (let i = 0; i < 40; i += 1) stored = rememberDevice(stored, `hash-${i}`);
     expect(parseKnownDevices(stored).length).toBe(MAX_KNOWN_DEVICES);
-    // The newest survives; the oldest is dropped.
     expect(parseKnownDevices(stored)[0]).toBe("hash-39");
   });
 
-  /**
-   * The cap is asserted against the constant above, so this pins the constant.
-   *
-   * Without it, "bounded" would be satisfied by any value at all, including one large
-   * enough that the column grows without practical limit — which is the thing the previous
-   * test claims to prevent.
-   *
-   * The lower bound matters just as much and is the reason the value was raised from five.
-   * One ordinary customer runs the mobile app, the mobile browser, a laptop browser and a
-   * second laptop browser; five leaves room for one more before the least-recently-used
-   * entry is silently evicted, and the evicted device is usually one they still own. They
-   * then meet "New Device Verification" on a phone they have used for months.
-   */
   it("remembers enough devices for a real household, without being unbounded", () => {
     expect(MAX_KNOWN_DEVICES).toBeGreaterThanOrEqual(8);
     expect(MAX_KNOWN_DEVICES).toBeLessThanOrEqual(25);
   });
 
   it("treats a malformed column as no known devices", () => {
-    // Failing towards asking for a step-up rather than towards skipping one.
     expect(parseKnownDevices("{not json")).toEqual([]);
     expect(parseKnownDevices('"a string"')).toEqual([]);
     expect(parseKnownDevices("[1, 2, 3]")).toEqual([]);
@@ -243,11 +170,6 @@ describe("when a step-up is required", () => {
   }
 
   it("never on the first recorded login", () => {
-    /*
-     * There is nothing to compare against, and demanding a code from a customer whose
-     * very first action is to sign in would block onboarding for no security gain —
-     * that login IS the baseline.
-     */
     const result = assessRecognition(input({ firstLogin: true }));
     expect(result.stepUpRequired).toBe(false);
     expect(result.reason).toMatch(/first recorded login/);
@@ -264,11 +186,6 @@ describe("when a step-up is required", () => {
   });
 
   it("NOT for a known device on a new network", () => {
-    /*
-     * Address churn is normal. Escalating on it alone would fire constantly, and the
-     * pairing of an unknown device WITH an unknown network is the combination that
-     * actually distinguishes a stolen credential from a carrier reassignment.
-     */
     const result = assessRecognition(input({ ipPrefix: "41.58.100.0/24" }));
     expect(result.stepUpRequired).toBe(false);
     expect(result.newNetwork).toBe(true);
@@ -284,8 +201,6 @@ describe("when a step-up is required", () => {
   });
 
   it("accepts a device from the known set even when it is not the most recent", () => {
-    // A customer alternating between a phone and a laptop must not meet a step-up on
-    // every switch.
     const result = assessRecognition(
       input({ deviceHash: "laptop", knownDeviceHashes: JSON.stringify(["phone", "laptop"]), lastDeviceHash: "phone" }),
     );
@@ -293,7 +208,6 @@ describe("when a step-up is required", () => {
   });
 
   it("does not flag a new network when we have no previous network recorded", () => {
-    // Our own observability gap is not evidence about the customer.
     const result = assessRecognition(input({ lastLoginIpPrefix: null }));
     expect(result.newNetwork).toBe(false);
     expect(result.stepUpRequired).toBe(false);
@@ -337,8 +251,6 @@ describe("the idle step-up on money-out", () => {
   });
 
   it("lets a freshly created session through", () => {
-    // No previous activity means the login that made this session IS the
-    // authentication, so it is as fresh as it gets.
     const { next } = run({ userId: "u1" });
     expect(next).toHaveBeenCalled();
   });
@@ -361,11 +273,6 @@ describe("the idle step-up on money-out", () => {
   });
 
   it("accepts a recently verified PIN as the step-up, so the retry succeeds", () => {
-    /*
-     * Without this the customer would be told to enter their PIN, enter it, and be
-     * refused again by the same check — an unresolvable loop. requirePinForDebit
-     * stamps stepUpVerifiedAt for exactly this reason.
-     */
     const { next } = run({
       userId: "u1",
       previousActivityAt: Date.now() - (FIVE_MINUTES + 60_000),
@@ -391,7 +298,6 @@ describe("the idle step-up on money-out", () => {
     };
     const res: any = { status: () => res, json: () => res };
     requireRecentActivity(req, res, vi.fn());
-    // Signing someone out mid-task is what this design deliberately avoids.
     expect(destroy).not.toHaveBeenCalled();
   });
 });
@@ -409,8 +315,6 @@ describe("how the pieces are wired together", () => {
   })();
 
   it("routes a recognition step-up into the existing OTP flow rather than a second mechanism", () => {
-    // Building a parallel verification path is how two divergent ones end up in a
-    // codebase; both signals funnel into initiateReactivation.
     expect(source.login).toContain("|| recognitionStepUp");
     expect(source.login).toContain("initiateReactivation");
   });
@@ -420,15 +324,12 @@ describe("how the pieces are wired together", () => {
   });
 
   it("records the device only after a login that succeeded", () => {
-    // Recording on failure would teach the account to trust the attacker's device.
     const successBlock = source.login.slice(source.login.indexOf("bindDeviceAndKillOtherSessions"));
     expect(successBlock).toContain("lastDeviceHash: deviceHash");
     expect(successBlock).toContain("rememberDevice(");
   });
 
   it("trusts the device after a passed OTP step-up", () => {
-    // A verification step that repeats after being satisfied trains people to approve
-    // it without thinking.
     const reactivate = source.login.slice(source.login.indexOf('app.post("/api/auth/reactivate"'));
     expect(reactivate).toContain("rememberDevice(");
     expect(reactivate).toContain("trusted after successful OTP step-up");
@@ -450,16 +351,11 @@ describe("how the pieces are wired together", () => {
 
   it("stamps the step-up on a successful PIN verification", () => {
     expect(source.pinGate).toContain("req.session.stepUpVerifiedAt = Date.now()");
-    // Both inline transfer gates do it too, since they call checkPinForDebit directly.
     const stamps = source.routes.match(/req\.session\.stepUpVerifiedAt = Date\.now\(\)/g) ?? [];
     expect(stamps.length).toBeGreaterThanOrEqual(2);
   });
 
   it("preserves the previous activity timestamp before overwriting it", () => {
-    /*
-     * inactivityCheck stamps lastUserActivity on every request. If requireRecentActivity
-     * read that, it would always see a zero-length gap and pass for ever.
-     */
     expect(source.security).toContain("sess.previousActivityAt = last ?? now");
   });
 });

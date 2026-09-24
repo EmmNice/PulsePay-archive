@@ -1,81 +1,12 @@
-/**
- * The double-entry journal.
- * ═════════════════════════════════════════════════════════════════════════════
- *
- * ## What was wrong with the ledger before this
- *
- * `transactions` is a wallet-scoped journal with running-balance snapshots. A credit is
- * written with `from_wallet_id = NULL`: money appears from nowhere, and nothing anywhere
- * says where it came from. There is no cash account, so the sum of customer balances
- * could not be reconciled against anything — and when ₦125,100 was created by hand with
- * notes like "Hhjjjj", the books had no way to show it as a cost rather than as deposits.
- *
- * A single-sided journal also cannot answer the question that matters after an incident:
- * "is this balance backed?" That is why an unbacked ₦2,998 card balance and a ₦5,000
- * wallet continuity break could both sit unexplained.
- *
- * ## The shape of the fix, and what it deliberately is NOT
- *
- * This is an ADDITIVE journal, not a replacement. `wallets.balance` stays the
- * authoritative spendable figure that every money path already guards atomically. The
- * journal is posted in the SAME database transaction as the balance change, so the two
- * can never disagree by more than a rounding of intent — and a verification job proves
- * they agree, continuously.
- *
- * Making the journal the source of truth for spending is a separate, later change. Doing
- * both at once would mean rewriting all thirteen debit paths on a system holding real
- * customer money, which is how you turn an accounting improvement into an outage.
- *
- * ## Why a database trigger rather than thirteen call-site edits
- *
- * Thirteen places debit a wallet with their own inline UPDATE. Editing each one gives
- * thirteen chances to get it wrong and no protection against the fourteenth. Every one of
- * them writes a `transactions` row inside the same transaction as the balance change, so
- * an `AFTER INSERT` trigger on that table is:
- *
- *   • universal — there is no code path that can bypass it,
- *   • atomic — it is by definition inside the caller's transaction,
- *   • idempotent — `ledger_transactions.ref` is `tx:<id>` and UNIQUE,
- *   • zero-regression-risk to the money paths themselves, which are not touched.
- *
- * ## Movement is derived from the recorded balances, not from `status`
- *
- * The obvious rule — "post rows where status = 'completed'" — is wrong here, and the data
- * says so. Transaction 36 is a ₦1,200 cable purchase with `status = 'refunded'`, and it
- * moved the wallet 18,620 → 17,420. The money DID leave; transaction 37 then brought it
- * back. Posting on status alone would drop the debit and keep the refund, inventing ₦1,200.
- *
- * So when `available_balance_before` and `available_balance_after` are both present, the
- * movement is `after - before`: the amount the wallet actually moved, and the direction it
- * actually moved in. That is a fact recorded at the time by the code that moved it. Only
- * when those snapshots are absent does this fall back to `status = 'completed'` plus the
- * rule's declared side.
- *
- * ## Amounts are integer minor units
- *
- * `amount_minor bigint`, always. `numeric(10,2)` was already exact, but kobo integers
- * remove the question entirely and make the balance assertion a plain integer comparison.
- */
 import { pool } from "./db.js";
 
-/** Sum of debits must equal sum of credits, per currency, per transaction. */
 export const LEDGER_BALANCE_TRIGGER = "ledger_entries_balance_check";
-/** Refuses UPDATE and DELETE on the journal tables. */
 export const LEDGER_APPEND_ONLY_TRIGGERS = [
   "ledger_transactions_append_only",
   "ledger_entries_append_only",
 ] as const;
-/** Posts a journal pair for every `transactions` row. */
 export const LEDGER_POSTING_TRIGGER = "transactions_post_to_ledger";
 
-/**
- * Accounts that exist independently of any customer.
- *
- * `allow_negative` is the interesting column. A customer wallet liability may never go
- * negative — that is the invariant. A cash or clearing account MUST be allowed to,
- * because a float can legitimately be drawn below zero in the books before a top-up is
- * recorded, and refusing that would block the posting rather than surface the problem.
- */
 export const CORE_ACCOUNTS: Array<{
   code: string;
   name: string;
@@ -241,44 +172,12 @@ export const CORE_ACCOUNTS: Array<{
   },
 ];
 
-/**
- * type → (which side the customer wallet is on, what the counterparty account is).
- *
- * Read `wallet_side` as "what happens to the customer's claim on us". DEBIT means their
- * balance goes down; CREDIT means it goes up.
- */
 export const POSTING_RULES: Array<{
   txnType: string;
   walletSide: "DEBIT" | "CREDIT";
   counterCode: string;
   note: string;
 }> = [
-  // ── Money in ───────────────────────────────────────────────────────────────
-  /*
-   * ── INBOUND SETTLEMENT LANDS IN THE FLOAT ─────────────────────────────────────
-   *
-   * These two pointed at `cash:in_transit:psb`, on the reading that money sitting at a customer
-   * NUBAN had "not been swept to the float" yet. Nothing swept it, so in-transit grew with every
-   * deposit forever and `cash:psb:float` — the account the chart itself calls the one customer
-   * liabilities are backed by — stayed at exactly zero.
-   *
-   * The business model is authoritative on this and says there is no sweep to wait for:
-   *
-   *   external transfer → 9PSB customer NUBAN / 9PSB float → 9PSB processes and SETTLES
-   *   → webhook → PulsePay re-queries and verifies server-to-server
-   *   → PulsePay records the VERIFIED inbound settlement → customer liability is credited
-   *
-   * The NUBAN is a virtual address onto the pooled float, not a separate pot. By the time this
-   * posting happens the money has been settled by 9PSB and confirmed by us against their own
-   * record — `handleInboundWebhook` re-queries `notification_requery` and uses the
-   * provider-confirmed gross, never the webhook's figure. There is no intermediate state left to
-   * model, so the debit belongs in the float.
-   *
-   * `cash:in_transit:psb` is NOT repointed or swept. Its existing balance is inbound recorded
-   * before this model existed, and the underlying 9PSB cash movement for those cannot be
-   * re-derived — so it is preserved and classified as an unreconciled historical position by
-   * `psbFloatPosition` in ledgerVerify, rather than moved with an invented entry.
-   */
   { txnType: "funding", walletSide: "CREDIT", counterCode: "cash:psb:float", note: "Verified external bank inflow, settled into the 9PSB float." },
   { txnType: "topup", walletSide: "CREDIT", counterCode: "cash:psb:float", note: "Verified external inflow (legacy naming)." },
   { txnType: "card_funding_reversal", walletSide: "CREDIT", counterCode: "asset:card_at_issuer", note: "Card funding that did not land." },
@@ -296,7 +195,6 @@ export const POSTING_RULES: Array<{
   { txnType: "vault_maturity", walletSide: "CREDIT", counterCode: "liability:vault", note: "Vault matured to the wallet." },
   { txnType: "transfer_in", walletSide: "CREDIT", counterCode: "liability:internal_clearing", note: "Receiving leg of an internal transfer." },
 
-  // ── Money out ──────────────────────────────────────────────────────────────
   { txnType: "airtime", walletSide: "DEBIT", counterCode: "asset:vas_prepaid", note: "Airtime purchase." },
   { txnType: "data", walletSide: "DEBIT", counterCode: "asset:vas_prepaid", note: "Data purchase." },
   { txnType: "cable", walletSide: "DEBIT", counterCode: "asset:vas_prepaid", note: "Cable subscription." },
@@ -323,7 +221,6 @@ export const POSTING_RULES: Array<{
 
 export function doubleEntryLedgerCommands(): string[] {
   return [
-    // ── 1. Chart of accounts ────────────────────────────────────────────────
     `
     CREATE TABLE IF NOT EXISTS ledger_accounts (
       id          serial PRIMARY KEY,
@@ -339,12 +236,6 @@ export function doubleEntryLedgerCommands(): string[] {
       created_at  timestamptz NOT NULL DEFAULT now()
     )`,
 
-    // ── 2. The journal. Append-only, enforced by trigger below. ─────────────
-    /*
-     * `ref` is the idempotency key and it is UNIQUE. Every poster derives it
-     * deterministically from the thing it is recording — `tx:<transactions.id>` for the
-     * trigger — so the same event can never produce two journal transactions.
-     */
     `
     CREATE TABLE IF NOT EXISTS ledger_transactions (
       id           bigserial PRIMARY KEY,
@@ -357,11 +248,6 @@ export function doubleEntryLedgerCommands(): string[] {
       metadata     jsonb
     )`,
 
-    /*
-     * `amount_minor` is a positive integer in the currency's minor unit. Direction is
-     * carried by the `direction` column, never by the sign of the amount — a signed
-     * amount plus a direction is two sources of truth for one fact, and they drift.
-     */
     `
     CREATE TABLE IF NOT EXISTS ledger_entries (
       id             bigserial PRIMARY KEY,
@@ -377,14 +263,6 @@ export function doubleEntryLedgerCommands(): string[] {
     `CREATE INDEX IF NOT EXISTS ledger_entries_account_idx ON ledger_entries (account_id, id)`,
     `CREATE INDEX IF NOT EXISTS ledger_transactions_source_idx ON ledger_transactions (source_table, source_id)`,
 
-    /*
-     * The derived balance cache.
-     *
-     * The journal is the record of truth; this is an O(1) read of it, maintained in the
-     * same transaction as the entries. A verification job proves cache == SUM(journal),
-     * and `ledger_account_balances` is the only mutable table here on purpose: it is a
-     * cache, and a cache that cannot be rebuilt is not a cache.
-     */
     `
     CREATE TABLE IF NOT EXISTS ledger_account_balances (
       account_id   integer PRIMARY KEY REFERENCES ledger_accounts(id),
@@ -393,7 +271,6 @@ export function doubleEntryLedgerCommands(): string[] {
       updated_at   timestamptz NOT NULL DEFAULT now()
     )`,
 
-    // ── 3. Posting rules ────────────────────────────────────────────────────
     `
     CREATE TABLE IF NOT EXISTS ledger_posting_rules (
       txn_type     text PRIMARY KEY,
@@ -402,20 +279,6 @@ export function doubleEntryLedgerCommands(): string[] {
       note         text
     )`,
 
-    // ── 3b. ROWS THE POSTER COULD NOT PLACE ─────────────────────────────────
-    /*
-     * Every `RETURN 0` in the poster used to be silent. An unmapped TYPE was always handled
-     * well — it posts against `suspense:unmapped`, so the journal stays balanced and the gap
-     * is countable — but a row the poster could not place for a DATA reason (no balance
-     * snapshots, no wallet attribution, an amount rounding below one kobo) simply vanished.
-     * The journal was then short by an amount nobody could name, which is the precise
-     * condition this whole migration exists to end: the ₦5,000 break that sat open for five
-     * days did so because nothing recorded that anything was missing.
-     *
-     * So a skip is now a row here. Not append-only, because this is a live worklist rather
-     * than a journal: a row is deleted when it becomes postable, and `reason` is refreshed if
-     * it is skipped again for a different cause. `ledgerVerify` reports the count.
-     */
     `
     CREATE TABLE IF NOT EXISTS ledger_skipped_transactions (
       transaction_id bigint PRIMARY KEY,
@@ -429,12 +292,6 @@ export function doubleEntryLedgerCommands(): string[] {
     `CREATE INDEX IF NOT EXISTS idx_ledger_skipped_reason
        ON ledger_skipped_transactions (reason)`,
 
-    // ── 4. APPEND-ONLY ──────────────────────────────────────────────────────
-    /*
-     * A financial journal that can be edited is not a journal. Corrections are new
-     * reversing entries, never an UPDATE — so these triggers refuse both UPDATE and
-     * DELETE outright rather than trying to police which columns are safe to change.
-     */
     `
     CREATE OR REPLACE FUNCTION ledger_refuse_mutation() RETURNS trigger AS $$
     BEGIN
@@ -455,12 +312,6 @@ export function doubleEntryLedgerCommands(): string[] {
        BEFORE UPDATE OR DELETE ON ledger_entries
        FOR EACH ROW EXECUTE FUNCTION ledger_refuse_mutation()`,
 
-    // ── 5. DEBITS MUST EQUAL CREDITS ────────────────────────────────────────
-    /*
-     * Deferred to COMMIT, which is what makes it usable: entries are inserted one row at
-     * a time, so a check that fired per-statement would reject the first leg of every
-     * balanced pair. Per currency, because a USD leg cannot balance an NGN leg.
-     */
     `
     CREATE OR REPLACE FUNCTION ledger_assert_balanced() RETURNS trigger AS $$
     DECLARE
@@ -493,50 +344,6 @@ export function doubleEntryLedgerCommands(): string[] {
        DEFERRABLE INITIALLY DEFERRED
        FOR EACH ROW EXECUTE FUNCTION ledger_assert_balanced()`,
 
-    // ── 6. NO NEGATIVE CUSTOMER BALANCES ────────────────────────────────────
-    /*
-     * Enforced on the cache rather than by re-summing the journal on every posting: the
-     * cache is updated in the same transaction, so a guard here is exactly as binding and
-     * does not turn every entry into a full-history scan.
-     */
-    /*
-     * ── WHY THIS CONSULTS THE AUTHORITY MODE, AND NOT JUST allow_negative ─────────
-     *
-     * This trigger reproduced a real failure: `check_violation` raised INSIDE a customer's money
-     * transaction, so a legitimate payment failed because the accounting mirror had a gap in its own
-     * history. The immediate cause was that `ledgerBackfill` created `liability:wallet:N` with
-     * `allow_negative = false` while the poster passed `true`.
-     *
-     * Making those two agree fixed the instance and not the cause. There were two causes:
-     *
-     *   1. `ledger_account_id` RETURNS EARLY for a code that already exists (see line ~526) and
-     *      silently discards `p_allow_negative`. So the flag is decided by whichever caller creates
-     *      the account first, and every later caller's intent is ignored without any signal. Any
-     *      future caller passing a different value reintroduces the same defect, undetectably.
-     *
-     *   2. More fundamentally: while the journal is a MIRROR, no journal enforcement should be able
-     *      to fail a money path at all. Whether it can was a property of a per-account boolean set at
-     *      creation time — which is not a decision anybody was making deliberately.
-     *
-     * So for a CUSTOMER position, negativity is refused if and only if the journal is the AUTHORITY.
-     * `allow_negative` is no longer consulted for customer accounts, which makes cause (1) unable to
-     * affect a money path: creation order cannot matter for a flag nothing reads. In REPORT mode — the
-     * mirror phase — a negative derived position is recorded and reported as a CRITICAL finding by
-     * `ledgerVerify.negativeCustomerBalances`, exactly as before, and the customer's payment proceeds.
-     * The customer's real protection is the CHECK constraint on `wallets.balance`, which is
-     * independent of all of this and is proven separately.
-     *
-     * In ENFORCE mode refusing IS the correct behaviour: that is the overspend refusal, and it is
-     * what Phase 2 stage 3 switches on. One setting, the same one stage 1 uses, rather than a flag
-     * per account.
-     *
-     * PLATFORM accounts keep their declared flag. None is strict today, and a strict one would be a
-     * deliberate statement about an account that holds no customer's money.
-     *
-     * The mode lookup is wrapped because `ledger_authority_config` is created by a LATER migration
-     * (`migrate_ledger_authority.ts`). A missing table reads as REPORT — failing towards not blocking
-     * money, which is the only safe direction for a default here.
-     */
     `
     CREATE OR REPLACE FUNCTION ledger_assert_not_negative() RETURNS trigger AS $$
     DECLARE
@@ -577,42 +384,11 @@ export function doubleEntryLedgerCommands(): string[] {
     END;
     $$ LANGUAGE plpgsql`,
 
-  /*
-   * ── AFTER, NOT BEFORE, AND THIS IS A CORRECTNESS FIX ──────────────────────────
-   *
-   * This was `BEFORE INSERT OR UPDATE`, and against `ledger_post_pair` that reads the WRONG NUMBER.
-   *
-   * The primitive moves a balance with `INSERT ... ON CONFLICT (account_id) DO UPDATE SET
-   * balance_minor = existing + EXCLUDED.balance_minor`, so the row it PROPOSES carries the DELTA,
-   * not the resulting balance. A BEFORE INSERT trigger fires on that proposed row, before the
-   * conflict is resolved — so the guard was comparing a debit's delta against zero as though it were
-   * the final position.
-   *
-   * Measured: a wallet account holding ₦10,000 being debited ₦2,500 presented the guard with
-   * −250000, and it refused a payment that leaves the customer with ₦7,500. The account was
-   * ₦10,000 in credit at the time.
-   *
-   * It never fired in practice only because every customer account was created `allow_negative =
-   * true`, so the branch was unreachable. Making customer negativity depend on the authority mode
-   * made it reachable — which means that as written, switching Phase 2 stage 3 to ENFORCE would have
-   * refused essentially EVERY debit on any account that already had a balance row. That is the whole
-   * product, and it would have been discovered at the flip.
-   *
-   * `AFTER` sees the row as it will be: for a fresh account the inserted value, and for an existing
-   * one the merged result of the DO UPDATE. Raising in an AFTER trigger still aborts the statement
-   * and rolls the transaction back, so nothing is lost by moving it — the guard simply now reads the
-   * balance it is supposed to be guarding.
-   */
     `DROP TRIGGER IF EXISTS ledger_balances_not_negative ON ledger_account_balances`,
     `CREATE TRIGGER ledger_balances_not_negative
        AFTER INSERT OR UPDATE ON ledger_account_balances
        FOR EACH ROW EXECUTE FUNCTION ledger_assert_not_negative()`,
 
-    // ── 7. The posting primitive ────────────────────────────────────────────
-    /*
-     * Resolves (or lazily creates) an account by code. Per-customer accounts are created
-     * on first use rather than provisioned up front, so a new wallet needs no migration.
-     */
     `
     CREATE OR REPLACE FUNCTION ledger_account_id(
       p_code text, p_type text, p_currency text, p_owner_kind text, p_owner_ref text,
@@ -652,13 +428,6 @@ export function doubleEntryLedgerCommands(): string[] {
     END;
     $$ LANGUAGE plpgsql`,
 
-    /*
-     * Post one balanced pair and move the cache.
-     *
-     * `ON CONFLICT (ref) DO NOTHING` is the idempotency: a second call with the same ref
-     * inserts nothing, writes no entries, and moves no balance. It returns 0 so a caller
-     * can tell "already posted" from "posted".
-     */
     `
     CREATE OR REPLACE FUNCTION ledger_post_pair(
       p_ref text, p_kind text, p_occurred_at timestamptz,
@@ -711,12 +480,6 @@ export function doubleEntryLedgerCommands(): string[] {
     END;
     $$ LANGUAGE plpgsql`,
 
-    // ── 7b. Recording a row the poster could not place ──────────────────────
-    /*
-     * Called at every skip exit in the poster. Deliberately cannot fail the caller: it
-     * writes to a diagnostic worklist, and a money path must not break because a note about
-     * it could not be filed.
-     */
     `
     CREATE OR REPLACE FUNCTION ledger_record_skip(p_txn_id bigint, p_reason text)
     RETURNS void AS $$
@@ -733,17 +496,6 @@ export function doubleEntryLedgerCommands(): string[] {
     END;
     $$ LANGUAGE plpgsql`,
 
-    // ── 8. The universal poster ─────────────────────────────────────────────
-    /*
-     * Runs for every `transactions` row, in the caller's transaction.
-     *
-     * Deliberately never raises on a mapping problem. An unmapped type posts against
-     * `suspense:unmapped`, which keeps the journal balanced and complete and makes the
-     * gap countable — whereas raising here would take a money path down over an
-     * accounting classification, which is the wrong trade for a system holding real
-     * balances. The only exceptions it can produce are the invariant violations
-     * themselves: unbalanced entries, or a customer wallet driven negative.
-     */
     `
     CREATE OR REPLACE FUNCTION ledger_post_transaction(p_txn_id bigint) RETURNS bigint AS $$
     DECLARE
@@ -912,15 +664,6 @@ export function doubleEntryLedgerCommands(): string[] {
     END;
     $$ LANGUAGE plpgsql`,
 
-    /*
-     * The trigger is a two-line wrapper on purpose.
-     *
-     * The historical backfill has to apply exactly the same classification to rows that
-     * were inserted before this trigger existed. Two implementations of "which accounts
-     * does this transaction touch" would drift, and the drift would only show up as an
-     * unexplained residual months later — so there is one implementation, and both the
-     * live path and the backfill call it.
-     */
     `
     CREATE OR REPLACE FUNCTION transactions_post_to_ledger_fn() RETURNS trigger AS $$
     BEGIN
@@ -929,49 +672,16 @@ export function doubleEntryLedgerCommands(): string[] {
     END;
     $$ LANGUAGE plpgsql`,
 
-    /*
-     * `CREATE OR REPLACE TRIGGER` rather than `DROP` + `CREATE`, which is what this was.
-     *
-     * The drop and the create were two separate autocommitted statements on the hottest
-     * table in the schema, run on EVERY boot of EVERY instance. That left a committed window
-     * in which `transactions` had no posting trigger, so any money that moved during it was
-     * never journalled — and nothing recorded that the window happened, because the caller
-     * only logs a throw. Two instances booting concurrently could also interleave as
-     * drop-drop-create-create, where the second create fails with 42710 and aborts the rest
-     * of the command list.
-     *
-     * Replacing atomically closes both. Available since PostgreSQL 14; verified on the
-     * deployment target (15) and on PGlite 0.5.4 (18.3), which is what the suites run.
-     */
     `CREATE OR REPLACE TRIGGER transactions_post_to_ledger
        AFTER INSERT ON transactions
        FOR EACH ROW EXECUTE FUNCTION transactions_post_to_ledger_fn()`,
 
-    /*
-     * ── AND AGAIN WHEN THE ROW SETTLES ──────────────────────────────────────
-     *
-     * AFTER INSERT alone was not sufficient, and the hole was not the refund paths — those
-     * all return money by inserting a NEW row, so they post correctly. It was a row inserted
-     * before its money moved: no balance snapshots and a status other than 'completed' hits
-     * the `awaiting_settlement` exit, and with no UPDATE trigger nothing ever revisited it.
-     * The row settled, the wallet moved, and the journal was permanently short.
-     *
-     * Re-posting is safe by construction rather than by care: `ledger_post_pair` is
-     * `ON CONFLICT (ref) DO NOTHING` on the deterministic ref `tx:<id>`, so a row that is
-     * already journalled writes nothing, moves no balance, and returns 0. That is also why
-     * this fires on any UPDATE rather than only on a status transition — cheap when there is
-     * nothing to do, and it cannot double-post.
-     *
-     * Note this does NOT make the journal mutable: a correction to an already-posted row
-     * still requires a new reversing entry, because the original ref is taken.
-     */
     `CREATE OR REPLACE TRIGGER transactions_post_to_ledger_after_update
        AFTER UPDATE ON transactions
        FOR EACH ROW EXECUTE FUNCTION transactions_post_to_ledger_fn()`,
   ];
 }
 
-/** Seed rows for the chart of accounts and the posting rules. Idempotent. */
 export function ledgerSeedCommands(): string[] {
   const accounts = CORE_ACCOUNTS.map((a) => {
     const side = a.type === "ASSET" || a.type === "EXPENSE" ? "DEBIT" : "CREDIT";
@@ -996,7 +706,6 @@ export function ledgerSeedCommands(): string[] {
             note = EXCLUDED.note`;
   });
 
-  // Every account needs a cache row so the trial balance covers it even at zero.
   const seedBalances = `
     INSERT INTO ledger_account_balances (account_id, balance_minor, entry_count)
     SELECT a.id, 0, 0 FROM ledger_accounts a
@@ -1005,28 +714,9 @@ export function ledgerSeedCommands(): string[] {
   return [...accounts, ...rules, seedBalances];
 }
 
-/**
- * Ensure the journal exists. Safe to run on every boot.
- *
- * Note the ordering: DDL and functions first, then seeds, because the posting trigger
- * resolves `suspense:unmapped` by code and would otherwise create it with defaults.
- */
 export async function ensureDoubleEntryLedger(): Promise<void> {
   const client = await pool.connect();
   try {
-    /*
-     * A bound on how long any statement here may WAIT for a lock.
-     *
-     * Replacing the trigger on `transactions` needs ACCESS EXCLUSIVE on it, and a DDL request
-     * that is waiting also queues every reader and writer that arrives behind it — so an
-     * unbounded wait during boot turns a routine migration into a ledger-wide stall for as
-     * long as some in-flight statement holds its lock. Failing instead is the better outcome:
-     * the caller already treats this whole migration as non-fatal and retries on next boot,
-     * and until it succeeds the journal is merely absent rather than the product being down.
-     *
-     * Session-level `SET` rather than `SET LOCAL` because these statements run in autocommit;
-     * `SET LOCAL` outside a transaction is a no-op that only warns.
-     */
     await client.query(`SET lock_timeout = '5s'`);
     for (const cmd of doubleEntryLedgerCommands()) {
       await client.query(cmd);
@@ -1035,10 +725,6 @@ export async function ensureDoubleEntryLedger(): Promise<void> {
       await client.query(cmd);
     }
   } finally {
-    /*
-     * Reset before the connection returns to the pool, or every later query on it inherits
-     * the timeout. `RESET` is cheap and a failure here must not mask a migration error.
-     */
     await client.query(`RESET lock_timeout`).catch(() => {});
     client.release();
   }

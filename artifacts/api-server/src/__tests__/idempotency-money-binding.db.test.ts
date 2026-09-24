@@ -1,39 +1,3 @@
-/**
- * A dropped connection after the debit must not let a retry debit again.
- * ─────────────────────────────────────────────────────────────────────────────
- * ## What was wrong
- *
- * `idempotent()` settles the key from `res.json`, and had this fallback:
- *
- *     res.on("close", () => {
- *       if (!settled) { settled = true; void db.delete(...); }
- *     });
- *
- * with the reasoning that the alternative was to "leave the key claimed forever and
- * permanently block the customer from retrying a payment that never happened".
- *
- * That is right for a request that died before doing anything. It is exactly wrong for
- * one that died AFTER `storage.debitWallet` committed, or after 9PSB accepted a vend —
- * and a phone on a poor connection hanging up mid-request is ordinary, not exceptional.
- * Deleting the key there means the retry claims a fresh one and debits again. Two debits,
- * possibly two vends, one intended purchase.
- *
- * Electricity is the worst case: a 9PSB vend answers `202 Transaction in progress` at
- * ~20s and the token arrives later by webhook, so the window between "debited and
- * dispatched" and "responded" is wide by design.
- *
- * ## The fix these tests pin
- *
- * The middleware cannot distinguish the two cases — only the handler knows. It now says
- * so with `bindMoneyInFlight`, which writes `idempotency_keys.money_ref`. A BOUND key is
- * parked `indeterminate` on close (never swept, retries answered 409). An UNBOUND key
- * keeps the old release behaviour exactly, which is what makes this safe on every route
- * already using the middleware.
- *
- * These drive the real middleware over a real Express app against real PostgreSQL rows,
- * and abort the socket mid-handler, because the property is entirely about what survives
- * in the database when a request does not finish.
- */
 import { describe, it, expect, beforeAll, beforeEach, afterAll, vi } from "vitest";
 import { PGlite } from "@electric-sql/pglite";
 import { drizzle } from "drizzle-orm/pglite";
@@ -74,7 +38,6 @@ async function keys(): Promise<KeyRow[]> {
 }
 
 beforeAll(async () => {
-  // Mirrors migrate_idempotency.ts, including the money_ref column it now ensures.
   await client.exec(`
     CREATE TABLE idempotency_keys (
       id              serial PRIMARY KEY,
@@ -102,10 +65,6 @@ beforeEach(async () => {
   await client.exec(`DELETE FROM idempotency_keys;`);
 });
 
-/**
- * An app whose handler behaves like a bill route: debit, bind, dispatch, respond —
- * except it can be told to hang after binding so the client can abort mid-flight.
- */
 function buildApp(opts: {
   scope: string;
   bind: boolean;
@@ -123,7 +82,6 @@ function buildApp(opts: {
     "/pay",
     idempotent(opts.scope, fingerprintOf({ body: ["amount", "target"] })),
     async (req: any, res) => {
-      // The wallet debit. Committed before anything is sent to a provider.
       debitCount += 1;
       opts.onDebit?.();
 
@@ -132,7 +90,6 @@ function buildApp(opts: {
       }
 
       if (opts.hang) {
-        // Stand in for a slow 9PSB vend. The client aborts during this.
         await new Promise((r) => setTimeout(r, 3000));
       }
       res.status(201).json({ ok: true, debits: debitCount });
@@ -150,7 +107,6 @@ async function listen(app: express.Express): Promise<{ server: Server; port: num
   });
 }
 
-/** POST and abort the socket after `abortAfterMs`, as a phone losing signal does. */
 async function postThenAbort(port: number, body: unknown, abortAfterMs: number): Promise<void> {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), abortAfterMs);
@@ -162,11 +118,9 @@ async function postThenAbort(port: number, body: unknown, abortAfterMs: number):
       signal: ctrl.signal,
     });
   } catch {
-    /* the abort — expected */
   } finally {
     clearTimeout(timer);
   }
-  // Give the server's `close` handler time to run its database write.
   await new Promise((r) => setTimeout(r, 300));
 }
 
@@ -203,7 +157,6 @@ describe("a bound key survives the connection dropping", () => {
       await postThenAbort(port, body, 400);
       expect(debits()).toBe(1);
 
-      // The customer taps "buy" again. Same fingerprint, so the same derived key.
       const retry = await post(port, body);
 
       expect(retry.status).toBe(409);
@@ -219,7 +172,6 @@ describe("a bound key survives the connection dropping", () => {
     const { server, port } = await listen(app);
     try {
       await postThenAbort(port, { amount: 500, target: "0803" }, 400);
-      // Age it well past any retention window.
       await client.exec(`UPDATE idempotency_keys SET created_at = now() - interval '400 days'`);
 
       await purgeExpiredIdempotencyKeys();
@@ -247,15 +199,11 @@ describe("a bound key survives the connection dropping", () => {
 
 describe("an unbound key keeps the previous behaviour exactly", () => {
   it("is released on close, so a request that moved nothing can be retried", async () => {
-    // `bind: false` — the handler never declares money in flight, as every route that
-    // has not opted in still does.
     const { app } = buildApp({ scope: "vault.deposit", bind: false, hang: true });
     const { server, port } = await listen(app);
     try {
       await postThenAbort(port, { amount: 100, target: "vault-1" }, 400);
 
-      // Deleted, not parked. This is the behaviour that must not change for routes
-      // which have not been reviewed for where their money actually moves.
       expect(await keys()).toHaveLength(0);
     } finally {
       server.close();
@@ -269,7 +217,6 @@ describe("an unbound key keeps the previous behaviour exactly", () => {
       const body = { amount: 100, target: "vault-1" };
       const first = await post(port, body);
       expect(first.status).toBe(201);
-      // Settled as completed, so the SAME key replays rather than re-running.
       const replay = await post(port, body);
       expect(replay.status).toBe(201);
       expect(debits()).toBe(1);
@@ -290,10 +237,8 @@ describe("the happy path is unchanged", () => {
 
       const rows = await keys();
       expect(rows[0]!.state).toBe("completed");
-      // The binding is recorded even on success — it is what reconciliation reads.
       expect(rows[0]!.money_ref).toBe("bill.data:tx=1");
 
-      // A retry replays the stored response; the handler does not run again.
       const replay = await post(port, body);
       expect(replay.status).toBe(201);
       expect(debits()).toBe(1);
@@ -305,13 +250,11 @@ describe("the happy path is unchanged", () => {
 
 describe("bindMoneyInFlight is safe to call anywhere", () => {
   it("is a no-op when no idempotency claim is active", async () => {
-    // A handler reachable from a scheduler as well as a route must not have to branch.
     await expect(bindMoneyInFlight({}, "bill.airtime:tx=1")).resolves.toBeUndefined();
     expect(await keys()).toHaveLength(0);
   });
 
   it("cannot be driven from a request body", async () => {
-    // The claim lives on a Symbol key, so a JSON body cannot forge one.
     const forged: any = { "pulsepay.idempotencyClaim": { rowId: 1, scope: "x", moneyRef: null } };
     await bindMoneyInFlight(forged, "bill.airtime:tx=999");
     expect(await keys()).toHaveLength(0);

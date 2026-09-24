@@ -1,32 +1,3 @@
-/**
- * Tier 3 review-queue reconciliation, and the tier a 9PSB upgrade actually grants.
- *
- * ## Gap 1 — invisible Tier 3 applicants
- *
- * `GET /api/admin/kyc/pending` filtered on `kycStatus = 'PENDING_REVIEW'`.
- * `POST /api/kyc/address` did not set `kycStatus` at all — only the document
- * upload did. So a customer who saved their address and never uploaded a document
- * reached no queryable state: they waited indefinitely believing they had applied
- * for Tier 3, and nobody at PulsePay could see they existed to chase them.
- *
- * The address step now records `AWAITING_DOCUMENT`, and the queue returns that as
- * a separate bucket. Separate, not merged, because the required action differs —
- * PENDING_REVIEW needs an admin decision, AWAITING_DOCUMENT needs the customer
- * chasing, and putting the latter in a review queue creates items that cannot be
- * reviewed.
- *
- * ## Gap 2 — a provider-approved upgrade that granted nothing
- *
- * `applyAccountUpgrade` set `identityStatus` and `kycRejectionReason` but never
- * `kycTier`. 9PSB's §6a wallet_upgrade is the Tier 2 upgrade, and a PENDING
- * response deliberately leaves the tier for this webhook to raise. Since it never
- * did, a customer whose upgrade was later APPROVED stayed on Tier 1 forever —
- * Tier 1 limits and no virtual card, which requires Tier 2.
- *
- * The SQL predicates and the GREATEST() guard are the substance of both fixes, so
- * they run against a real query planner rather than a mocked builder.
- */
-
 import { describe, it, expect, beforeAll, beforeEach, afterAll } from "vitest";
 import { PGlite } from "@electric-sql/pglite";
 
@@ -63,9 +34,7 @@ afterAll(async () => {
   await client.close();
 });
 
-/** The predicate the admin queue now uses. */
 const QUEUE_SCOPE = `kyc_status IN ('PENDING_REVIEW','AWAITING_DOCUMENT')`;
-/** What it used to use. Kept as a control. */
 const OLD_QUEUE_SCOPE = `kyc_status = 'PENDING_REVIEW'`;
 
 async function queue(scope: string): Promise<Array<{ id: string; kyc_status: string }>> {
@@ -97,8 +66,6 @@ describe("the Tier 3 review queue sees every applicant", () => {
   });
 
   it("NEGATIVE CONTROL: the old predicate missed them entirely", async () => {
-    // If this ever starts finding 'stalled', the fix has been reverted and the
-    // test above is no longer protecting anything.
     const ids = (await queue(OLD_QUEUE_SCOPE)).map((r) => r.id);
     expect(ids).not.toContain("stalled");
     expect(ids).toEqual(["ready"]);
@@ -119,8 +86,6 @@ describe("the Tier 3 review queue sees every applicant", () => {
   });
 
   it("can order by how long an applicant has waited", async () => {
-    // An undifferentiated list means the oldest applicant is the least likely to
-    // be found. The route computes waitingDays from updated_at.
     const r: any = await client.query(`
       SELECT id, FLOOR(EXTRACT(EPOCH FROM (now() - updated_at)) / 86400)::int AS waiting_days
       FROM users WHERE ${QUEUE_SCOPE} ORDER BY waiting_days DESC
@@ -132,7 +97,6 @@ describe("the Tier 3 review queue sees every applicant", () => {
 
 describe("the address step records that it is waiting on the customer", () => {
   it("moves an applicant into AWAITING_DOCUMENT", async () => {
-    // Mirrors POST /api/kyc/address.
     await client.exec(`INSERT INTO users (id, kyc_tier) VALUES ('u1', 2)`);
     await client.query(`
       UPDATE users SET address = '1 Test Rd, Lagos, Lagos',
@@ -149,7 +113,6 @@ describe("the address step records that it is waiting on the customer", () => {
     await client.exec(`
       INSERT INTO users (id, kyc_tier, kyc_status) VALUES ('u1', 2, 'AWAITING_DOCUMENT')
     `);
-    // Mirrors POST /api/kyc/address/upload.
     await client.query(
       `UPDATE users SET kyc_status = 'PENDING_REVIEW', kyc_doc_path = 'doc.png' WHERE id = 'u1'`,
     );
@@ -158,9 +121,6 @@ describe("the address step records that it is waiting on the customer", () => {
   });
 
   it("does not block the upload, since AWAITING_DOCUMENT is not PENDING_REVIEW", async () => {
-    // The upload route refuses when kycStatus is already PENDING_REVIEW. If the
-    // address step had used that status, it would have locked the customer out of
-    // uploading the very document it just asked for.
     await client.exec(`INSERT INTO users (id, kyc_tier, kyc_status) VALUES ('u1', 2, 'AWAITING_DOCUMENT')`);
     const r: any = await client.query(`SELECT kyc_status FROM users WHERE id = 'u1'`);
     expect(r.rows[0].kyc_status).not.toBe("PENDING_REVIEW");
@@ -168,7 +128,6 @@ describe("the address step records that it is waiting on the customer", () => {
 });
 
 describe("a 9PSB-approved upgrade grants the tier", () => {
-  /** Mirrors the approved branch of applyAccountUpgrade. */
   async function applyApproval(userId: string, grantsTier = 2): Promise<number> {
     const r: any = await client.query(`
       UPDATE users
@@ -184,8 +143,6 @@ describe("a 9PSB-approved upgrade grants the tier", () => {
   }
 
   it("raises a stuck Tier 1 customer to Tier 2", async () => {
-    // The defect: this customer used to stay on Tier 1 forever, with Tier 1
-    // limits and no ability to create a card.
     await client.exec(`INSERT INTO users (id, kyc_tier, identity_status) VALUES ('u1', 1, 'PENDING')`);
     expect(await applyApproval("u1")).toBe(2);
     const r: any = await client.query(`SELECT nin_verified, identity_status FROM users WHERE id = 'u1'`);
@@ -195,17 +152,14 @@ describe("a 9PSB-approved upgrade grants the tier", () => {
 
   it("NEGATIVE CONTROL: the old update left the tier untouched", async () => {
     await client.exec(`INSERT INTO users (id, kyc_tier, identity_status) VALUES ('u1', 1, 'PENDING')`);
-    // What the code used to do — identityStatus only.
     await client.query(
       `UPDATE users SET identity_status = 'VERIFIED', kyc_rejection_reason = NULL WHERE id = 'u1'`,
     );
     const r: any = await client.query(`SELECT kyc_tier FROM users WHERE id = 'u1'`);
-    expect(r.rows[0].kyc_tier).toBe(1); // verified by the provider, still Tier 1
+    expect(r.rows[0].kyc_tier).toBe(1);
   });
 
   it("never demotes a customer who has already reached Tier 3", async () => {
-    // Webhooks arrive late and out of order. A delayed Tier 2 approval must not
-    // undo a completed Tier 3 review.
     await client.exec(`INSERT INTO users (id, kyc_tier) VALUES ('u1', 3)`);
     expect(await applyApproval("u1")).toBe(3);
   });

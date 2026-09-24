@@ -1,12 +1,3 @@
-/**
- * Data access for the standalone staff identity.
- *
- * Everything a staff member IS lives here, and nothing here touches `users`. Account lookup,
- * password verification, role reads, status changes, the OTP store, the super-admin count that the
- * escalation guards need, and the passkey store adapter — all keyed on `staff_accounts.id`. There
- * is no join to the customer table anywhere in this file, by design: the isolation the overhaul
- * requires is only real if the code cannot reach across even when it would be convenient.
- */
 import bcrypt from "bcryptjs";
 import { and, count, eq, isNull, sql } from "drizzle-orm";
 
@@ -26,7 +17,6 @@ const BCRYPT_ROUNDS = 12;
 
 export type StaffStatus = "INVITED" | "ACTIVE" | "SUSPENDED";
 
-/** The safe projection of a staff account — never includes the password hash or OTP material. */
 export interface StaffIdentity {
   id: string;
   staffId: string;
@@ -39,14 +29,6 @@ export interface StaffIdentity {
   createdAt: Date | null;
 }
 
-/**
- * The single console-access decision, kept pure so it is testable and used everywhere.
- *
- * `status` is authoritative: only ACTIVE may reach the console. INVITED has no password yet;
- * SUSPENDED has been revoked. The staff gate (PR 3) calls this on every request AFTER re-reading
- * the row from the database, which is what makes suspension take effect immediately rather than on
- * the next login.
- */
 export type StaffAccessDecision =
   | { ok: true }
   | { ok: false; code: "STAFF_SUSPENDED" | "STAFF_NOT_ACTIVE" | "STAFF_UNKNOWN"; message: string };
@@ -106,7 +88,6 @@ export async function getStaffAccountByStaffId(staffId: string): Promise<StaffAc
   return rows[0] ?? null;
 }
 
-/** Every staff id ever issued, so a fresh allocation cannot collide with a live or retired one. */
 async function takenStaffIds(): Promise<Set<string>> {
   const taken = new Set<string>();
   const rows = await db.select({ staffId: staffAccounts.staffId }).from(staffAccounts);
@@ -119,19 +100,11 @@ export interface CreateStaffInput {
   fullName: string;
   department: string;
   roles: StaffRole[];
-  /** When provided the account is created ACTIVE with a usable password; otherwise INVITED. */
   password?: string;
   createdByStaffId?: string | null;
   status?: StaffStatus;
 }
 
-/**
- * Create a staff account.
- *
- * Allocates a `PP0234` staff id against every id already issued. Retries once on the unique-index
- * collision that two simultaneous creations could produce — the loser draws again rather than
- * sharing an identity.
- */
 export async function createStaffAccount(input: CreateStaffInput): Promise<StaffAccount> {
   const email = normaliseEmail(input.email);
   const passwordHash = input.password ? await hashPassword(input.password) : null;
@@ -156,7 +129,6 @@ export async function createStaffAccount(input: CreateStaffInput): Promise<Staff
         .returning();
       return rows[0];
     } catch (err: any) {
-      // Collided on staff_id — draw again. Any other constraint (duplicate email) is the caller's.
       if (attempt < 2 && String(err?.message ?? "").includes("staff_accounts_staff_id_idx")) continue;
       throw err;
     }
@@ -164,7 +136,6 @@ export async function createStaffAccount(input: CreateStaffInput): Promise<Staff
   throw new Error("Could not allocate a unique staff id after several attempts.");
 }
 
-/** Set the password and, unless told otherwise, activate the account (invite acceptance). */
 export async function setStaffPassword(
   id: string,
   plain: string,
@@ -206,7 +177,6 @@ export async function setStaffRoles(id: string, roles: StaffRole[]): Promise<voi
     .where(eq(staffAccounts.id, id));
 }
 
-/** Update the staffing name and/or department. Neither touches privilege (that is `roles`). */
 export async function setStaffProfile(
   id: string,
   changes: { fullName?: string; department?: string },
@@ -224,7 +194,6 @@ export async function recordStaffLogin(id: string): Promise<void> {
     .where(eq(staffAccounts.id, id));
 }
 
-/** Fix the staffing name on first successful sign-in, if it is not already locked. */
 export async function lockStaffNameOnFirstSignIn(id: string): Promise<void> {
   await db
     .update(staffAccounts)
@@ -232,12 +201,6 @@ export async function lockStaffNameOnFirstSignIn(id: string): Promise<void> {
     .where(and(eq(staffAccounts.id, id), isNull(staffAccounts.nameLockedAt)));
 }
 
-/**
- * How many ACTIVE super-admins exist, EXCLUDING one account.
- *
- * The escalation guards need this to refuse demoting or suspending the last one. Counted from the
- * `roles` array with a JSONB containment test, so it reflects the single source of truth.
- */
 export async function countOtherActiveSuperAdmins(excludeId: string): Promise<number> {
   const rows = await db
     .select({ n: count() })
@@ -251,8 +214,6 @@ export async function countOtherActiveSuperAdmins(excludeId: string): Promise<nu
     );
   return Number(rows[0]?.n ?? 0);
 }
-
-/* ── Email OTP store (durable across restarts, hash only) ─────────────────────── */
 
 export async function setStaffOtp(id: string, codeHash: string, expiresAt: Date): Promise<void> {
   await db
@@ -282,8 +243,6 @@ export async function clearStaffOtp(id: string): Promise<void> {
     .set({ otpHash: null, otpExpiresAt: null, otpAttempts: 0, updatedAt: new Date() })
     .where(eq(staffAccounts.id, id));
 }
-
-/* ── Passkey store adapter (drizzle-backed implementation of StaffWebauthnStore) ── */
 
 export const staffWebauthnDbStore: StaffWebauthnStore = {
   async listCredentials(staffAccountId: string): Promise<StaffCredentialRecord[]> {
@@ -380,7 +339,6 @@ export const staffWebauthnDbStore: StaffWebauthnStore = {
   },
 
   async takeChallenge(staffAccountId: string, purpose: StaffChallengePurpose, now: Date): Promise<string | null> {
-    // Consume the most recent unexpired, unconsumed challenge for this purpose exactly once.
     const rows = await db
       .select()
       .from(staffWebauthnChallenges)

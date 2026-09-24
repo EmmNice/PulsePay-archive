@@ -1,25 +1,3 @@
-/**
- * FlutterwaveAdapter — IPaymentProvider implementation backed by Flutterwave v3.
- *
- * SCOPE IS DELIBERATELY NARROW. Flutterwave is the FALLBACK provider, authorized
- * only for:
- *   initializeCardPayment  → POST /v3/payments                      (hosted link)
- *   verifyCardPayment      → GET  /v3/transactions/verify_by_reference
- *   processWebhook         → `verif-hash` header check
- *   checkProviderHealth    → GET  /v3/bill-categories               (read-only)
- *
- * Bill payments are handled by flutterwave-bills.ts through the bills.ts
- * dispatcher rather than IPaymentProvider, because the bill contract
- * (deliverBill) carries wallet-refund semantics that don't fit this interface.
- *
- * EVERY other operation throws UnsupportedOperationError by design:
- *   • Virtual accounts, BVN/NIN identity, disbursements, transaction
- *     verification, wallet statements  →  9PSB owns these.
- *   • Virtual cards, customers, merchant tokens  →  the card issuer owns these.
- * Do not "helpfully" implement them here — that would silently re-introduce a
- * second banking provider.
- */
-
 import * as flw from "../../flutterwave.js";
 import { paymentConfig } from "../config/PaymentConfig.js";
 import { classifyProviderError, UnsupportedOperationError, ValidationError } from "../types/errors.js";
@@ -52,20 +30,8 @@ const PROVIDER: ProviderName = "flutterwave" as ProviderName;
 export class FlutterwaveAdapter implements IPaymentProvider {
   readonly providerName: ProviderName = PROVIDER;
 
-  /**
-   * Declared false rather than left undefined. Flutterwave never issues virtual cards here — it
-   * funds wallets from a customer's own ATM card — so there is nothing to tokenise. Stated
-   * explicitly for the same reason as on every other adapter: an undeclared capability is
-   * discovered by attempting it, and the customer sees the failure.
-   */
   readonly supportsMerchantTokens = false;
 
-  // ── Card / ATM funding ─────────────────────────────────────────────────────
-
-  /**
-   * Create a hosted card-checkout link. The caller MUST have already persisted
-   * `reference` as a pending funding attempt before calling this.
-   */
   async initializeCardPayment(params: {
     email: string;
     amountNgn: number;
@@ -75,8 +41,6 @@ export class FlutterwaveAdapter implements IPaymentProvider {
     metadata?: Record<string, unknown>;
   }): Promise<CardPaymentInitDTO> {
     if (!flw.flutterwaveEnabled) {
-      // Test mode — no key configured. Mirrors the shape the routes expect so
-      // local development still works without live credentials.
       return {
         reference: params.reference,
         authorizationUrl: undefined,
@@ -95,7 +59,6 @@ export class FlutterwaveAdapter implements IPaymentProvider {
         txRef: params.reference,
         amountNgn: params.amountNgn,
         email: params.email,
-        // So the provider's own receipt reads "Hello <customer>" and not the merchant name.
         customerName: params.customerName,
         redirectUrl: params.callbackUrl,
         meta: params.metadata,
@@ -113,13 +76,6 @@ export class FlutterwaveAdapter implements IPaymentProvider {
     }
   }
 
-  /**
-   * Authoritative server-to-server verification of a card charge.
-   *
-   * Zero-trust: this is the ONLY thing that may authorize a wallet credit. The
-   * caller must additionally compare the returned `amount` against the expected
-   * amount in integer minor units before crediting.
-   */
   async verifyCardPayment(reference: string): Promise<CardPaymentVerifyDTO> {
     try {
       const s = await flw.verifyTransactionByReference(reference);
@@ -128,19 +84,11 @@ export class FlutterwaveAdapter implements IPaymentProvider {
         reference: s.txRef || reference,
         status:
           s.status === "SUCCESSFUL" ? "success" : s.status === "PENDING" ? "pending" : "failed",
-        // Provider reports naira; keep the numeric conversion at the boundary and
-        // let the caller re-derive kobo for exact comparison.
         amount: Number(s.amount),
         currency: s.currency,
         email: s.customerEmail ?? "",
         metadata: s.meta,
         channel: "card",
-        /*
-         * Only surfaced when there is a token to go with it. Without the token the other
-         * fields cannot be used for anything — they exist to describe a card the customer
-         * can charge again — so a `savedCard` without one would be a shape the caller has
-         * to defend against for no benefit.
-         */
         ...(s.cardToken
           ? {
               savedCard: {
@@ -159,18 +107,6 @@ export class FlutterwaveAdapter implements IPaymentProvider {
     }
   }
 
-  // ── Webhooks ───────────────────────────────────────────────────────────────
-
-  /**
-   * Authenticate and normalize an inbound Flutterwave webhook.
-   *
-   * `signature` is the raw `verif-hash` header value. Flutterwave does not HMAC
-   * the body — it echoes the dashboard-configured secret hash — so this is a
-   * constant-time equality check. Fails closed.
-   *
-   * NOTE: a valid signature only proves authenticity, NOT settlement. The caller
-   * must still call verifyCardPayment() before crediting any wallet.
-   */
   async processWebhook(
     rawPayload: Record<string, unknown>,
     signature: string,
@@ -193,8 +129,6 @@ export class FlutterwaveAdapter implements IPaymentProvider {
     };
   }
 
-  // ── Health ─────────────────────────────────────────────────────────────────
-
   async checkProviderHealth(): Promise<HealthCheckDTO> {
     const start = Date.now();
     const probe = await flw.testConnection();
@@ -205,8 +139,6 @@ export class FlutterwaveAdapter implements IPaymentProvider {
       message: probe.message,
     };
   }
-
-  // ── Unsupported: 9PSB owns all banking/identity operations ─────────────────
 
   async createVirtualAccount(): Promise<VirtualAccountDTO> {
     throw new UnsupportedOperationError(PROVIDER, "createVirtualAccount");
@@ -221,12 +153,10 @@ export class FlutterwaveAdapter implements IPaymentProvider {
     throw new UnsupportedOperationError(PROVIDER, "verifyNin");
   }
 
-  /** Identity verification is a banking-provider concern (9PSB owns it). */
   async completeIdentityOtp(): Promise<{ verified: boolean; message: string }> {
     throw new UnsupportedOperationError(PROVIDER, "completeIdentityOtp");
   }
 
-  /** Tier upgrades are a banking-provider concern (9PSB owns them). */
   async upgradeWalletTier(): Promise<WalletTierUpgradeDTO> {
     throw new UnsupportedOperationError(PROVIDER, "upgradeWalletTier");
   }
@@ -245,8 +175,6 @@ export class FlutterwaveAdapter implements IPaymentProvider {
   async verifyTransaction(): Promise<TransactionStatusDTO> {
     throw new UnsupportedOperationError(PROVIDER, "verifyTransaction");
   }
-
-  // ── Unsupported: the card issuer owns all virtual-card operations ──────────────────
 
   async createVirtualCard(): Promise<VirtualCardDTO> {
     throw new UnsupportedOperationError(PROVIDER, "createVirtualCard");
@@ -285,11 +213,6 @@ export class FlutterwaveAdapter implements IPaymentProvider {
     throw new UnsupportedOperationError(PROVIDER, "getCustomer");
   }
 
-  /**
-   * Not applicable: this provider issues no cards, so it holds no card customer
-   * to attach KYC to. Throwing rather than no-op'ing keeps the sync's "nothing to
-   * do here" distinct from "submitted successfully".
-   */
   async submitCustomerKyc(_params: {
     customerId: string;
     profile: VerifiedKycProfile;

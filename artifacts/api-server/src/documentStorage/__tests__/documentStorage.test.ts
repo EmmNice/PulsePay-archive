@@ -14,12 +14,6 @@ import {
 import { LocalDiskAdapter } from "../adapters/LocalDiskAdapter.js";
 import { StorageError } from "../types/IStorageProvider.js";
 
-/**
- * The config getters read process.env on every access and the provider is cached
- * per-process, so every case starts from a known-empty environment with the cache
- * cleared. Without the reset, a case that configured S3 would leak an S3Adapter
- * into the next one.
- */
 const TOUCHED = [
   "KYC_S3_BUCKET",
   "DOCUMENTS_S3_BUCKET",
@@ -103,8 +97,6 @@ describe("documentKey", () => {
   });
 
   it("refuses to carry an extension the upload filter would not have accepted", () => {
-    // multer's fileFilter is the real gate; this is defence in depth for the case
-    // where a key is generated from a name that bypassed it.
     expect(documentKey("u", "shell.svg").endsWith(".bin")).toBe(true);
     expect(documentKey("u", "shell.html").endsWith(".bin")).toBe(true);
     expect(documentKey("u", "noextension").endsWith(".bin")).toBe(true);
@@ -169,7 +161,6 @@ describe("storageConfig.provider", () => {
     process.env.DOCUMENT_STORAGE = "local";
     resetStorageProvider();
     expect(storageConfig.provider).toBe("local-disk");
-    // and says why, rather than leaving the operator to wonder
     expect(storageConfig.credentialDiagnostics.hint).toMatch(/DOCUMENT_STORAGE/);
     expect(storageConfig.credentialDiagnostics.hint).toMatch(/container filesystem/);
   });
@@ -214,13 +205,6 @@ describe("storageConfig.provider", () => {
 
 describe("credentials are resolved as a matched pair, not field by field", () => {
   it("does NOT marry an S3 key id to an AWS secret — the live AccessDenied", () => {
-    /*
-     * The exact environment from the live deployment. Resolving each field with
-     * its own ?? chain took S3_ACCESS_KEY_ID (found third in the id chain) and
-     * AWS_SECRET_ACCESS_KEY (found first in the secret chain) — two halves of two
-     * different key pairs. Every request came back AccessDenied while diagnostics
-     * reported configured: true with nothing missing.
-     */
     process.env.S3_BUCKET = "pulsepay-private-documents-prod";
     process.env.S3_ACCESS_KEY_ID = "s3-key-id";
     process.env.S3_SECRET_ACCESS_KEY = "s3-secret";
@@ -247,7 +231,6 @@ describe("credentials are resolved as a matched pair, not field by field", () =>
     process.env.S3_ACCESS_KEY_ID = "s3-id-only";
     process.env.AWS_ACCESS_KEY_ID = "aws-id";
     process.env.AWS_SECRET_ACCESS_KEY = "aws-secret";
-    // S3_* is incomplete, so the complete AWS_* pair is used — both halves of it.
     expect(storageConfig.s3.accessKeyId).toBe("aws-id");
     expect(storageConfig.s3.secretAccessKey).toBe("aws-secret");
     expect(storageConfig.s3.credentialScheme).toBe("AWS_* (standard)");
@@ -265,7 +248,6 @@ describe("credentials are resolved as a matched pair, not field by field", () =>
     process.env.S3_BUCKET = "b";
     process.env.S3_ACCESS_KEY_ID = "id";
     process.env.KYC_S3_SECRET_ACCESS_KEY = "secret";
-    // An id from one scheme and a secret from another is not a credential.
     expect(storageConfig.s3.configured).toBe(false);
     expect(storageConfig.s3.credentialScheme).toBeNull();
   });
@@ -280,7 +262,6 @@ describe("credentials are resolved as a matched pair, not field by field", () =>
     expect(diag.mismatchedPairs).toHaveLength(1);
     expect(diag.mismatchedPairs[0]).toMatch(/S3_ACCESS_KEY_ID/);
     expect(diag.mismatchedPairs[0]).toMatch(/AccessDenied/);
-    // and this outranks the legacy-spelling hint, because it actually breaks things
     expect(diag.hint).toMatch(/more than one credential naming scheme/i);
   });
 
@@ -292,12 +273,6 @@ describe("credentials are resolved as a matched pair, not field by field", () =>
 
 describe("storageConfig.credentialDiagnostics", () => {
   it("never returns a credential value, only whether the name is present", () => {
-    /*
-     * Distinctive sentinels rather than the word "secret": variable NAMES contain
-     * "secret", and the diagnostics legitimately print names. Asserting on the
-     * substring "secret" made this test pass for the wrong reason and then fail
-     * the moment a hint mentioned "secrets:".
-     */
     process.env.KYC_S3_BUCKET = "pulsepay-kyc";
     process.env.AWS_ACCESS_KEY_ID = "AKIA-SENTINEL-ID-9Z";
     process.env.AWS_SECRET_ACCESS_KEY = "SENTINEL-SECRET-VALUE-7Q";
@@ -316,7 +291,6 @@ describe("storageConfig.credentialDiagnostics", () => {
       "AWS_ACCESS_KEY is set but the standard name is AWS_ACCESS_KEY_ID",
     );
     expect(diag.hint).toMatch(/AWS_ACCESS_KEY_ID/);
-    // Accepted despite the wrong name, so the feature is not dead while it is fixed.
     expect(storageConfig.s3.configured).toBe(true);
   });
 
@@ -327,13 +301,6 @@ describe("storageConfig.credentialDiagnostics", () => {
   });
 
   it("blames the missing key pair, not DOCUMENT_STORAGE, when a bucket has no credentials", () => {
-    /*
-     * A bucket with no credentials makes `configured` false, which makes the
-     * provider fall back to local disk — so the naive "local disk but a bucket
-     * exists" branch used to blame DOCUMENT_STORAGE and print
-     * "DOCUMENT_STORAGE=undefined forces local disk", sending the operator to
-     * delete a variable they had never set.
-     */
     process.env.KYC_S3_BUCKET = "b";
     const hint = storageConfig.credentialDiagnostics.hint ?? "";
     expect(hint).toMatch(/no credentials were found/);
@@ -350,8 +317,6 @@ describe("storageConfig.credentialDiagnostics", () => {
   });
 
   it("never prints the string 'undefined' into an operator-facing hint", () => {
-    // Every branch interpolates config, and any of them reaching a nullish value
-    // produces advice that reads like a bug because it is one.
     const cases: Array<Record<string, string>> = [
       {},
       { KYC_S3_BUCKET: "b" },
@@ -379,14 +344,6 @@ describe("LocalDiskAdapter", () => {
 
   beforeEach(() => {
     root = fs.mkdtempSync(path.join(os.tmpdir(), "pulsepay-docs-"));
-    /*
-     * Redirect via config, NOT process.chdir().
-     *
-     * chdir is a no-op inside a vitest worker thread, so the first version of
-     * these fixtures wrote real documents into the repository working tree while
-     * every assertion passed — reads and writes agreed, they just agreed about
-     * the wrong directory.
-     */
     process.env.DOCUMENT_STORAGE_LOCAL_ROOT = root;
     resetStorageProvider();
   });
@@ -411,29 +368,16 @@ describe("LocalDiskAdapter", () => {
   });
 
   it("does not create its directory until something is actually written", () => {
-    // The old import-time mkdirSync ran in every process that touched kyc.ts,
-    // including verify-bundle.mjs, and threw on a read-only filesystem.
     expect(fs.readdirSync(root)).toHaveLength(0);
   });
 
   it("writes underneath the configured root and nowhere else", async () => {
-    /*
-     * Regression guard for a bug these tests originally HAD rather than caught.
-     *
-     * The root used to be `process.cwd()/uploads`, redirected in tests with
-     * process.chdir() — which is a no-op in a vitest worker thread. Every
-     * round-trip assertion passed while the documents were being written into the
-     * repository working tree, and the only reason anyone noticed was two stray
-     * PDFs showing up in `git status`. Asserting the location, not just the
-     * round trip, is what makes that impossible to reintroduce.
-     */
     await new LocalDiskAdapter().put({
       key: "kyc-docs/user_7/doc.pdf",
       body: Buffer.from("x"),
       contentType: "application/pdf",
     });
     expect(fs.existsSync(path.join(root, "kyc-docs", "user_7", "doc.pdf"))).toBe(true);
-    // and nothing appeared next to the source tree
     expect(fs.existsSync(path.join(process.cwd(), "uploads", "kyc-docs", "user_7"))).toBe(false);
   });
 
@@ -451,14 +395,6 @@ describe("StorageService.getDocument — the migration window", () => {
 
   beforeEach(() => {
     root = fs.mkdtempSync(path.join(os.tmpdir(), "pulsepay-docs-"));
-    /*
-     * Redirect via config, NOT process.chdir().
-     *
-     * chdir is a no-op inside a vitest worker thread, so the first version of
-     * these fixtures wrote real documents into the repository working tree while
-     * every assertion passed — reads and writes agreed, they just agreed about
-     * the wrong directory.
-     */
     process.env.DOCUMENT_STORAGE_LOCAL_ROOT = root;
     resetStorageProvider();
   });
@@ -486,7 +422,6 @@ describe("StorageService.getDocument — the migration window", () => {
     fs.writeFileSync(path.join(legacyDir, "not-yet-migrated.png"), "on the old volume");
 
     configureS3();
-    // Stand in for a bucket that does not have the object yet.
     const { S3Adapter } = await import("../adapters/S3Adapter.js");
     vi.spyOn(S3Adapter.prototype, "get").mockResolvedValue(null);
 
@@ -519,8 +454,6 @@ describe("StorageService.getDocument — the migration window", () => {
   });
 
   it("does NOT swallow a storage outage as a missing document", async () => {
-    // A 404 tells an admin the customer never uploaded anything, which is how a
-    // valid application gets rejected. An outage has to surface as an error.
     configureS3();
     const { S3Adapter } = await import("../adapters/S3Adapter.js");
     vi.spyOn(S3Adapter.prototype, "get").mockRejectedValue(
@@ -535,14 +468,6 @@ describe("StorageService.putKycDocument", () => {
 
   beforeEach(() => {
     root = fs.mkdtempSync(path.join(os.tmpdir(), "pulsepay-docs-"));
-    /*
-     * Redirect via config, NOT process.chdir().
-     *
-     * chdir is a no-op inside a vitest worker thread, so the first version of
-     * these fixtures wrote real documents into the repository working tree while
-     * every assertion passed — reads and writes agreed, they just agreed about
-     * the wrong directory.
-     */
     process.env.DOCUMENT_STORAGE_LOCAL_ROOT = root;
     resetStorageProvider();
   });
@@ -560,7 +485,6 @@ describe("StorageService.putKycDocument", () => {
       "utility-bill.pdf",
     );
     expect(key).toMatch(/^kyc-docs\/user_7\/[0-9a-f-]+\.pdf$/);
-    // and the bytes are genuinely retrievable under exactly that key
     expect((await StorageService.getDocument(key))?.body.toString()).toBe("doc");
   });
 
@@ -580,14 +504,6 @@ describe("StorageService.selfTest", () => {
 
   beforeEach(() => {
     root = fs.mkdtempSync(path.join(os.tmpdir(), "pulsepay-docs-"));
-    /*
-     * Redirect via config, NOT process.chdir().
-     *
-     * chdir is a no-op inside a vitest worker thread, so the first version of
-     * these fixtures wrote real documents into the repository working tree while
-     * every assertion passed — reads and writes agreed, they just agreed about
-     * the wrong directory.
-     */
     process.env.DOCUMENT_STORAGE_LOCAL_ROOT = root;
     resetStorageProvider();
   });
@@ -603,7 +519,6 @@ describe("StorageService.selfTest", () => {
     const result = await StorageService.selfTest();
     expect(result.ok).toBe(true);
     expect(result.steps.map((s) => s.step)).toEqual(["put", "get", "delete"]);
-    // the probe object must not survive the test it was created for
     const stray = fs.existsSync(path.join(root, "kyc-docs", "_selftest"))
       ? fs.readdirSync(path.join(root, "kyc-docs", "_selftest"))
       : [];

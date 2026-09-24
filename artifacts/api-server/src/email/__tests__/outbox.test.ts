@@ -1,14 +1,3 @@
-/**
- * The email queue: what gets written, what gets claimed, and what happens to a
- * message that will not send.
- *
- * Runs against real Postgres (PGlite) because the two guarantees that matter ARE
- * database behaviour. `UNIQUE (dedupe_key)` is what stops a redelivered webhook
- * mailing a customer twice, and the single-statement `UPDATE … FOR UPDATE SKIP
- * LOCKED` claim is what stops two overlapping drains sending the same alert. Both
- * asserted against a fake would be assertions about the fake.
- */
-
 import { describe, it, expect, beforeAll, beforeEach, vi } from "vitest";
 import { PGlite } from "@electric-sql/pglite";
 import { drizzle } from "drizzle-orm/pglite";
@@ -26,7 +15,6 @@ vi.mock("../../db", () => ({
   pool: {},
 }));
 
-/** What the provider was asked to send, and what it answered. */
 const sent: Array<{ to: string; subject: string; from?: string; replyTo?: string }> = [];
 let sendResults: any[] = [];
 vi.mock("../send.js", () => ({
@@ -63,11 +51,6 @@ beforeAll(async () => {
       postal_code                   varchar
     );
   `);
-  /*
-   * The production DDL verbatim, not a hand-written approximation. A local copy that
-   * drifts from the migration is how a suite goes green against columns the deployed
-   * table does not have.
-   */
   await client.exec(CREATE_EMAIL_OUTBOX_SQL);
   for (const sql of EMAIL_OUTBOX_INDEXES_SQL) await client.exec(sql);
   await client.exec(`INSERT INTO users (id, email) VALUES ('u1', 'u1@example.com');`);
@@ -107,11 +90,6 @@ describe("queueEmail", () => {
   });
 
   it("stores no sender identity, so it is resolved at send time", async () => {
-    /*
-     * The point of the null. A row queued while EMAIL_FROM_TRANSACTIONAL was wrong or
-     * unverified must go out with the corrected identity once an operator fixes it,
-     * not replay the mistake that was current when it was queued.
-     */
     await queueEmail(input());
     const [row] = await rows();
     expect(row.from_address).toBeNull();
@@ -140,7 +118,6 @@ describe("queueEmail", () => {
   });
 
   it("accepts operational mail that belongs to no user", async () => {
-    // Float alerts and reconciliation breaks go to a mailbox that is not a customer.
     expect(await queueEmail(input({ userId: null, to: "ops@pulsepay.com.ng" }))).toEqual({
       queued: true,
       duplicate: false,
@@ -176,11 +153,6 @@ describe("drainEmailOutbox", () => {
   });
 
   it("fills in the transactional identity at send time, with no reply address", async () => {
-    /*
-     * `replyTo` used to be defaulted to the support mailbox here too, so a QUEUED notification
-     * was repliable into the support queue exactly like a direct one. Only what the row stored
-     * is honoured now.
-     */
     await queueEmail(input());
     await drainEmailOutbox();
     expect(sent[0].from).toContain("no-reply@");
@@ -188,7 +160,6 @@ describe("drainEmailOutbox", () => {
   });
 
   it("honours a Reply-To stored on the row", async () => {
-    // Support correspondence stores one at enqueue time; that must still reach the provider.
     await queueEmail(input({ replyTo: "support@pulsepay.com.ng" }));
     await drainEmailOutbox();
     expect(sent[0].replyTo).toBe("support@pulsepay.com.ng");
@@ -227,8 +198,6 @@ describe("drainEmailOutbox", () => {
     expect(row.last_error).toContain("429");
     expect(row.claimed_at).toBeNull();
 
-    // First retry waits EMAIL_BACKOFF_MS[0]. The off-by-one that made push's first
-    // backoff step unreachable for months would show up here as the second value.
     const waitMs = new Date(row.next_attempt_at).getTime() - Date.now();
     expect(waitMs).toBeGreaterThan(EMAIL_BACKOFF_MS[0] - 15_000);
     expect(waitMs).toBeLessThan(EMAIL_BACKOFF_MS[0] + 15_000);
@@ -247,7 +216,6 @@ describe("drainEmailOutbox", () => {
     const [row] = await rows();
     expect(row.status).toBe("abandoned");
     expect(row.last_error).toContain("gave up after");
-    // Still there. It is the evidence for "I never got my KYC email".
     expect(await rows()).toHaveLength(1);
   });
 
@@ -262,11 +230,6 @@ describe("drainEmailOutbox", () => {
   });
 
   it("marks a sandbox refusal `blocked`, not `abandoned`", async () => {
-    /*
-     * Kept distinct so `abandoned` keeps meaning "a real customer was never told". On a
-     * developer machine every row is refused by the environment guard, and collapsing
-     * the two would make the one alarming status the normal one.
-     */
     await queueEmail(input());
     sendResults = [
       {
@@ -289,8 +252,6 @@ describe("drainEmailOutbox", () => {
     ];
     const stats = await drainEmailOutbox();
     expect(stats).toMatchObject({ retrying: 1, abandoned: 0 });
-    // The whole reason for a durable queue: mail queued during a misconfiguration
-    // should go out when it is fixed, not be lost by the deploy that fixes it.
     expect((await rows())[0].status).toBe("pending");
   });
 
@@ -305,7 +266,6 @@ describe("drainEmailOutbox", () => {
   });
 
   it("does not reclaim a row claimed moments ago", async () => {
-    // Reclaiming a send that is merely slow is how a customer gets the alert twice.
     await queueEmail(input());
     await client.exec(`UPDATE email_outbox SET status = 'sending', claimed_at = now()`);
     expect((await drainEmailOutbox()).claimed).toBe(0);
@@ -313,8 +273,6 @@ describe("drainEmailOutbox", () => {
 
   it("counts the attempt at claim time, so a crash mid-send cannot retry forever", async () => {
     await queueEmail(input());
-    // No send result consumed: simulate the pass dying by inspecting the row the
-    // claim produced rather than the one the send produced.
     sendResults = [{ ok: false, providerMessageId: null, provider: "resend", error: "boom" }];
     await drainEmailOutbox();
     expect((await rows())[0].attempts).toBe(1);
@@ -394,7 +352,6 @@ describe("housekeeping", () => {
     expect(await retryAbandonedEmails()).toBe(1);
     const [row] = await rows();
     expect(row.status).toBe("pending");
-    // Reset because the budget was spent against a fault that no longer exists.
     expect(row.attempts).toBe(0);
 
     await drainEmailOutbox();

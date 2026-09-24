@@ -1,21 +1,3 @@
-/**
- * Broadcast audience targeting.
- * ─────────────────────────────────────────────────────────────────────────────
- * WHY THIS IS TESTED HARDER THAN THE REST OF THE BROADCAST ENGINE
- *
- * Every other failure here is visible: a missing image, a button with no label, a category on
- * the wrong tab. A targeting bug is invisible — the message sends, looks correct, and reaches
- * the wrong people. Nobody finds out from a log.
- *
- * Two classes of mistake are specifically pinned:
- *
- *   · Sending to MORE people than intended (a filter that silently does nothing).
- *   · Sending to the SAME person twice (a join that multiplies rows per card).
- *
- * Runs against real Postgres because the filters are SQL predicates, including two
- * EXISTS subqueries. Asserted against a fake, they would be assertions about the fake.
- */
-
 import { describe, it, expect, beforeAll, beforeEach, vi } from "vitest";
 import { PGlite } from "@electric-sql/pglite";
 import { drizzle } from "drizzle-orm/pglite";
@@ -87,8 +69,6 @@ async function ids(filter: any): Promise<string[]> {
   return (await resolveAudience(filter)).userIds.sort();
 }
 
-// ── Validation ───────────────────────────────────────────────────────────────
-
 describe("validateAudience", () => {
   it("accepts an empty filter, which means everybody", () => {
     expect(validateAudience({})).toBeNull();
@@ -96,11 +76,6 @@ describe("validateAudience", () => {
   });
 
   it("refuses an inverted balance range, which matches nobody", () => {
-    /*
-     * The important one. An inverted range is a typo that sends to zero customers, and
-     * "sent successfully" is what an admin sees until somebody asks why the campaign had no
-     * effect.
-     */
     const err = validateAudience({ minBalance: 100_000, maxBalance: 1_000 });
     expect(err).toContain("inverted");
   });
@@ -110,7 +85,6 @@ describe("validateAudience", () => {
   });
 
   it("refuses a tier outside 0–3", () => {
-    // A typo here quietly widens or narrows the audience depending which way it went.
     expect(validateAudience({ kycTiers: [2, 7] })).toContain("7");
     expect(validateAudience({ kycTiers: [-1] })).toContain("-1");
   });
@@ -124,8 +98,6 @@ describe("validateAudience", () => {
     expect(validateAudience({ userIds: many })).toContain("500");
   });
 });
-
-// ── The description, which is what gets audited ──────────────────────────────
 
 describe("describeAudience", () => {
   it("says All customers for an empty filter", () => {
@@ -143,13 +115,10 @@ describe("describeAudience", () => {
   });
 
   it("counts explicit recipients rather than listing ids", () => {
-    // The ids are not useful in an audit line and would make it unreadable at 500.
     expect(describeAudience({ userIds: ["a", "b"] })).toBe("2 specific customers");
     expect(describeAudience({ userIds: ["a"] })).toBe("1 specific customer");
   });
 });
-
-// ── Resolution ───────────────────────────────────────────────────────────────
 
 describe("resolveAudience", () => {
   it("returns every active customer when unfiltered", async () => {
@@ -159,11 +128,6 @@ describe("resolveAudience", () => {
   });
 
   it("never includes an account pending erasure", async () => {
-    /*
-     * Applied to every filter including the unfiltered case, so it cannot be forgotten.
-     * Messaging somebody who exercised their right to be forgotten is the one recipient
-     * mistake with a regulator attached.
-     */
     await client.exec(`UPDATE users SET deletion_state = 'ELIGIBLE_FOR_ERASURE' WHERE id = 't1'`);
     expect(await ids({})).toEqual(["t0", "t2a", "t2b", "t3"]);
     expect(await ids({ kycTiers: [1] })).toEqual([]);
@@ -181,37 +145,22 @@ describe("resolveAudience", () => {
   });
 
   it("compares balances numerically, not as text", async () => {
-    /*
-     * `balance` is numeric but the filter arrives as a JS number, and a string comparison
-     * would put '900' above '150000' lexically — quietly inverting the audience of every
-     * balance-targeted campaign.
-     */
     const rich = await ids({ minBalance: 100_000 });
     expect(rich).toContain("t2a");
     expect(rich).not.toContain("t2b");
   });
 
   it("finds customers WITH a live USD card, once each", async () => {
-    /*
-     * t2a holds three USD cards. A join would return three rows and the customer would receive
-     * the broadcast three times — the second class of targeting bug this suite exists for.
-     */
     const withCard = await ids({ usdCard: "with" });
     expect(withCard).toEqual(["t2a", "t3"]);
     expect(withCard.filter((id) => id === "t2a")).toHaveLength(1);
   });
 
   it("counts a frozen card as held, and a terminated one as not", async () => {
-    /*
-     * t2b's only USD card is terminated, so they have no card — and a "get your first card"
-     * campaign that skipped them because of a card they cannot use would fail at its one job.
-     * A frozen card, by contrast, still exists and can be unfrozen.
-     */
     expect(await ids({ usdCard: "without" })).toEqual(["t0", "t1", "t2b"]);
   });
 
   it("ignores an NGN card when filtering on USD card ownership", async () => {
-    // t1 holds an active NGN card and must still count as having no USD card.
     expect(await ids({ usdCard: "without" })).toContain("t1");
   });
 
@@ -220,7 +169,6 @@ describe("resolveAudience", () => {
   });
 
   it("returns an empty list rather than everybody when nothing matches", async () => {
-    // The caller refuses to send on an empty audience; it must not silently widen.
     const resolved = await resolveAudience({ kycTiers: [2], minBalance: 10_000_000 });
     expect(resolved.userIds).toEqual([]);
     expect(resolved.total).toBe(0);
@@ -233,10 +181,6 @@ describe("resolveAudience", () => {
   });
 
   it("agrees between the count and the send", async () => {
-    /*
-     * The preview an admin approves must be the audience that receives it. Two code paths
-     * building the same predicate is exactly where that drifts, so it is asserted directly.
-     */
     const filter = { kycTiers: [2, 3], usdCard: "with" as const };
     const counted = await resolveAudience(filter, { countOnly: true });
     const sent = await resolveAudience(filter);
@@ -245,10 +189,6 @@ describe("resolveAudience", () => {
   });
 
   it("takes an explicit list verbatim, ignoring the other filters", async () => {
-    /*
-     * "Send to these three people" and "send to everyone on tier 2" are different intents.
-     * Intersecting them silently would produce an audience the admin did not describe.
-     */
     const resolved = await resolveAudience({ userIds: ["t0", "t3"], kycTiers: [2] });
     expect(resolved.scope).toBe("explicit");
     expect(resolved.userIds.sort()).toEqual(["t0", "t3"]);
@@ -266,11 +206,6 @@ describe("resolveAudience", () => {
   });
 
   it("has a ceiling that refuses rather than truncates", () => {
-    /*
-     * Sending to the first N of a larger audience is the worst available outcome: it looks like
-     * it worked, and the customers who missed out are invisible. Asserted as a property of the
-     * constant because seeding 50,001 rows to prove it would dominate the suite's runtime.
-     */
     expect(MAX_FILTERED_RECIPIENTS).toBeGreaterThan(0);
     expect(Number.isFinite(MAX_FILTERED_RECIPIENTS)).toBe(true);
   });

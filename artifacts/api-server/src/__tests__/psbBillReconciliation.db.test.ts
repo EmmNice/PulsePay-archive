@@ -1,31 +1,3 @@
-/**
- * The 9PSB reconciler must escalate an unresolved vend, never refund it.
- * ─────────────────────────────────────────────────────────────────────────────
- * ## Why this file exists at all
- *
- * `vtpass-bills.db.test.ts` holds this guarantee for the fallback provider. Nothing held it for the
- * PRIMARY one. `psb-bills.ts` had no database-level test of `reconcilePendingBills` — the psb suites
- * either stub the database entirely (`psbSlowVendIsSuccess`) or audit the source text
- * (`refund-guard`) — so the branch that decided what happens to a customer's money when 9PSB goes
- * quiet was the least covered money path in the bill pipeline, on the provider that serves the most
- * traffic.
- *
- * That gap is how the thirty-minute blind refund survived. It was written, reviewed, and shipped, and
- * no test ever executed it.
- *
- * ## The rule
- *
- *   provider says SUCCESS  → complete the row.
- *   provider says FAILED   → refund now. A stated verdict is evidence.
- *   provider says NOTHING  → requery, and past the deadline flag it for a human.
- *                            NEVER refund. NEVER complete.
- *
- * The third case is the one that costs money in both directions, and the measured reason it must not
- * refund is specific: a 9PSB vend takes 18-45 seconds against the live sandbox and SUCCEEDS. A vend
- * we stopped waiting for may well have been delivered, so "we never heard back" is not evidence of
- * anything except our own patience running out.
- */
-
 import { describe, it, expect, beforeAll, beforeEach, afterAll, vi } from "vitest";
 import { PGlite } from "@electric-sql/pglite";
 import { drizzle } from "drizzle-orm/pglite";
@@ -43,7 +15,6 @@ vi.mock("../db", () => ({
   pool: {},
 }));
 
-/** 9PSB's status endpoints, stubbed. Everything else in the VAS client is unused by the reconciler. */
 const getTopupStatus = vi.fn();
 const getBillsPaymentStatus = vi.fn();
 
@@ -113,7 +84,6 @@ beforeAll(async () => {
       created_at     timestamp DEFAULT now()
     );
   `);
-  // The columns under test come from the migration itself, not from a copy of it.
   for (const stmt of RECONCILIATION_COLUMNS_SQL) await client.exec(stmt);
   await client.exec(RECONCILIATION_INDEX_SQL);
 });
@@ -132,7 +102,6 @@ beforeEach(async () => {
   `);
 });
 
-/** A bill already debited and parked as `processing`, which is how the route leaves an unconfirmed vend. */
 async function seedProcessing(opts: { minutesOld: number; balance?: string; type?: string }) {
   const w = await client.query<{ id: number }>(
     `INSERT INTO wallets (user_id, balance) VALUES ('u-1', $1) RETURNING id`,
@@ -178,24 +147,12 @@ const refundRows = async (txId: number) =>
     ])
   ).rows;
 
-/**
- * Pretend the requery backoff has elapsed, by backdating the row's own `last_requery_at`.
- *
- * Backdating the DATA rather than faking the clock: the reconciler reads this column and nothing
- * else to decide whether a row is due, so this exercises the real predicate. Faking timers would
- * also have to fake `now()` inside PGlite, which the row's other timestamps depend on.
- *
- * Seven hours clears every step of the schedule including the six-hour ceiling, so a test does not
- * have to know which step the row is on.
- */
 async function waitOutBackoff(txId: number): Promise<void> {
   await client.query(
     `UPDATE transactions SET last_requery_at = last_requery_at - interval '7 hours' WHERE id = $1`,
     [txId],
   );
 }
-
-// ══════════════════════════════════════════════════════════════════════════════
 
 describe("a stated verdict is acted on", () => {
   it("completes a vend 9PSB confirms", async () => {
@@ -206,18 +163,11 @@ describe("a stated verdict is acted on", () => {
 
     const row = await rowOf(txId);
     expect(row.status).toBe("completed");
-    // A completion is not a reconciliation problem.
     expect(row.reconciliation_status).toBeNull();
-    // And the customer keeps paying for what they received.
     expect(await balanceOf(walletId)).toBe("500.00");
   });
 
   it("refunds a vend 9PSB says failed, immediately", async () => {
-    /*
-     * The half a careless reading of this change would break. Refusing to refund on SILENCE must not
-     * become refusing to refund at all — when the provider states a failure there is nothing for a
-     * human to establish, and making the customer wait would be a choice, and the wrong one.
-     */
     const { walletId, txId } = await seedProcessing({ minutesOld: 5 });
     getTopupStatus.mockResolvedValue({ status: "failed" });
 
@@ -256,15 +206,6 @@ describe("silence is not a verdict", () => {
   });
 
   it("escalates past the deadline WITHOUT refunding", async () => {
-    /*
-     * ── THE RULE THIS FILE EXISTS FOR ────────────────────────────────────────
-     *
-     * The previous behaviour, on any sandbox host, was to mark this row `refunded` and credit the
-     * wallet — justified as "nothing was really vended". Measurement disproved that: 9PSB sandbox
-     * vends take 18-45 seconds and succeed. So the customer could keep the airtime AND get their
-     * money back, our float would have paid for it, and no record anywhere would say the two
-     * disagreed.
-     */
     const { walletId, txId } = await seedProcessing({ minutesOld: 90, balance: "500.00" });
     getTopupStatus.mockResolvedValue({ status: "pending" });
 
@@ -279,11 +220,6 @@ describe("silence is not a verdict", () => {
   });
 
   it("escalates rather than refunds when 9PSB has no record of the reference", async () => {
-    /*
-     * `404` for an unknown reference is the sandbox's answer for a vend it never registered — and
-     * also its answer while a vend is still settling. "No record" is not "did not happen", so it may
-     * not be read as a failure.
-     */
     const { walletId, txId } = await seedProcessing({ minutesOld: 90 });
     getTopupStatus.mockResolvedValue({ status: "404" });
 
@@ -296,11 +232,6 @@ describe("silence is not a verdict", () => {
   });
 
   it("uses the bills endpoint for electricity and cable, and escalates those too", async () => {
-    /*
-     * Topups and bill payments are different 9PSB endpoints, so the escalation has to be reached from
-     * both. Cable is the slowest product measured (44.72s) and therefore the most likely to time out
-     * and land here.
-     */
     const { walletId, txId } = await seedProcessing({ minutesOld: 90, type: "cable" });
     getBillsPaymentStatus.mockResolvedValue({ status: "pending" });
 
@@ -325,17 +256,10 @@ describe("requery bookkeeping", () => {
     const row = await rowOf(txId);
     expect(Number(row.requery_attempts)).toBe(1);
     expect(row.last_requery_at).toBeTruthy();
-    // Verbatim, not our interpretation of it. That distinction is the point of the column.
     expect(row.provider_status).toBe("pending");
   });
 
   it("does NOT requery again on the very next sweep", async () => {
-    /*
-     * The backoff, observed through the reconciler rather than asserted on the pure function
-     * (`requeryBackoff.test.ts` does that). Before it existed, an unresolvable row was requeried on
-     * every sweep for ever — six calls an hour spent on the row least likely to change, and a
-     * `requery_attempts` counter that measured a timer rather than effort.
-     */
     const { txId } = await seedProcessing({ minutesOld: 5 });
     getTopupStatus.mockResolvedValue({ status: "pending" });
 
@@ -361,11 +285,6 @@ describe("requery bookkeeping", () => {
   });
 
   it("never stops asking, however long a row has been stuck", async () => {
-    /*
-     * The schedule is capped, not terminal. A row asked about forty times is still asked again once
-     * its (now six-hourly) interval passes — because a provider that corrects its records on the
-     * third day should still be heard, and the alternative is silently deciding we never will.
-     */
     const { txId } = await seedProcessing({ minutesOld: 90 });
     await client.query(
       `UPDATE transactions SET requery_attempts = 40, last_requery_at = now() - interval '7 hours' WHERE id = $1`,
@@ -380,10 +299,6 @@ describe("requery bookkeeping", () => {
   });
 
   it("does not overwrite the first diagnosis when it re-flags", async () => {
-    /*
-     * Idempotent by construction: the flag is a conditional claim, so the note stays the diagnosis
-     * written closest to the event rather than whatever the most recent pass happened to see.
-     */
     const { walletId, txId } = await seedProcessing({ minutesOld: 90 });
     getTopupStatus.mockResolvedValue({ status: "pending" });
     await reconcilePendingBills();
@@ -395,9 +310,7 @@ describe("requery bookkeeping", () => {
     const second = await rowOf(txId);
 
     expect(second.reconciliation_note).toBe(first.reconciliation_note);
-    // The provider's latest word still moves — that is current evidence, not a diagnosis.
     expect(second.provider_status).toBe("404");
-    // And under no circumstances does a second pass release the money.
     expect(second.status).toBe("processing");
     expect(await balanceOf(walletId)).toBe("500.00");
     expect(await refundRows(txId)).toHaveLength(0);
@@ -406,11 +319,6 @@ describe("requery bookkeeping", () => {
 
 describe("scope", () => {
   it("does not touch a row another provider has claimed", async () => {
-    /*
-     * A VTpass reference cannot be recomputed, so requerying one against 9PSB would ask about a
-     * transaction 9PSB has never heard of — and a "not found" answer on somebody else's row must
-     * never reach any resolution branch.
-     */
     const { walletId, txId } = await seedProcessing({ minutesOld: 90 });
     await client.query(`UPDATE transactions SET bill_provider = 'vtpass' WHERE id = $1`, [txId]);
 
@@ -424,10 +332,6 @@ describe("scope", () => {
   });
 
   it("still reconciles legacy rows written before bill_provider existed", async () => {
-    /*
-     * NULL is deliberately included in the sweep. Excluding it would orphan every pending bill older
-     * than that column — money left in limbo to fix a cosmetic inefficiency.
-     */
     const { txId } = await seedProcessing({ minutesOld: 5 });
     await client.query(`UPDATE transactions SET bill_provider = NULL WHERE id = $1`, [txId]);
     getTopupStatus.mockResolvedValue({ status: "success" });

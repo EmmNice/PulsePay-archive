@@ -1,29 +1,3 @@
-/**
- * THE 9PSB CASH / FLOAT MODEL, against the authoritative business flow.
- * ═════════════════════════════════════════════════════════════════════════════════════
- *
- * The flow this suite encodes, as specified by the owner:
- *
- *     external bank transfer → 9PSB customer NUBAN / 9PSB float
- *     → 9PSB processes and SETTLES the inbound funds
- *     → 9PSB sends the inbound webhook
- *     → PulsePay re-queries and verifies server-to-server
- *     → PulsePay records the VERIFIED inbound settlement in its ledger
- *     → the customer's liability is credited
- *
- * Two rules follow, and both are asserted here rather than assumed:
- *
- *   1. **The float is the backing position, not a balance.** `cash:psb:float` is debited by the
- *      GROSS that arrived and is never any customer's spendable figure. A customer's spendable
- *      figure is `liability:wallet:N`, and the float backs the SUM of those.
- *   2. **Nothing historical is invented.** `cash:in_transit:psb` holds inbound recorded before this
- *      model existed. It is preserved and classified, never swept into the float with a balancing
- *      entry that asserts a cash movement nobody can evidence.
- *
- * And one thing that must be stated rather than quietly absent: the float ↔ 9PSB link. No provider
- * pooled-float balance endpoint is available, so `reconciled` is false with a reason. A suite that
- * only checked the journal-internal figures would report a clean reconciliation over an unproven one.
- */
 import { describe, it, expect, beforeAll, beforeEach, vi } from "vitest";
 import { PGlite } from "@electric-sql/pglite";
 import { drizzle } from "drizzle-orm/pglite";
@@ -112,11 +86,6 @@ async function balanceOf(code: string): Promise<number> {
   return Number(r.rows[0]?.m ?? 0);
 }
 
-/**
- * The verified-inbound-settlement path, as `handleInboundWebhook` performs it: the customer is
- * credited the NET through a `funding` row, and the fee is a separate platform pair so the cash leg
- * ends up holding the GROSS that actually arrived.
- */
 async function verifiedInboundSettlement(opts: {
   wallet: number;
   grossNgn: number;
@@ -162,8 +131,6 @@ async function seedWallet(): Promise<number> {
   return r.rows[0]!.id;
 }
 
-// ═════════════════════════════════════════════════════════════════════════════════════
-
 describe("the posting rules encode the authoritative flow", () => {
   it("routes verified inbound settlement to the float, not to an in-transit account", async () => {
     const rules = POSTING_RULES.filter((r: any) => r.txnType === "funding" || r.txnType === "topup");
@@ -175,7 +142,6 @@ describe("the posting rules encode the authoritative flow", () => {
   });
 
   it("leaves no rule pointing at the historical in-transit account", async () => {
-    // Nothing may post there any more; its balance is history to be classified, not a destination.
     const stillPointing = (POSTING_RULES as any[]).filter(
       (r) => r.counterCode === "cash:in_transit:psb",
     );
@@ -186,7 +152,6 @@ describe("the posting rules encode the authoritative flow", () => {
 describe("a verified inbound settlement", () => {
   it("puts the GROSS in the float and owes the customer only the NET", async () => {
     const w = await seedWallet();
-    // ₦10,000 arrived at the NUBAN, ₦25 fee, ₦9,975 credited.
     await verifiedInboundSettlement({
       wallet: w,
       grossNgn: 10000,
@@ -195,10 +160,10 @@ describe("a verified inbound settlement", () => {
       balanceBefore: 0,
     });
 
-    expect(await balanceOf("cash:psb:float")).toBe(1000000); // the gross that really arrived
-    expect(await balanceOf(`liability:wallet:${w}`)).toBe(997500); // what we owe
-    expect(await balanceOf("income:fees")).toBe(2500); // the difference is ours
-    expect(await balanceOf("cash:in_transit:psb")).toBe(0); // nothing lands there now
+    expect(await balanceOf("cash:psb:float")).toBe(1000000);
+    expect(await balanceOf(`liability:wallet:${w}`)).toBe(997500);
+    expect(await balanceOf("income:fees")).toBe(2500);
+    expect(await balanceOf("cash:in_transit:psb")).toBe(0);
 
     const v = await verifyLedger(q);
     expect(v.trialBalanceMinor).toBe(0);
@@ -206,10 +171,6 @@ describe("a verified inbound settlement", () => {
   });
 
   it("keeps the float traceable to the provider reference it was verified against", async () => {
-    /*
-     * The fourth link in the chain — journal ↔ provider references. Every line in the float has to
-     * be answerable to a 9PSB transaction, or "the float is right" is not a checkable claim.
-     */
     const w = await seedWallet();
     await verifiedInboundSettlement({
       wallet: w,
@@ -227,7 +188,6 @@ describe("a verified inbound settlement", () => {
         WHERE a.code = 'cash:psb:float'`,
     );
     expect(r.rows).toHaveLength(1);
-    // The journal transaction points at the `transactions` row, which carries the provider ref.
     const back = await client.query<{ gateway_transaction_reference: string }>(
       `SELECT gateway_transaction_reference FROM transactions WHERE id = $1::int`,
       [r.rows[0]!.source_id],
@@ -241,16 +201,14 @@ describe("a verified inbound settlement", () => {
     await verifiedInboundSettlement({ wallet: a, grossNgn: 3000, feeNgn: 0, providerRef: "R-A", balanceBefore: 0 });
     await verifiedInboundSettlement({ wallet: b, grossNgn: 7000, feeNgn: 0, providerRef: "R-B", balanceBefore: 0 });
 
-    // One pooled backing position...
     expect(await balanceOf("cash:psb:float")).toBe(1000000);
-    // ...two separate customer positions, neither of which is the float.
     expect(await balanceOf(`liability:wallet:${a}`)).toBe(300000);
     expect(await balanceOf(`liability:wallet:${b}`)).toBe(700000);
 
     const p = await psbFloatPosition(q);
     expect(p.floatMinor).toBe(1000000);
     expect(p.customerLiabilitiesMinor).toBe(1000000);
-    expect(p.backingShortfallMinor).toBe(0); // fully backed, on the journal's own figures
+    expect(p.backingShortfallMinor).toBe(0);
   });
 });
 
@@ -259,7 +217,6 @@ describe("the float is relieved when money leaves", () => {
     const w = await seedWallet();
     await verifiedInboundSettlement({ wallet: w, grossNgn: 10000, feeNgn: 0, providerRef: "R-1", balanceBefore: 0 });
 
-    // The customer sends ₦900 with a ₦50 fee: debited amount+fee as one row, as the route does.
     await client.query(
       `INSERT INTO transactions
          (from_wallet_id, amount, type, status, gateway_transaction_reference,
@@ -270,14 +227,12 @@ describe("the float is relieved when money leaves", () => {
     await client.query(`UPDATE wallets SET balance = 9050.00 WHERE id = $1`, [w]);
     await postTransferSettlement({ transferId: 5, amount: "900.00", fee: "50.00" });
 
-    // ₦10,000 arrived, ₦900 left. The float is the difference.
     expect(await balanceOf("cash:psb:float")).toBe(910000);
     expect(await balanceOf("asset:payouts_in_flight")).toBe(0);
     expect(await balanceOf("income:fees")).toBe(5000);
     expect(await balanceOf(`liability:wallet:${w}`)).toBe(905000);
 
     const p = await psbFloatPosition(q);
-    // Recorded cash exceeds customer liabilities by exactly the fee we earned.
     expect(p.recordedCashMinor - p.customerLiabilitiesMinor).toBe(5000);
     expect(p.backingShortfallMinor).toBe(-5000);
     expect((await verifyLedger(q)).balanced).toBe(true);
@@ -286,12 +241,6 @@ describe("the float is relieved when money leaves", () => {
 
 describe("history is preserved and classified, never invented", () => {
   it("reports an unswept historical in-transit position separately from the float", async () => {
-    /*
-     * Simulates the pre-existing state: inbound that was posted to `cash:in_transit:psb` before the
-     * float model existed. It must be VISIBLE and SEPARATE — not folded into the float, because the
-     * 9PSB cash movement behind those deposits cannot be re-derived, and not hidden, because it is a
-     * quantified hole in the backing figure.
-     */
     const w = await seedWallet();
     await postPlatformPair({
       ref: "legacy:inbound:1",
@@ -305,11 +254,10 @@ describe("history is preserved and classified, never invented", () => {
     await verifiedInboundSettlement({ wallet: w, grossNgn: 1000, feeNgn: 0, providerRef: "R-N", balanceBefore: 0 });
 
     const p = await psbFloatPosition(q);
-    expect(p.floatMinor).toBe(100000); // only the new, verified settlement
-    expect(p.historicalInTransitMinor).toBe(4200000); // preserved, untouched
-    expect(p.recordedCashMinor).toBe(4300000); // counted, but distinguishably
+    expect(p.floatMinor).toBe(100000);
+    expect(p.historicalInTransitMinor).toBe(4200000);
+    expect(p.recordedCashMinor).toBe(4300000);
 
-    // And it is impossible to read the verdict line without seeing it.
     expect(describeVerification(await verifyLedger(q))).toMatch(/unsweptHistoricalInTransit=/);
   });
 
@@ -323,7 +271,6 @@ describe("history is preserved and classified, never invented", () => {
       sourceTable: "transactions",
       sourceId: "0",
     });
-    // Nothing anywhere moves it. Asserted, because a "helpful" sweep is the exact failure mode.
     const p = await psbFloatPosition(q);
     expect(p.floatMinor).toBe(0);
     expect(p.historicalInTransitMinor).toBe(500000);
@@ -336,8 +283,6 @@ describe("the provider link is stated as unproven, not omitted", () => {
     await verifiedInboundSettlement({ wallet: w, grossNgn: 1000, feeNgn: 0, providerRef: "R-X", balanceBefore: 0 });
 
     const p = await psbFloatPosition(q);
-    // Perfectly consistent journal — and still not reconciled to cash, because that is a different
-    // claim and nothing in this codebase can check it.
     expect((await verifyLedger(q)).balanced).toBe(true);
     expect(p.reconciled).toBe(false);
     expect(p.providerBalanceMinor).toBeNull();

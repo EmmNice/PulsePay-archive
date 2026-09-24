@@ -4,22 +4,6 @@ import { join } from "node:path";
 
 import { toPsbIdDate, parsePsbUpgradedTier } from "../psb-format.js";
 
-/**
- * Tier 2 upgrade contract, checked against 9PSB's own Postman collection.
- *
- * `docs/9psb-waas.postman.json` is the provider's published collection ("WALLET AS
- * A SERVICE - BUEZ Final"), committed verbatim so this can be verified in CI rather
- * than from a link in a chat. Two defects motivated these tests:
- *
- *  1. A comment in PsbAdapter asserted that `channelType` was "our own invention"
- *     and named it as the first suspect when Tier 2 failed. The collection lists it
- *     in the wallet_upgrade body. Wrong comments about a provider contract are
- *     worse than no comment, because they misdirect the next person debugging.
- *
- *  2. `idIssueDate` / `idExpiryDate` reached the provider with no validation at
- *     all, while every other 9PSB date went through a converter.
- */
-
 const ROOT = join(__dirname, "..", "..");
 const collection = JSON.parse(
   readFileSync(join(ROOT, "docs", "9psb-waas.postman.json"), "utf8"),
@@ -29,7 +13,6 @@ const adapter = readFileSync(
   "utf8",
 );
 
-/** Find a request by its name in the collection tree. */
 function findRequest(name: string): any {
   let hit: any = null;
   const walk = (items: any[]) => {
@@ -58,18 +41,10 @@ describe("wallet_upgrade request body matches the provider collection", () => {
 
   it("includes channelType — it is NOT our invention", () => {
     expect(bodyKeys).toContain("channelType");
-    /*
-     * The adapter must state that it is part of the contract. A negative match on
-     * the old wording is not used here: the comment legitimately quotes the wrong
-     * claim in order to correct it, and a test that forbids describing a past
-     * mistake would push that history out of the code.
-     */
     expect(adapter).toMatch(/channelType.{0,80}IS part of the provider's contract/s);
   });
 
   it("every field the adapter sends exists in the provider's body", () => {
-    // Guards against inventing a parameter: 9PSB answers unexpected parameters
-    // with code 96, which is indistinguishable from a bad value.
     const sent = [
       "accountNumber", "bvn", "nin", "accountName", "channelType", "phoneNumber",
       "tier", "email", "userPhoto", "idType", "idNumber", "idIssueDate",
@@ -85,7 +60,6 @@ describe("wallet_upgrade request body matches the provider collection", () => {
   it("normalises the document dates before sending them", () => {
     expect(adapter).toContain("toPsbIdDate(d.idIssueDate");
     expect(adapter).toContain("toPsbIdDate(d.idExpiryDate");
-    // The raw passthrough must not return.
     expect(adapter).not.toMatch(/idIssueDate:\s*d\.idIssueDate/);
     expect(adapter).not.toMatch(/idExpiryDate:\s*d\.idExpiryDate/);
   });
@@ -137,30 +111,10 @@ describe("endpoints we call exist in the collection", () => {
   });
 });
 
-
-/**
- * URL composition.
- *
- * `waasRequest` prefixes `/waas` for the ~19 endpoints that go through it — a fix
- * made after all of them 404'd without it. But six endpoints call `fetch` directly
- * and bypass that helper, and five of those were still composing a bare
- * `${psbBaseUrl()}/api/v1/...`: the Tier 3 multipart upload, the Tier 3 file upload,
- * and all three corporate endpoints. They would 404 in exactly the same way, and
- * silently, because none of them is on a frequently-walked path.
- *
- * The provider's collection settles it: `wallet_upgrade` is
- * `{{baseUrl}}/api/v1/wallet_upgrade` and reaching it demonstrably requires
- * `${host}/waas/api/v1/wallet_upgrade`, so `{{baseUrl}}` contains `/waas` and every
- * sibling path rooted at `{{baseUrl}}` needs it too.
- */
 describe("psb-waas URL composition", () => {
   const source = readFileSync(join(ROOT, "src", "psb-waas.ts"), "utf8");
 
   it("no fetch composes a base URL without the /waas segment", () => {
-    /*
-     * Matches `${psbBaseUrl()}/…` where the next segment is not `waas`. Comments are
-     * stripped first so the prose explaining this rule cannot trip it.
-     */
     const code = source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
     const offenders = [...code.matchAll(/\$\{psbBaseUrl\(\)\}(\/[A-Za-z0-9_.-]*)/g)]
       .map((m) => m[1])
@@ -173,7 +127,6 @@ describe("psb-waas URL composition", () => {
   });
 
   it("strips a trailing /waas from the configured base URL", () => {
-    // An operator pasting 9PSB's own {{baseUrl}} verbatim must not produce /waas/waas.
     expect(source).toMatch(/replace\(\/\\\/waas\\\/\*\$\/i, ""\)/);
   });
 
@@ -190,26 +143,6 @@ describe("psb-waas URL composition", () => {
   });
 });
 
-
-/**
- * Submit-vs-completion, pinned to a real sandbox response.
- *
- * Captured 2026-08-18 from the 9PSB sandbox (http://102.216.128.75:9090) via
- * scripts/psb-tier2-diff.ts, sending a full §6a bundle for a tenant-owned wallet:
- *
- *   HTTP 200
- *   { status: "SUCCESS", message: "Wallet Upgrade request Submitted!",
- *     data: { message: "Your request is now under review", status: "Successful" } }
- *
- * and `upgrade_status` for the same account immediately afterwards:
- *
- *   { status: "SUCCESS", message: "Status request successful",
- *     data: { message: "Pending", status: "Successful" } }
- *
- * The provider's top-level SUCCESS means "accepted", not "upgraded". The caller
- * grants kycTier 2 on SUCCESS, so mapping acceptance to SUCCESS handed out Tier 2
- * limits on an unapproved KYC upgrade.
- */
 describe("wallet_upgrade submit is PENDING, not SUCCESS", () => {
   const source = readFileSync(
     join(ROOT, "src", "payment", "adapters", "PsbAdapter.ts"),
@@ -218,7 +151,6 @@ describe("wallet_upgrade submit is PENDING, not SUCCESS", () => {
 
   it("requires an explicit completion signal before reporting SUCCESS", () => {
     expect(source).toMatch(/completed\|approved\|upgraded/);
-    // The old unconditional mapping must not come back.
     expect(source).not.toMatch(/status === "SUCCESS" \? "SUCCESS" :/);
   });
 
@@ -227,11 +159,6 @@ describe("wallet_upgrade submit is PENDING, not SUCCESS", () => {
     expect(source).toContain("Your request is now under review");
   });
 
-  /**
-   * The normalisation rule, applied to the real payloads. Kept in lockstep with the
-   * adapter by the assertions above rather than by importing it — the adapter needs
-   * live credentials at module scope, which a unit test must not require.
-   */
   const normalise = (res: any): "SUCCESS" | "PENDING" | "FAILED" => {
     const status = String(res?.status ?? "").toUpperCase();
     const detail = `${res?.data?.message ?? ""} ${res?.data?.status ?? ""}`.toLowerCase();
@@ -270,22 +197,6 @@ describe("wallet_upgrade submit is PENDING, not SUCCESS", () => {
   });
 });
 
-
-/**
- * The tier stated in 9PSB's approval message.
- *
- * 9PSB supplied their §9b bodies. The approval carries the granted tier in prose:
- *
- *   { "accountNumber": "1100068645",
- *     "status": "Completed",
- *     "message": "Account upgraded to tierX" }
- *
- * `applyAccountUpgrade` hardcoded a Tier 2 grant. `wallet_upgrade` also serves Tier 3
- * — 9PSB's own sample sends `"tier": "3"` alongside `proofOfAddressVerification` — so
- * an approved Tier 3 review would have been written down as Tier 2, capping a customer
- * who had passed the harder check. These pin the parse and, more importantly, the
- * refusal to invent a tier from a message that does not clearly state one.
- */
 describe("the tier reported in an approval message", () => {
   it("reads the tier out of 9PSB's documented wording", () => {
     expect(parsePsbUpgradedTier("Account upgraded to tier2")).toBe(2);
@@ -299,17 +210,10 @@ describe("the tier reported in an approval message", () => {
   });
 
   it("returns null for their literal placeholder", () => {
-    // "tierX" is the placeholder in the integration note, not a real tier. Reading it
-    // as a tier would be inventing one.
     expect(parsePsbUpgradedTier("Account upgraded to tierX")).toBeNull();
   });
 
   it("refuses a tier outside our scheme instead of clamping it", () => {
-    /*
-     * Only 2 and 3 can match, so an out-of-range value yields null and the caller
-     * applies its documented default. There is deliberately no clamp to drift out of
-     * step with TIER_LIMITS.
-     */
     expect(parsePsbUpgradedTier("Account upgraded to tier9")).toBeNull();
     expect(parsePsbUpgradedTier("Account upgraded to tier 27")).toBeNull();
     expect(parsePsbUpgradedTier("Account upgraded to tier1")).toBeNull();
@@ -321,7 +225,6 @@ describe("the tier reported in an approval message", () => {
     expect(parsePsbUpgradedTier(undefined)).toBeNull();
     expect(parsePsbUpgradedTier("")).toBeNull();
     expect(parsePsbUpgradedTier("Completed")).toBeNull();
-    // A decline reason must never be read as a tier grant.
     expect(parsePsbUpgradedTier("Reason for the decline....")).toBeNull();
   });
 });

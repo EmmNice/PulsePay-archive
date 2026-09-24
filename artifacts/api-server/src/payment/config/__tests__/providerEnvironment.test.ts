@@ -1,16 +1,3 @@
-/**
- * Going live must be a KEY SWAP, and a live declaration must never be served by a sandbox.
- *
- * ## Why this exists
- *
- * Sandbox was previously selected by accident and by intent through the same mechanism — an unset
- * `SWERV_BASE_URL` or `VTPASS_BASE_URL` meant "use sandbox" — so the two were indistinguishable. A
- * production deployment talked to `sandbox.swervpay.co` for its entire life while readiness reported
- * every card check as configured.
- *
- * Validating against sandbox first is the correct order and is not what changed. What changed is that
- * the choice is now DECLARED, so it can be reported, and so a `live` declaration fails closed.
- */
 import { afterEach, describe, expect, it } from "vitest";
 
 import {
@@ -21,7 +8,6 @@ import {
   resolveProviderHost,
 } from "../providerEnvironment";
 
-/** A bare environment, so a stray real variable cannot make a test pass. */
 const env = (over: Record<string, string> = {}) => over as unknown as NodeJS.ProcessEnv;
 
 afterEach(() => {
@@ -30,10 +16,6 @@ afterEach(() => {
 
 describe("the declaration", () => {
   it("defaults to sandbox when unset, because forgetting must be the safe direction", () => {
-    /*
-     * The failure mode of the opposite default is real customer money moved by code that was never
-     * validated. Forgetting to declare should cost nothing.
-     */
     expect(declaredProviderEnvironment(env())).toBe("sandbox");
   });
 
@@ -41,7 +23,6 @@ describe("the declaration", () => {
     expect(declaredProviderEnvironment(env({ PROVIDER_ENV: "live" }))).toBe("live");
     expect(declaredProviderEnvironment(env({ PROVIDER_ENV: "LIVE" }))).toBe("live");
     expect(declaredProviderEnvironment(env({ PROVIDER_ENV: " live " }))).toBe("live");
-    // Anything else is sandbox — including plausible-looking near-misses.
     for (const v of ["production", "prod", "yes", "true", "1", "sandbox", ""]) {
       expect(declaredProviderEnvironment(env({ PROVIDER_ENV: v })), v).toBe("sandbox");
     }
@@ -50,16 +31,11 @@ describe("the declaration", () => {
 
 describe("resolution — the key swap", () => {
   it("sandbox is unchanged from the behaviour that shipped, so nothing breaks today", () => {
-    // This is the assertion that makes the change safe to deploy against the running system.
     expect(resolveProviderHost("swerv", env()).url).toBe("https://sandbox.swervpay.co/api/v1");
     expect(resolveProviderHost("vtpass", env()).url).toBe("https://sandbox.vtpass.com");
   });
 
   it("declaring live switches every provider to its live host with no other change", () => {
-    /*
-     * The requirement in one test: set PROVIDER_ENV=live, swap the keys, done. No per-provider URL to
-     * remember — which is exactly the step that was missed for Swerv and VTPass.
-     */
     const live = env({ PROVIDER_ENV: "live" });
     expect(resolveProviderHost("swerv", live).url).toBe("https://api.swervpay.co/api/v1");
     expect(resolveProviderHost("vtpass", live).url).toBe("https://vtpass.com");
@@ -87,10 +63,6 @@ describe("fail closed — a live declaration served by a sandbox host", () => {
   });
 
   it("the error names the variable and both ways out", () => {
-    /*
-     * An operator reading this at 2am needs the fix, not a diagnosis. It must say which variable, what
-     * to set it to, and that declaring sandbox is a legitimate alternative if validation is ongoing.
-     */
     const bad = env({ PROVIDER_ENV: "live", VTPASS_BASE_URL: "https://sandbox.vtpass.com" });
     let message = "";
     try {
@@ -104,14 +76,12 @@ describe("fail closed — a live declaration served by a sandbox host", () => {
   });
 
   it("does NOT refuse a sandbox host when sandbox is what was declared", () => {
-    // The entire point: sandbox is a legitimate, supported position while an integration is validated.
     const ok = env({ SWERV_BASE_URL: "https://sandbox.swervpay.co/api/v1" });
     expect(resolveProviderHost("swerv", ok).mismatched).toBe(false);
     expect(() => assertProviderUsable("swerv", ok)).not.toThrow();
   });
 
   it("reports a mismatch for the specific provider, not the whole deployment", () => {
-    // One misconfigured provider must not stop the others from being usable or reportable.
     const partial = env({ PROVIDER_ENV: "live", SWERV_BASE_URL: "https://sandbox.swervpay.co/api/v1" });
     const report = providerEnvironmentReport(partial);
     expect(report.consistent).toBe(false);
@@ -131,21 +101,12 @@ describe("the host table is complete and honest", () => {
   });
 
   it("Flutterwave shares a host, and that is recorded rather than hidden", () => {
-    /*
-     * Test versus live is decided by the secret key prefix, not the URL, so a host comparison cannot
-     * detect a mismatch for Flutterwave. Recorded explicitly so the table is a complete answer to
-     * "where does each provider point", and excluded from the mismatch check on purpose.
-     */
     expect(PROVIDER_HOSTS.flutterwave.sandbox).toBe(PROVIDER_HOSTS.flutterwave.live);
     const live = env({ PROVIDER_ENV: "live" });
     expect(resolveProviderHost("flutterwave", live).mismatched).toBe(false);
   });
 
   it("PaymentConfig reads its Swerv and VTpass hosts from here, not from its own fallback", () => {
-    /*
-     * The regression that matters. If either getter grows a bare `?? "https://sandbox…"` again, the
-     * declaration stops being authoritative and we are back to sandbox-by-accident.
-     */
     const src = require("node:fs").readFileSync(
       require("node:path").join(__dirname, "..", "PaymentConfig.ts"),
       "utf8",

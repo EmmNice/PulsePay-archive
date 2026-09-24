@@ -1,29 +1,3 @@
-/**
- * The webhook simulator: what it builds, and what it refuses.
- *
- * ## Why it exists
- *
- * 9PSB's instruction was literal — *"Please simulate this on your end."* Their sandbox
- * never approves a wallet upgrade, so the `Completed` and `Declined` branches of the
- * Tier 2 flow have never executed against a real delivery. Those branches grant a
- * tier, raise a balance cap, unlock a virtual card and re-rate compliance risk. Their
- * first execution should not be against a live customer at go-live.
- *
- * ## What is actually being tested here
- *
- * Two things, and the second matters more than the first.
- *
- *   1. The payloads match 9PSB's documented bodies byte for byte — particularly the
- *      camelCase `accountNumber`, which is what distinguishes an upgrade from a money
- *      event, and the "Account upgraded to tierX" wording the granted tier is parsed
- *      out of.
- *   2. The REFUSALS. This tool writes a row into the webhook receipt log that is
- *      indistinguishable from a genuine 9PSB delivery. That log is the evidence used
- *      to answer "did the provider tell us, and when" in a dispute or an audit, so a
- *      tool able to forge entries destroys the value of every real entry. The
- *      production guard is the most important line in the module.
- */
-
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -41,11 +15,6 @@ afterEach(() => {
   vi.resetModules();
 });
 
-/**
- * Re-imported per case, because `isProduction` is resolved at import time in `env.ts`.
- * That is the behaviour under test: a guard that could be flipped by mutating
- * `process.env` after boot would not be a guard.
- */
 async function load(env: Record<string, string | undefined> = {}) {
   for (const [k, v] of Object.entries(env)) {
     if (v === undefined) delete process.env[k];
@@ -61,10 +30,8 @@ const SANDBOX_ENV = {
   PORT: "5000",
 };
 
-/** 9PSB's ack, which the real endpoint returns and the simulator checks for. */
 const ACK = { success: true, status: "success", code: "00", message: "Acknowledged" };
 
-/** Captures the request instead of making one. */
 function captureFetch(response: unknown = ACK, status = 200) {
   const calls: Array<{ url: string; init: any }> = [];
   const impl = (async (url: any, init: any) => {
@@ -96,11 +63,6 @@ describe("the payloads are 9PSB's, exactly", () => {
   });
 
   it("uses camelCase accountNumber, which is what marks it an upgrade", async () => {
-    /*
-     * Money events use lower-case `accountnumber`; upgrades use camelCase. The parser
-     * keys detection on exactly that difference, so a lower-case key here would be
-     * classified as a credit with no amount — a completely different code path.
-     */
     const m = await load(SANDBOX_ENV);
     const { impl } = captureFetch();
     const r = await m.simulatePsbUpgradeWebhook({
@@ -126,8 +88,6 @@ describe("the payloads are 9PSB's, exactly", () => {
   });
 
   it("states the tier in the message, because wallet_upgrade serves both 2 and 3", async () => {
-    // `parsePsbUpgradedTier` reads the granted tier out of this string. Hardcoding 2
-    // would record an approved Tier 3 review as Tier 2 and cap the customer silently.
     const m = await load(SANDBOX_ENV);
     const { impl } = captureFetch();
     const t3 = await m.simulatePsbUpgradeWebhook({
@@ -158,10 +118,6 @@ describe("the payloads are 9PSB's, exactly", () => {
 
 describe("it goes through the real endpoint, not around it", () => {
   it("posts to this server's own webhook URL over the loopback", async () => {
-    /*
-     * Loopback rather than the public hostname: looping out through the load balancer
-     * and back would make a test of our own handler depend on external DNS and TLS.
-     */
     const m = await load(SANDBOX_ENV);
     const { impl, calls } = captureFetch();
     await m.simulatePsbUpgradeWebhook({
@@ -173,12 +129,6 @@ describe("it goes through the real endpoint, not around it", () => {
   });
 
   it("presents the same Basic Auth credential 9PSB use", async () => {
-    /*
-     * The authentication path is not bypassed — we simply hold the key too. Calling
-     * `applyAccountUpgrade` directly instead would skip the receipt log, the
-     * idempotency mutex, the confirm() re-check and the ack shape, which are the parts
-     * most likely to be wrong.
-     */
     const m = await load(SANDBOX_ENV);
     const { impl, calls } = captureFetch();
     await m.simulatePsbUpgradeWebhook({
@@ -191,8 +141,6 @@ describe("it goes through the real endpoint, not around it", () => {
   });
 
   it("reports whether the ack shape came back correct", async () => {
-    // A wrong ack means 9PSB treat every real delivery as failed and retry. Checking it
-    // here is free and turns a silent integration fault into a visible one.
     const m = await load(SANDBOX_ENV);
     const good = await m.simulatePsbUpgradeWebhook({
       event: "upgrade_completed",
@@ -204,7 +152,6 @@ describe("it goes through the real endpoint, not around it", () => {
     const bad = await m.simulatePsbUpgradeWebhook({
       event: "upgrade_completed",
       accountNumber: "1100068645",
-      // Upper-case status — what the v3 PDF showed, and what their guide contradicts.
       fetchImpl: captureFetch({ ...ACK, status: "SUCCESS" }).impl,
     });
     expect(bad.ackShapeCorrect).toBe(false);
@@ -224,15 +171,6 @@ describe("it goes through the real endpoint, not around it", () => {
 
 describe("what it refuses", () => {
   it("REFUSES in production, and says why", async () => {
-    /*
-     * The most important assertion in the file.
-     *
-     * Not refused because promoting a tier is beyond an administrator — the KYC Tier
-     * Override does exactly that, openly and with an audit trail. Refused because this
-     * writes a row into the webhook receipt log indistinguishable from a genuine 9PSB
-     * delivery, and that log is the evidence used to establish what the provider told
-     * us and when. A tool that can forge entries in it devalues every real entry.
-     */
     const m = await load({ ...SANDBOX_ENV, NODE_ENV: "production" });
     const { impl, calls } = captureFetch();
     await expect(
@@ -242,13 +180,10 @@ describe("what it refuses", () => {
         fetchImpl: impl,
       }),
     ).rejects.toThrow(m.SimulationRefused);
-    // And it did not reach the network at all.
     expect(calls).toHaveLength(0);
   });
 
   it("refuses production BEFORE reading anything else", async () => {
-    // Checked first, so a malformed request in production produces the refusal rather
-    // than a validation error that implies it would otherwise have been allowed.
     const m = await load({ ...SANDBOX_ENV, NODE_ENV: "production" });
     await expect(
       m.simulatePsbUpgradeWebhook({ event: "upgrade_completed", accountNumber: "nonsense" }),
@@ -256,8 +191,6 @@ describe("what it refuses", () => {
   });
 
   it("refuses when the webhook credentials are absent, rather than 401ing confusingly", async () => {
-    // The endpoint fails closed without them, which is correct. Saying so plainly here
-    // avoids the assumption that the simulator itself is broken.
     const m = await load({
       ...SANDBOX_ENV,
       PSB_WEBHOOK_USERNAME: undefined,
@@ -279,8 +212,6 @@ describe("what it refuses", () => {
   );
 
   it("throws rather than returning an error result, so a refusal cannot read as a delivery", async () => {
-    // A `{ status: 403 }` result would sit in the same shape as a delivery that merely
-    // failed, and the two mean completely different things.
     const m = await load({ ...SANDBOX_ENV, NODE_ENV: "production" });
     const outcome = await m
       .simulatePsbUpgradeWebhook({ event: "upgrade_completed", accountNumber: "1100068645" })
@@ -294,14 +225,6 @@ describe("money is not simulatable, by construction", () => {
   const SRC = readFileSync(join(import.meta.dirname, "..", "psbWebhookSimulator.ts"), "utf8");
 
   it("builds no credit or reversal payload", () => {
-    /*
-     * Deliberately absent rather than guarded. A tool that fabricates an inbound credit
-     * creates naira from nothing, and the only thing between a non-production build of
-     * that and a production one is which environment variable was set.
-     *
-     * The upgrade events change KYC state, which an administrator can already change by
-     * hand — so this grants no capability that did not exist, it only exercises a path.
-     */
     const code = SRC.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
     expect(code).not.toMatch(/nipsessionid|sourceaccount|transactionref|amountpaid/);
     expect(code).not.toMatch(/bank_credit|RVSL/);
@@ -322,11 +245,6 @@ describe("money is not simulatable, by construction", () => {
   });
 
   it("the route audits BEFORE delivering", () => {
-    /*
-     * The receipt log entry will look genuine, so the audit record is the only thing
-     * that distinguishes "we replayed this" from "the provider sent this". It has to
-     * exist even if the delivery then fails or times out.
-     */
     const routes = readFileSync(join(import.meta.dirname, "..", "routes", "routes.ts"), "utf8");
     const at = routes.indexOf('"/api/admin/diag/psb/simulate-upgrade-webhook"');
     const body = routes.slice(at, at + 3500);

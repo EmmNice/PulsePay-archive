@@ -1,16 +1,3 @@
-/**
- * Account deletion lifecycle tests.
- *
- * The behaviours worth protecting here are mostly refusals, because the previous
- * implementation's failure mode was doing too much:
- *
- *   • closure must not proceed while the account holds money
- *   • restriction must not delete financial records
- *   • an unconfigured retention period must NOT be read as "erase now"
- *   • restriction must be atomic, so an account cannot end up with its contact
- *     details erased and its sessions still live
- */
-
 import { describe, it, expect, beforeAll, beforeEach, afterAll, vi } from "vitest";
 import { PGlite } from "@electric-sql/pglite";
 import { drizzle } from "drizzle-orm/pglite";
@@ -122,13 +109,10 @@ describe("closure is refused while it would strand money", () => {
     await client.exec(`UPDATE wallets SET balance = 2500.00 WHERE user_id = '${USER}'`);
     const blockers = await deletionBlockers(USER);
     expect(blockers.map((b) => b.code)).toContain("BALANCE_REMAINING");
-    // The amount is quoted so the customer knows what to withdraw.
     expect(blockers[0]!.message).toContain("2500.00");
   });
 
   it("blocks closure while a bank transfer is still being confirmed", async () => {
-    // Closing now would leave a payout in flight against an account nobody can
-    // sign into to resolve it.
     await client.exec(`
       INSERT INTO bank_transfers (user_id, wallet_id, amount, status)
       VALUES ('${USER}', 1, 1000.00, 'pending')
@@ -155,7 +139,6 @@ describe("the cancellation window", () => {
     expect(status.canCancel).toBe(true);
     expect(effectiveAt.getTime()).toBeGreaterThan(Date.now());
 
-    // Still signed-in-able: cancelling requires being able to sign in.
     const [row] = await client.query<any>(`SELECT password_hash, is_suspended FROM users WHERE id = '${USER}'`).then(r => r.rows);
     expect(row.password_hash).toBe("hash");
     expect(row.is_suspended).toBe(false);
@@ -201,8 +184,6 @@ describe("restriction withdraws access without destroying records", () => {
   });
 
   it("keeps the financial ledger", async () => {
-    // The whole reason the old hard delete was wrong: these rows are regulated
-    // records, and a transfer's rows are shared with the counterparty.
     await applyRestriction(USER);
     const { rows } = await client.query<any>("SELECT count(*)::int AS n FROM transactions");
     expect(rows[0].n).toBe(1);
@@ -218,13 +199,10 @@ describe("restriction withdraws access without destroying records", () => {
     expect(u.password_hash).toBeNull();
     expect(u.transfer_pin_hash).toBeNull();
     expect(u.is_suspended).toBe(true);
-    // Tombstoned rather than nulled, so the row stays identifiable to an admin
-    // investigating a historical transaction but cannot be mailed or signed into.
     expect(u.email).toBe(`deleted-${USER}@account.invalid`);
   });
 
   it("revokes every session", async () => {
-    // Restriction that leaves a live session is not restriction.
     await applyRestriction(USER);
     const a = await client.query<any>("SELECT count(*)::int AS n FROM active_sessions");
     const b = await client.query<any>("SELECT count(*)::int AS n FROM sessions");
@@ -241,8 +219,6 @@ describe("restriction withdraws access without destroying records", () => {
 
 describe("retention periods are configuration, never a guess", () => {
   it("treats an unconfigured category as indefinite", async () => {
-    // The safe default. A default of "2 years" would quietly begin destroying
-    // regulated records on a schedule nobody chose.
     expect(computeRetentionUntil(new Date())).toBeNull();
   });
 
@@ -253,11 +229,10 @@ describe("retention periods are configuration, never a guess", () => {
     process.env.RETENTION_SECURITY_AUDIT_MONTHS = "24";
     const from = new Date("2026-01-01T00:00:00Z");
     const until = computeRetentionUntil(from)!;
-    expect(until.getUTCFullYear()).toBe(2033); // 84 months = 7 years
+    expect(until.getUTCFullYear()).toBe(2033);
   });
 
   it("documents a basis for every category", () => {
-    // A retention period with no stated reason cannot be reviewed by anyone.
     for (const c of retentionPolicy()) {
       expect(c.basis.length).toBeGreaterThan(10);
       expect(c.covers.length).toBeGreaterThan(0);
@@ -291,8 +266,6 @@ describe("the lifecycle cron", () => {
   });
 
   it("never marks an account eligible for erasure while retention is indefinite", async () => {
-    // NULL retention_until must not compare as due. This is the assertion that
-    // stops an unconfigured deployment from deleting regulated records.
     await client.exec(`
       UPDATE users SET deletion_state = 'RESTRICTED', retention_until = NULL WHERE id = '${USER}'
     `);
@@ -311,7 +284,6 @@ describe("the lifecycle cron", () => {
     expect(result.markedEligible).toBe(1);
     const { rows } = await client.query<any>(`SELECT deletion_state, erased_at FROM users WHERE id = '${USER}'`);
     expect(rows[0].deletion_state).toBe("ELIGIBLE_FOR_ERASURE");
-    // Eligible is not erased. Destroying financial records stays a deliberate act.
     expect(rows[0].erased_at).toBeNull();
   });
 

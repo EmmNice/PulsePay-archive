@@ -1,29 +1,12 @@
-/**
- * The support taxonomy: what a customer can report, and how sensitive it is.
- *
- * Held server-side and served to the client so the two can never disagree about
- * which categories exist, and so adding a category does not require a frontend
- * release.
- */
-
 export interface IssueType {
   id: string;
   label: string;
-  /**
-   * Money, fraud, account access and disputed transactions are routed to a human
-   * rather than left with the assistant. Not because the assistant would answer
-   * badly, but because these cases carry an obligation the assistant cannot
-   * discharge: only a person can move money, reverse a charge or unlock an
-   * account, and a confident AI answer on a disputed transaction reads as a
-   * decision the bank has made.
-   */
   sensitive?: boolean;
 }
 
 export interface Category {
   id: string;
   label: string;
-  /** Shown when the customer picks the category, to set expectations. */
   hint?: string;
   issues: IssueType[];
 }
@@ -96,15 +79,6 @@ export const SUPPORT_CATEGORIES: Category[] = [
     label: "Account",
     hint: "Login, profile and account status.",
     issues: [
-      /*
-       * No "I cannot log in" here, deliberately. This taxonomy is only ever reached
-       * from INSIDE the app, by a customer who is already signed in — so "I cannot
-       * log in" is a contradiction at this entry point, and it was reported as
-       * confusing for exactly that reason. Someone who genuinely cannot sign in
-       * reaches the unauthenticated complaint form on the landing page instead
-       * (see support/routes.ts). "My account is locked or suspended" stays: a
-       * signed-in customer can be blocked from transacting and legitimately need it.
-       */
       { id: "account_locked", label: "My account is locked or suspended", sensitive: true },
       { id: "change_details", label: "I need to change my details" },
       { id: "close_account", label: "I want to close my account" },
@@ -154,15 +128,12 @@ export function findIssue(categoryId: string, issueId: string): IssueType | unde
   return findCategory(categoryId)?.issues.find((i) => i.id === issueId);
 }
 
-/** Whether this combination is one only a human should conclude. */
 export function isSensitiveIssue(categoryId: string, issueId: string): boolean {
   const issue = findIssue(categoryId, issueId);
   if (issue?.sensitive) return true;
-  // A whole category can be sensitive regardless of the specific issue chosen.
   return categoryId === "security";
 }
 
-/** Human-readable subject line when the customer does not write their own. */
 export function defaultSubject(categoryId: string, issueId: string): string {
   const category = findCategory(categoryId);
   const issue = findIssue(categoryId, issueId);
@@ -171,7 +142,6 @@ export function defaultSubject(categoryId: string, issueId: string): string {
   return "Support request";
 }
 
-/** Priority a case starts at. Sensitive money and security cases start higher. */
 export function initialPriority(categoryId: string, issueId: string): "normal" | "high" {
   if (categoryId === "security") return "high";
   return isSensitiveIssue(categoryId, issueId) ? "high" : "normal";

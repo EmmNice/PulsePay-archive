@@ -1,21 +1,3 @@
-/**
- * Card funding reconciliation — the rules that decide whether a customer gets money back.
- *
- * ## The rule the whole file is built around
- *
- * **A financial action requires a stated provider verdict, matched on the provider's own
- * identifier. Silence is not a verdict, and a guess is not a match.**
- *
- * This is the mistake the bill reconcilers made and `migrate_reconciliation.ts` documents: after
- * thirty minutes, a `processing` row the provider would not confirm was refunded on the
- * assumption that nothing had happened. A 9PSB vend takes up to 45 seconds and succeeds, so the
- * assumption was false often enough to matter, and the customer kept the airtime AND got their
- * money back.
- *
- * The first `describe` below is therefore an exhaustive assertion rather than a set of examples:
- * for every verdict that is not a stated outcome, at every age, no decision may carry
- * `financial: true`. It is the one test in this file that must never be relaxed.
- */
 import { describe, it, expect } from "vitest";
 
 import {
@@ -55,10 +37,6 @@ describe("silence never moves money", () => {
   });
 
   it("does not refund a PROCESSING funding just because it is very old", () => {
-    /*
-     * Stated explicitly because it is the exact instruction, and because "it has been a day,
-     * surely it failed" is the reasoning that produced the bill-refund defect.
-     */
     const decision = decideFundingAction(input({ verdict: "PROCESSING", ageMinutes: 60 * 24 * 7 }));
     expect(decision.action).toBe("ESCALATE");
     expect(decision.financial).toBe(false);
@@ -67,11 +45,6 @@ describe("silence never moves money", () => {
 
 describe("a stated verdict, matched on the provider's identifier", () => {
   it("settles a confirmed funding without moving money", () => {
-    /*
-     * `SETTLE_SUCCESS` is not financial: the issuer applied the funding, and the card's balance
-     * comes from the issuer's own figure via `card.updated` / `card_balance`. Crediting here
-     * would be the double count `swervWebhook` was fixed to stop doing.
-     */
     const decision = decideFundingAction(input({ verdict: "SUCCESS" }));
     expect(decision.action).toBe("SETTLE_SUCCESS");
     expect(decision.financial).toBe(false);
@@ -87,10 +60,6 @@ describe("a stated verdict, matched on the provider's identifier", () => {
 
 describe("NOT_FOUND — absence becomes evidence only with age", () => {
   it("waits while the funding is younger than the grace period", () => {
-    /*
-     * A transaction seconds old that the provider has no record of is indistinguishable from
-     * one they have not finished writing. Refunding there is refunding on a race.
-     */
     const decision = decideFundingAction(input({ verdict: "NOT_FOUND", ageMinutes: 2 }));
     expect(decision.action).toBe("RETRY");
     expect(decision.financial).toBe(false);
@@ -110,12 +79,6 @@ describe("NOT_FOUND — absence becomes evidence only with age", () => {
 });
 
 describe("a match on amount and time is not a match", () => {
-  /*
-   * Two ₦2,000 fundings a minute apart are indistinguishable by amount and window. So a verdict
-   * reached that way is downgraded however confident it looks — in BOTH directions, because
-   * settling the wrong record hides a real debt just as surely as refunding the wrong one
-   * creates a false one.
-   */
   it("refuses to settle a SUCCESS that was not identified", () => {
     const decision = decideFundingAction(input({ verdict: "SUCCESS", matchedOnProviderIdentifier: false }));
     expect(decision.action).toBe("RETRY");
@@ -164,11 +127,6 @@ describe("reading the provider's own record", () => {
   });
 
   it("refuses to guess at a status it does not recognise", () => {
-    /*
-     * UNKNOWN carries no financial authority, so an unrecognised status is safe by
-     * construction. Mapping it to FAILED "because it is not a success" is how a provider's new
-     * status string becomes a wave of refunds.
-     */
     expect(classifyProviderFundingRecord({ status: "SOMETHING_NEW" })).toBe("UNKNOWN");
     expect(classifyProviderFundingRecord({ status: "" })).toBe("UNKNOWN");
     expect(classifyProviderFundingRecord({})).toBe("UNKNOWN");
