@@ -94,13 +94,38 @@ export async function setProductMap(map: ProductMap): Promise<void> {
     .onConflictDoUpdate({ target: bankControls.key, set: { value, updatedAt: new Date() } });
 }
 
+/**
+ * Standard Flutterwave Nigeria AIRTIME codes — fixed per network, so airtime needs NO admin setup.
+ *
+ * Airtime is not a catalogue product: the customer types an amount and the network is the only
+ * variable, and Flutterwave's biller/item codes for the four Nigerian networks never change. So
+ * these are built in rather than something an operator has to map — verified against Flutterwave's
+ * own `/v3/bill-categories`. Keyed by UPPERCASE network so the lookup is case-insensitive
+ * ("MTN", "Glo", "9mobile" from the client all resolve). The stored product map still WINS if an
+ * operator has set an override.
+ */
+export const DEFAULT_AIRTIME_CODES: Record<string, string> = {
+  MTN: "BIL099:AT099",
+  GLO: "BIL102:AT102",
+  AIRTEL: "BIL100:AT100",
+  "9MOBILE": "BIL103:AT103",
+};
+
 /** Resolve a PulsePay product key to a Flutterwave `{billerCode, itemCode}`. */
 async function resolveBillerItem(
   kind: BillKind,
   productKey: string,
 ): Promise<{ billerCode: string; itemCode: string } | null> {
   const map = await getProductMap();
-  const raw = map[kind]?.[productKey];
+  let raw = map[kind]?.[productKey];
+  /*
+   * Airtime falls back to the built-in per-network codes, so a customer can buy airtime with no
+   * catalogue setup at all — which is the point: airtime has no per-product setting to make. An
+   * operator override in the stored map (checked first) still wins.
+   */
+  if ((!raw || !String(raw).trim()) && kind === "airtime") {
+    raw = DEFAULT_AIRTIME_CODES[productKey.trim().toUpperCase()];
+  }
   if (!raw || !String(raw).trim()) return null;
   const [billerCode, itemCode] = String(raw).trim().split(":");
   if (!billerCode || !itemCode) {
