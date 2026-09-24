@@ -152,6 +152,6 @@ describe("the route and the adapter agree", () => {
     const fs = await import("fs");
     const path = await import("path");
     const src = fs.readFileSync(path.join(__dirname, "..", "routes", "routes.ts"), "utf8");
-    expect(src).toContain("nin: isNin ? idNumber : \"\"");
+    expect(src).toContain("const ninForUpgrade = isNin ? idNumber : submittedNin");
   });
 });

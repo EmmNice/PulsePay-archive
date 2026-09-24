@@ -56,7 +56,7 @@ describe("tokenFingerprint", () => {
 
 const SRC = (p: string) => readFileSync(join(__dirname, "..", p), "utf8");
 const stripComments = (s: string) =>
-  s.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+  s.replace(/^[ \t]*\/\*[\s\S]*?\*\//gm, "").replace(/^\s*\/\/.*$/gm, "");
 
 describe("the token is read from wherever the provider puts it", () => {
   const flw = stripComments(SRC("flutterwave.ts"));
@@ -166,8 +166,9 @@ describe("saving happens after the credit, not before", () => {
   const routes = SRC("routes/routes.ts");
 
   it("the verify route files the card only once the wallet is credited", () => {
-    const verifyBody =
-      routes.match(/fund-card\/verify"[\s\S]*?Bank Statement Request/)?.[0] ?? "";
+    const verifyAt = routes.indexOf('fund-card/verify"');
+    const nextRoute = routes.indexOf("\n  app.", verifyAt + 1);
+    const verifyBody = routes.slice(verifyAt, nextRoute > verifyAt ? nextRoute : verifyAt + 8000);
     expect(verifyBody).not.toBe("");
     const creditAt = verifyBody.indexOf("storage.creditWallet");
     const saveAt = verifyBody.indexOf("rememberFundingCard");

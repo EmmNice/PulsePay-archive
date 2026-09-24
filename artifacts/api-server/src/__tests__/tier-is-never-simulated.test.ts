@@ -7,7 +7,7 @@ process.env.DATABASE_URL ??= "postgres://unused:unused@127.0.0.1:5432/unused";
 const SRC = path.resolve(__dirname, "..");
 const read = (p: string) => fs.readFileSync(path.join(SRC, p), "utf8");
 const codeOnly = (s: string) =>
-  s.replace(/\/\*[\s\S]*?\*\//g, " ").replace(/^\s*\/\/.*$/gm, " ");
+  s.replace(/^[ \t]*\/\*[\s\S]*?\*\//gm, " ").replace(/^\s*\/\/.*$/gm, " ");
 
 const ROUTES = read("routes/routes.ts");
 const RECONCILER = read("kycUpgradeReconciler.ts");
@@ -48,7 +48,7 @@ describe("tier 2 asks the provider and grants nothing itself", () => {
   });
 
   it("leaves the tier alone when the provider has not decided", () => {
-    const pending = tier2.slice(tier2.indexOf("PENDING — accepted for review"));
+    const pending = tier2.slice(tier2.indexOf("recordUpgradeRequest({ accountNumber: upgradeVa.accountNumber"));
     expect(pending.slice(0, 3000)).toMatch(/kycTier: user\.kycTier/);
     expect(pending.slice(0, 3000)).not.toMatch(/simulated: true/);
   });

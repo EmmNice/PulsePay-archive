@@ -8,7 +8,10 @@ const ROUTES = fs.readFileSync(path.join(SRC, "routes", "routes.ts"), "utf8");
 function route(pathLiteral: string): string {
   const at = ROUTES.indexOf(`"${pathLiteral}"`);
   expect(at, `route ${pathLiteral} not registered`).toBeGreaterThan(-1);
-  return ROUTES.slice(at, at + 6000);
+  // Slice to the start of the next route registration so the body is exactly this
+  // handler and never bleeds into a neighbour's code.
+  const next = ROUTES.indexOf("\n  app.", at + 1);
+  return ROUTES.slice(at, next > at ? next : at + 6000);
 }
 
 describe("open_wallet gender probe", () => {
@@ -166,6 +169,6 @@ describe("webhook credential generator", () => {
   });
 
   it("tells the operator to ask 9PSB for their callback source IPs", () => {
-    expect(body).toMatch(/source IP addresses/i);
+    expect(body).toMatch(/source IPs/i);
   });
 });
