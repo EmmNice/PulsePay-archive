@@ -3486,6 +3486,77 @@ export async function registerRoutes(
     });
   });
 
+  /**
+   * GET /api/diag/egress-ip — what public IP does this server make outbound calls FROM?
+   *
+   * ## Why this exists
+   *
+   * Flutterwave's bill/VAS endpoints answer `HTTP 400 "Please enable IP Whitelisting to
+   * access this service"` until the server's OUTBOUND address is on the allowlist in their
+   * dashboard (Settings → API → IP Whitelisting). That address is NOT the app's public URL
+   * (that is the INGRESS side) and it is not the address of the machine an operator is sitting
+   * at — it is the egress IP of the container actually placing the call. The only reliable way
+   * to learn it is to ask the running server to look at itself, which is what this does.
+   *
+   * It calls a plain IP-echo service and reports whatever that service saw as the source
+   * address. Two independent echoes are tried so a single provider outage does not blind the
+   * operator, and both are reported when they disagree (a disagreement is itself the signal
+   * that egress is NAT'd across more than one address — see the note).
+   *
+   * Returns non-secret network facts only. Admin-gated because naming your egress IP to the
+   * internet is a small but needless disclosure.
+   */
+  app.get(["/api/diag/egress-ip", "/api/admin/diag/egress-ip"], isAdminMiddleware, async (_req, res) => {
+    const fetchIp = async (
+      name: string,
+      url: string,
+      pick: (text: string) => string,
+    ): Promise<{ source: string; ip: string } | { source: string; error: string }> => {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 5000);
+      try {
+        const r = await fetch(url, { signal: controller.signal });
+        const text = (await r.text()).trim();
+        if (!r.ok) return { source: name, error: `HTTP ${r.status}` };
+        const ip = pick(text);
+        return ip ? { source: name, ip } : { source: name, error: "no ip in response" };
+      } catch (err) {
+        return { source: name, error: err instanceof Error ? err.message : String(err) };
+      } finally {
+        clearTimeout(timer);
+      }
+    };
+
+    const results = await Promise.all([
+      fetchIp("ipify", "https://api.ipify.org?format=json", (t) => {
+        try {
+          return String(JSON.parse(t).ip ?? "").trim();
+        } catch {
+          return "";
+        }
+      }),
+      fetchIp("ifconfig.me", "https://ifconfig.me/ip", (t) => t.trim()),
+    ]);
+
+    const ips = Array.from(
+      new Set(results.flatMap((r) => ("ip" in r ? [r.ip] : []))),
+    );
+
+    res.json({
+      egressIp: ips[0] ?? null,
+      allObservedIps: ips,
+      sources: results,
+      stable: ips.length === 1,
+      note:
+        "egressIp is the OUTBOUND address this server calls providers from — this is what " +
+        "Flutterwave IP Whitelisting (Settings → API → IP Whitelisting) needs, NOT the app URL. " +
+        "If allObservedIps has more than one entry, or if this value changes between calls, the " +
+        "host is handing out DYNAMIC egress addresses (Railway does this): whitelisting a single " +
+        "IP will break on the next redeploy. For reliable whitelisting the platform must be " +
+        "given a STATIC/dedicated egress IP and that one address whitelisted.",
+    });
+  });
+
   app.get(["/api/diag/psb", "/api/admin/diag/psb"], isAdminMiddleware, async (_req, res) => {
     const waasConfigured = psbWaas.psbWaasEnabled;
     const vasConfigured = psbVas.psbVasEnabled;
