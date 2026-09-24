@@ -16,7 +16,7 @@ const walk = (dir: string, out: string[] = []): string[] => {
 };
 
 const stripComments = (s: string): string =>
-  s.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+  s.replace(/^[ \t]*\/\*[\s\S]*?\*\//gm, "").replace(/^\s*\/\/.*$/gm, "");
 
 const serverRoutes = (() => {
   const found = new Map<string, Set<string>>();

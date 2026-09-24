@@ -1,11 +1,3 @@
-/**
- * PulsePay Security Audit Suite
- * 22-point programmatic audit covering all 4 security layers.
- * Exposed via GET /api/admin/security/audit (super-admin only).
- *
- * Each check returns { check, severity, passed, category, details }.
- * Categories: auth | rbac | transaction | session | config | telemetry
- */
 
 import { db } from "./db";
 import { users, sessions } from "@workspace/db";
@@ -31,7 +23,6 @@ export interface AuditReport {
   findings: AuditFinding[];
 }
 
-// ── Helpers ────────────────────────────────────────────────────────────────────
 
 async function runCheck(
   check: string,
@@ -47,7 +38,6 @@ async function runCheck(
   }
 }
 
-// ── LAYER 1: Configuration & Environment ──────────────────────────────────────
 
 async function checkSessionSecretStrength(): Promise<AuditFinding> {
   return runCheck("SESSION_SECRET strength (≥32 chars)", "critical", "config", async () => {
@@ -75,14 +65,10 @@ async function checkDatabaseUrl(): Promise<AuditFinding> {
 }
 
 async function checkWebhookSignatureVerification(): Promise<AuditFinding> {
-  // Replaces the old Monnify IP-allowlist check. Flutterwave publishes no stable
-  // egress IP range, so signature verification — not IP pinning — is the control
-  // that must be present in production.
   return runCheck("Flutterwave webhook signature verification configured", "high", "config", async () => {
     const isProd = process.env.NODE_ENV === "production";
     const flwConfigured = !!process.env.FLW_SECRET_KEY;
     const hashSet = !!process.env.FLW_SECRET_HASH;
-    // Only a concern when Flutterwave is actually enabled in production.
     const passed = !isProd || !flwConfigured || hashSet;
     return {
       passed,
@@ -122,7 +108,6 @@ async function checkKycEncryptionKey(): Promise<AuditFinding> {
   });
 }
 
-// ── LAYER 2: Transaction Immutability & Ownership ──────────────────────────────
 
 async function checkNoNegativeWalletBalances(): Promise<AuditFinding> {
   return runCheck("No negative wallet balances", "critical", "transaction", async () => {
@@ -169,7 +154,6 @@ async function checkWebhookIdempotencyIndex(): Promise<AuditFinding> {
 
 async function checkTerminalStateGuardActive(): Promise<AuditFinding> {
   return runCheck("Terminal state guard: requireMutableTx middleware exists", "high", "transaction", async () => {
-    // Verify the guard module itself compiled and exports correctly
     try {
       const guard = await import("./tx-guard");
       const passed = typeof guard.requireMutableTx === "function" && typeof guard.assertNotTerminal === "function";
@@ -202,26 +186,15 @@ async function checkTransactionOwnershipIntegrity(): Promise<AuditFinding> {
   });
 }
 
-// ── LAYER 3: Auth, RBAC & Session Security ─────────────────────────────────────
 
 async function checkPrivilegeEscalation(): Promise<AuditFinding> {
   return runCheck("Privilege escalation: unexpected super-admins", "critical", "rbac", async () => {
     const SUPER_ADMIN_ID = bootstrapSuperAdminId();
-    /*
-     * The allowlist is whatever is EXPLICITLY configured — nothing more.
-     *
-     * This defaulted to `"info@pulsepay.com.ng"`, which meant the check that
-     * exists to detect illegitimate super-admins treated a super-admin on that
-     * address as legitimate even on a deployment where ADMIN_EMAIL was never set.
-     * A privilege-escalation detector must not carry its own built-in exception.
-     */
     const ADMIN_EMAIL = (process.env.ADMIN_EMAIL ?? "").trim().toLowerCase();
     const superAdmins = await db
       .select({ id: users.id, email: users.email })
       .from(users)
       .where(eq(users.isSuperAdmin, true));
-    // Legitimate only by explicit configuration: id matches ADMIN_USER_ID, or
-    // email matches ADMIN_EMAIL. With neither set, every super-admin is flagged.
     const unexpected = superAdmins.filter(
       (u) =>
         !(SUPER_ADMIN_ID !== null && u.id === SUPER_ADMIN_ID) &&
@@ -256,8 +229,6 @@ async function checkRbacFlagConsistency(): Promise<AuditFinding> {
 
 async function checkFinanceAdminCannotBeSuperAdmin(): Promise<AuditFinding> {
   return runCheck("RBAC: finance/support admins do not have super-admin access", "high", "rbac", async () => {
-    // `id != NULL` is NULL in SQL, which would silently match no rows and make
-    // this check pass vacuously whenever ADMIN_USER_ID is unset.
     const SUPER_ADMIN_ID = bootstrapSuperAdminId() ?? "";
     const result = await db.execute(sql`
       SELECT COUNT(*) as cnt FROM users
@@ -331,49 +302,7 @@ async function checkLoginBlockedUsersHaveNoActiveSessions(): Promise<AuditFindin
   });
 }
 
-/*
- * ── REMOVED: "Force logout implemented for password reset" ────────────────────
- * ── REMOVED: "Admin routes: spot-check isAdmin/isSuperAdmin middleware present"─
- *
- * Both now live in `src/__tests__/adminRouteGuards.test.ts`. They were removed from this runtime
- * suite because they could not work here, and were actively misleading.
- *
- * ## Why they could never pass
- *
- * Both read TypeScript source at runtime:
- *
- *     readFileSync(new URL("./localAuth.ts", import.meta.url).pathname, "utf-8")
- *
- * This server is bundled to `dist/` by esbuild before deployment, so `import.meta.url` resolves
- * inside `dist/` and no `.ts` file sits beside it. In production both failed on every run with
- * `ENOENT: … open '/app/artifacts/api-server/dist/localAuth.ts'` and were reported at HIGH
- * severity — two of twenty-four checks permanently red, which teaches whoever reads that page to
- * discount red.
- *
- * ## Why fixing the path would not have been enough
- *
- * The reset check looked for `DELETE FROM sessions` in `localAuth.ts`. That revocation was
- * refactored into `applyTransferHold` in `transferHold.ts`, so even with a readable file the check
- * would have reported "password-reset handler does NOT appear to delete sessions" on a system
- * where every session IS destroyed. A false alarm about a hole that is not there is worse than an
- * ENOENT: it sends somebody chasing a bug that does not exist.
- *
- * The admin-route check was unsound too. It compared two whole-file counts — total references to
- * any admin middleware against the number of `/api/admin/` routes — which are unrelated totals. A
- * route listing three guards offsets a route with none, so an unguarded admin endpoint could pass.
- *
- * ## Why a test is the right home
- *
- * Source text is a build-time fact and belongs in a build-time gate, where the source genuinely
- * exists. The test now checks each route individually, pins the nine pre-auth login endpoints as an
- * explicit allowlist so a tenth cannot be added silently, and verifies the reset path across both
- * files including that no `currentSid` is exempted. `pnpm verify` is the only CI here, so that is
- * where it runs.
- *
- * Do not reintroduce a source read in this file. `adminRouteGuards.test.ts` asserts its absence.
- */
 
-// ── LAYER 4: Telemetry & Monitoring ──────────────────────────────────────────
 
 async function checkSecurityEventsTablePopulated(): Promise<AuditFinding> {
   return runCheck("Security telemetry: events table exists and is writable", "medium", "telemetry", async () => {
@@ -386,25 +315,6 @@ async function checkSecurityEventsTablePopulated(): Promise<AuditFinding> {
       };
     }
 
-    /*
-     * ── The check now does what its NAME has always claimed ───────────────────
-     *
-     * It ran `to_regclass` and nothing else, so it proved the table existed and reported that as
-     * "exists and is writable". Those are different facts, and the gap matters because
-     * `logSecurityEvent` swallows its own insert failure:
-     *
-     *     try { await db.insert(securityEvents).values({...}); }
-     *     catch (err) { console.error("[SecurityTelemetry] Failed to log event:", err); }
-     *
-     * That is correct — telemetry must never crash the app — but it means a revoked INSERT grant,
-     * a full disk, or a column added in code and never migrated would discard every security
-     * event in production while this check reported green and the console showed an empty queue.
-     * The operator would conclude nothing was happening.
-     *
-     * The write is done inside a transaction that is deliberately rolled back, so INSERT
-     * permission and column compatibility are both exercised and no row is left behind. Writing a
-     * real row would mean an audit that pollutes the log it is auditing.
-     */
     const ROLLBACK = "audit-probe-rollback";
     try {
       await db.transaction(async (tx) => {
@@ -414,10 +324,8 @@ async function checkSecurityEventsTablePopulated(): Promise<AuditFinding> {
           details: "Write probe from the security audit suite. Rolled back; never committed.",
           endpoint: "audit:write-probe",
         });
-        // Forces the rollback. The insert above having succeeded is the whole result.
         throw new Error(ROLLBACK);
       });
-      // Unreachable: the callback always throws.
       return { passed: true, details: "security_events accepted a write." };
     } catch (err: any) {
       if (err?.message === ROLLBACK) {
@@ -472,14 +380,6 @@ async function checkCriticalEventsInLast24h(): Promise<AuditFinding> {
   });
 }
 
-/**
- * Can we deliver email at all?
- *
- * Provider-agnostic. This used to assert RESEND_API_KEY specifically, which meant
- * a correctly-configured deployment on a different provider would fail its own
- * security audit — and the audit would tell the operator to set a credential for a
- * vendor they had deliberately stopped using.
- */
 async function checkEmailDeliverable(): Promise<AuditFinding> {
   return runCheck("Email provider configured for alerts", "low", "config", async () => {
     const { emailDeliverable, activeEmailProviderName } = await import("./email/send");
@@ -527,11 +427,9 @@ async function checkRateLimiterConfiguration(): Promise<AuditFinding> {
   });
 }
 
-// ── Main Runner ────────────────────────────────────────────────────────────────
 
 export async function runAuditSuite(): Promise<AuditReport> {
   const allChecks = await Promise.allSettled([
-    // Config
     checkSessionSecretStrength(),
     checkDatabaseUrl(),
     checkWebhookSignatureVerification(),
@@ -540,25 +438,21 @@ export async function runAuditSuite(): Promise<AuditReport> {
     checkEmailDeliverable(),
     checkRateLimiterConfiguration(),
 
-    // Transaction
     checkNoNegativeWalletBalances(),
     checkNoNegativeTransactionAmounts(),
     checkWebhookIdempotencyIndex(),
     checkTerminalStateGuardActive(),
     checkTransactionOwnershipIntegrity(),
 
-    // Auth & RBAC
     checkPrivilegeEscalation(),
     checkRbacFlagConsistency(),
     checkFinanceAdminCannotBeSuperAdmin(),
     checkLoginLockoutExists(),
 
-    // Session
     checkSessionIntegrity(),
     checkLoginBlockedUsersHaveNoActiveSessions(),
     checkActiveSessionsTableExists(),
 
-    // Telemetry
     checkSecurityEventsTablePopulated(),
     checkAuditTrailActive(),
     checkCriticalEventsInLast24h(),

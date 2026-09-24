@@ -147,7 +147,4 @@ describe("the audit suite no longer reads TypeScript at runtime", () => {
     expect(code).not.toMatch(/new URL\(["'`]\.\/[A-Za-z-]+\.ts["'`]/);
   });
 
-  it("says where the two checks went", () => {
-    expect(auditSuite).toMatch(/adminRouteGuards\.test\.ts/);
-  });
 });

@@ -1,32 +1,3 @@
-/**
- * The fraud review queue.
- *
- * ## Why this had to be built
- *
- * `fraud/engine.ts` scores every payment and can BLOCK one outright. The operator side of it —
- * `GET /api/admin/fraud/alerts`, `/summary`, and `POST /alerts/:id/review` — was complete,
- * compliance-gated and correct. Nothing in the console called any of it.
- *
- * So PulsePay could decline a customer's transfer for suspected fraud and there was no screen
- * on which that decision appeared. Nobody could see who had been blocked, nobody could clear a
- * false positive, and the rule that caused it could not be identified, let alone loosened. A
- * detection system whose alerts nobody reads is not a control; it is a way of losing customers
- * quietly.
- *
- * The queue is empty today, which is the reason this is worth doing now rather than after the
- * first real alert arrives with a customer on the phone.
- *
- * ## What the design follows from
- *
- * Both fraud tables are append-only, enforced by a database trigger. An alert is never edited
- * and its disposition is the newest row in `fraud_alert_reviews`. So this screen never offers
- * "undo" — it offers another review, and shows the current one. That is not a limitation to
- * work around; it is what makes "who cleared this, when, and why" survive a change of mind.
- *
- * The signals blob is rendered rather than summarised. An alert that cannot be inspected cannot
- * be judged, and a reviewer who cannot see why a rule fired will either rubber-stamp or
- * dismiss everything.
- */
 
 import { useState } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
@@ -83,13 +54,6 @@ export interface FraudSummary {
   thresholds: { block: number; review: number };
 }
 
-/**
- * What a reviewer can conclude, and what they can do about it.
- *
- * Mirrors the server's `VALID_OUTCOMES` / `VALID_ACTIONS` exactly — the endpoint 400s on
- * anything else, so a mismatch here would be a button that always fails. A test pins the two
- * lists together.
- */
 export const FRAUD_OUTCOMES = ["CONFIRMED_FRAUD", "FALSE_POSITIVE", "ESCALATED", "MONITORING"] as const;
 export const FRAUD_ACTIONS = ["NONE", "BLOCK_USER", "UNBLOCK_USER", "RESTRICT", "CONTACT_CUSTOMER"] as const;
 
@@ -111,14 +75,6 @@ const ACTION_LABEL: Record<FraudAction, string> = {
   CONTACT_CUSTOMER: "Contact the customer",
 };
 
-/**
- * The action a reviewer most likely wants, given what they concluded.
- *
- * A default, not a decision — every action stays selectable. It exists because the common
- * path is "false positive → clear the customer", and leaving that on NONE means the reviewer
- * records a judgement while the customer stays blocked. That is the failure mode of a review
- * queue: the note says resolved and the customer still cannot pay.
- */
 export function suggestedAction(outcome: FraudOutcome): FraudAction {
   switch (outcome) {
     case "CONFIRMED_FRAUD":
@@ -132,18 +88,10 @@ export function suggestedAction(outcome: FraudOutcome): FraudAction {
   }
 }
 
-/**
- * A rule firing often AND being dismissed often is blocking real customers.
- *
- * Surfaced as a flag rather than left for somebody to divide two columns in their head. The
- * threshold is deliberately low: at a 40% false-positive rate, two in five of the people this
- * rule stops were trying to spend their own money.
- */
 export const HIGH_FALSE_POSITIVE_RATE = 0.4;
 export const MIN_FIRINGS_TO_JUDGE = 5;
 
 export function ruleNeedsTuning(rule: { fired: number; falsePositiveRate: number }): boolean {
-  // Below a handful of firings the rate is noise — one dismissal out of two is not evidence.
   return rule.fired >= MIN_FIRINGS_TO_JUDGE && rule.falsePositiveRate >= HIGH_FALSE_POSITIVE_RATE;
 }
 
@@ -169,7 +117,6 @@ export function FraudQueue({ active }: { active: boolean }) {
     queryFn: async () =>
       (await apiRequest("GET", `/api/admin/fraud/alerts?status=${status}&limit=100`)).json(),
     enabled: active,
-    // A blocked customer is waiting, so this does not sit stale for five minutes.
     refetchInterval: active ? 60_000 : false,
   });
 
@@ -187,10 +134,6 @@ export function FraudQueue({ active }: { active: boolean }) {
     onSuccess: (_r, input) => {
       queryClient.invalidateQueries({ queryKey: ["/api/admin/fraud/alerts"] });
       queryClient.invalidateQueries({ queryKey: ["/api/admin/fraud/summary"] });
-      /*
-       * The customer's own record changed if an account action was taken — risk rating is on
-       * the users row — so anything showing them is now stale.
-       */
       if (input.actionTaken !== "NONE") {
         queryClient.invalidateQueries({ queryKey: ["/api/admin/users"] });
       }
@@ -216,7 +159,7 @@ export function FraudQueue({ active }: { active: boolean }) {
 
   return (
     <div className="space-y-4">
-      {/* ── Counters ──────────────────────────────────────────────────────── */}
+      {}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
         {[
           {
@@ -256,7 +199,7 @@ export function FraudQueue({ active }: { active: boolean }) {
         ))}
       </div>
 
-      {/* ── Rule tuning ───────────────────────────────────────────────────── */}
+      {}
       {summary && summary.rules.length > 0 && (
         <div className="bg-card border border-border/60 rounded-2xl p-5 shadow-e1">
           <h3 className="font-semibold flex items-center gap-2">
@@ -293,7 +236,7 @@ export function FraudQueue({ active }: { active: boolean }) {
         </div>
       )}
 
-      {/* ── The queue ─────────────────────────────────────────────────────── */}
+      {}
       <div className="bg-card border border-border/60 rounded-2xl p-5 space-y-4 shadow-e1">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
@@ -440,11 +383,7 @@ export function FraudQueue({ active }: { active: boolean }) {
 
                   {open && (
                     <div className="mt-3 pt-3 border-t border-border/50 space-y-3">
-                      {/*
-                        The evidence, verbatim. A reviewer who cannot see why a rule fired will
-                        either rubber-stamp everything or dismiss everything, and both are worse
-                        than no queue.
-                      */}
+                      {}
                       {a.signals && (
                         <div>
                           <p className="text-xs font-bold text-muted-foreground uppercase tracking-wide mb-1">
@@ -468,8 +407,6 @@ export function FraudQueue({ active }: { active: boolean }) {
                             value={d.outcome}
                             onChange={(e) => {
                               const outcome = e.target.value as FraudOutcome;
-                              // Move the action with the conclusion, so "false positive" does not
-                              // leave the customer blocked.
                               setDraft({ ...draft, [a.id]: { ...d, outcome, action: suggestedAction(outcome) } });
                             }}
                             className="w-full mt-1 text-sm px-3 py-2 rounded-lg border border-border bg-background"

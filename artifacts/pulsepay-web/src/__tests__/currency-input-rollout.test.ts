@@ -8,7 +8,7 @@ const read = (rel: string) => fs.readFileSync(path.join(SRC, rel), "utf8");
 
 const codeOf = (rel: string) =>
   read(rel)
-    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .replace(/^[ \t]*\/\*[\s\S]*?\*\//gm, "")
     .replace(/\{\/\*[\s\S]*?\*\/\}/g, "")
     .replace(/(^|[^:])\/\/.*$/gm, "$1");
 

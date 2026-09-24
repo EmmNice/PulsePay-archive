@@ -1,27 +1,3 @@
-/**
- * The security queue that replaces the operator's email inbox.
- *
- * ## Why this exists as a component rather than a block inside Admin.tsx
- *
- * The Security tab already listed events, and that list is why security alerts were being
- * emailed to a personal inbox: it showed the newest hundred rows, with no filters, no
- * pagination, and no way to mark one as dealt with. There was no such thing as an
- * outstanding event, so the panel could not tell anybody that something needed attention,
- * and email was doing that job — badly, because a channel that fires for every recurrence
- * of a condition lasting days is a channel people stop reading.
- *
- * Turning it into a queue needs filter state, pagination state, selection state and a
- * mutation. Four pieces of state inline in a 6,000-line component is how that file got to
- * 6,000 lines, so this follows `ComplianceTabs.tsx` and `SupportCenter.tsx` instead.
- *
- * ## What "outstanding" means here
- *
- * The default view is `state=open` and severity `high` or above, because that is the set
- * that used to generate email. Low-severity events are recorded for forensics and require
- * no response — `admin_session_ip_drift` fires on nearly every request from a mobile
- * network — so including them by default would put a permanent four-figure backlog on the
- * screen, which fails in exactly the same way the flooded inbox did.
- */
 
 import React, { useMemo, useState } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
@@ -49,14 +25,6 @@ export interface SecurityEventRow {
 export interface SecurityEventPage {
   events: SecurityEventRow[];
   total: number;
-  /**
-   * True when `total` is a floor rather than the exact count.
-   *
-   * The server counts a bounded subquery, because an exact `count(*)` over append-only telemetry
-   * is a full scan whose cost rises forever — and it rose far enough to time the request out,
-   * which is what made this panel fail to load at all. Rendered as "10,000+" so the figure is
-   * never presented as exact.
-   */
   totalIsCapped?: boolean;
   limit: number;
   offset: number;
@@ -71,25 +39,11 @@ export interface SecurityEventSummary {
 
 const PAGE_SIZE = 50;
 
-/** `all` is offered but is not the default — see the docblock. */
 export const SECURITY_STATES = ["open", "acknowledged", "all"] as const;
 export type SecurityState = (typeof SECURITY_STATES)[number];
 
 export const SECURITY_SEVERITIES = ["", "critical", "high", "medium", "low"] as const;
 
-/*
- * Four severities, four VISUALLY DISTINCT styles, all from design tokens.
- *
- * The ramp used to be a raw palette one — red, orange, yellow, grey. Converting it to tokens
- * naively maps both orange and yellow onto `warning`, which silently merges "high" and
- * "medium" into the same badge; `severityStyle`'s own test caught exactly that. `pending` is
- * the fourth token in the same warm family, so the ramp keeps four steps:
- *
- *     critical  destructive   high  warning   medium  pending   low  muted
- *
- * If a future pass touches these, the constraint to preserve is DISTINCTNESS, not the hue.
- * An operator triaging a queue reads the badge to rank the row.
- */
 const SEVERITY_STYLES: Record<string, string> = {
   critical: "bg-destructive-surface text-destructive",
   high: "bg-warning-surface text-warning",
@@ -101,13 +55,6 @@ export function severityStyle(severity: string): string {
   return SEVERITY_STYLES[severity] ?? "bg-muted text-muted-foreground";
 }
 
-/**
- * Build the querystring for a filter set.
- *
- * Extracted and exported so a test can assert it without rendering: the empty-string
- * severity must be OMITTED rather than sent as `severity=`, which the server would treat as
- * a filter on the empty string and return nothing for.
- */
 export function securityEventsQuery(params: {
   state: SecurityState;
   severity: string;
@@ -134,21 +81,6 @@ export function SecurityEventLog({ active }: { active: boolean }) {
 
   const search = securityEventsQuery({ state, severity, type: typeFilter, offset });
 
-  /*
-   * `isError` is read, and that is not a detail.
-   *
-   * It was not, and the consequence was the worst failure mode this panel has. On any failed
-   * request — an expired session, a 500, a dropped connection — `data` is `undefined`, so
-   * `events` fell back to `[]` and the component rendered "No security events match these
-   * filters." An operator asking "is anything attacking us right now" was answered "no" by a
-   * panel that had not managed to ask.
-   *
-   * This was found while hunting a mobile launch crash: a report was posted to
-   * `/api/client-error`, accepted, and then could not be found here — and there was no way to
-   * tell from the screen whether the queue was empty or the query had failed. Same shape as the
-   * audit checks that reported ENOENT as a HIGH finding: a control that cannot run must say so,
-   * never render as a pass.
-   */
   const { data, isLoading, isFetching, isError, error, refetch } = useQuery<SecurityEventPage>({
     queryKey: ["/api/admin/security-events", search],
     queryFn: async () =>
@@ -169,11 +101,6 @@ export function SecurityEventLog({ active }: { active: boolean }) {
       ).json(),
     onSuccess: (result: { acknowledged: number }) => {
       setSelected(new Set());
-      /*
-       * Both the list and the badge count. They are separate queries on purpose — the badge
-       * has to stay correct while a different tab is open — so acknowledging has to
-       * invalidate both or the tab keeps claiming work that is done.
-       */
       queryClient.invalidateQueries({ queryKey: ["/api/admin/security-events"] });
       queryClient.invalidateQueries({ queryKey: ["/api/admin/security-events/summary"] });
       toast({
@@ -189,7 +116,6 @@ export function SecurityEventLog({ active }: { active: boolean }) {
     },
   });
 
-  /** Only unacknowledged rows are selectable — re-acknowledging is a no-op server-side. */
   const selectableIds = useMemo(
     () => events.filter((ev) => !ev.acknowledgedAt).map((ev) => ev.id),
     [events],
@@ -207,8 +133,6 @@ export function SecurityEventLog({ active }: { active: boolean }) {
 
   const applyFilter = (fn: () => void) => {
     fn();
-    // Any filter change invalidates the current page number: staying on page 4 of a
-    // narrower result set shows an empty list that looks like "no events".
     setOffset(0);
     setSelected(new Set());
   };
@@ -241,7 +165,7 @@ export function SecurityEventLog({ active }: { active: boolean }) {
         </Button>
       </div>
 
-      {/* ── Filters ─────────────────────────────────────────────────────────── */}
+      {}
       <div className="flex items-center gap-2 flex-wrap">
         <div className="flex rounded-lg border border-border/60 overflow-hidden">
           {SECURITY_STATES.map((s) => (
@@ -280,7 +204,7 @@ export function SecurityEventLog({ active }: { active: boolean }) {
         />
       </div>
 
-      {/* ── Bulk action ─────────────────────────────────────────────────────── */}
+      {}
       {selectableIds.length > 0 && (
         <div className="flex items-center justify-between gap-3 bg-muted/40 border border-border/40 rounded-xl px-3 py-2">
           <label className="flex items-center gap-2 text-xs cursor-pointer">
@@ -314,7 +238,7 @@ export function SecurityEventLog({ active }: { active: boolean }) {
         </div>
       )}
 
-      {/* ── List ────────────────────────────────────────────────────────────── */}
+      {}
       {isLoading ? (
         <div className="space-y-2">
           {[...Array(5)].map((_, i) => (
@@ -322,11 +246,6 @@ export function SecurityEventLog({ active }: { active: boolean }) {
           ))}
         </div>
       ) : isError ? (
-        /*
-         * Checked BEFORE the empty state, because the empty state is a claim about the world
-         * ("there are no events") and this is a claim about us ("we could not find out"). Getting
-         * the order wrong is what made a broken query look like a clean queue.
-         */
         <div
           className="text-center py-10 border border-destructive/30 bg-destructive/5 rounded-xl"
           data-testid="security-events-error"
@@ -392,13 +311,7 @@ export function SecurityEventLog({ active }: { active: boolean }) {
                     <span className="text-micro text-muted-foreground">{ev.endpoint}</span>
                   )}
                 </div>
-                {/*
-                  Not truncated. `details` on the events that matter is a written
-                  instruction — "Chase 9PSB, or clear identityStatus via PATCH
-                  /api/admin/users/:userId/kyc" — and the previous list clipped it to one
-                  line, so the only actionable part of the record was the part the email
-                  showed and the console did not.
-                */}
+                {}
                 <p className="text-micro text-muted-foreground mt-0.5 break-words">
                   {ev.ipAddress && <>{ev.ipAddress} · </>}
                   {ev.details ?? "No details"}
@@ -423,7 +336,7 @@ export function SecurityEventLog({ active }: { active: boolean }) {
         </div>
       )}
 
-      {/* ── Pagination ──────────────────────────────────────────────────────── */}
+      {}
       {total > 0 && (
         <div className="flex items-center justify-between gap-3 pt-1">
           <p className="text-micro text-muted-foreground" data-testid="security-events-range">

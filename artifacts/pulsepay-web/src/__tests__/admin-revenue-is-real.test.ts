@@ -6,7 +6,7 @@ const read = (rel: string) => fs.readFileSync(path.join(process.cwd(), rel), "ut
 const ADMIN = read("src/pages/Admin.tsx");
 
 const codeOnly = (source: string): string =>
-  source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+  source.replace(/^[ \t]*\/\*[\s\S]*?\*\//gm, "").replace(/^\s*\/\/.*$/gm, "");
 
 const ADMIN_CODE = codeOnly(ADMIN);
 

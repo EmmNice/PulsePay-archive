@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
 const ADMIN = readFileSync(join(__dirname, "..", "pages", "Admin.tsx"), "utf8");
-const code = ADMIN.replace(/\/\*[\s\S]*?\*\//g, " ").replace(/^\s*\/\/.*$/gm, " ");
+const code = ADMIN.replace(/^[ \t]*\/\*[\s\S]*?\*\//gm, " ").replace(/^\s*\/\/.*$/gm, " ");
 
 describe("the ordering is visible before the decision", () => {
   it("says tier 3 cannot be granted yet, from the row itself", () => {

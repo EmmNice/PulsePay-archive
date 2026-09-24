@@ -4,31 +4,8 @@ import { apiRequest } from "@/lib/queryClient";
 import { API_BASE } from "@/lib/apiBase";
 import { startAuthentication } from "@simplewebauthn/browser";
 
-/*
- * The API origin comes from `API_BASE`, not from a second copy of the rule.
- *
- * This was its own `ADMIN_API` constant carrying the same intent as API_BASE and getting it
- * wrong in two ways: it carved out only `localhost` — not `127.0.0.1`, not `*.railway.app` —
- * so a Railway preview build talked to PRODUCTION instead of to itself; and it ignored
- * `VITE_API_BASE_URL`, so a staging deployment could not be pointed anywhere. Two
- * implementations of "where is the API" will always drift, and this is the one that decides
- * where an admin password is sent.
- */
 const ADMIN_API = API_BASE;
 
-/*
- * `X-Admin-Key` / `VITE_ADMIN_KEY` is gone.
- *
- * It looked like a shared-secret gate on the admin surface and was not one: the
- * server middleware that reads that header, `adminPortalKeyGuard`, is imported in
- * app.ts and never mounted — `/api/diag/readiness` says so in as many words
- * ("ADMIN_PORTAL_KEY is set but has NO effect"). So the header was shipped inside a
- * public JavaScript bundle, where anybody could read it, and checked by nothing.
- *
- * A secret embedded in a client bundle is not a secret, and a control that does not
- * run is worse than no control because it is counted as one. Hostname separation
- * (ADMIN_HOST, server-side) and the admin session cookie are the real boundaries.
- */
 async function adminFetch(method: string, path: string, body?: object) {
   const headers: Record<string, string> = { "Content-Type": "application/json" };
   return fetch(`${ADMIN_API}${path}`, {
@@ -42,7 +19,7 @@ import { Loader2, Shield, Eye, EyeOff, ArrowLeft, MailCheck, KeyRound, ShieldChe
 
 type Screen = "login" | "otp" | "passkey" | "forgot" | "forgot-sent";
 
-const OTP_SECONDS = 5 * 60; // 5 minutes — standard for 2FA
+const OTP_SECONDS = 5 * 60;
 
 function OtpCountdown({ secondsLeft }: { secondsLeft: number }) {
   const pct = secondsLeft / OTP_SECONDS;
@@ -86,22 +63,18 @@ export default function AdminLogin() {
   const [, navigate] = useLocation();
   const [screen, setScreen] = useState<Screen>("login");
 
-  // Login state
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [showPw, setShowPw] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
 
-  // OTP state — also store userId from login response for cross-origin session fallback
   const [adminUserId, setAdminUserId] = useState<string>("");
   const [adminChallenge, setAdminChallenge] = useState<string>("");
   const [otp, setOtp] = useState(["", "", "", "", "", ""]);
   const [otpLoading, setOtpLoading] = useState(false);
   const [otpError, setOtpError] = useState("");
   const [otpDevCode, setOtpDevCode] = useState<string | null>(null);
-  // Passkey state. `passkeyBusy` gates the button while the browser's own modal is up,
-  // because a second startAuthentication() call while one is pending throws.
   const [passkeyBusy, setPasskeyBusy] = useState(false);
   const [passkeyError, setPasskeyError] = useState("");
   const [resendCooldown, setResendCooldown] = useState(0);
@@ -109,20 +82,17 @@ export default function AdminLogin() {
   const [otpExpired, setOtpExpired] = useState(false);
   const otpRefs = useRef<(HTMLInputElement | null)[]>([]);
 
-  // Forgot password state
   const [forgotEmail, setForgotEmail] = useState("");
   const [forgotLoading, setForgotLoading] = useState(false);
   const [forgotError, setForgotError] = useState("");
   const [devResetLink, setDevResetLink] = useState<string | null>(null);
 
-  // Resend cooldown ticker
   useEffect(() => {
     if (resendCooldown <= 0) return;
     const t = setInterval(() => setResendCooldown((c) => Math.max(0, c - 1)), 1000);
     return () => clearInterval(t);
   }, [resendCooldown]);
 
-  // OTP expiry countdown — only runs on OTP screen
   useEffect(() => {
     if (screen !== "otp") return;
     if (otpSecondsLeft <= 0) { setOtpExpired(true); return; }
@@ -140,19 +110,10 @@ export default function AdminLogin() {
     setError("");
     setLoading(true);
     try {
-      /*
-       * Staff sign-in — the standalone staff identity, NOT the customer login.
-       *
-       * POST /api/staff/auth/login verifies the corporate email + staff password and, on success,
-       * returns the required second factor plus a signed 10-minute challenge token proving the
-       * password step. There is no `isAdmin` flag to check: a staff account IS the admin identity.
-       */
       const res = await adminFetch("POST", "/api/staff/auth/login", { email, password });
       const data = await res.json();
       if (!res.ok) throw new Error(data.message || "Login failed");
 
-      // Hold the password-step proof (staff challenge token) for the second-factor requests.
-      // sessionStorage only: a credential, scoped to this tab, not surviving the browser session.
       if (data.staffAccountId) {
         setAdminUserId(data.staffAccountId);
         try {
@@ -166,7 +127,6 @@ export default function AdminLogin() {
         } catch (_) {}
       }
 
-      // The server tells us which factor to present.
       if (data.secondFactor === "passkey") {
         setScreen("passkey");
         setPasskeyError("");
@@ -184,29 +144,14 @@ export default function AdminLogin() {
     }
   }
 
-  /*
-   * Everything that happens once a second factor has been accepted.
-   *
-   * Extracted because the passkey path has to do exactly the same work as the OTP path —
-   * store the bearer token, wait for the session to be readable, then hard-navigate. Two
-   * copies would drift, and the half that drifts is the half that silently stops storing
-   * the token and leaves Safari unable to call the admin API at all.
-   */
   async function finishAdminSignIn(data: any) {
-    // Store the signed admin token. Required for cross-origin admin API calls
-    // (Safari/iOS drop the third-party session cookie); the backend no longer
-    // accepts a bare user ID as authentication.
     if (data.staffToken) {
       try {
-        // sessionStorage only. This is the 8-hour staff bearer token for cross-origin admin API
-        // calls (Safari/iOS drop the third-party session cookie). adminHeaders attaches it as
-        // X-Staff-Token to /api/admin and /api/staff requests.
         sessionStorage.setItem("staffToken", data.staffToken);
         sessionStorage.removeItem("staffChallenge");
-      } catch (_) { /* storage disabled — same-origin cookie path still works */ }
+      } catch (_) { }
     }
 
-    // Poll the staff session, presenting the signed staff bearer so it works cross-origin.
     let sessionOk = false;
     for (let attempt = 0; attempt < 8; attempt++) {
       await new Promise((r) => setTimeout(r, 500));
@@ -217,14 +162,13 @@ export default function AdminLogin() {
         });
         const sd = await check.json();
         if (sd.staff) { sessionOk = true; break; }
-      } catch { /* continue retrying */ }
+      } catch { }
     }
     
     if (!sessionOk) {
       console.warn("[AdminLogin] Session poll timed out — navigating anyway");
     }
     
-    // Full page reload to /admin — forces fresh React tree and session read
     window.location.href = "/admin";
   }
 
@@ -251,19 +195,12 @@ export default function AdminLogin() {
       const optRes = await adminFetch("POST", "/api/staff/auth/webauthn/login/options", { challengeToken });
       const optData = await optRes.json();
       if (!optRes.ok) throw new Error(optData.message || "Could not start the passkey check.");
-      // The browser signs the server's challenge with the registered key. Nothing here
-      // is trusted: the assertion is verified server-side against the stored public key.
       const response = await startAuthentication({ optionsJSON: optData.options });
       const verifyRes = await adminFetch("POST", "/api/staff/auth/webauthn/login/verify", { response, challengeToken });
       const verifyData = await verifyRes.json();
       if (!verifyRes.ok) throw new Error(verifyData.message || "That passkey could not be verified.");
       await finishAdminSignIn(verifyData);
     } catch (err: any) {
-      /*
-       * A cancelled prompt and a rejected assertion arrive here identically, and that is
-       * fine: the recovery is the same — try again. The challenge is single-use, so the
-       * retry starts a fresh ceremony rather than replaying this one.
-       */
       setPasskeyError(err?.name === "NotAllowedError"
         ? "The request was cancelled or timed out. Try again."
         : (err?.message || "Passkey verification failed."));
@@ -329,12 +266,6 @@ export default function AdminLogin() {
     setForgotError("");
     setForgotLoading(true);
     try {
-      /*
-       * Staff passwords are NOT customer passwords, so the customer reset endpoint is deliberately
-       * not called here. A staff member who has lost their password is re-issued access by a super
-       * administrator (a fresh invitation sets a new password). This keeps staff recovery inside the
-       * staff identity and off the customer auth stack.
-       */
       setDevResetLink(null);
       setScreen("forgot-sent");
     } catch (err: any) {
@@ -346,10 +277,10 @@ export default function AdminLogin() {
 
   return (
     <div className="min-h-screen bg-[hsl(222,34%,8%)] flex flex-col">
-      {/* Background pattern overlay */}
+      {}
       <div className="fixed inset-0 opacity-[0.03] pointer-events-none" style={{ backgroundImage: "url(\"data:image/svg+xml,%3Csvg width='60' height='60' viewBox='0 0 60 60' xmlns='http://www.w3.org/2000/svg'%3E%3Cg fill='none' fill-rule='evenodd'%3E%3Cg fill='%23ffffff' fill-opacity='1'%3E%3Cpath d='M36 34v-4h-2v4h-4v2h4v4h2v-4h4v-2h-4zm0-30V0h-2v4h-4v2h4v4h2V6h4V4h-4zM6 34v-4H4v4H0v2h4v4h2v-4h4v-2H6zM6 4V0H4v4H0v2h4v4h2V6h4V4H6z'/%3E%3C/g%3E%3C/g%3E%3C/svg%3E\")" }} />
       
-      {/* Top security bar */}
+      {}
       <div className="relative z-10 border-b border-slate-800/60 bg-[hsl(222,34%,6%)]/80 backdrop-blur-sm">
         <div className="max-w-screen-xl mx-auto px-4 py-2.5 flex items-center justify-between">
           <div className="flex items-center gap-2">
@@ -365,14 +296,14 @@ export default function AdminLogin() {
         </div>
       </div>
 
-      {/* Main content area */}
+      {}
       <div className="relative z-10 flex-1 flex items-center justify-center p-4">
         <div className="w-full max-w-[420px]">
 
-        {/* ── Login Screen ── */}
+        {}
         {screen === "login" && (
           <>
-            {/* Branding header */}
+            {}
             <div className="flex flex-col items-center mb-8">
               <div className="relative mb-5">
                 <div className="w-16 h-16 rounded-2xl bg-gradient-to-br from-blue-600 to-blue-700 flex items-center justify-center shadow-lg">
@@ -386,7 +317,7 @@ export default function AdminLogin() {
               <p className="text-slate-500 text-sm mt-1.5">Restricted access - authorized personnel only</p>
             </div>
 
-            {/* Login card */}
+            {}
             <div className="bg-[hsl(222,28%,12%)] border border-slate-700/50 rounded-2xl p-6 shadow-xl shadow-black/20">
               <form onSubmit={handleLogin} className="space-y-4">
                 <div className="space-y-1.5">
@@ -453,7 +384,7 @@ export default function AdminLogin() {
               </form>
             </div>
 
-            {/* Security footer */}
+            {}
             <div className="mt-6 flex items-center justify-center gap-4">
               <div className="flex items-center gap-1.5">
                 <ShieldCheck className="w-3.5 h-3.5 text-slate-600" />
@@ -474,13 +405,8 @@ export default function AdminLogin() {
           </>
         )}
 
-        {/* ── Passkey Screen ── */}
-        {/*
-          Shown instead of the OTP box for administrators who hold a passkey. There is
-          deliberately no "use a code instead" link: the server refuses OTP for these
-          accounts, so offering it would be a button that returns an error, and if it DID
-          work the hardware key would be optional and therefore pointless.
-        */}
+        {}
+        {}
         {screen === "passkey" && (
           <>
             <div className="flex flex-col items-center mb-6">
@@ -538,7 +464,7 @@ export default function AdminLogin() {
           </>
         )}
 
-        {/* ── OTP Screen ── */}
+        {}
         {screen === "otp" && (
           <>
             <div className="flex flex-col items-center mb-6">
@@ -555,10 +481,10 @@ export default function AdminLogin() {
             </div>
 
             <div className="bg-[hsl(222,28%,12%)] border border-slate-700/50 rounded-2xl p-6 shadow-xl shadow-black/20">
-              {/* Countdown ring */}
+              {}
               {!otpExpired && <OtpCountdown secondsLeft={otpSecondsLeft} />}
 
-              {/* Expired state */}
+              {}
               {otpExpired && (
                 <div className="mb-5 px-4 py-4 rounded-xl bg-destructive/40 border border-destructive/40 text-center">
                   <p className="text-destructive text-sm font-semibold mb-1">Security code expired</p>
@@ -566,7 +492,7 @@ export default function AdminLogin() {
                 </div>
               )}
 
-              {/* Dev mode badge */}
+              {}
               {otpDevCode && !otpExpired && (
                 <div className="mb-4 px-4 py-3 rounded-xl bg-warning/30 border border-warning/40">
                   <p className="text-warning text-xs font-semibold mb-1">Development Mode</p>
@@ -575,7 +501,7 @@ export default function AdminLogin() {
               )}
 
               <form onSubmit={handleOtpVerify} className="space-y-4 mt-4">
-                {/* 6-box OTP input */}
+                {}
                 <div className="flex gap-2 justify-center" onPaste={handleOtpPaste}>
                   {otp.map((digit, i) => (
                     <input
@@ -634,7 +560,7 @@ export default function AdminLogin() {
           </>
         )}
 
-        {/* ── Forgot Password Screen ── */}
+        {}
         {screen === "forgot" && (
           <>
             <div className="flex flex-col items-center mb-8">
@@ -690,7 +616,7 @@ export default function AdminLogin() {
           </>
         )}
 
-        {/* ── Reset Link Sent Screen ── */}
+        {}
         {screen === "forgot-sent" && (
           <>
             <div className="flex flex-col items-center mb-8">
